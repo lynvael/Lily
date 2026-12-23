@@ -1,0 +1,15 @@
+package ports
+
+import "errors"
+
+// Port sentinel errors checked with errors.Is. Adapters map provider HTTP
+// statuses and failures onto these values.
+var (
+	ErrInvalidRequest        = errors.New("voice: invalid request")
+	ErrUnsupportedCapability = errors.New("voice: unsupported capability")
+	ErrProviderUnavailable   = errors.New("voice: provider unavailable")
+	ErrProviderUnauthorized  = errors.New("voice: provider unauthorized")
+	ErrRateLimited           = errors.New("voice: provider rate limited")
+	ErrContextLengthExceeded = errors.New("voice: context length exceeded")
+	ErrNoActiveProfile       = errors.New("voice: no active audio profile")
+)
