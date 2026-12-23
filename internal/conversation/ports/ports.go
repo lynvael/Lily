@@ -18,7 +18,7 @@ type ChatMessage struct {
 	Role       domain.Role
 	Content    string
 	ToolCallID string     // tool result messages (RoleTool): ID of the call being answered
-	Name       string     // optional tool name for a tool result message
+	Name       string     // optional tool-name metadata; not serialized in provider requests
 	ToolCalls  []ToolCall // assistant message that requested tool calls
 }
 
