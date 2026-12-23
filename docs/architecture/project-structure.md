@@ -68,6 +68,7 @@ Lily/
 │   └── public/                     # Vite static assets
 ├── build/                          # Wails scaffold (Taskfile, icons, packaging: NSIS, MSIX + msix/add-package-file.ps1, Dockerfile.cross); build/ios/app_options_default.go removed
 ├── scripts/
+│   ├── build.sh                    # desktop build (Git Bash/MSYS2): wails3 task build -> bin/lily.exe + bin/onnxruntime.dll; flags --no-cgo, --skip-ort-fetch
 │   └── fetch-onnxruntime.ps1       # downloads pinned onnxruntime-win-x64-1.31.1.zip (sha256), extracts only onnxruntime.dll
 ├── third_party/                    # native binaries, gitignored (not committed)
 │   └── onnxruntime/win-x64/        # onnxruntime.dll fetched by `wails3 task fetch:onnxruntime` (provisioned; not committed)

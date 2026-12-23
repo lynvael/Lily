@@ -29,7 +29,9 @@ The repository contains code (`cmd/`, `internal/`, `adapters/`, `frontend/`), `d
 - SQLite — no separate install needed: embedded via the `modernc.org/sqlite` driver (pure Go).
 - Windows-first: MinGW-w64/CGO and `onnxruntime` — for local voice; `libdave`/disgo — planned for the future Discord voice integration; Linux — later.
 
-Build and test commands are in [AGENTS.md](AGENTS.md).
+Desktop build: `scripts/build.sh` (Git Bash/MSYS2) runs `wails3 task build` and produces `bin/lily.exe`
+and `bin/onnxruntime.dll`; `--no-cgo` builds without voice, `--skip-ort-fetch` skips downloading a missing
+ONNX Runtime DLL. Build and test commands are in [AGENTS.md](AGENTS.md).
 
 ## Documentation
 

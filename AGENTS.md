@@ -60,7 +60,12 @@ go test -race ./...   # tests with race detector
 golangci-lint run     # linters (config: .golangci.yml)
 cd frontend && npm run build   # tsc + vite build
 cd frontend && npm run lint    # eslint (flat config)
+scripts/build.sh      # desktop build -> bin/lily.exe + bin/onnxruntime.dll
 ```
+
+Desktop binary: `scripts/build.sh` (Git Bash/MSYS2; `--help` for options) runs `wails3 task build` and
+produces `bin/lily.exe` plus `bin/onnxruntime.dll`; `--no-cgo` builds without voice (no gcc/ONNX Runtime
+needed), `--skip-ort-fetch` skips downloading a missing ONNX Runtime DLL.
 
 Frontend bindings are generated with `wails3 generate bindings ./...` (the `generate:bindings` task in the Taskfile);
 before the first run or UI build a frontend build is needed (`wails3 dev` or `wails3 build`), while Go commands
