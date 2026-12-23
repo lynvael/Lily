@@ -9,8 +9,6 @@ import (
 	"strings"
 
 	"github.com/lynvael/Lily/internal/audio"
-	convapp "github.com/lynvael/Lily/internal/conversation/app"
-	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/voice/domain"
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
@@ -44,14 +42,14 @@ type turnState struct {
 	conversationID  string
 	genCtx          context.Context
 	genCancel       context.CancelFunc
-	stream          convapp.ReplyStream
+	stream          ports.DialogueStream
 	streamSettled   bool
 	cancelRequested bool
 	abandoned       bool
 	ignoreEvents    bool
 	afterSettle     func()
 
-	terminalKind     convapp.ReplyEventKind
+	terminalKind     ports.DialogueEventKind
 	terminalReceived bool
 
 	failure        *turnFailure
@@ -71,7 +69,7 @@ type turnState struct {
 	deferredAck     chan struct{}
 }
 
-func drainReplyStream(stream convapp.ReplyStream) {
+func drainReplyStream(stream ports.DialogueStream) {
 	if stream == nil {
 		return
 	}
@@ -278,18 +276,14 @@ func (s *Service) sendVoiceTurn(text, directive string) {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		stream, err := s.deps.Conversations.SendMessage(s.ctx, convapp.SendMessageCommand{
-			ConversationID: convdomain.ConversationID(convID),
-			Text:           text,
-			Directive:      directive,
-		})
+		stream, err := s.deps.Conversations.SendMessage(s.ctx, convID, text, directive)
 		if !s.post(s.ctx, func() { s.completeSend(convID, text, stream, err) }) {
 			drainReplyStream(stream)
 		}
 	}()
 }
 
-func (s *Service) completeSend(convID, text string, stream convapp.ReplyStream, sendErr error) {
+func (s *Service) completeSend(convID, text string, stream ports.DialogueStream, sendErr error) {
 	if s.stopping {
 		drainReplyStream(stream)
 		return
@@ -368,7 +362,7 @@ func (s *Service) runReplyReader(turn *turnState) {
 	}
 }
 
-func (s *Service) handleReplyEvent(turn *turnState, ev convapp.ReplyEvent, ack chan struct{}) {
+func (s *Service) handleReplyEvent(turn *turnState, ev ports.DialogueEvent, ack chan struct{}) {
 	closeAck := func() {
 		if ack != nil {
 			close(ack)
@@ -388,30 +382,30 @@ func (s *Service) handleReplyEvent(turn *turnState, ev convapp.ReplyEvent, ack c
 		return
 	}
 	switch ev.Kind {
-	case convapp.ReplyStarted:
+	case ports.DialogueStarted:
 		if ev.MessageID != "" {
-			turn.messageID = string(ev.MessageID)
+			turn.messageID = ev.MessageID
 		}
 		closeAck()
-	case convapp.ReplyConversationCreated:
+	case ports.DialogueConversationCreated:
 		if ev.ConversationID != "" {
-			s.conversationID = string(ev.ConversationID)
+			s.conversationID = ev.ConversationID
 			s.enqueueEvent(VoiceConversationCreatedEvent{
-				ConversationID: string(ev.ConversationID),
+				ConversationID: ev.ConversationID,
 				Title:          ev.Title,
 			})
 			s.emitState("")
 		}
 		closeAck()
-	case convapp.ReplyDelta:
+	case ports.DialogueDelta:
 		if ev.MessageID != "" {
-			turn.messageID = string(ev.MessageID)
+			turn.messageID = ev.MessageID
 		}
 		if ev.Delta == "" {
 			closeAck()
 			return
 		}
-		s.emitReplyDelta(turn, string(ev.MessageID), ev.Delta)
+		s.emitReplyDelta(turn, ev.MessageID, ev.Delta)
 		turn.accumulated.WriteString(ev.Delta)
 		phrases := turn.splitter.Write(ev.Delta)
 		if len(phrases) == 0 {
@@ -419,12 +413,12 @@ func (s *Service) handleReplyEvent(turn *turnState, ev convapp.ReplyEvent, ack c
 			return
 		}
 		s.enqueuePhrases(turn, phrases, ack)
-	case convapp.ReplyDone:
+	case ports.DialogueDone:
 		if ev.MessageID != "" {
-			turn.messageID = string(ev.MessageID)
+			turn.messageID = ev.MessageID
 		}
 		turn.terminalReceived = true
-		turn.terminalKind = convapp.ReplyDone
+		turn.terminalKind = ports.DialogueDone
 		var phrases []string
 		if turn.accumulated.Len() == 0 && ev.Text != "" {
 			turn.accumulated.WriteString(ev.Text)
@@ -434,7 +428,7 @@ func (s *Service) handleReplyEvent(turn *turnState, ev convapp.ReplyEvent, ack c
 		if len(phrases) == 0 && !turn.speakingStarted {
 			closeAck()
 			s.logger.Warn("voice: reply is empty")
-			s.emitReplyFailed(turn, string(ev.MessageID), "empty reply")
+			s.emitReplyFailed(turn, ev.MessageID, "empty reply")
 			s.abandonTurn(turn, "empty reply")
 			return
 		}
@@ -442,36 +436,37 @@ func (s *Service) handleReplyEvent(turn *turnState, ev convapp.ReplyEvent, ack c
 		if finalText == "" {
 			finalText = turn.accumulated.String()
 		}
-		s.emitReplyDone(turn, string(ev.MessageID), finalText)
+		s.emitReplyDone(turn, ev.MessageID, finalText)
 		if len(phrases) == 0 {
 			closeAck()
 			s.tryCloseTurnInput(turn)
 			return
 		}
 		s.enqueuePhrases(turn, phrases, ack)
-	case convapp.ReplyFailed:
+	case ports.DialogueFailed:
 		if ev.MessageID != "" {
-			turn.messageID = string(ev.MessageID)
+			turn.messageID = ev.MessageID
 		}
 		turn.terminalReceived = true
-		turn.terminalKind = convapp.ReplyFailed
+		turn.terminalKind = ports.DialogueFailed
 		closeAck()
 		if ev.Err != nil {
 			s.logger.Warn("voice: reply failed", "error", ev.Err)
 		}
-		s.emitReplyFailed(turn, string(ev.MessageID), errorText(ev.Err))
+		s.emitReplyFailed(turn, ev.MessageID, errorText(ev.Err))
 		s.failTurn(turn, turnFailure{kind: turnFailureReply, message: "reply failed", cause: ev.Err})
-	case convapp.ReplyCancelled:
+	case ports.DialogueCancelled:
 		if ev.MessageID != "" {
-			turn.messageID = string(ev.MessageID)
+			turn.messageID = ev.MessageID
 		}
 		turn.terminalReceived = true
-		turn.terminalKind = convapp.ReplyCancelled
+		turn.terminalKind = ports.DialogueCancelled
 		closeAck()
 		s.logger.Warn("voice: reply cancelled unexpectedly")
-		s.emitReplyCancelled(turn, string(ev.MessageID))
+		s.emitReplyCancelled(turn, ev.MessageID)
 		s.failTurn(turn, turnFailure{kind: turnFailureReply, message: "reply cancelled"})
 	default:
+		s.logger.Warn("voice: unknown dialogue event", "kind", ev.Kind)
 		closeAck()
 	}
 }
@@ -559,7 +554,7 @@ func (s *Service) handlePhraseConsumed(turn *turnState, pb *playbackRun) {
 }
 
 func (s *Service) tryCloseTurnInput(turn *turnState) {
-	if turn == nil || s.turn != turn || turn.terminalKind != convapp.ReplyDone || !turn.terminalReceived || !turn.streamSettled {
+	if turn == nil || s.turn != turn || turn.terminalKind != ports.DialogueDone || !turn.terminalReceived || !turn.streamSettled {
 		return
 	}
 	if turn.failure != nil || turn.replyFailed || turn.cancelRequested || turn.abandoned {
@@ -625,6 +620,7 @@ func (s *Service) runPlaybackWorker(turn *turnState, pb *playbackRun) {
 		synth  ports.Synthesizer
 		stream ports.PlaybackStream
 		voice  string
+		info   ports.PlaybackInfo
 	)
 	cleanup := func() {
 		if stream != nil {
@@ -691,10 +687,13 @@ func (s *Service) runPlaybackWorker(turn *turnState, pb *playbackRun) {
 			s.postPlaybackError(turn, pb, fmt.Errorf("voice: unexpected clip channels %d", clip.Channels))
 			return
 		}
-		pcm, err := audio.ToPlayback(clip.Samples, clip.SampleRate, s.cfg.playbackSampleRate, s.cfg.playbackChannels)
-		if err != nil {
+		if clip.SampleRate < audio.MinSampleRate || clip.SampleRate > audio.MaxSampleRate {
 			cleanup()
-			s.postPlaybackError(turn, pb, err)
+			s.postPlaybackError(
+				turn,
+				pb,
+				fmt.Errorf("voice: clip sample rate %d: %w", clip.SampleRate, audio.ErrInvalidSampleRate),
+			)
 			return
 		}
 		if stream == nil {
@@ -704,6 +703,18 @@ func (s *Service) runPlaybackWorker(turn *turnState, pb *playbackRun) {
 				s.postPlaybackError(turn, pb, err)
 				return
 			}
+			info = stream.Info()
+			if err := validatePlaybackInfo(info); err != nil {
+				cleanup()
+				s.postPlaybackError(turn, pb, err)
+				return
+			}
+		}
+		pcm, err := audio.ToPlayback(clip.Samples, clip.SampleRate, info.SampleRate, info.Channels)
+		if err != nil {
+			cleanup()
+			s.postPlaybackError(turn, pb, err)
+			return
 		}
 		if err := stream.Write(pb.ctx, pcm); err != nil {
 			cleanup()
@@ -731,6 +742,16 @@ func (s *Service) buildSynthesizer(ctx context.Context) (ports.Synthesizer, stri
 		voice = ""
 	}
 	return synth, voice, nil
+}
+
+func validatePlaybackInfo(info ports.PlaybackInfo) error {
+	if info.SampleRate < audio.MinSampleRate || info.SampleRate > audio.MaxSampleRate {
+		return fmt.Errorf("voice: playback sample rate %d: %w", info.SampleRate, audio.ErrInvalidSampleRate)
+	}
+	if info.Channels < 1 {
+		return fmt.Errorf("voice: playback channels %d: %w", info.Channels, audio.ErrInvalidChannels)
+	}
+	return nil
 }
 
 func (s *Service) openPlaybackStream(turn *turnState, pb *playbackRun) (ports.PlaybackStream, error) {
@@ -1032,7 +1053,7 @@ func (s *Service) handleReplySettled(turn *turnState, err error) {
 		s.abandonTurn(turn, "reply failed")
 		return
 	}
-	if turn.terminalKind == convapp.ReplyDone && turn.terminalReceived {
+	if turn.terminalKind == ports.DialogueDone && turn.terminalReceived {
 		s.tryCloseTurnInput(turn)
 	}
 }

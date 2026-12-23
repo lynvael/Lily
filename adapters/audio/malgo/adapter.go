@@ -80,6 +80,22 @@ func resolvePlaybackRequest(req ports.PlaybackRequest) (rate, channels int, err 
 	return req.SampleRate, req.Channels, nil
 }
 
+// negotiatedPlaybackInfo reports the device's client format; non-positive
+// device values fall back to the requested format before validation.
+func negotiatedPlaybackInfo(actualRate, actualChannels, requestedRate, requestedChannels int) (ports.PlaybackInfo, error) {
+	info := ports.PlaybackInfo{SampleRate: actualRate, Channels: actualChannels}
+	if info.SampleRate <= 0 {
+		info.SampleRate = requestedRate
+	}
+	if info.Channels <= 0 {
+		info.Channels = requestedChannels
+	}
+	if err := validateDeviceFormat(info.SampleRate, info.Channels); err != nil {
+		return ports.PlaybackInfo{}, err
+	}
+	return info, nil
+}
+
 func validateDeviceFormat(rate, channels int) error {
 	if rate < minSampleRate || rate > maxSampleRate {
 		return fmt.Errorf(
@@ -272,8 +288,9 @@ func (s *captureStream) Close() error {
 	return errors.Join(errs...)
 }
 
-// OpenPlayback opens the default playback device in shared mode. Samples are
-// interleaved float32 at the requested format.
+// OpenPlayback opens the default playback device in shared mode at the
+// requested format. If the backend negotiates a different client format, the
+// stream reports it from Info and Write expects samples in that format.
 func (a *Adapter) OpenPlayback(ctx context.Context, req ports.PlaybackRequest) (ports.PlaybackStream, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -288,7 +305,9 @@ func (a *Adapter) OpenPlayback(ctx context.Context, req ports.PlaybackRequest) (
 		return nil, fmt.Errorf("malgo: init context: %w", err)
 	}
 
-	queue := newSampleQueue(playbackQueueCapacity(rate, channels))
+	// The callback starts only after dev.Start(); the queue is published here
+	// with the negotiated format before starting the device.
+	var queuePtr atomic.Pointer[sampleQueue]
 	var scratch []float32
 
 	callbacks := ma.DeviceCallbacks{
@@ -301,7 +320,11 @@ func (a *Adapter) OpenPlayback(ctx context.Context, req ports.PlaybackRequest) (
 				scratch = make([]float32, sampleCount)
 			}
 			dst := scratch[:sampleCount]
-			queue.read(dst)
+			if queue := queuePtr.Load(); queue != nil {
+				queue.read(dst)
+			} else {
+				clear(dst)
+			}
 			for i, sample := range dst {
 				binary.NativeEndian.PutUint32(output[i*4:], math.Float32bits(sample))
 			}
@@ -315,7 +338,23 @@ func (a *Adapter) OpenPlayback(ctx context.Context, req ports.PlaybackRequest) (
 		return nil, fmt.Errorf("malgo: init playback device: %w", err)
 	}
 
+	info, err := negotiatedPlaybackInfo(
+		int(dev.SampleRate()),
+		int(dev.PlaybackChannels()),
+		rate,
+		channels,
+	)
+	if err != nil {
+		dev.Uninit()
+		_ = mctx.Uninit()
+		mctx.Free()
+		return nil, fmt.Errorf("malgo: negotiated playback format: %w", err)
+	}
+	queue := newSampleQueue(playbackQueueCapacity(info.SampleRate, info.Channels))
+	queuePtr.Store(queue)
+
 	stream := &playbackStream{
+		info:  info,
 		queue: queue,
 		ctx:   mctx,
 		dev:   dev,
@@ -340,6 +379,7 @@ type playbackStream struct {
 	mu     sync.Mutex
 	closed bool
 
+	info  ports.PlaybackInfo
 	queue *sampleQueue
 	ctx   *ma.AllocatedContext
 	dev   *ma.Device
@@ -348,6 +388,8 @@ type playbackStream struct {
 }
 
 var _ ports.PlaybackStream = (*playbackStream)(nil)
+
+func (s *playbackStream) Info() ports.PlaybackInfo { return s.info }
 
 func (s *playbackStream) Write(ctx context.Context, samples []float32) error {
 	if err := ctx.Err(); err != nil {

@@ -135,14 +135,19 @@ tasks:
     preconditions:
       - sh: '[ "{{.INSTALL_SCOPE}}" = "user" ] || [ "{{.INSTALL_SCOPE}}" = "machine" ]'
         msg: "INSTALL_SCOPE must be 'user' or 'machine', got '{{.INSTALL_SCOPE}}'"
+      - sh: '[ -f "{{.ROOT_DIR}}/third_party/onnxruntime/win-x64/onnxruntime.dll" ]'
+        msg: |
+          onnxruntime.dll is missing: third_party/onnxruntime/win-x64/onnxruntime.dll
+          The NSIS installer must ship it next to {{.APP_NAME}}.exe (voice needs it).
+          Run: wails3 task fetch:onnxruntime, then retry packaging.
     cmds:
       # Create the Microsoft WebView2 bootstrapper if it doesn't exist
       - wails3 generate webview2bootstrapper -dir "{{.ROOT_DIR}}/build/windows/nsis"
       - |
         {{if eq OS "windows"}}
-        makensis {{if eq .INSTALL_SCOPE "user"}}-DWAILS_INSTALL_SCOPE=user -DREQUEST_EXECUTION_LEVEL=user {{end}}-DARG_WAILS_{{.ARG_FLAG}}_BINARY="{{.ROOT_DIR}}\{{.BIN_DIR}}\{{.APP_NAME}}.exe" project.nsi
+        makensis {{if eq .INSTALL_SCOPE "user"}}-DWAILS_INSTALL_SCOPE=user -DREQUEST_EXECUTION_LEVEL=user {{end}}-DARG_WAILS_{{.ARG_FLAG}}_BINARY="{{.ROOT_DIR}}\{{.BIN_DIR}}\{{.APP_NAME}}.exe" -DWAILS_ONNXRUNTIME_DLL="{{.ROOT_DIR}}\{{.BIN_DIR}}\onnxruntime.dll" project.nsi
         {{else}}
-        makensis {{if eq .INSTALL_SCOPE "user"}}-DWAILS_INSTALL_SCOPE=user -DREQUEST_EXECUTION_LEVEL=user {{end}}-DARG_WAILS_{{.ARG_FLAG}}_BINARY="{{.ROOT_DIR}}/{{.BIN_DIR}}/{{.APP_NAME}}.exe" project.nsi
+        makensis {{if eq .INSTALL_SCOPE "user"}}-DWAILS_INSTALL_SCOPE=user -DREQUEST_EXECUTION_LEVEL=user {{end}}-DARG_WAILS_{{.ARG_FLAG}}_BINARY="{{.ROOT_DIR}}/{{.BIN_DIR}}/{{.APP_NAME}}.exe" -DWAILS_ONNXRUNTIME_DLL="{{.ROOT_DIR}}/{{.BIN_DIR}}/onnxruntime.dll" project.nsi
         {{end}}
     vars:
       ARCH: '{{.ARCH | default ARCH}}'
@@ -153,17 +158,32 @@ tasks:
     summary: Creates an MSIX package
     deps:
       - task: build
+    preconditions:
+      - sh: '[ -f "{{.ROOT_DIR}}/third_party/onnxruntime/win-x64/onnxruntime.dll" ]'
+        msg: |
+          onnxruntime.dll is missing: third_party/onnxruntime/win-x64/onnxruntime.dll
+          The MSIX package must ship it next to {{.APP_NAME}}.exe (voice needs it).
+          Run: wails3 task fetch:onnxruntime, then retry packaging.
     cmds:
-      - |-
+      # wails3 tool msix cannot add extra files, so pack unsigned, inject the
+      # DLL with MakeAppx (add-package-file.ps1), then sign if requested.
+      - |
+        set -e
         wails3 tool msix \
           --config "{{.ROOT_DIR}}/build/config.yml" \
           --name "{{.APP_NAME}}.exe" \
           --executable "{{.ROOT_DIR}}/{{.BIN_DIR}}/{{.APP_NAME}}.exe" \
           --arch "{{.ARCH}}" \
-          --out "{{.ROOT_DIR}}/{{.BIN_DIR}}/{{.APP_NAME}}-{{.ARCH}}.msix" \
-          {{if .CERT_PATH}}--cert "{{.CERT_PATH}}"{{end}} \
+          --out "{{.ROOT_DIR}}/{{.BIN_DIR}}/{{.APP_NAME}}-{{.ARCH}}-unsigned.msix" \
           {{if .PUBLISHER}}--publisher "{{.PUBLISHER}}"{{end}} \
           {{if eq .USE_MSIX_TOOL "true"}}--use-msix-tool{{else}}--use-makeappx{{end}}
+        powershell -NoProfile -ExecutionPolicy Bypass -File "{{.ROOT_DIR}}/build/windows/msix/add-package-file.ps1" \
+          -Package "{{.ROOT_DIR}}/{{.BIN_DIR}}/{{.APP_NAME}}-{{.ARCH}}-unsigned.msix" \
+          -Output "{{.ROOT_DIR}}/{{.BIN_DIR}}/{{.APP_NAME}}-{{.ARCH}}.msix" \
+          -File "{{.ROOT_DIR}}/{{.BIN_DIR}}/onnxruntime.dll" \
+          -Name "onnxruntime.dll" \
+          -RemoveInput
+        {{if .CERT_PATH}}wails3 tool sign --input "{{.ROOT_DIR}}/{{.BIN_DIR}}/{{.APP_NAME}}-{{.ARCH}}.msix" --certificate "{{.CERT_PATH}}"{{end}}
     vars:
       ARCH: '{{.ARCH | default ARCH}}'
       CERT_PATH: '{{.CERT_PATH | default ""}}'

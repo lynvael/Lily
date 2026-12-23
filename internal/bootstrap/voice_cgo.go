@@ -82,6 +82,7 @@ func newVoiceBackend(ctx context.Context, deps voiceDependencies) (ui.VoiceBacke
 		VAD:           vadFactory,
 		AudioInput:    audio,
 		AudioOutput:   audio,
+		Spool:         deps.spool,
 	}, opts...)
 	if err != nil {
 		_ = sileroonnx.CloseEnvironment()

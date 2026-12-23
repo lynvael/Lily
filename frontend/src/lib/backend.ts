@@ -12,7 +12,6 @@
 //   voice.state, voice.transcript, voice.interruption.
 
 import { createWailsBackend, wailsBindingsAvailable } from "./wailsBackend";
-import { mockBackend } from "./mockBackend";
 
 export type MessageRole = "user" | "assistant" | "system";
 
@@ -195,19 +194,34 @@ export interface Backend {
 }
 
 let instance: Backend | null = null;
+let initPromise: Promise<Backend> | null = null;
 
 /**
- * Single point of backend selection.
+ * Single point of backend selection; runs once at startup before the app
+ * renders (main.tsx). The mock is a dynamic import behind a statically
+ * replaced condition, so it is excluded from the production bundle.
  *
- * - bindings are generated and VITE_BACKEND is not mock → Wails backend;
- * - otherwise → in-memory mock (browser development without Go).
+ * - VITE_BACKEND=wails without bindings → error with a hint;
+ * - VITE_BACKEND is not mock and bindings are generated → Wails backend;
+ * - VITE_BACKEND=mock or dev server (DEV) → in-memory mock;
+ * - production without bindings → error with a hint.
  */
+export function initBackend(): Promise<Backend> {
+  initPromise ??= createBackend().then((backend) => {
+    instance = backend;
+    return backend;
+  });
+  return initPromise;
+}
+
 export function getBackend(): Backend {
-  instance ??= createBackend();
+  if (!instance) {
+    throw new Error("Backend is not initialized: await initBackend() before getBackend()");
+  }
   return instance;
 }
 
-function createBackend(): Backend {
+async function createBackend(): Promise<Backend> {
   const forced = import.meta.env.VITE_BACKEND;
 
   if (forced === "wails" && !wailsBindingsAvailable()) {
@@ -218,5 +232,11 @@ function createBackend(): Backend {
   if (forced !== "mock" && wailsBindingsAvailable()) {
     return createWailsBackend();
   }
-  return mockBackend;
+  if (import.meta.env.DEV || forced === "mock") {
+    const { mockBackend } = await import("./mockBackend");
+    return mockBackend;
+  }
+  throw new Error(
+    "Wails bindings are not generated: run `wails3 generate bindings` (or set VITE_BACKEND=mock)",
+  );
 }

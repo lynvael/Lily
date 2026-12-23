@@ -21,8 +21,9 @@ documentation (`docs/`), `config.example.json`, `.env.example`, CI and tool conf
 1. We use DDD and OOP; functional style — where it removes boilerplate.
    Example: Functional Options for constructors/configuration is better than OOP boilerplate.
 2. Comments do NOT retell the code. Comments are short and only where the code is complex or non-obvious.
-3. Go tests are table-driven, we use testify and testcontainers (integration — under the build tag
-   `integration`; details in [docs/standards/testing.md](docs/standards/testing.md)).
+3. Go tests are table-driven, we use testify; `testcontainers` is planned for future integration tests
+   under the build tag `integration` (no integration tests yet; details in
+   [docs/standards/testing.md](docs/standards/testing.md)).
 4. The domain does not depend on infrastructure; import rules — [docs/architecture/contexts.md](docs/architecture/contexts.md).
 5. New dependencies — deliberately, via [docs/standards/libraries.md](docs/standards/libraries.md).
 6. Architectural decisions with trade-offs are recorded as short ADRs in [docs/decisions/](docs/decisions/).
@@ -35,7 +36,7 @@ documentation (`docs/`), `config.example.json`, `.env.example`, CI and tool conf
   [engines](docs/architecture/engines.md), [audio-pipeline](docs/architecture/audio-pipeline.md),
   [persistence](docs/architecture/persistence.md), [project-structure](docs/architecture/project-structure.md)
 - Features: [vision](docs/features/vision.md) (future, not MVP)
-- Integrations: [opencode](docs/integrations/opencode.md), [discord](docs/integrations/discord.md)
+- Integrations (planned): [opencode](docs/integrations/opencode.md), [discord](docs/integrations/discord.md)
 - Standards: [libraries](docs/standards/libraries.md), [testing](docs/standards/testing.md),
   [frontend](docs/standards/frontend.md), [ui-ux](docs/design/ui-ux.md)
 - Decisions: [ADR-0001 Wails v3](docs/decisions/0001-wails-v3.md),
@@ -44,8 +45,9 @@ documentation (`docs/`), `config.example.json`, `.env.example`, CI and tool conf
   [ADR-0004 Silero VAD](docs/decisions/0004-audio-vad-onnx.md),
   [ADR-0005 cgo audio build](docs/decisions/0005-cgo-audio-build.md),
   [ADR-0006 app tools](docs/decisions/0006-app-tools.md),
-  [ADR-0007 barge-in arbiter](docs/decisions/0007-barge-in-arbiter.md) — all Accepted
-- Product decisions: [product-decisions](docs/product-decisions.md) — 13 owner decisions
+  [ADR-0007 barge-in arbiter](docs/decisions/0007-barge-in-arbiter.md),
+  [ADR-0008 voice playback and event spool](docs/decisions/0008-voice-playback-and-event-spool.md) — all Accepted
+- Product decisions: [product-decisions](docs/product-decisions.md) — 15 owner decisions
 
 Full index with descriptions and statuses: [docs/README.md](docs/README.md).
 
@@ -56,6 +58,8 @@ go build ./...        # build
 go test ./...         # tests
 go test -race ./...   # tests with race detector
 golangci-lint run     # linters (config: .golangci.yml)
+cd frontend && npm run build   # tsc + vite build
+cd frontend && npm run lint    # eslint (flat config)
 ```
 
 Frontend bindings are generated with `wails3 generate bindings ./...` (the `generate:bindings` task in the Taskfile);
@@ -63,7 +67,7 @@ before the first run or UI build a frontend build is needed (`wails3 dev` or `wa
 work on a clean clone — the empty `frontend/dist/.gitkeep` keeps `embed` happy.
 
 CI: [.github/workflows/ci.yml](.github/workflows/ci.yml) — two Windows jobs per [ADR-0005](docs/decisions/0005-cgo-audio-build.md):
-`windows-nocgo` (`CGO_ENABLED=0`: lint, build, `go test` without `-race`) and `windows-cgo` (MinGW-w64 —
-the image's `C:\mingw64\bin`, falling back to MSYS2 `ucrt64`/`mingw64` — ONNX Runtime 1.31.1 zip + cache,
-`CGO_ENABLED=1`, `go test -race ./...`, build, lint with cgo). A Linux job with `go test -race` will return
-when we move to Linux.
+`windows-nocgo` (`CGO_ENABLED=0`: bindings, frontend build and `npm run lint`, Go lint, build, `go test` without `-race`)
+and `windows-cgo` (MinGW-w64 — the image's `C:\mingw64\bin`, falling back to MSYS2 `ucrt64`/`mingw64` —
+ONNX Runtime 1.31.1 zip + cache, `CGO_ENABLED=1`, `go test -race ./...`, build, lint with cgo). A Linux job
+with `go test -race` will return when we move to Linux.

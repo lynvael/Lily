@@ -32,8 +32,9 @@ type voiceDependencies struct {
 	buildDeps     engines.BuildDeps
 	chatModels    convports.ChatModelFactory
 	settings      *settingsapp.Service
-	conversations voiceapp.Conversations
+	conversations voiceports.Dialogue
 	emitter       ui.EventEmitter
+	spool         voiceports.EventSpool
 }
 
 var (

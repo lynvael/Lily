@@ -293,13 +293,15 @@ func (c *Conversation) CompleteAssistantReply(id MessageID, now time.Time) error
 	return nil
 }
 
+// FailAssistantReply fails an active reply (pending or streaming) and records
+// the reason in the event.
 func (c *Conversation) FailAssistantReply(id MessageID, reason string, now time.Time) error {
 	msg, err := c.message(id)
 	if err != nil {
 		return err
 	}
-	if msg.status != MessageStreaming {
-		return fmt.Errorf("%w: message %s in state %q, expected streaming", ErrInvalidMessageState, id, msg.status)
+	if msg.status != MessagePending && msg.status != MessageStreaming {
+		return fmt.Errorf("%w: message %s in state %q, expected pending or streaming", ErrInvalidMessageState, id, msg.status)
 	}
 	msg.status = MessageFailed
 	msg.updatedAt = now

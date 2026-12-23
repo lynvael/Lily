@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -14,33 +15,30 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lynvael/Lily/internal/audio"
-	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
-	convports "github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/voice/domain"
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
 func TestSwitchConversationWhileReplyActive(t *testing.T) {
 	env := newTestEnv(t)
-	second, err := env.convSvc.CreateConversation(context.Background(), "Second")
-	require.NoError(t, err)
+	second := env.dialogue.createConversation("Second")
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "next").fn)
 	release := make(chan struct{})
 	env.start()
 	env.enableMic()
 
 	mark := env.stateMark()
-	env.chat.addBlockingReply(release, "First.")
+	env.dialogue.addBlockingReply(release, "First.")
 	env.feedSegment(8)
 	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
-	env.waitFor("first chat stream", func() bool { return len(env.chat.requestSnapshot()) == 1 })
-	env.chat.addReply("Second.")
+	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
+	env.dialogue.addReply("Second.")
 	resets := env.vadFactory.resetCount()
 
 	markSwitch := env.stateMark()
-	require.NoError(t, env.svc.EnableMic(context.Background(), string(second.ID())))
+	require.NoError(t, env.svc.EnableMic(context.Background(), second))
 	switched := env.waitStateAfter(markSwitch, domain.VoiceSpeaking, "")
-	require.Equal(t, string(second.ID()), switched.ConversationID)
+	require.Equal(t, second, switched.ConversationID)
 	require.True(t, switched.MicEnabled)
 	require.Equal(t, 1, env.input.openCount())
 	require.Greater(t, env.vadFactory.resetCount(), resets)
@@ -52,41 +50,41 @@ func TestSwitchConversationWhileReplyActive(t *testing.T) {
 			return false
 		}
 		ev, ok := env.sink.lastState()
-		return ok && ev.State == domain.VoiceListening && ev.ConversationID == string(second.ID())
+		return ok && ev.State == domain.VoiceListening && ev.ConversationID == second
 	})
 	originMessages := env.messages(env.convID)
-	require.Equal(t, convdomain.MessageCompleted, originMessages[1].Status())
+	require.Equal(t, statusCompleted, originMessages[1].Status)
 
 	mark2 := env.stateMark()
 	env.feedSegment(8)
 	env.waitFor("second turn uses switched conversation", func() bool {
-		messages := env.messages(second.ID())
+		messages := env.messages(second)
 		if len(messages) != 2 {
 			return false
 		}
 		ev, ok := env.sink.lastState()
-		return ok && ev.State == domain.VoiceListening && ev.Error == "" && ev.ConversationID == string(second.ID())
+		return ok && ev.State == domain.VoiceListening && ev.Error == "" && ev.ConversationID == second
 	})
-	require.Equal(t, []string{"user:next", "assistant:Second."}, messageRolesTexts(env.messages(second.ID())))
+	require.Equal(t, []string{"user:next", "assistant:Second."}, messageRolesTexts(env.messages(second)))
 	require.NotNil(t, env.statesAfter(mark2))
 	transcripts := env.sink.transcriptsSnapshot()
 	require.Equal(t, []VoiceTranscriptEvent{
 		{ConversationID: string(env.convID), Text: "hello"},
-		{ConversationID: string(second.ID()), Text: "next"},
+		{ConversationID: second, Text: "next"},
 	}, transcripts)
 }
 
 func TestConversationCreatedSwitchesTarget(t *testing.T) {
 	env := newTestEnv(t)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "follow up").fn)
-	env.chat.addToolCallThenReply(`{"title":"Fresh topic"}`, "Tool done.")
-	env.chat.addReply("Next.")
+	env.dialogue.addToolCallThenReply(`{"title":"Fresh topic"}`, "Tool done.")
+	env.dialogue.addReply("Next.")
 	env.start()
 	env.enableMic()
 
 	mark := env.stateMark()
 	env.feedSegment(8)
-	var newConvID convdomain.ConversationID
+	var newConvID string
 	env.waitFor("reply done and target switched", func() bool {
 		messages := env.messages(env.convID)
 		if len(messages) != 2 {
@@ -99,36 +97,29 @@ func TestConversationCreatedSwitchesTarget(t *testing.T) {
 		if ev.ConversationID == "" || ev.ConversationID == string(env.convID) {
 			return false
 		}
-		newConvID = convdomain.ConversationID(ev.ConversationID)
+		newConvID = ev.ConversationID
 		return true
 	})
 	require.Equal(t, []string{"user:hello", "assistant:Tool done."}, messageRolesTexts(env.messages(env.convID)))
 
 	created := env.sink.createdConvsSnapshot()
 	require.Equal(t, []VoiceConversationCreatedEvent{{
-		ConversationID: string(newConvID),
+		ConversationID: newConvID,
 		Title:          "Fresh topic",
 	}}, created)
 
 	foundSwitch := false
 	for _, ev := range env.statesAfter(mark) {
-		if ev.ConversationID == string(newConvID) {
+		if ev.ConversationID == newConvID {
 			foundSwitch = true
 			break
 		}
 	}
 	require.True(t, foundSwitch, "voice.state must be emitted with the new conversationId")
 
-	summaries, err := env.convSvc.ListConversations(context.Background())
-	require.NoError(t, err)
-	foundTitle := false
-	for _, summary := range summaries {
-		if summary.ID == newConvID {
-			require.Equal(t, "Fresh topic", summary.Title)
-			foundTitle = true
-		}
-	}
-	require.True(t, foundTitle)
+	title, ok := env.dialogue.conversationTitle(newConvID)
+	require.True(t, ok)
+	require.Equal(t, "Fresh topic", title)
 
 	mark2 := env.stateMark()
 	env.feedSegment(8)
@@ -138,60 +129,80 @@ func TestConversationCreatedSwitchesTarget(t *testing.T) {
 			return false
 		}
 		ev, ok := env.sink.lastState()
-		return ok && ev.State == domain.VoiceListening && ev.Error == "" && ev.ConversationID == string(newConvID)
+		return ok && ev.State == domain.VoiceListening && ev.Error == "" && ev.ConversationID == newConvID
 	})
 	require.NotNil(t, env.statesAfter(mark2))
 	require.Equal(t, []string{"user:follow up", "assistant:Next."}, messageRolesTexts(env.messages(newConvID)))
 	transcripts := env.sink.transcriptsSnapshot()
 	require.Len(t, transcripts, 2)
 	require.Equal(t, VoiceTranscriptEvent{ConversationID: string(env.convID), Text: "hello"}, transcripts[0])
-	require.Equal(t, VoiceTranscriptEvent{ConversationID: string(newConvID), Text: "follow up"}, transcripts[1])
+	require.Equal(t, VoiceTranscriptEvent{ConversationID: newConvID, Text: "follow up"}, transcripts[1])
 }
 
-type countingChatStream struct {
-	ctx       context.Context
-	chunks    []convports.ChatChunk
-	mu        sync.Mutex
-	idx       int
-	recvCalls int
-	closed    chan struct{}
-	closeOnce sync.Once
+type countingDialogueStream struct {
+	events chan ports.DialogueEvent
+	closed chan struct{}
+	once   sync.Once
+	mu     sync.Mutex
+	sent   int
 }
 
-func (s *countingChatStream) Recv() (convports.ChatChunk, error) {
-	if err := s.ctx.Err(); err != nil {
-		return convports.ChatChunk{}, err
+func newCountingDialogueStream(phrases int) *countingDialogueStream {
+	stream := &countingDialogueStream{
+		events: make(chan ports.DialogueEvent, 4),
+		closed: make(chan struct{}),
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.recvCalls++
-	if s.idx < len(s.chunks) {
-		chunk := s.chunks[s.idx]
-		s.idx++
-		return chunk, nil
-	}
-	return convports.ChatChunk{}, io.EOF
+	go func() {
+		defer close(stream.events)
+		send := func(ev ports.DialogueEvent) bool {
+			select {
+			case stream.events <- ev:
+				stream.mu.Lock()
+				stream.sent++
+				stream.mu.Unlock()
+				return true
+			case <-stream.closed:
+				return false
+			}
+		}
+		if !send(ports.DialogueEvent{Kind: ports.DialogueStarted, MessageID: "msg_1"}) {
+			return
+		}
+		var full strings.Builder
+		for i := 1; i <= phrases; i++ {
+			delta := "P" + itoa(i) + ". "
+			full.WriteString(delta)
+			if !send(ports.DialogueEvent{Kind: ports.DialogueDelta, MessageID: "msg_1", Delta: delta}) {
+				return
+			}
+		}
+		send(ports.DialogueEvent{Kind: ports.DialogueDone, MessageID: "msg_1", Text: full.String()})
+	}()
+	return stream
 }
 
-func (s *countingChatStream) Close() error {
-	s.closeOnce.Do(func() { close(s.closed) })
+func (s *countingDialogueStream) Recv() (ports.DialogueEvent, error) {
+	ev, ok := <-s.events
+	if !ok {
+		return ports.DialogueEvent{}, io.EOF
+	}
+	return ev, nil
+}
+
+func (s *countingDialogueStream) Close() error {
+	s.once.Do(func() { close(s.closed) })
 	return nil
 }
 
-func (s *countingChatStream) calls() int {
+func (s *countingDialogueStream) calls() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.recvCalls
+	return s.sent
 }
 
 func TestPhraseQueueBackpressure(t *testing.T) {
 	env := newTestEnv(t)
 	const phrases = 20
-	chunks := make([]convports.ChatChunk, 0, phrases)
-	for i := 1; i <= phrases; i++ {
-		chunks = append(chunks, convports.ChatChunk{TextDelta: "P" + itoa(i) + ". "})
-	}
-	chunks = append(chunks, convports.ChatChunk{FinishReason: convports.FinishStop})
 	gate := make(chan struct{})
 	env.ttsFactory.setSynthFn(func(ctx context.Context, _ ports.SynthesizeRequest) (ports.AudioClip, error) {
 		select {
@@ -201,30 +212,24 @@ func TestPhraseQueueBackpressure(t *testing.T) {
 		}
 		return ports.AudioClip{Samples: []float32{0.25, -0.25}, SampleRate: 24000, Channels: 1}, nil
 	})
-	streamCh := make(chan *countingChatStream, 1)
-	env.chat.addScript(func(ctx context.Context, _ convports.ChatRequest) (convports.ChatStream, error) {
-		stream := &countingChatStream{ctx: ctx, chunks: chunks, closed: make(chan struct{})}
-		streamCh <- stream
-		return stream, nil
-	})
+	counted := newCountingDialogueStream(phrases)
+	env.conversations = &hookDialogue{
+		base: env.dialogue,
+		sendFn: func(context.Context, string, string, string) (ports.DialogueStream, error) {
+			return counted, nil
+		},
+	}
 	env.start(WithPhraseQueueCapacity(1))
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
-	var counted *countingChatStream
-	select {
-	case counted = <-streamCh:
-	case <-time.After(2 * time.Second):
-		t.Fatal("chat stream was not opened")
-	}
 	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
 	env.waitFor("first synthesis started", func() bool {
 		return len(env.ttsFactory.requestsSnapshot()) == 1
 	})
 	time.Sleep(50 * time.Millisecond)
 	require.Len(t, env.ttsFactory.requestsSnapshot(), 1, "synthesis is sequential and blocked")
-	require.NotNil(t, counted)
-	require.Less(t, counted.calls(), phrases+1, "ReplyStream reading must pause under backpressure")
+	require.Less(t, counted.calls(), phrases+1, "reply stream reading must pause under backpressure")
 	require.Equal(t, 0, env.output.openCount(), "playback opens only after the first successful synthesis")
 
 	close(gate)
@@ -332,7 +337,7 @@ func TestInitialVolumeAndLiveSetVolume(t *testing.T) {
 		env := newTestEnv(t)
 		env.prefs.setVolume(0.25)
 		release := make(chan struct{})
-		env.chat.addBlockingReply(release, "Hello.")
+		env.dialogue.addBlockingReply(release, "Hello.")
 		env.start()
 		require.Equal(t, 0.25, env.svc.GetVoiceStatus().Volume)
 		env.enableMic()
@@ -374,7 +379,7 @@ func TestInitialVolumeAndLiveSetVolume(t *testing.T) {
 	t.Run("initial volume option overrides preference", func(t *testing.T) {
 		env := newTestEnv(t)
 		env.prefs.setVolume(0.2)
-		env.chat.addReply("Hello.")
+		env.dialogue.addReply("Hello.")
 		env.start(WithInitialVolume(0.7))
 		require.Equal(t, 0.7, env.svc.GetVoiceStatus().Volume)
 		env.enableMic()
@@ -409,9 +414,9 @@ func TestTTSVoiceMapping(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setTTSVoice("nova")
 	env.sttFactory.setTranscribeFn(newTranscriptScript("one", "two", "three").fn)
-	env.chat.addReply("Reply one.")
-	env.chat.addReply("Reply two.")
-	env.chat.addReply("Reply three.")
+	env.dialogue.addReply("Reply one.")
+	env.dialogue.addReply("Reply two.")
+	env.dialogue.addReply("Reply three.")
 	env.start()
 	env.enableMic()
 
@@ -451,7 +456,7 @@ func TestStopTearsDownActiveTurn(t *testing.T) {
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello").fn)
 	release := make(chan struct{})
 	defer close(release)
-	env.chat.addBlockingReply(release, "Hello.")
+	env.dialogue.addBlockingReply(release, "Hello.")
 	env.start()
 	env.enableMic()
 	mark := env.stateMark()
@@ -488,7 +493,7 @@ func TestRepeatedCyclesNoGoroutineLeak(t *testing.T) {
 		return ports.Transcript{Text: "hello"}, nil
 	})
 	for range 3 {
-		env.chat.addReply("Reply.")
+		env.dialogue.addReply("Reply.")
 	}
 	env.start()
 	for i := range 3 {

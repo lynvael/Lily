@@ -176,6 +176,25 @@ func TestConversationMessageFlow(t *testing.T) {
 		require.Equal(t, "provider down", failed.Reason)
 	})
 
+	t.Run("fail from pending frees the generation slot", func(t *testing.T) {
+		conv := newTestConversation(t)
+		replyID := mustMessageID(t)
+		_, err := conv.BeginAssistantReply(replyID, testNow)
+		require.NoError(t, err)
+		require.NoError(t, conv.FailAssistantReply(replyID, "interrupted by restart", testNow))
+		require.Equal(t, domain.MessageFailed, conv.Messages()[0].Status())
+
+		events := conv.PullEvents()
+		failed, ok := events[len(events)-1].(domain.AssistantReplyFailed)
+		require.True(t, ok)
+		require.Equal(t, "interrupted by restart", failed.Reason)
+
+		require.ErrorIs(t, conv.FailAssistantReply(replyID, "again", testNow), domain.ErrInvalidMessageState)
+		require.ErrorIs(t, conv.CancelAssistantReply(replyID, testNow), domain.ErrInvalidMessageState)
+		_, err = conv.BeginAssistantReply(mustMessageID(t), testNow)
+		require.NoError(t, err)
+	})
+
 	t.Run("cancel from pending and streaming", func(t *testing.T) {
 		conv := newTestConversation(t)
 		replyID := mustMessageID(t)

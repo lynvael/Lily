@@ -129,7 +129,7 @@ func (c *Conversation) PullEvents() []Event
 - `BeginAssistantReply` creates an assistant message in `MessagePending` and records `AssistantReplyStarted`; `StartAssistantStreaming` moves `pending` → `streaming` with no domain event (a technical transition, allowed only from `pending`, otherwise `ErrInvalidMessageState`).
 - `AppendAssistantDelta` is allowed only for a message in `MessageStreaming` and a non-empty delta; an empty delta is ignored; text accumulates.
 - `CompleteAssistantReply` moves `streaming` → `completed` and records `AssistantReplyCompleted`; an empty final text is allowed (the model returned an empty reply), but `CompleteAssistantReply`/`FailAssistantReply`/`CancelAssistantReply` from `completed` are forbidden (`ErrInvalidMessageState`).
-- `FailAssistantReply` (`streaming` → `failed`) stores the reason in the event; `CancelAssistantReply` (`pending`/`streaming` → `cancelled`). Repeating the same transition is forbidden with a state error.
+- `FailAssistantReply` (`pending` or `streaming` → `failed`) stores the reason in the event; `CancelAssistantReply` (`pending`/`streaming` → `cancelled`). Repeating the same transition is forbidden with a state error. `conversation/app.RecoverInterruptedGenerations` uses `FailAssistantReply` at startup: after migrations and before services/UI it marks assistant replies left `pending`/`streaming` by a previous process as `failed` with reason `"interrupted by restart"` (a list failure is returned as an error; a corrupt/unsaveable conversation is logged and skipped).
 - Any change updates `updatedAt`; the message history is not reordered.
 - `Messages()` and `Message(id)` return copies so that external code cannot mutate the aggregate.
 
@@ -141,7 +141,7 @@ Assistant message status transitions:
 | `pending` | `StartAssistantStreaming` | `streaming` | — |
 | `streaming` | `AppendAssistantDelta` | `streaming` | — |
 | `streaming` | `CompleteAssistantReply` | `completed` | `AssistantReplyCompleted` |
-| `streaming` | `FailAssistantReply` | `failed` | `AssistantReplyFailed` |
+| `pending`, `streaming` | `FailAssistantReply` | `failed` | `AssistantReplyFailed` |
 | `pending`, `streaming` | `CancelAssistantReply` | `cancelled` | `AssistantReplyCancelled` |
 
 A user message is created immediately in `completed`; `pending`/`streaming` occur only on assistant messages. Messages in `failed`/`cancelled`/`completed` never change again. `RoleTool` messages and assistant tool-call requests are transient in `conversation/app` during a single turn (provider protocol only) and are never stored in the `Conversation` aggregate; the tool loop, `AppTool` registry and `create_conversation` events are described in [ports.md](ports.md) and [ADR-0006](../decisions/0006-app-tools.md).
@@ -240,8 +240,9 @@ func (s *Settings) PullEvents() []Event
 ```
 
 **Invariants**
-- `NewSettings` creates empty settings (`defaultModel.LLMProfile == ""`, STT/TTS profiles not selected, `playbackVolume == 1.0`, `ttsVoice == ""`, `bargeIn == false`).
-- `UpdateDefaultModel` validates `ModelProfile` (`ErrInvalidModelProfile` on an empty `LLMProfile`, `ErrInvalidGenerationParams` on invalid sampling parameters); the existence of the LLM profile is checked by the application layer (`settings/app` via `ProfileLookup`).
+- `NewSettings` creates empty settings (`defaultModel.LLMProfile == ""`, `defaultModel.Params` materialized from `conversation/domain.DefaultGenerationParams()`, STT/TTS profiles not selected, `playbackVolume == 1.0`, `ttsVoice == ""`, `bargeIn == false`).
+- `RestoreSettings`: for an empty `LLMProfile` with zero-valued params (older settings files) it materializes `DefaultGenerationParams()`; non-zero params or a non-empty profile are validated. `settings/app` changes are applied to a value copy and committed (saved) before publishing; a save failure leaves the service state unchanged.
+- `UpdateDefaultModel` validates `ModelProfile` (`ErrInvalidModelProfile` on an empty `LLMProfile`, `ErrInvalidGenerationParams` on invalid sampling parameters); the existence of the LLM profile is checked by the application layer (`settings/app` via `ProfileLookup`). `settings/app` exposes the partial update `UpdateDefaultModelPatch(DefaultModelPatch{LLMProfile, SystemPrompt, Params GenerationParamsPatch})`: the merge starts from `conversation/domain.DefaultGenerationParams()`, a nil patch field takes the default, an explicit zero is preserved, and an explicit empty `Stop: []string{}` overrides the default; `ui.SettingsService` maps its DTO to that patch and owns no domain defaults.
 - `SelectSTTProfile`/`SelectTTSProfile` allow an empty ID (engine off/not selected); the existence of a non-empty ID is checked by the application layer against the configuration (`engines`), not by the aggregate.
 - `UpdatePlaybackVolume` accepts only a finite value in `[0,1]` (otherwise `ErrInvalidPlaybackVolume`); the scale is the same as `PlaybackStream.SetVolume` — the UI slider 0–100% maps to `[0,1]`. The volume applies to current playback immediately via `VoiceService.SetVolume`; the aggregate persists the value.
 - `UpdateTTSVoice` stores the trimmed free-form text (empty = engine/profile default); longer than 100 runes → `ErrInvalidTTSVoice`. There is no voice list from the provider in the MVP (free-text field in settings; later replaced by a list when a provider exposes one).
@@ -281,7 +282,7 @@ func NewTranscript(text, language string) (Transcript, error)
 
 ### Aggregate `VoiceSession`
 
-State of the voice loop. The aggregate does not hold a reference to the dialogue (`ConversationID`): `voice/app.Service.EnableMic(conversationID)` receives the ID of the currently open conversation from the UI, and `voice/app` keeps the `VoiceSessionID → ConversationID` mapping so that the domain does not depend on `conversation/domain` and the user sees voice turns as normal messages in that conversation. New conversations are created by the `create_conversation` app tool (text and voice; [ADR-0006](../decisions/0006-app-tools.md)); when `conversation.created`/`ReplyConversationCreated` arrives during a voice turn, `voice/app` switches the session target to the new `conversationId` (the current reply finishes in the origin conversation).
+State of the voice loop. The aggregate does not hold a reference to the dialogue (`ConversationID`): `voice/app.Service.EnableMic(conversationID)` receives the ID of the currently open conversation from the UI, and `voice/app` keeps the `VoiceSessionID → ConversationID` mapping so that the domain does not depend on `conversation/domain` and the user sees voice turns as normal messages in that conversation. `voice/app` reaches the conversation context only through `voice/ports.Dialogue` (the adapter over `conversation/app` lives in `internal/bootstrap/dialogue.go`); `internal/voice/**` imports no `internal/conversation/**` packages. New conversations are created by the `create_conversation` app tool (text and voice; [ADR-0006](../decisions/0006-app-tools.md)); when `conversation.created`/`DialogueConversationCreated` arrives during a voice turn, `voice/app` emits `VoiceConversationCreated` and switches the session target to the new `conversationId` (the current reply finishes in the origin conversation).
 
 ```go
 type VoiceState string
@@ -362,7 +363,7 @@ func (v *VoiceSession) PullEvents() []Event
 - `SpeakingFailed` is the failure of TTS/synthesis during `speaking`: `speaking → listening` (or `idle` if mic off) with the `SpeakingFailed` event; the error is reported to the UI and the turn is abandoned. `SpeakingFinished` is the normal end of playback; with `micEnabled=false` it goes to `idle`.
 - After `continue`/`retort`, when playback finishes (`SpeakingFinished` → `listening` if mic on) `voice/app` starts the queued utterance via `StartPendingTurn` (`listening → thinking`) with the directive passed as `SendMessageCommand.Directive`; if mic was turned off, the queue is cleared.
 - `bargeIn=false` (default) is the half-duplex fallback: frames during `speaking` are dropped while the capture stream stays open for the enabled mic. `bargeIn=true` enables `speaking → capturing` barge-in (`Interrupted`); AEC is not implemented (headphones-first, [ADR-0007](../decisions/0007-barge-in-arbiter.md)). Wake-word remains a future trigger for enabling a session and is absent in the MVP.
-- Audio is not stored at all: segments and clips live in bounded in-memory buffers; a temporary spool in the Temp folder when memory is short is an optional future mechanism ([audio-pipeline.md](audio-pipeline.md)).
+- Audio is not stored at all: segments and clips live in bounded in-memory buffers; a temporary **audio** spool in the Temp folder when memory is short is an optional future mechanism ([audio-pipeline.md](audio-pipeline.md)). Presentation events are separate: they can spill to SQLite `voice_event_spool` (see [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md)).
 - Domain errors (`voice/domain`): `ErrInvalidStateTransition`, `ErrInvalidVoiceState`, `ErrInvalidDecision`, `ErrInvalidSegment`, `ErrEmptyTranscript`; `VoiceState.Validate()` returns `ErrInvalidVoiceState` and `InterruptionDecision.Validate()` returns `ErrInvalidDecision`.
 
 ### Domain events (`voice/domain`)
@@ -373,7 +374,7 @@ func (v *VoiceSession) PullEvents() []Event
 
 The reference is OpenAI's voice mode. MVP: Mic on/off (`voice/app.Service.EnableMic(conversationID)`/`DisableMic` → `VoiceSession.EnableMic`/`DisableMic`), playback volume control (`playbackVolume` setting, applied via `VoiceService.SetVolume`), optional barge-in (`bargeIn` setting, default off = half-duplex fallback; headphones-first with optional arbiter) and free-text `ttsVoice`. Voice turns are ordinary messages in the conversation passed to `EnableMic`; the UI stays on the chat screen consuming `reply.*` events (voice/app publishes them through its EventSink → `internal/ui` with the same payloads as text turns), and `conversation.created` from the model's `create_conversation` tool selects the new conversation (including the voice session target). Mic off does not cancel the current reply/TTS/playback and does not end the session. UI event/contract details — [ports.md](ports.md) ("Voice service API"), [frontend.md](../standards/frontend.md). Target future feature: wake-word (an alternative trigger for enabling a session). Pipeline, interruption decisions and cancellation details — [audio-pipeline.md](audio-pipeline.md), [ADR-0007](../decisions/0007-barge-in-arbiter.md).
 
-## Context `integrations` (supporting)
+## Context `integrations` (supporting, planned — not implemented)
 
 ```go
 package domain
@@ -413,7 +414,7 @@ func (b *ChannelBinding) CreatedAt() time.Time
 func (b *ChannelBinding) PullEvents() []Event
 ```
 
-**Invariants**: `channel` is one of the known values, `externalRef` is non-empty after trim, `conversationID` is non-empty. The pair `(channel, externalRef)` is unique within the repository; a binding is immutable (rebinding = a new binding). Events: `ChannelBound`, `ChannelUnbound`. Storage — SQLite via `ChannelBindingRepository` (`adapters/persistence/sqlite`, [persistence.md](persistence.md)).
+**Invariants**: `channel` is one of the known values, `externalRef` is non-empty after trim, `conversationID` is non-empty. The pair `(channel, externalRef)` is unique within the repository; a binding is immutable (rebinding = a new binding). Events: `ChannelBound`, `ChannelUnbound`. Planned storage — SQLite via `ChannelBindingRepository` (`adapters/persistence/sqlite`, [persistence.md](persistence.md)); the table `channel_bindings` exists in migration 1, but this package and the repository are not created yet.
 
 ## Summary of invariants and transaction boundaries
 
@@ -422,6 +423,6 @@ func (b *ChannelBinding) PullEvents() []Event
 | `Conversation` | one dialogue | ≤ 1 active generation; valid message status transitions |
 | `VoiceSession` | one voice session | strict state machine (incl. `interrupting`/`arbitrating`); microphone flag never cancels reply/TTS/playback; segment only 16 kHz mono |
 | `Settings` | application settings | valid `ModelProfile`; selected profiles exist (checked in app); `playbackVolume` ∈ [0,1]; `ttsVoice` free text (trimmed, ≤100 runes); `bargeIn` bool (default false) |
-| `ChannelBinding` | one binding | uniqueness of `(channel, externalRef)`, immutability |
+| `ChannelBinding` (planned) | one binding | uniqueness of `(channel, externalRef)`, immutability |
 
 Repositories and ports — in [ports.md](ports.md); engine registration — in [engines.md](engines.md).

@@ -12,20 +12,21 @@ One DB file `lily.db` per application data directory; SQL in code and migrations
 | Data | Owner | Port | Where it lives |
 |---|---|---|---|
 | `Conversation`, `Message` | `conversation` | `conversation/ports.ConversationRepository` | SQLite: `conversations`, `messages` |
-| `ChannelBinding` | `integrations` | `integrations/ports.ChannelBindingRepository` | SQLite: `channel_bindings` |
+| `ChannelBinding` (planned) | `integrations` (planned) | `integrations/ports.ChannelBindingRepository` (planned) | SQLite table `channel_bindings` exists in migration 1; repository/domain not implemented yet |
 | `Settings`, `ModelProfile`, `GenerationParams` | `settings` | `settings/ports.SettingsStore` | JSON `adapters/settings/file` |
 | Engine profiles (`engines.Profile`) | `platform/config` | — | config file |
 | Secrets | — | `secrets.SecretResolver` | `.env`/env (future keyring) |
-| `VoiceSession`, `SpeechSegment`, `Transcript` | `voice` | — | not persisted |
+| `VoiceSession`, `SpeechSegment`, `Transcript` | `voice` | — | audio is not persisted; presentation events can spill to `voice_event_spool` (bounded, cleared at startup) |
+| Voice presentation events | `voice` | `voice/ports.EventSpool` | SQLite: `voice_event_spool` (migration 2) |
 
 Rules:
-- `adapters/persistence/sqlite` is one adapter for both ports (shared file, pool, PRAGMA, migrations). It imports only consumer ports, their domains and stdlib/libraries; contexts do not import the adapter ([contexts.md](contexts.md), rules 2–5). `ChannelBinding → ConversationID` references are an allowed rule-5 supporting → core direction.
-- In the composition root ([project-structure.md](project-structure.md), step 4), instead of `persistence/memory` we create `persistence/sqlite`: `sqlite.Open(ctx, dbPath)` → `db.Migrate(ctx)` → `sqlite.NewConversationRepository(db)` in `conversation/app`, `sqlite.NewChannelBindingRepository(db)` in `integrations/app`; `db.Close()` — in reverse close order (after app services and UI). The path is computed by bootstrap/platform; the adapter does not guess the path.
+- `adapters/persistence/sqlite` is one adapter over one DB file/pool/PRAGMA/migrations for `ConversationRepository` and `EventSpool`; `ChannelBindingRepository` is planned. It imports only consumer ports, their domains and stdlib/libraries; contexts do not import the adapter ([contexts.md](contexts.md), rules 2–5). `ChannelBinding → ConversationID` references would be an allowed rule-5 supporting → core direction.
+- In the composition root ([project-structure.md](project-structure.md)), instead of `persistence/memory` we create `persistence/sqlite`: `sqlite.Open(ctx, dbPath)` → `db.Migrate(ctx)` → `sqlite.NewConversationRepository(db)` in `conversation/app`, `sqlite.NewEventSpool(db)` cleared at startup (`Clear` with a 2 s timeout; a failure is logged as a warning) before the voice service is created; `sqlite.NewChannelBindingRepository(db)` in a future `integrations/app` is planned. `db.Close()` runs in the unified close order: voice `Stop` (final event drain) → `conversation/app.Shutdown` → `db.Close`. The path is computed by bootstrap/platform; the adapter does not guess the path.
 - In-memory port implementations remain only as test doubles of the app layer ([testing.md](../standards/testing.md)); they are not used in the product.
-- Contracts — as in [ports.md](ports.md): `conversation/ports.ConversationRepository` (`Get`, `Save`, `Delete`, `List`, `ErrNotFound`) and `integrations/ports.ChannelBindingRepository` (`GetByRef`, `Save`, `Delete`, `ListByChannel`):
+- Contracts — as in [ports.md](ports.md): `conversation/ports.ConversationRepository` (`Get`, `Save`, `Delete`, `List`, `ErrNotFound`) and `voice/ports.EventSpool` (`Push`, `Pop`, `Len`, `EvictOldestNonPriority`, `Clear`). The planned `integrations/ports.ChannelBindingRepository` (`GetByRef`, `Save`, `Delete`, `ListByChannel`) is kept below for reference only:
 
 ```go
-// integrations/ports (ports.md)
+// integrations/ports (planned; ports.md)
 type ChannelBindingRepository interface {
 	GetByRef(ctx context.Context, channel domain.ChannelKind, externalRef string) (*domain.ChannelBinding, error)
 	Save(ctx context.Context, b *domain.ChannelBinding) error
@@ -39,29 +40,31 @@ var (
 )
 ```
 
-- Conformance to the ports is checked at compile time in the adapter: `var _ convports.ConversationRepository = (*ConversationRepository)(nil)` and `var _ intports.ChannelBindingRepository = (*ChannelBindingRepository)(nil)`.
+- Conformance to the ports is checked at compile time in the adapter: `var _ convports.ConversationRepository = (*ConversationRepository)(nil)` and `var _ ports.EventSpool = (*EventSpool)(nil)`. `ChannelBindingRepository` is planned (no implementation yet).
 - Persistence relies on the domain API from [domain-model.md](domain-model.md):
-  - getters for persisted fields: `Conversation.CreatedAt()`/`UpdatedAt()`, `Message.CreatedAt()`/`UpdatedAt()`, `ChannelBinding.CreatedAt()`;
-  - restore constructors without domain events: `RestoreConversation(id, title, createdAt, updatedAt, messages)`, `RestoreMessage(id, role, content, status, createdAt, updatedAt)`, `RestoreChannelBinding(id, channel, externalRef, convID, createdAt)` — they validate IDs/VOs, the title, roles/statuses and the "≤1 active generation" invariant; `PullEvents` of a restored aggregate is empty;
+  - getters for persisted fields: `Conversation.CreatedAt()`/`UpdatedAt()`, `Message.CreatedAt()`/`UpdatedAt()` (`ChannelBinding.CreatedAt()` is planned);
+  - restore constructors without domain events: `RestoreConversation(id, title, createdAt, updatedAt, messages)`, `RestoreMessage(id, role, content, status, createdAt, updatedAt)` (and planned `RestoreChannelBinding(id, channel, externalRef, convID, createdAt)`) — they validate IDs/VOs, the title, roles/statuses and the "≤1 active generation" invariant; `PullEvents` of a restored aggregate is empty;
   - The repository does not assemble the aggregate via `NewConversation`/mutators (`AppendUserMessage`, `BeginAssistantReply`, ...): that would produce events and require replaying status transitions that do not exist in the DB.
 
-Package layout:
+Package layout (actual):
 
 ```
 adapters/persistence/sqlite/
 ├── db.go                       # Open, Close, DSN/PRAGMA, pool
-├── migrate.go                  # //go:embed migrations/*.sql, goose
+├── migrations.go               # //go:embed migrations/*.sql, goose.NewProvider (serialized)
 ├── migrations/
-│   └── 00001_init.sql          # schema from this document
-├── conversation_repository.go  # ConversationRepository
-├── binding_repository.go       # ChannelBindingRepository
-├── errors.go                   # ErrCorruptData, error mapping
+│   ├── 00001_init.sql          # conversations, messages, channel_bindings
+│   └── 00002_voice_event_spool.sql  # voice_event_spool
+├── conversation_repository.go  # ConversationRepository, ErrCorruptData
+├── event_spool.go              # EventSpool (voice/ports.EventSpool)
 └── *_test.go
 ```
 
+Planned (not created): `binding_repository.go` for `integrations/ports.ChannelBindingRepository` (the port itself and `internal/integrations` do not exist yet). There is no separate `errors.go`: `ErrCorruptData` is declared in `conversation_repository.go`.
+
 ## DB file, connection, PRAGMA
 
-- **Path**: Windows — `%APPDATA%\Lily\lily.db` (`os.UserConfigDir()` + `Lily`). The directory is created at startup with `0o700`; the file is created by SQLite on first open (on Unix after creation — `0o600`, on Windows permissions are inherited from the profile). Linux later: data (not config) — `$XDG_DATA_HOME/lily/` (`~/.local/share/lily/`); the exact path — when the platform is added.
+- **Path**: Windows — `%APPDATA%\Lily\lily.db` (`os.UserConfigDir()` + `Lily`). The directory is created at startup with `0o700`; the file is created by SQLite on first open (the adapter does not chmod it; on Windows permissions are inherited from the profile). Linux later: data (not config) — `$XDG_DATA_HOME/lily/` (`~/.local/share/lily/`); the exact path — when the platform is added.
 - `Open(ctx, path)` creates the directory, opens `sqlx.Open("sqlite", dsn)`, configures the pool and does `PingContext` (creates the file/connection). Migrations are a separate `Migrate(ctx)` call (see below), not inside `Open`.
 
 ```go
@@ -194,6 +197,24 @@ Mapping:
 
 Rows are scanned into flat structs with `int64` times; conversion to `time.Time`/enum is manual (no `_time_format`). Unknown text in an enum column is an error (`ErrCorruptData`), not a "silent" coercion. The `failed` reason is not stored: in the domain it exists only in the `AssistantReplyFailed` event, `Message` does not have it.
 
+## Schema (`migrations/00002_voice_event_spool.sql`)
+
+```sql
+-- +goose Up
+
+CREATE TABLE voice_event_spool (
+    seq      INTEGER PRIMARY KEY AUTOINCREMENT,
+    priority INTEGER NOT NULL CHECK (priority IN (0, 1)),
+    payload  BLOB    NOT NULL
+) STRICT;
+
+-- +goose Down
+
+DROP TABLE IF EXISTS voice_event_spool;
+```
+
+The `seq` autoincrement value is the FIFO order; `priority` marks protected records (`1` = `VoiceStateEvent` and terminal reply events); `payload` is the JSON event envelope (`{"v":1,"kind","data"}`). The table is bounded by `voice/app` (memory 256 + spool 768, total 1024) and cleared at startup. See [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md) and [ports.md](ports.md).
+
 ## `ConversationRepository`
 
 ```sql
@@ -296,7 +317,9 @@ ORDER BY updated_at DESC, id DESC;
 - Returns `[]ports.ConversationSummary`; with an empty table — an empty non-nil slice.
 - No pagination: the `List(ctx)` port does not take a limit, and the MVP local history is hundreds of conversations. Sorting by `updated_at` runs without an index (scan + sort of a small table). When the history grows — add limit/cursor to the port and an index `conversations (updated_at DESC, id DESC)`; this is a deliberate contract change, not done in advance.
 
-## `ChannelBindingRepository`
+## `ChannelBindingRepository` (planned, not implemented)
+
+This section describes the agreed design for the future `integrations` binding repository; the table exists in migration 1, but no Go port/repository exists yet.
 
 ```sql
 -- GetByRef (served by UNIQUE (channel, external_ref))
@@ -329,28 +352,35 @@ Semantics:
 
 ## Migrations (goose)
 
-- Files: `adapters/persistence/sqlite/migrations/NNNNN_<name>.sql` (`00001_init.sql`), each with `-- +goose Up` / `-- +goose Down`, embedded via `//go:embed migrations/*.sql`.
-- goose tracks applied migrations itself in the `goose_db_version` table (creates it automatically; this is a service table, do not touch it by hand). The version is the number from the file name.
-- `Migrate` is called in bootstrap once at startup: after `Open`, before creating repositories/services.
+- Files: `adapters/persistence/sqlite/migrations/NNNNN_<name>.sql` (`00001_init.sql`, `00002_voice_event_spool.sql`), each with `-- +goose Up` / `-- +goose Down`, embedded via `//go:embed migrations/*.sql` in `migrations.go`.
+- goose tracks applied migrations itself in the `goose_db_version` table (creates it automatically; this is a service table, do not touch it by hand). The version is the number from the file name (after a fresh migrate there are applied versions 1 and 2).
+- `Migrate` is called in bootstrap once at startup: after `Open`, before creating repositories/services (and before `RecoverInterruptedGenerations` and the voice service). The actual implementation uses `goose.NewProvider` with `WithDisableGlobalRegistry(true)` and a mutex around provider setup/run:
 
 ```go
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
 
-// goose.SetBaseFS/SetDialect are process-global; we serialize the calls
-// (parallel tests on different files, repeated Open in one process).
 var migrateMu sync.Mutex
 
-// Migrate applies unapplied migrations; a repeated call is a no-op.
+// Migrate applies pending embedded migrations; repeated calls are a no-op.
 func (d *DB) Migrate(ctx context.Context) error {
 	migrateMu.Lock()
 	defer migrateMu.Unlock()
 
-	goose.SetBaseFS(migrationsFS)
-	if err := goose.SetDialect("sqlite3"); err != nil { // goose dialect, not the driver name ("sqlite")
-		return fmt.Errorf("sqlite: goose dialect: %w", err)
+	sub, err := fs.Sub(migrationsFS, "migrations")
+	if err != nil {
+		return fmt.Errorf("sqlite: migrations fs: %w", err)
 	}
-	if err := goose.UpContext(ctx, d.sql.DB, "migrations"); err != nil {
+	provider, err := goose.NewProvider(
+		goose.DialectSQLite3,
+		d.sql.DB,
+		sub,
+		goose.WithDisableGlobalRegistry(true),
+	)
+	if err != nil {
+		return fmt.Errorf("sqlite: goose provider: %w", err)
+	}
+	if _, err := provider.Up(ctx); err != nil {
 		return fmt.Errorf("sqlite: migrate: %w", err)
 	}
 	return nil
@@ -358,23 +388,22 @@ func (d *DB) Migrate(ctx context.Context) error {
 ```
 
 Rules:
-- **Forward only.** An applied migration is never edited; any schema change is a new file with the next number. `Down` in `00001_init.sql` is needed only for tests/local development (up → down → up check on an empty file); the product calls only `UpContext`.
+- **Forward only.** An applied migration is never edited; any schema change is a new file with the next number. `Down` in the migration files is needed only for tests/local development (up → down all → up check on an empty file; the tests use `provider.DownTo(ctx, 0)`); the product calls only `Up`.
 - **Idempotency**: a repeated `Migrate` run is a no-op according to `goose_db_version`; verified by a migrations test.
 - Each migration by default runs in a goose transaction (SQLite supports transactional DDL). `PRAGMA foreign_keys` cannot be changed inside a transaction: for future rebuild migrations (recreating a table because of a new enum/CHECK value) — the `-- +goose NO TRANSACTION` annotation, `PRAGMA foreign_keys=OFF` before the transaction, recreation, `PRAGMA foreign_key_check`, `PRAGMA foreign_keys=ON`.
-- An alternative to the goose v3.30 global API is `goose.NewProvider(goose.DialectSQLite3, db, subFS)` (no global state, concurrency-safe methods); switching to it does not change migration files and is local to `migrate.go` if needed.
 - No ORM: schema and queries are explicit SQL; there is no auto-generation of the schema from structs.
 
 ## Errors
 
 | Situation | Error | Check |
 |---|---|---|
-| no row (`Get`/`Delete` of a conversation; `GetByRef`/`Delete` of a binding) | `ports.ErrNotFound` / `integrations/ports.ErrBindingNotFound` | `errors.Is` |
-| the `(channel, external_ref)` pair is taken by another `BindingID` | `integrations/ports.ErrBindingExists` | `errors.Is` |
-| corrupted/invalid row on read | `sqlite.ErrCorruptData` (+ nested domain error via `%w`) | `errors.Is` |
+| no row (`Get`/`Delete` of a conversation) | `ports.ErrNotFound` | `errors.Is` |
+| no row for a binding (planned) / pair taken (planned) | `integrations/ports.ErrBindingNotFound` / `ErrBindingExists` | `errors.Is` |
+| corrupted/invalid row on read | `sqlite.ErrCorruptData` (declared in `conversation_repository.go`; nested domain error via `%w`) | `errors.Is` |
 | context cancellation/deadline | `ctx.Err()` (wrapped, not substituted with `ErrNotFound`) | `errors.Is(err, context.Canceled)` |
 | other (disk, lock, SQL bug, CHECK) | the raw error with `op`/`id` via `%w` | — |
 
-`sql.ErrNoRows` is treated as "not found" only where a single row is expected (`Get`, `GetByRef`); scan and constraint errors are not turned into `ErrNotFound`. Error text contains no secrets and no full message text; the full user text is not logged (general rule in [ports.md](ports.md)).
+`sql.ErrNoRows` is treated as "not found" only where a single row is expected (`Get`); scan and constraint errors are not turned into `ErrNotFound`. Error text contains no secrets and no full message text; the full user text is not logged (general rule in [ports.md](ports.md)).
 
 ## Testing
 
@@ -393,11 +422,12 @@ func newTestDB(t *testing.T) *DB {
 ```
 
 - **A file in `t.TempDir()`, not `:memory:`.** With `:memory:` every new connection is a separate empty DB (reopening/recreating a connection by the pool loses the schema), and WAL is not supported for in-memory. A file in `t.TempDir()` isolates tests: subtests can run `t.Parallel()`, `Migrate` is serialized by a mutex.
-- **Migrations**: from scratch on an empty file — after `Migrate` there is exactly the applied version 1 in `goose_db_version` and the tables exist; a repeated `Migrate` — no errors and no duplicates (idempotency); down→up via goose (in a test) confirms a working `Down`; a repeated run after down applies the migration again.
-- **PRAGMA and constraints** (table cases): `PRAGMA foreign_keys` = 1, `PRAGMA journal_mode` = `wal`, `PRAGMA synchronous` = 1 on every pool connection; a message with a nonexistent `conversation_id` → FK error; `UNIQUE (channel, external_ref)` and `UNIQUE (conversation_id, position)` are violated; unknown `role`/`status`/`channel` are rejected by CHECK; `DELETE conversations` removes `messages` and `channel_bindings` via cascade.
+- **Migrations**: from scratch on an empty file — after `Migrate` applied versions 1 and 2 exist in `goose_db_version` and the tables exist (`conversations`, `messages`, `channel_bindings`, `voice_event_spool`); a repeated `Migrate` — no errors and no duplicates (idempotency); down-all (`provider.DownTo(ctx, 0)`) → up via goose (in a test) confirms working `Down`/`Up`; a repeated run after down applies the migrations again.
+- **PRAGMA and constraints** (table cases): `PRAGMA foreign_keys` = 1, `PRAGMA journal_mode` = `wal`, `PRAGMA synchronous` = 1 on every pool connection; a message with a nonexistent `conversation_id` → FK error; `UNIQUE (channel, external_ref)` and `UNIQUE (conversation_id, position)` are violated; unknown `role`/`status`/`channel` are rejected by CHECK; `DELETE conversations` removes `messages` and `channel_bindings` via cascade; `voice_event_spool.priority` CHECK accepts only 0/1 and `payload` is NOT NULL.
 - **Conversation repository** (table tests + testify, style of [testing.md](../standards/testing.md)): round-trip `Save` → `Get` (fields, message order, statuses, times with ms precision); appending messages and changing status/text (delta) updates existing rows; `Save` without changes does not fail; `Get`/`Delete` of a missing one → `ErrNotFound`; `List` — an empty non-nil slice, sorting `updated_at DESC, id DESC`; context cancellation → `context.Canceled`/`DeadlineExceeded`.
 - **Corrupted data**: modeled by direct SQL bypassing the repository — for example, `PRAGMA ignore_check_constraints=ON` and writing an unknown status, or two active (`pending`+`streaming`) messages; `Get` must return `ErrCorruptData`, without a partial aggregate.
-- **Binding repository**: `Save` → `GetByRef` round-trip; a repeated `Save` of the same binding — no-op; an occupied pair with another `BindingID` → `ErrBindingExists`; `Delete`/a missing one → `ErrBindingNotFound`; `ListByChannel` (filtering and order); deleting a conversation removes bindings via cascade.
+- **Event spool** (`event_spool_test.go`): FIFO push/pop and `Len`; `EvictOldestNonPriority` skips priority records; `Clear`; persistence across reopen of the same file; concurrent access under `-race`; schema constraints. Tests cover selective stats/close behavior as well.
+- **Binding repository (planned)**: the `channel_bindings` table constraints/cascade are covered by schema tests; repository tests will be added with the planned `ChannelBindingRepository` implementation.
 - **Concurrency**: N goroutines write different conversations and read in parallel on one `*DB` under `-race` — no `SQLITE_BUSY` and no races (pool of 1 serializes). Concurrent `Save` of one aggregate is not counted as correct behavior (serialization is in `conversation/app`).
 - Ports in app-layer tests are in-memory fakes, as before.
 
@@ -407,17 +437,19 @@ func newTestDB(t *testing.T) *DB {
 - **Roaming `%APPDATA%`.** In a Windows domain, `%APPDATA%` may be redirected to a network share; WAL does not work on network file systems (shared memory/local locks are required). If this occurs — allocate a local directory for the DB (`%LOCALAPPDATA%`); in the MVP the path follows the owner decision, the question is delegated to platform/bootstrap.
 - **WAL files**: `lily.db-wal`, `lily.db-shm` sit next to the DB. A normal `Close()` of the last connection checkpoints and removes them; after a crash SQLite recovers from the WAL by itself. While the application is running, do not copy a single `lily.db` — fresh commits may still be in `-wal`. We do not touch `wal_autocheckpoint` by default.
 - **Backup**: `VACUUM INTO 'backup.db'` — a consistent snapshot (accounts for WAL, does not run inside a transaction). Restore — with the application stopped, replace `lily.db` (removing the old `-wal`/`-shm`). The wrapper is a future CLI/UI.
-- **Unfinished generations after a crash**: `pending`/`streaming` remain on disk and are restored validly (≤1 active). Moving such messages to `failed`/`cancelled` at startup is a `conversation/app` policy (future); the repository changes nothing on load.
+- **Unfinished generations after a crash**: `pending`/`streaming` remain on disk and are restored validly (≤1 active). `conversation/app.RecoverInterruptedGenerations` runs at startup after migrations and before services/UI, marking such assistant messages `failed` with reason `"interrupted by restart"` and saving them; a corrupt conversation is logged and skipped, while a list failure is fatal. The repository itself changes nothing on load.
 - **History growth**: there is no retention or archiving; `DELETE` does not shrink the file (pages go to the freelist), we do not enable `auto_vacuum`, a manual `VACUUM` (requires up to 2× space and stops writes) — as needed; exporting/deleting old conversations is future.
 - **No DB encryption on disk**: protection is directory permissions/OS profile; SQLCipher would require CGO/another driver and a separate decision — not planned without a requirement.
 - **Planner statistics** are not maintained: queries are PK/index selects, plans are trivial; as it grows — `PRAGMA optimize` on close.
+- **Event spool at startup**: `voice_event_spool` is cleared once in bootstrap before the voice service is created (2 s timeout; a failure is logged as a warning) so stale presentation events are never replayed; the `voice/app` memory/spill limits and priority policy are in [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md).
 - Audio is not stored (`voice`), settings are a JSON file, secrets are env; moving to PostgreSQL/an external DB remains possible behind the ports ([product-decisions.md](../product-decisions.md)), but is not designed.
 
 ## See also
 
-- [domain-model.md](domain-model.md) — aggregates, VOs, message statuses, `ChannelKind`, events.
-- [ports.md](ports.md) — `ConversationRepository`, `ChannelBindingRepository`, `ErrNotFound`/`ErrBindingNotFound`/`ErrBindingExists`, cancellation/error rules.
+- [domain-model.md](domain-model.md) — aggregates, VOs, message statuses, `ChannelKind` (planned), events.
+- [ports.md](ports.md) — `ConversationRepository`, `EventSpool`, planned `ChannelBindingRepository`, `ErrNotFound`/`ErrBindingNotFound`/`ErrBindingExists` (planned), cancellation/error rules.
 - [contexts.md](contexts.md) — data ownership and import rules.
 - [project-structure.md](project-structure.md) — adapters and assembly order in the composition root.
-- [testing.md](../standards/testing.md) — table tests, testify, testcontainers under the `integration` tag.
+- [testing.md](../standards/testing.md) — table tests, testify, planned testcontainers under the `integration` tag.
 - [libraries.md](../standards/libraries.md) — dependency versions.
+- [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md) — voice event spool and playback negotiation.

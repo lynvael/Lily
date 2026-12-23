@@ -96,7 +96,7 @@ func TestRecordAssistantMessage(t *testing.T) {
 	tests := []struct {
 		name    string
 		text    string
-		prepare func(t *testing.T, svc *app.Service) domain.ConversationID
+		prepare func(t *testing.T, svc *app.Service, store *fakeStore) domain.ConversationID
 		wantErr error
 	}{
 		{
@@ -107,7 +107,7 @@ func TestRecordAssistantMessage(t *testing.T) {
 		{name: "whitespace text rejected", text: "  \n ", wantErr: domain.ErrEmptyMessage},
 		{
 			name: "unknown conversation",
-			prepare: func(_ *testing.T, _ *app.Service) domain.ConversationID {
+			prepare: func(_ *testing.T, _ *app.Service, _ *fakeStore) domain.ConversationID {
 				return domain.ConversationID("conv_unknown")
 			},
 			wantErr: ports.ErrNotFound,
@@ -115,13 +115,19 @@ func TestRecordAssistantMessage(t *testing.T) {
 		{
 			name: "active generation rejected",
 			text: "retort",
-			prepare: func(t *testing.T, svc *app.Service) domain.ConversationID {
+			prepare: func(t *testing.T, svc *app.Service, store *fakeStore) domain.ConversationID {
 				id := createConversation(t, svc)
-				_, err := svc.BeginExternalTurn(context.Background(), app.BeginExternalTurnCommand{
-					ConversationID: id,
-					UserText:       "q",
-				})
+				conv, err := store.Get(context.Background(), id)
 				require.NoError(t, err)
+				userID, err := domain.NewMessageID()
+				require.NoError(t, err)
+				_, err = conv.AppendUserMessage(userID, "q", fixedTestTime())
+				require.NoError(t, err)
+				replyID, err := domain.NewMessageID()
+				require.NoError(t, err)
+				_, err = conv.BeginAssistantReply(replyID, fixedTestTime())
+				require.NoError(t, err)
+				require.NoError(t, store.Save(context.Background(), conv))
 				return id
 			},
 			wantErr: domain.ErrGenerationInProgress,
@@ -132,7 +138,7 @@ func TestRecordAssistantMessage(t *testing.T) {
 			svc, store, _ := setup(t, &fakeChatModel{})
 			id := createConversation(t, svc)
 			if tc.prepare != nil {
-				id = tc.prepare(t, svc)
+				id = tc.prepare(t, svc, store)
 			}
 			var before []domain.Message
 			if conv, err := store.Get(context.Background(), id); err == nil {
@@ -532,92 +538,6 @@ func TestListConversations(t *testing.T) {
 	require.Len(t, summaries, 2)
 }
 
-func TestExternalTurn(t *testing.T) {
-	t.Run("delta and complete", func(t *testing.T) {
-		svc, _, _ := setup(t, &fakeChatModel{})
-		id := createConversation(t, svc)
-
-		turn, err := svc.BeginExternalTurn(context.Background(), app.BeginExternalTurnCommand{
-			ConversationID: id,
-			UserText:       "external question",
-		})
-		require.NoError(t, err)
-
-		require.NoError(t, turn.AppendDelta("part1"))
-		require.NoError(t, turn.AppendDelta("part2"))
-		require.NoError(t, turn.Complete(""))
-
-		conv, err := svc.GetConversation(context.Background(), id)
-		require.NoError(t, err)
-		messages := conv.Messages()
-		require.Len(t, messages, 2)
-		require.Equal(t, domain.MessageCompleted, messages[1].Status())
-		require.Equal(t, "part1part2", messages[1].Text())
-
-		require.Error(t, turn.AppendDelta("late"))
-	})
-
-	t.Run("complete with text only", func(t *testing.T) {
-		svc, _, _ := setup(t, &fakeChatModel{})
-		id := createConversation(t, svc)
-
-		turn, err := svc.BeginExternalTurn(context.Background(), app.BeginExternalTurnCommand{
-			ConversationID: id,
-			UserText:       "q",
-		})
-		require.NoError(t, err)
-		require.NoError(t, turn.Complete("final text"))
-
-		conv, err := svc.GetConversation(context.Background(), id)
-		require.NoError(t, err)
-		require.Equal(t, "final text", conv.Messages()[1].Text())
-	})
-
-	t.Run("fail and cancel", func(t *testing.T) {
-		svc, _, _ := setup(t, &fakeChatModel{})
-		id := createConversation(t, svc)
-
-		turn, err := svc.BeginExternalTurn(context.Background(), app.BeginExternalTurnCommand{
-			ConversationID: id,
-			UserText:       "q",
-		})
-		require.NoError(t, err)
-		require.NoError(t, turn.Fail("upstream died"))
-
-		conv, err := svc.GetConversation(context.Background(), id)
-		require.NoError(t, err)
-		require.Equal(t, domain.MessageFailed, conv.Messages()[1].Status())
-
-		turn2, err := svc.BeginExternalTurn(context.Background(), app.BeginExternalTurnCommand{
-			ConversationID: id,
-			UserText:       "q2",
-		})
-		require.NoError(t, err)
-		require.NoError(t, turn2.Cancel())
-
-		conv, err = svc.GetConversation(context.Background(), id)
-		require.NoError(t, err)
-		require.Equal(t, domain.MessageCancelled, conv.Messages()[3].Status())
-	})
-
-	t.Run("generation in progress blocks second turn", func(t *testing.T) {
-		svc, _, _ := setup(t, &fakeChatModel{})
-		id := createConversation(t, svc)
-
-		_, err := svc.BeginExternalTurn(context.Background(), app.BeginExternalTurnCommand{
-			ConversationID: id,
-			UserText:       "q",
-		})
-		require.NoError(t, err)
-
-		_, err = svc.BeginExternalTurn(context.Background(), app.BeginExternalTurnCommand{
-			ConversationID: id,
-			UserText:       "q2",
-		})
-		require.Error(t, err)
-	})
-}
-
 func TestSendMessageToolDefinitions(t *testing.T) {
 	custom := &fakeTool{definition: ports.ToolDefinition{
 		Name:        "custom_tool",
@@ -821,7 +741,7 @@ func TestSendMessageToolLoopReturnsToolErrorsToModel(t *testing.T) {
 					if tc.toolErr != nil {
 						return app.ToolResult{}, tc.toolErr
 					}
-					if tc.toolResult != (app.ToolResult{}) {
+					if tc.toolResult.Content != "" || tc.toolResult.IsError {
 						return tc.toolResult, nil
 					}
 					return app.ToolResult{Content: `{"ok":true}`}, nil
@@ -1356,10 +1276,9 @@ func TestShutdownWaitsForActiveGeneration(t *testing.T) {
 	require.ErrorIs(t, err, app.ErrStopped)
 	_, err = svc.RecordAssistantMessage(context.Background(), id, "late")
 	require.ErrorIs(t, err, app.ErrStopped)
-	_, err = svc.BeginExternalTurn(context.Background(), app.BeginExternalTurnCommand{
-		ConversationID: id,
-		UserText:       "late",
-	})
+	err = svc.RecoverInterruptedGenerations(context.Background())
+	require.ErrorIs(t, err, app.ErrStopped)
+	err = svc.DeleteConversation(context.Background(), id)
 	require.ErrorIs(t, err, app.ErrStopped)
 	require.Equal(t, saves, store.saveCount())
 }

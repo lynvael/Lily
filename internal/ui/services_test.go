@@ -15,6 +15,7 @@ import (
 	"github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/engines"
+	settingsapp "github.com/lynvael/Lily/internal/settings/app"
 	settingsdomain "github.com/lynvael/Lily/internal/settings/domain"
 	"github.com/lynvael/Lily/internal/ui"
 )
@@ -283,7 +284,7 @@ func TestChatServiceConversationCRUD(t *testing.T) {
 
 type fakeSettingsBackend struct {
 	settings  settingsdomain.Settings
-	updated   []domain.ModelProfile
+	patches   []settingsapp.DefaultModelPatch
 	stt       []engines.ProfileID
 	tts       []engines.ProfileID
 	volumes   []float64
@@ -300,11 +301,11 @@ func (f *fakeSettingsBackend) Get(_ context.Context) (settingsdomain.Settings, e
 	return f.settings, nil
 }
 
-func (f *fakeSettingsBackend) UpdateDefaultModel(_ context.Context, p domain.ModelProfile) error {
+func (f *fakeSettingsBackend) UpdateDefaultModelPatch(_ context.Context, patch settingsapp.DefaultModelPatch) error {
 	if f.updateErr != nil {
 		return f.updateErr
 	}
-	f.updated = append(f.updated, p)
+	f.patches = append(f.patches, patch)
 	return nil
 }
 
@@ -583,59 +584,68 @@ func TestSettingsServiceUpdateDefaultModel(t *testing.T) {
 		SystemPrompt: "prompt",
 	})
 	require.NoError(t, err)
-	require.Len(t, backend.updated, 1)
-	require.Equal(t, engines.ProfileID("openai-main"), backend.updated[0].LLMProfile)
-	require.Equal(t, convdomainDefaultParams().MaxTokens, backend.updated[0].Params.MaxTokens)
+	require.Len(t, backend.patches, 1)
+	require.Equal(t, settingsapp.DefaultModelPatch{
+		LLMProfile:   engines.ProfileID("openai-main"),
+		SystemPrompt: "prompt",
+	}, backend.patches[0])
 }
 
 func ptr[T any](v T) *T { return &v }
 
-func TestSettingsServiceUpdateDefaultModelParams(t *testing.T) {
-	base := convdomainDefaultParams()
-
+func TestSettingsServiceUpdateDefaultModelMapsParamsToPatch(t *testing.T) {
 	tests := []struct {
 		name   string
 		params ui.UpdateParams
-		want   domain.GenerationParams
+		want   settingsapp.GenerationParamsPatch
 	}{
 		{
-			name:   "empty params fall back to defaults",
+			name:   "empty params map to empty patch",
 			params: ui.UpdateParams{},
-			want:   base,
+			want:   settingsapp.GenerationParamsPatch{},
 		},
 		{
-			name:   "partial temperature keeps other defaults",
+			name:   "temperature only",
 			params: ui.UpdateParams{Temperature: ptr(0.5)},
-			want:   withTemperature(base, 0.5),
+			want:   settingsapp.GenerationParamsPatch{Temperature: ptr(0.5)},
 		},
 		{
-			name:   "explicit zero temperature is preserved",
+			name:   "explicit zero temperature",
 			params: ui.UpdateParams{Temperature: ptr[float64](0)},
-			want:   withTemperature(base, 0),
+			want:   settingsapp.GenerationParamsPatch{Temperature: ptr[float64](0)},
 		},
 		{
-			name:   "partial topP and maxTokens",
+			name:   "topP and maxTokens",
 			params: ui.UpdateParams{TopP: ptr(0.8), MaxTokens: ptr(128)},
-			want:   withTopP(withMaxTokens(base, 128), 0.8),
+			want:   settingsapp.GenerationParamsPatch{TopP: ptr(0.8), MaxTokens: ptr(128)},
 		},
 		{
-			name:   "penalties seed stop topK only",
-			params: ui.UpdateParams{TopK: ptr(40), PresencePenalty: ptr(0.5), FrequencyPenalty: ptr[float64](-1), Stop: []string{"END"}, Seed: ptr(int64(9))},
-			want: domain.GenerationParams{
-				Temperature:      base.Temperature,
-				TopP:             base.TopP,
-				MaxTokens:        base.MaxTokens,
-				TopK:             40,
-				PresencePenalty:  0.5,
-				FrequencyPenalty: -1,
+			name: "all params",
+			params: ui.UpdateParams{
+				Temperature:      ptr(0.4),
+				TopP:             ptr(0.9),
+				TopK:             ptr(40),
+				MaxTokens:        ptr(512),
+				PresencePenalty:  ptr(0.5),
+				FrequencyPenalty: ptr[float64](-1),
+				Stop:             []string{"END"},
+				Seed:             ptr(int64(9)),
+			},
+			want: settingsapp.GenerationParamsPatch{
+				Temperature:      ptr(0.4),
+				TopP:             ptr(0.9),
+				TopK:             ptr(40),
+				MaxTokens:        ptr(512),
+				PresencePenalty:  ptr(0.5),
+				FrequencyPenalty: ptr[float64](-1),
 				Stop:             []string{"END"},
 				Seed:             ptr(int64(9)),
 			},
 		},
 		{
-			name:   "explicit empty stop clears defaults",
+			name:   "explicit empty stop is passed through",
 			params: ui.UpdateParams{Stop: []string{}},
-			want:   withStop(base, []string{}),
+			want:   settingsapp.GenerationParamsPatch{Stop: []string{}},
 		},
 	}
 	for _, tc := range tests {
@@ -648,31 +658,47 @@ func TestSettingsServiceUpdateDefaultModelParams(t *testing.T) {
 				Params:       tc.params,
 			})
 			require.NoError(t, err)
-			require.Len(t, backend.updated, 1)
-			require.Equal(t, tc.want, backend.updated[0].Params)
-			require.NoError(t, backend.updated[0].Params.Validate())
+			require.Len(t, backend.patches, 1)
+			require.Equal(t, settingsapp.DefaultModelPatch{
+				LLMProfile: "openai-main",
+				Params:     tc.want,
+			}, backend.patches[0])
 		})
 	}
 }
 
-func withTemperature(p domain.GenerationParams, v float64) domain.GenerationParams {
-	p.Temperature = v
-	return p
+func TestSettingsServiceUpdateDefaultModelError(t *testing.T) {
+	backend := &fakeSettingsBackend{updateErr: errors.New("save failed")}
+	svc := ui.NewSettingsService(backend, nil)
+
+	err := svc.UpdateDefaultModel(ui.UpdateDefaultModelArgs{LLMProfileID: "openai-main"})
+	require.ErrorContains(t, err, "ui: update default model: save failed")
+	require.Empty(t, backend.patches)
 }
 
-func withTopP(p domain.GenerationParams, v float64) domain.GenerationParams {
-	p.TopP = v
-	return p
-}
+func TestUpdateDefaultModelArgsJSONContract(t *testing.T) {
+	args := ui.UpdateDefaultModelArgs{
+		LLMProfileID: "openai-main",
+		SystemPrompt: "prompt",
+		Params:       ui.UpdateParams{Temperature: ptr(0.5), Stop: []string{"END"}},
+	}
 
-func withMaxTokens(p domain.GenerationParams, v int) domain.GenerationParams {
-	p.MaxTokens = v
-	return p
-}
-
-func withStop(p domain.GenerationParams, v []string) domain.GenerationParams {
-	p.Stop = v
-	return p
+	payload, err := json.Marshal(args)
+	require.NoError(t, err)
+	require.JSONEq(t, `{
+		"llmProfileId":"openai-main",
+		"systemPrompt":"prompt",
+		"params":{
+			"temperature":0.5,
+			"topP":null,
+			"topK":null,
+			"maxTokens":null,
+			"presencePenalty":null,
+			"frequencyPenalty":null,
+			"stop":["END"],
+			"seed":null
+		}
+	}`, string(payload))
 }
 
 func TestSettingsServiceSelectAudioProfiles(t *testing.T) {

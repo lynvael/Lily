@@ -15,6 +15,8 @@ type fakeStore struct {
 	mu      sync.Mutex
 	convs   map[domain.ConversationID]*domain.Conversation
 	saveErr error
+	listErr error
+	getErr  map[domain.ConversationID]error
 	saves   int
 }
 
@@ -25,6 +27,9 @@ func newFakeStore() *fakeStore {
 func (f *fakeStore) Get(_ context.Context, id domain.ConversationID) (*domain.Conversation, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.getErr[id]; err != nil {
+		return nil, err
+	}
 	conv, ok := f.convs[id]
 	if !ok {
 		return nil, ports.ErrNotFound
@@ -53,6 +58,21 @@ func (f *fakeStore) setSaveErr(err error) {
 	f.saveErr = err
 }
 
+func (f *fakeStore) setListErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listErr = err
+}
+
+func (f *fakeStore) setGetErr(id domain.ConversationID, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.getErr == nil {
+		f.getErr = map[domain.ConversationID]error{}
+	}
+	f.getErr[id] = err
+}
+
 func (f *fakeStore) saveCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -72,6 +92,9 @@ func (f *fakeStore) Delete(_ context.Context, id domain.ConversationID) error {
 func (f *fakeStore) List(_ context.Context) ([]ports.ConversationSummary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	out := make([]ports.ConversationSummary, 0, len(f.convs))
 	for _, conv := range f.convs {
 		out = append(out, ports.ConversationSummary{

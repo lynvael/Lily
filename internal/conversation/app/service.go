@@ -1,5 +1,5 @@
 // Package app implements conversation use cases: creating conversations,
-// streaming assistant replies, cancellation and external turns.
+// streaming assistant replies, cancellation and startup recovery.
 package app
 
 import (
@@ -73,7 +73,7 @@ func WithClock(clock func() time.Time) Option {
 // WithTools adds app tools to the built-in registry; a tool with the same
 // name as a built-in shadows it.
 func WithTools(registry ToolRegistry) Option {
-	return func(s *Service) { s.tools = registry }
+	return func(s *Service) { s.customTools = registry }
 }
 
 // ErrStopped marks operations rejected after Shutdown began.
@@ -85,12 +85,13 @@ type generation struct {
 
 // Service orchestrates conversation aggregates and chat engines.
 type Service struct {
-	store    ports.ConversationRepository
-	chat     ports.ChatModelFactory
-	profiles ports.ProfileProvider
-	logger   *slog.Logger
-	clock    func() time.Time
-	tools    ToolRegistry
+	store       ports.ConversationRepository
+	chat        ports.ChatModelFactory
+	profiles    ports.ProfileProvider
+	logger      *slog.Logger
+	clock       func() time.Time
+	customTools ToolRegistry
+	tools       ToolRegistry
 
 	mu           sync.Mutex
 	locks        map[domain.ConversationID]*sync.Mutex
@@ -113,7 +114,15 @@ func NewService(store ports.ConversationRepository, chat ports.ChatModelFactory,
 		shutdownDone: make(chan struct{}),
 	}
 	for _, opt := range opts {
-		opt(s)
+		if opt != nil {
+			opt(s)
+		}
+	}
+	builtin := NewToolRegistry(&createConversationTool{service: s})
+	if s.customTools == nil {
+		s.tools = builtin
+	} else {
+		s.tools = overlayRegistry{primary: s.customTools, fallback: builtin}
 	}
 	return s
 }
@@ -383,188 +392,6 @@ func (s *Service) RecordAssistantMessage(ctx context.Context, conversationID dom
 	return id, nil
 }
 
-// BeginExternalTurnCommand starts a turn whose assistant reply is produced
-// by an external system instead of a ChatModel.
-type BeginExternalTurnCommand struct {
-	ConversationID domain.ConversationID
-	UserText       string
-}
-
-// ExternalTurn lets an external system drive one assistant reply through the
-// aggregate invariants.
-type ExternalTurn interface {
-	MessageID() domain.MessageID
-	AppendDelta(delta string) error
-	Complete(text string) error
-	Fail(reason string) error
-	Cancel() error
-}
-
-func (s *Service) BeginExternalTurn(ctx context.Context, cmd BeginExternalTurnCommand) (ExternalTurn, error) {
-	if !s.begin() {
-		return nil, fmt.Errorf("conversation: external turn %s: %w", cmd.ConversationID, ErrStopped)
-	}
-	defer s.end()
-
-	conv, err := s.store.Get(ctx, cmd.ConversationID)
-	if err != nil {
-		return nil, fmt.Errorf("conversation: external turn %s: %w", cmd.ConversationID, err)
-	}
-	userMsgID, err := domain.NewMessageID()
-	if err != nil {
-		return nil, fmt.Errorf("conversation: external turn %s: %w", cmd.ConversationID, err)
-	}
-	if _, err := conv.AppendUserMessage(userMsgID, cmd.UserText, s.clock()); err != nil {
-		return nil, fmt.Errorf("conversation: external turn %s: %w", cmd.ConversationID, err)
-	}
-	replyID, err := domain.NewMessageID()
-	if err != nil {
-		return nil, fmt.Errorf("conversation: external turn %s: %w", cmd.ConversationID, err)
-	}
-	if _, err := conv.BeginAssistantReply(replyID, s.clock()); err != nil {
-		return nil, fmt.Errorf("conversation: external turn %s: %w", cmd.ConversationID, err)
-	}
-	if err := s.store.Save(ctx, conv); err != nil {
-		return nil, fmt.Errorf("conversation: external turn %s: %w", cmd.ConversationID, err)
-	}
-
-	return &externalTurn{
-		service: s,
-		conv:    conv,
-		replyID: replyID,
-	}, nil
-}
-
-type externalTurn struct {
-	mu       sync.Mutex
-	service  *Service
-	conv     *domain.Conversation
-	replyID  domain.MessageID
-	started  bool
-	finished bool
-}
-
-func (t *externalTurn) MessageID() domain.MessageID { return t.replyID }
-
-func (t *externalTurn) AppendDelta(delta string) error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.finished {
-		return fmt.Errorf("%w: external turn %s already finished", domain.ErrInvalidMessageState, t.replyID)
-	}
-	if !t.service.begin() {
-		return fmt.Errorf("conversation: external turn %s: %w", t.replyID, ErrStopped)
-	}
-	defer t.service.end()
-	if delta == "" {
-		return nil
-	}
-	if err := t.ensureStreaming(); err != nil {
-		return err
-	}
-	if err := t.conv.AppendAssistantDelta(t.replyID, delta, t.service.clock()); err != nil {
-		return fmt.Errorf("conversation: external turn %s: %w", t.replyID, err)
-	}
-	if err := t.save(); err != nil {
-		return err
-	}
-	return nil
-}
-
-func (t *externalTurn) Complete(text string) error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.finished {
-		return fmt.Errorf("%w: external turn %s already finished", domain.ErrInvalidMessageState, t.replyID)
-	}
-	if !t.service.begin() {
-		return fmt.Errorf("conversation: external turn %s: %w", t.replyID, ErrStopped)
-	}
-	defer t.service.end()
-	if err := t.ensureStreaming(); err != nil {
-		return err
-	}
-	// Deltas already accumulated win; text is only used when nothing was streamed.
-	if text != "" && messageText(t.conv, t.replyID) == "" {
-		if err := t.conv.AppendAssistantDelta(t.replyID, text, t.service.clock()); err != nil {
-			return fmt.Errorf("conversation: external turn %s: %w", t.replyID, err)
-		}
-	}
-	if err := t.conv.CompleteAssistantReply(t.replyID, t.service.clock()); err != nil {
-		return fmt.Errorf("conversation: external turn %s: %w", t.replyID, err)
-	}
-	if err := t.save(); err != nil {
-		return err
-	}
-	t.finish()
-	return nil
-}
-
-func (t *externalTurn) Fail(reason string) error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.finished {
-		return fmt.Errorf("%w: external turn %s already finished", domain.ErrInvalidMessageState, t.replyID)
-	}
-	if !t.service.begin() {
-		return fmt.Errorf("conversation: external turn %s: %w", t.replyID, ErrStopped)
-	}
-	defer t.service.end()
-	if err := t.ensureStreaming(); err != nil {
-		return err
-	}
-	if err := t.conv.FailAssistantReply(t.replyID, reason, t.service.clock()); err != nil {
-		return fmt.Errorf("conversation: external turn %s: %w", t.replyID, err)
-	}
-	if err := t.save(); err != nil {
-		return err
-	}
-	t.finish()
-	return nil
-}
-
-func (t *externalTurn) Cancel() error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.finished {
-		return fmt.Errorf("%w: external turn %s already finished", domain.ErrInvalidMessageState, t.replyID)
-	}
-	if !t.service.begin() {
-		return fmt.Errorf("conversation: external turn %s: %w", t.replyID, ErrStopped)
-	}
-	defer t.service.end()
-	if err := t.conv.CancelAssistantReply(t.replyID, t.service.clock()); err != nil {
-		return fmt.Errorf("conversation: external turn %s: %w", t.replyID, err)
-	}
-	if err := t.save(); err != nil {
-		return err
-	}
-	t.finish()
-	return nil
-}
-
-func (t *externalTurn) ensureStreaming() error {
-	if t.started {
-		return nil
-	}
-	if err := t.conv.StartAssistantStreaming(t.replyID, t.service.clock()); err != nil {
-		return fmt.Errorf("conversation: external turn %s: %w", t.replyID, err)
-	}
-	t.started = true
-	return nil
-}
-
-func (t *externalTurn) save() error {
-	if err := t.service.store.Save(context.WithoutCancel(context.Background()), t.conv); err != nil {
-		return fmt.Errorf("conversation: external turn %s: save: %w", t.replyID, err)
-	}
-	return nil
-}
-
-func (t *externalTurn) finish() {
-	t.finished = true
-}
-
 func (s *Service) runGeneration(
 	stream *replyStream,
 	conv *domain.Conversation,
@@ -589,7 +416,7 @@ func (s *Service) runGeneration(
 
 	stream.emit(ReplyEvent{Kind: ReplyStarted, MessageID: replyID})
 
-	tools := s.turnTools(stream)
+	tools := s.tools
 	definitions := tools.Definitions()
 	systemPrompt := effectiveSystemPrompt(profile.SystemPrompt, directive)
 	history := buildHistory(conv)
@@ -644,6 +471,17 @@ func (s *Service) runGeneration(
 				return
 			}
 			toolResult := s.executeTool(stream.ctx, tools, call)
+			for _, event := range toolResult.Events {
+				if isTerminalReplyEvent(event.Kind) {
+					s.logger.Warn(
+						"conversation: skipping terminal tool event",
+						"tool", call.Name,
+						"kind", event.Kind,
+					)
+					continue
+				}
+				stream.emit(event)
+			}
 			if stream.ctx.Err() != nil {
 				s.finalizeCancel(stream, conv, replyID)
 				return
@@ -726,14 +564,6 @@ func (s *Service) executeTool(ctx context.Context, tools ToolRegistry, call port
 		result.Content = encodeToolError(fmt.Sprintf("tool %q failed", call.Name))
 	}
 	return result
-}
-
-func (s *Service) turnTools(stream *replyStream) ToolRegistry {
-	builtin := NewToolRegistry(&createConversationTool{service: s, stream: stream})
-	if s.tools == nil {
-		return builtin
-	}
-	return overlayRegistry{primary: s.tools, fallback: builtin}
 }
 
 type toolCallAccumulator struct {

@@ -9,8 +9,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
-	convports "github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/engines"
 	"github.com/lynvael/Lily/internal/voice/domain"
 	"github.com/lynvael/Lily/internal/voice/ports"
@@ -35,7 +33,7 @@ func TestNewServiceValidation(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			deps := Dependencies{
-				Conversations: env.convSvc,
+				Conversations: env.dialogue,
 				Profiles:      env.profiles,
 				Preferences:   env.prefs,
 			}
@@ -73,9 +71,9 @@ func TestEnableMicValidation(t *testing.T) {
 	require.ErrorIs(t, env.svc.EnableMic(context.Background(), ""), ErrInvalidConversationID)
 	require.ErrorIs(t, env.svc.EnableMic(context.Background(), "   "), ErrInvalidConversationID)
 
-	unknown := convdomain.ConversationID("conv_missing")
-	err := env.svc.EnableMic(context.Background(), string(unknown))
-	require.ErrorIs(t, err, convports.ErrNotFound)
+	unknown := "conv_missing"
+	err := env.svc.EnableMic(context.Background(), unknown)
+	require.ErrorIs(t, err, ports.ErrDialogueNotFound)
 	require.Equal(t, 0, env.input.openCount())
 	require.Equal(t, domain.VoiceIdle, env.svc.GetVoiceStatus().State)
 
@@ -130,14 +128,13 @@ func TestEnableDisableMicLifecycle(t *testing.T) {
 
 func TestEnableMicSwitchConversation(t *testing.T) {
 	env := newTestEnv(t).start()
-	second, err := env.convSvc.CreateConversation(context.Background(), "Second")
-	require.NoError(t, err)
+	second := env.dialogue.createConversation("Second")
 	env.enableMic()
 	resetsBefore := env.vadFactory.resetCount()
 	mark := env.stateMark()
-	require.NoError(t, env.svc.EnableMic(context.Background(), string(second.ID())))
+	require.NoError(t, env.svc.EnableMic(context.Background(), second))
 	ev := env.waitStateAfter(mark, domain.VoiceListening, "")
-	require.Equal(t, string(second.ID()), ev.ConversationID)
+	require.Equal(t, second, ev.ConversationID)
 	require.True(t, ev.MicEnabled)
 	require.Equal(t, 1, env.input.openCount())
 	require.Greater(t, env.vadFactory.resetCount(), resetsBefore)
@@ -151,7 +148,7 @@ func TestHappyPathVoiceTurn(t *testing.T) {
 	env.sttFactory.setTranscribeFn(func(context.Context, ports.TranscribeRequest) (ports.Transcript, error) {
 		return ports.Transcript{Text: "  hello there  "}, nil
 	})
-	env.chat.addReply("Hi.", " How are you?")
+	env.dialogue.addReply("Hi.", " How are you?")
 	env.start()
 	env.enableMic()
 
@@ -174,7 +171,7 @@ func TestHappyPathVoiceTurn(t *testing.T) {
 
 	messages := env.messages(env.convID)
 	require.Equal(t, []string{"user:hello there", "assistant:Hi. How are you?"}, messageRolesTexts(messages))
-	require.Equal(t, convdomain.MessageCompleted, messages[1].Status())
+	require.Equal(t, statusCompleted, messages[1].Status)
 
 	require.Equal(t, []string{"stt-profile"}, engineIDs(env.sttFactory.buildSnapshot()))
 	require.Equal(t, []string{"tts-profile"}, engineIDs(env.ttsFactory.buildSnapshot()))
@@ -215,9 +212,11 @@ func TestHappyPathVoiceTurn(t *testing.T) {
 	require.True(t, status.MicEnabled)
 	require.Equal(t, 1.0, status.Volume)
 
-	reqs := env.chat.requestSnapshot()
+	reqs := env.dialogue.requestSnapshot()
 	require.Len(t, reqs, 1)
-	require.Equal(t, "You are Lily.", reqs[0].SystemPrompt)
+	require.Equal(t, env.convID, reqs[0].ConversationID)
+	require.Equal(t, "hello there", reqs[0].Text)
+	require.Equal(t, "", reqs[0].Directive)
 }
 
 func engineIDs(ids []engines.ProfileID) []string {
@@ -231,7 +230,7 @@ func engineIDs(ids []engines.ProfileID) []string {
 func TestFirstPhraseStartsBeforeReplyDone(t *testing.T) {
 	env := newTestEnv(t)
 	release := make(chan struct{})
-	env.chat.addBlockingReply(release, "First phrase.")
+	env.dialogue.addBlockingReply(release, "First phrase.")
 	env.start()
 	env.enableMic()
 
@@ -267,7 +266,7 @@ func TestDiscardShortSpeech(t *testing.T) {
 	require.True(t, containsState(states, domain.VoiceCapturing), states)
 	require.False(t, containsState(states, domain.VoiceTranscribing), states)
 	require.Empty(t, env.sttFactory.requestsSnapshot())
-	require.Empty(t, env.chat.requestSnapshot())
+	require.Empty(t, env.dialogue.requestSnapshot())
 	require.Empty(t, env.sink.transcriptsSnapshot())
 	require.Greater(t, env.vadFactory.resetCount(), resetsBefore)
 }
@@ -332,7 +331,7 @@ func TestTranscriptionFailures(t *testing.T) {
 			require.True(t, ev.MicEnabled)
 			states := env.stateNamesAfter(mark)
 			require.True(t, containsState(states, domain.VoiceTranscribing), states)
-			require.Empty(t, env.chat.requestSnapshot())
+			require.Empty(t, env.dialogue.requestSnapshot())
 			require.Empty(t, env.sink.transcriptsSnapshot())
 			if tc.wantBuild {
 				require.Equal(t, []string{"stt-profile"}, engineIDs(env.sttFactory.buildSnapshot()))

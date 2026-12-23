@@ -73,6 +73,44 @@ func TestResolvePlaybackRequest(t *testing.T) {
 	}
 }
 
+func TestNegotiatedPlaybackInfo(t *testing.T) {
+	tests := []struct {
+		name        string
+		actualRate  int
+		actualChans int
+		reqRate     int
+		reqChans    int
+		want        ports.PlaybackInfo
+		wantErr     error
+	}{
+		{name: "actual format", actualRate: 44100, actualChans: 1, reqRate: 48000, reqChans: 2, want: ports.PlaybackInfo{SampleRate: 44100, Channels: 1}},
+		{name: "zero rate falls back", actualRate: 0, actualChans: 2, reqRate: 48000, reqChans: 2, want: ports.PlaybackInfo{SampleRate: 48000, Channels: 2}},
+		{name: "zero channels fall back", actualRate: 48000, actualChans: 0, reqRate: 48000, reqChans: 1, want: ports.PlaybackInfo{SampleRate: 48000, Channels: 1}},
+		{name: "negative rate falls back", actualRate: -1, actualChans: 1, reqRate: 44100, reqChans: 1, want: ports.PlaybackInfo{SampleRate: 44100, Channels: 1}},
+		{name: "rate too low", actualRate: 100, actualChans: 1, reqRate: 48000, reqChans: 2, wantErr: ports.ErrInvalidRequest},
+		{name: "rate too high", actualRate: 400000, actualChans: 1, reqRate: 48000, reqChans: 2, wantErr: ports.ErrInvalidRequest},
+		{name: "channels too many", actualRate: 48000, actualChans: 65, reqRate: 48000, reqChans: 2, wantErr: ports.ErrInvalidRequest},
+		{name: "fallback invalid rate", actualRate: 0, actualChans: 1, reqRate: 0, reqChans: 1, wantErr: ports.ErrInvalidRequest},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			info, err := negotiatedPlaybackInfo(tc.actualRate, tc.actualChans, tc.reqRate, tc.reqChans)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, info)
+		})
+	}
+}
+
+func TestPlaybackStreamInfo(t *testing.T) {
+	stream := newTestPlaybackStream()
+	t.Cleanup(func() { _ = stream.Close() })
+	require.Equal(t, ports.PlaybackInfo{SampleRate: 44100, Channels: 1}, stream.Info())
+}
+
 func TestDeviceConfigIsSharedF32(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -499,6 +537,7 @@ func TestSampleQueueWriteRollbackKeepsOtherWritersSerialized(t *testing.T) {
 
 func newTestPlaybackStream() *playbackStream {
 	return &playbackStream{
+		info:  ports.PlaybackInfo{SampleRate: 44100, Channels: 1},
 		queue: newSampleQueue(8),
 		done:  make(chan struct{}),
 	}

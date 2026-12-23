@@ -71,17 +71,18 @@ func TestMigrateFreshAndIdempotent(t *testing.T) {
 
 	require.NoError(t, db.Migrate(ctx))
 
-	for _, table := range []string{"conversations", "messages", "channel_bindings", "goose_db_version"} {
+	for _, table := range []string{"conversations", "messages", "channel_bindings", "voice_event_spool", "goose_db_version"} {
 		require.Equal(t, 1, tableCount(t, db, table), "table %s", table)
 	}
 	require.Equal(t, 1, indexCount(t, db, "idx_channel_bindings_conversation_id"))
-	require.Equal(t, int64(1), appliedVersion(t, db))
+	require.Equal(t, int64(2), appliedVersion(t, db))
 
 	require.NoError(t, db.Migrate(ctx))
 
 	require.Equal(t, 1, appliedRows(t, db, 1))
-	require.Equal(t, int64(1), appliedVersion(t, db))
-	for _, table := range []string{"conversations", "messages", "channel_bindings"} {
+	require.Equal(t, 1, appliedRows(t, db, 2))
+	require.Equal(t, int64(2), appliedVersion(t, db))
+	for _, table := range []string{"conversations", "messages", "channel_bindings", "voice_event_spool"} {
 		require.Equal(t, 1, tableCount(t, db, table), "table %s", table)
 	}
 }
@@ -103,20 +104,20 @@ func TestMigrateDownAndUpAgain(t *testing.T) {
 		goose.WithDisableGlobalRegistry(true),
 	)
 	require.NoError(t, err)
-	_, err = provider.Down(ctx)
+	_, err = provider.DownTo(ctx, 0)
 	require.NoError(t, err)
 
-	for _, table := range []string{"conversations", "messages", "channel_bindings"} {
+	for _, table := range []string{"conversations", "messages", "channel_bindings", "voice_event_spool"} {
 		require.Equal(t, 0, tableCount(t, db, table), "table %s", table)
 	}
 	require.Equal(t, 0, indexCount(t, db, "idx_channel_bindings_conversation_id"))
 	require.Equal(t, int64(0), appliedVersion(t, db))
 
 	require.NoError(t, db.Migrate(ctx))
-	for _, table := range []string{"conversations", "messages", "channel_bindings"} {
+	for _, table := range []string{"conversations", "messages", "channel_bindings", "voice_event_spool"} {
 		require.Equal(t, 1, tableCount(t, db, table), "table %s", table)
 	}
-	require.Equal(t, int64(1), appliedVersion(t, db))
+	require.Equal(t, int64(2), appliedVersion(t, db))
 }
 
 func TestSchemaConstraints(t *testing.T) {

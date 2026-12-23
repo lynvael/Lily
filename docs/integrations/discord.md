@@ -1,41 +1,47 @@
 # Discord Integration
 
-Status: up to date (agreed 2026-12-23)
+Status: planned (not implemented; design agreed)
 Date: 2026-12-23
 
-The Discord integration includes **both text and voice**: without voice the integration makes no sense (owner decision, [product-decisions.md](../product-decisions.md), item 5). Text messages are mapped to a Lily dialogue, the reply (LLM/OpenCode — depending on the binding) is sent back; in a voice channel the bot receives users' speech (VAD → STT → dialogue → TTS) and replies by voice. Discord voice is mandatory: since March 1, 2026, E2EE (DAVE) is mandatory for all voice/video calls, fallback to unencrypted connections has been removed (Discord announcement of May 18, 2026: <https://discord.com/blog/every-voice-and-video-call-on-discord-is-now-end-to-end-encrypted>, specification — <https://daveprotocol.com/>).
+The Discord integration is **planned, not implemented**: there is no `internal/integrations`,
+`adapters/integrations` or `IntegrationService` code yet, the libraries below are not in `go.mod`,
+and the bot depends on the planned server/headless mode.
 
-## Libraries
+The Discord integration includes **both text and voice**: without voice the integration makes no sense (owner decision, [product-decisions.md](../product-decisions.md), item 5). Text messages are mapped to a Lily dialogue, the reply (LLM — and a future OpenCode tool where applicable) is sent back; in a voice channel the bot receives users' speech (VAD → STT → dialogue → TTS) and replies by voice. Discord voice is mandatory: since March 1, 2026, E2EE (DAVE) is mandatory for all voice/video calls, fallback to unencrypted connections has been removed (Discord announcement of May 18, 2026: <https://discord.com/blog/every-voice-and-video-call-on-discord-is-now-end-to-end-encrypted>, specification — <https://daveprotocol.com/>).
+
+## Libraries (planned; not in `go.mod` yet)
 
 | Module | Version | Role |
 |---|---|---|
 | `github.com/disgoorg/disgo` | `v0.21.0` (2026-12-20) | REST + gateway + voice (connect/receive/send), DAVE hook via `voice.WithDaveSessionCreateFunc(golibdave.NewSession)` |
 | `github.com/disgoorg/godave/golibdave` | `v0.3.0` | CGO binding of `libdave` (the DAVE E2EE implementation for disgo voice) |
 | `github.com/kazzmir/opus-go` | `v1.7.1` | Opus encoder/decoder in pure Go (transpiled libopus, no cgo); PCM is always 48 kHz |
-| `github.com/gorilla/websocket` | `v1.5.3` | Transitively via disgo (gateway/voice websocket); not used directly in the integration code |
+| `github.com/gorilla/websocket` | `v1.5.3` | Planned only if needed; not in `go.mod` and not transitive today (the actual indirect websocket module in `go.mod` is `github.com/coder/websocket`) |
+
+Add them deliberately via [libraries.md](../standards/libraries.md) when the integration starts.
 
 Why disgo: it is the chosen library with DAVE support and a complete voice transport (REST+gateway+voice) in one module; `libdave` is a mandatory CGO component (installed by a script from the godave repository), Opus is pure Go without a separate ffmpeg. Versions and sources — [libraries.md](../standards/libraries.md).
 
 ## Where the bot lives
 
-The Discord bot runs in **server/headless** mode (Wails server build: `go build -tags server`, see [project-structure.md](../architecture/project-structure.md)): a persistent process with a gateway connection and voice transport, without a window and without local audio devices. The voice part requires CGO and `libdave` (server build with CGO); without cgo only the text part is available. Desktop mode can include the integration optionally, but this is not the main scenario.
+The Discord bot is planned to run in **server/headless** mode (Wails server build: `go build -tags server`, planned — see [project-structure.md](../architecture/project-structure.md)): a persistent process with a gateway connection and voice transport, without a window and without local audio devices. The voice part requires CGO and `libdave` (server build with CGO); without cgo only the text part is available. Desktop mode can include the integration optionally, but this is not the main scenario.
 
 Integration configuration (profile/settings via koanf, not in the domain):
 - `enabled` (bool);
 - `token_ref` — secret reference (`DISCORD_BOT_TOKEN` in `.env`/env via `SecretResolver`); the token itself is not written to the config file;
 - `allowed_channels` — list of text channel/thread IDs where the bot replies; an empty list = the bot does not reply in text (fail-closed);
 - `voice_channels` — list of `{guild_id, channel_id}` pairs of voice channels the bot joins at startup and leaves on stop; an empty list = voice is off (fail-closed); the bot does not visit channels outside the list;
-- `reply_mode` — `final` (MVP) or `edit_stream` (future).
+- `reply_mode` — `final` (planned first cut) or `edit_stream` (future).
 
-One process — one disgo gateway session; gateway reconnection is on the disgo side. Sharding is not needed in the MVP. The bot ignores its own messages/audio and messages from other bots.
+One process — one disgo gateway session; gateway reconnection is on the disgo side. Sharding is not needed in the first cut. The bot ignores its own messages/audio and messages from other bots.
 
 ## Text flow and mapping
 
 1. Gateway handler on `MessageCreate`; ignore bot messages (including itself), empty text, channels outside `allowed_channels`.
 2. Binding key: `externalRef = channelID` (channel, thread or DM channel). `integrations/app` looks up `ChannelBinding{ChannelDiscord, externalRef}`; if none — creates a dialogue via `conversation/app.CreateConversation` and saves `ChannelBinding` (SQLite, [persistence.md](../architecture/persistence.md)). Result: one Discord channel ↔ one Lily dialogue (channel history = dialogue history).
 3. Message text → `conversation/app.SendMessage` (or the OpenCode bridge, if the binding is configured that way); reading `ReplyStream` until the terminal event.
-4. MVP `reply_mode=final`: accumulate the full text and send after `ReplyDone`; split long replies into parts ≤ 2000 characters (Discord limit), preferably at a newline/space; do not send empty messages. `ReplyFailed` → a short error message (without internal details and secrets).
-5. `edit_stream` (future): periodically edit one message with the delta, throttling under the Discord rate limit; we do not do it in the MVP to avoid complexity and 429s.
+4. Planned first cut `reply_mode=final`: accumulate the full text and send after `ReplyDone`; split long replies into parts ≤ 2000 characters (Discord limit), preferably at a newline/space; do not send empty messages. `ReplyFailed` → a short error message (without internal details and secrets).
+5. `edit_stream` (future): periodically edit one message with the delta, throttling under the Discord rate limit; not planned for the first cut to avoid complexity and 429s.
 
 ## Voice flow
 
@@ -69,7 +75,7 @@ Voice is a full-fledged scenario, not "later". The pipeline is symmetric to the 
 | Voice channel (`voiceChannelID`) | `ChannelBinding{ChannelDiscord, ExternalRef: voiceChannelID}` | A separate binding; voice channel history = dialogue history |
 | `MessageCreate.Content` | user message in `Conversation` | Via `conversation/app` |
 | Recognized user speech | user message in `Conversation` | Via `conversation/app` after STT |
-| Lily reply (text) | `ChannelMessageSend` | Split by 2000 characters, MVP — one final message |
+| Lily reply (text) | `ChannelMessageSend` | Split by 2000 characters, planned first cut — one final message |
 | Lily reply (voice) | Opus frames via `OpusFrameProvider` | TTS → 48 kHz stereo → Opus 20 ms → DAVE |
 | Generation/STT/TTS error | short error message in text/log | Details — in the log, not in Discord |
 
@@ -95,11 +101,11 @@ Discord data (author, guildID, messageID, SSRC) does not leak into the domain; a
   Take the version from `libdave/release.txt` of the `godave` tag v0.3.0 — **v1.1.0** (in the README of master the examples show v1.3.0; rely on the `release.txt` of the installed version). When updating godave with a `libdave` minor change, a reinstall may be required.
 - `kazzmir/opus-go` — pure Go (transpiled libopus), without cgo and without ffmpeg; requires Go 1.27+ (1.27.5 in the project).
 - Linux — later: `libdave_install.sh` from godave; macOS is not a priority.
-- `libdave` and native libraries are not committed to the repository: installation/packaging at build time (`.gitignore`).
+- `libdave` and native libraries are not committed to the repository (`.gitignore`); provisioning/packaging will be defined with the integration (planned).
 
-## Testing
+## Testing (planned)
 
-- Without real Discord in CI: the voice pipeline is tested via a fake transport (fake `OpusFrameReceiver`/`OpusFrameProvider`, fake voice connection) and a fake DAVE layer; verified: routing by `userID`, ignoring the bot, Opus decoding/encoding (`opus-go` roundtrip on fixtures), resampling 48↔16 kHz, VAD segmentation with fake VAD, bounded queue and silence frames, cancellation/stop.
+- No Discord code or tests exist yet. When implemented: without real Discord in CI the voice pipeline is tested via a fake transport (fake `OpusFrameReceiver`/`OpusFrameProvider`, fake voice connection) and a fake DAVE layer; verified: routing by `userID`, ignoring the bot, Opus decoding/encoding (`opus-go` roundtrip on fixtures), resampling 48↔16 kHz, VAD segmentation with fake VAD, bounded queue and silence frames, cancellation/stop.
 - Gateway/REST mapping — table-driven tests on fake events and `httptest`/an injected HTTP client; allowlist, splitting text >2000, error handling; `go test -race` for concurrent handlers and voice buffers.
 - The `libdave`/CGO part in a regular `go test ./...` does not require a real voice connection; contract smoke — only manually/in a dev environment with a test bot and a test server (token via env, not in the repository and not in logs).
 - No real gateway connections and voice UDP packets in CI. Approach details — [testing.md](../standards/testing.md).
@@ -110,4 +116,4 @@ Discord data (author, guildID, messageID, SSRC) does not leak into the domain; a
 - Least-privilege principle and channel allowlist (text and voice); the bot ignores its own messages/audio and other bots. DMs are disabled by default.
 - User texts and voice transcripts are not written to logs in full (only metadata/sizes); message content is not included in metrics. Audio is not stored (bounded buffers; temporary spool to Temp — only future and with encryption/deletion, [audio-pipeline.md](../architecture/audio-pipeline.md)).
 - DAVE is always enabled (mandatory in Discord); its keys/sessions are not exported or logged.
-- Do not accept attachments/commands in the MVP; if enabled — separately validate sizes/types.
+- Do not accept attachments/commands in the first cut; if enabled — separately validate sizes/types.

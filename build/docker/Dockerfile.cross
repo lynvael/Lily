@@ -217,6 +217,20 @@ fi
 
 ${COMPILER} -tags "$TAGS" -trimpath -buildvcs=false -ldflags="$LDFLAGS" -o bin/${APP}-${GOOS}-${GOARCH}${EXT} ./cmd/lily
 echo "Built: bin/${APP}-${GOOS}-${GOARCH}${EXT}"
+
+# Ship onnxruntime.dll next to Windows binaries; the voice pipeline loads it
+# from the executable directory when LILY_ONNXRUNTIME_PATH is unset.
+if [ "$GOOS" = "windows" ]; then
+    ORT_DLL="third_party/onnxruntime/win-x64/onnxruntime.dll"
+    if [ "$GOARCH" != "amd64" ]; then
+        echo "Warning: onnxruntime.dll is not provisioned for windows-${GOARCH}; voice will be unavailable." >&2
+    elif [ -f "$ORT_DLL" ]; then
+        cp -f "$ORT_DLL" bin/onnxruntime.dll
+        echo "Copied: bin/onnxruntime.dll"
+    else
+        echo "Warning: $ORT_DLL not found; voice will be unavailable. Provision it on the host (wails3 task fetch:onnxruntime on Windows) and rebuild." >&2
+    fi
+fi
 SCRIPT
 RUN chmod +x /usr/local/bin/build.sh
 

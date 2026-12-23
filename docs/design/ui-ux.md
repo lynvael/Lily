@@ -1,19 +1,20 @@
 # UI/UX Design
 
-Status: actual (MVP implemented: text chat, settings with auto-save, voice controls and voice settings; integrations — planned)
+Status: actual (MVP implemented: text chat, settings with auto-save, voice controls and voice settings, startup error screen; integrations — planned)
 Date: 2026-12-23
 
 This document describes the intended UI/UX of Lily: what is implemented in the MVP (text chat,
-settings, voice controls) and the target UX for later stages (integrations). It gathers UX
-decisions previously spread across [frontend.md](../standards/frontend.md),
-[product-decisions.md](../product-decisions.md) (decisions 10–13) and
+settings, voice controls, startup error screen) and the target UX for later stages (integrations).
+It gathers UX decisions previously spread across [frontend.md](../standards/frontend.md),
+[product-decisions.md](../product-decisions.md) (decisions 10–15) and
 [audio-pipeline.md](../architecture/audio-pipeline.md). Implemented facts come from
 `frontend/src/**` and `internal/bootstrap/app.go`. UI copy is English; Russian localization is
 future i18n, so UI strings are quoted verbatim as in the code. **implemented** = exists in the
 MVP; **planned** / **future** = agreed in docs, not built yet. Settings auto-save all edits
 (300 ms debounce, no Save button), the chat screen has the microphone button and voice state
-indicator, and `conversation.created` is handled; only integrations and the items listed in
-§8–§9 remain planned/future.
+indicator, `conversation.created` is handled, and a startup failure shows the `Lily cannot start`
+screen; only integrations (and OpenCode as a future separate dialogue window), Vitest tests and
+the items listed in §8–§9 remain planned/future.
 
 ## 1. UX principles
 
@@ -51,9 +52,12 @@ indicator, and `conversation.created` is handled; only integrations and the item
   "Switch to light theme" / "Switch to dark theme").
 - **Window**: 1200×800, title "Lily" (`internal/bootstrap/app.go`); no minimum size, no responsive
   breakpoints.
-- **Entry flow**: on mount `App` loads conversations and voice status (`loadStatus()`);
-  `useReplyEvents()` and `useVoiceEvents()` subscribe to stream and voice events at `App` level so
-  generation is not lost when opening settings; voice settings/status are synced on startup.
+- **Entry flow**: `main.tsx` awaits `initBackend()` before rendering `App`; if backend selection
+  fails (for example a production build without generated Wails bindings), it renders the startup
+  error screen `Lily cannot start` with the error text instead of the app. On mount `App` loads
+  conversations and voice status (`loadStatus()`); `useReplyEvents()` and `useVoiceEvents()`
+  subscribe to stream and voice events at `App` level so generation is not lost when opening
+  settings; voice settings/status are synced on startup.
 
 **Implemented (MVP):**
 
@@ -63,12 +67,14 @@ indicator, and `conversation.created` is handled; only integrations and the item
 | Settings | implemented | default LLM model card + voice and speech card; auto-save debounce (no Save button) — §4 |
 | App tools | implemented | `conversation.created {conversationId, title}` from `create_conversation` refreshes the list and selects the new conversation — §9 |
 | Voice controls (chat) | implemented | mic button, state indicator, barge-in indicator, volume, `EnableMic(conversationID)`/`DisableMic()` — §8 |
+| Startup error screen | implemented | `Lily cannot start` with the backend-init error text when `initBackend()` fails (e.g. production without bindings) — §2, §6 |
 
 **Planned (not built yet):**
 
 | Area | Status | Notes |
 |---|---|---|
-| Integrations (OpenCode, Discord) | planned | `features/integrations`, `IntegrationService` — §9 |
+| Discord integration UI | planned | `features/integrations`, `IntegrationService` — §9 |
+| OpenCode window | planned | future app tool/subagent with its own separate dialogue window (claudian-like), not an in-chat screen — §9 |
 
 ## 3. Chat screen (implemented)
 
@@ -213,8 +219,9 @@ playback. Changes apply to the next voice turn; volume applies to playback immed
 | Settings | editing (debounce 300 ms) / saving / saved | pending auto-save (no Save button) / spinner + "Saving…" / check + "Saved" |
 | Settings | invalid field | inline error, `aria-invalid`, "Fix invalid fields to save"; value not auto-saved |
 | Settings | save error | destructive footer text, "Retry" button; next edit retries together with the failed batch |
+| Startup | backend init failure | full-screen `Lily cannot start` heading + error text (e.g. `wails3 generate bindings` hint) |
 
-**Planned (not implemented):** integrations screens (`IntegrationService`, OpenCode/Discord) — §9.
+**Planned (not implemented):** Discord integration screens (`IntegrationService`); OpenCode as a separate future dialogue window (app tool/subagent) — §9.
 
 ## 6. Errors and feedback
 
@@ -224,7 +231,9 @@ playback. Changes apply to the next voice turn; volume applies to playback immed
   save failure goes to the footer status; field validation is inline under the field. Voice errors
   (failed mic enable, session errors from `voice.state.error`, status load failure) live in
   `voiceStore.error`: a dismissible line in the `VoiceIndicator` (or the mic button title when
-  voice is unavailable, and an alert with "Retry" when the status request failed). No toasts, no
+  voice is unavailable, and an alert with "Retry" when the status request failed). A backend
+  initialization failure happens before React mounts and replaces the app with the `Lily cannot
+  start` screen (heading + error text, e.g. the `wails3 generate bindings` hint). No toasts, no
   modal error dialogs.
 - **Wording**: UI texts are short English sentences ("Generation failed — please try again.",
   "Generation stopped.", "Could not load settings.", fallback "Unknown error"). Provider/backend
@@ -317,17 +326,18 @@ and [ADR-0007](../decisions/0007-barge-in-arbiter.md); reference is the OpenAI v
 
 ## 9. Future screens and extensions (planned, not implemented)
 
-- **OpenCode**: `features/integrations` + `IntegrationService` — connection, session bindings,
-  status; tool events may surface as status (future), reasoning ignored, permissions not
+- **OpenCode**: a future app tool/subagent invoked by Lily's main model; OpenCode keeps its own
+  dialogue in a **separate window** (like claudian for Obsidian), not an in-chat panel and not an
+  `IntegrationService` screen. Lily does not build its own agent harness; permissions are not
   auto-approved — see [opencode.md](../integrations/opencode.md); UI design not fixed in docs yet.
-- **Discord**: server/headless bot (text + voice); bindings and status via `IntegrationService`; see
-  [discord.md](../integrations/discord.md); UI unspecified.
+- **Discord**: planned server/headless bot (text + voice); bindings and status via
+  `IntegrationService`; see [discord.md](../integrations/discord.md); UI unspecified.
 - **Vision (VLLM)**: future "eyes" for text-only models (screen/webcam); not MVP; see
   [vision.md](../features/vision.md); UI surface not designed yet.
 
 Implemented and therefore no longer in this list: voice controls in chat, settings voice additions
-and auto-save, `conversation.created` handling, and the `voice.*` events/`VoiceService` (§3, §4,
-§8).
+and auto-save, `conversation.created` handling, the startup error screen, and the `voice.*`
+events/`VoiceService` (§2–§4, §6, §8).
 
 ## 10. Known limitations and UX backlog of the MVP
 
@@ -352,9 +362,11 @@ and auto-save, `conversation.created` handling, and the `voice.*` events/`VoiceS
   but are not announced as a status by themselves.
 - **Raw backend errors** shown verbatim (language depends on Go), sometimes duplicated with the
   inline "Generation failed" caption.
-- **Mock mode**: without bindings or with `VITE_BACKEND=mock` the app runs on an in-memory mock with
-  canned replies and demo triggers `/fail`, `/slow`; data is not persisted and the UI does not
-  indicate demo mode.
+- **Mock mode**: with `VITE_BACKEND=mock` (or in the dev server when bindings are not generated)
+  the app runs on a lazily imported in-memory mock with canned replies and demo triggers `/fail`,
+  `/slow`; data is not persisted and the UI does not indicate demo mode. The mock is absent from
+  the production bundle: production without generated bindings shows `Lily cannot start` with the
+  `wails3 generate bindings` hint instead of falling back to the mock.
 - **Settings cover the default LLM model and the voice and speech card** (STT/TTS profiles,
   free-text TTS voice, barge-in toggle, playback volume; auto-save, no Save button; §4). No
   microphone/speaker device selection, no TTS voice list from the provider and no settings UI for
@@ -363,8 +375,9 @@ and auto-save, `conversation.created` handling, and the `voice.*` events/`VoiceS
   frame/speech decision.
 - **Voice limitations (implemented, headphones-first)**: barge-in has no AEC yet; with
   `bargeIn=true` and speakers, Lily's own voice can trigger VAD; default is off (half-duplex
-  fallback). Speech echo cancellation is a future item. Playback requests a fixed 48 kHz stereo
-  format in the MVP (the output adapter cannot report the device's native format). The arbiter's
+  fallback). Speech echo cancellation is a future item. Playback requests 48 kHz stereo as the
+  desired format; the adapter reports the negotiated `PlaybackStream.Info()` and the pipeline
+  converts clips to it (device format no longer assumed). The arbiter's
   `emotion`/`style` affect the `voice.interruption` event and the next queued phrase's directive,
   but the retort itself is spoken as plain text because the TTS port has no tone field.
 - **No arbiter profile by default**: `arbiterProfileId` is empty in `config.example.json`;
@@ -376,8 +389,8 @@ and auto-save, `conversation.created` handling, and the `voice.*` events/`VoiceS
   while Lily is speaking (barge-in applies when `bargeIn` is enabled). Switching the active
   conversation while the mic is on re-targets the session; clearing the active conversation turns
   the mic off.
-- **No component/interaction tests** (Vitest for pure logic only, see
-  [frontend.md](../standards/frontend.md)).
+- **Frontend tests are planned**: no Vitest/test files exist yet (pure logic only when added, see
+  [frontend.md](../standards/frontend.md)); `npm run lint` and `npm run build` are in CI.
 
 ## 11. Open questions for the owner
 
@@ -397,7 +410,7 @@ and auto-save, `conversation.created` handling, and the `voice.*` events/`VoiceS
 - [product-decisions.md](../product-decisions.md) — owner decisions (voice UX — items 10, 11, 12, 13)
 - [audio-pipeline.md](../architecture/audio-pipeline.md) — voice states, half-duplex, cgo/VAD provisioning, barge-in/wake-word
 - [ADR-0005](../decisions/0005-cgo-audio-build.md) — cgo boundary, per-session VAD, provisioning, CI
-- [ADR-0006](../decisions/0006-app-tools.md), [ADR-0007](../decisions/0007-barge-in-arbiter.md) — app tools, barge-in/arbiter
+- [ADR-0006](../decisions/0006-app-tools.md), [ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md) — app tools, barge-in/arbiter, playback/spool
 - [overview.md](../architecture/overview.md) — runtime modes (desktop/server), MVP boundaries
 - [opencode.md](../integrations/opencode.md), [discord.md](../integrations/discord.md) — future integrations
 - [vision.md](../features/vision.md) — future vision feature

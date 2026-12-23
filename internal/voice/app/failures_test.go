@@ -8,7 +8,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/voice/domain"
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
@@ -16,7 +15,7 @@ import (
 func TestReplyFailures(t *testing.T) {
 	t.Run("send message failure", func(t *testing.T) {
 		env := newTestEnv(t)
-		env.chat.buildErr = errors.New("model build failed")
+		env.dialogue.sendErr = errors.New("model build failed")
 		env.start()
 		env.enableMic()
 		mark := env.stateMark()
@@ -24,7 +23,7 @@ func TestReplyFailures(t *testing.T) {
 		ev := env.waitLastStateError(domain.VoiceListening)
 		require.Equal(t, "failed to send message", ev.Error)
 		require.Empty(t, env.sink.transcriptsSnapshot())
-		require.Empty(t, env.chat.requestSnapshot())
+		require.Empty(t, env.dialogue.requestSnapshot())
 		states := env.stateNamesAfter(mark)
 		require.True(t, containsState(states, domain.VoiceThinking), states)
 		require.False(t, containsState(states, domain.VoiceSpeaking), states)
@@ -32,7 +31,7 @@ func TestReplyFailures(t *testing.T) {
 
 	t.Run("reply failed stream event", func(t *testing.T) {
 		env := newTestEnv(t)
-		env.chat.addRecvError(errors.New("provider failed"))
+		env.dialogue.addRecvError(errors.New("provider failed"))
 		env.start()
 		env.enableMic()
 		mark := env.stateMark()
@@ -45,7 +44,7 @@ func TestReplyFailures(t *testing.T) {
 		require.False(t, containsState(states, domain.VoiceSpeaking), states)
 		messages := env.messages(env.convID)
 		require.Len(t, messages, 2)
-		require.Equal(t, convdomain.MessageFailed, messages[1].Status())
+		require.Equal(t, statusFailed, messages[1].Status)
 	})
 
 	for _, tc := range []struct {
@@ -57,7 +56,7 @@ func TestReplyFailures(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := newTestEnv(t)
-			env.chat.addReply(tc.parts...)
+			env.dialogue.addReply(tc.parts...)
 			env.start()
 			env.enableMic()
 			mark := env.stateMark()
@@ -75,7 +74,7 @@ func TestReplyFailures(t *testing.T) {
 
 	t.Run("reply failed after speaking started", func(t *testing.T) {
 		env := newTestEnv(t)
-		env.chat.addDeltaThenError("Hello there.", errors.New("stream broke"))
+		env.dialogue.addDeltaThenError("Hello there.", errors.New("stream broke"))
 		env.start()
 		env.enableMic()
 		mark := env.stateMark()
@@ -91,13 +90,13 @@ func TestReplyFailures(t *testing.T) {
 		env := newTestEnv(t)
 		release := make(chan struct{})
 		defer close(release)
-		env.chat.addBlockingReply(release, "Hello there.")
+		env.dialogue.addBlockingReply(release, "Hello there.")
 		env.start()
 		env.enableMic()
 		mark := env.stateMark()
 		env.feedSegment(8)
 		env.waitStateAfter(mark, domain.VoiceSpeaking, "")
-		require.NoError(t, env.convSvc.CancelGeneration(context.Background(), env.convID))
+		require.NoError(t, env.dialogue.cancelGeneration(env.convID))
 		ev := env.waitLastStateError(domain.VoiceListening)
 		require.Equal(t, "reply cancelled", ev.Error)
 		states := env.stateNamesAfter(mark)
@@ -182,7 +181,7 @@ func TestTTSAndPlaybackFailures(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			env := newTestEnv(t)
-			env.chat.addReply("Hello.")
+			env.dialogue.addReply("Hello.")
 			tc.setup(env)
 			env.start()
 			env.enableMic()
@@ -213,13 +212,13 @@ func TestTTSAndPlaybackFailures(t *testing.T) {
 func TestDisableMicPreservesReplyInThinking(t *testing.T) {
 	env := newTestEnv(t)
 	release := make(chan struct{})
-	env.chat.addWaitThenReply(release, "Hello.")
+	env.dialogue.addWaitThenReply(release, "Hello.")
 	env.start()
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
 	env.waitStateAfter(mark, domain.VoiceThinking, "")
-	env.waitFor("chat stream opened", func() bool { return len(env.chat.requestSnapshot()) == 1 })
+	env.waitFor("chat stream opened", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.disableMic()
 	env.waitFor("thinking with mic off", func() bool {
@@ -237,13 +236,13 @@ func TestDisableMicPreservesReplyInThinking(t *testing.T) {
 	require.Len(t, env.sink.transcriptsSnapshot(), 1)
 	messages := env.messages(env.convID)
 	require.Equal(t, []string{"user:hello", "assistant:Hello."}, messageRolesTexts(messages))
-	require.Equal(t, convdomain.MessageCompleted, messages[1].Status())
+	require.Equal(t, statusCompleted, messages[1].Status)
 }
 
 func TestDisableMicPreservesReplyInSpeaking(t *testing.T) {
 	env := newTestEnv(t)
 	release := make(chan struct{})
-	env.chat.addBlockingReply(release, "Hello.")
+	env.dialogue.addBlockingReply(release, "Hello.")
 	env.start()
 	env.enableMic()
 	mark := env.stateMark()
@@ -263,7 +262,7 @@ func TestDisableMicPreservesReplyInSpeaking(t *testing.T) {
 	require.Equal(t, "", final.Error)
 	messages := env.messages(env.convID)
 	require.Equal(t, []string{"user:hello", "assistant:Hello."}, messageRolesTexts(messages))
-	require.Equal(t, convdomain.MessageCompleted, messages[1].Status())
+	require.Equal(t, statusCompleted, messages[1].Status)
 }
 
 func TestDisableMicStates(t *testing.T) {
@@ -299,7 +298,7 @@ func TestDisableMicStates(t *testing.T) {
 		ev := env.waitLastStateAfter(mark, domain.VoiceIdle, "")
 		require.False(t, ev.MicEnabled)
 		env.waitFor("transcriber closed", func() bool { return env.sttFactory.closeCount() == 1 })
-		require.Empty(t, env.chat.requestSnapshot())
+		require.Empty(t, env.dialogue.requestSnapshot())
 		require.Empty(t, env.sink.transcriptsSnapshot())
 		require.Equal(t, 1, env.input.openCount())
 	})

@@ -1,5 +1,6 @@
-// In-memory mock backend for browser development without Go (VITE_BACKEND=mock
-// or when bindings are not generated). Data is not persisted.
+// In-memory mock backend for browser development without Go (dev server or
+// VITE_BACKEND=mock). Loaded lazily and excluded from production builds without
+// VITE_BACKEND=mock. Data is not persisted.
 // Mirrors the real bindings contract (see lib/backend.ts).
 //
 // Demo triggers in message text:

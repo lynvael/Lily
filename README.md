@@ -18,7 +18,7 @@ The repository contains code (`cmd/`, `internal/`, `adapters/`, `frontend/`), `d
 | [AGENTS.md](AGENTS.md)                                                                                                     | working rules, stack, commands, document map                                                           |
 | [go.mod](go.mod)                                                                                                           | module `github.com/lynvael/Lily`, Go 1.27.5                                                            |
 | [.env.example](.env.example)                                                                                               | template for secrets and environment variables (`.env` gitignored)                                     |
-| [.github/workflows/ci.yml](.github/workflows/ci.yml)                                                                       | CI (Windows-only): two jobs — `windows-nocgo` (lint, build, tests without `-race`) and `windows-cgo` (MinGW-w64, ONNX Runtime cache, `-race`, lint); a Linux job will return when we move to Linux |
+| [.github/workflows/ci.yml](.github/workflows/ci.yml)                                                                       | CI (Windows-only): two jobs — `windows-nocgo` (frontend build/lint, Go lint, build, tests without `-race`) and `windows-cgo` (MinGW-w64, ONNX Runtime cache, `-race`, lint); a Linux job will return when we move to Linux |
 | [.golangci.yml](.golangci.yml), [.editorconfig](.editorconfig), [.gitattributes](.gitattributes), [.gitignore](.gitignore) | tool configs                                                                                           |
 | `cmd/`, `internal/`, `adapters/`, `frontend/`                                                                              | code of the MVP (chat + settings + voice); layout — [project-structure](docs/architecture/project-structure.md) |
 
@@ -27,7 +27,7 @@ The repository contains code (`cmd/`, `internal/`, `adapters/`, `frontend/`), `d
 - Go 1.27.5 — for building and tests.
 - Wails v3 CLI and Node 26 — for the frontend and the desktop build.
 - SQLite — no separate install needed: embedded via the `modernc.org/sqlite` driver (pure Go).
-- Windows-first: MinGW-w64/CGO and native libraries (`onnxruntime`, `libdave`) — for voice and integrations; Linux — later.
+- Windows-first: MinGW-w64/CGO and `onnxruntime` — for local voice; `libdave`/disgo — planned for the future Discord voice integration; Linux — later.
 
 Build and test commands are in [AGENTS.md](AGENTS.md).
 

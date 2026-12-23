@@ -21,6 +21,8 @@ type AppTool interface {
 type ToolResult struct {
 	Content string // returned to the model as the tool message content (JSON by convention)
 	IsError bool
+	// Events are emitted on the active reply stream when the tool succeeds.
+	Events []ReplyEvent
 }
 
 // ToolRegistry lists tool definitions and resolves tools by name.
@@ -109,11 +111,10 @@ var createConversationParameters = json.RawMessage(
 	`{"type":"object","properties":{"title":{"type":"string","maxLength":200}},"required":["title"]}`,
 )
 
-// createConversationTool is instantiated per turn so it can emit on the
-// active reply stream.
+// createConversationTool is stateless: it creates a conversation and returns
+// the stream event for the turn to emit.
 type createConversationTool struct {
 	service *Service
-	stream  *replyStream
 }
 
 var _ AppTool = (*createConversationTool)(nil)
@@ -153,12 +154,14 @@ func (t *createConversationTool) Execute(ctx context.Context, call ports.ToolCal
 	if err != nil {
 		return ToolResult{}, fmt.Errorf("create_conversation: encode result: %w", err)
 	}
-	t.stream.emit(ReplyEvent{
-		Kind:           ReplyConversationCreated,
-		ConversationID: conv.ID(),
-		Title:          conv.Title(),
-	})
-	return ToolResult{Content: string(content)}, nil
+	return ToolResult{
+		Content: string(content),
+		Events: []ReplyEvent{{
+			Kind:           ReplyConversationCreated,
+			ConversationID: conv.ID(),
+			Title:          conv.Title(),
+		}},
+	}, nil
 }
 
 type createConversationResult struct {

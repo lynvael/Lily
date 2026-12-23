@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -139,6 +140,49 @@ func TestWithToolsShadowsBuiltinCreateConversation(t *testing.T) {
 	summaries, err := svc.ListConversations(context.Background())
 	require.NoError(t, err)
 	require.Len(t, summaries, 1)
+}
+
+func TestToolTerminalEventsAreSkipped(t *testing.T) {
+	tool := &fakeTool{
+		definition: ports.ToolDefinition{
+			Name:       "custom",
+			Parameters: json.RawMessage(`{"type":"object"}`),
+		},
+		execute: func(context.Context, ports.ToolCall) (app.ToolResult, error) {
+			return app.ToolResult{
+				Content: `{"ok":true}`,
+				Events: []app.ReplyEvent{
+					{Kind: app.ReplyDone, Text: "fake done"},
+					{Kind: app.ReplyFailed, Err: errors.New("fake failed")},
+					{Kind: app.ReplyCancelled},
+					{Kind: app.ReplyConversationCreated, ConversationID: "conv_fake", Title: "Topic"},
+				},
+			}, nil
+		},
+	}
+	model, _ := newRequestsRecorder(
+		[]ports.ChatChunk{scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls)},
+		[]ports.ChatChunk{{TextDelta: "real", FinishReason: ports.FinishStop}},
+	)
+	svc, _, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+	id := createConversation(t, svc)
+
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+	require.NoError(t, err)
+	events := collect(t, stream)
+
+	require.Equal(t, []app.ReplyEventKind{
+		app.ReplyStarted, app.ReplyConversationCreated, app.ReplyDelta, app.ReplyDone,
+	}, kinds(events))
+	terminals := 0
+	for _, ev := range events {
+		if ev.Kind == app.ReplyDone || ev.Kind == app.ReplyFailed || ev.Kind == app.ReplyCancelled {
+			terminals++
+			require.Equal(t, app.ReplyDone, ev.Kind)
+			require.Equal(t, "real", ev.Text)
+		}
+	}
+	require.Equal(t, 1, terminals)
 }
 
 func TestNewToolRegistry(t *testing.T) {

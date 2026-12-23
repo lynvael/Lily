@@ -8,19 +8,18 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/voice/domain"
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
 func startSpeakingTurn(t *testing.T, env *testEnv, release chan struct{}, text string) int {
 	t.Helper()
-	env.chat.addBlockingReply(release, text)
+	env.dialogue.addBlockingReply(release, text)
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
 	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
-	env.waitFor("first chat stream", func() bool { return len(env.chat.requestSnapshot()) >= 1 })
+	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) >= 1 })
 	return mark
 }
 
@@ -45,11 +44,11 @@ func TestDisableMicDuringBargeInStates(t *testing.T) {
 		final := env.waitLastStateAfter(mark, domain.VoiceIdle, "")
 		require.False(t, final.MicEnabled)
 		require.Empty(t, env.sink.interruptionsSnapshot())
-		require.Len(t, env.chat.requestSnapshot(), 1)
+		require.Len(t, env.dialogue.requestSnapshot(), 1)
 		require.Len(t, env.sink.transcriptsSnapshot(), 1)
 		messages := env.messages(env.convID)
 		require.Len(t, messages, 2)
-		require.Equal(t, convdomain.MessageCompleted, messages[1].Status())
+		require.Equal(t, statusCompleted, messages[1].Status)
 	})
 
 	t.Run("transcribing", func(t *testing.T) {
@@ -85,11 +84,11 @@ func TestDisableMicDuringBargeInStates(t *testing.T) {
 		final := env.waitLastStateAfter(mark, domain.VoiceIdle, "")
 		require.False(t, final.MicEnabled)
 		require.Empty(t, env.sink.interruptionsSnapshot())
-		require.Len(t, env.chat.requestSnapshot(), 1)
+		require.Len(t, env.dialogue.requestSnapshot(), 1)
 		require.Len(t, env.sink.transcriptsSnapshot(), 1)
 		messages := env.messages(env.convID)
 		require.Len(t, messages, 2)
-		require.Equal(t, convdomain.MessageCompleted, messages[1].Status())
+		require.Equal(t, statusCompleted, messages[1].Status)
 	})
 
 	t.Run("arbitrating", func(t *testing.T) {
@@ -119,11 +118,11 @@ func TestDisableMicDuringBargeInStates(t *testing.T) {
 		final := env.waitLastStateAfter(mark, domain.VoiceIdle, "")
 		require.False(t, final.MicEnabled)
 		require.Empty(t, env.sink.interruptionsSnapshot())
-		require.Len(t, env.chat.requestSnapshot(), 1)
+		require.Len(t, env.dialogue.requestSnapshot(), 1)
 		require.Len(t, env.sink.transcriptsSnapshot(), 1)
 		messages := env.messages(env.convID)
 		require.Len(t, messages, 2)
-		require.Equal(t, convdomain.MessageCompleted, messages[1].Status())
+		require.Equal(t, statusCompleted, messages[1].Status)
 	})
 }
 
@@ -137,11 +136,11 @@ func TestDisableMicClearsPendingQueue(t *testing.T) {
 	release := make(chan struct{})
 	env.start(WithArbiter(env.arbiter))
 	mark := startSpeakingTurn(t, env, release, "First.")
-	env.chat.addReply("Should not be sent.")
+	env.dialogue.addReply("Should not be sent.")
 
 	env.feedSegment(8)
 	env.waitInterruptions(1)
-	require.Len(t, env.chat.requestSnapshot(), 1)
+	require.Len(t, env.dialogue.requestSnapshot(), 1)
 
 	env.disableMic()
 	env.waitFor("speaking with mic off", func() bool {
@@ -152,11 +151,11 @@ func TestDisableMicClearsPendingQueue(t *testing.T) {
 	final := env.waitLastStateAfter(mark, domain.VoiceIdle, "")
 	require.False(t, final.MicEnabled)
 	time.Sleep(20 * time.Millisecond)
-	require.Len(t, env.chat.requestSnapshot(), 1)
+	require.Len(t, env.dialogue.requestSnapshot(), 1)
 	require.Len(t, env.sink.transcriptsSnapshot(), 1)
 	messages := env.messages(env.convID)
 	require.Len(t, messages, 2)
-	require.Equal(t, convdomain.MessageCompleted, messages[1].Status())
+	require.Equal(t, statusCompleted, messages[1].Status)
 }
 
 func TestBargeInTranscriptionFailedKeepsReply(t *testing.T) {
@@ -170,7 +169,7 @@ func TestBargeInTranscriptionFailedKeepsReply(t *testing.T) {
 	env.feedSegment(8)
 	env.waitStateError(domain.VoiceSpeaking, "transcription failed")
 	require.Empty(t, env.sink.interruptionsSnapshot())
-	require.Len(t, env.chat.requestSnapshot(), 1)
+	require.Len(t, env.dialogue.requestSnapshot(), 1)
 
 	close(release)
 	env.waitFor("reply finished", func() bool {
@@ -179,8 +178,8 @@ func TestBargeInTranscriptionFailedKeepsReply(t *testing.T) {
 	})
 	messages := env.messages(env.convID)
 	require.Len(t, messages, 2)
-	require.Equal(t, convdomain.MessageCompleted, messages[1].Status())
-	require.Len(t, env.chat.requestSnapshot(), 1)
+	require.Equal(t, statusCompleted, messages[1].Status)
+	require.Len(t, env.dialogue.requestSnapshot(), 1)
 	states := env.stateNamesAfter(mark)
 	require.True(t, containsState(states, domain.VoiceCapturing), states)
 	require.True(t, containsState(states, domain.VoiceTranscribing), states)

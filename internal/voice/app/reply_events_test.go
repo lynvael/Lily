@@ -8,8 +8,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	convapp "github.com/lynvael/Lily/internal/conversation/app"
-	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/voice/domain"
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
@@ -26,7 +24,7 @@ func (e *testEnv) waitReplyState(wantDones, wantFailures, wantCancels int) {
 func TestReplyEventsHappyPath(t *testing.T) {
 	env := newTestEnv(t)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello").fn)
-	env.chat.addReply("Hello. ", "World.")
+	env.dialogue.addReply("Hello. ", "World.")
 	env.start()
 	env.enableMic()
 	env.feedSegment(8)
@@ -53,7 +51,7 @@ func TestReplyEventsHappyPath(t *testing.T) {
 func TestReplyEventsEmptyAndFailed(t *testing.T) {
 	t.Run("empty reply", func(t *testing.T) {
 		env := newTestEnv(t)
-		env.chat.addReply()
+		env.dialogue.addReply()
 		env.start()
 		env.enableMic()
 		env.feedSegment(8)
@@ -73,7 +71,7 @@ func TestReplyEventsEmptyAndFailed(t *testing.T) {
 
 	t.Run("provider failure", func(t *testing.T) {
 		env := newTestEnv(t)
-		env.chat.addRecvError(errors.New("provider boom"))
+		env.dialogue.addRecvError(errors.New("provider boom"))
 		env.start()
 		env.enableMic()
 		env.feedSegment(8)
@@ -103,19 +101,18 @@ func TestReplyEventsEmptyAndFailed(t *testing.T) {
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
 				env := newTestEnv(t)
-				msgID, err := convdomain.NewMessageID()
-				require.NoError(t, err)
+				msgID := "msg_test"
 				stream := newControlledReplyStream()
-				stream.send(convapp.ReplyEvent{Kind: convapp.ReplyStarted, MessageID: msgID})
-				stream.send(convapp.ReplyEvent{Kind: convapp.ReplyDelta, MessageID: msgID, Delta: "Hi."})
+				stream.send(ports.DialogueEvent{Kind: ports.DialogueStarted, MessageID: msgID})
+				stream.send(ports.DialogueEvent{Kind: ports.DialogueDelta, MessageID: msgID, Delta: "Hi."})
 				if tc.wantCancel {
-					stream.send(convapp.ReplyEvent{Kind: convapp.ReplyCancelled, MessageID: msgID})
+					stream.send(ports.DialogueEvent{Kind: ports.DialogueCancelled, MessageID: msgID})
 				} else {
 					stream.fail(tc.err)
 				}
-				env.conversations = &hookConversations{
-					base: env.convSvc,
-					sendFn: func(context.Context, convapp.SendMessageCommand) (convapp.ReplyStream, error) {
+				env.conversations = &hookDialogue{
+					base: env.dialogue,
+					sendFn: func(context.Context, string, string, string) (ports.DialogueStream, error) {
 						return stream, nil
 					},
 				}
@@ -126,20 +123,20 @@ func TestReplyEventsEmptyAndFailed(t *testing.T) {
 					env.waitReplyState(0, 0, 1)
 					cancels := env.sink.replyCancelsSnapshot()
 					require.Len(t, cancels, 1)
-					require.Equal(t, string(msgID), cancels[0].MessageID)
+					require.Equal(t, msgID, cancels[0].MessageID)
 					require.Empty(t, env.sink.replyFailuresSnapshot())
 				} else {
 					env.waitReplyState(0, 1, 0)
 					failures := env.sink.replyFailuresSnapshot()
 					require.Len(t, failures, 1)
-					require.Equal(t, string(msgID), failures[0].MessageID)
+					require.Equal(t, msgID, failures[0].MessageID)
 					require.Equal(t, tc.wantErr, failures[0].Error)
 					require.Empty(t, env.sink.replyCancelsSnapshot())
 				}
 				require.Empty(t, env.sink.replyDonesSnapshot())
 				deltas := env.sink.replyDeltasSnapshot()
 				require.Len(t, deltas, 1)
-				require.Equal(t, string(msgID), deltas[0].MessageID)
+				require.Equal(t, msgID, deltas[0].MessageID)
 			})
 		}
 	})
@@ -151,14 +148,14 @@ func TestReplyEventsBargeInYieldCancelledThenNewTurn(t *testing.T) {
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "interrupt").fn)
 	release := make(chan struct{})
 	defer close(release)
-	env.chat.addBlockingReply(release, "First reply.")
-	env.chat.addReply("Second reply.")
+	env.dialogue.addBlockingReply(release, "First reply.")
+	env.dialogue.addReply("Second reply.")
 	env.start()
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
 	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
-	env.waitFor("first chat stream", func() bool { return len(env.chat.requestSnapshot()) == 1 })
+	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 	env.waitFor("first delta emitted", func() bool { return len(env.sink.replyDeltasSnapshot()) >= 1 })
 
 	env.feedSegment(8)
@@ -198,14 +195,14 @@ func TestReplyEventsRetortAndQueuedTurn(t *testing.T) {
 	})
 	release := make(chan struct{})
 	defer close(release)
-	env.chat.addBlockingReply(release, "Long answer.")
-	env.chat.addReply("Okay.")
+	env.dialogue.addBlockingReply(release, "Long answer.")
+	env.dialogue.addReply("Okay.")
 	env.start(WithArbiter(env.arbiter))
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
 	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
-	env.waitFor("first chat stream", func() bool { return len(env.chat.requestSnapshot()) == 1 })
+	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 	env.waitFor("first delta emitted", func() bool { return len(env.sink.replyDeltasSnapshot()) >= 1 })
 
 	env.feedSegment(8)
@@ -239,14 +236,14 @@ func TestReplyEventsContinueQueuedTurn(t *testing.T) {
 		return ports.ArbiterResult{Decision: ports.ArbiterContinue, Emotion: "calm", Style: "short"}, nil
 	})
 	release := make(chan struct{})
-	env.chat.addBlockingReply(release, "Long answer.")
-	env.chat.addReply("Queued answer.")
+	env.dialogue.addBlockingReply(release, "Long answer.")
+	env.dialogue.addReply("Queued answer.")
 	env.start(WithArbiter(env.arbiter))
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
 	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
-	env.waitFor("first chat stream", func() bool { return len(env.chat.requestSnapshot()) == 1 })
+	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 	env.waitFor("first delta emitted", func() bool { return len(env.sink.replyDeltasSnapshot()) >= 1 })
 
 	env.feedSegment(8)
@@ -276,7 +273,7 @@ func TestReplyEventsDeferredFailureDuringBargeIn(t *testing.T) {
 		return ports.ArbiterResult{Decision: ports.ArbiterContinue}, nil
 	})
 	controlled := env.addControlledReply()
-	env.chat.addReply("After.")
+	env.dialogue.addReply("After.")
 	env.start(WithArbiter(env.arbiter))
 	env.enableMic()
 	mark := env.stateMark()
@@ -340,8 +337,8 @@ func TestRetortPlaybackFailureEmitsSingleReplyTerminal(t *testing.T) {
 			})
 			release := make(chan struct{})
 			defer close(release)
-			env.chat.addBlockingReply(release, "Long answer.")
-			env.chat.addReply("After.")
+			env.dialogue.addBlockingReply(release, "Long answer.")
+			env.dialogue.addReply("After.")
 			tc.setup(env)
 			env.start(WithArbiter(env.arbiter))
 			env.enableMic()
@@ -349,7 +346,7 @@ func TestRetortPlaybackFailureEmitsSingleReplyTerminal(t *testing.T) {
 			mark := env.stateMark()
 			env.feedSegment(8)
 			env.waitStateAfter(mark, domain.VoiceSpeaking, "")
-			env.waitFor("first chat stream", func() bool { return len(env.chat.requestSnapshot()) == 1 })
+			env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 			env.feedSegment(8)
 			env.waitInterruptions(1)
 			env.waitListeningClean(2)
@@ -371,8 +368,8 @@ func TestRetortPlaybackFailureEmitsSingleReplyTerminal(t *testing.T) {
 			messages := env.messages(env.convID)
 			var storedRetortID string
 			for _, message := range messages {
-				if message.Role() == convdomain.RoleAssistant && message.Text() == "Retort!" {
-					storedRetortID = string(message.ID())
+				if message.Role == roleAssistant && message.Text == "Retort!" {
+					storedRetortID = message.ID
 				}
 			}
 			require.NotEmpty(t, storedRetortID)

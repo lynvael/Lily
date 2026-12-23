@@ -2,9 +2,11 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,9 +16,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lynvael/Lily/internal/audio"
-	convapp "github.com/lynvael/Lily/internal/conversation/app"
-	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
-	convports "github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/engines"
 	"github.com/lynvael/Lily/internal/voice/domain"
 	"github.com/lynvael/Lily/internal/voice/ports"
@@ -167,380 +166,472 @@ func (s *recordingSink) stateCount() int {
 	return len(s.states)
 }
 
-// ---- conversation store / profiles / chat factory ----
+// ---- dialogue fake ----
 
-type fakeConvStore struct {
-	mu    sync.Mutex
-	convs map[convdomain.ConversationID]*convdomain.Conversation
+const (
+	roleUser        = "user"
+	roleAssistant   = "assistant"
+	statusPending   = "pending"
+	statusStreaming = "streaming"
+	statusCompleted = "completed"
+	statusFailed    = "failed"
+	statusCancelled = "cancelled"
+)
+
+type fakeMessage struct {
+	ID     string
+	Role   string
+	Text   string
+	Status string
 }
 
-func newFakeConvStore() *fakeConvStore {
-	return &fakeConvStore{convs: map[convdomain.ConversationID]*convdomain.Conversation{}}
+type fakeConversation struct {
+	ID       string
+	Title    string
+	Messages []*fakeMessage
 }
 
-func copyConversation(conv *convdomain.Conversation) (*convdomain.Conversation, error) {
-	return convdomain.RestoreConversation(conv.ID(), conv.Title(), conv.CreatedAt(), conv.UpdatedAt(), conv.Messages())
+type dialogueRequest struct {
+	ConversationID string
+	Text           string
+	Directive      string
 }
 
-func (f *fakeConvStore) Get(_ context.Context, id convdomain.ConversationID) (*convdomain.Conversation, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	conv, ok := f.convs[id]
+type replyScript func(ctx context.Context, d *fakeDialogue, run *replyRun)
+
+// fakeDialogue is a scripted in-memory ports.Dialogue for voice tests.
+type fakeDialogue struct {
+	mu       sync.Mutex
+	convs    map[string]*fakeConversation
+	scripts  []replyScript
+	requests []dialogueRequest
+	active   map[string]context.CancelFunc
+	nextConv int
+	nextMsg  int
+	sendErr  error
+}
+
+func newFakeDialogue() *fakeDialogue {
+	return &fakeDialogue{
+		convs:  map[string]*fakeConversation{},
+		active: map[string]context.CancelFunc{},
+	}
+}
+
+func (d *fakeDialogue) createConversation(title string) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.nextConv++
+	id := fmt.Sprintf("conv_%d", d.nextConv)
+	d.convs[id] = &fakeConversation{ID: id, Title: title}
+	return id
+}
+
+func (d *fakeDialogue) conversationTitle(id string) (string, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	conv, ok := d.convs[id]
 	if !ok {
-		return nil, convports.ErrNotFound
+		return "", false
 	}
-	return copyConversation(conv)
+	return conv.Title, true
 }
 
-func (f *fakeConvStore) Save(_ context.Context, c *convdomain.Conversation) error {
-	cp, err := copyConversation(c)
+func (d *fakeDialogue) appendMessageLocked(convID, role, text, status string) (*fakeMessage, error) {
+	conv, ok := d.convs[convID]
+	if !ok {
+		return nil, ports.ErrDialogueNotFound
+	}
+	d.nextMsg++
+	msg := &fakeMessage{
+		ID:     fmt.Sprintf("msg_%d", d.nextMsg),
+		Role:   role,
+		Text:   text,
+		Status: status,
+	}
+	conv.Messages = append(conv.Messages, msg)
+	return msg, nil
+}
+
+func (d *fakeDialogue) SendMessage(_ context.Context, conversationID, text, directive string) (ports.DialogueStream, error) {
+	d.mu.Lock()
+	if d.sendErr != nil {
+		err := d.sendErr
+		d.mu.Unlock()
+		return nil, err
+	}
+	if _, ok := d.convs[conversationID]; !ok {
+		d.mu.Unlock()
+		return nil, ports.ErrDialogueNotFound
+	}
+	if len(d.scripts) == 0 {
+		d.mu.Unlock()
+		return nil, errors.New("test: no dialogue script left")
+	}
+	script := d.scripts[0]
+	d.scripts = d.scripts[1:]
+	d.requests = append(d.requests, dialogueRequest{
+		ConversationID: conversationID,
+		Text:           text,
+		Directive:      directive,
+	})
+	_, _ = d.appendMessageLocked(conversationID, roleUser, strings.TrimSpace(text), statusCompleted)
+	msg, err := d.appendMessageLocked(conversationID, roleAssistant, "", statusPending)
 	if err != nil {
-		return err
+		d.mu.Unlock()
+		return nil, err
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.convs[c.ID()] = cp
+	genCtx, cancel := context.WithCancel(context.Background())
+	run := &replyRun{dialogue: d, conversationID: conversationID, message: msg, cancel: cancel}
+	run.stream = newFakeReplyStream(cancel)
+	d.active[conversationID] = cancel
+	d.mu.Unlock()
+
+	go func() {
+		defer func() {
+			d.mu.Lock()
+			delete(d.active, conversationID)
+			d.mu.Unlock()
+			cancel()
+		}()
+		script(genCtx, d, run)
+	}()
+	return run.stream, nil
+}
+
+func (d *fakeDialogue) cancelGeneration(conversationID string) error {
+	d.mu.Lock()
+	cancel := d.active[conversationID]
+	d.mu.Unlock()
+	if cancel == nil {
+		return ports.ErrDialogueNotFound
+	}
+	cancel()
 	return nil
 }
 
-func (f *fakeConvStore) Delete(_ context.Context, id convdomain.ConversationID) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if _, ok := f.convs[id]; !ok {
-		return convports.ErrNotFound
+func (d *fakeDialogue) RecordAssistantMessage(_ context.Context, conversationID, text string) (string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	msg, err := d.appendMessageLocked(conversationID, roleAssistant, strings.TrimSpace(text), statusCompleted)
+	if err != nil {
+		return "", err
 	}
-	delete(f.convs, id)
-	return nil
+	return msg.ID, nil
 }
 
-func (f *fakeConvStore) List(_ context.Context) ([]convports.ConversationSummary, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out := make([]convports.ConversationSummary, 0, len(f.convs))
-	for _, conv := range f.convs {
-		out = append(out, convports.ConversationSummary{
-			ID:        conv.ID(),
-			Title:     conv.Title(),
-			UpdatedAt: conv.UpdatedAt(),
-		})
+func (d *fakeDialogue) Messages(_ context.Context, conversationID string, limit int) ([]ports.DialogueMessage, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	conv, ok := d.convs[conversationID]
+	if !ok {
+		return nil, ports.ErrDialogueNotFound
+	}
+	if limit <= 0 {
+		return []ports.DialogueMessage{}, nil
+	}
+	start := len(conv.Messages) - limit
+	if start < 0 {
+		start = 0
+	}
+	out := make([]ports.DialogueMessage, 0, len(conv.Messages)-start)
+	for _, m := range conv.Messages[start:] {
+		out = append(out, ports.DialogueMessage{Role: m.Role, Text: m.Text})
 	}
 	return out, nil
 }
 
-type staticConvProfiles struct {
-	profile convdomain.ModelProfile
-	err     error
-}
-
-func (p staticConvProfiles) ActiveModelProfile(_ context.Context) (convdomain.ModelProfile, error) {
-	if p.err != nil {
-		return convdomain.ModelProfile{}, p.err
-	}
-	return p.profile, nil
-}
-
-type scriptedChatStream struct {
-	ctx       context.Context
-	chunks    []convports.ChatChunk
-	idx       int
-	wait      <-chan struct{}
-	waitUsed  bool
-	waitFirst bool
-	errAfter  error
-	closeOnce sync.Once
-	closed    chan struct{}
-}
-
-func (s *scriptedChatStream) Recv() (convports.ChatChunk, error) {
-	if err := s.ctx.Err(); err != nil {
-		return convports.ChatChunk{}, err
-	}
-	if s.wait != nil && !s.waitUsed && (s.waitFirst || s.idx >= len(s.chunks)) {
-		s.waitUsed = true
-		select {
-		case <-s.ctx.Done():
-			return convports.ChatChunk{}, s.ctx.Err()
-		case <-s.wait:
-		case <-s.closed:
-			return convports.ChatChunk{}, s.ctx.Err()
-		}
-	}
-	if s.idx < len(s.chunks) {
-		chunk := s.chunks[s.idx]
-		s.idx++
-		return chunk, nil
-	}
-	if s.wait != nil && !s.waitUsed {
-		s.waitUsed = true
-		select {
-		case <-s.ctx.Done():
-			return convports.ChatChunk{}, s.ctx.Err()
-		case <-s.wait:
-		case <-s.closed:
-			return convports.ChatChunk{}, s.ctx.Err()
-		}
-	}
-	if s.errAfter != nil {
-		return convports.ChatChunk{}, s.errAfter
-	}
-	return convports.ChatChunk{}, io.EOF
-}
-
-func (s *scriptedChatStream) Close() error {
-	s.closeOnce.Do(func() { close(s.closed) })
-	return nil
-}
-
-type chatScript func(ctx context.Context, req convports.ChatRequest) (convports.ChatStream, error)
-
-type fakeChatFactory struct {
-	mu       sync.Mutex
-	scripts  []chatScript
-	requests []convports.ChatRequest
-	buildErr error
-}
-
-func newFakeChatFactory() *fakeChatFactory {
-	return &fakeChatFactory{}
-}
-
-func (f *fakeChatFactory) addReply(parts ...string) {
-	chunks := make([]convports.ChatChunk, 0, len(parts)+1)
-	for _, part := range parts {
-		if part != "" {
-			chunks = append(chunks, convports.ChatChunk{TextDelta: part})
-		}
-	}
-	chunks = append(chunks, convports.ChatChunk{FinishReason: convports.FinishStop})
-	f.addScript(func(ctx context.Context, _ convports.ChatRequest) (convports.ChatStream, error) {
-		return &scriptedChatStream{ctx: ctx, chunks: chunks, closed: make(chan struct{})}, nil
-	})
-}
-
-func (f *fakeChatFactory) addBlockingReply(release <-chan struct{}, parts ...string) {
-	chunks := make([]convports.ChatChunk, 0, len(parts))
-	for _, part := range parts {
-		chunks = append(chunks, convports.ChatChunk{TextDelta: part})
-	}
-	f.addScript(func(ctx context.Context, _ convports.ChatRequest) (convports.ChatStream, error) {
-		return &scriptedChatStream{ctx: ctx, chunks: chunks, wait: release, closed: make(chan struct{})}, nil
-	})
-}
-
-func (f *fakeChatFactory) addWaitThenReply(release <-chan struct{}, parts ...string) {
-	chunks := make([]convports.ChatChunk, 0, len(parts))
-	for _, part := range parts {
-		chunks = append(chunks, convports.ChatChunk{TextDelta: part})
-	}
-	chunks = append(chunks, convports.ChatChunk{FinishReason: convports.FinishStop})
-	f.addScript(func(ctx context.Context, _ convports.ChatRequest) (convports.ChatStream, error) {
-		return &scriptedChatStream{
-			ctx:       ctx,
-			chunks:    chunks,
-			wait:      release,
-			waitFirst: true,
-			closed:    make(chan struct{}),
-		}, nil
-	})
-}
-
-func (f *fakeChatFactory) addRecvError(err error) {
-	f.addScript(func(ctx context.Context, _ convports.ChatRequest) (convports.ChatStream, error) {
-		return &errorChatStream{ctx: ctx, err: err, closed: make(chan struct{})}, nil
-	})
-}
-
-func (f *fakeChatFactory) addDeltaThenError(delta string, err error) {
-	f.addScript(func(ctx context.Context, _ convports.ChatRequest) (convports.ChatStream, error) {
-		return &scriptedChatStream{
-			ctx:      ctx,
-			chunks:   []convports.ChatChunk{{TextDelta: delta}},
-			errAfter: err,
-			closed:   make(chan struct{}),
-		}, nil
-	})
-}
-
-func (f *fakeChatFactory) addToolCallThenReply(arguments, reply string) {
-	f.addScript(func(ctx context.Context, _ convports.ChatRequest) (convports.ChatStream, error) {
-		return &scriptedChatStream{
-			ctx: ctx,
-			chunks: []convports.ChatChunk{{
-				ToolCalls: []convports.ToolCallDelta{{
-					Index:          0,
-					ID:             "call_1",
-					Name:           "create_conversation",
-					ArgumentsDelta: arguments,
-				}},
-				FinishReason: convports.FinishToolCalls,
-			}},
-			closed: make(chan struct{}),
-		}, nil
-	})
-	f.addScript(func(ctx context.Context, _ convports.ChatRequest) (convports.ChatStream, error) {
-		return &scriptedChatStream{
-			ctx:    ctx,
-			chunks: []convports.ChatChunk{{TextDelta: reply}, {FinishReason: convports.FinishStop}},
-			closed: make(chan struct{}),
-		}, nil
-	})
-}
-
-type errorChatStream struct {
-	ctx    context.Context
-	err    error
-	closed chan struct{}
-	once   sync.Once
-}
-
-func (s *errorChatStream) Recv() (convports.ChatChunk, error) {
-	if err := s.ctx.Err(); err != nil {
-		return convports.ChatChunk{}, err
-	}
-	return convports.ChatChunk{}, s.err
-}
-
-func (s *errorChatStream) Close() error {
-	s.once.Do(func() { close(s.closed) })
-	return nil
-}
-
-func (e *testEnv) addControlledReply() *controlledChatStream {
-	stream := newControlledChatStream()
-	e.chat.addScript(func(ctx context.Context, _ convports.ChatRequest) (convports.ChatStream, error) {
-		stream.setContext(ctx)
-		return stream, nil
-	})
-	return stream
-}
-
-type controlledChatStream struct {
-	mu     sync.Mutex
-	ctx    context.Context
-	events chan controlledChatEvent
-	closed chan struct{}
-	once   sync.Once
-}
-
-type controlledChatEvent struct {
-	chunk convports.ChatChunk
-	err   error
-}
-
-func newControlledChatStream() *controlledChatStream {
-	return &controlledChatStream{
-		events: make(chan controlledChatEvent, 16),
-		closed: make(chan struct{}),
-	}
-}
-
-func (s *controlledChatStream) setContext(ctx context.Context) {
-	s.mu.Lock()
-	s.ctx = ctx
-	s.mu.Unlock()
-}
-
-func (s *controlledChatStream) context() context.Context {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.ctx
-}
-
-func (s *controlledChatStream) sendDelta(delta string) {
-	s.events <- controlledChatEvent{chunk: convports.ChatChunk{TextDelta: delta}}
-}
-
-func (s *controlledChatStream) fail(err error) {
-	s.events <- controlledChatEvent{err: err}
-}
-
-func (s *controlledChatStream) Recv() (convports.ChatChunk, error) {
-	ctx := s.context()
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return convports.ChatChunk{}, err
-		}
-	}
-	select {
-	case <-s.closed:
-		if ctx != nil {
-			if err := ctx.Err(); err != nil {
-				return convports.ChatChunk{}, err
-			}
-		}
-		return convports.ChatChunk{}, io.EOF
-	case ev := <-s.events:
-		if ev.err != nil {
-			return convports.ChatChunk{}, ev.err
-		}
-		return ev.chunk, nil
-	case <-ctxDone(ctx):
-		return convports.ChatChunk{}, ctx.Err()
-	}
-}
-
-func ctxDone(ctx context.Context) <-chan struct{} {
-	if ctx == nil {
+func (d *fakeDialogue) messages(conversationID string) []fakeMessage {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	conv, ok := d.convs[conversationID]
+	if !ok {
 		return nil
 	}
-	return ctx.Done()
-}
-
-func (s *controlledChatStream) Close() error {
-	s.once.Do(func() {
-		close(s.closed)
-	})
-	return nil
-}
-
-func (f *fakeChatFactory) addScript(script chatScript) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.scripts = append(f.scripts, script)
-}
-
-func (f *fakeChatFactory) requestSnapshot() []convports.ChatRequest {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out := make([]convports.ChatRequest, len(f.requests))
-	copy(out, f.requests)
-	for i := range out {
-		msgs := make([]convports.ChatMessage, len(out[i].Messages))
-		copy(msgs, out[i].Messages)
-		out[i].Messages = msgs
+	out := make([]fakeMessage, len(conv.Messages))
+	for i, m := range conv.Messages {
+		out[i] = *m
 	}
 	return out
 }
 
-func (f *fakeChatFactory) Build(_ context.Context, profileID engines.ProfileID) (convports.ChatModel, error) {
-	f.mu.Lock()
-	err := f.buildErr
-	f.mu.Unlock()
-	if err != nil {
-		return nil, err
+func (d *fakeDialogue) requestSnapshot() []dialogueRequest {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]dialogueRequest, len(d.requests))
+	copy(out, d.requests)
+	return out
+}
+
+func (d *fakeDialogue) addReply(parts ...string) {
+	d.addScript(func(_ context.Context, _ *fakeDialogue, run *replyRun) {
+		run.start()
+		for _, part := range parts {
+			if part != "" {
+				run.delta(part)
+			}
+		}
+		run.complete()
+	})
+}
+
+func (d *fakeDialogue) addBlockingReply(release <-chan struct{}, parts ...string) {
+	d.addScript(func(ctx context.Context, _ *fakeDialogue, run *replyRun) {
+		run.start()
+		for _, part := range parts {
+			if part != "" {
+				run.delta(part)
+			}
+		}
+		select {
+		case <-release:
+			run.complete()
+		case <-ctx.Done():
+			run.cancelled()
+		}
+	})
+}
+
+func (d *fakeDialogue) addWaitThenReply(release <-chan struct{}, parts ...string) {
+	d.addScript(func(ctx context.Context, _ *fakeDialogue, run *replyRun) {
+		run.start()
+		select {
+		case <-release:
+		case <-ctx.Done():
+			run.cancelled()
+			return
+		}
+		for _, part := range parts {
+			if part != "" {
+				run.delta(part)
+			}
+		}
+		run.complete()
+	})
+}
+
+func (d *fakeDialogue) addRecvError(err error) {
+	d.addScript(func(_ context.Context, _ *fakeDialogue, run *replyRun) {
+		run.start()
+		run.fail(err)
+	})
+}
+
+func (d *fakeDialogue) addDeltaThenError(delta string, err error) {
+	d.addScript(func(_ context.Context, _ *fakeDialogue, run *replyRun) {
+		run.start()
+		run.delta(delta)
+		run.fail(err)
+	})
+}
+
+func (d *fakeDialogue) addToolCallThenReply(arguments, reply string) {
+	d.addScript(func(_ context.Context, d *fakeDialogue, run *replyRun) {
+		run.start()
+		var payload struct {
+			Title string `json:"title"`
+		}
+		if err := json.Unmarshal([]byte(arguments), &payload); err != nil {
+			run.fail(fmt.Errorf("create_conversation: parse arguments: %w", err))
+			return
+		}
+		newID := d.createConversation(payload.Title)
+		run.stream.emit(ports.DialogueEvent{
+			Kind:           ports.DialogueConversationCreated,
+			ConversationID: newID,
+			Title:          payload.Title,
+		})
+		run.delta(reply)
+		run.complete()
+	})
+}
+
+func (d *fakeDialogue) addControlledReply() *controlledDialogueReply {
+	control := &controlledDialogueReply{}
+	d.addScript(func(ctx context.Context, _ *fakeDialogue, run *replyRun) {
+		control.attach(run)
+		<-ctx.Done()
+		run.cancelled()
+	})
+	return control
+}
+
+func (d *fakeDialogue) addScript(script replyScript) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.scripts = append(d.scripts, script)
+}
+
+type controlledDialogueReply struct {
+	mu      sync.Mutex
+	run     *replyRun
+	pending []func(*replyRun)
+}
+
+func (c *controlledDialogueReply) attach(run *replyRun) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.run = run
+	run.start()
+	for _, fn := range c.pending {
+		fn(run)
 	}
-	return &fakeChatModel{factory: f}, nil
+	c.pending = nil
 }
 
-type fakeChatModel struct {
-	factory *fakeChatFactory
-}
-
-func (m *fakeChatModel) Stream(ctx context.Context, req convports.ChatRequest) (convports.ChatStream, error) {
-	f := m.factory
-	f.mu.Lock()
-	f.requests = append(f.requests, req)
-	if len(f.scripts) == 0 {
-		f.mu.Unlock()
-		return nil, errors.New("test: no chat script left")
+func (c *controlledDialogueReply) sendDelta(delta string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.run != nil {
+		c.run.delta(delta)
+		return
 	}
-	script := f.scripts[0]
-	f.scripts = f.scripts[1:]
-	f.mu.Unlock()
-	return script(ctx, req)
+	c.pending = append(c.pending, func(r *replyRun) { r.delta(delta) })
 }
 
-func (m *fakeChatModel) Close() error { return nil }
+func (c *controlledDialogueReply) fail(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.run != nil {
+		c.run.fail(err)
+		return
+	}
+	c.pending = append(c.pending, func(r *replyRun) { r.fail(err) })
+}
+
+// replyRun drives one fake assistant reply and its message state.
+type replyRun struct {
+	dialogue       *fakeDialogue
+	conversationID string
+	message        *fakeMessage
+	stream         *fakeReplyStream
+	cancel         context.CancelFunc
+
+	mu       sync.Mutex
+	started  bool
+	terminal bool
+}
+
+func (r *replyRun) start() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.startLocked()
+}
+
+func (r *replyRun) startLocked() {
+	if r.started || r.terminal {
+		return
+	}
+	r.started = true
+	r.dialogue.mu.Lock()
+	if r.message.Status == statusPending {
+		r.message.Status = statusStreaming
+	}
+	id := r.message.ID
+	r.dialogue.mu.Unlock()
+	r.stream.emit(ports.DialogueEvent{Kind: ports.DialogueStarted, MessageID: id})
+}
+
+func (r *replyRun) delta(delta string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.terminal {
+		return
+	}
+	r.startLocked()
+	r.dialogue.mu.Lock()
+	r.message.Text += delta
+	r.message.Status = statusStreaming
+	id := r.message.ID
+	r.dialogue.mu.Unlock()
+	r.stream.emit(ports.DialogueEvent{Kind: ports.DialogueDelta, MessageID: id, Delta: delta})
+}
+
+func (r *replyRun) complete() {
+	r.terminate(statusCompleted, ports.DialogueDone, nil)
+}
+
+func (r *replyRun) fail(err error) {
+	r.terminate(statusFailed, ports.DialogueFailed, err)
+}
+
+func (r *replyRun) cancelled() {
+	r.terminate(statusCancelled, ports.DialogueCancelled, nil)
+}
+
+func (r *replyRun) terminate(status string, kind ports.DialogueEventKind, cause error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.terminal {
+		return
+	}
+	r.startLocked()
+	r.terminal = true
+	r.dialogue.mu.Lock()
+	r.message.Status = status
+	id := r.message.ID
+	text := r.message.Text
+	r.dialogue.mu.Unlock()
+	event := ports.DialogueEvent{Kind: kind, MessageID: id, Err: cause}
+	if kind == ports.DialogueDone {
+		event.Text = text
+	}
+	r.stream.emit(event)
+	r.stream.finish()
+	r.cancel()
+}
+
+type fakeReplyStream struct {
+	mu       sync.Mutex
+	cond     *sync.Cond
+	items    []ports.DialogueEvent
+	finished bool
+	once     sync.Once
+	cancel   context.CancelFunc
+}
+
+func newFakeReplyStream(cancel context.CancelFunc) *fakeReplyStream {
+	s := &fakeReplyStream{cancel: cancel}
+	s.cond = sync.NewCond(&s.mu)
+	return s
+}
+
+func (s *fakeReplyStream) emit(ev ports.DialogueEvent) {
+	s.mu.Lock()
+	if !s.finished {
+		s.items = append(s.items, ev)
+		s.cond.Broadcast()
+	}
+	s.mu.Unlock()
+}
+
+func (s *fakeReplyStream) Recv() (ports.DialogueEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for len(s.items) == 0 && !s.finished {
+		s.cond.Wait()
+	}
+	if len(s.items) == 0 {
+		return ports.DialogueEvent{}, io.EOF
+	}
+	ev := s.items[0]
+	s.items = s.items[1:]
+	return ev, nil
+}
+
+func (s *fakeReplyStream) Close() error {
+	s.once.Do(func() { s.cancel() })
+	return nil
+}
+
+func (s *fakeReplyStream) finish() {
+	s.mu.Lock()
+	s.finished = true
+	s.cond.Broadcast()
+	s.mu.Unlock()
+}
+
+var _ ports.Dialogue = (*fakeDialogue)(nil)
 
 // ---- audio input / capture ----
 
@@ -961,6 +1052,7 @@ func (s *fakeSynthesizer) Close() error {
 
 type fakePlaybackStream struct {
 	mu        sync.Mutex
+	info      ports.PlaybackInfo
 	samples   [][]float32
 	volumes   []float64
 	drains    int
@@ -973,6 +1065,12 @@ type fakePlaybackStream struct {
 
 func newFakePlaybackStream() *fakePlaybackStream {
 	return &fakePlaybackStream{}
+}
+
+func (s *fakePlaybackStream) Info() ports.PlaybackInfo {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.info
 }
 
 func (s *fakePlaybackStream) Write(ctx context.Context, samples []float32) error {
@@ -1056,20 +1154,29 @@ func (s *fakePlaybackStream) snapshot() (samples [][]float32, volumes []float64,
 }
 
 type fakeAudioOutput struct {
-	mu        sync.Mutex
-	streams   []*fakePlaybackStream
-	reqs      []ports.PlaybackRequest
-	openErr   error
-	openErrAt int
-	openCalls int
-	writeErr  error
-	drainErr  error
-	active    atomic.Int32
-	maxActive atomic.Int32
+	mu             sync.Mutex
+	streams        []*fakePlaybackStream
+	reqs           []ports.PlaybackRequest
+	negotiated     ports.PlaybackInfo
+	haveNegotiated bool
+	openErr        error
+	openErrAt      int
+	openCalls      int
+	writeErr       error
+	drainErr       error
+	active         atomic.Int32
+	maxActive      atomic.Int32
 }
 
 func newFakeAudioOutput() *fakeAudioOutput {
 	return &fakeAudioOutput{}
+}
+
+func (f *fakeAudioOutput) setPlaybackInfo(rate, channels int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.negotiated = ports.PlaybackInfo{SampleRate: rate, Channels: channels}
+	f.haveNegotiated = true
 }
 
 func (f *fakeAudioOutput) setWriteErr(err error) {
@@ -1100,6 +1207,11 @@ func (f *fakeAudioOutput) OpenPlayback(_ context.Context, req ports.PlaybackRequ
 		return nil, f.openErr
 	}
 	stream := newFakePlaybackStream()
+	stream.info.SampleRate = req.SampleRate
+	stream.info.Channels = req.Channels
+	if f.haveNegotiated {
+		stream.info = f.negotiated
+	}
 	active := f.active.Add(1)
 	for {
 		prev := f.maxActive.Load()
@@ -1280,11 +1392,9 @@ type testEnv struct {
 	t             *testing.T
 	svc           *Service
 	sink          *recordingSink
-	store         *fakeConvStore
-	chat          *fakeChatFactory
-	convSvc       *convapp.Service
-	conversations Conversations
-	convID        convdomain.ConversationID
+	dialogue      *fakeDialogue
+	conversations ports.Dialogue
+	convID        string
 	profiles      *fakeProfiles
 	prefs         *fakePreferences
 	input         *fakeAudioInput
@@ -1293,44 +1403,38 @@ type testEnv struct {
 	sttFactory    *fakeSTTFactory
 	ttsFactory    *fakeTTSFactory
 	arbiter       *fakeArbiter
+	spool         *fakeEventSpool
 }
 
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
-	store := newFakeConvStore()
-	chat := newFakeChatFactory()
-	convProfiles := staticConvProfiles{profile: convdomain.ModelProfile{
-		LLMProfile:   "llm-main",
-		SystemPrompt: "You are Lily.",
-		Params:       convdomain.DefaultGenerationParams(),
-	}}
-	convSvc := convapp.NewService(store, chat, convProfiles, convapp.WithClock(fixedClock))
-	conv, err := convSvc.CreateConversation(context.Background(), "Test conversation")
-	require.NoError(t, err)
+	dialogue := newFakeDialogue()
+	convID := dialogue.createConversation("Test conversation")
 	return &testEnv{
-		t:             t,
-		sink:          &recordingSink{},
-		store:         store,
-		chat:          chat,
-		convSvc:       convSvc,
-		conversations: convSvc,
-		convID:        conv.ID(),
-		profiles:      newFakeProfiles(),
-		prefs:         newFakePreferences(),
-		input:         newFakeAudioInput(16000, 1),
-		output:        newFakeAudioOutput(),
-		vadFactory:    newFakeVADFactory(),
-		sttFactory:    newFakeSTTFactory(),
-		ttsFactory:    newFakeTTSFactory(),
-		arbiter:       &fakeArbiter{},
+		t:          t,
+		sink:       &recordingSink{},
+		dialogue:   dialogue,
+		convID:     convID,
+		profiles:   newFakeProfiles(),
+		prefs:      newFakePreferences(),
+		input:      newFakeAudioInput(16000, 1),
+		output:     newFakeAudioOutput(),
+		vadFactory: newFakeVADFactory(),
+		sttFactory: newFakeSTTFactory(),
+		ttsFactory: newFakeTTSFactory(),
+		arbiter:    &fakeArbiter{},
 	}
+}
+
+func (e *testEnv) addControlledReply() *controlledDialogueReply {
+	return e.dialogue.addControlledReply()
 }
 
 func (e *testEnv) start(opts ...Option) *testEnv {
 	e.t.Helper()
 	conversations := e.conversations
 	if conversations == nil {
-		conversations = e.convSvc
+		conversations = e.dialogue
 	}
 	deps := Dependencies{
 		Conversations: conversations,
@@ -1351,6 +1455,9 @@ func (e *testEnv) start(opts ...Option) *testEnv {
 	}
 	if e.output != nil {
 		deps.AudioOutput = e.output
+	}
+	if e.spool != nil {
+		deps.Spool = e.spool
 	}
 	all := append([]Option{WithClock(fixedClock), WithEventSink(e.sink)}, opts...)
 	svc, err := NewService(context.Background(), deps, all...)
@@ -1612,17 +1719,15 @@ func (e *testEnv) waitInterruptions(n int) []VoiceInterruptionEvent {
 	return e.sink.interruptionsSnapshot()
 }
 
-func (e *testEnv) messages(convID convdomain.ConversationID) []convdomain.Message {
+func (e *testEnv) messages(convID string) []fakeMessage {
 	e.t.Helper()
-	conv, err := e.convSvc.GetConversation(context.Background(), convID)
-	require.NoError(e.t, err)
-	return conv.Messages()
+	return e.dialogue.messages(convID)
 }
 
-func messageRolesTexts(messages []convdomain.Message) []string {
+func messageRolesTexts(messages []fakeMessage) []string {
 	out := make([]string, 0, len(messages))
 	for _, m := range messages {
-		out = append(out, string(m.Role())+":"+m.Text())
+		out = append(out, m.Role+":"+m.Text)
 	}
 	return out
 }

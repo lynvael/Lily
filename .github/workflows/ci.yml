@@ -67,6 +67,12 @@ jobs:
         working-directory: frontend
         run: npm run build
 
+      # Frontend lint is platform-independent and runs once here; the cgo job
+      # covers the cgo contract only.
+      - name: Lint frontend
+        working-directory: frontend
+        run: npm run lint
+
       - name: Lint
         uses: golangci/golangci-lint-action@v10.0.0
         with:

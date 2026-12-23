@@ -9,7 +9,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/voice/domain"
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
@@ -48,7 +47,7 @@ func (e *testEnv) waitTurnDone(mark, wantMessages, wantRequests int) {
 		if !ok || ev.State != domain.VoiceListening || ev.Error != "" {
 			return false
 		}
-		return len(e.chat.requestSnapshot()) >= wantRequests && len(e.messages(e.convID)) >= wantMessages
+		return len(e.dialogue.requestSnapshot()) >= wantRequests && len(e.messages(e.convID)) >= wantMessages
 	})
 }
 
@@ -64,15 +63,15 @@ func TestBargeInContinueQueuesPendingTurnWithDirective(t *testing.T) {
 		}, nil
 	})
 	release := make(chan struct{})
-	env.chat.addBlockingReply(release, "Long answer.")
-	env.chat.addReply("Queued answer.")
+	env.dialogue.addBlockingReply(release, "Long answer.")
+	env.dialogue.addReply("Queued answer.")
 	env.start(WithArbiter(env.arbiter))
 	env.enableMic()
 
 	mark := env.stateMark()
 	env.feedSegment(8)
 	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
-	env.waitFor("first chat stream", func() bool { return len(env.chat.requestSnapshot()) == 1 })
+	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
 	interruptions := env.waitInterruptions(1)
@@ -96,7 +95,7 @@ func TestBargeInContinueQueuesPendingTurnWithDirective(t *testing.T) {
 	require.True(t, containsState(states, domain.VoiceTranscribing), states)
 	require.True(t, containsState(states, domain.VoiceArbitrating), states)
 	require.True(t, containsState(states, domain.VoiceSpeaking), states)
-	require.Equal(t, 1, len(env.chat.requestSnapshot()), "pending phrase must wait for playback to finish")
+	require.Equal(t, 1, len(env.dialogue.requestSnapshot()), "pending phrase must wait for playback to finish")
 
 	close(release)
 	env.waitTurnDone(mark, 4, 2)
@@ -107,12 +106,11 @@ func TestBargeInContinueQueuesPendingTurnWithDirective(t *testing.T) {
 		"user:queued phrase",
 		"assistant:Queued answer.",
 	}, messageRolesTexts(env.messages(env.convID)))
-	reqs := env.chat.requestSnapshot()
+	reqs := env.dialogue.requestSnapshot()
 	require.Len(t, reqs, 2)
-	require.NotContains(t, reqs[0].SystemPrompt, "Emotion:")
-	require.Contains(t, reqs[1].SystemPrompt, "You are Lily.")
-	require.Contains(t, reqs[1].SystemPrompt, "Emotion: curious.")
-	require.Contains(t, reqs[1].SystemPrompt, "Style: whisper.")
+	require.NotContains(t, reqs[0].Directive, "Emotion:")
+	require.Contains(t, reqs[1].Directive, "Emotion: curious.")
+	require.Contains(t, reqs[1].Directive, "Style: whisper.")
 
 	transcripts := env.sink.transcriptsSnapshot()
 	require.Equal(t, []VoiceTranscriptEvent{
@@ -152,15 +150,15 @@ func TestBargeInRetortRecordsSpeaksAndQueues(t *testing.T) {
 	})
 	release := make(chan struct{})
 	defer close(release)
-	env.chat.addBlockingReply(release, "Long answer.")
-	env.chat.addReply("Okay.")
+	env.dialogue.addBlockingReply(release, "Long answer.")
+	env.dialogue.addReply("Okay.")
 	env.start(WithArbiter(env.arbiter))
 	env.enableMic()
 
 	mark := env.stateMark()
 	env.feedSegment(8)
 	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
-	env.waitFor("first chat stream", func() bool { return len(env.chat.requestSnapshot()) == 1 })
+	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
 	interruptions := env.waitInterruptions(1)
@@ -181,14 +179,14 @@ func TestBargeInRetortRecordsSpeaksAndQueues(t *testing.T) {
 		"user:wait",
 		"assistant:Okay.",
 	}, messageRolesTexts(messages))
-	require.Equal(t, convdomain.MessageCancelled, messages[1].Status())
-	require.Equal(t, convdomain.MessageCompleted, messages[2].Status())
+	require.Equal(t, statusCancelled, messages[1].Status)
+	require.Equal(t, statusCompleted, messages[2].Status)
 
-	reqs := env.chat.requestSnapshot()
+	reqs := env.dialogue.requestSnapshot()
 	require.Len(t, reqs, 2)
-	require.Contains(t, reqs[1].SystemPrompt, "Emotion: annoyed.")
-	require.Contains(t, reqs[1].SystemPrompt, "Style: dry.")
-	require.NotContains(t, reqs[0].SystemPrompt, "Emotion:")
+	require.Contains(t, reqs[1].Directive, "Emotion: annoyed.")
+	require.Contains(t, reqs[1].Directive, "Style: dry.")
+	require.NotContains(t, reqs[0].Directive, "Emotion:")
 
 	tts := env.ttsFactory.requestsSnapshot()
 	texts := make([]string, 0, len(tts))
@@ -217,15 +215,15 @@ func TestBargeInWithoutArbiterImmediateYield(t *testing.T) {
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "interrupt").fn)
 	release := make(chan struct{})
 	defer close(release)
-	env.chat.addBlockingReply(release, "First reply.")
-	env.chat.addReply("New reply.")
+	env.dialogue.addBlockingReply(release, "First reply.")
+	env.dialogue.addReply("New reply.")
 	env.start()
 	env.enableMic()
 
 	mark := env.stateMark()
 	env.feedSegment(8)
 	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
-	env.waitFor("first chat stream", func() bool { return len(env.chat.requestSnapshot()) == 1 })
+	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
 	interruptions := env.waitInterruptions(1)
@@ -249,11 +247,11 @@ func TestBargeInWithoutArbiterImmediateYield(t *testing.T) {
 		"user:interrupt",
 		"assistant:New reply.",
 	}, messageRolesTexts(messages))
-	require.Equal(t, convdomain.MessageCancelled, messages[1].Status())
+	require.Equal(t, statusCancelled, messages[1].Status)
 
-	reqs := env.chat.requestSnapshot()
+	reqs := env.dialogue.requestSnapshot()
 	require.Len(t, reqs, 2)
-	require.NotContains(t, reqs[1].SystemPrompt, "Emotion:")
+	require.NotContains(t, reqs[1].Directive, "Emotion:")
 	require.Equal(t, 2, len(env.sink.transcriptsSnapshot()))
 }
 
@@ -304,8 +302,8 @@ func TestArbiterFallbacksYield(t *testing.T) {
 			env.arbiter.setDecideFn(tc.decide)
 			release := make(chan struct{})
 			defer close(release)
-			env.chat.addBlockingReply(release, "First.")
-			env.chat.addReply("Second.")
+			env.dialogue.addBlockingReply(release, "First.")
+			env.dialogue.addReply("Second.")
 			opts := []Option{WithArbiter(env.arbiter)}
 			if tc.timeout > 0 {
 				opts = append(opts, WithArbiterTimeout(tc.timeout))
@@ -316,7 +314,7 @@ func TestArbiterFallbacksYield(t *testing.T) {
 			mark := env.stateMark()
 			env.feedSegment(8)
 			env.waitStateAfter(mark, domain.VoiceSpeaking, "")
-			env.waitFor("first chat stream", func() bool { return len(env.chat.requestSnapshot()) == 1 })
+			env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 			env.feedSegment(8)
 			interruptions := env.waitInterruptions(1)
@@ -330,9 +328,9 @@ func TestArbiterFallbacksYield(t *testing.T) {
 			env.waitTurnDone(mark, 4, 2)
 			states := env.stateNamesAfter(mark)
 			require.True(t, containsState(states, domain.VoiceArbitrating), states)
-			reqs := env.chat.requestSnapshot()
+			reqs := env.dialogue.requestSnapshot()
 			require.Len(t, reqs, 2)
-			require.NotContains(t, reqs[1].SystemPrompt, "Emotion:")
+			require.NotContains(t, reqs[1].Directive, "Emotion:")
 		})
 	}
 }
@@ -342,14 +340,14 @@ func TestBargeInSpeechDiscardedKeepsReply(t *testing.T) {
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello").fn)
 	release := make(chan struct{})
-	env.chat.addBlockingReply(release, "First.")
+	env.dialogue.addBlockingReply(release, "First.")
 	env.start(WithArbiter(env.arbiter))
 	env.enableMic()
 
 	mark := env.stateMark()
 	env.feedSegment(8)
 	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
-	env.waitFor("first chat stream", func() bool { return len(env.chat.requestSnapshot()) == 1 })
+	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	// Short barge-in speech (7 frames) is discarded and returns to speaking.
 	for range 7 {
@@ -364,10 +362,10 @@ func TestBargeInSpeechDiscardedKeepsReply(t *testing.T) {
 	})
 	require.Empty(t, env.sink.interruptionsSnapshot())
 	require.Len(t, env.sttFactory.requestsSnapshot(), 1)
-	require.Equal(t, 1, len(env.chat.requestSnapshot()))
+	require.Equal(t, 1, len(env.dialogue.requestSnapshot()))
 
 	close(release)
 	env.waitTurnDone(mark, 2, 1)
 	messages := env.messages(env.convID)
-	require.Equal(t, convdomain.MessageCompleted, messages[1].Status())
+	require.Equal(t, statusCompleted, messages[1].Status)
 }

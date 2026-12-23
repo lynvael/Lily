@@ -6,13 +6,14 @@ import (
 
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/engines"
+	settingsapp "github.com/lynvael/Lily/internal/settings/app"
 	settingsdomain "github.com/lynvael/Lily/internal/settings/domain"
 )
 
 // SettingsBackend is the settings app API consumed by SettingsService.
 type SettingsBackend interface {
 	Get(ctx context.Context) (settingsdomain.Settings, error)
-	UpdateDefaultModel(ctx context.Context, p convdomain.ModelProfile) error
+	UpdateDefaultModelPatch(ctx context.Context, patch settingsapp.DefaultModelPatch) error
 	SelectSTTProfile(ctx context.Context, id engines.ProfileID) error
 	SelectTTSProfile(ctx context.Context, id engines.ProfileID) error
 	UpdatePlaybackVolume(ctx context.Context, volume float64) error
@@ -132,12 +133,21 @@ func listAudioProfiles(ctx context.Context, source AudioProfileSource, kind engi
 }
 
 func (s *SettingsService) UpdateDefaultModel(args UpdateDefaultModelArgs) error {
-	profile := convdomain.ModelProfile{
+	patch := settingsapp.DefaultModelPatch{
 		LLMProfile:   engines.ProfileID(args.LLMProfileID),
 		SystemPrompt: args.SystemPrompt,
-		Params:       mergeUpdateParams(convdomain.DefaultGenerationParams(), args.Params),
+		Params: settingsapp.GenerationParamsPatch{
+			Temperature:      args.Params.Temperature,
+			TopP:             args.Params.TopP,
+			TopK:             args.Params.TopK,
+			MaxTokens:        args.Params.MaxTokens,
+			PresencePenalty:  args.Params.PresencePenalty,
+			FrequencyPenalty: args.Params.FrequencyPenalty,
+			Stop:             args.Params.Stop,
+			Seed:             args.Params.Seed,
+		},
 	}
-	if err := s.settings.UpdateDefaultModel(context.Background(), profile); err != nil {
+	if err := s.settings.UpdateDefaultModelPatch(context.Background(), patch); err != nil {
 		return fmt.Errorf("ui: update default model: %w", err)
 	}
 	return nil
@@ -176,36 +186,6 @@ func (s *SettingsService) UpdateBargeIn(enabled bool) error {
 		return fmt.Errorf("ui: update barge in: %w", err)
 	}
 	return nil
-}
-
-// mergeUpdateParams applies only the explicitly provided fields on top of base.
-func mergeUpdateParams(base convdomain.GenerationParams, p UpdateParams) convdomain.GenerationParams {
-	out := base
-	if p.Temperature != nil {
-		out.Temperature = *p.Temperature
-	}
-	if p.TopP != nil {
-		out.TopP = *p.TopP
-	}
-	if p.TopK != nil {
-		out.TopK = *p.TopK
-	}
-	if p.MaxTokens != nil {
-		out.MaxTokens = *p.MaxTokens
-	}
-	if p.PresencePenalty != nil {
-		out.PresencePenalty = *p.PresencePenalty
-	}
-	if p.FrequencyPenalty != nil {
-		out.FrequencyPenalty = *p.FrequencyPenalty
-	}
-	if p.Stop != nil {
-		out.Stop = p.Stop
-	}
-	if p.Seed != nil {
-		out.Seed = p.Seed
-	}
-	return out
 }
 
 func toParamsDTO(p convdomain.GenerationParams) GenerationParams {

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/voice/domain"
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
@@ -47,13 +46,13 @@ func (s *Service) startArbiter(transcriptText string) {
 		defer s.wg.Done()
 		defer cancel()
 		contextText := ""
-		conv, err := s.deps.Conversations.GetConversation(arbCtx, convdomain.ConversationID(convID))
+		messages, err := s.deps.Conversations.Messages(arbCtx, convID, arbiterContextMessages)
 		if err != nil {
 			if arbCtx.Err() == nil {
 				s.logger.Warn("voice: arbiter context conversation", "error", err)
 			}
 		} else {
-			contextText = formatConversationContext(conv)
+			contextText = formatConversationContext(messages)
 		}
 		var (
 			result ports.ArbiterResult
@@ -132,20 +131,16 @@ func normalizeArbiterResult(result ports.ArbiterResult, err error) (domain.Inter
 	}
 }
 
-func formatConversationContext(conv convdomain.Conversation) string {
-	messages := conv.Messages()
-	const maxMessages = 12
-	start := len(messages) - maxMessages
-	if start < 0 {
-		start = 0
-	}
-	lines := make([]string, 0, len(messages)-start)
-	for _, message := range messages[start:] {
-		text := strings.TrimSpace(message.Text())
+const arbiterContextMessages = 12
+
+func formatConversationContext(messages []ports.DialogueMessage) string {
+	lines := make([]string, 0, len(messages))
+	for _, message := range messages {
+		text := strings.TrimSpace(message.Text)
 		if text == "" {
 			continue
 		}
-		lines = append(lines, fmt.Sprintf("%s: %s", message.Role(), text))
+		lines = append(lines, fmt.Sprintf("%s: %s", message.Role, text))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -157,8 +152,8 @@ func (s *Service) startRetort(convID, retortText string) {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		messageID, err := s.deps.Conversations.RecordAssistantMessage(s.ctx, convdomain.ConversationID(convID), retortText)
-		if !s.post(s.ctx, func() { s.completeRetortRecorded(convID, retortText, string(messageID), err) }) {
+		messageID, err := s.deps.Conversations.RecordAssistantMessage(s.ctx, convID, retortText)
+		if !s.post(s.ctx, func() { s.completeRetortRecorded(convID, retortText, messageID, err) }) {
 			return
 		}
 	}()

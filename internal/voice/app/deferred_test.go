@@ -12,40 +12,38 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	convapp "github.com/lynvael/Lily/internal/conversation/app"
-	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/voice/domain"
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
-// hookConversations wraps the real conversation service with optional hooks.
-type hookConversations struct {
-	base     Conversations
-	sendFn   func(ctx context.Context, cmd convapp.SendMessageCommand) (convapp.ReplyStream, error)
-	recordFn func(ctx context.Context, id convdomain.ConversationID, text string) (convdomain.MessageID, error)
+// hookDialogue wraps a Dialogue with optional hooks.
+type hookDialogue struct {
+	base     ports.Dialogue
+	sendFn   func(ctx context.Context, conversationID, text, directive string) (ports.DialogueStream, error)
+	recordFn func(ctx context.Context, conversationID, text string) (string, error)
 }
 
-func (h *hookConversations) SendMessage(ctx context.Context, cmd convapp.SendMessageCommand) (convapp.ReplyStream, error) {
+func (h *hookDialogue) SendMessage(ctx context.Context, conversationID, text, directive string) (ports.DialogueStream, error) {
 	if h.sendFn != nil {
-		return h.sendFn(ctx, cmd)
+		return h.sendFn(ctx, conversationID, text, directive)
 	}
-	return h.base.SendMessage(ctx, cmd)
+	return h.base.SendMessage(ctx, conversationID, text, directive)
 }
 
-func (h *hookConversations) RecordAssistantMessage(ctx context.Context, id convdomain.ConversationID, text string) (convdomain.MessageID, error) {
+func (h *hookDialogue) RecordAssistantMessage(ctx context.Context, conversationID, text string) (string, error) {
 	if h.recordFn != nil {
-		return h.recordFn(ctx, id, text)
+		return h.recordFn(ctx, conversationID, text)
 	}
-	return h.base.RecordAssistantMessage(ctx, id, text)
+	return h.base.RecordAssistantMessage(ctx, conversationID, text)
 }
 
-func (h *hookConversations) GetConversation(ctx context.Context, id convdomain.ConversationID) (convdomain.Conversation, error) {
-	return h.base.GetConversation(ctx, id)
+func (h *hookDialogue) Messages(ctx context.Context, conversationID string, limit int) ([]ports.DialogueMessage, error) {
+	return h.base.Messages(ctx, conversationID, limit)
 }
 
-// controlledReplyStream is a ReplyStream driven manually by a test.
+// controlledReplyStream is a DialogueStream driven manually by a test.
 type replyOrErr struct {
-	event convapp.ReplyEvent
+	event ports.DialogueEvent
 	err   error
 }
 
@@ -62,7 +60,7 @@ func newControlledReplyStream() *controlledReplyStream {
 	}
 }
 
-func (s *controlledReplyStream) send(event convapp.ReplyEvent) {
+func (s *controlledReplyStream) send(event ports.DialogueEvent) {
 	s.events <- replyOrErr{event: event}
 }
 
@@ -70,12 +68,12 @@ func (s *controlledReplyStream) fail(err error) {
 	s.events <- replyOrErr{err: err}
 }
 
-func (s *controlledReplyStream) Recv() (convapp.ReplyEvent, error) {
+func (s *controlledReplyStream) Recv() (ports.DialogueEvent, error) {
 	select {
 	case item := <-s.events:
 		return item.event, item.err
 	case <-s.closed:
-		return convapp.ReplyEvent{}, io.EOF
+		return ports.DialogueEvent{}, io.EOF
 	}
 }
 
@@ -84,20 +82,20 @@ func (s *controlledReplyStream) Close() error {
 	return nil
 }
 
-func hasCompletedAssistantText(messages []convdomain.Message, text string) bool {
+func hasCompletedAssistantText(messages []fakeMessage, text string) bool {
 	for _, message := range messages {
-		if message.Role() == convdomain.RoleAssistant &&
-			message.Status() == convdomain.MessageCompleted &&
-			message.Text() == text {
+		if message.Role == roleAssistant &&
+			message.Status == statusCompleted &&
+			message.Text == text {
 			return true
 		}
 	}
 	return false
 }
 
-func hasMessageText(messages []convdomain.Message, role convdomain.Role, text string) bool {
+func hasMessageText(messages []fakeMessage, role, text string) bool {
 	for _, message := range messages {
-		if message.Role() == role && message.Text() == text {
+		if message.Role == role && message.Text == text {
 			return true
 		}
 	}
@@ -208,33 +206,33 @@ func runDeferredFailureCase(
 	}
 
 	var (
-		controlled *controlledChatStream
+		controlled *controlledDialogueReply
 		replyErr   *controlledReplyStream
 	)
 	if streamError {
 		replyErr = newControlledReplyStream()
 		var sent atomic.Int32
-		env.conversations = &hookConversations{
-			base: env.convSvc,
-			sendFn: func(ctx context.Context, cmd convapp.SendMessageCommand) (convapp.ReplyStream, error) {
+		env.conversations = &hookDialogue{
+			base: env.dialogue,
+			sendFn: func(ctx context.Context, conversationID, text, directive string) (ports.DialogueStream, error) {
 				if sent.Add(1) == 1 {
 					return replyErr, nil
 				}
-				return env.convSvc.SendMessage(ctx, cmd)
+				return env.dialogue.SendMessage(ctx, conversationID, text, directive)
 			},
 		}
 	} else {
-		controlled = env.addControlledReply()
+		controlled = env.dialogue.addControlledReply()
 	}
-	env.chat.addReply("After.")
+	env.dialogue.addReply("After.")
 
 	env.start(WithArbiter(env.arbiter))
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
 	if streamError {
-		replyErr.send(convapp.ReplyEvent{Kind: convapp.ReplyStarted})
-		replyErr.send(convapp.ReplyEvent{Kind: convapp.ReplyDelta, Delta: "Long answer."})
+		replyErr.send(ports.DialogueEvent{Kind: ports.DialogueStarted})
+		replyErr.send(ports.DialogueEvent{Kind: ports.DialogueDelta, Delta: "Long answer."})
 	} else {
 		controlled.sendDelta("Long answer.")
 	}
@@ -310,7 +308,7 @@ func runDeferredFailureCase(
 	require.Equal(t, "phrase", transcripts[1].Text)
 
 	messages := env.messages(env.convID)
-	require.True(t, hasMessageText(messages, convdomain.RoleUser, "phrase"), messageRolesTexts(messages))
+	require.True(t, hasMessageText(messages, roleUser, "phrase"), messageRolesTexts(messages))
 	require.True(t, hasCompletedAssistantText(messages, "After."), messageRolesTexts(messages))
 
 	ttsTexts := make([]string, 0)
@@ -333,22 +331,22 @@ func TestBargeInInRetortGapIsIgnored(t *testing.T) {
 		return ports.ArbiterResult{Decision: ports.ArbiterRetort, Retort: "Retort!"}, nil
 	})
 	releaseOld := make(chan struct{})
-	env.chat.addBlockingReply(releaseOld, "Long answer.")
-	env.chat.addReply("After.")
+	env.dialogue.addBlockingReply(releaseOld, "Long answer.")
+	env.dialogue.addReply("After.")
 
 	recordEntered := make(chan struct{})
 	recordRelease := make(chan struct{})
 	var recordOnce sync.Once
-	env.conversations = &hookConversations{
-		base: env.convSvc,
-		recordFn: func(ctx context.Context, id convdomain.ConversationID, text string) (convdomain.MessageID, error) {
+	env.conversations = &hookDialogue{
+		base: env.dialogue,
+		recordFn: func(ctx context.Context, id, text string) (string, error) {
 			recordOnce.Do(func() { close(recordEntered) })
 			select {
 			case <-recordRelease:
 			case <-ctx.Done():
 				return "", ctx.Err()
 			}
-			return env.convSvc.RecordAssistantMessage(ctx, id, text)
+			return env.dialogue.RecordAssistantMessage(ctx, id, text)
 		},
 	}
 
@@ -357,7 +355,7 @@ func TestBargeInInRetortGapIsIgnored(t *testing.T) {
 	mark := env.stateMark()
 	env.feedSegment(8)
 	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
-	env.waitFor("first chat stream", func() bool { return len(env.chat.requestSnapshot()) == 1 })
+	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
 	env.waitInterruptions(1)
@@ -382,7 +380,7 @@ func TestBargeInInRetortGapIsIgnored(t *testing.T) {
 	messages := env.messages(env.convID)
 	require.True(t, hasCompletedAssistantText(messages, "Retort!"), messageRolesTexts(messages))
 	require.True(t, hasCompletedAssistantText(messages, "After."), messageRolesTexts(messages))
-	require.True(t, hasMessageText(messages, convdomain.RoleUser, "wait"), messageRolesTexts(messages))
+	require.True(t, hasMessageText(messages, roleUser, "wait"), messageRolesTexts(messages))
 }
 
 func TestStopGateDrainsReturnedStream(t *testing.T) {
@@ -392,9 +390,9 @@ func TestStopGateDrainsReturnedStream(t *testing.T) {
 	var sendOnce sync.Once
 	sendEntered := make(chan struct{})
 	sendRelease := make(chan struct{})
-	env.conversations = &hookConversations{
-		base: env.convSvc,
-		sendFn: func(context.Context, convapp.SendMessageCommand) (convapp.ReplyStream, error) {
+	env.conversations = &hookDialogue{
+		base: env.dialogue,
+		sendFn: func(context.Context, string, string, string) (ports.DialogueStream, error) {
 			sendOnce.Do(func() { close(sendEntered) })
 			<-sendRelease
 			lockHeld.Store(true)
@@ -432,7 +430,7 @@ type trackingReplyStream struct {
 	onDrain   func()
 }
 
-func (s *trackingReplyStream) Recv() (convapp.ReplyEvent, error) {
+func (s *trackingReplyStream) Recv() (ports.DialogueEvent, error) {
 	s.mu.Lock()
 	s.recvCalls++
 	closed := s.closed
@@ -442,9 +440,9 @@ func (s *trackingReplyStream) Recv() (convapp.ReplyEvent, error) {
 		if onDrain != nil {
 			onDrain()
 		}
-		return convapp.ReplyEvent{}, io.EOF
+		return ports.DialogueEvent{}, io.EOF
 	}
-	return convapp.ReplyEvent{}, io.EOF
+	return ports.DialogueEvent{}, io.EOF
 }
 
 func (s *trackingReplyStream) Close() error {
@@ -472,9 +470,9 @@ type sequenceReplyStream struct {
 	idx   int
 }
 
-func (s *sequenceReplyStream) Recv() (convapp.ReplyEvent, error) {
+func (s *sequenceReplyStream) Recv() (ports.DialogueEvent, error) {
 	if s.idx >= len(s.items) {
-		return convapp.ReplyEvent{}, io.EOF
+		return ports.DialogueEvent{}, io.EOF
 	}
 	item := s.items[s.idx]
 	s.idx++
@@ -486,16 +484,16 @@ func (s *sequenceReplyStream) Close() error { return nil }
 func TestEventsAfterReplyTerminalAreIgnored(t *testing.T) {
 	env := newTestEnv(t)
 	stream := &sequenceReplyStream{items: []replyOrErr{
-		{event: convapp.ReplyEvent{Kind: convapp.ReplyStarted}},
-		{event: convapp.ReplyEvent{Kind: convapp.ReplyDelta, Delta: "Hi."}},
-		{event: convapp.ReplyEvent{Kind: convapp.ReplyDone, Text: "Hi."}},
-		{event: convapp.ReplyEvent{Kind: convapp.ReplyDelta, Delta: " Extra."}},
-		{event: convapp.ReplyEvent{Kind: convapp.ReplyDone, Text: "Hi. Extra."}},
+		{event: ports.DialogueEvent{Kind: ports.DialogueStarted}},
+		{event: ports.DialogueEvent{Kind: ports.DialogueDelta, Delta: "Hi."}},
+		{event: ports.DialogueEvent{Kind: ports.DialogueDone, Text: "Hi."}},
+		{event: ports.DialogueEvent{Kind: ports.DialogueDelta, Delta: " Extra."}},
+		{event: ports.DialogueEvent{Kind: ports.DialogueDone, Text: "Hi. Extra."}},
 	}}
 	var sent atomic.Int32
-	env.conversations = &hookConversations{
-		base: env.convSvc,
-		sendFn: func(context.Context, convapp.SendMessageCommand) (convapp.ReplyStream, error) {
+	env.conversations = &hookDialogue{
+		base: env.dialogue,
+		sendFn: func(context.Context, string, string, string) (ports.DialogueStream, error) {
 			sent.Add(1)
 			return stream, nil
 		},
@@ -515,13 +513,13 @@ func TestEnableMicDuringThinkingAndSpeaking(t *testing.T) {
 		env := newTestEnv(t)
 		env.prefs.setBargeIn(true)
 		release := make(chan struct{})
-		env.chat.addWaitThenReply(release, "Reply.")
+		env.dialogue.addWaitThenReply(release, "Reply.")
 		env.start()
 		env.enableMic()
 		mark := env.stateMark()
 		env.feedSegment(8)
 		env.waitStateAfter(mark, domain.VoiceThinking, "")
-		env.waitFor("chat stream", func() bool { return len(env.chat.requestSnapshot()) == 1 })
+		env.waitFor("chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 		env.disableMic()
 		env.waitFor("thinking mic off", func() bool {
@@ -548,7 +546,7 @@ func TestEnableMicDuringThinkingAndSpeaking(t *testing.T) {
 		release := make(chan struct{})
 		env.start()
 		startSpeakingTurn(t, env, release, "First.")
-		env.chat.addReply("Second.")
+		env.dialogue.addReply("Second.")
 
 		env.disableMic()
 		env.waitFor("speaking mic off", func() bool {
@@ -579,8 +577,7 @@ func TestEnableMicDuringThinkingAndSpeaking(t *testing.T) {
 func TestConversationSwitchDuringBargeInArbitrating(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setBargeIn(true)
-	second, err := env.convSvc.CreateConversation(context.Background(), "Second")
-	require.NoError(t, err)
+	second := env.dialogue.createConversation("Second")
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "queued").fn)
 	arbiterEntered := make(chan struct{})
 	decideRelease := make(chan struct{})
@@ -597,7 +594,7 @@ func TestConversationSwitchDuringBargeInArbitrating(t *testing.T) {
 	release := make(chan struct{})
 	env.start(WithArbiter(env.arbiter))
 	startSpeakingTurn(t, env, release, "First.")
-	env.chat.addReply("Second.")
+	env.dialogue.addReply("Second.")
 
 	markBarge := env.stateMark()
 	env.feedSegment(8)
@@ -606,9 +603,9 @@ func TestConversationSwitchDuringBargeInArbitrating(t *testing.T) {
 	resets := env.vadFactory.resetCount()
 
 	markSwitch := env.stateMark()
-	require.NoError(t, env.svc.EnableMic(context.Background(), string(second.ID())))
+	require.NoError(t, env.svc.EnableMic(context.Background(), second))
 	switched := env.waitStateAfter(markSwitch, domain.VoiceArbitrating, "")
-	require.Equal(t, string(second.ID()), switched.ConversationID)
+	require.Equal(t, second, switched.ConversationID)
 	require.True(t, switched.MicEnabled)
 	require.Greater(t, env.vadFactory.resetCount(), resets)
 	require.Equal(t, 1, env.input.openCount())
@@ -617,20 +614,20 @@ func TestConversationSwitchDuringBargeInArbitrating(t *testing.T) {
 	env.waitInterruptions(1)
 	close(release)
 	env.waitFor("pending turn uses switched conversation", func() bool {
-		messages := env.messages(second.ID())
+		messages := env.messages(second)
 		if len(messages) != 2 {
 			return false
 		}
 		ev, ok := env.sink.lastState()
-		return ok && ev.State == domain.VoiceListening && ev.Error == "" && ev.ConversationID == string(second.ID())
+		return ok && ev.State == domain.VoiceListening && ev.Error == "" && ev.ConversationID == second
 	})
-	secondMessages := env.messages(second.ID())
-	require.True(t, hasMessageText(secondMessages, convdomain.RoleUser, "queued"), messageRolesTexts(secondMessages))
+	secondMessages := env.messages(second)
+	require.True(t, hasMessageText(secondMessages, roleUser, "queued"), messageRolesTexts(secondMessages))
 	require.True(t, hasCompletedAssistantText(secondMessages, "Second."), messageRolesTexts(secondMessages))
 	transcripts := env.sink.transcriptsSnapshot()
 	require.Len(t, transcripts, 2)
 	require.Equal(t, string(env.convID), transcripts[0].ConversationID)
-	require.Equal(t, string(second.ID()), transcripts[1].ConversationID)
+	require.Equal(t, second, transcripts[1].ConversationID)
 }
 
 func TestDisableMicDuringRetortPlayback(t *testing.T) {
@@ -661,14 +658,14 @@ func TestDisableMicDuringRetortPlayback(t *testing.T) {
 		return ports.AudioClip{Samples: []float32{0.25, -0.25}, SampleRate: 24000, Channels: 1}, nil
 	})
 	releaseOld := make(chan struct{})
-	env.chat.addBlockingReply(releaseOld, "Long answer.")
-	env.chat.addReply("Should not be sent.")
+	env.dialogue.addBlockingReply(releaseOld, "Long answer.")
+	env.dialogue.addReply("Should not be sent.")
 	env.start(WithArbiter(env.arbiter))
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
 	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
-	env.waitFor("first chat stream", func() bool { return len(env.chat.requestSnapshot()) == 1 })
+	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
 	env.waitInterruptions(1)
@@ -684,7 +681,7 @@ func TestDisableMicDuringRetortPlayback(t *testing.T) {
 		return ok && ev.State == domain.VoiceIdle && !ev.MicEnabled && ev.Error == ""
 	})
 	time.Sleep(20 * time.Millisecond)
-	require.Len(t, env.chat.requestSnapshot(), 1, "queued phrase must be cleared by DisableMic")
+	require.Len(t, env.dialogue.requestSnapshot(), 1, "queued phrase must be cleared by DisableMic")
 	require.Len(t, env.sink.transcriptsSnapshot(), 1)
 	messages := env.messages(env.convID)
 	require.True(t, hasCompletedAssistantText(messages, "Retort!"), messageRolesTexts(messages))
@@ -697,11 +694,11 @@ func TestRecordRetortError(t *testing.T) {
 	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterInput) (ports.ArbiterResult, error) {
 		return ports.ArbiterResult{Decision: ports.ArbiterRetort, Retort: "Retort!"}, nil
 	})
-	env.chat.addBlockingReply(make(chan struct{}), "Long answer.")
-	env.chat.addReply("After.")
-	env.conversations = &hookConversations{
-		base: env.convSvc,
-		recordFn: func(context.Context, convdomain.ConversationID, string) (convdomain.MessageID, error) {
+	env.dialogue.addBlockingReply(make(chan struct{}), "Long answer.")
+	env.dialogue.addReply("After.")
+	env.conversations = &hookDialogue{
+		base: env.dialogue,
+		recordFn: func(context.Context, string, string) (string, error) {
 			return "", errors.New("record failed")
 		},
 	}
@@ -710,7 +707,7 @@ func TestRecordRetortError(t *testing.T) {
 	mark := env.stateMark()
 	env.feedSegment(8)
 	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
-	env.waitFor("first chat stream", func() bool { return len(env.chat.requestSnapshot()) == 1 })
+	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
 	env.waitInterruptions(1)
@@ -725,9 +722,9 @@ func TestRecordRetortError(t *testing.T) {
 	env.waitListeningClean(2)
 	messages := env.messages(env.convID)
 	require.False(t, hasCompletedAssistantText(messages, "Retort!"), messageRolesTexts(messages))
-	require.True(t, hasMessageText(messages, convdomain.RoleUser, "queued"), messageRolesTexts(messages))
+	require.True(t, hasMessageText(messages, roleUser, "queued"), messageRolesTexts(messages))
 	require.True(t, hasCompletedAssistantText(messages, "After."), messageRolesTexts(messages))
-	require.True(t, strings.Contains(messages[0].Text(), "hello"))
+	require.True(t, strings.Contains(messages[0].Text, "hello"))
 }
 
 type panicOnceSink struct {
@@ -805,7 +802,7 @@ func TestPlaybackFailureDuringBargeInDoesNotReopenPlayback(t *testing.T) {
 		return ports.AudioClip{Samples: []float32{0.25, -0.25}, SampleRate: 24000, Channels: 1}, nil
 	})
 	controlled := env.addControlledReply()
-	env.chat.addReply("After.")
+	env.dialogue.addReply("After.")
 	env.start(WithArbiter(env.arbiter))
 	env.enableMic()
 	mark := env.stateMark()

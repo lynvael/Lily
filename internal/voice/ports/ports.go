@@ -147,12 +147,24 @@ type AudioInput interface {
 	OpenCapture(ctx context.Context, req CaptureRequest) (CaptureStream, error)
 }
 
+// PlaybackRequest is the desired playback format. An adapter may negotiate a
+// different actual format, reported by PlaybackStream.Info.
 type PlaybackRequest struct {
 	SampleRate int
 	Channels   int
 }
 
+// PlaybackInfo is the actual format of a PlaybackStream: Write accepts
+// interleaved float32 samples at this sample rate and channel count.
+type PlaybackInfo struct {
+	SampleRate int
+	Channels   int
+}
+
 type PlaybackStream interface {
+	// Info returns the negotiated format in which Write accepts samples.
+	// Write must always receive interleaved float32 samples in this format.
+	Info() PlaybackInfo
 	// Write blocks when the buffer overflows (backpressure) while the queue is playing.
 	Write(ctx context.Context, samples []float32) error
 	// SetVolume sets the volume [0,1] and applies it to subsequent and already

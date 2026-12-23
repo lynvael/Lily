@@ -49,6 +49,28 @@ func validProfile() convdomain.ModelProfile {
 	}
 }
 
+func ptr[T any](v T) *T { return &v }
+
+func withTemperature(p convdomain.GenerationParams, v float64) convdomain.GenerationParams {
+	p.Temperature = v
+	return p
+}
+
+func withTopP(p convdomain.GenerationParams, v float64) convdomain.GenerationParams {
+	p.TopP = v
+	return p
+}
+
+func withMaxTokens(p convdomain.GenerationParams, v int) convdomain.GenerationParams {
+	p.MaxTokens = v
+	return p
+}
+
+func withStop(p convdomain.GenerationParams, v []string) convdomain.GenerationParams {
+	p.Stop = v
+	return p
+}
+
 func TestServiceGetLoadsOnce(t *testing.T) {
 	store := &fakeStore{}
 	svc := settingsapp.New(store)
@@ -66,6 +88,258 @@ func TestServiceGetPropagatesLoadError(t *testing.T) {
 	svc := settingsapp.New(store)
 	_, err := svc.Get(context.Background())
 	require.ErrorIs(t, err, notFound)
+}
+
+func TestServiceUpdateDefaultModelPatch(t *testing.T) {
+	base := convdomain.DefaultGenerationParams()
+
+	tests := []struct {
+		name  string
+		patch settingsapp.DefaultModelPatch
+		want  convdomain.ModelProfile
+	}{
+		{
+			name:  "empty patch falls back to defaults",
+			patch: settingsapp.DefaultModelPatch{LLMProfile: "openai-main"},
+			want: convdomain.ModelProfile{
+				LLMProfile: "openai-main",
+				Params:     base,
+			},
+		},
+		{
+			name: "system prompt and partial temperature",
+			patch: settingsapp.DefaultModelPatch{
+				LLMProfile:   "openai-main",
+				SystemPrompt: "You are Lily.",
+				Params:       settingsapp.GenerationParamsPatch{Temperature: ptr(0.5)},
+			},
+			want: convdomain.ModelProfile{
+				LLMProfile:   "openai-main",
+				SystemPrompt: "You are Lily.",
+				Params:       withTemperature(base, 0.5),
+			},
+		},
+		{
+			name: "explicit zero temperature is preserved",
+			patch: settingsapp.DefaultModelPatch{
+				LLMProfile: "openai-main",
+				Params:     settingsapp.GenerationParamsPatch{Temperature: ptr[float64](0)},
+			},
+			want: convdomain.ModelProfile{
+				LLMProfile: "openai-main",
+				Params:     withTemperature(base, 0),
+			},
+		},
+		{
+			name: "partial topP and maxTokens",
+			patch: settingsapp.DefaultModelPatch{
+				LLMProfile: "openai-main",
+				Params: settingsapp.GenerationParamsPatch{
+					TopP:      ptr(0.8),
+					MaxTokens: ptr(128),
+				},
+			},
+			want: convdomain.ModelProfile{
+				LLMProfile: "openai-main",
+				Params:     withTopP(withMaxTokens(base, 128), 0.8),
+			},
+		},
+		{
+			name: "penalties seed stop topK only",
+			patch: settingsapp.DefaultModelPatch{
+				LLMProfile: "openai-main",
+				Params: settingsapp.GenerationParamsPatch{
+					TopK:             ptr(40),
+					PresencePenalty:  ptr(0.5),
+					FrequencyPenalty: ptr[float64](-1),
+					Stop:             []string{"END"},
+					Seed:             ptr(int64(9)),
+				},
+			},
+			want: convdomain.ModelProfile{
+				LLMProfile: "openai-main",
+				Params: convdomain.GenerationParams{
+					Temperature:      base.Temperature,
+					TopP:             base.TopP,
+					MaxTokens:        base.MaxTokens,
+					TopK:             40,
+					PresencePenalty:  0.5,
+					FrequencyPenalty: -1,
+					Stop:             []string{"END"},
+					Seed:             ptr(int64(9)),
+				},
+			},
+		},
+		{
+			name: "explicit empty stop clears defaults",
+			patch: settingsapp.DefaultModelPatch{
+				LLMProfile: "openai-main",
+				Params:     settingsapp.GenerationParamsPatch{Stop: []string{}},
+			},
+			want: convdomain.ModelProfile{
+				LLMProfile: "openai-main",
+				Params:     withStop(base, []string{}),
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &fakeStore{}
+			svc := settingsapp.New(store)
+
+			require.NoError(t, svc.UpdateDefaultModelPatch(context.Background(), tc.patch))
+			require.Equal(t, 1, store.saved)
+
+			got, err := svc.Get(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got.DefaultModel())
+
+			reloaded := settingsapp.New(store)
+			fromStore, err := reloaded.Get(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, tc.want, fromStore.DefaultModel())
+		})
+	}
+}
+
+func TestServiceUpdateDefaultModelPatchStartsFromDefaults(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	stored := settingsdomain.NewSettings(now)
+	require.NoError(t, stored.UpdateDefaultModel(convdomain.ModelProfile{
+		LLMProfile: "openai-main",
+		Params:     withTemperature(convdomain.DefaultGenerationParams(), 0.2),
+	}, now))
+	store := &fakeStore{settings: stored}
+	svc := settingsapp.New(store)
+
+	err := svc.UpdateDefaultModelPatch(context.Background(), settingsapp.DefaultModelPatch{
+		LLMProfile: "openai-main",
+		Params:     settingsapp.GenerationParamsPatch{TopP: ptr(0.8)},
+	})
+	require.NoError(t, err)
+
+	got, err := svc.Get(context.Background())
+	require.NoError(t, err)
+	want := withTopP(convdomain.DefaultGenerationParams(), 0.8)
+	require.Equal(t, want, got.DefaultModel().Params)
+}
+
+func TestServiceUpdateDefaultModelPatchValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		patch   settingsapp.DefaultModelPatch
+		wantErr error
+	}{
+		{
+			name:    "empty llm profile",
+			patch:   settingsapp.DefaultModelPatch{},
+			wantErr: convdomain.ErrInvalidModelProfile,
+		},
+		{
+			name: "temperature above range",
+			patch: settingsapp.DefaultModelPatch{
+				LLMProfile: "openai-main",
+				Params:     settingsapp.GenerationParamsPatch{Temperature: ptr(2.5)},
+			},
+			wantErr: convdomain.ErrInvalidGenerationParams,
+		},
+		{
+			name: "topP zero",
+			patch: settingsapp.DefaultModelPatch{
+				LLMProfile: "openai-main",
+				Params:     settingsapp.GenerationParamsPatch{TopP: ptr[float64](0)},
+			},
+			wantErr: convdomain.ErrInvalidGenerationParams,
+		},
+		{
+			name: "topK negative",
+			patch: settingsapp.DefaultModelPatch{
+				LLMProfile: "openai-main",
+				Params:     settingsapp.GenerationParamsPatch{TopK: ptr(-1)},
+			},
+			wantErr: convdomain.ErrInvalidGenerationParams,
+		},
+		{
+			name: "maxTokens zero",
+			patch: settingsapp.DefaultModelPatch{
+				LLMProfile: "openai-main",
+				Params:     settingsapp.GenerationParamsPatch{MaxTokens: ptr(0)},
+			},
+			wantErr: convdomain.ErrInvalidGenerationParams,
+		},
+		{
+			name: "presence penalty out of range",
+			patch: settingsapp.DefaultModelPatch{
+				LLMProfile: "openai-main",
+				Params:     settingsapp.GenerationParamsPatch{PresencePenalty: ptr(3.0)},
+			},
+			wantErr: convdomain.ErrInvalidGenerationParams,
+		},
+		{
+			name: "frequency penalty out of range",
+			patch: settingsapp.DefaultModelPatch{
+				LLMProfile: "openai-main",
+				Params:     settingsapp.GenerationParamsPatch{FrequencyPenalty: ptr(-3.0)},
+			},
+			wantErr: convdomain.ErrInvalidGenerationParams,
+		},
+		{
+			name: "too many stop sequences",
+			patch: settingsapp.DefaultModelPatch{
+				LLMProfile: "openai-main",
+				Params:     settingsapp.GenerationParamsPatch{Stop: []string{"a", "b", "c", "d", "e"}},
+			},
+			wantErr: convdomain.ErrInvalidGenerationParams,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &fakeStore{}
+			svc := settingsapp.New(store)
+
+			err := svc.UpdateDefaultModelPatch(context.Background(), tc.patch)
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Equal(t, 0, store.saved)
+		})
+	}
+}
+
+func TestServiceUpdateDefaultModelPatchProfileLookup(t *testing.T) {
+	lookupErr := errors.New("profile not in config")
+	var seenKind engines.EngineType
+	var seenID engines.ProfileID
+	store := &fakeStore{}
+	svc := settingsapp.New(store, settingsapp.WithProfileLookup(
+		func(_ context.Context, kind engines.EngineType, id engines.ProfileID) error {
+			seenKind, seenID = kind, id
+			return lookupErr
+		},
+	))
+
+	err := svc.UpdateDefaultModelPatch(context.Background(), settingsapp.DefaultModelPatch{
+		LLMProfile: "missing-profile",
+	})
+	require.ErrorIs(t, err, lookupErr)
+	require.Contains(t, err.Error(), `settings: profile "missing-profile"`)
+	require.Equal(t, engines.EngineLLM, seenKind)
+	require.Equal(t, engines.ProfileID("missing-profile"), seenID)
+	require.Equal(t, 0, store.saved)
+}
+
+func TestServiceUpdateDefaultModelPatchSaveError(t *testing.T) {
+	store := &fakeStore{saveErr: errors.New("disk full")}
+	svc := settingsapp.New(store)
+
+	err := svc.UpdateDefaultModelPatch(context.Background(), settingsapp.DefaultModelPatch{
+		LLMProfile: "openai-main",
+	})
+	require.ErrorContains(t, err, "settings: save")
+	require.ErrorContains(t, err, "disk full")
+	require.Equal(t, 1, store.saved)
+
+	got, err := svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Empty(t, got.DefaultModel().LLMProfile)
 }
 
 func TestServiceUpdateDefaultModel(t *testing.T) {

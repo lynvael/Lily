@@ -12,4 +12,5 @@ var (
 	ErrRateLimited           = errors.New("voice: provider rate limited")
 	ErrContextLengthExceeded = errors.New("voice: context length exceeded")
 	ErrNoActiveProfile       = errors.New("voice: no active audio profile")
+	ErrDialogueNotFound      = errors.New("voice: dialogue not found")
 )

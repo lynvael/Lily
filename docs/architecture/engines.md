@@ -105,6 +105,8 @@ LLM uses the same mechanism, but without extra abstractions: one port `ChatModel
 
 Profiles are configuration data: loading/validation — `internal/platform/config` via koanf (a JSON file in the user config directory + `.env`/environment variables). The `Settings` aggregate stores only the selected `ProfileID`s and `ModelProfile` (see [domain-model.md](domain-model.md)); the JSON settings file is written by `adapters/settings/file`. Secret values are never written into profiles — only `secret_ref` (`SecretResolver` reads env/`.env`).
 
+The snippet below is an **excerpt** of `config.example.json` (`engines` and `arbiterProfileId`; the full file also has scalar `dbPath` and `logLevel` with empty/`info` defaults):
+
 ```json
 {
   "engines": {
@@ -125,7 +127,7 @@ Profiles are configuration data: loading/validation — `internal/platform/confi
         "engine": "openai",
         "type": "stt",
         "endpoint": "https://api.openai.com/v1",
-        "model": "whisper-1",
+        "model": "<stt-model>",
         "secret_ref": "OPENAI_API_KEY",
         "params": {
           "language": ""
@@ -168,7 +170,7 @@ Rules:
 - `id` is unique within `type`; `engine` must be registered by the time of build. Validation at config load — structure and uniqueness; the semantics of `params` are validated by the factory (for it they are `json.RawMessage`).
 - `arbiterProfileId` (top-level scalar, optional, default `""` = no arbiter): references an `engines.llm[]` profile `id` used as the optional voice interruption arbiter (System 1 / fast model; [ADR-0007](../decisions/0007-barge-in-arbiter.md)). It is not a separate engine type or registry: the arbiter adapter builds the configured LLM profile through the same LLM registry/factory (`ChatModelFactory.Build(ctx, profileID)`). An unknown non-empty id is a config error at load/startup; empty/absent disables arbitration → any user speech during `speaking` immediately yields. A missing/unusable profile at arbiter call time falls back to immediate yield.
 - A secret value is never written into a profile; only `secret_ref`. Secrets are forbidden in logs.
-- The `<...>` placeholders in the example are not real values; the user sets the actual models/ports.
+- The `<...>` placeholders in the example (`<model-name>`, `<stt-model>`, `<tts-model>`) are not real values; the user sets the actual models/ports (the repository `config.example.json` uses the same placeholders).
 - A profile whose `type` does not match the registry type is rejected at build (`ErrKindMismatch`).
 - For `omnivoice`, `model` is not sent in the request: the `tts-server.exe` server is launched with `--model`/`--codec` and fixes the voice on its side; the field remains for uniformity and UI hints. The `endpoint` is the server base URL **without** `/v1` (`http://127.0.0.1:8080`); the adapter appends `/v1/audio/speech`.
 - STT/TTS profile `params` in the MVP: `openai` STT — `language` (optional BCP-47; empty = auto/not sent; request `Language` has priority over it, then omitted); `openai` TTS — `voice` (default `alloy`), `instructions` (optional); `omnivoice` — `instructions` (default `mita`), `language` (default `ru`), `response_format` (only `wav`), `voice` (free-form text, default `mita`), plus optional `seed`, `num_step`/`steps`, `guidance_scale`, `t_shift`, `denoise`, `preprocess_prompt`, `chunk_duration`, `chunk_threshold`, `duration`.

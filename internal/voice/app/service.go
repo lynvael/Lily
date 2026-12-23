@@ -12,37 +12,26 @@ import (
 	"time"
 
 	"github.com/lynvael/Lily/internal/audio"
-	convapp "github.com/lynvael/Lily/internal/conversation/app"
-	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/voice/domain"
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
 const (
-	defaultArbiterTimeout = 1500 * time.Millisecond
-	// MVP playback format: AudioOutput has no device-format query, so the
-	// pipeline requests a common desktop format and converts clips to it.
-	// Bootstrap may override it with WithPlaybackFormat.
+	defaultArbiterTimeout     = 1500 * time.Millisecond
 	defaultPlaybackSampleRate = 48000
 	defaultPlaybackChannels   = 2
 	defaultPhraseQueue        = 4
 	defaultCaptureBuffer      = 8
 	maxPendingUtterances      = 4
 	maxEventQueue             = 256
+	maxEventSpill             = 768
+	maxEventQueueTotal        = maxEventQueue + maxEventSpill
+	eventSpoolTimeout         = 2 * time.Second
 )
-
-// Conversations is the narrow consumer view of conversation/app.
-type Conversations interface {
-	SendMessage(ctx context.Context, cmd convapp.SendMessageCommand) (convapp.ReplyStream, error)
-	RecordAssistantMessage(ctx context.Context, conversationID convdomain.ConversationID, text string) (convdomain.MessageID, error)
-	GetConversation(ctx context.Context, id convdomain.ConversationID) (convdomain.Conversation, error)
-}
-
-var _ Conversations = (*convapp.Service)(nil)
 
 // Dependencies are the ports consumed by the voice pipeline.
 type Dependencies struct {
-	Conversations Conversations
+	Conversations ports.Dialogue
 	Profiles      ports.ActiveAudioProfiles
 	Preferences   ports.AudioPreferences
 	Transcribers  ports.TranscriberFactory
@@ -50,6 +39,11 @@ type Dependencies struct {
 	VAD           ports.VoiceActivityDetectorFactory
 	AudioInput    ports.AudioInput
 	AudioOutput   ports.AudioOutput
+	// Spool is the optional persistence backend for events beyond the
+	// in-memory queue (memory holds up to 256 events, total up to 1024). A
+	// nil Spool keeps the memory-only fallback: on overflow a VoiceStateEvent
+	// is evicted first, otherwise the oldest event is dropped.
+	Spool ports.EventSpool
 }
 
 // VoiceStatus is the UI-visible snapshot of the voice service.
@@ -115,8 +109,9 @@ func WithSentenceSplitterConfig(cfg SentenceSplitterConfig) Option {
 	return func(o *serviceOptions) { o.splitCfg = cfg }
 }
 
-// WithPlaybackFormat overrides the MVP playback request format (48 kHz
-// stereo by default); AudioOutput cannot report the device's native format.
+// WithPlaybackFormat sets the desired playback format requested from
+// AudioOutput (48 kHz stereo by default); the actual negotiated format is read
+// from PlaybackStream.Info and clips are converted to it.
 func WithPlaybackFormat(sampleRate, channels int) Option {
 	return func(o *serviceOptions) {
 		o.playbackSampleRate = sampleRate
@@ -170,11 +165,13 @@ type Service struct {
 
 	volumeBits atomic.Uint64
 
-	eventMu      sync.Mutex
-	eventQueue   []any
-	eventWake    chan struct{}
-	eventStop    chan struct{}
-	eventDropped atomic.Uint64
+	eventMu          sync.Mutex
+	eventQueue       []any
+	eventSpillCount  int
+	eventWake        chan struct{}
+	eventStop        chan struct{}
+	eventDropped     atomic.Uint64
+	eventSpoolErrors atomic.Uint64
 
 	// Loop-owned state.
 	session          *domain.VoiceSession
@@ -308,7 +305,7 @@ func (s *Service) EnableMic(ctx context.Context, conversationID string) error {
 	if !s.available {
 		return ErrUnavailable
 	}
-	if _, err := s.deps.Conversations.GetConversation(ctx, convdomain.ConversationID(conversationID)); err != nil {
+	if _, err := s.deps.Conversations.Messages(ctx, conversationID, 0); err != nil {
 		return fmt.Errorf("voice: enable mic: conversation %s: %w", conversationID, err)
 	}
 	result := make(chan error, 1)
@@ -1009,18 +1006,51 @@ func (s *Service) discardDomainEvents() {
 	}
 }
 
+// enqueueEvent appends a presentation event. Memory holds the oldest prefix
+// (up to 256 events); the spool holds the tail, and the total is capped at
+// 1024. On overflow non-priority events are dropped first; priority events
+// (voice state and terminal reply events) evict the oldest non-priority record
+// or, if every record is priority, the oldest record overall.
 func (s *Service) enqueueEvent(event any) {
 	if s.sink == nil {
 		return
 	}
 	s.eventMu.Lock()
+	s.enqueueEventLocked(event)
+	s.eventMu.Unlock()
+	select {
+	case s.eventWake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Service) enqueueEventLocked(event any) {
+	if s.deps.Spool == nil {
+		s.enqueueMemoryOnlyLocked(event)
+		return
+	}
+	priority := isPriorityEvent(event)
+	if len(s.eventQueue)+s.eventSpillCount >= maxEventQueueTotal {
+		if !priority {
+			s.dropEventLocked("queue full")
+			return
+		}
+		if !s.makeRoomForPriorityLocked() {
+			s.dropEventLocked("event spool unavailable")
+			return
+		}
+	}
+	s.appendEventLocked(event, priority)
+}
+
+// enqueueMemoryOnlyLocked preserves the memory-only behavior used when no
+// spool is configured: a state event is evicted first, otherwise the oldest.
+func (s *Service) enqueueMemoryOnlyLocked(event any) {
 	if len(s.eventQueue) >= maxEventQueue {
 		dropped := false
 		for i, queued := range s.eventQueue {
 			if _, ok := queued.(VoiceStateEvent); ok {
-				copy(s.eventQueue[i:], s.eventQueue[i+1:])
-				s.eventQueue[len(s.eventQueue)-1] = nil
-				s.eventQueue = s.eventQueue[:len(s.eventQueue)-1]
+				s.removeMemoryAtLocked(i)
 				dropped = true
 				break
 			}
@@ -1028,16 +1058,154 @@ func (s *Service) enqueueEvent(event any) {
 		if !dropped {
 			s.eventQueue = s.eventQueue[1:]
 		}
-		s.eventDropped.Add(1)
-		if n := s.eventDropped.Load(); n == 1 || n%100 == 0 {
-			s.logger.Warn("voice: event queue full, dropped event", "dropped", n)
-		}
+		s.dropEventLocked("queue full")
 	}
 	s.eventQueue = append(s.eventQueue, event)
-	s.eventMu.Unlock()
-	select {
-	case s.eventWake <- struct{}{}:
-	default:
+}
+
+func (s *Service) appendEventLocked(event any, priority bool) {
+	if s.eventSpillCount > 0 && len(s.eventQueue) < maxEventQueue {
+		s.topUpMemoryLocked()
+	}
+	if s.eventSpillCount == 0 && len(s.eventQueue) < maxEventQueue {
+		s.eventQueue = append(s.eventQueue, event)
+		return
+	}
+	payload, err := encodeVoiceEvent(event)
+	if err != nil {
+		s.logger.Warn("voice: encode spooled event", "error", err)
+		s.dropEventLocked("event encode failed")
+		return
+	}
+	if err := s.pushSpoolLocked(ports.EventRecord{Priority: priority, Payload: payload}); err != nil {
+		s.warnSpool("voice: push event spool", err)
+		s.dropEventLocked("event spool push failed")
+		return
+	}
+	s.eventSpillCount++
+}
+
+// makeRoomForPriorityLocked frees one slot for a priority event. It reports
+// false when the spool cannot be accessed to make room.
+func (s *Service) makeRoomForPriorityLocked() bool {
+	for i, event := range s.eventQueue {
+		if isPriorityEvent(event) {
+			continue
+		}
+		s.removeMemoryAtLocked(i)
+		s.topUpMemoryLocked()
+		s.dropEventLocked("evicted non-priority event")
+		return true
+	}
+	if s.eventSpillCount > 0 {
+		ctx, cancel := s.spoolContext()
+		evicted, err := s.deps.Spool.EvictOldestNonPriority(ctx)
+		cancel()
+		if err != nil {
+			s.warnSpool("voice: evict non-priority event spool", err)
+			return false
+		}
+		if evicted {
+			s.eventSpillCount--
+			s.dropEventLocked("evicted non-priority spooled event")
+			return true
+		}
+	}
+	return s.dropOldestLocked()
+}
+
+// dropOldestLocked removes the oldest queued or spilled event and pulls the
+// next spilled event into memory so ordering and capacity stay consistent.
+func (s *Service) dropOldestLocked() bool {
+	if len(s.eventQueue) > 0 {
+		s.removeMemoryAtLocked(0)
+		s.topUpMemoryLocked()
+		s.dropEventLocked("evicted oldest event")
+		return true
+	}
+	if s.eventSpillCount > 0 {
+		ctx, cancel := s.spoolContext()
+		_, ok, err := s.deps.Spool.Pop(ctx)
+		cancel()
+		if err != nil {
+			s.warnSpool("voice: pop event spool", err)
+			return false
+		}
+		if !ok {
+			s.eventSpillCount = 0
+			return false
+		}
+		s.eventSpillCount--
+		s.dropEventLocked("evicted oldest spooled event")
+		return true
+	}
+	return true
+}
+
+func (s *Service) removeMemoryAtLocked(index int) {
+	copy(s.eventQueue[index:], s.eventQueue[index+1:])
+	s.eventQueue[len(s.eventQueue)-1] = nil
+	s.eventQueue = s.eventQueue[:len(s.eventQueue)-1]
+}
+
+// topUpMemoryLocked moves oldest spilled records into memory until memory is
+// full or the spill is empty, preserving FIFO order.
+func (s *Service) topUpMemoryLocked() {
+	for len(s.eventQueue) < maxEventQueue && s.eventSpillCount > 0 {
+		if !s.moveOneFromSpillLocked() {
+			return
+		}
+	}
+}
+
+// moveOneFromSpillLocked moves the oldest spill record into memory. It
+// reports false when the spool cannot be read; corrupt records are skipped.
+func (s *Service) moveOneFromSpillLocked() bool {
+	ctx, cancel := s.spoolContext()
+	record, ok, err := s.deps.Spool.Pop(ctx)
+	cancel()
+	if err != nil {
+		s.warnSpool("voice: pop event spool", err)
+		return false
+	}
+	if !ok {
+		s.eventSpillCount = 0
+		return false
+	}
+	s.eventSpillCount--
+	event, err := decodeVoiceEvent(record.Payload)
+	if err != nil {
+		s.logger.Warn("voice: decode spooled event", "error", err)
+		s.dropEventLocked("invalid spooled event")
+		return true
+	}
+	s.eventQueue = append(s.eventQueue, event)
+	return true
+}
+
+func (s *Service) pushSpoolLocked(record ports.EventRecord) error {
+	ctx, cancel := s.spoolContext()
+	defer cancel()
+	return s.deps.Spool.Push(ctx, record)
+}
+
+// spoolContext is rooted at Background so the final drain during shutdown can
+// still read the spool after the service context is cancelled.
+func (s *Service) spoolContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), eventSpoolTimeout)
+}
+
+func (s *Service) dropEventLocked(reason string) {
+	dropped := s.eventDropped.Add(1)
+	if dropped == 1 || dropped%100 == 0 {
+		s.logger.Warn("voice: event dropped", "dropped", dropped, "reason", reason)
+	}
+}
+
+func (s *Service) warnSpool(message string, err error) {
+	errors := s.eventSpoolErrors.Add(1)
+	if errors == 1 || errors%100 == 0 {
+		s.logger.Warn(message, "error", err, "errors", errors)
 	}
 }
 
@@ -1054,9 +1222,15 @@ func (s *Service) runEvents() {
 	}
 }
 
+// drainEvents delivers queued events in FIFO order, pulling spilled records
+// into memory as slots free up. A spool read failure ends this pass instead of
+// spinning; the next wake or the final shutdown drain retries.
 func (s *Service) drainEvents() {
 	for {
 		s.eventMu.Lock()
+		if len(s.eventQueue) == 0 && s.eventSpillCount > 0 {
+			s.topUpMemoryLocked()
+		}
 		if len(s.eventQueue) == 0 {
 			s.eventQueue = nil
 			s.eventMu.Unlock()
@@ -1065,6 +1239,9 @@ func (s *Service) drainEvents() {
 		event := s.eventQueue[0]
 		s.eventQueue[0] = nil
 		s.eventQueue = s.eventQueue[1:]
+		if len(s.eventQueue) < maxEventQueue && s.eventSpillCount > 0 {
+			s.topUpMemoryLocked()
+		}
 		s.eventMu.Unlock()
 		s.deliverEvent(event)
 	}

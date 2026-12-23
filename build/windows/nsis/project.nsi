@@ -93,6 +93,13 @@ Section
 
     !insertmacro wails.files
 
+    ; ONNX Runtime shared library for the local voice pipeline. The build task
+    ; copies it next to the executable; WAILS_ONNXRUNTIME_DLL is the absolute
+    ; compile-time path passed by the Taskfile.
+    !ifdef WAILS_ONNXRUNTIME_DLL
+        File "/oname=onnxruntime.dll" "${WAILS_ONNXRUNTIME_DLL}"
+    !endif
+
     CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
     CreateShortCut "$DESKTOP\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
 
@@ -106,6 +113,8 @@ Section "uninstall"
     !insertmacro wails.setShellContext
 
     RMDir /r "$AppData\${PRODUCT_EXECUTABLE}" # Remove the WebView2 DataPath
+
+    Delete "$INSTDIR\onnxruntime.dll"
 
     RMDir /r $INSTDIR
 

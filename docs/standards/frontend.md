@@ -9,23 +9,24 @@ and secrets live in Go. The contract with the backend: generated Wails bindings 
 structure and build entry points — [project-structure.md](../architecture/project-structure.md).
 
 Versions checked 2026-12-23: npm packages — via `https://registry.npmjs.org/<pkg>/latest`,
-the Wails template — from the sources of tag `v3.1.0` (<https://github.com/wailsapp/wails/tree/v3.1.0>).
+the Wails template — from the sources of tag `v3.1.0` (<https://github.com/wailsapp/wails/tree/v3.1.0>);
+actual installed ranges — `frontend/package.json` and `frontend/package-lock.json`.
 
 ## Stack and versions
 
-| Package | Version | Note |
+| Package | Version (in `frontend/package.json`) | Note |
 |---|---|---|
-| Node.js | 26 (installed) | covers the engines of all packages below (vite `>=22.12`, eslint `>=24`, vitest `>=26`) |
+| Node.js | 26 (installed) | covers the engines of all packages below |
 | npm | bundled with Node | package manager: the default, no extra setup, `PACKAGE_MANAGER` in the Wails Taskfile is already `npm`; we do not bring in bun/pnpm without a need; `package-lock.json` is committed |
-| React / react-dom | 19.3.1 (latest) | the Wails template pins `^18.2.0` — we bump to 19 (decision): shadcn/ui and Zustand 5 support React 19; types — `@types/react` 19.3.4 |
-| TypeScript | major 5.x (Wails template: `^5.2.2`) | latest in the registry — 7.1.2 (native compiler); start with the template's major, pin the exact version at scaffold time; moving to 7.x — after checking toolchain compatibility |
-| Vite, @vitejs/plugin-react | 8.4.5, 6.4.0 (latest) | template: `vite ^8.2.4`, `plugin-react ^6.0.0` |
-| Tailwind CSS, @tailwindcss/vite | 4.3.5, 4.3.5 (latest) | v4: CSS-first (`@import "tailwindcss"`, `@theme`), `tailwind.config.*` not needed; a Vite plugin instead of the PostCSS chain |
+| React / react-dom | `^19.3.1` | shadcn/ui and Zustand 5 support React 19; types — `@types/react ^19.3.4`, `@types/react-dom ^19.3.0` |
+| TypeScript | `~5.9.3` | template major 5.x (latest registry is 7.x native compiler); moving to 7.x — after checking toolchain compatibility |
+| Vite, @vitejs/plugin-react | `^8.4.5`, `^6.4.0` | |
+| Tailwind CSS, @tailwindcss/vite | `^4.3.5`, `^4.3.5` | v4: CSS-first (`@import "tailwindcss"`, `@theme`), `tailwind.config.*` not needed; a Vite plugin instead of the PostCSS chain |
 | shadcn (CLI) | 4.24.1 (latest) | `npx shadcn@latest init` / `add`; components are copied into `src/components/ui` and committed; compatible with Tailwind v4 |
-| Zustand | 5.1.1 (latest) | per-feature stores, without provider wrappers |
-| @wailsio/runtime | 3.1.0 | pinned by the generator in lockstep with the Wails CLI (v3.1.0 — [libraries.md](libraries.md)) |
-| ESLint | 10.17.0 (latest) | flat config (`eslint.config.js`) |
-| Vitest | 5.1.2 (latest, optional) | pure store/util logic only |
+| Zustand | `^5.1.1` | per-feature stores, without provider wrappers |
+| @wailsio/runtime | `3.1.0` | pinned by the generator in lockstep with the Wails CLI (v3.1.0 — [libraries.md](libraries.md)) |
+| ESLint | `^10.17.0` | flat config (`eslint.config.js`): `@eslint/js ^10.0.1`, `typescript-eslint ^8.77.0`, `eslint-plugin-react-hooks ^7.1.1`, `eslint-plugin-react-refresh ^0.5.8`, `globals ^17.15.1`; ignores `dist`, `node_modules`, `bindings`; scripts `lint` (`eslint .`) and `lint:fix` |
+| Vitest | **planned** (not installed) | no `vitest` in `package.json`/lock and no frontend test files; pure store/util logic only when added |
 
 ## Wails v3: template and build
 
@@ -35,14 +36,16 @@ the Wails template — from the sources of tag `v3.1.0` (<https://github.com/wai
   in the root; `vite.config.ts` wires the `wails("./bindings")` plugin from `@wailsio/runtime/plugins/vite`.
 - `wails3 dev` / `wails3 build` build the frontend and generate bindings into
   `frontend/bindings/github.com/lynvael/Lily/internal/ui/...`: JS modules with JSDoc
-  (`chatservice.js`, `settingsservice.js`, `models.js`, `events/index.js`). We do not edit or commit
-  generated code (`.gitignore`); in CI/builds it is generated in place.
+  (`chatservice.js`, `settingsservice.js`, `voiceservice.js`, `models.js`, `events/index.js`). We do
+  not edit or commit generated code (`.gitignore`); in CI/builds it is generated in place.
 - `frontend/dist` (the `vite build` output) is embedded into the binary via `embed.FS` in the root
-  `assets.go` (`package lily`, `//go:embed all:frontend/dist`) or served by the Wails server build
-  (server mode). `frontend/dist/.gitkeep` is a placeholder for embed on a clean clone: `.gitignore`
+  `assets.go` (`package lily`, `//go:embed all:frontend/dist`) or served by the planned Wails server
+  build (server mode). `frontend/dist/.gitkeep` is a placeholder for embed on a clean clone: `.gitignore`
   ignores `frontend/dist/*` except `.gitkeep`; Vite recreates `dist` on build.
 - Production frontend build: `tsc && vite build --mode production` (template scripts); the dev port
   is set by Wails (`WAILS_VITE_PORT`, default 9245, `strictPort`).
+- The mock backend is a lazy dynamic-import chunk and is absent from the production build; see
+  "Backend selection" below.
 
 ## `frontend/` structure
 
@@ -57,7 +60,7 @@ frontend/
 │   │   ├── chat/             # chat: messages, input, cancelling generation
 │   │   ├── voice/            # voice: microphone button, state indicator
 │   │   ├── settings/         # model profile, sampling, prompt, devices
-│   │   └── integrations/     # OpenCode/Discord: connection, bindings, status
+│   │   └── integrations/     # planned: Discord connection/bindings/status (OpenCode is a separate future window)
 │   ├── stores/               # Zustand: chatStore, voiceStore, settingsStore, integrationStore
 │   ├── lib/
 │   │   └── wails/            # typed wrappers over bindings and events
@@ -65,7 +68,9 @@ frontend/
 │   └── styles/               # Tailwind entry point (globals.css), theme tokens
 ├── bindings/                 # generated by wails3; do not edit, do not commit
 ├── dist/                     # Vite build; embedded into the binary
+├── eslint.config.js          # ESLint 10 flat config
 ├── index.html
+├── package.json / package-lock.json
 ├── vite.config.ts
 └── tsconfig.json
 ```
@@ -79,12 +84,19 @@ Rules:
 - Bindings are generated as JS modules with JSDoc and are not committed, so TS DTO types are currently
   mirrored manually in `src/lib/backend.ts` (checked against `internal/ui/dto.go`), and service modules
   are connected dynamically via `import.meta.glob` in `src/lib/wailsBackend.ts` using the masks
-  `../../bindings/**/chatservice.js` and `../../bindings/**/settingsservice.js` — without
-  generated bindings the project still compiles. Events are subscribed via `Events.On` from
-  `@wailsio/runtime`.
-- Backend selection — `getBackend()` in `src/lib/backend.ts`: `VITE_BACKEND=mock` → an in-memory mock
-  (`mockBackend.ts`, browser development without Go); `VITE_BACKEND=wails` without bindings → an error with
-  the hint `wails3 generate bindings`; otherwise the Wails backend if bindings are present, else the mock.
+  `../../bindings/**/chatservice.js`, `../../bindings/**/settingsservice.js` and
+  `../../bindings/**/voiceservice.js` (voice module optional) — without generated bindings the project
+  still compiles. Events are subscribed via `Events.On` from `@wailsio/runtime`.
+- **Backend selection** — `initBackend(): Promise<Backend>` (memoized) and `getBackend()` in
+  `src/lib/backend.ts`; `main.tsx` awaits `initBackend()` before rendering and on failure renders the
+  `Lily cannot start` screen with the error text. Rules: `VITE_BACKEND=wails` without bindings → an
+  error with the hint `wails3 generate bindings`; `VITE_BACKEND !== "mock"` with generated bindings →
+  the Wails backend; `import.meta.env.DEV` or `VITE_BACKEND === "mock"` → the in-memory mock imported
+  dynamically (`await import("./mockBackend")`, a separate lazy chunk; not present in the production
+  bundle); production without bindings and without `VITE_BACKEND=mock` → an error with the same
+  `wails3 generate bindings` hint (no silent mock). `getBackend()` throws if called before
+  initialization. The mock (`mockBackend.ts`, browser development without Go) has canned replies and
+  demo triggers `/fail`, `/slow`; it does not persist data and is never used in a production bundle.
 - A store is a slice of feature state (selectors, no business rules); settings are persisted only
   through Go (`SettingsService`), not in localStorage. Settings edits are auto-saved after a 300 ms
   debounce (`SETTINGS_SAVE_DEBOUNCE_MS` in `settingsStore.ts`): there is no Save button; pending
@@ -111,10 +123,10 @@ Bound services in `internal/ui` (a thin presentation adapter — [project-struct
 
 | Service | UI scenarios |
 |---|---|
-| `IntegrationService` | OpenCode/Discord connection, channel bindings, status |
+| `IntegrationService` | Discord connection, channel bindings, status; OpenCode is a future separate dialogue window/app tool (not an in-chat integration screen) |
 | Streaming STT/TTS, AEC, wake-word, voice picker, device selection | separate future interfaces/screens — see "Future" |
 
-Not implemented in the frontend: i18n (UI copy is English), OpenCode/Discord UI (`features/integrations`), voice streaming (STT/TTS partial results), AEC. `features/voice`, `stores/voiceStore`, `VoiceService` bindings and the voice settings section are implemented.
+Not implemented in the frontend: i18n (UI copy is English), Discord UI (`features/integrations`), the future OpenCode separate window, voice streaming (STT/TTS partial results), AEC. `features/voice`, `stores/voiceStore`, `VoiceService` bindings, the voice settings section and the startup error screen are implemented.
 
 - Methods take primitives/DTOs and return DTOs/errors; domain types are not exposed outward
   (contracts — [ports.md](../architecture/ports.md)).
@@ -159,8 +171,11 @@ Not implemented in the frontend: i18n (UI copy is English), OpenCode/Discord UI 
   `sttProfile`, `ttsProfile`, `playbackVolume` (0..1), `ttsVoice` (free text), `bargeIn` (bool,
   default false), and profile lists `llmProfiles`, `sttProfiles`, `ttsProfiles`
   (`[{ id, model, endpoint }]`, no secrets); `UpdateDefaultModel(args)` returns `void`
-  (`Promise<void>`) — the UI re-reads `GetSettings()` after saving, because the backend
-  normalizes/merges `params` (null/omitted fields → backend defaults); an empty
+  (`Promise<void>`) — `SettingsService` only maps the DTO to `settings/app.DefaultModelPatch`; the
+  domain merge lives in `settings/app.UpdateDefaultModelPatch` (starts from
+  `DefaultGenerationParams()`, nil/omitted fields → backend default, explicit `0` preserved, `Stop: []`
+  overrides the default), so the UI re-reads `GetSettings()` after saving because the backend
+  normalizes/merges `params`; an empty
   `sttProfile`/`ttsProfile` means "profile not selected"; there are also `SelectSTTProfile(id)`,
   `SelectTTSProfile(id)`, `UpdatePlaybackVolume(v)`, `UpdateTTSVoice(voice)`,
   `UpdateBargeIn(enabled)` — all return `void` (`Promise<void>`). Backend methods are immediate
@@ -241,17 +256,23 @@ one synthesis per phrase).
 
 ## Tests and checks
 
-- Mandatory: `tsc --noEmit` (types), `eslint` (lint), `vite build` (build).
-- Vitest (optional) — pure logic only: store selectors/reducers, `lib/` utilities,
-  event parsing. We do not introduce component or browser e2e tests in the MVP — see [testing.md](testing.md).
-- The table-driven Go test rule (testify/testcontainers) applies to Go; we do not bloat frontend tests.
-- CI builds the frontend in both Windows jobs (`windows-nocgo`, `windows-cgo`: `npm ci`, `npm run build`); additional typecheck/lint/test scripts are run once they exist in `frontend/package.json`.
+- Mandatory: `tsc --noEmit` (types), `npm run lint` (`eslint .`, flat config), `vite build` (build).
+- Vitest and frontend tests are **planned**: there is no `vitest` in `package.json`/lock and no test
+  files yet. When added — pure logic only: store selectors/reducers, `lib/` utilities, event parsing.
+  We do not introduce component or browser e2e tests in the MVP — see [testing.md](testing.md).
+- The table-driven Go test rule (testify; testcontainers planned) applies to Go; we do not bloat
+  frontend tests.
+- CI builds the frontend in both Windows jobs (`windows-nocgo`, `windows-cgo`: `npm ci`,
+  `npm run build`); `npm run lint` runs once in `windows-nocgo` after `Build frontend` (frontend lint
+  is platform-independent, not duplicated in the cgo job). Other typecheck/test scripts run when they
+  exist in `frontend/package.json`.
 
 ```bash
 npm run typecheck   # tsc --noEmit
-npm run lint        # eslint
+npm run lint        # eslint .
+npm run lint:fix    # eslint . --fix
 npm run build       # tsc && vite build --mode production
-npm run test        # vitest run (when we add it)
+# npm run test      # vitest run — planned, no test runner installed yet
 ```
 
 ## Security and UX basics
@@ -268,7 +289,7 @@ npm run test        # vitest run (when we add it)
 
 ## Future
 
-- Wake-word and AEC, streaming STT/TTS, TTS voice picker (free-text `ttsVoice` in the MVP; list when a provider exposes voices), device selection; i18n; OpenCode/Discord UI (`IntegrationService`, `features/integrations`); moving to TypeScript 7 (native compiler) after checking the toolchain.
+- Wake-word and AEC, streaming STT/TTS, TTS voice picker (free-text `ttsVoice` in the MVP; list when a provider exposes voices), device selection; i18n; Discord UI (`IntegrationService`, `features/integrations`); OpenCode as a future app tool/subagent with its own separate dialogue window (claudian-like; not an in-chat screen); Vitest/frontend tests; moving to TypeScript 7 (native compiler) after checking the toolchain.
 
 ## Links
 
@@ -276,7 +297,7 @@ npm run test        # vitest run (when we add it)
 - [audio-pipeline.md](../architecture/audio-pipeline.md) — voice loop and session states
 - [ports.md](../architecture/ports.md) — `ReplyStream` contracts, voice ports and API, settings
 - [ADR-0005](../decisions/0005-cgo-audio-build.md) — cgo boundary, per-session VAD, provisioning, CI
-- [ui-ux.md](../design/ui-ux.md) — UI/UX design: principles, screens (chat, settings), states, interaction patterns
-- [ADR-0006](../decisions/0006-app-tools.md), [ADR-0007](../decisions/0007-barge-in-arbiter.md) — app tools, barge-in/arbiter
+- [ui-ux.md](../design/ui-ux.md) — UI/UX design: principles, screens (chat, settings), states, interaction patterns, startup error screen
+- [ADR-0006](../decisions/0006-app-tools.md), [ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md) — app tools, barge-in/arbiter, playback/spool
 - [libraries.md](libraries.md) — Go dependencies and Wails v3.1.0
 - [testing.md](testing.md) — testing approach

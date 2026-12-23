@@ -27,6 +27,7 @@ import (
 	"github.com/lynvael/Lily/internal/platform/secrets"
 	settingsapp "github.com/lynvael/Lily/internal/settings/app"
 	"github.com/lynvael/Lily/internal/ui"
+	voiceports "github.com/lynvael/Lily/internal/voice/ports"
 )
 
 const shutdownTimeout = 5 * time.Second
@@ -89,6 +90,7 @@ func Run(ctx context.Context) error {
 	}
 
 	convRepo := sqliteadapter.NewConversationRepository(db)
+	voiceSpool := prepareVoiceEventSpool(ctx, db, logger)
 
 	llmRegistry, err := newLLMRegistry()
 	if err != nil {
@@ -121,6 +123,9 @@ func Run(ctx context.Context) error {
 		&settingsProfileProvider{settings: settingsSvc},
 		conversationapp.WithLogger(logger),
 	)
+	if err := chatSvc.RecoverInterruptedGenerations(ctx); err != nil {
+		return fmt.Errorf("bootstrap: recover interrupted replies: %w", err)
+	}
 
 	emitter := &appEmitter{}
 	voiceBackend, newCloser := newVoiceBackend(ctx, voiceDependencies{
@@ -129,8 +134,9 @@ func Run(ctx context.Context) error {
 		buildDeps:     buildDeps,
 		chatModels:    chatFactory,
 		settings:      settingsSvc,
-		conversations: chatSvc,
+		conversations: &dialogueAdapter{service: chatSvc},
 		emitter:       emitter,
+		spool:         voiceSpool,
 	})
 	closeVoice = newCloser
 
@@ -171,6 +177,22 @@ func Run(ctx context.Context) error {
 
 	logger.Info("lily starting", "db", cfg.DBPath)
 	return wailsApp.Run()
+}
+
+// prepareVoiceEventSpool creates the persistent voice event spool and clears
+// records left by a previous process so stale events are never replayed.
+func prepareVoiceEventSpool(
+	ctx context.Context,
+	db *sqliteadapter.DB,
+	logger *slog.Logger,
+) voiceports.EventSpool {
+	spool := sqliteadapter.NewEventSpool(db)
+	clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if err := spool.Clear(clearCtx); err != nil && logger != nil {
+		logger.Warn("bootstrap: clear voice event spool", "error", err)
+	}
+	return spool
 }
 
 func newLLMRegistry() (*engines.Registry[convports.ChatModel], error) {
