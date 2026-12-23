@@ -112,6 +112,23 @@ export function validateParamsField(field: FieldSpec, raw: string): string | nul
   return null;
 }
 
+export function validateParamsDraft(
+  draft: ParamsDraft,
+): Partial<Record<keyof ParamsDraft, string>> {
+  const errors: Partial<Record<keyof ParamsDraft, string>> = {};
+  for (const field of PARAM_FIELDS) {
+    const message = validateParamsField(field, draft[field.key]);
+    if (message) {
+      errors[field.key] = message;
+    }
+  }
+  const stopMessage = validateStop(draft.stop);
+  if (stopMessage) {
+    errors.stop = stopMessage;
+  }
+  return errors;
+}
+
 /** domain.maxStopSequences — at most 4 strings. */
 export const MAX_STOP_SEQUENCES = 4;
 

@@ -1,11 +1,21 @@
 import { create } from "zustand";
 import {
   getBackend,
+  type ConversationCreatedEvent,
   type ConversationSummary,
   type Message,
   type ReplyEventDTO,
+  type VoiceTranscriptEvent,
 } from "../lib/backend";
 import { errorMessage } from "../lib/utils";
+
+const VOICE_TEMP_PREFIX = "temp_voice_";
+
+let listRequestSeq = 0;
+let messagesRequestSeq = 0;
+let voiceTempSeq = 0;
+// Dedupe repeated voice.transcript events for the same utterance.
+let lastVoiceTranscriptKey: string | null = null;
 
 interface ChatState {
   conversations: ConversationSummary[];
@@ -18,6 +28,8 @@ interface ChatState {
   cancelling: boolean;
   /** ID of the assistant message currently streaming (null — no stream). */
   streamingMessageId: string | null;
+  /** Conversation of the active voice turn (for transcript/reply reconcile). */
+  voiceTurnConversationId: string | null;
   error: string | null;
 
   loadConversations: () => Promise<void>;
@@ -27,6 +39,9 @@ interface ChatState {
   sendMessage: (text: string) => Promise<void>;
   cancelGeneration: () => Promise<void>;
   applyReplyEvent: (event: ReplyEventDTO) => void;
+  applyVoiceTranscript: (event: VoiceTranscriptEvent) => void;
+  reconcileConversation: (conversationId: string) => Promise<void>;
+  handleConversationCreated: (event: ConversationCreatedEvent) => Promise<void>;
   dismissError: () => void;
 }
 
@@ -39,12 +54,17 @@ export const useChatStore = create<ChatState>()((set, get) => ({
   sending: false,
   cancelling: false,
   streamingMessageId: null,
+  voiceTurnConversationId: null,
   error: null,
 
   loadConversations: async () => {
+    const requestSeq = ++listRequestSeq;
     set({ loadingList: true });
     try {
       const conversations = await getBackend().listConversations();
+      if (listRequestSeq !== requestSeq) {
+        return;
+      }
       set({ conversations, loadingList: false });
 
       const { activeConversationId } = get();
@@ -52,6 +72,9 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         void get().selectConversation(conversations[0].id);
       }
     } catch (error) {
+      if (listRequestSeq !== requestSeq) {
+        return;
+      }
       set({ loadingList: false, error: errorMessage(error) });
     }
   },
@@ -60,11 +83,19 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     if (get().activeConversationId === id) {
       return;
     }
-    set({ activeConversationId: id, loadingMessages: true, streamingMessageId: null, error: null });
+    const requestSeq = ++messagesRequestSeq;
+    lastVoiceTranscriptKey = null;
+    set({
+      activeConversationId: id,
+      loadingMessages: true,
+      streamingMessageId: null,
+      voiceTurnConversationId: null,
+      error: null,
+    });
     try {
       const conversation = await getBackend().getConversation(id);
       // The user could have switched while the request was in flight.
-      if (get().activeConversationId !== id) {
+      if (messagesRequestSeq !== requestSeq || get().activeConversationId !== id) {
         return;
       }
       set({
@@ -72,7 +103,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         loadingMessages: false,
       });
     } catch (error) {
-      if (get().activeConversationId !== id) {
+      if (messagesRequestSeq !== requestSeq || get().activeConversationId !== id) {
         return;
       }
       set({ loadingMessages: false, error: errorMessage(error) });
@@ -107,11 +138,20 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       return;
     }
 
+    // Invalidate list requests that started before the delete.
+    listRequestSeq += 1;
     const conversations = get().conversations.filter((conversation) => conversation.id !== id);
-    set({ conversations });
+    set({ conversations, loadingList: false });
 
     if (wasActive) {
-      set({ activeConversationId: null, messages: [], streamingMessageId: null });
+      messagesRequestSeq += 1;
+      lastVoiceTranscriptKey = null;
+      set({
+        activeConversationId: null,
+        messages: [],
+        streamingMessageId: null,
+        voiceTurnConversationId: null,
+      });
       if (conversations.length > 0) {
         void get().selectConversation(conversations[0].id);
       }
@@ -171,6 +211,19 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       return;
     }
 
+    const terminal =
+      event.kind === "done" || event.kind === "failed" || event.kind === "cancelled";
+    const isVoiceTurn = get().voiceTurnConversationId === event.conversationId;
+
+    const finishVoiceTurn = (): void => {
+      if (!terminal || !isVoiceTurn) {
+        return;
+      }
+      lastVoiceTranscriptKey = null;
+      set({ voiceTurnConversationId: null });
+      void get().reconcileConversation(event.conversationId);
+    };
+
     // If the stream fails before the first event, messageId may be empty —
     // then show the error without touching the thread.
     if (!event.messageId) {
@@ -178,6 +231,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
         streamingMessageId: null,
         ...(event.kind === "failed" ? { error: event.error } : {}),
       });
+      finishVoiceTurn();
       return;
     }
 
@@ -224,6 +278,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
           streamingMessageId: null,
         }));
         void get().loadConversations();
+        finishVoiceTurn();
         break;
 
       case "failed":
@@ -235,6 +290,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
           error: event.error,
         }));
         void get().loadConversations();
+        finishVoiceTurn();
         break;
 
       case "cancelled":
@@ -245,8 +301,76 @@ export const useChatStore = create<ChatState>()((set, get) => ({
           streamingMessageId: null,
         }));
         void get().loadConversations();
+        finishVoiceTurn();
         break;
     }
+  },
+
+  applyVoiceTranscript: (event) => {
+    if (event.conversationId !== get().activeConversationId) {
+      return;
+    }
+    const text = event.text.trim();
+    if (!text) {
+      return;
+    }
+
+    const dedupeKey = `${event.conversationId}\u0000${text}`;
+    if (
+      lastVoiceTranscriptKey === dedupeKey &&
+      get().voiceTurnConversationId === event.conversationId
+    ) {
+      return;
+    }
+    lastVoiceTranscriptKey = dedupeKey;
+
+    const timestamp = new Date().toISOString();
+    const optimistic: Message = {
+      id: `${VOICE_TEMP_PREFIX}${Date.now()}_${++voiceTempSeq}`,
+      role: "user",
+      content: text,
+      status: "completed",
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    set((state) => ({
+      messages: [...state.messages, optimistic],
+      voiceTurnConversationId: event.conversationId,
+    }));
+  },
+
+  reconcileConversation: async (conversationId) => {
+    if (get().activeConversationId !== conversationId) {
+      return;
+    }
+    const requestSeq = ++messagesRequestSeq;
+    try {
+      const conversation = await getBackend().getConversation(conversationId);
+      if (messagesRequestSeq !== requestSeq || get().activeConversationId !== conversationId) {
+        return;
+      }
+      // A newer optimistic send or stream must not be overwritten by this
+      // reconciliation snapshot; the next terminal event will reload again.
+      if (get().sending || get().streamingMessageId !== null) {
+        return;
+      }
+      set({
+        messages: conversation.messages.filter((message) => message.role !== "system"),
+        loadingMessages: false,
+      });
+    } catch (error) {
+      if (messagesRequestSeq !== requestSeq || get().activeConversationId !== conversationId) {
+        return;
+      }
+      set({ error: errorMessage(error) });
+    }
+  },
+
+  handleConversationCreated: async (event) => {
+    // ADR-0006: the model creates a conversation mid-turn; the origin reply
+    // keeps streaming in its conversation while the UI selects the new one.
+    await get().loadConversations();
+    await get().selectConversation(event.conversationId);
   },
 
   dismissError: () => set({ error: null }),

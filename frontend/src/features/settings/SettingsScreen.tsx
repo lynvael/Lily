@@ -1,13 +1,28 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Loader2 } from "lucide-react";
 import { Button } from "../../components/ui/button";
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "../../components/ui/card";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../../components/ui/select";
+import { Slider } from "../../components/ui/slider";
+import { Switch } from "../../components/ui/switch";
 import { Textarea } from "../../components/ui/textarea";
-import type { UpdateDefaultModelArgs } from "../../lib/backend";
+import type { Settings, UpdateDefaultModelArgs } from "../../lib/backend";
 import { useSettingsStore } from "../../stores/settingsStore";
+import { useVoiceStore } from "../../stores/voiceStore";
 import {
   buildUpdateParams,
   draftFromParams,
@@ -15,78 +30,180 @@ import {
   emptyParamsDraft,
   MAX_STOP_SEQUENCES,
   PARAM_FIELDS,
-  validateParamsField,
-  validateStop,
+  validateParamsDraft,
   type ParamsDraft,
 } from "./sampling";
+
+/** Radix Select rejects empty item values: use a sentinel for "not selected". */
+const NONE_VALUE = "__none__";
+const MAX_TTS_VOICE_LENGTH = 100;
+
+function validateTTSVoice(raw: string): string | null {
+  return [...raw.trim()].length > MAX_TTS_VOICE_LENGTH
+    ? `At most ${MAX_TTS_VOICE_LENGTH} characters`
+    : null;
+}
 
 export function SettingsScreen() {
   const settings = useSettingsStore((state) => state.settings);
   const loading = useSettingsStore((state) => state.loading);
   const saving = useSettingsStore((state) => state.saving);
+  const pending = useSettingsStore((state) => state.pending);
   const error = useSettingsStore((state) => state.error);
   const lastSavedAt = useSettingsStore((state) => state.lastSavedAt);
   const load = useSettingsStore((state) => state.load);
-  const saveDefaultModel = useSettingsStore((state) => state.saveDefaultModel);
+  const updateDefaultModel = useSettingsStore((state) => state.updateDefaultModel);
+  const selectSTTProfile = useSettingsStore((state) => state.selectSTTProfile);
+  const selectTTSProfile = useSettingsStore((state) => state.selectTTSProfile);
+  const updateTTSVoice = useSettingsStore((state) => state.updateTTSVoice);
+  const updateBargeIn = useSettingsStore((state) => state.updateBargeIn);
+  const updatePlaybackVolume = useSettingsStore((state) => state.updatePlaybackVolume);
+  const retrySave = useSettingsStore((state) => state.retrySave);
+  const flushPending = useSettingsStore((state) => state.flushPending);
   const dismissError = useSettingsStore((state) => state.dismissError);
+
+  const voiceAvailable = useVoiceStore((state) => state.available);
+  const voiceStatusLoaded = useVoiceStore((state) => state.statusLoaded);
 
   const [llmProfileId, setLlmProfileId] = useState("");
   const [systemPrompt, setSystemPrompt] = useState("");
   const [params, setParams] = useState<ParamsDraft>(emptyParamsDraft);
+  const [sttProfile, setSttProfile] = useState("");
+  const [ttsProfile, setTtsProfile] = useState("");
+  const [ttsVoice, setTtsVoice] = useState("");
+  const [bargeIn, setBargeIn] = useState(false);
+  const [playbackVolume, setPlaybackVolume] = useState(1);
+
+  const lastSyncedRef = useRef<Settings | null>(null);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  // The form syncs with loaded/saved settings.
+  // Leaving Settings must not lose a debounced edit: flush immediately
+  // (fire-and-forget, without blocking navigation or the UI).
+  useEffect(() => {
+    const onBeforeUnload = (): void => {
+      void flushPending();
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => {
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      void flushPending();
+    };
+  }, [flushPending]);
+
+  // Sync fields with loaded/saved settings without overwriting values the user
+  // has edited since the previous server snapshot (autosave can be in flight).
   useEffect(() => {
     if (!settings) {
       return;
     }
-    setLlmProfileId(settings.defaultModel.llmProfileId);
-    setSystemPrompt(settings.defaultModel.systemPrompt);
-    setParams(draftFromParams(settings.defaultModel.params));
+    const previous = lastSyncedRef.current;
+    lastSyncedRef.current = settings;
+    const saved = settings.defaultModel;
+
+    setLlmProfileId((current) =>
+      !previous || current === previous.defaultModel.llmProfileId
+        ? saved.llmProfileId
+        : current,
+    );
+    setSystemPrompt((current) =>
+      !previous || current === previous.defaultModel.systemPrompt
+        ? saved.systemPrompt
+        : current,
+    );
+    setParams((current) =>
+      !previous || draftsEqual(current, draftFromParams(previous.defaultModel.params))
+        ? draftFromParams(saved.params)
+        : current,
+    );
+    setSttProfile((current) =>
+      !previous || current === previous.sttProfile ? settings.sttProfile : current,
+    );
+    setTtsProfile((current) =>
+      !previous || current === previous.ttsProfile ? settings.ttsProfile : current,
+    );
+    setTtsVoice((current) =>
+      !previous || current === previous.ttsVoice ? settings.ttsVoice : current,
+    );
+    setBargeIn((current) =>
+      !previous || current === previous.bargeIn ? settings.bargeIn : current,
+    );
+    setPlaybackVolume((current) =>
+      !previous || current === previous.playbackVolume ? settings.playbackVolume : current,
+    );
   }, [settings]);
 
-  const validationErrors = useMemo(() => {
-    const errors: Partial<Record<keyof ParamsDraft, string>> = {};
-    for (const field of PARAM_FIELDS) {
-      const message = validateParamsField(field, params[field.key]);
-      if (message) {
-        errors[field.key] = message;
-      }
-    }
-    const stopMessage = validateStop(params.stop);
-    if (stopMessage) {
-      errors.stop = stopMessage;
-    }
-    return errors;
-  }, [params]);
-
+  const validationErrors = useMemo(() => validateParamsDraft(params), [params]);
   const isValid = Object.keys(validationErrors).length === 0;
+  const ttsVoiceError = useMemo(() => validateTTSVoice(ttsVoice), [ttsVoice]);
 
-  const isDirty = useMemo(() => {
-    if (!settings) {
-      return false;
-    }
-    const saved = settings.defaultModel;
-    return (
-      llmProfileId !== saved.llmProfileId ||
-      systemPrompt !== saved.systemPrompt ||
-      !draftsEqual(params, draftFromParams(saved.params))
-    );
-  }, [settings, llmProfileId, systemPrompt, params]);
-
-  const onSave = async (): Promise<void> => {
-    if (!isValid || saving) {
+  const enqueueDefaultModel = (next: {
+    llmProfileId: string;
+    systemPrompt: string;
+    params: ParamsDraft;
+  }): void => {
+    // Invalid values are not sent: inline errors stay visible and the last
+    // saved values remain in effect.
+    if (!next.llmProfileId || Object.keys(validateParamsDraft(next.params)).length > 0) {
       return;
     }
     const args: UpdateDefaultModelArgs = {
-      llmProfileId,
-      systemPrompt,
-      params: buildUpdateParams(params),
+      llmProfileId: next.llmProfileId,
+      systemPrompt: next.systemPrompt,
+      params: buildUpdateParams(next.params),
     };
-    await saveDefaultModel(args);
+    updateDefaultModel(args);
+  };
+
+  const onLlmProfileChange = (value: string): void => {
+    setLlmProfileId(value);
+    enqueueDefaultModel({ llmProfileId: value, systemPrompt, params });
+  };
+
+  const onSystemPromptChange = (value: string): void => {
+    setSystemPrompt(value);
+    enqueueDefaultModel({ llmProfileId, systemPrompt: value, params });
+  };
+
+  const onParamsChange = (next: ParamsDraft): void => {
+    setParams(next);
+    enqueueDefaultModel({ llmProfileId, systemPrompt, params: next });
+  };
+
+  const onSttProfileChange = (value: string): void => {
+    const id = value === NONE_VALUE ? "" : value;
+    setSttProfile(id);
+    selectSTTProfile(id);
+  };
+
+  const onTtsProfileChange = (value: string): void => {
+    const id = value === NONE_VALUE ? "" : value;
+    setTtsProfile(id);
+    selectTTSProfile(id);
+  };
+
+  const onTtsVoiceChange = (value: string): void => {
+    setTtsVoice(value);
+    if (validateTTSVoice(value) === null) {
+      updateTTSVoice(value);
+    }
+  };
+
+  const onBargeInChange = (checked: boolean): void => {
+    setBargeIn(checked);
+    updateBargeIn(checked);
+  };
+
+  const onPlaybackVolumeChange = (values: number[]): void => {
+    const percent = values[0] ?? 0;
+    const volume = percent / 100;
+    setPlaybackVolume(volume);
+    // Live playback volume applies immediately; persistence goes through the
+    // shared 300 ms debounced settings save.
+    void useVoiceStore.getState().setVolume(volume);
+    updatePlaybackVolume(volume);
   };
 
   if (loading && !settings) {
@@ -109,13 +226,17 @@ export function SettingsScreen() {
     );
   }
 
+  const isSaving = saving || pending;
+  const hasValidationErrors = !isValid || ttsVoiceError !== null;
+  const volumePercent = Math.round(playbackVolume * 100);
+
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 p-6">
         <header>
           <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Default model changes apply to the next message.
+            Changes are saved automatically and apply to the next message or voice turn.
           </p>
         </header>
 
@@ -130,7 +251,7 @@ export function SettingsScreen() {
           <CardContent className="flex flex-col gap-5">
             <div className="flex flex-col gap-2">
               <Label htmlFor="llm-profile">LLM profile</Label>
-              <Select value={llmProfileId} onValueChange={setLlmProfileId}>
+              <Select value={llmProfileId} onValueChange={onLlmProfileChange}>
                 <SelectTrigger id="llm-profile" className="w-full">
                   <SelectValue placeholder="Select a profile" />
                 </SelectTrigger>
@@ -159,7 +280,7 @@ export function SettingsScreen() {
               <Textarea
                 id="system-prompt"
                 value={systemPrompt}
-                onChange={(event) => setSystemPrompt(event.target.value)}
+                onChange={(event) => onSystemPromptChange(event.target.value)}
                 placeholder="Define how Lily should behave…"
                 rows={4}
               />
@@ -187,7 +308,7 @@ export function SettingsScreen() {
                         max={field.max}
                         step={field.integer ? 1 : "any"}
                         onChange={(event) =>
-                          setParams((draft) => ({ ...draft, [field.key]: event.target.value }))
+                          onParamsChange({ ...params, [field.key]: event.target.value })
                         }
                         aria-invalid={fieldError ? true : undefined}
                         aria-describedby={fieldError ? `${inputId}-error` : `${inputId}-hint`}
@@ -211,7 +332,7 @@ export function SettingsScreen() {
                   <Input
                     id="params-stop"
                     value={params.stop}
-                    onChange={(event) => setParams((draft) => ({ ...draft, stop: event.target.value }))}
+                    onChange={(event) => onParamsChange({ ...params, stop: event.target.value })}
                     aria-invalid={validationErrors.stop ? true : undefined}
                     aria-describedby={validationErrors.stop ? "params-stop-error" : "params-stop-hint"}
                     placeholder="For example: STOP, END"
@@ -229,40 +350,171 @@ export function SettingsScreen() {
               </div>
             </fieldset>
           </CardContent>
+        </Card>
 
-          <CardFooter className="justify-between gap-3 border-t pt-4">
-            <div className="flex min-w-0 items-center gap-2 text-sm" role="status" aria-live="polite">
-              {saving ? (
-                <span className="flex items-center gap-2 text-muted-foreground">
-                  <Loader2 className="size-4 animate-spin" aria-hidden />
-                  Saving…
-                </span>
-              ) : error ? (
-                <button
-                  type="button"
-                  onClick={dismissError}
-                  className="truncate text-left text-destructive hover:underline"
-                  title={error}
-                >
-                  {error}
-                </button>
-              ) : lastSavedAt !== null && !isDirty ? (
-                <span className="flex items-center gap-1.5 text-muted-foreground">
-                  <Check className="size-4 text-primary" aria-hidden />
-                  Saved
-                </span>
-              ) : (
-                <span className="text-muted-foreground">
-                  {isDirty ? "Unsaved changes" : ""}
-                </span>
+        <Card>
+          <CardHeader>
+            <CardTitle>Voice and speech</CardTitle>
+            <CardDescription>
+              Speech recognition, speech synthesis and playback. Changes apply to the next voice
+              turn; volume applies to playback immediately.
+            </CardDescription>
+          </CardHeader>
+
+          <CardContent className="flex flex-col gap-5">
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="stt-profile">STT profile</Label>
+              <Select value={sttProfile || NONE_VALUE} onValueChange={onSttProfileChange}>
+                <SelectTrigger id="stt-profile" className="w-full">
+                  <SelectValue placeholder="None" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NONE_VALUE}>None (not selected)</SelectItem>
+                  {settings.sttProfiles.map((profile) => (
+                    <SelectItem key={profile.id} value={profile.id}>
+                      <span className="flex items-center gap-2">
+                        <span>{profile.model || profile.id}</span>
+                        {profile.endpoint && (
+                          <span className="text-xs text-muted-foreground">{profile.endpoint}</span>
+                        )}
+                      </span>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {settings.sttProfiles.length === 0 && (
+                <p className="text-xs text-muted-foreground">
+                  No profiles configured — add them in the Lily config.
+                </p>
               )}
             </div>
 
-            <Button onClick={() => void onSave()} disabled={!isDirty || !isValid || saving}>
-              Save
-            </Button>
-          </CardFooter>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="tts-profile">TTS profile</Label>
+              <Select value={ttsProfile || NONE_VALUE} onValueChange={onTtsProfileChange}>
+                <SelectTrigger id="tts-profile" className="w-full">
+                  <SelectValue placeholder="None" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NONE_VALUE}>None (not selected)</SelectItem>
+                  {settings.ttsProfiles.map((profile) => (
+                    <SelectItem key={profile.id} value={profile.id}>
+                      <span className="flex items-center gap-2">
+                        <span>{profile.model || profile.id}</span>
+                        {profile.endpoint && (
+                          <span className="text-xs text-muted-foreground">{profile.endpoint}</span>
+                        )}
+                      </span>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {settings.ttsProfiles.length === 0 && (
+                <p className="text-xs text-muted-foreground">
+                  No profiles configured — add them in the Lily config.
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="tts-voice">TTS voice</Label>
+              <Input
+                id="tts-voice"
+                value={ttsVoice}
+                maxLength={MAX_TTS_VOICE_LENGTH}
+                onChange={(event) => onTtsVoiceChange(event.target.value)}
+                aria-invalid={ttsVoiceError ? true : undefined}
+                aria-describedby={ttsVoiceError ? "tts-voice-error" : "tts-voice-hint"}
+                placeholder="Engine default"
+              />
+              {ttsVoiceError ? (
+                <p id="tts-voice-error" className="text-xs text-destructive">
+                  {ttsVoiceError}
+                </p>
+              ) : (
+                <p id="tts-voice-hint" className="text-xs text-muted-foreground">
+                  Free-text voice name for the TTS provider; leave empty to use the engine or
+                  profile default.
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="barge-in">Voice barge-in (headphones only)</Label>
+                <p id="barge-in-hint" className="text-xs text-muted-foreground">
+                  Requires headphones. Leave off when using speakers — without echo cancellation
+                  Lily&apos;s own voice can interrupt her. Off is the safe half-duplex behavior.
+                </p>
+              </div>
+              <Switch
+                id="barge-in"
+                checked={bargeIn}
+                onCheckedChange={onBargeInChange}
+                aria-describedby="barge-in-hint"
+                className="mt-0.5"
+              />
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-4">
+                <Label id="playback-volume-label" htmlFor="playback-volume">
+                  Playback volume
+                </Label>
+                <span className="text-sm text-muted-foreground tabular-nums">
+                  {volumePercent}%
+                </span>
+              </div>
+              <Slider
+                id="playback-volume"
+                aria-labelledby="playback-volume-label"
+                min={0}
+                max={100}
+                step={1}
+                value={[volumePercent]}
+                onValueChange={onPlaybackVolumeChange}
+              />
+              <p className="text-xs text-muted-foreground">
+                {voiceStatusLoaded && !voiceAvailable
+                  ? "Live playback is unavailable in this build; the value is still saved."
+                  : "Applies to playback immediately and is saved automatically."}
+              </p>
+            </div>
+          </CardContent>
         </Card>
+
+        <div className="flex items-center justify-between gap-3 text-sm" role="status" aria-live="polite">
+          <div className="flex min-w-0 items-center gap-2">
+            {isSaving ? (
+              <span className="flex items-center gap-2 text-muted-foreground">
+                <Loader2 className="size-4 animate-spin" aria-hidden />
+                Saving…
+              </span>
+            ) : error ? (
+              <button
+                type="button"
+                onClick={dismissError}
+                className="truncate text-left text-destructive hover:underline"
+                title={error}
+              >
+                {error}
+              </button>
+            ) : hasValidationErrors ? (
+              <span className="text-muted-foreground">Fix invalid fields to save</span>
+            ) : lastSavedAt !== null ? (
+              <span className="flex items-center gap-1.5 text-muted-foreground">
+                <Check className="size-4 text-primary" aria-hidden />
+                Saved
+              </span>
+            ) : null}
+          </div>
+
+          {error && !isSaving && (
+            <Button variant="outline" size="sm" onClick={retrySave}>
+              Retry
+            </Button>
+          )}
+        </div>
       </div>
     </div>
   );

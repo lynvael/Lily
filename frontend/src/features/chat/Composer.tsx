@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { SendHorizontal } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Textarea } from "../../components/ui/textarea";
+import { MicButton } from "../voice";
 import { useChatStore } from "../../stores/chatStore";
 
 const MAX_TEXTAREA_HEIGHT = 160;
@@ -49,6 +50,7 @@ export function Composer() {
   return (
     <div className="border-t px-6 py-4">
       <div className="flex items-end gap-2">
+        <MicButton />
         <Textarea
           id="chat-composer"
           ref={textareaRef}
