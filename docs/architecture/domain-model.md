@@ -122,7 +122,7 @@ func (c *Conversation) PullEvents() []Event
 ```
 
 **Invariants and behavior**
-- The title after `strings.TrimSpace` is non-empty and no longer than 200 characters; `NewConversation` and `Rename` reject an empty/overlong title with `ErrInvalidTitle`. Substitution of the default title (for example, `"New conversation"`) is done by the application before calling the method, if needed.
+- The title after `strings.TrimSpace` is non-empty and no longer than 200 runes; `NewConversation` and `Rename` reject an empty/overlong title with `ErrInvalidTitle`. Substitution of the default title (for example, `"New conversation"`) is done by the application before calling the method, if needed.
 - User text is non-empty after trim; the message is created immediately in `MessageCompleted`.
 - `AppendAssistantMessage` creates an assistant message immediately in `MessageCompleted` from non-empty trimmed text (empty → `ErrEmptyMessage`), only when no generation is active (pending/streaming → `ErrGenerationInProgress`), and records `AssistantReplyCompleted`; the application exposes it as `conversation/app.RecordAssistantMessage(ctx, conversationID, text) (MessageID, error)` for the voice arbiter's `retort` and future direct assistant inserts. `voice/app` calls it only after the previous generation is cancelled and drained ([ports.md](ports.md)).
 - A dialogue has at most one active generation: `BeginAssistantReply` returns `ErrGenerationInProgress` if there is a message in `MessagePending` or `MessageStreaming`. Only an assistant reply may be active (`RestoreMessage`/`RestoreConversation` also reject pending/streaming on a non-assistant message and more than one active generation).
@@ -244,7 +244,7 @@ func (s *Settings) PullEvents() []Event
 - `UpdateDefaultModel` validates `ModelProfile` (`ErrInvalidModelProfile` on an empty `LLMProfile`, `ErrInvalidGenerationParams` on invalid sampling parameters); the existence of the LLM profile is checked by the application layer (`settings/app` via `ProfileLookup`).
 - `SelectSTTProfile`/`SelectTTSProfile` allow an empty ID (engine off/not selected); the existence of a non-empty ID is checked by the application layer against the configuration (`engines`), not by the aggregate.
 - `UpdatePlaybackVolume` accepts only a finite value in `[0,1]` (otherwise `ErrInvalidPlaybackVolume`); the scale is the same as `PlaybackStream.SetVolume` — the UI slider 0–100% maps to `[0,1]`. The volume applies to current playback immediately via `VoiceService.SetVolume`; the aggregate persists the value.
-- `UpdateTTSVoice` stores the trimmed free-form text (empty = engine/profile default); longer than 100 characters → `ErrInvalidTTSVoice`. There is no voice list from the provider in the MVP (free-text field in settings; later replaced by a list when a provider exposes one).
+- `UpdateTTSVoice` stores the trimmed free-form text (empty = engine/profile default); longer than 100 runes → `ErrInvalidTTSVoice`. There is no voice list from the provider in the MVP (free-text field in settings; later replaced by a list when a provider exposes one).
 - `UpdateBargeIn` toggles voice barge-in during `speaking` (default `false`: half-duplex fallback for speakers without AEC; the UI explains "headphones only"). `voice/app` reads the current value through its consumer port (`voice/ports.AudioPreferences`, implemented over `settings/app`); a change applies to the next frame/speech decision, and toggling resets VAD/segmenter when mic is on. `bargeIn=false` drops frames during `speaking`; `bargeIn=true` enables barge-in ([ADR-0007](../decisions/0007-barge-in-arbiter.md)).
 - `RestoreSettings` emits no events (`PullEvents()` is empty); an invalid non-empty `defaultModel`, out-of-range `playbackVolume` or invalid `ttsVoice` is rejected.
 - Events: `SettingsUpdated{Field, OccurredAt}`; `Field` values — `FieldDefaultModel = "defaultModel"`, `FieldSTTProfile = "sttProfile"`, `FieldTTSProfile = "ttsProfile"`, `FieldPlaybackVolume = "playbackVolume"`, `FieldTTSVoice = "ttsVoice"`, `FieldBargeIn = "bargeIn"`.
@@ -421,7 +421,7 @@ func (b *ChannelBinding) PullEvents() []Event
 |---|---|---|
 | `Conversation` | one dialogue | ≤ 1 active generation; valid message status transitions |
 | `VoiceSession` | one voice session | strict state machine (incl. `interrupting`/`arbitrating`); microphone flag never cancels reply/TTS/playback; segment only 16 kHz mono |
-| `Settings` | application settings | valid `ModelProfile`; selected profiles exist (checked in app); `playbackVolume` ∈ [0,1]; `ttsVoice` free text (trimmed, ≤100 chars); `bargeIn` bool (default false) |
+| `Settings` | application settings | valid `ModelProfile`; selected profiles exist (checked in app); `playbackVolume` ∈ [0,1]; `ttsVoice` free text (trimmed, ≤100 runes); `bargeIn` bool (default false) |
 | `ChannelBinding` | one binding | uniqueness of `(channel, externalRef)`, immutability |
 
 Repositories and ports — in [ports.md](ports.md); engine registration — in [engines.md](engines.md).

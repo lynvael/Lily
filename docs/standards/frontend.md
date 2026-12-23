@@ -229,8 +229,7 @@ No extra screens: chat + settings (+ voice controls). Wake-word and AEC are futu
 - Vitest (optional) — pure logic only: store selectors/reducers, `lib/` utilities,
   event parsing. We do not introduce component or browser e2e tests in the MVP — see [testing.md](testing.md).
 - The table-driven Go test rule (testify/testcontainers) applies to Go; we do not bloat frontend tests.
-- CI builds the frontend in the current Windows job (`npm ci`, `npm run build`); additional
-  typecheck/lint/test scripts are run once they exist in `frontend/package.json`.
+- CI builds the frontend in both Windows jobs (`windows-nocgo`, `windows-cgo`: `npm ci`, `npm run build`); additional typecheck/lint/test scripts are run once they exist in `frontend/package.json`.
 
 ```bash
 npm run typecheck   # tsc --noEmit

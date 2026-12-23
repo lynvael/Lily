@@ -28,12 +28,12 @@ The model contract is fixed ([ADR-0004](0004-audio-vad-onnx.md), [audio-pipeline
 - Model: `assets/models/silero_vad.onnx` (Silero VAD v6.3, MIT) **is committed**: 2,204,103 bytes, sha256 `f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31`. Size and checksum are verified by a Go test and in CI. The model is also embedded into the binary (`//go:embed`); at runtime the adapter resolves a file path for ONNX Runtime: `LILY_VAD_MODEL_PATH` if set, otherwise `assets/models/silero_vad.onnx` if present, otherwise the embedded copy is written to a disk cache file (checksum verified before use).
 - Model path override: `LILY_VAD_MODEL_PATH` (default `assets/models/silero_vad.onnx`).
 
-**CI.** Two Windows jobs replace the single job:
+**CI.** Applied in `.github/workflows/ci.yml`: two Windows jobs:
 
-- `windows-nocgo` — as before (no C compiler/ORT needed): lint (`golangci-lint`), `go build ./...`, `go test ./...` without `-race`.
-- `windows-cgo` — MSYS2 MinGW in `PATH`, ONNX Runtime zip `onnxruntime-win-x64-1.31.1.zip` downloaded/extracted with a cache keyed by version, `CGO_ENABLED=1`, `go test -race ./...`, `go build ./...`, `golangci-lint` with cgo enabled.
+- `windows-nocgo` — the baseline contract (no C compiler/ORT needed): lint (`golangci-lint`), `go build ./...`, `go test ./...` without `-race`.
+- `windows-cgo` — the cgo contract: MinGW-w64 GCC (the `windows-latest` / Windows Server 2025 image ships it at `C:\mingw64\bin`, UCRT; the job prefers it and falls back to MSYS2 `C:\msys64\ucrt64\bin` / `mingw64\bin`, failing loudly if no `gcc.exe` is found), ONNX Runtime zip `onnxruntime-win-x64-1.31.1.zip` downloaded/extracted with a cache keyed by version, `CGO_ENABLED=1`, `go test -race ./...`, `go build ./...`, `golangci-lint` with cgo enabled.
 
-A Linux job with `go test -race` returns when the project moves to Linux. CI workflow edits are tracked separately; this ADR fixes the jobs' shape.
+A Linux job with `go test -race` returns when the project moves to Linux.
 
 **Capture stays open while the mic is enabled.** While the microphone is enabled (`EnableMic` → `DisableMic`) the capture stream stays open; frames are discarded outside `listening`/`capturing` (and in `speaking` when `bargeIn=false`, the half-duplex fallback), the VAD/segmenter are `Reset` when the session returns to `listening` and when toggling `bargeIn`. The device is not reopened per turn and is closed on `DisableMic`. The device is opened in shared mode (malgo/miniaudio WASAPI); exclusive mode is never requested, so other applications can keep using the microphone. Mic off only stops capture/transcription and never cancels the current reply/TTS/playback; barge-in capture rules are refined in [ADR-0007](0007-barge-in-arbiter.md).
 
@@ -51,7 +51,7 @@ A Linux job with `go test -race` returns when the project moves to Linux. CI wor
 ## Consequences
 
 - Simpler: clean-clone/server builds stay pure Go and fast; the VAD detection state is isolated per session; the model provenance is verifiable offline; the no-cgo contract is tested by its own CI job.
-- More complex: two CI jobs and an extra cgo toolchain path (MSYS2/MinGW + ORT zip cache); ORT version and `onnxruntime_go` must be bumped together; the model checksum must be updated with any model change; one ORT session per voice session costs memory proportional to concurrent sessions; cgo-tagged adapters need build-tag discipline in bootstrap.
+- More complex: two CI jobs and an extra cgo toolchain path (MinGW-w64 — image toolchain with MSYS2 fallback — + ORT zip cache); ORT version and `onnxruntime_go` must be bumped together; the model checksum must be updated with any model change; one ORT session per voice session costs memory proportional to concurrent sessions; cgo-tagged adapters need build-tag discipline in bootstrap.
 - Runtime: a missing/incompatible `onnxruntime.dll` fails VAD initialization (reported error, not a crash); a missing model checksum match fails startup of the adapter. In no-cgo/server mode voice capture is unavailable (`available=false`), which the UI reflects.
 - Microphone capture remains open while the mic is enabled in shared mode, so other apps are not locked out; with `bargeIn=false` (default) capture frames are still discarded during `speaking` (half-duplex fallback), and mic off closes capture without cancelling the current reply/playback.
 

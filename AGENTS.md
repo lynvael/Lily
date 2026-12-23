@@ -61,8 +61,8 @@ Frontend bindings are generated with `wails3 generate bindings ./...` (the `gene
 before the first run or UI build a frontend build is needed (`wails3 dev` or `wails3 build`), while Go commands
 work on a clean clone — the empty `frontend/dist/.gitkeep` keeps `embed` happy.
 
-CI: [.github/workflows/ci.yml](.github/workflows/ci.yml) — currently one Windows job with `CGO_ENABLED=0`;
-planned per [ADR-0005](docs/decisions/0005-cgo-audio-build.md) (workflow not updated yet): `windows-nocgo` (lint,
-build, `go test` without cgo/`-race`) and `windows-cgo` (MSYS2 MinGW, ONNX Runtime 1.31.1 zip + cache,
+CI: [.github/workflows/ci.yml](.github/workflows/ci.yml) — two Windows jobs per [ADR-0005](docs/decisions/0005-cgo-audio-build.md):
+`windows-nocgo` (`CGO_ENABLED=0`: lint, build, `go test` without `-race`) and `windows-cgo` (MinGW-w64 —
+the image's `C:\mingw64\bin`, falling back to MSYS2 `ucrt64`/`mingw64` — ONNX Runtime 1.31.1 zip + cache,
 `CGO_ENABLED=1`, `go test -race ./...`, build, lint with cgo). A Linux job with `go test -race` will return
 when we move to Linux.

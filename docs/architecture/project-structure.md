@@ -67,7 +67,7 @@ Lily/
 ├── docs/                           # this document package
 ├── go.mod / go.sum                 # module github.com/lynvael/Lily
 ├── Taskfile.yml                    # Wails tasks; fetch:onnxruntime provisions onnxruntime.dll (Windows)
-├── .github/workflows/ci.yml        # CI: currently one Windows job (CGO_ENABLED=0); two-job layout planned (ADR-0005)
+├── .github/workflows/ci.yml        # CI: two Windows jobs — windows-nocgo (CGO_ENABLED=0) and windows-cgo (CGO_ENABLED=1) (ADR-0005)
 ├── .golangci.yml                   # linter; excludes ^build/ (vendored Wails scaffold)
 ├── .gitignore                      # ignore rules (.env, dist/*, bindings/, /build/bin/, etc.)
 ├── .gitattributes                  # git attributes
@@ -145,9 +145,9 @@ Configuration data is looked up as follows (`internal/platform/config`, `interna
 | `cgo` | `adapters/vad/sileroonnx`, `adapters/audio/malgo`, the voice part of `adapters/integrations/discord` (golibdave/libdave), their registration in bootstrap | ONNX Runtime, local audio and Discord voice require CGO; without cgo these parts are absent and `VoiceStatus.available=false`, `VoiceService.EnableMic` returns an error |
 | `integration` (tests) | integration tests with testcontainers | not run in regular `go test ./...`; SQLite tests do not belong here |
 
-The target OS is currently **Windows** (desktop and server); Linux — later, when it matures; macOS is not a priority. The Wails desktop build uses CGO by default; the experimental purego backend Wails 3.1.0 is not the reference (see [0001](../decisions/0001-wails-v3.md)). On Windows, cgo needs MinGW (MSYS2).
+The target OS is currently **Windows** (desktop and server); Linux — later, when it matures; macOS is not a priority. The Wails desktop build uses CGO by default; the experimental purego backend Wails 3.1.0 is not the reference (see [0001](../decisions/0001-wails-v3.md)). On Windows, cgo needs MinGW-w64 (GCC; the CI image ships it, with MSYS2 as a fallback).
 
-CI (`.github/workflows/ci.yml`, Windows) currently runs a single `windows` job with `CGO_ENABLED=0`. Planned per [ADR-0005](../decisions/0005-cgo-audio-build.md) (workflow not updated yet): two jobs — `windows-nocgo` (the baseline without a C compiler/ONNX Runtime: lint, `go build ./...`, `go test ./...` without `-race`) and `windows-cgo` (MSYS2 MinGW in `PATH`, ONNX Runtime zip `onnxruntime-win-x64-1.31.1.zip` downloaded/extracted with a version-keyed cache, `CGO_ENABLED=1`, `go test -race ./...`, `go build ./...`, `golangci-lint` with cgo). Test matrix — [testing.md](../standards/testing.md).
+CI (`.github/workflows/ci.yml`, Windows) runs two jobs per [ADR-0005](../decisions/0005-cgo-audio-build.md): `windows-nocgo` (the baseline without a C compiler/ONNX Runtime: lint, `go build ./...`, `go test ./...` without `-race`) and `windows-cgo` (MinGW-w64 toolchain — the image's `C:\mingw64\bin`, falling back to MSYS2 `ucrt64`/`mingw64` — ONNX Runtime zip `onnxruntime-win-x64-1.31.1.zip` downloaded/extracted with a version-keyed cache, `CGO_ENABLED=1`, `go test -race ./...`, `go build ./...`, `golangci-lint` with cgo). Test matrix — [testing.md](../standards/testing.md).
 
 Native artifacts are not committed to the repository — rules in `.gitignore` + download/packaging at build/install time:
 - ONNX Runtime shared library **1.31.1** (on Windows — `onnxruntime.dll`, from `onnxruntime-win-x64-1.31.1.zip`; 1.32 is not compatible with `onnxruntime_go` v1.38.0 because its `ORT_API_VERSION` is 32). Provisioning: `wails3 task fetch:onnxruntime` (Windows) runs `scripts/fetch-onnxruntime.ps1`, which downloads the pinned release zip, verifies its pinned SHA-256, extracts only `onnxruntime.dll` (also verified) into `third_party/onnxruntime/win-x64/onnxruntime.dll` (gitignored; idempotent). `LILY_ONNXRUNTIME_PATH` is the path to the DLL **file** (default: `onnxruntime.dll` next to the binary; copy the provisioned file there or point the variable at it); `ort.SetSharedLibraryPath` gets that file path; `ort.InitializeEnvironment` is called once in the composition root.
