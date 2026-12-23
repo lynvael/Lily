@@ -24,13 +24,12 @@ func sampleCatalog(t *testing.T) settingsdomain.ProfileCatalog {
 	t.Helper()
 	catalog, err := settingsdomain.RestoreProfileCatalog([]engines.Profile{
 		{
-			ID:        "zeta",
-			Engine:    "openai",
-			Type:      engines.EngineLLM,
-			Endpoint:  "https://api.openai.com/v1",
-			Model:     "gpt-test",
-			SecretRef: "OPENAI_API_KEY",
-			Params:    json.RawMessage(`{"temperature":0.5}`),
+			ID:       "zeta",
+			Engine:   "openai",
+			Type:     engines.EngineLLM,
+			Endpoint: "https://api.openai.com/v1",
+			Model:    "gpt-test",
+			Params:   json.RawMessage(`{"temperature":0.5}`),
 		},
 		{
 			ID:       "alpha",
@@ -40,13 +39,12 @@ func sampleCatalog(t *testing.T) settingsdomain.ProfileCatalog {
 			Model:    "gpt-small",
 		},
 		{
-			ID:        "openai-stt",
-			Engine:    "openai",
-			Type:      engines.EngineSTT,
-			Endpoint:  "https://api.openai.com/v1",
-			Model:     "whisper-test",
-			SecretRef: "OPENAI_API_KEY",
-			Params:    json.RawMessage(`{"language":""}`),
+			ID:       "openai-stt",
+			Engine:   "openai",
+			Type:     engines.EngineSTT,
+			Endpoint: "https://api.openai.com/v1",
+			Model:    "whisper-test",
+			Params:   json.RawMessage(`{"language":""}`),
 		},
 		{
 			ID:       "omnivoice-local",
@@ -89,14 +87,13 @@ func TestProfileStoreRoundTrip(t *testing.T) {
 		require.Equal(t, wantProfiles[i].Engine, gotProfiles[i].Engine)
 		require.Equal(t, wantProfiles[i].Endpoint, gotProfiles[i].Endpoint)
 		require.Equal(t, wantProfiles[i].Model, gotProfiles[i].Model)
-		require.Equal(t, wantProfiles[i].SecretRef, gotProfiles[i].SecretRef)
 		require.JSONEq(t, string(wantProfiles[i].Params), string(gotProfiles[i].Params))
 	}
 
 	stored, ok := loaded.Get(engines.EngineLLM, "zeta")
 	require.True(t, ok)
 	require.JSONEq(t, `{"temperature":0.5}`, string(stored.Params))
-	require.Equal(t, "OPENAI_API_KEY", stored.SecretRef)
+	require.Equal(t, "LILY_LLM_ZETA", stored.SecretRef())
 
 	alpha, ok := loaded.Get(engines.EngineLLM, "alpha")
 	require.True(t, ok)
@@ -113,9 +110,30 @@ func TestProfileStoreRoundTrip(t *testing.T) {
 	require.JSONEq(t, `"alpha"`, string(profiles[0]["id"]))
 	require.JSONEq(t, `{}`, string(profiles[0]["params"]))
 
+	require.NotContains(t, string(data), "secret_ref")
+
 	entries, err := os.ReadDir(filepath.Dir(path))
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
+}
+
+func TestProfileStoreLoadsLegacySecretRefAndDropsItOnSave(t *testing.T) {
+	store, path := testProfileStore(t)
+	legacy := `{"version":1,"profiles":[
+		{"id":"openai-main","type":"llm","engine":"openai","endpoint":"https://api.example.com/v1","model":"gpt-test","secret_ref":"OPENAI_API_KEY","params":{}}
+	]}`
+	require.NoError(t, os.WriteFile(path, []byte(legacy), 0o600))
+
+	loaded, err := store.Load(context.Background())
+	require.NoError(t, err)
+	profile, ok := loaded.Get(engines.EngineLLM, "openai-main")
+	require.True(t, ok)
+	require.Equal(t, "LILY_LLM_OPENAI_MAIN", profile.SecretRef())
+
+	require.NoError(t, store.Save(context.Background(), loaded))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "secret_ref")
 }
 
 func TestProfileStoreSaveEmptyCatalog(t *testing.T) {
@@ -180,13 +198,6 @@ func TestProfileStoreLoadInvalidFiles(t *testing.T) {
 				{"id":"","type":"llm","engine":"openai"}
 			]}`,
 			wantErr: settingsdomain.ErrInvalidProfile,
-		},
-		{
-			name: "invalid secret ref",
-			content: `{"version":1,"profiles":[
-				{"id":"p1","type":"llm","engine":"openai","secret_ref":"bad-ref"}
-			]}`,
-			wantErr: settingsdomain.ErrInvalidSecretRef,
 		},
 	}
 	for _, tc := range tests {

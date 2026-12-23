@@ -459,17 +459,16 @@ func TestFactoryRegistryBuild(t *testing.T) {
 		require.Equal(t, openai.STTDescriptor(), desc)
 
 		profile := engines.Profile{
-			ID:        "openai-stt",
-			Engine:    openai.EngineID,
-			Type:      engines.EngineSTT,
-			Endpoint:  server.URL + "/v1",
-			Model:     "whisper-1",
-			SecretRef: "OPENAI_API_KEY",
-			Params:    json.RawMessage(`{"language":"en-US","unknown_field":true}`),
+			ID:       "openai-stt",
+			Engine:   openai.EngineID,
+			Type:     engines.EngineSTT,
+			Endpoint: server.URL + "/v1",
+			Model:    "whisper-1",
+			Params:   json.RawMessage(`{"language":"en-US","unknown_field":true}`),
 		}
 		deps := engines.BuildDeps{
 			HTTPClient: server.Client(),
-			Secrets:    staticSecrets{"OPENAI_API_KEY": "factory-secret"},
+			Secrets:    staticSecrets{"LILY_STT_OPENAI_STT": "factory-secret"},
 		}
 		tr, err := registry.Build(context.Background(), profile, deps)
 		require.NoError(t, err)

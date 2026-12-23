@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 )
 
 // EngineType classifies an engine kind.
@@ -59,16 +60,28 @@ type Descriptor struct {
 	Params       []ParamSpec
 }
 
-// Profile is a configured engine instance. SecretRef names a secret;
-// the secret value itself never lives in a profile.
+// Profile is a configured engine instance. Secret references are derived
+// from the profile type and id; the secret value never lives in a profile.
 type Profile struct {
-	ID        ProfileID       `json:"id"`
-	Engine    EngineID        `json:"engine"`
-	Type      EngineType      `json:"type"`
-	Endpoint  string          `json:"endpoint"`
-	Model     string          `json:"model"`
-	SecretRef string          `json:"secret_ref"`
-	Params    json.RawMessage `json:"params,omitempty"`
+	ID       ProfileID       `json:"id"`
+	Engine   EngineID        `json:"engine"`
+	Type     EngineType      `json:"type"`
+	Endpoint string          `json:"endpoint"`
+	Model    string          `json:"model"`
+	Params   json.RawMessage `json:"params,omitempty"`
+}
+
+// SecretRef returns the derived secret reference for the profile.
+func (p Profile) SecretRef() string {
+	return SecretRefFor(p.Type, p.ID)
+}
+
+// SecretRefFor derives a secret reference from the profile kind and id:
+// LILY_<TYPE>_<ID>, uppercased with '-' replaced by '_'.
+func SecretRefFor(kind EngineType, id ProfileID) string {
+	kindPart := strings.ToUpper(string(kind))
+	idPart := strings.ToUpper(strings.ReplaceAll(string(id), "-", "_"))
+	return "LILY_" + kindPart + "_" + idPart
 }
 
 // SecretResolver resolves a secret reference to its value.
@@ -100,6 +113,7 @@ var (
 	ErrKindMismatch      = errors.New("engines: kind mismatch")
 	ErrDuplicateEngine   = errors.New("engines: duplicate engine")
 	ErrUnknownEngine     = errors.New("engines: unknown engine")
+	ErrSecretNotFound    = errors.New("engines: secret not found")
 	ErrSecretResolve     = errors.New("engines: secret resolve")
 	ErrEngineBuild       = errors.New("engines: engine build")
 )

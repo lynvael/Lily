@@ -1,5 +1,30 @@
 import type { ProfilesSnapshot, SecretStatus } from "../../lib/backend";
 
+/** Mirrors the backend profile id rule. */
+export const PROFILE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+/** Returns a user-facing error for an invalid profile id, or null when valid. */
+export function validateProfileId(id: string): string | null {
+  const trimmed = id.trim();
+  if (trimmed === "") {
+    return "Profile ID is required.";
+  }
+  if (!PROFILE_ID_PATTERN.test(trimmed)) {
+    return "Profile ID must be 1–64 characters: letters, digits, '-' or '_', starting with a letter or digit.";
+  }
+  return null;
+}
+
+/** Derives the read-only key name for a profile: LILY_<TYPE>_<ID>. */
+export function deriveSecretRef(type: string, id: string): string {
+  const kindPart = type.trim().toUpperCase();
+  const idPart = id.trim().toUpperCase().replace(/-/g, "_");
+  if (kindPart === "" || idPart === "") {
+    return "";
+  }
+  return `LILY_${kindPart}_${idPart}`;
+}
+
 export function resolveSecretStatus(
   snapshot: ProfilesSnapshot | null,
   secretStatuses: Record<string, SecretStatus>,
@@ -7,8 +32,9 @@ export function resolveSecretStatus(
 ): SecretStatus {
   const trimmed = ref.trim();
   const profiles = snapshot?.profiles ?? [];
-  const keyringAvailable =
-    profiles.length > 0 ? profiles.every((profile) => profile.keyringAvailable) : true;
+  const keyringAvailable = profiles
+    .filter((profile) => profile.secretRef.trim() !== "")
+    .every((profile) => profile.keyringAvailable);
   if (!trimmed) {
     return {
       ref: "",

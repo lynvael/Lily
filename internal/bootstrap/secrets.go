@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/lynvael/Lily/adapters/secrets/keyring"
+	"github.com/lynvael/Lily/internal/engines"
 	"github.com/lynvael/Lily/internal/platform/config"
 	"github.com/lynvael/Lily/internal/platform/secrets"
 	settingsports "github.com/lynvael/Lily/internal/settings/ports"
@@ -18,6 +19,29 @@ func newSecretStore() (*secrets.Store, error) {
 		return nil, fmt.Errorf("bootstrap: secrets: %w", err)
 	}
 	return store, nil
+}
+
+// engineSecretResolver adapts platform/secrets.Store to engines.SecretResolver:
+// a missing secret means no auth (engines.ErrSecretNotFound), other errors are
+// wrapped with their cause preserved.
+type engineSecretResolver struct {
+	store *secrets.Store
+}
+
+var _ engines.SecretResolver = (*engineSecretResolver)(nil)
+
+func (r *engineSecretResolver) Resolve(ctx context.Context, ref string) (string, error) {
+	if r == nil || r.store == nil {
+		return "", fmt.Errorf("%w: %q", engines.ErrSecretNotFound, ref)
+	}
+	value, err := r.store.Resolve(ctx, ref)
+	if err == nil {
+		return value, nil
+	}
+	if errors.Is(err, secrets.ErrNotFound) {
+		return "", fmt.Errorf("%w: %q", engines.ErrSecretNotFound, ref)
+	}
+	return "", fmt.Errorf("bootstrap: resolve engine secret %q: %w", ref, err)
 }
 
 // secretStoreAdapter adapts platform/secrets.Store to settings/ports.SecretStore.

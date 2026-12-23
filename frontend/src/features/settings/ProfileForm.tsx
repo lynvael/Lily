@@ -27,9 +27,11 @@ import {
   type ProfileParamsDraft,
 } from "./profileParams";
 import {
+  deriveSecretRef,
   isExternalSecretSource,
   resolveSecretStatus,
   secretSourceLabel,
+  validateProfileId,
 } from "./profileSecrets";
 
 export interface ProfileFormProps {
@@ -63,9 +65,8 @@ function SecretSection({ secretRef }: SecretSectionProps) {
 
   const ref = secretRef.trim();
   const status = resolveSecretStatus(snapshot, secretStatuses, ref);
-  const emptyRef = ref === "";
   const keyringBlocked = !status.keyringAvailable;
-  const inputDisabled = emptyRef || keyringBlocked || busy !== null;
+  const inputDisabled = keyringBlocked || busy !== null;
   const setDisabled = inputDisabled || value.trim() === "";
   const clearDisabled = inputDisabled || !status.keyringStored;
 
@@ -122,64 +123,56 @@ function SecretSection({ secretRef }: SecretSectionProps) {
         </span>
       </div>
 
-      {emptyRef ? (
-        <p className="text-xs text-muted-foreground">
-          No secret reference is set: this profile does not use an API key.
+      <p className="text-xs text-muted-foreground">
+        Write-only value, never shown again after saving. Stored under the key name{" "}
+        <code className="rounded bg-muted px-1 py-0.5">{ref}</code>.
+      </p>
+      {keyringBlocked && (
+        <p className="text-xs text-amber-600 dark:text-amber-400">
+          Keyring is unavailable; the key is read from environment or .env only.
         </p>
-      ) : (
-        <>
-          <p className="text-xs text-muted-foreground">
-            Write-only value, never shown again after saving. Stored under the reference{" "}
-            <code className="rounded bg-muted px-1 py-0.5">{ref}</code>.
-          </p>
-          {keyringBlocked && (
-            <p className="text-xs text-amber-600 dark:text-amber-400">
-              Keyring is unavailable; the key is read from environment or .env only.
-            </p>
-          )}
-          {isExternalSecretSource(status.source) && (
-            <p className="text-xs text-amber-600 dark:text-amber-400">
-              {status.source === "env" ? "An environment variable" : "The .env file"} currently
-              provides this key and overrides the keyring. Saving a key here will not change the
-              effective key while {ref} is set externally.
-            </p>
-          )}
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <Input
-              id="profile-secret-value"
-              type="password"
-              autoComplete="new-password"
-              spellCheck={false}
-              value={value}
-              onChange={(event) => setValue(event.target.value)}
-              placeholder={`New value for ${ref}`}
-              disabled={inputDisabled}
-              aria-label={`Secret value for ${ref}`}
-            />
-            <div className="flex gap-2">
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => void onSet()}
-                disabled={setDisabled}
-              >
-                {busy === "set" && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
-                {status.keyringStored ? "Replace" : "Set"}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => void onClear()}
-                disabled={clearDisabled}
-              >
-                {busy === "clear" && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
-                Clear
-              </Button>
-            </div>
-          </div>
-        </>
       )}
+      {isExternalSecretSource(status.source) && (
+        <p className="text-xs text-amber-600 dark:text-amber-400">
+          {status.source === "env" ? "An environment variable" : "The .env file"} currently
+          provides this key and overrides the keyring. Saving a key here will not change the
+          effective key while {ref} is set externally.
+        </p>
+      )}
+      <div className="flex flex-col gap-2 sm:flex-row">
+        <Input
+          id="profile-secret-value"
+          type="password"
+          autoComplete="new-password"
+          spellCheck={false}
+          value={value}
+          onChange={(event) => setValue(event.target.value)}
+          placeholder={`New value for ${ref}`}
+          disabled={inputDisabled}
+          aria-label={`Secret value for ${ref}`}
+        />
+        <div className="flex gap-2">
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => void onSet()}
+            disabled={setDisabled}
+          >
+            {busy === "set" && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
+            {status.keyringStored ? "Replace" : "Set"}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => void onClear()}
+            disabled={clearDisabled}
+          >
+            {busy === "clear" && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
+            Clear
+          </Button>
+        </div>
+      </div>
 
       {message && (
         <p role="status" className="text-xs text-muted-foreground">
@@ -213,7 +206,6 @@ export function ProfileForm({ mode, profile, onSaved, onCancel }: ProfileFormPro
   const [engine, setEngine] = useState(initialEngine);
   const [endpoint, setEndpoint] = useState(editing?.endpoint ?? "");
   const [model, setModel] = useState(editing?.model ?? "");
-  const [secretRef, setSecretRef] = useState(editing?.secretRef ?? "");
   const [params, setParams] = useState<ProfileParamsDraft>(() =>
     editing
       ? draftFromProfileParams(initialSpecs, editing.params)
@@ -232,9 +224,12 @@ export function ProfileForm({ mode, profile, onSaved, onCancel }: ProfileFormPro
   const specs = useMemo(() => descriptor?.params ?? [], [descriptor]);
   const paramsErrors = useMemo(() => validateProfileParams(specs, params), [specs, params]);
 
-  const idError = submitted && id.trim() === "" ? "Profile ID is required" : null;
+  const idProblem = validateProfileId(id);
+  const idError = idProblem !== null && (submitted || id.trim() !== "") ? idProblem : null;
   const engineError = submitted && engine === "" ? "Select an engine" : null;
   const isDecision = type === "decision";
+  const derivedKeyRef = idProblem === null ? deriveSecretRef(type, id) : "";
+  const keyRef = editing?.secretRef.trim() || derivedKeyRef;
 
   const clearFeedback = (): void => {
     setSubmitError(null);
@@ -268,7 +263,7 @@ export function ProfileForm({ mode, profile, onSaved, onCancel }: ProfileFormPro
     setSubmitted(true);
     setSavedMessage(null);
     setSubmitError(null);
-    if (id.trim() === "" || engine === "") {
+    if (idProblem !== null || engine === "") {
       return;
     }
     if (Object.keys(paramsErrors).length > 0) {
@@ -280,7 +275,6 @@ export function ProfileForm({ mode, profile, onSaved, onCancel }: ProfileFormPro
       engine,
       endpoint: endpoint.trim(),
       model: model.trim(),
-      secretRef: secretRef.trim(),
       params: buildProfileParams(specs, params),
     };
     setSaving(true);
@@ -294,8 +288,6 @@ export function ProfileForm({ mode, profile, onSaved, onCancel }: ProfileFormPro
       setSaving(false);
     }
   };
-
-  const trimmedSecretRef = secretRef.trim();
 
   return (
     <form
@@ -360,7 +352,7 @@ export function ProfileForm({ mode, profile, onSaved, onCancel }: ProfileFormPro
             </p>
           ) : (
             <p id="profile-id-hint" className="text-xs text-muted-foreground">
-              Unique within the profile type.
+              Unique within the profile type. Letters, digits, '-' or '_'; 1–64 characters.
             </p>
           )}
         </div>
@@ -454,26 +446,33 @@ export function ProfileForm({ mode, profile, onSaved, onCancel }: ProfileFormPro
       </div>
 
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor="profile-secret-ref">Secret reference</Label>
-        <Input
-          id="profile-secret-ref"
-          value={secretRef}
-          onChange={(event) => {
-            setSecretRef(event.target.value);
-            clearFeedback();
-          }}
-          placeholder={isDecision ? "OPENROUTER_API_KEY" : "OPENAI_API_KEY"}
-          autoComplete="off"
-          spellCheck={false}
-        />
+        <Label>Key name</Label>
+        <p
+          id="profile-key-name"
+          className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/50 px-3 py-2 text-xs"
+        >
+          {keyRef ? (
+            <code className="break-all">{keyRef}</code>
+          ) : (
+            <span className="text-muted-foreground">
+              Derived from the profile type and ID once both are set.
+            </span>
+          )}
+        </p>
         <p className="text-xs text-muted-foreground">
-          {isDecision
-            ? "Name of the keyring entry or environment/.env variable. Leave empty when the provider needs no auth (for example a local endpoint)."
-            : "Name of the environment variable or keyring entry. Leave empty if the engine needs no key."}
+          Read-only, derived from the profile type and ID. The key value is stored in the OS
+          keyring, or can be provided through this environment variable or a <code>.env</code>{" "}
+          entry.
         </p>
       </div>
 
-      <SecretSection key={trimmedSecretRef} secretRef={secretRef} />
+      {keyRef ? (
+        <SecretSection key={keyRef} secretRef={keyRef} />
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          Enter a valid profile ID to manage the key stored under its key name.
+        </p>
+      )}
 
       {specs.length > 0 && (
         <fieldset className="flex flex-col gap-3">
@@ -580,7 +579,7 @@ export function ProfileForm({ mode, profile, onSaved, onCancel }: ProfileFormPro
                     step={
                       isNumber
                         ? spec.kind === "integer"
-                          ? 1
+                          ? spec.step ?? 1
                           : spec.step ?? "any"
                         : undefined
                     }

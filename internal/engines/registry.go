@@ -2,6 +2,7 @@ package engines
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -108,9 +109,10 @@ func (r *Registry[T]) List() []Descriptor {
 	return out
 }
 
-// Build resolves the profile secret and calls the registered factory outside
-// the lock. Each Build returns a fresh instance; the registry never caches or
-// closes engines.
+// Build resolves the derived profile secret and calls the registered factory
+// outside the lock. A missing secret (ErrSecretNotFound) means no auth: the
+// factory receives an empty Secret. Each Build returns a fresh instance; the
+// registry never caches or closes engines.
 func (r *Registry[T]) Build(ctx context.Context, profile Profile, deps BuildDeps) (T, error) {
 	var zero T
 
@@ -126,15 +128,17 @@ func (r *Registry[T]) Build(ctx context.Context, profile Profile, deps BuildDeps
 	}
 
 	secret := ""
-	if profile.SecretRef != "" {
-		if deps.Secrets == nil {
-			return zero, fmt.Errorf("%w: profile %q references secret %q but no resolver is configured", ErrSecretResolve, profile.ID, profile.SecretRef)
+	if deps.Secrets != nil {
+		ref := profile.SecretRef()
+		value, err := deps.Secrets.Resolve(ctx, ref)
+		switch {
+		case err == nil:
+			secret = value
+		case errors.Is(err, ErrSecretNotFound):
+			secret = ""
+		default:
+			return zero, fmt.Errorf("%w: profile %q secret %q: %w", ErrSecretResolve, profile.ID, ref, err)
 		}
-		value, err := deps.Secrets.Resolve(ctx, profile.SecretRef)
-		if err != nil {
-			return zero, fmt.Errorf("%w: profile %q secret %q: %w", ErrSecretResolve, profile.ID, profile.SecretRef, err)
-		}
-		secret = value
 	}
 	cfg := BuildConfig{
 		Profile:    profile,

@@ -65,7 +65,7 @@ func (s *ProfilesService) GetProfiles() (ProfilesSnapshot, error) {
 	statusCache := make(map[string]ports.SecretStatus)
 	profileDTOs := make([]EngineProfile, 0, len(profiles))
 	for _, profile := range profiles {
-		status, statusErr := s.secretStatusCached(ctx, profile.SecretRef, statusCache)
+		status, statusErr := s.secretStatusCached(ctx, profile.SecretRef(), statusCache)
 		if statusErr != nil {
 			return ProfilesSnapshot{}, statusErr
 		}
@@ -145,7 +145,7 @@ func (s *ProfilesService) profileWithStatus(
 	ctx context.Context,
 	profile engines.Profile,
 ) (EngineProfile, error) {
-	status, err := s.secretStatusCached(ctx, profile.SecretRef, map[string]ports.SecretStatus{})
+	status, err := s.secretStatusCached(ctx, profile.SecretRef(), map[string]ports.SecretStatus{})
 	if err != nil {
 		return EngineProfile{}, err
 	}
@@ -157,9 +157,6 @@ func (s *ProfilesService) secretStatusCached(
 	ref string,
 	cache map[string]ports.SecretStatus,
 ) (ports.SecretStatus, error) {
-	if strings.TrimSpace(ref) == "" {
-		return ports.SecretStatus{Ref: "", Source: ports.SecretSourceNone}, nil
-	}
 	if status, ok := cache[ref]; ok {
 		return status, nil
 	}
@@ -181,13 +178,12 @@ func profileFromInput(input ProfileInput) (engines.Profile, error) {
 		raw = data
 	}
 	return engines.Profile{
-		ID:        engines.ProfileID(input.ID),
-		Type:      engines.EngineType(input.Type),
-		Engine:    engines.EngineID(input.Engine),
-		Endpoint:  input.Endpoint,
-		Model:     input.Model,
-		SecretRef: input.SecretRef,
-		Params:    raw,
+		ID:       engines.ProfileID(input.ID),
+		Type:     engines.EngineType(input.Type),
+		Engine:   engines.EngineID(input.Engine),
+		Endpoint: input.Endpoint,
+		Model:    input.Model,
+		Params:   raw,
 	}, nil
 }
 
@@ -206,7 +202,7 @@ func toEngineProfileDTO(profile engines.Profile, status ports.SecretStatus) (Eng
 		Engine:           string(profile.Engine),
 		Endpoint:         profile.Endpoint,
 		Model:            profile.Model,
-		SecretRef:        profile.SecretRef,
+		SecretRef:        profile.SecretRef(),
 		HasSecret:        status.HasSecret,
 		SecretSource:     source,
 		KeyringStored:    status.KeyringStored,

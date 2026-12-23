@@ -161,22 +161,20 @@ func TestProfilesServiceGetProfiles(t *testing.T) {
 	backend := newFakeProfilesBackend()
 	backend.profiles = []engines.Profile{
 		{
-			ID:        "main",
-			Type:      engines.EngineLLM,
-			Engine:    "openai",
-			Endpoint:  "https://api.example.com/v1",
-			Model:     "gpt-x",
-			SecretRef: "OPENAI_API_KEY",
-			Params:    json.RawMessage(`{"temperature":0.5}`),
+			ID:       "main",
+			Type:     engines.EngineLLM,
+			Engine:   "openai",
+			Endpoint: "https://api.example.com/v1",
+			Model:    "gpt-x",
+			Params:   json.RawMessage(`{"temperature":0.5}`),
 		},
 		{
-			ID:        "stt",
-			Type:      engines.EngineSTT,
-			Engine:    "openai",
-			Endpoint:  "https://stt.example.com/v1",
-			Model:     "whisper",
-			SecretRef: "OPENAI_API_KEY",
-			Params:    json.RawMessage(`{}`),
+			ID:       "stt",
+			Type:     engines.EngineSTT,
+			Engine:   "openai",
+			Endpoint: "https://stt.example.com/v1",
+			Model:    "whisper",
+			Params:   json.RawMessage(`{}`),
 		},
 		{
 			ID:       "tts",
@@ -185,24 +183,36 @@ func TestProfilesServiceGetProfiles(t *testing.T) {
 			Endpoint: "http://127.0.0.1:8080",
 		},
 		{
-			ID:        "dec",
-			Type:      engines.EngineDecision,
-			Engine:    "decisions",
-			Endpoint:  "https://router.example.com/v1",
-			Model:     "jev-1",
-			SecretRef: "DECISION_KEY",
-			Params:    json.RawMessage(`{"confidence_threshold":0.7}`),
+			ID:       "dec",
+			Type:     engines.EngineDecision,
+			Engine:   "decisions",
+			Endpoint: "https://router.example.com/v1",
+			Model:    "jev-1",
+			Params:   json.RawMessage(`{"confidence_threshold":0.7}`),
 		},
 	}
-	backend.statuses["OPENAI_API_KEY"] = ports.SecretStatus{
-		Ref:              "OPENAI_API_KEY",
+	backend.statuses["LILY_LLM_MAIN"] = ports.SecretStatus{
+		Ref:              "LILY_LLM_MAIN",
 		HasSecret:        true,
 		Source:           ports.SecretSourceKeyring,
 		KeyringStored:    true,
 		KeyringAvailable: true,
 	}
-	backend.statuses["DECISION_KEY"] = ports.SecretStatus{
-		Ref:              "DECISION_KEY",
+	backend.statuses["LILY_STT_STT"] = ports.SecretStatus{
+		Ref:              "LILY_STT_STT",
+		HasSecret:        true,
+		Source:           ports.SecretSourceKeyring,
+		KeyringStored:    true,
+		KeyringAvailable: true,
+	}
+	backend.statuses["LILY_TTS_TTS"] = ports.SecretStatus{
+		Ref:              "LILY_TTS_TTS",
+		HasSecret:        false,
+		Source:           ports.SecretSourceNone,
+		KeyringAvailable: true,
+	}
+	backend.statuses["LILY_DECISION_DEC"] = ports.SecretStatus{
+		Ref:              "LILY_DECISION_DEC",
 		HasSecret:        true,
 		Source:           ports.SecretSourceEnv,
 		KeyringAvailable: true,
@@ -274,7 +284,7 @@ func TestProfilesServiceGetProfiles(t *testing.T) {
 	require.Equal(t, "openai", main.Engine)
 	require.Equal(t, "https://api.example.com/v1", main.Endpoint)
 	require.Equal(t, "gpt-x", main.Model)
-	require.Equal(t, "OPENAI_API_KEY", main.SecretRef)
+	require.Equal(t, "LILY_LLM_MAIN", main.SecretRef)
 	require.True(t, main.HasSecret)
 	require.Equal(t, "keyring", main.SecretSource)
 	require.True(t, main.KeyringStored)
@@ -282,16 +292,16 @@ func TestProfilesServiceGetProfiles(t *testing.T) {
 	require.Equal(t, map[string]any{"temperature": 0.5}, main.Params)
 
 	stt := snapshot.Profiles[1]
-	require.Equal(t, "OPENAI_API_KEY", stt.SecretRef)
+	require.Equal(t, "LILY_STT_STT", stt.SecretRef)
 	require.True(t, stt.HasSecret)
 	require.Equal(t, map[string]any{}, stt.Params)
 
 	tts := snapshot.Profiles[2]
-	require.Empty(t, tts.SecretRef)
+	require.Equal(t, "LILY_TTS_TTS", tts.SecretRef)
 	require.False(t, tts.HasSecret)
 	require.Equal(t, "none", tts.SecretSource)
 	require.False(t, tts.KeyringStored)
-	require.False(t, tts.KeyringAvailable)
+	require.True(t, tts.KeyringAvailable)
 	require.NotNil(t, tts.Params)
 	require.Empty(t, tts.Params)
 
@@ -302,8 +312,10 @@ func TestProfilesServiceGetProfiles(t *testing.T) {
 	require.False(t, dec.KeyringStored)
 	require.Equal(t, map[string]any{"confidence_threshold": 0.7}, dec.Params)
 
-	require.Equal(t, 1, backend.statusLog["OPENAI_API_KEY"], "duplicate refs use one status call")
-	require.Equal(t, 1, backend.statusLog["DECISION_KEY"])
+	require.Equal(t, 1, backend.statusLog["LILY_LLM_MAIN"])
+	require.Equal(t, 1, backend.statusLog["LILY_STT_STT"])
+	require.Equal(t, 1, backend.statusLog["LILY_TTS_TTS"])
+	require.Equal(t, 1, backend.statusLog["LILY_DECISION_DEC"])
 	require.Zero(t, backend.statusLog[""])
 
 	require.Equal(t, ui.EngineDescriptor{
@@ -382,15 +394,14 @@ func TestProfilesServiceGetProfilesErrors(t *testing.T) {
 			name: "secret status error",
 			prepare: func(backend *fakeProfilesBackend) {
 				backend.profiles = []engines.Profile{{
-					ID:        "p",
-					Type:      engines.EngineLLM,
-					Engine:    "openai",
-					SecretRef: "KEY",
+					ID:     "p",
+					Type:   engines.EngineLLM,
+					Engine: "openai",
 				}}
 				backend.statusErr = ports.ErrSecretStoreUnavailable
 			},
 			wantErr: ports.ErrSecretStoreUnavailable,
-			wantMsg: `ui: secret status "KEY"`,
+			wantMsg: `ui: secret status "LILY_LLM_P"`,
 		},
 		{
 			name: "corrupt profile params",
@@ -422,8 +433,8 @@ func TestProfilesServiceGetProfilesErrors(t *testing.T) {
 
 func TestProfilesServiceCreateProfile(t *testing.T) {
 	backend := newFakeProfilesBackend()
-	backend.statuses["OPENAI_API_KEY"] = ports.SecretStatus{
-		Ref:              "OPENAI_API_KEY",
+	backend.statuses["LILY_DECISION_NEW_PROFILE"] = ports.SecretStatus{
+		Ref:              "LILY_DECISION_NEW_PROFILE",
 		HasSecret:        true,
 		Source:           ports.SecretSourceKeyring,
 		KeyringStored:    true,
@@ -436,19 +447,18 @@ func TestProfilesServiceCreateProfile(t *testing.T) {
 	svc := ui.NewProfilesService(backend)
 
 	created, err := svc.CreateProfile(ui.ProfileInput{
-		ID:        "new-profile",
-		Type:      "decision",
-		Engine:    "decisions",
-		Endpoint:  "https://router.example.com/v1",
-		Model:     "jev-1",
-		SecretRef: "OPENAI_API_KEY",
-		Params:    map[string]any{"confidence_threshold": 0.5},
+		ID:       "new-profile",
+		Type:     "decision",
+		Engine:   "decisions",
+		Endpoint: "https://router.example.com/v1",
+		Model:    "jev-1",
+		Params:   map[string]any{"confidence_threshold": 0.5},
 	})
 	require.NoError(t, err)
 	require.Equal(t, "new-profile", created.ID)
 	require.Equal(t, "decision", created.Type)
 	require.Equal(t, "decisions", created.Engine)
-	require.Equal(t, "OPENAI_API_KEY", created.SecretRef)
+	require.Equal(t, "LILY_DECISION_NEW_PROFILE", created.SecretRef)
 	require.True(t, created.HasSecret)
 	require.Equal(t, "keyring", created.SecretSource)
 	require.True(t, created.KeyringStored)
@@ -461,11 +471,17 @@ func TestProfilesServiceCreateProfile(t *testing.T) {
 	require.Equal(t, engines.EngineDecision, received.Type)
 	require.Equal(t, engines.EngineID("decisions"), received.Engine)
 	require.JSONEq(t, `{"confidence_threshold":0.5}`, string(received.Params))
-	require.Equal(t, 1, backend.statusLog["OPENAI_API_KEY"])
+	require.Equal(t, 1, backend.statusLog["LILY_DECISION_NEW_PROFILE"])
 }
 
-func TestProfilesServiceCreateProfileWithoutSecret(t *testing.T) {
+func TestProfilesServiceCreateProfileKeylessDerivedStatus(t *testing.T) {
 	backend := newFakeProfilesBackend()
+	backend.statuses["LILY_STT_LOCAL"] = ports.SecretStatus{
+		Ref:              "LILY_STT_LOCAL",
+		HasSecret:        false,
+		Source:           ports.SecretSourceNone,
+		KeyringAvailable: true,
+	}
 	svc := ui.NewProfilesService(backend)
 
 	created, err := svc.CreateProfile(ui.ProfileInput{
@@ -474,11 +490,13 @@ func TestProfilesServiceCreateProfileWithoutSecret(t *testing.T) {
 		Engine: "openai",
 	})
 	require.NoError(t, err)
-	require.Empty(t, created.SecretRef)
+	require.Equal(t, "LILY_STT_LOCAL", created.SecretRef)
 	require.False(t, created.HasSecret)
 	require.Equal(t, "none", created.SecretSource)
+	require.True(t, created.KeyringAvailable)
 	require.NotNil(t, created.Params)
 	require.Empty(t, created.Params)
+	require.Equal(t, 1, backend.statusLog["LILY_STT_LOCAL"])
 	require.Zero(t, backend.statusLog[""])
 	require.Empty(t, backend.created[0].Params)
 }
@@ -511,10 +529,9 @@ func TestProfilesServiceCreateProfileErrors(t *testing.T) {
 		backend.statusErr = ports.ErrSecretStoreUnavailable
 		svc := ui.NewProfilesService(backend)
 		_, err := svc.CreateProfile(ui.ProfileInput{
-			ID:        "p",
-			Type:      "llm",
-			Engine:    "openai",
-			SecretRef: "KEY",
+			ID:     "p",
+			Type:   "llm",
+			Engine: "openai",
 		})
 		require.ErrorIs(t, err, ports.ErrSecretStoreUnavailable)
 		require.Contains(t, err.Error(), "ui: secret status")
@@ -523,8 +540,8 @@ func TestProfilesServiceCreateProfileErrors(t *testing.T) {
 
 func TestProfilesServiceUpdateProfile(t *testing.T) {
 	backend := newFakeProfilesBackend()
-	backend.statuses["KEY"] = ports.SecretStatus{
-		Ref:              "KEY",
+	backend.statuses["LILY_LLM_P"] = ports.SecretStatus{
+		Ref:              "LILY_LLM_P",
 		HasSecret:        true,
 		Source:           ports.SecretSourceDotEnv,
 		KeyringAvailable: true,
@@ -532,18 +549,18 @@ func TestProfilesServiceUpdateProfile(t *testing.T) {
 	svc := ui.NewProfilesService(backend)
 
 	updated, err := svc.UpdateProfile(ui.ProfileInput{
-		ID:        "p",
-		Type:      "llm",
-		Engine:    "openai",
-		Endpoint:  "https://updated/v1",
-		Model:     "m2",
-		SecretRef: "KEY",
-		Params:    map[string]any{"language": "en"},
+		ID:       "p",
+		Type:     "llm",
+		Engine:   "openai",
+		Endpoint: "https://updated/v1",
+		Model:    "m2",
+		Params:   map[string]any{"language": "en"},
 	})
 	require.NoError(t, err)
 	require.Equal(t, "p", updated.ID)
 	require.Equal(t, "https://updated/v1", updated.Endpoint)
 	require.Equal(t, "m2", updated.Model)
+	require.Equal(t, "LILY_LLM_P", updated.SecretRef)
 	require.Equal(t, "dotenv", updated.SecretSource)
 	require.Equal(t, map[string]any{"language": "en"}, updated.Params)
 	require.Len(t, backend.updated, 1)

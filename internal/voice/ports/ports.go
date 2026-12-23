@@ -59,6 +59,33 @@ type Synthesizer interface {
 	Close() error
 }
 
+// AudioChunk is one streamed synthesis chunk: mono float32 PCM in [-1,1].
+// SampleRate is the chunk's sample rate; it may be set on each chunk and must
+// stay constant for the whole stream.
+type AudioChunk struct {
+	Samples    []float32
+	SampleRate int
+}
+
+// AudioClipStream delivers synthesized audio chunks in arrival order. Recv
+// returns io.EOF after the last chunk. Recv must return promptly when the
+// context passed to SynthesizeStream is canceled or Close is called: callers
+// rely on this to stop playback for barge-in and Service.Stop. Close is
+// idempotent, cancels the underlying request and unblocks Recv; after Close
+// Recv returns io.EOF, while a stream canceled through its context returns the
+// context error.
+type AudioClipStream interface {
+	Recv() (AudioChunk, error)
+	Close() error
+}
+
+// StreamingSynthesizer is an optional Synthesizer extension that streams audio
+// while it is generated.
+type StreamingSynthesizer interface {
+	Synthesizer
+	SynthesizeStream(ctx context.Context, req SynthesizeRequest) (AudioClipStream, error)
+}
+
 type SynthesizerFactory interface {
 	Build(ctx context.Context, profileID engines.ProfileID) (Synthesizer, error)
 }

@@ -34,15 +34,8 @@ function profileFormKey(editing: EditingState): string {
 }
 
 function SecretBadge({ profile }: { profile: EngineProfile }) {
-  if (profile.secretRef.trim() === "") {
-    return (
-      <span className="rounded-full border px-2 py-0.5 text-xs text-muted-foreground">
-        No key needed
-      </span>
-    );
-  }
   const source = profile.secretSource || "none";
-  const title = `Secret ${profile.secretRef}: ${secretSourceLabel(source)}${
+  const title = `Key ${profile.secretRef}: ${secretSourceLabel(source)}${
     profile.keyringStored ? " (stored in keyring)" : ""
   }`;
   return (
@@ -128,7 +121,7 @@ export function EngineProfilesCard() {
                 <span className="break-all">Endpoint: {profile.endpoint}</span>
               )}
               {profile.model && <span>Model: {profile.model}</span>}
-              {profile.secretRef && <span>Secret ref: {profile.secretRef}</span>}
+              <span className="break-all">Key name: {profile.secretRef}</span>
             </div>
           </div>
 

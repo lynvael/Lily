@@ -13,13 +13,12 @@ import (
 
 func validEngineProfile() engines.Profile {
 	return engines.Profile{
-		ID:        "openai-main",
-		Engine:    "openai",
-		Type:      engines.EngineLLM,
-		Endpoint:  "https://api.example.com/v1",
-		Model:     "model-a",
-		SecretRef: "OPENAI_API_KEY",
-		Params:    json.RawMessage(`{"temperature":0.5}`),
+		ID:       "openai-main",
+		Engine:   "openai",
+		Type:     engines.EngineLLM,
+		Endpoint: "https://api.example.com/v1",
+		Model:    "model-a",
+		Params:   json.RawMessage(`{"temperature":0.5}`),
 	}
 }
 
@@ -33,22 +32,20 @@ func TestNewEngineProfile(t *testing.T) {
 		{
 			name: "trims all text fields and copies params",
 			input: engines.Profile{
-				ID:        "  openai-main  ",
-				Engine:    " openai ",
-				Type:      " llm ",
-				Endpoint:  " https://api.example.com/v1 ",
-				Model:     " model-a ",
-				SecretRef: " OPENAI_API_KEY ",
-				Params:    json.RawMessage(` {"temperature":0.5} `),
+				ID:       "  openai-main  ",
+				Engine:   " openai ",
+				Type:     " llm ",
+				Endpoint: " https://api.example.com/v1 ",
+				Model:    " model-a ",
+				Params:   json.RawMessage(` {"temperature":0.5} `),
 			},
 			want: engines.Profile{
-				ID:        "openai-main",
-				Engine:    "openai",
-				Type:      engines.EngineLLM,
-				Endpoint:  "https://api.example.com/v1",
-				Model:     "model-a",
-				SecretRef: "OPENAI_API_KEY",
-				Params:    json.RawMessage(`{"temperature":0.5}`),
+				ID:       "openai-main",
+				Engine:   "openai",
+				Type:     engines.EngineLLM,
+				Endpoint: "https://api.example.com/v1",
+				Model:    "model-a",
+				Params:   json.RawMessage(`{"temperature":0.5}`),
 			},
 		},
 		{
@@ -91,19 +88,6 @@ func TestNewEngineProfile(t *testing.T) {
 			}(),
 		},
 		{
-			name: "empty secret ref allowed",
-			input: func() engines.Profile {
-				p := validEngineProfile()
-				p.SecretRef = "   "
-				return p
-			}(),
-			want: func() engines.Profile {
-				p := validEngineProfile()
-				p.SecretRef = ""
-				return p
-			}(),
-		},
-		{
 			name: "empty id rejected",
 			input: func() engines.Profile {
 				p := validEngineProfile()
@@ -129,24 +113,6 @@ func TestNewEngineProfile(t *testing.T) {
 				return p
 			}(),
 			wantErr: settingsdomain.ErrInvalidProfile,
-		},
-		{
-			name: "invalid secret ref rejected",
-			input: func() engines.Profile {
-				p := validEngineProfile()
-				p.SecretRef = "1BAD"
-				return p
-			}(),
-			wantErr: settingsdomain.ErrInvalidSecretRef,
-		},
-		{
-			name: "secret ref with dash rejected",
-			input: func() engines.Profile {
-				p := validEngineProfile()
-				p.SecretRef = "OPENAI-KEY"
-				return p
-			}(),
-			wantErr: settingsdomain.ErrInvalidSecretRef,
 		},
 		{
 			name: "params array rejected",
@@ -175,13 +141,7 @@ func TestNewEngineProfile(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, tc.want.ID, got.ID)
-			require.Equal(t, tc.want.Type, got.Type)
-			require.Equal(t, tc.want.Engine, got.Engine)
-			require.Equal(t, tc.want.Endpoint, got.Endpoint)
-			require.Equal(t, tc.want.Model, got.Model)
-			require.Equal(t, tc.want.SecretRef, got.SecretRef)
-			require.JSONEq(t, string(tc.want.Params), string(got.Params))
+			require.Equal(t, tc.want, got)
 		})
 	}
 
@@ -194,6 +154,39 @@ func TestNewEngineProfile(t *testing.T) {
 	})
 }
 
+func TestProfileIDValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		id      engines.ProfileID
+		wantErr bool
+	}{
+		{name: "single char", id: "a"},
+		{name: "alnum dash underscore", id: "OpenAI-main_2"},
+		{name: "trimmed around valid id", id: "  openai-main  "},
+		{name: "max length 64", id: engines.ProfileID("a" + strings.Repeat("b", 63))},
+		{name: "too long 65", id: engines.ProfileID("a" + strings.Repeat("b", 64)), wantErr: true},
+		{name: "empty", id: "", wantErr: true},
+		{name: "whitespace", id: "   ", wantErr: true},
+		{name: "leading dash", id: "-main", wantErr: true},
+		{name: "leading underscore", id: "_main", wantErr: true},
+		{name: "inner space", id: "openai main", wantErr: true},
+		{name: "slash", id: "openai/main", wantErr: true},
+		{name: "dot", id: "openai.main", wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p := validEngineProfile()
+			p.ID = tc.id
+			_, err := settingsdomain.NewEngineProfile(p)
+			if !tc.wantErr {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, settingsdomain.ErrInvalidProfile)
+		})
+	}
+}
+
 func TestValidateEngineProfile(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -202,27 +195,19 @@ func TestValidateEngineProfile(t *testing.T) {
 	}{
 		{name: "valid", profile: validEngineProfile()},
 		{
-			name: "valid 128 char secret ref",
-			profile: func() engines.Profile {
-				p := validEngineProfile()
-				p.SecretRef = "A" + strings.Repeat("b", 127)
-				return p
-			}(),
-		},
-		{
-			name: "129 char secret ref rejected",
-			profile: func() engines.Profile {
-				p := validEngineProfile()
-				p.SecretRef = "A" + strings.Repeat("b", 128)
-				return p
-			}(),
-			wantErr: settingsdomain.ErrInvalidSecretRef,
-		},
-		{
 			name: "empty id rejected",
 			profile: func() engines.Profile {
 				p := validEngineProfile()
 				p.ID = ""
+				return p
+			}(),
+			wantErr: settingsdomain.ErrInvalidProfile,
+		},
+		{
+			name: "invalid id rejected",
+			profile: func() engines.Profile {
+				p := validEngineProfile()
+				p.ID = "bad id"
 				return p
 			}(),
 			wantErr: settingsdomain.ErrInvalidProfile,
@@ -322,6 +307,46 @@ func TestProfileCatalog(t *testing.T) {
 		require.Len(t, catalog.Profiles(), 3)
 	})
 
+	t.Run("derived secret ref collisions rejected on add", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			first string
+			next  string
+		}{
+			{name: "dash vs underscore", first: "foo-bar", next: "foo_bar"},
+			{name: "case variant", first: "Foo", next: "foo"},
+			{name: "case and dash variant", first: "Foo-Bar", next: "foo_bar"},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				catalog := settingsdomain.NewProfileCatalog()
+				_, err := catalog.Add(engines.Profile{
+					ID:     engines.ProfileID(tc.first),
+					Engine: "openai",
+					Type:   engines.EngineLLM,
+				})
+				require.NoError(t, err)
+				_, err = catalog.Add(engines.Profile{
+					ID:     engines.ProfileID(tc.next),
+					Engine: "openai",
+					Type:   engines.EngineLLM,
+				})
+				require.ErrorIs(t, err, settingsdomain.ErrInvalidProfile)
+				require.Contains(t, err.Error(), "secret ref")
+				require.Len(t, catalog.Profiles(), 1)
+			})
+		}
+	})
+
+	t.Run("same derived id in another type does not collide", func(t *testing.T) {
+		catalog := settingsdomain.NewProfileCatalog()
+		_, err := catalog.Add(engines.Profile{ID: "foo-bar", Engine: "openai", Type: engines.EngineLLM})
+		require.NoError(t, err)
+		_, err = catalog.Add(engines.Profile{ID: "foo_bar", Engine: "openai", Type: engines.EngineSTT})
+		require.NoError(t, err)
+		require.Len(t, catalog.Profiles(), 2)
+	})
+
 	t.Run("profiles sorted by type then id and copied", func(t *testing.T) {
 		catalog := settingsdomain.NewProfileCatalog()
 		_, err := catalog.Add(engines.Profile{
@@ -352,24 +377,24 @@ func TestProfileCatalog(t *testing.T) {
 		require.JSONEq(t, `{"a":1}`, string(stored.Params))
 	})
 
-	t.Run("update existing replaces, missing returns not found", func(t *testing.T) {
+	t.Run("update existing replaces without self collision, missing returns not found", func(t *testing.T) {
 		catalog := settingsdomain.NewProfileCatalog()
 		_, err := catalog.Add(validEngineProfile())
 		require.NoError(t, err)
 
 		updated, err := catalog.Update(engines.Profile{
-			ID:        "openai-main",
-			Engine:    "openai",
-			Type:      engines.EngineLLM,
-			Endpoint:  "https://new.example/v1",
-			Model:     "model-b",
-			SecretRef: "NEW_KEY",
+			ID:       "openai-main",
+			Engine:   "openai",
+			Type:     engines.EngineLLM,
+			Endpoint: "https://new.example/v1",
+			Model:    "model-b",
 		})
 		require.NoError(t, err)
 		require.Equal(t, "https://new.example/v1", updated.Endpoint)
 		stored, ok := catalog.Get(engines.EngineLLM, "openai-main")
 		require.True(t, ok)
 		require.Equal(t, engines.EngineID("openai"), stored.Engine)
+		require.Equal(t, "LILY_LLM_OPENAI_MAIN", stored.SecretRef())
 
 		_, err = catalog.Update(engines.Profile{
 			ID:     "missing",
@@ -402,7 +427,7 @@ func TestProfileCatalog(t *testing.T) {
 		require.ErrorIs(t, err, settingsdomain.ErrProfileNotFound)
 	})
 
-	t.Run("restore normalizes and rejects duplicates", func(t *testing.T) {
+	t.Run("restore normalizes and rejects duplicates and collisions", func(t *testing.T) {
 		catalog, err := settingsdomain.RestoreProfileCatalog([]engines.Profile{
 			{
 				ID:       " main ",
@@ -417,6 +442,13 @@ func TestProfileCatalog(t *testing.T) {
 			},
 		})
 		require.ErrorIs(t, err, settingsdomain.ErrDuplicateProfile)
+		require.Empty(t, catalog.Profiles())
+
+		catalog, err = settingsdomain.RestoreProfileCatalog([]engines.Profile{
+			{ID: "foo-bar", Engine: "openai", Type: engines.EngineLLM},
+			{ID: "foo_bar", Engine: "openai", Type: engines.EngineLLM},
+		})
+		require.ErrorIs(t, err, settingsdomain.ErrInvalidProfile)
 		require.Empty(t, catalog.Profiles())
 
 		catalog, err = settingsdomain.RestoreProfileCatalog([]engines.Profile{

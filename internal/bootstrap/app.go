@@ -116,7 +116,7 @@ func Run(ctx context.Context) error {
 	buildDeps := engines.BuildDeps{
 		HTTPClient: &http.Client{},
 		Logger:     logger,
-		Secrets:    secretStore,
+		Secrets:    &engineSecretResolver{store: secretStore},
 	}
 
 	configDir, err := config.DefaultConfigDir()

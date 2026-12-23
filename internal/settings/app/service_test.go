@@ -1537,6 +1537,17 @@ func TestServiceSecrets(t *testing.T) {
 		require.Equal(t, 1, ts.secrets.statusCalls)
 	})
 
+	t.Run("derived refs accepted", func(t *testing.T) {
+		ts := newTestService(t)
+		status, err := ts.svc.SetSecret(ctx, "LILY_LLM_OPENAI_MAIN", "sk-secret")
+		require.NoError(t, err)
+		require.Equal(t, "LILY_LLM_OPENAI_MAIN", status.Ref)
+		require.True(t, status.HasSecret)
+		status, err = ts.svc.ClearSecret(ctx, "LILY_TTS_OMNIVOICE_LOCAL")
+		require.NoError(t, err)
+		require.False(t, status.HasSecret)
+	})
+
 	t.Run("set empty ref rejected", func(t *testing.T) {
 		ts := newTestService(t)
 		_, err := ts.svc.SetSecret(ctx, "  ", "sk-secret")

@@ -965,12 +965,14 @@ func (t *fakeTranscriber) Close() error {
 // ---- TTS ----
 
 type fakeTTSFactory struct {
-	mu       sync.Mutex
-	buildErr error
-	synthFn  func(ctx context.Context, req ports.SynthesizeRequest) (ports.AudioClip, error)
-	buildIDs []engines.ProfileID
-	requests []ports.SynthesizeRequest
-	closes   int
+	mu        sync.Mutex
+	buildErr  error
+	synthFn   func(ctx context.Context, req ports.SynthesizeRequest) (ports.AudioClip, error)
+	streaming bool
+	streamFn  func(ctx context.Context, req ports.SynthesizeRequest) (ports.AudioClipStream, error)
+	buildIDs  []engines.ProfileID
+	requests  []ports.SynthesizeRequest
+	closes    int
 }
 
 func newFakeTTSFactory() *fakeTTSFactory {
@@ -989,12 +991,24 @@ func (f *fakeTTSFactory) setBuildErr(err error) {
 	f.buildErr = err
 }
 
+func (f *fakeTTSFactory) enableStreaming(
+	fn func(ctx context.Context, req ports.SynthesizeRequest) (ports.AudioClipStream, error),
+) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.streaming = true
+	f.streamFn = fn
+}
+
 func (f *fakeTTSFactory) Build(_ context.Context, profileID engines.ProfileID) (ports.Synthesizer, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.buildIDs = append(f.buildIDs, profileID)
 	if f.buildErr != nil {
 		return nil, f.buildErr
+	}
+	if f.streaming {
+		return &fakeStreamingSynthesizer{factory: f}, nil
 	}
 	return &fakeSynthesizer{factory: f}, nil
 }
@@ -1048,6 +1062,102 @@ func (s *fakeSynthesizer) Close() error {
 	defer s.factory.mu.Unlock()
 	s.factory.closes++
 	return nil
+}
+
+type fakeStreamingSynthesizer struct {
+	factory *fakeTTSFactory
+	closed  atomic.Bool
+}
+
+func (s *fakeStreamingSynthesizer) record(req ports.SynthesizeRequest) func(context.Context, ports.SynthesizeRequest) (ports.AudioClipStream, error) {
+	s.factory.mu.Lock()
+	defer s.factory.mu.Unlock()
+	s.factory.requests = append(s.factory.requests, req)
+	return s.factory.streamFn
+}
+
+func (s *fakeStreamingSynthesizer) Synthesize(ctx context.Context, req ports.SynthesizeRequest) (ports.AudioClip, error) {
+	if err := ctx.Err(); err != nil {
+		return ports.AudioClip{}, err
+	}
+	s.factory.mu.Lock()
+	s.factory.requests = append(s.factory.requests, req)
+	fn := s.factory.synthFn
+	s.factory.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, req)
+	}
+	return ports.AudioClip{Samples: []float32{0.25, -0.25}, SampleRate: 24000, Channels: 1}, nil
+}
+
+func (s *fakeStreamingSynthesizer) SynthesizeStream(
+	ctx context.Context,
+	req ports.SynthesizeRequest,
+) (ports.AudioClipStream, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	fn := s.record(req)
+	if fn != nil {
+		return fn(ctx, req)
+	}
+	return &fakeClipStream{chunks: []ports.AudioChunk{{
+		Samples:    []float32{0.25, -0.25},
+		SampleRate: 24000,
+	}}}, nil
+}
+
+func (s *fakeStreamingSynthesizer) Close() error {
+	if s.closed.Swap(true) {
+		return nil
+	}
+	s.factory.mu.Lock()
+	defer s.factory.mu.Unlock()
+	s.factory.closes++
+	return nil
+}
+
+type fakeClipStream struct {
+	mu       sync.Mutex
+	chunks   []ports.AudioChunk
+	index    int
+	recvFn   func() (ports.AudioChunk, error)
+	closeFn  func()
+	closeErr error
+	closes   int
+}
+
+func (s *fakeClipStream) Recv() (ports.AudioChunk, error) {
+	s.mu.Lock()
+	if s.index < len(s.chunks) {
+		chunk := s.chunks[s.index]
+		s.index++
+		s.mu.Unlock()
+		return chunk, nil
+	}
+	fn := s.recvFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn()
+	}
+	return ports.AudioChunk{}, io.EOF
+}
+
+func (s *fakeClipStream) Close() error {
+	s.mu.Lock()
+	s.closes++
+	closeFn := s.closeFn
+	s.mu.Unlock()
+	if closeFn != nil {
+		closeFn()
+	}
+	return s.closeErr
+}
+
+func (s *fakeClipStream) closeCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closes
 }
 
 // ---- playback ----

@@ -65,7 +65,7 @@ Key facts about events (from OpenAPI/the client guide):
 - The official docs mention `OPENCODE_PASSWORD` and the pairing flow: `POST /api/pair` → `{code, expires_in}`; `GET /auth/connect/{code}` for a JSON request returns `{token}`, which is used as the password. The client example sends the header `authorization: Bearer <token>`.
 - The claudian reference for a **self-launched** server confirms: `OPENCODE_PASSWORD` + `Authorization: Basic base64("opencode:"+password)` and `location[directory]` in the query (see the section above). For an **external** server, Lily's exact scheme (Bearer pairing token vs Basic with login `opencode`, behavior on `401`) is not officially fixed unambiguously — **verify before implementation** and cover with a contract test.
 - In OpenCode 2.x, a shared background service runs by default (`opencode serve --service`, `--server http://localhost:4096`); without `OPENCODE_PASSWORD` the password is generated on each start.
-- Lily is planned not to start or stop the OpenCode server: the user sets `endpoint` and `secret_ref` in the future integration settings. Bind the server only to localhost; do not publish it externally. The session/directory path (`location`) is set by the integration setting.
+- Lily is planned not to start or stop the OpenCode server: the user sets `endpoint` in the future integration settings; the password secret reference is an integration setting (distinct from engine profiles, whose profile secret refs are derived `LILY_<TYPE>_<ID>`). Bind the server only to localhost; do not publish it externally. The session/directory path (`location`) is set by the integration setting.
 
 ## Mapping to the domain (future app tool/subagent)
 

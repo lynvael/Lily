@@ -138,6 +138,7 @@ export interface EngineProfile {
   engine: string;
   endpoint: string;
   model: string;
+  /** Derived read-only key name: LILY_<TYPE>_<ID>. */
   secretRef: string;
   hasSecret: boolean;
   /** Effective source: "env" | "keyring" | "dotenv" | "none". */
@@ -153,7 +154,6 @@ export interface ProfileInput {
   engine: string;
   endpoint: string;
   model: string;
-  secretRef: string;
   params: Record<string, unknown>;
 }
 

@@ -33,6 +33,16 @@ func DecisionDescriptor() engines.Descriptor {
 				Max:     floatPtr(1),
 				Step:    floatPtr(0.05),
 			},
+			{
+				Key:     "context_window",
+				Label:   "Context window",
+				Help:    "Decision model context window in tokens; the arbiter trims its state to fit (default 16384).",
+				Kind:    engines.ParamInteger,
+				Default: 16384,
+				Min:     floatPtr(1024),
+				Max:     floatPtr(131072),
+				Step:    floatPtr(1024),
+			},
 		},
 	}
 }

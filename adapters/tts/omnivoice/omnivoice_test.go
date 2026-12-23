@@ -2,12 +2,14 @@ package omnivoice_test
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -59,6 +61,19 @@ func fixtureWAV(t *testing.T) []byte {
 	return wav
 }
 
+func fixturePCM() []byte {
+	data := make([]byte, len(fixtureSamples)*2)
+	for i, sample := range fixtureSamples {
+		value := int16(math.Round(float64(sample) * 32768))
+		binary.LittleEndian.PutUint16(data[2*i:], uint16(value))
+	}
+	return data
+}
+
+func wavParams() omnivoice.Params {
+	return omnivoice.Params{ResponseFormat: "wav"}
+}
+
 func assertFixtureClip(t *testing.T, clip ports.AudioClip) {
 	t.Helper()
 	require.Equal(t, responseSampleRate, clip.SampleRate)
@@ -81,10 +96,11 @@ func TestTTSDescriptor(t *testing.T) {
 	require.Equal(t, engines.EngineTTS, desc.Type)
 	require.NotEmpty(t, desc.DisplayName)
 	require.NotEmpty(t, desc.Description)
-	require.False(t, desc.Capabilities.Streaming)
+	require.True(t, desc.Capabilities.Streaming)
 	require.Equal(t, []string{"ru"}, desc.Capabilities.Languages)
 	require.Equal(t, []string{}, desc.Capabilities.Voices)
-	require.Equal(t, []string{"wav"}, desc.Capabilities.Formats)
+	require.Equal(t, []string{"pcm", "wav"}, desc.Capabilities.Formats)
+	require.Equal(t, []int{24000}, desc.Capabilities.SampleRates)
 	require.Equal(t, []string{
 		"[laughter]",
 		"[sigh]",
@@ -125,9 +141,12 @@ func TestNewValidation(t *testing.T) {
 			cfg:  omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{ResponseFormat: " WAV "}},
 		},
 		{
-			name:    "pcm response format unsupported",
-			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{ResponseFormat: "pcm"}},
-			wantErr: ports.ErrUnsupportedCapability,
+			name: "pcm response format valid",
+			cfg:  omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{ResponseFormat: "pcm"}},
+		},
+		{
+			name: "uppercase pcm response format",
+			cfg:  omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{ResponseFormat: " PCM "}},
 		},
 		{
 			name:    "mp3 response format unsupported",
@@ -157,6 +176,44 @@ func TestNewValidation(t *testing.T) {
 		{
 			name: "max duration accepted",
 			cfg:  omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Duration: ptr(300.0)}},
+		},
+		{
+			name: "speed minimum accepted",
+			cfg:  omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Speed: ptr(0.25)}},
+		},
+		{
+			name: "speed maximum accepted",
+			cfg:  omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Speed: ptr(4.0)}},
+		},
+		{
+			name:    "speed below minimum rejected",
+			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Speed: ptr(0.24)}},
+			wantErr: ports.ErrInvalidRequest,
+		},
+		{
+			name:    "speed above maximum rejected",
+			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Speed: ptr(4.1)}},
+			wantErr: ports.ErrInvalidRequest,
+		},
+		{
+			name:    "speed zero rejected",
+			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Speed: ptr(0.0)}},
+			wantErr: ports.ErrInvalidRequest,
+		},
+		{
+			name:    "speed nan rejected",
+			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Speed: ptr(math.NaN())}},
+			wantErr: ports.ErrInvalidRequest,
+		},
+		{
+			name:    "speed positive infinity rejected",
+			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Speed: ptr(math.Inf(1))}},
+			wantErr: ports.ErrInvalidRequest,
+		},
+		{
+			name:    "speed negative infinity rejected",
+			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Speed: ptr(math.Inf(-1))}},
+			wantErr: ports.ErrInvalidRequest,
 		},
 	}
 	for _, tc := range tests {
@@ -287,6 +344,18 @@ func TestSynthesizeRequest(t *testing.T) {
 			wantInstr:    "mita",
 			wantFormat:   "wav",
 		},
+		{
+			name: "explicit pcm format",
+			params: omnivoice.Params{
+				ResponseFormat: "pcm",
+			},
+			text:         "Hello",
+			wantPath:     "/v1/audio/speech",
+			wantLanguage: "ru",
+			wantVoice:    "mita",
+			wantInstr:    "mita",
+			wantFormat:   "pcm",
+		},
 	}
 
 	for _, tc := range tests {
@@ -294,6 +363,7 @@ func TestSynthesizeRequest(t *testing.T) {
 			t.Parallel()
 
 			captured := make(chan capturedTTS, 1)
+			pcmBody := fixturePCM()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				cr, err := captureTTSRequest(r)
 				if err != nil {
@@ -302,15 +372,24 @@ func TestSynthesizeRequest(t *testing.T) {
 					return
 				}
 				captured <- cr
+				if tc.wantFormat == "pcm" {
+					w.Header().Set("Content-Type", "audio/pcm")
+					_, _ = w.Write(pcmBody)
+					return
+				}
 				w.Header().Set("Content-Type", "audio/wav")
 				_, _ = w.Write(wav)
 			}))
 			t.Cleanup(server.Close)
 
+			params := tc.params
+			if params.ResponseFormat == "" {
+				params.ResponseFormat = tc.wantFormat
+			}
 			synth, err := omnivoice.New(omnivoice.Config{
 				Endpoint: server.URL + tc.endpointSuffix,
 				Secret:   tc.secret,
-				Params:   tc.params,
+				Params:   params,
 			})
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = synth.Close() })
@@ -329,7 +408,11 @@ func TestSynthesizeRequest(t *testing.T) {
 			require.Equal(t, tc.wantPath, cr.path)
 			require.Equal(t, tc.wantAuth, cr.auth)
 			require.Equal(t, "application/json", cr.contentType)
-			require.Equal(t, "audio/wav", cr.accept)
+			wantAccept := "audio/wav"
+			if tc.wantFormat == "pcm" {
+				wantAccept = "audio/pcm"
+			}
+			require.Equal(t, wantAccept, cr.accept)
 
 			require.Equal(t, tc.text, cr.body["input"])
 			require.Equal(t, tc.wantLanguage, cr.body["language"])
@@ -363,7 +446,7 @@ func TestSynthesizeDefaultsOmitSamplerFields(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	synth, err := omnivoice.New(omnivoice.Config{Endpoint: server.URL})
+	synth, err := omnivoice.New(omnivoice.Config{Endpoint: server.URL, Params: wavParams()})
 	require.NoError(t, err)
 
 	_, err = synth.Synthesize(context.Background(), ports.SynthesizeRequest{Text: "Hello"})
@@ -372,6 +455,7 @@ func TestSynthesizeDefaultsOmitSamplerFields(t *testing.T) {
 	cr := <-captured
 	for _, key := range []string{
 		"seed",
+		"speed",
 		"duration",
 		"num_step",
 		"steps",
@@ -446,9 +530,11 @@ func TestSynthesizeProfileParams(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 
+			params := tc.params
+			params.ResponseFormat = "wav"
 			synth, err := omnivoice.New(omnivoice.Config{
 				Endpoint: server.URL,
-				Params:   tc.params,
+				Params:   params,
 			})
 			require.NoError(t, err)
 
@@ -551,7 +637,7 @@ func TestSynthesizeInvalidWAV(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 
-			synth, err := omnivoice.New(omnivoice.Config{Endpoint: server.URL})
+			synth, err := omnivoice.New(omnivoice.Config{Endpoint: server.URL, Params: wavParams()})
 			require.NoError(t, err)
 
 			_, err = synth.Synthesize(context.Background(), ports.SynthesizeRequest{Text: "Hello"})
@@ -725,7 +811,7 @@ func TestFactoryRegistryBuild(t *testing.T) {
 			Endpoint: server.URL,
 			Model:    "",
 			Params: json.RawMessage(
-				`{"instructions":"mita","language":"ru","voice":"mita","response_format":"wav","unknown_field":1}`,
+				`{"instructions":"mita","language":"ru","voice":"mita","response_format":"wav","speed":1.25,"unknown_field":1}`,
 			),
 		}
 		synth, err := registry.Build(context.Background(), profile, engines.BuildDeps{
@@ -746,6 +832,7 @@ func TestFactoryRegistryBuild(t *testing.T) {
 		require.Equal(t, "ru", cr.body["language"])
 		require.Equal(t, "mita", cr.body["voice"])
 		require.Equal(t, "wav", cr.body["response_format"])
+		require.Equal(t, 1.25, cr.body["speed"])
 		require.NotContains(t, cr.body, "model")
 	})
 
@@ -764,13 +851,13 @@ func TestFactoryRegistryBuild(t *testing.T) {
 			wantErr: ports.ErrInvalidRequest,
 		},
 		{
-			name: "pcm response format rejected",
+			name: "mp3 response format rejected",
 			profile: engines.Profile{
 				ID:       "omnivoice-local",
 				Engine:   omnivoice.EngineID,
 				Type:     engines.EngineTTS,
 				Endpoint: "http://example.test",
-				Params:   json.RawMessage(`{"response_format":"pcm"}`),
+				Params:   json.RawMessage(`{"response_format":"mp3"}`),
 			},
 			wantErr: ports.ErrUnsupportedCapability,
 		},
@@ -832,7 +919,7 @@ func TestWithTimeoutPreservesHTTPClient(t *testing.T) {
 	base.CheckRedirect = func(*http.Request, []*http.Request) error { return nil }
 
 	synth, err := omnivoice.New(
-		omnivoice.Config{Endpoint: server.URL},
+		omnivoice.Config{Endpoint: server.URL, Params: wavParams()},
 		omnivoice.WithHTTPClient(base),
 		omnivoice.WithTimeout(3*time.Second),
 	)
@@ -855,7 +942,7 @@ func TestWithTimeoutAndNilHTTPClient(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	synth, err := omnivoice.New(
-		omnivoice.Config{Endpoint: server.URL},
+		omnivoice.Config{Endpoint: server.URL, Params: wavParams()},
 		omnivoice.WithHTTPClient(nil),
 		omnivoice.WithTimeout(3*time.Second),
 	)
@@ -874,4 +961,514 @@ func (t *headerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	clone := req.Clone(req.Context())
 	clone.Header.Set("X-Test-Transport", "preserved")
 	return t.base.RoundTrip(clone)
+}
+
+func TestSynthesizeSpeedPrecedence(t *testing.T) {
+	t.Parallel()
+
+	pcm := fixturePCM()
+	tests := []struct {
+		name      string
+		params    omnivoice.Params
+		reqSpeed  float64
+		wantSpeed any
+	}{
+		{
+			name: "omitted when neither profile nor request sets speed",
+		},
+		{
+			name:      "profile speed used when request speed unset",
+			params:    omnivoice.Params{Speed: ptr(1.5)},
+			wantSpeed: 1.5,
+		},
+		{
+			name:      "request speed overrides profile speed",
+			params:    omnivoice.Params{Speed: ptr(1.5)},
+			reqSpeed:  2.25,
+			wantSpeed: 2.25,
+		},
+		{
+			name:      "request minimum overrides profile maximum",
+			params:    omnivoice.Params{Speed: ptr(4.0)},
+			reqSpeed:  0.25,
+			wantSpeed: 0.25,
+		},
+		{
+			name:      "request maximum overrides profile minimum",
+			params:    omnivoice.Params{Speed: ptr(0.25)},
+			reqSpeed:  4.0,
+			wantSpeed: 4.0,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			captured := make(chan capturedTTS, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				cr, err := captureTTSRequest(r)
+				if err != nil {
+					t.Errorf("capture request: %v", err)
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				captured <- cr
+				_, _ = w.Write(pcm)
+			}))
+			t.Cleanup(server.Close)
+
+			synth, err := omnivoice.New(omnivoice.Config{
+				Endpoint: server.URL,
+				Params:   tc.params,
+			})
+			require.NoError(t, err)
+
+			clip, err := synth.Synthesize(context.Background(), ports.SynthesizeRequest{
+				Text:  "Hello",
+				Speed: tc.reqSpeed,
+			})
+			require.NoError(t, err)
+			assertFixtureClip(t, clip)
+
+			cr := <-captured
+			require.Equal(t, "pcm", cr.body["response_format"])
+			require.Equal(t, "audio/pcm", cr.accept)
+			if tc.wantSpeed == nil {
+				require.NotContains(t, cr.body, "speed")
+				return
+			}
+			require.Equal(t, tc.wantSpeed, cr.body["speed"])
+		})
+	}
+}
+
+func encodePCMSamples(samples []float32) []byte {
+	data := make([]byte, len(samples)*2)
+	for i, sample := range samples {
+		value := int16(math.Round(float64(sample) * 32768))
+		binary.LittleEndian.PutUint16(data[2*i:], uint16(value))
+	}
+	return data
+}
+
+type streamRecvResult struct {
+	chunk ports.AudioChunk
+	err   error
+}
+
+func recvChunk(t *testing.T, stream ports.AudioClipStream) (ports.AudioChunk, error) {
+	t.Helper()
+	done := make(chan streamRecvResult, 1)
+	go func() {
+		chunk, err := stream.Recv()
+		done <- streamRecvResult{chunk: chunk, err: err}
+	}()
+	select {
+	case res := <-done:
+		return res.chunk, res.err
+	case <-time.After(2 * time.Second):
+		t.Fatal("Recv blocked")
+		return ports.AudioChunk{}, nil
+	}
+}
+
+func TestSynthesizeStreamPCMIncremental(t *testing.T) {
+	t.Parallel()
+
+	firstPCM := encodePCMSamples([]float32{0.5, -0.5})
+	secondPCM := encodePCMSamples([]float32{0.25, 0})
+	allowSecond := make(chan struct{})
+	var allowOnce sync.Once
+	allow := func() { allowOnce.Do(func() { close(allowSecond) }) }
+	t.Cleanup(allow)
+
+	captured := make(chan capturedTTS, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cr, err := captureTTSRequest(r)
+		if err != nil {
+			t.Errorf("capture request: %v", err)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		captured <- cr
+		w.Header().Set("Content-Type", "audio/pcm")
+		w.WriteHeader(http.StatusOK)
+		flusher := w.(http.Flusher)
+		_, _ = w.Write(firstPCM)
+		flusher.Flush()
+		select {
+		case <-allowSecond:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = w.Write(secondPCM)
+		flusher.Flush()
+	}))
+	t.Cleanup(server.Close)
+
+	synth, err := omnivoice.New(omnivoice.Config{
+		Endpoint: server.URL,
+		Secret:   "stream-secret",
+		Params: omnivoice.Params{
+			ResponseFormat: "pcm",
+			Voice:          "profile-voice",
+			Speed:          ptr(1.5),
+		},
+	})
+	require.NoError(t, err)
+	streamingSynth, ok := ports.Synthesizer(synth).(ports.StreamingSynthesizer)
+	require.True(t, ok)
+
+	stream, err := streamingSynth.SynthesizeStream(context.Background(), ports.SynthesizeRequest{
+		Text:  "Hello",
+		Voice: "request-voice",
+		Speed: 2.0,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = stream.Close() })
+
+	first, err := recvChunk(t, stream)
+	require.NoError(t, err)
+	require.Equal(t, []float32{0.5, -0.5}, first.Samples)
+	require.Equal(t, 24000, first.SampleRate)
+
+	cr := <-captured
+	require.Equal(t, http.MethodPost, cr.method)
+	require.Equal(t, "/v1/audio/speech", cr.path)
+	require.Equal(t, "audio/pcm", cr.accept)
+	require.Equal(t, "Bearer stream-secret", cr.auth)
+	require.Equal(t, "Hello", cr.body["input"])
+	require.Equal(t, "pcm", cr.body["response_format"])
+	require.Equal(t, "request-voice", cr.body["voice"])
+	require.Equal(t, 2.0, cr.body["speed"])
+	require.Equal(t, "ru", cr.body["language"])
+
+	allow()
+	second, err := recvChunk(t, stream)
+	require.NoError(t, err)
+	require.Equal(t, []float32{0.25, 0}, second.Samples)
+	require.Equal(t, 24000, second.SampleRate)
+
+	_, err = recvChunk(t, stream)
+	require.ErrorIs(t, err, io.EOF)
+	require.NoError(t, stream.Close())
+}
+
+func TestSynthesizeStreamPCMOddBytesAcrossReads(t *testing.T) {
+	t.Parallel()
+
+	data := encodePCMSamples([]float32{0.5, -0.5, 0.25})
+	require.Len(t, data, 6)
+	allowSecond := make(chan struct{})
+	var allowOnce sync.Once
+	allow := func() { allowOnce.Do(func() { close(allowSecond) }) }
+	t.Cleanup(allow)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		flusher := w.(http.Flusher)
+		_, _ = w.Write(data[:3])
+		flusher.Flush()
+		select {
+		case <-allowSecond:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = w.Write(data[3:])
+		flusher.Flush()
+	}))
+	t.Cleanup(server.Close)
+
+	synth, err := omnivoice.New(omnivoice.Config{Endpoint: server.URL})
+	require.NoError(t, err)
+	stream, err := synth.SynthesizeStream(
+		context.Background(),
+		ports.SynthesizeRequest{Text: "Hello"},
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = stream.Close() })
+
+	first, err := recvChunk(t, stream)
+	require.NoError(t, err)
+	require.Equal(t, []float32{0.5}, first.Samples)
+
+	allow()
+	second, err := recvChunk(t, stream)
+	require.NoError(t, err)
+	require.Equal(t, []float32{-0.5, 0.25}, second.Samples)
+
+	_, err = recvChunk(t, stream)
+	require.ErrorIs(t, err, io.EOF)
+}
+
+func TestSynthesizeStreamPCMTrailingOddByte(t *testing.T) {
+	t.Parallel()
+
+	allowTail := make(chan struct{})
+	var allowOnce sync.Once
+	allow := func() { allowOnce.Do(func() { close(allowTail) }) }
+	t.Cleanup(allow)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(encodePCMSamples([]float32{0.5}))
+		w.(http.Flusher).Flush()
+		select {
+		case <-allowTail:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = w.Write([]byte{0x7f})
+		w.(http.Flusher).Flush()
+	}))
+	t.Cleanup(server.Close)
+
+	synth, err := omnivoice.New(omnivoice.Config{Endpoint: server.URL})
+	require.NoError(t, err)
+	stream, err := synth.SynthesizeStream(
+		context.Background(),
+		ports.SynthesizeRequest{Text: "Hello"},
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = stream.Close() })
+
+	first, err := recvChunk(t, stream)
+	require.NoError(t, err)
+	require.Equal(t, []float32{0.5}, first.Samples)
+
+	allow()
+	_, err = recvChunk(t, stream)
+	require.ErrorIs(t, err, ports.ErrProviderUnavailable)
+	require.Contains(t, err.Error(), "odd pcm")
+}
+
+func TestSynthesizeStreamPCMCloseCancelsRequest(t *testing.T) {
+	t.Parallel()
+
+	chunk := encodePCMSamples([]float32{0.5, -0.5})
+	serverCanceled := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(chunk)
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+			close(serverCanceled)
+		case <-release:
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	synth, err := omnivoice.New(omnivoice.Config{Endpoint: server.URL})
+	require.NoError(t, err)
+	stream, err := synth.SynthesizeStream(
+		context.Background(),
+		ports.SynthesizeRequest{Text: "Hello"},
+	)
+	require.NoError(t, err)
+
+	first, err := recvChunk(t, stream)
+	require.NoError(t, err)
+	require.Equal(t, []float32{0.5, -0.5}, first.Samples)
+
+	blocked := make(chan streamRecvResult, 1)
+	go func() {
+		c, e := stream.Recv()
+		blocked <- streamRecvResult{chunk: c, err: e}
+	}()
+	time.Sleep(20 * time.Millisecond)
+	require.NoError(t, stream.Close())
+	require.NoError(t, stream.Close())
+
+	select {
+	case res := <-blocked:
+		require.ErrorIs(t, res.err, io.EOF)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Recv did not unblock after Close")
+	}
+	select {
+	case <-serverCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server request was not canceled")
+	}
+	unblock()
+}
+
+func TestSynthesizeStreamPCMContextCancel(t *testing.T) {
+	t.Parallel()
+
+	chunk := encodePCMSamples([]float32{0.25})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(chunk)
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	synth, err := omnivoice.New(omnivoice.Config{Endpoint: server.URL})
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	stream, err := synth.SynthesizeStream(
+		ctx,
+		ports.SynthesizeRequest{Text: "Hello"},
+	)
+	require.NoError(t, err)
+
+	first, err := recvChunk(t, stream)
+	require.NoError(t, err)
+	require.Equal(t, []float32{0.25}, first.Samples)
+
+	cancel()
+	_, err = recvChunk(t, stream)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotErrorIs(t, err, ports.ErrProviderUnavailable)
+	require.NoError(t, stream.Close())
+	unblock()
+}
+
+func TestSynthesizeStreamStatusErrors(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		status  int
+		wantErr error
+	}{
+		{name: "unauthorized", status: http.StatusUnauthorized, wantErr: ports.ErrProviderUnauthorized},
+		{name: "rate limited", status: http.StatusTooManyRequests, wantErr: ports.ErrRateLimited},
+		{name: "server error", status: http.StatusInternalServerError, wantErr: ports.ErrProviderUnavailable},
+		{name: "bad request", status: http.StatusBadRequest, wantErr: ports.ErrInvalidRequest},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, `{"error":"stream error"}`)
+			}))
+			t.Cleanup(server.Close)
+
+			synth, err := omnivoice.New(omnivoice.Config{Endpoint: server.URL})
+			require.NoError(t, err)
+			stream, err := synth.SynthesizeStream(
+				context.Background(),
+				ports.SynthesizeRequest{Text: "Hello"},
+			)
+			require.Nil(t, stream)
+			require.ErrorIs(t, err, tc.wantErr)
+		})
+	}
+}
+
+func TestSynthesizeStreamWAVSingleChunk(t *testing.T) {
+	t.Parallel()
+
+	wav := fixtureWAV(t)
+	captured := make(chan capturedTTS, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cr, err := captureTTSRequest(r)
+		if err != nil {
+			t.Errorf("capture request: %v", err)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		captured <- cr
+		w.Header().Set("Content-Type", "audio/wav")
+		_, _ = w.Write(wav)
+	}))
+	t.Cleanup(server.Close)
+
+	synth, err := omnivoice.New(omnivoice.Config{Endpoint: server.URL, Params: wavParams()})
+	require.NoError(t, err)
+	stream, err := synth.SynthesizeStream(
+		context.Background(),
+		ports.SynthesizeRequest{Text: "Hello"},
+	)
+	require.NoError(t, err)
+
+	chunk, err := recvChunk(t, stream)
+	require.NoError(t, err)
+	assertFixtureClip(t, ports.AudioClip{
+		Samples:    chunk.Samples,
+		SampleRate: chunk.SampleRate,
+		Channels:   1,
+	})
+	_, err = recvChunk(t, stream)
+	require.ErrorIs(t, err, io.EOF)
+	require.NoError(t, stream.Close())
+	require.NoError(t, stream.Close())
+
+	cr := <-captured
+	require.Equal(t, "audio/wav", cr.accept)
+	require.Equal(t, "wav", cr.body["response_format"])
+}
+
+func TestSynthesizePCMOneShot(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		params omnivoice.Params
+	}{
+		{name: "default format is pcm"},
+		{name: "explicit pcm", params: omnivoice.Params{ResponseFormat: "pcm"}},
+		{name: "uppercase pcm", params: omnivoice.Params{ResponseFormat: " PCM "}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			captured := make(chan capturedTTS, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				cr, err := captureTTSRequest(r)
+				if err != nil {
+					t.Errorf("capture request: %v", err)
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				captured <- cr
+				w.Header().Set("Content-Type", "audio/pcm")
+				_, _ = w.Write(fixturePCM())
+			}))
+			t.Cleanup(server.Close)
+
+			synth, err := omnivoice.New(omnivoice.Config{Endpoint: server.URL, Params: tc.params})
+			require.NoError(t, err)
+			clip, err := synth.Synthesize(context.Background(), ports.SynthesizeRequest{Text: "Hello"})
+			require.NoError(t, err)
+			assertFixtureClip(t, clip)
+			require.Equal(t, 1, clip.Channels)
+
+			cr := <-captured
+			require.Equal(t, "pcm", cr.body["response_format"])
+			require.Equal(t, "audio/pcm", cr.accept)
+		})
+	}
+}
+
+func TestSynthesizePCMOneShotOddPayload(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte{0x01, 0x02, 0x03})
+	}))
+	t.Cleanup(server.Close)
+
+	synth, err := omnivoice.New(omnivoice.Config{Endpoint: server.URL})
+	require.NoError(t, err)
+	_, err = synth.Synthesize(context.Background(), ports.SynthesizeRequest{Text: "Hello"})
+	require.ErrorIs(t, err, ports.ErrProviderUnavailable)
+	require.Contains(t, err.Error(), "odd pcm")
 }

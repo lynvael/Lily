@@ -12,13 +12,12 @@ import (
 
 func validSTTProfile() engines.Profile {
 	return engines.Profile{
-		ID:        "openai-stt",
-		Engine:    openai.EngineID,
-		Type:      engines.EngineSTT,
-		Endpoint:  "https://api.openai.com/v1",
-		Model:     "whisper-test",
-		SecretRef: "OPENAI_API_KEY",
-		Params:    json.RawMessage(`{"language":""}`),
+		ID:       "openai-stt",
+		Engine:   openai.EngineID,
+		Type:     engines.EngineSTT,
+		Endpoint: "https://api.openai.com/v1",
+		Model:    "whisper-test",
+		Params:   json.RawMessage(`{"language":""}`),
 	}
 }
 

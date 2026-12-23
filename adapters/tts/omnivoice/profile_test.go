@@ -24,7 +24,7 @@ func validOmnivoiceProfile() engines.Profile {
 
 func TestOmnivoiceDescriptorSchema(t *testing.T) {
 	desc := omnivoice.TTSDescriptor()
-	require.Len(t, desc.Params, 13)
+	require.Len(t, desc.Params, 14)
 
 	byKey := map[string]engines.ParamSpec{}
 	for _, spec := range desc.Params {
@@ -32,8 +32,17 @@ func TestOmnivoiceDescriptorSchema(t *testing.T) {
 	}
 	require.Equal(t, "mita", byKey["instructions"].Default)
 	require.Equal(t, "ru", byKey["language"].Default)
-	require.Equal(t, "wav", byKey["response_format"].Default)
+	require.Equal(t, "pcm", byKey["response_format"].Default)
 	require.Equal(t, engines.ParamEnum, byKey["response_format"].Kind)
+	require.Equal(
+		t,
+		"PCM streams audio while it is generated, WAV returns a one-shot file; fork default is pcm",
+		byKey["response_format"].Help,
+	)
+	require.Equal(t, []engines.ParamOption{
+		{Value: "pcm", Label: "PCM"},
+		{Value: "wav", Label: "WAV"},
+	}, byKey["response_format"].Enum)
 	require.Equal(t, "mita", byKey["voice"].Default)
 	require.Equal(t, engines.ParamInteger, byKey["seed"].Kind)
 	require.Equal(t, engines.ParamInteger, byKey["num_step"].Kind)
@@ -44,6 +53,18 @@ func TestOmnivoiceDescriptorSchema(t *testing.T) {
 	require.Equal(t, engines.ParamNumber, byKey["chunk_duration"].Kind)
 	require.Equal(t, engines.ParamNumber, byKey["chunk_threshold"].Kind)
 	require.Equal(t, engines.ParamNumber, byKey["duration"].Kind)
+	speed := byKey["speed"]
+	require.Equal(t, "Speed", speed.Label)
+	require.Equal(t, "Speech speed multiplier (0.25\u20134.0); server default when unset; duration overrides speed on the server.", speed.Help)
+	require.Equal(t, engines.ParamNumber, speed.Kind)
+	require.False(t, speed.Required)
+	require.Nil(t, speed.Default)
+	require.NotNil(t, speed.Min)
+	require.Equal(t, 0.25, *speed.Min)
+	require.NotNil(t, speed.Max)
+	require.Equal(t, 4.0, *speed.Max)
+	require.NotNil(t, speed.Step)
+	require.Equal(t, 0.05, *speed.Step)
 	_, hasSteps := byKey["steps"]
 	require.False(t, hasSteps)
 }
@@ -80,6 +101,7 @@ func TestValidateProfile(t *testing.T) {
 					"preprocess_prompt":false,
 					"chunk_duration":12.5,
 					"chunk_threshold":0.7,
+					"speed":1.5,
 					"duration":300
 				}`)
 				return p
@@ -113,10 +135,26 @@ func TestValidateProfile(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "response_format unsupported",
+			name: "response_format pcm accepted",
 			profile: func() engines.Profile {
 				p := validOmnivoiceProfile()
 				p.Params = json.RawMessage(`{"response_format":"pcm"}`)
+				return p
+			}(),
+		},
+		{
+			name: "response_format wav accepted",
+			profile: func() engines.Profile {
+				p := validOmnivoiceProfile()
+				p.Params = json.RawMessage(`{"response_format":"wav"}`)
+				return p
+			}(),
+		},
+		{
+			name: "response_format unsupported",
+			profile: func() engines.Profile {
+				p := validOmnivoiceProfile()
+				p.Params = json.RawMessage(`{"response_format":"mp3"}`)
 				return p
 			}(),
 			wantErr: true,
@@ -135,6 +173,49 @@ func TestValidateProfile(t *testing.T) {
 			profile: func() engines.Profile {
 				p := validOmnivoiceProfile()
 				p.Params = json.RawMessage(`{"duration":-1}`)
+				return p
+			}(),
+			wantErr: true,
+		},
+		{
+			name: "speed minimum accepted",
+			profile: func() engines.Profile {
+				p := validOmnivoiceProfile()
+				p.Params = json.RawMessage(`{"speed":0.25}`)
+				return p
+			}(),
+		},
+		{
+			name: "speed maximum accepted",
+			profile: func() engines.Profile {
+				p := validOmnivoiceProfile()
+				p.Params = json.RawMessage(`{"speed":4.0}`)
+				return p
+			}(),
+		},
+		{
+			name: "speed below minimum rejected",
+			profile: func() engines.Profile {
+				p := validOmnivoiceProfile()
+				p.Params = json.RawMessage(`{"speed":0.24}`)
+				return p
+			}(),
+			wantErr: true,
+		},
+		{
+			name: "speed above maximum rejected",
+			profile: func() engines.Profile {
+				p := validOmnivoiceProfile()
+				p.Params = json.RawMessage(`{"speed":4.1}`)
+				return p
+			}(),
+			wantErr: true,
+		},
+		{
+			name: "speed wrong type rejected",
+			profile: func() engines.Profile {
+				p := validOmnivoiceProfile()
+				p.Params = json.RawMessage(`{"speed":"1.5"}`)
 				return p
 			}(),
 			wantErr: true,

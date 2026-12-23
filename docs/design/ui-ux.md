@@ -1,7 +1,7 @@
 # UI/UX Design
 
-Status: actual (MVP implemented: text chat, settings with auto-save, engine profiles with write-only secrets, arbiter/retort prompts, voice controls, startup error screen; integrations — planned)
-Date: 2026-12-23
+Status: actual (MVP implemented: text chat, settings with auto-save, engine profiles with write-only secrets, arbiter/retort prompts, voice controls, streaming TTS backend, startup error screen; integrations — planned)
+Date: 2026-12-24
 
 This document describes the intended UI/UX of Lily: what is implemented in the MVP (text chat,
 settings, voice controls, startup error screen) and the target UX for later stages (integrations).
@@ -223,32 +223,38 @@ and their API keys. Profiles and keys apply to the next message or voice turn.",
 profile" button in the header. Content:
 
 - **Groups**: sections "LLM profiles", "STT profiles", "TTS profiles", "Decision profiles" (empty
-  hints "No <kind> profiles yet."). Each profile row shows `id`, a secret badge ("No key needed"
-  when `secretRef` is empty; otherwise "Key: env|.env|keyring|none" with a tooltip "Secret <ref>:
-  <source> (stored in keyring)"), engine display name/id, endpoint, model, secret ref, Edit and
-  Delete buttons. Delete uses an inline confirmation ("Delete this profile? Delete / Cancel");
+  hints "No <kind> profiles yet."). Each profile row shows `id`, a secret badge derived from the
+  read-only key name ("Key: env|.env|keyring|none" with a tooltip "Secret <ref>: <source>
+  (stored in keyring)" and "Not set" when there is no value), engine display name/id, endpoint,
+  model, the derived secret key name (`LILY_<TYPE>_<ID>`), Edit and Delete buttons. Delete uses an
+  inline confirmation ("Delete this profile? Delete / Cancel");
   a backend "in use" error (`ErrProfileInUse`) is shown next to the confirmation and the profile
   is not removed. Loading shows "Loading profiles…"; load errors show the error + Retry.
 - **Profile form** (`ProfileForm`, inline): Type select (LLM/STT/TTS/Decision; disabled in edit
-  with hint "Type and ID cannot be changed after creation."), Profile ID (unique within the type),
+  with hint "Type and ID cannot be changed after creation."), Profile ID (unique within the type;
+  pattern `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`; the id and type determine the secret key name),
   Engine select from descriptors of the type (describe hint "DisplayName (id): description"),
-  Endpoint, Model, Secret reference, and the secret section; decision profiles show endpoint
-  placeholders like `https://openrouter.ai/api/v1` and model `typesafe/jev-1.14`.
-  "Profile saved." on success; backend validation errors appear inline under the form.
+  Endpoint, Model, and the engine parameters/secret section; there is **no Secret reference
+  input** (the key name is derived and shown read-only for existing profiles; keys are entered per
+  profile). Decision profiles show endpoint placeholders like `https://openrouter.ai/api/v1` and
+  model `typesafe/jev-1.14`. "Profile saved." on success; backend validation errors (including
+  derived-reference collisions) appear inline under the form.
 - **Engine parameters**: rendered from `EngineDescriptor.params` when non-empty — string/number/
   integer inputs (min/max/step from the spec, integer step 1), boolean `Switch`, enum `Select`
   (optional "Not set"), labels with required `*`, help text, live validation (`Required`, `Enter a
   number`, `Whole number required`, `Number is too large`, `Minimum N`, `Maximum N`, `Unsupported
   value`); defaults are prefilled from the schema; the backend validates the final values.
-- **API key (write-only)**: when `secretRef` is empty — "No secret reference is set: this profile
-  does not use an API key." Otherwise a password input (placeholder "New value for <ref>") with
-  Set/Replace and Clear buttons and helper text "Write-only value, never shown again after saving.
-  Stored under the reference `<ref>`." A status pill shows the source ("From environment", "From
-  .env", "Stored in keyring", "Not set"). If the keyring is unavailable: notice "Keyring is
-  unavailable; the key is read from environment or .env only." and the input/buttons are disabled.
-  If env/`.env` provides the key: a notice that it overrides the keyring and saving here will not
-  change the effective key while `<ref>` is set externally. Inline "Key stored."/"Key cleared."
-  statuses; Set/Replace is disabled for an empty value, Clear is disabled unless `keyringStored`.
+- **API key (write-only)**: the profile's key name is derived from its type and id
+  (`LILY_<TYPE>_<ID>`) and shown read-only; a password input (placeholder "New value for <ref>")
+  with Set/Replace and Clear buttons and helper text "Write-only value, never shown again after
+  saving. Stored under the reference `<ref>`." is shown per profile. A status pill shows the source
+  ("From environment", "From .env", "Stored in keyring", "Not set"). If the keyring is unavailable:
+  notice "Keyring is unavailable; the key is read from environment or .env only." and the
+  input/buttons are disabled. If env/`.env` provides the key: a notice that it overrides the
+  keyring and saving here will not change the effective key while `<ref>` is set externally.
+  Inline "Key stored."/"Key cleared." statuses; Set/Replace is disabled for an empty value, Clear
+  is disabled unless `keyringStored`. Old generic names (`OPENAI_API_KEY`, `OPENROUTER_API_KEY`)
+  are not read for profiles; users enter keys per profile or set the derived env/`.env` name.
 
 ## 5. State matrix
 
@@ -276,7 +282,7 @@ profile" button in the header. Content:
 | Settings / profiles | loading / load error | "Loading profiles…" / error + "Retry" |
 | Settings / profiles | creating/editing a profile | inline form with schema params, required/min/max validation, "Create profile"/"Save profile", inline backend error, "Profile saved." |
 | Settings / profiles | deleting an in-use profile | inline confirm shows the backend "in use" error; profile stays |
-| Settings / secrets | no ref / source env/.env/keyring/none | "No secret reference is set" / status pill; env/.env override warning; keyring-unavailable notice with disabled controls |
+| Settings / secrets | derived key source env/.env/keyring/none | status pill and key name read-only (derived `LILY_<TYPE>_<ID>`); env/.env override warning; keyring-unavailable notice with disabled controls |
 | Settings / secrets | set/replace/clear | inline "Key stored."/"Key cleared." or error; input cleared after save; key value never shown |
 | Startup | backend init failure | full-screen `Lily cannot start` heading + error text (e.g. `wails3 generate bindings` hint) |
 
@@ -384,9 +390,10 @@ and [ADR-0007](../decisions/0007-barge-in-arbiter.md); reference is the OpenAI v
   local voice controls are hidden/disabled based on the backend status (`MicButton` disabled with
   the unavailable title, `VoiceIndicator` hidden unless the status request failed — then an alert
   with "Retry"), not a frontend build flag.
-- **Future**: wake-word, AEC (speaker-safe barge-in), streaming STT/TTS, TTS voice picker when a
+- **Future**: wake-word, AEC (speaker-safe barge-in), streaming STT, TTS voice picker when a
   provider exposes voices, device selection. No extra voice screens: controls live in chat and
-  settings.
+  settings. (Streaming TTS is implemented in the backend — chunks are played incrementally; no UI
+  change beyond the existing `speaking` state.)
 
 ## 9. Future screens and extensions (planned, not implemented)
 
@@ -480,7 +487,7 @@ events/`VoiceService` (§2–§4, §6, §8).
 - [audio-pipeline.md](../architecture/audio-pipeline.md) — voice states, half-duplex, cgo/VAD provisioning, barge-in/wake-word
 - [ADR-0005](../decisions/0005-cgo-audio-build.md) — cgo boundary, per-session VAD, provisioning, CI
 - [ADR-0006](../decisions/0006-app-tools.md), [ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md) — app tools, barge-in mechanics, playback/spool
-- [ADR-0009](../decisions/0009-profiles-and-secrets.md), [ADR-0010](../decisions/0010-decision-model-arbiter.md) — engine profiles/keyring secrets, decision-model arbiter and outcome prompts
+- [ADR-0009](../decisions/0009-profiles-and-secrets.md), [ADR-0010](../decisions/0010-decision-model-arbiter.md), [ADR-0011](../decisions/0011-streaming-tts.md), [ADR-0012](../decisions/0012-decision-context-budget.md) — engine profiles/keyring secrets, decision-model arbiter and outcome prompts, streaming TTS, decision context-window budget
 - [overview.md](../architecture/overview.md) — runtime modes (desktop/server), MVP boundaries
 - [opencode.md](../integrations/opencode.md), [discord.md](../integrations/discord.md) — future integrations
 - [vision.md](../features/vision.md) — future vision feature

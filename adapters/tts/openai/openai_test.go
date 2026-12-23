@@ -500,17 +500,16 @@ func TestFactoryRegistryBuild(t *testing.T) {
 		require.Equal(t, openai.TTSDescriptor(), desc)
 
 		profile := engines.Profile{
-			ID:        "openai-tts",
-			Engine:    openai.EngineID,
-			Type:      engines.EngineTTS,
-			Endpoint:  server.URL + "/v1",
-			Model:     "tts-1",
-			SecretRef: "OPENAI_API_KEY",
-			Params:    json.RawMessage(`{"voice":"nova","instructions":"calm","unknown_field":1}`),
+			ID:       "openai-tts",
+			Engine:   openai.EngineID,
+			Type:     engines.EngineTTS,
+			Endpoint: server.URL + "/v1",
+			Model:    "tts-1",
+			Params:   json.RawMessage(`{"voice":"nova","instructions":"calm","unknown_field":1}`),
 		}
 		deps := engines.BuildDeps{
 			HTTPClient: server.Client(),
-			Secrets:    staticSecrets{"OPENAI_API_KEY": "factory-secret"},
+			Secrets:    staticSecrets{"LILY_TTS_OPENAI_TTS": "factory-secret"},
 		}
 		synth, err := registry.Build(context.Background(), profile, deps)
 		require.NoError(t, err)

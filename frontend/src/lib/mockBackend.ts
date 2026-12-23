@@ -163,14 +163,25 @@ const DEFAULT_ENGINES: EngineDescriptor[] = [
         max: 1,
         step: 0.05,
       },
+      {
+        key: "context_window",
+        label: "Context window",
+        help: "Decision model context window in tokens; the arbiter trims its state to fit (default 16384).",
+        kind: "integer",
+        required: false,
+        default: 16384,
+        min: 1024,
+        max: 131072,
+        step: 1024,
+      },
     ],
   },
   {
     id: "omnivoice",
     type: "tts",
-    displayName: "OmniVoice (local)",
+    displayName: "OmniVoice",
     description:
-      "Local omnivoice.cpp TTS server. Endpoint is the base URL without /v1 (for example http://127.0.0.1:8080).",
+      "Local omnivoice.cpp TTS server (/v1/audio/speech, streaming or one-shot PCM and one-shot WAV)",
     params: [
       {
         key: "instructions",
@@ -189,21 +200,24 @@ const DEFAULT_ENGINES: EngineDescriptor[] = [
         default: "ru",
       },
       {
+        key: "response_format",
+        label: "Response format",
+        help: "PCM streams audio while it is generated, WAV returns a one-shot file; fork default is pcm",
+        kind: "enum",
+        required: false,
+        default: "pcm",
+        enum: [
+          { value: "pcm", label: "PCM" },
+          { value: "wav", label: "WAV" },
+        ],
+      },
+      {
         key: "voice",
         label: "Voice",
         help: "Free-form voice name.",
         kind: "string",
         required: false,
         default: "mita",
-      },
-      {
-        key: "response_format",
-        label: "Response format",
-        help: "Output audio format; only WAV is supported.",
-        kind: "enum",
-        required: false,
-        default: "wav",
-        enum: [{ value: "wav", label: "WAV" }],
       },
       {
         key: "seed",
@@ -241,7 +255,6 @@ const DEFAULT_ENGINES: EngineDescriptor[] = [
         help: "Enable prompt denoising.",
         kind: "boolean",
         required: false,
-        default: false,
       },
       {
         key: "preprocess_prompt",
@@ -249,7 +262,6 @@ const DEFAULT_ENGINES: EngineDescriptor[] = [
         help: "Preprocess the prompt before synthesis.",
         kind: "boolean",
         required: false,
-        default: false,
       },
       {
         key: "chunk_duration",
@@ -266,6 +278,16 @@ const DEFAULT_ENGINES: EngineDescriptor[] = [
         kind: "number",
         required: false,
         min: 0,
+      },
+      {
+        key: "speed",
+        label: "Speed",
+        help: "Speech speed multiplier (0.25–4.0); server default when unset; duration overrides speed on the server.",
+        kind: "number",
+        required: false,
+        min: 0.25,
+        max: 4,
+        step: 0.05,
       },
       {
         key: "duration",
@@ -290,7 +312,6 @@ const DEFAULT_PROFILES: StoredProfile[] = [
     engine: "openai",
     endpoint: "https://api.openai.com/v1",
     model: "gpt-4o-mini",
-    secretRef: "OPENAI_API_KEY",
     params: {},
   },
   {
@@ -299,7 +320,6 @@ const DEFAULT_PROFILES: StoredProfile[] = [
     engine: "decisions",
     endpoint: "https://openrouter.ai/api/v1",
     model: "typesafe/jev-1.14",
-    secretRef: "OPENROUTER_API_KEY",
     params: { confidence_threshold: 0.5 },
   },
   {
@@ -308,7 +328,6 @@ const DEFAULT_PROFILES: StoredProfile[] = [
     engine: "openai",
     endpoint: "https://api.openai.com/v1",
     model: "whisper-1",
-    secretRef: "OPENAI_API_KEY",
     params: { language: "" },
   },
   {
@@ -317,12 +336,11 @@ const DEFAULT_PROFILES: StoredProfile[] = [
     engine: "omnivoice",
     endpoint: "http://127.0.0.1:8080",
     model: "",
-    secretRef: "",
     params: {
       instructions: "mita",
       language: "ru",
       voice: "mita",
-      response_format: "wav",
+      response_format: "pcm",
     },
   },
   {
@@ -331,12 +349,18 @@ const DEFAULT_PROFILES: StoredProfile[] = [
     engine: "openai",
     endpoint: "https://api.openai.com/v1",
     model: "gpt-4o-mini-tts",
-    secretRef: "OPENAI_API_KEY",
     params: { voice: "alloy", instructions: "" },
   },
 ];
 
 const PROFILE_TYPES = ["llm", "stt", "tts", "decision"];
+const PROFILE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+function deriveSecretRef(type: string, id: string): string {
+  const kindPart = type.trim().toUpperCase();
+  const idPart = id.trim().toUpperCase().replace(/-/g, "_");
+  return `LILY_${kindPart}_${idPart}`;
+}
 
 function validateParamsAgainstSpecs(specs: ParamSpec[], raw: Record<string, unknown>): void {
   for (const key of Object.keys(raw)) {
@@ -712,6 +736,7 @@ class MockBackend implements Backend {
     if (this.profiles.some((p) => p.type === profile.type && p.id === profile.id)) {
       throw new Error(`profile "${profile.id}" already exists for type "${profile.type}"`);
     }
+    this.ensureNoSecretRefCollision(profile);
     this.profiles.push(profile);
     return this.profileView(profile);
   }
@@ -725,6 +750,7 @@ class MockBackend implements Backend {
     if (index === -1) {
       throw new Error(`profile not found: ${profile.type}/${profile.id}`);
     }
+    this.ensureNoSecretRefCollision(profile);
     this.profiles[index] = profile;
     return this.profileView(profile);
   }
@@ -773,7 +799,7 @@ class MockBackend implements Backend {
         hasSecret: false,
         source: "none",
         keyringStored: false,
-        keyringAvailable: true,
+        keyringAvailable: false,
       };
     }
     const keyringStored = this.keyringSecrets.has(trimmedRef);
@@ -794,14 +820,29 @@ class MockBackend implements Backend {
   }
 
   private profileView(profile: StoredProfile): EngineProfile {
-    const secret = this.secretStatus(profile.secretRef);
+    const secret = this.secretStatus(deriveSecretRef(profile.type, profile.id));
     return structuredClone({
       ...profile,
+      secretRef: secret.ref,
       hasSecret: secret.hasSecret,
       secretSource: secret.source,
       keyringStored: secret.keyringStored,
       keyringAvailable: secret.keyringAvailable,
     });
+  }
+
+  private ensureNoSecretRefCollision(profile: StoredProfile): void {
+    const ref = deriveSecretRef(profile.type, profile.id);
+    const other = this.profiles.find(
+      (p) =>
+        !(p.type === profile.type && p.id === profile.id) &&
+        deriveSecretRef(p.type, p.id) === ref,
+    );
+    if (other) {
+      throw new Error(
+        `profile "${profile.id}" derived secret ref "${ref}" collides with ${other.type} profile "${other.id}"`,
+      );
+    }
   }
 
   private validateProfileInput(input: ProfileInput): StoredProfile {
@@ -810,6 +851,11 @@ class MockBackend implements Backend {
     const engine = input.engine.trim();
     if (!id) {
       throw new Error("profile id is required");
+    }
+    if (!PROFILE_ID_PATTERN.test(id)) {
+      throw new Error(
+        `profile id "${id}" is invalid: 1-64 characters, letters, digits, "-" or "_", starting with a letter or digit`,
+      );
     }
     if (!PROFILE_TYPES.includes(type)) {
       throw new Error(`unknown profile type: ${type || "(empty)"}`);
@@ -829,7 +875,6 @@ class MockBackend implements Backend {
       engine,
       endpoint: input.endpoint.trim(),
       model: input.model.trim(),
-      secretRef: input.secretRef.trim(),
       params: structuredClone(params),
     };
   }

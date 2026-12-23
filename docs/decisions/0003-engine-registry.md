@@ -9,7 +9,7 @@ We need swappable STT and TTS engines (OpenAI-compatible ones and the custom TTS
 
 ## Decision
 
-Generic `Registry[T]` + `Factory[T]` in `internal/engines`, parameterized by the consumer's port (`ChatModel`, `Transcriber`, `Synthesizer`). Registration — only explicitly in the composition root (`internal/bootstrap`); engine profiles (`Profile`: engine, endpoint, model, secret ref, engine-specific params) are configuration; capabilities are static and set in `Descriptor`; secrets are substituted via `SecretResolver` during assembly. The registry does not cache instances; caching/closing on profile change is at the application/composition layer. Details — [engines.md](../architecture/engines.md).
+Generic `Registry[T]` + `Factory[T]` in `internal/engines`, parameterized by the consumer's port (`ChatModel`, `Transcriber`, `Synthesizer`). Registration — only explicitly in the composition root (`internal/bootstrap`); engine profiles (`Profile`: engine, endpoint, model, engine-specific params; the secret reference is derived from type/id, [ADR-0009](0009-profiles-and-secrets.md)) are configuration; capabilities are static and set in `Descriptor`; secrets are substituted via `SecretResolver` during assembly. The registry does not cache instances; caching/closing on profile change is at the application/composition layer. Details — [engines.md](../architecture/engines.md).
 
 Alternatives: `switch` by engine name in the application (simpler, but grows and mixes config with logic); registration via `init()` (implicit order, hard to test); full plugins/separate processes (not needed, `omnivoice.cpp` is already an HTTP server).
 

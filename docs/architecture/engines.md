@@ -1,7 +1,7 @@
 # Engines: Factory / Registry and profiles
 
-Status: up to date (agreed 2026-12-23)
-Date: 2026-12-23
+Status: up to date (agreed 2026-12-23; updated 2026-12-24 for streaming PCM TTS, `speed` and the decision context-window budget)
+Date: 2026-12-24
 
 STT, TTS (and LLM) engines are plugged in through a generic factory registry. A new provider = a new adapter + one registration line in the composition root; the registry and the domain do not change. Registration is explicit only, no `init()` magic.
 
@@ -31,7 +31,7 @@ type Capabilities struct {
     Languages        []string // BCP-47; empty = not declared/any
     Voices           []string // TTS: voice identifiers; empty = not declared
     SampleRates      []int    // supported audio sample rates, Hz; empty = not declared
-    Formats          []string // MIME/codecs the adapter accepts/returns ("wav", "pcm_s16le", ...)
+    Formats          []string // MIME/codecs the adapter accepts/returns ("pcm", "wav", ...)
     SoundTags        []string // TTS: inline sound tags embedded in text (for example, "[laughter]")
     MaxContextTokens int      // LLM: context window; 0 = unknown
 }
@@ -74,14 +74,20 @@ type Descriptor struct {
 }
 
 type Profile struct {
-    ID        ProfileID       `json:"id"` // unique within Type
-    Engine    EngineID        `json:"engine"` // reference to a registered engine
-    Type      EngineType      `json:"type"`
-    Endpoint  string          `json:"endpoint"` // base URL; for local engines may be empty if not needed
-    Model     string          `json:"model"` // default model/voice name; specifics go in Params
-    SecretRef string          `json:"secret_ref"` // reference to a secret, not a value; empty = no key
-    Params    json.RawMessage `json:"params,omitempty"` // engine-specific settings; validated against Descriptor.Params
+    ID       ProfileID       `json:"id"` // unique within Type
+    Engine   EngineID        `json:"engine"` // reference to a registered engine
+    Type     EngineType      `json:"type"`
+    Endpoint string          `json:"endpoint"` // base URL; for local engines may be empty if not needed
+    Model    string          `json:"model"` // default model/voice name; specifics go in Params
+    Params   json.RawMessage `json:"params,omitempty"` // engine-specific settings; validated against Descriptor.Params
 }
+
+// SecretRef returns the derived secret reference for the profile.
+func (p Profile) SecretRef() string { return SecretRefFor(p.Type, p.ID) }
+
+// SecretRefFor derives a secret reference from the profile kind and id:
+// LILY_<TYPE>_<ID>, uppercased with '-' replaced by '_'.
+func SecretRefFor(kind EngineType, id ProfileID) string
 
 type SecretResolver interface {
     Resolve(ctx context.Context, ref string) (string, error)
@@ -90,7 +96,7 @@ type SecretResolver interface {
 // BuildConfig — everything the factory receives from the registry/composition.
 type BuildConfig struct {
     Profile    Profile
-    Secret     string        // resolved secret value; empty if SecretRef is empty
+    Secret     string        // resolved secret value; empty when the derived secret is missing or no resolver is configured
     HTTPClient *http.Client  // shared client; an adapter may ignore it
     Logger     *slog.Logger
 }
@@ -122,11 +128,11 @@ func ValidateParams(specs []ParamSpec, raw json.RawMessage) error // ErrInvalidP
 Semantics:
 - `Register` checks: `desc.EngineID != ""`, `desc.Type == r.kind`, `factory != nil`, the ID is free; otherwise `ErrInvalidDescriptor` / `ErrKindMismatch` / `ErrDuplicateEngine`. `WithProfileValidator` attaches an engine-specific validator (endpoint/model rules etc.).
 - `ValidateProfile` checks `p.Type == r.kind` (`ErrKindMismatch`), the registered engine (`ErrUnknownEngine`), `ValidateParams(desc.Params, p.Params)` and the attached validator. `ValidateParams` treats empty/null params as `{}` and rejects unknown keys, missing required keys, wrong kinds, out-of-range numbers and values outside an enum (`ErrInvalidProfileParams`); defaults are not validated.
-- `Build` checks `profile.Type == r.kind`, finds the factory by `profile.Engine` (otherwise `ErrUnknownEngine`), resolves `SecretRef` via `BuildDeps.Secrets` (error → `ErrSecretResolve`), and calls the factory outside the lock. A factory error is wrapped into `ErrEngineBuild` with `EngineID` and `ProfileID`.
+- `Build` checks `profile.Type == r.kind`, finds the factory by `profile.Engine` (otherwise `ErrUnknownEngine`), resolves the derived reference `profile.SecretRef()` through `BuildDeps.Secrets`, and calls the factory outside the lock. A nil resolver or a missing secret (`ErrSecretNotFound`) yields an empty `BuildConfig.Secret` (no `Authorization` header: local/keyless engines work, remote endpoints fail authentication at the provider); any other resolver error wraps `ErrSecretResolve`. A factory error is wrapped into `ErrEngineBuild` with `EngineID` and `ProfileID`.
 - `Build` creates a new instance; the registry does not cache or close engines. In the MVP the active engine is built per turn from the current `ProfileID` through the composition-root factory (`registryFactory` — `conversation/ports.ChatModelFactory`, `voice/ports.TranscriberFactory`/`SynthesizerFactory`/`DecisionModelFactory`); the factory resolves the `engines.Profile` from the profile catalog (`settings/app.GetProfile`) on every `Build`, so profile edits apply to the next build. The old instance is closed (`Close`) when its last stream completes or is cancelled. Sources of active profiles: `conversation/ports.ProfileProvider` (LLM `ModelProfile`), `voice/ports.ActiveAudioProfiles` (STT/TTS `ProfileID`, implemented by an adapter over `settings/app`; a non-selected profile → `ErrNoActiveProfile`), and `AudioPreferences.ArbiterConfig` (decision profile ID per barge-in attempt). Active streams keep running on the previous instance. Caching by `ProfileID` that accounts for active uses is acceptable later for adapters with expensive initialization. Engines must be safe for concurrent calls after being built.
 - Capabilities are static per engine and are provided at registration. Dynamic provider capabilities (for example, a model list) are not supported in the MVP.
 
-Package errors: `ErrInvalidEngineType`, `ErrInvalidDescriptor`, `ErrKindMismatch`, `ErrDuplicateEngine`, `ErrUnknownEngine`, `ErrSecretResolve`, `ErrEngineBuild`, `ErrInvalidProfileParams`.
+Package errors: `ErrInvalidEngineType`, `ErrInvalidDescriptor`, `ErrKindMismatch`, `ErrDuplicateEngine`, `ErrUnknownEngine`, `ErrSecretNotFound`, `ErrSecretResolve`, `ErrEngineBuild`, `ErrInvalidProfileParams`.
 
 ## Four registries
 
@@ -147,7 +153,7 @@ Profiles live in the application's profile catalog, not in `config.json` ([ADR-0
 
 - `config.json` is scalar only: `dbPath` and `logLevel` (env overrides `LILY_DB_PATH`/`LILY_LOG_LEVEL` via `.env`/environment); legacy keys `engines.*`/`arbiterProfileId` are ignored and there is **no migration**. `config.example.json` is just `{"dbPath": "", "logLevel": "info"}`.
 - Profiles are persisted by `adapters/settings/file.ProfileStore` in `<configDir>/profiles.json` (`{"version":1,"profiles":[...]}`), validated by the `ProfileCatalog` aggregate and created/edited/deleted in the Settings UI (`ProfilesService` → `settings/app`). The `Settings` aggregate (`settings.json`) stores only the selected profile IDs, `ModelProfile` and arbiter prompts ([domain-model.md](domain-model.md)).
-- A secret value is never written into a profile — only `secret_ref` (name pattern `^[A-Za-z_][A-Za-z0-9_]{0,127}$`). Secrets resolve via `platform/secrets.Store` with precedence `process env > keyring (OS keyring) > .env`.
+- Secret references are **derived** from the profile type and id: `Profile.SecretRef()` = `SecretRefFor(Type, ID)` = `LILY_<TYPE>_<ID>` (type uppercased: `LLM`/`STT`/`TTS`/`DECISION`; id uppercased with `-` → `_`). Examples: `llm/openai-main` → `LILY_LLM_OPENAI_MAIN`, `stt/openai-stt` → `LILY_STT_OPENAI_STT`, `tts/openai-tts` → `LILY_TTS_OPENAI_TTS`, `tts/omnivoice-local` → `LILY_TTS_OMNIVOICE_LOCAL`, `decision/jev-arbiter` → `LILY_DECISION_JEV_ARBITER`. Profiles have no `secret_ref` field; `profiles.json` never writes one. Older files containing `secret_ref` still load (unknown field ignored) and the next save drops it — no migration. `ProfileCatalog` rejects derived-reference collisions (`foo-bar` vs `foo_bar`, case variants) with `ErrInvalidProfile`. A secret value is never written into a profile. Secrets resolve via `platform/secrets.Store` with precedence `process env > keyring (OS keyring) > .env`; a missing derived secret is not an error at build — the adapter receives an empty `Secret` and sends no `Authorization` header (old generic names such as `OPENAI_API_KEY`/`OPENROUTER_API_KEY` and old keyring entries are not used or migrated; users re-enter keys per profile or set the derived env/`.env` name).
 
 Example `profiles.json` (placeholders instead of real models/keys; the repository has no committed profiles file — profiles are created in the app):
 
@@ -161,7 +167,6 @@ Example `profiles.json` (placeholders instead of real models/keys; the repositor
       "type": "llm",
       "endpoint": "https://api.openai.com/v1",
       "model": "<model-name>",
-      "secret_ref": "OPENAI_API_KEY",
       "params": {}
     },
     {
@@ -170,7 +175,6 @@ Example `profiles.json` (placeholders instead of real models/keys; the repositor
       "type": "stt",
       "endpoint": "https://api.openai.com/v1",
       "model": "<stt-model>",
-      "secret_ref": "OPENAI_API_KEY",
       "params": { "language": "" }
     },
     {
@@ -179,12 +183,11 @@ Example `profiles.json` (placeholders instead of real models/keys; the repositor
       "type": "tts",
       "endpoint": "http://127.0.0.1:8080",
       "model": "",
-      "secret_ref": "",
       "params": {
         "instructions": "mita",
         "language": "ru",
         "voice": "mita",
-        "response_format": "wav"
+        "response_format": "pcm"
       }
     },
     {
@@ -193,7 +196,6 @@ Example `profiles.json` (placeholders instead of real models/keys; the repositor
       "type": "tts",
       "endpoint": "https://api.openai.com/v1",
       "model": "<tts-model>",
-      "secret_ref": "OPENAI_API_KEY",
       "params": { "voice": "alloy" }
     },
     {
@@ -202,30 +204,30 @@ Example `profiles.json` (placeholders instead of real models/keys; the repositor
       "type": "decision",
       "endpoint": "https://openrouter.ai/api/v1",
       "model": "<decision-model>",
-      "secret_ref": "OPENROUTER_API_KEY",
-      "params": { "confidence_threshold": 0.5 }
+      "params": { "confidence_threshold": 0.5, "context_window": 16384 }
     }
   ]
 }
 ```
 
 Rules:
-- `id` is non-empty and unique within `type`; `engine` non-empty and registered; `type` is one of `llm`/`stt`/`tts`/`decision`; `secret_ref` matches the name pattern or is empty; `params` is a JSON object (`{}` when omitted). These invariants are enforced by `ProfileCatalog`; create/update validates the registered engine, the `ParamSpec` schema and the adapter validator via `EngineCatalog.ValidateProfile` before saving (errors never change memory). `Build` still validates type and engine and resolves the secret.
+- `id` matches `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$` and is unique within `type`; `engine` non-empty and registered; `type` is one of `llm`/`stt`/`tts`/`decision`; `params` is a JSON object (`{}` when omitted). Profiles have no `secret_ref`: the reference is derived from `type`/`id` (`LILY_<TYPE>_<ID>`). These invariants are enforced by `ProfileCatalog`; `ProfileCatalog` also rejects derived-reference collisions across the catalog (`foo-bar` vs `foo_bar`, case variants) with `ErrInvalidProfile`. Create/update validates the registered engine, the `ParamSpec` schema and the adapter validator via `EngineCatalog.ValidateProfile` before saving (errors never change memory). `Build` still validates type and engine and resolves the derived secret.
 - `arbiterProfileId` (in `settings.json`, not `config.json`) references a `decision` profile ID; empty = no arbiter (any speech during `speaking` immediately yields). Deleting the selected profile is forbidden (`ErrProfileInUse`). See "Decision engine and arbiter" below.
-- A secret value is never written into a profile; only `secret_ref`. Secrets are never logged, returned in DTOs or included in errors.
+- A secret value is never written into a profile (the derived reference is not persisted either). Secrets are never logged, returned in DTOs or included in errors. The `ProfilesService` DTO `EngineProfile` exposes the derived `secretRef` read-only; `ProfileInput` (create/update) has no secret reference, and the profile form shows the derived key name read-only with a write-only key section per profile.
+- A missing derived secret is allowed: `Registry.Build` receives `ErrSecretNotFound` as an empty `Secret`/no `Authorization` header (local/keyless engines work; remote endpoints fail auth at the provider); other resolver errors wrap `ErrSecretResolve`. Old `profiles.json` files with `secret_ref` load (field ignored) and save without it; old keys under generic names (`OPENAI_API_KEY`, `OPENROUTER_API_KEY`) and old keyring entries are not migrated or read for profiles.
 - The `<...>` placeholders (`<model-name>`, `<stt-model>`, `<tts-model>`, `<decision-model>`) are not real values; the user sets the actual models/endpoints in the app.
 - A profile whose `type` does not match the registry type is rejected at validation/build (`ErrKindMismatch`).
 - For `omnivoice`, `model` is not sent in the request: the `tts-server.exe` server is launched with `--model`/`--codec` and fixes the voice on its side; the field remains for uniformity and UI hints. The `endpoint` is the server base URL **without** `/v1` (`http://127.0.0.1:8080`); the adapter appends `/v1/audio/speech`; an endpoint ending in `/v1` is rejected by the profile validator.
-- Parameter schemas in the MVP (`Descriptor.Params`): `openai` LLM — none (`endpoint`, `model` required); `openai` STT — `language` (string, default `""`; request `Language` has priority, then omitted); `openai` TTS — `voice` (string, default `alloy`), `instructions` (string, default `""`); `omnivoice` — `instructions` (default `mita`), `language` (default `ru`), `response_format` (enum `wav`), `voice` (free-form text, default `mita`), `seed`, `num_step`, `guidance_scale`, `t_shift`, `denoise`, `preprocess_prompt`, `chunk_duration`, `chunk_threshold`, `duration` (0 < d ≤ 300 checked by the validator; `steps` is accepted as an alias only inside the parser); `decisions` — `confidence_threshold` (number `0..1`, default `0.5`, step `0.05`; `endpoint`, `model` required).
+- Parameter schemas in the MVP (`Descriptor.Params`): `openai` LLM — none (`endpoint`, `model` required); `openai` STT — `language` (string, default `""`; request `Language` has priority, then omitted); `openai` TTS — `voice` (string, default `alloy`), `instructions` (string, default `""`); `omnivoice` — `instructions` (string, default `mita`), `language` (string, default `ru`), `response_format` (enum `pcm`|`wav`, default `pcm`; help "PCM streams audio while it is generated, WAV returns a one-shot file; fork default is pcm"), `voice` (free-form text, default `mita`), `speed` (number `0.25..4.0`, step `0.05`, optional, no default → server default; request `SynthesizeRequest.Speed > 0` wins over the profile; `duration` overrides speed on the server), `seed`, `num_step`, `guidance_scale`, `t_shift`, `denoise`, `preprocess_prompt`, `chunk_duration`, `chunk_threshold`, `duration` (0 < d ≤ 300 checked by the validator; `steps` is accepted as an alias only inside the parser); `decisions` — `confidence_threshold` (number `0..1`, default `0.5`, step `0.05`), `context_window` (integer `1024..131072`, default `16384`, step `1024`, help "Decision model context window in tokens; the arbiter trims its state to fit (default 16384)."; `endpoint`, `model` required).
 - The profile form in Settings is built from `EngineDescriptor.Params` (label, help, kind, required, default, enum, min/max/step).
 
 ## Decision engine and arbiter
 
 The voice interruption arbiter is a profile of type `decision` (engine id `decisions`, adapter `adapters/decision/decisions`), not an LLM chat profile ([ADR-0010](../decisions/0010-decision-model-arbiter.md)). `adapters/arbiter/decision` implements `voice/ports.InterruptionArbiter` (`Decide(ctx, ArbiterConfig, ArbiterInput)`) over the decision engine; `adapters/arbiter/llm` was removed.
 
-- Decision engine (`adapters/decision/decisions`): `DecisionDescriptor` (display name "Decisions API", `Streaming: false`, params `confidence_threshold`), `ValidateDecisionProfile` (params schema, non-empty endpoint and model), `NewDecisionModel` (`engines.Factory[ports.DecisionModel]`). `Decide` sends `POST {endpoint}/decisions` (trailing slash trimmed) with `{"model", "state", "questions": [{"key": "interruption_decision", "type": "choice", "question": "<instructions>", "options": ["yield","continue","retort"]}]}`; `Authorization: Bearer <secret>` only when the secret is non-empty. Response `{"answers": [{"key","choice","confidence","probabilities"}], "refusal"}`; body limited to 64 KiB; status mapping: 401/403 → `ErrProviderUnauthorized`, 429 → `ErrRateLimited`, 5xx/network/ctx → `ErrProviderUnavailable`, other non-2xx → `ErrInvalidRequest` (snippet ≤400 bytes/200 runes, secret redacted); `refusal` → `ErrDecisionRefused`; missing answer/unknown choice/invalid confidence or probabilities → `ErrInvalidDecisionResponse`; `confidence < confidence_threshold` → `ErrDecisionLowConfidence`. Generic for OpenRouter/TypeSafe-compatible and local providers; no secret needed for a local endpoint.
+- Decision engine (`adapters/decision/decisions`): `DecisionDescriptor` (display name "Decisions API", `Streaming: false`, params `confidence_threshold` and `context_window`), `ValidateDecisionProfile` (params schema, non-empty endpoint and model), `NewDecisionModel` (`engines.Factory[ports.DecisionModel]`). The model exposes `ContextWindowTokens() int` returning the configured `context_window` (default 16384). `Decide` sends `POST {endpoint}/decisions` (trailing slash trimmed) with `{"model", "state", "questions": [{"key": "interruption_decision", "type": "choice", "question": "<instructions>", "options": ["yield","continue","retort"]}]}`; `Authorization: Bearer <secret>` only when the secret is non-empty. Response `{"answers": [{"key","choice","confidence","probabilities"}], "refusal"}`; body limited to 64 KiB; status mapping: 401/403 → `ErrProviderUnauthorized`, 429 → `ErrRateLimited`, 5xx/network/ctx → `ErrProviderUnavailable`, other non-2xx → `ErrInvalidRequest` (snippet ≤400 bytes/200 runes, secret redacted); `refusal` → `ErrDecisionRefused`; missing answer/unknown choice/invalid confidence or probabilities → `ErrInvalidDecisionResponse`; `confidence < confidence_threshold` → `ErrDecisionLowConfidence`. Generic for OpenRouter/TypeSafe-compatible and local providers; no secret needed for a local endpoint.
 - Arbiter (`adapters/arbiter/decision`): only the decision stage (no compose/emotion/style/retort text). Per-decision timeout 1200 ms (`DefaultDecisionTimeout`, `WithDecisionTimeout`); `voice/app` applies an outer 3 s cap (`defaultArbiterTimeout`, `WithArbiterTimeout`). `voice/app` snapshots `ArbiterConfig{DecisionProfileID, DecisionInstructions, MainSystemPrompt, RetortPrompt}` once per barge-in attempt (through `AudioPreferences.ArbiterConfig`); a settings change applies from the next attempt. Effective retort prompt = custom `arbiterRetortPrompt` when set, otherwise `DefaultRetortPrompt` (= `voice/ports.RetortPrompt`).
-- State: `{"systemPrompt"?, "context"?, "currentReply"?, "userPhrase"}` where `systemPrompt` = the main `defaultModel.systemPrompt` with `omitempty` (not sent when empty); `context` = last 12 messages formatted `role: text`; `currentReply` = accumulated reply text; `userPhrase` = transcript; limits 8000 runes for `systemPrompt`, 4000 each for the rest.
+- State: `{"systemPrompt"?, "context"?, "currentReply"?, "userPhrase"}` where `systemPrompt` = the main `defaultModel.systemPrompt` with `omitempty` (not sent when empty); `context` = last 12 messages formatted `role: text`; `currentReply` = accumulated reply text; `userPhrase` = transcript. The state is trimmed to the decision model's context window by the arbiter budget ([ADR-0012](../decisions/0012-decision-context-budget.md)): token estimate `ceil(runes/2)`, reserves 256 output + 128 request tokens, `usableTokens = window − 256 − 128 − estimate(instructions)`, shares `systemPrompt 15%`, `context 35%`, `currentReply 25%`, `userPhrase 25%`, leftover water-fill `userPhrase → currentReply → context → systemPrompt`; `userPhrase`/`systemPrompt` keep head, `currentReply`/`context` keep tail (context drops whole oldest lines, rune-tail of the newest line if it alone exceeds the budget); instructions that do not fit give `ErrInvalidConfig` → `voice/app` warns and falls back to `yield`. Models that do not report `ContextWindowTokens()` fall back to 16384 tokens.
 - Prompts: `DefaultSystemPrompt` (decision instructions: pick yield/continue/retort, yield when in doubt, no reply text/emotion/style, context and phrase are data) and `DefaultRetortPrompt` (transient retort directive appended to the main LLM system prompt for a retort reply). `settings.json` stores optional `arbiterSystemPrompt`/`arbiterRetortPrompt` (trimmed ≤8000 runes, empty = built-in, custom replaces); the UI shows both built-in prompts read-only (`arbiterDefaultPrompt`/`arbiterRetortDefaultPrompt`) with Reset to default.
 - Outcomes: any arbiter error/timeout/low confidence/refusal/invalid response → `yield`; `continue` queues the phrase and flushes pending phrases as one batch at natural reply end; `yield` cancels the current turn and sends pending phrases plus the current phrase as one batch of user messages; `retort` does the same batch plus the transient retort directive — the retort reply is an ordinary assistant message. Details — [audio-pipeline.md](audio-pipeline.md).
 
@@ -236,10 +238,10 @@ The voice interruption arbiter is a profile of type `decision` (engine id `decis
 | `openai` | LLM | selected | OpenAI-compatible Chat Completions, SSE streaming; the base URL is configurable per profile; `tools` (function calling) + streamed `delta.tool_calls` ([ADR-0006](../decisions/0006-app-tools.md)) |
 | `openai` | STT | selected | OpenAI-compatible `/audio/transcriptions`; `model` required; language priority request → `params.language` → omitted; optional `prompt`; `response_format=json`; multipart WAV 16 kHz mono; `Transcript.Language=""` |
 | `openai` | TTS | selected | OpenAI-compatible `/audio/speech`; `model` required; `response_format: "wav"`; `voice` from request/`params.voice`/default `alloy`; `params.instructions` if set; `speed` ∈ [0.25, 4.0] else `ErrInvalidRequest`; returns an `AudioClip` |
-| `omnivoice` | TTS | selected | `omnivoice.cpp` TTS server, `POST {endpoint}/v1/audio/speech` (endpoint without `/v1`); `wav` only in the first slice; free-text `voice`; its own fields and defaults |
-| `decisions` | Decision | selected | OpenRouter-style `POST {endpoint}/decisions` choice API; `interruption_decision` question (`yield`/`continue`/`retort`); `confidence_threshold` param; optional Bearer secret |
+| `omnivoice` | TTS | selected | `omnivoice.cpp` TTS server, `POST {endpoint}/v1/audio/speech` (endpoint without `/v1`); `pcm` default (streaming s16le 24 kHz) or one-shot `wav`; optional `speed`; free-text `voice`; its own fields and defaults; implements `StreamingSynthesizer` |
+| `decisions` | Decision | selected | OpenRouter-style `POST {endpoint}/decisions` choice API; `interruption_decision` question (`yield`/`continue`/`retort`); `confidence_threshold` and `context_window` params; optional Bearer secret |
 
-`omnivoice` is a **separate adapter** `adapters/tts/omnivoice` (`EngineID("omnivoice")`), not an `openai` profile: it has its own request schema (`instructions`, `seed`, `response_format`, `num_step`, ...), its own defaults (`instructions: "mita"`, `language: "ru"`) and inline sound tags. `omnivoice.cpp` has no STT server — the engine is registered only in the TTS registry.
+`omnivoice` is a **separate adapter** `adapters/tts/omnivoice` (`EngineID("omnivoice")`), not an `openai` profile: it has its own request schema (`instructions`, `seed`, `response_format`, `speed`, `num_step`, ...), its own defaults (`instructions: "mita"`, `language: "ru"`, `response_format: "pcm"`) and inline sound tags. `omnivoice.cpp` has no STT server — the engine is registered only in the TTS registry.
 
 ### Adapter `openai` (LLM) — tool calling
 
@@ -263,8 +265,11 @@ The contract is fixed against the local `omnivoice-lora` repository (README date
 
 - **Starting the server** (outside Lily, manually/by script):
   `tts-server.exe --model models_gguf\omnivoice-mita-base-Q8_0.gguf --codec models_gguf\omnivoice-mita-tokenizer-F32.gguf --host 127.0.0.1 --port 8080`
-  (the Vulkan package by default; the CUDA package needs an NVIDIA driver and VC++ Redistributable x64; `--device CPU` if there is no GPU). The server is local, no authorization is needed (`secret_ref` is empty).
-- **Endpoint**: the profile `endpoint` is the base URL **without** `/v1` (for example `http://127.0.0.1:8080`); the adapter calls `POST {endpoint}/v1/audio/speech`, `Content-Type: application/json`. The JSON response is not used — the response body contains audio in the chosen `response_format`. In the first slice only `wav` is supported (self-describing header): the `pcm` format is not supported because the raw PCM sample rate is not verified — configuring or requesting `pcm` returns `ErrUnsupportedCapability`. The result is unpacked into an `AudioClip` (mono float32; the rate comes from the WAV header). HTTP/network errors are mapped to port sentinel errors (`ErrProviderUnavailable`, `ErrInvalidRequest`, `ErrUnsupportedCapability`, ...).
+  (the Vulkan package by default; the CUDA package needs an NVIDIA driver and VC++ Redistributable x64; `--device CPU` if there is no GPU). The server is local, no authorization is needed (no derived secret is configured for the `omnivoice-local` profile, so the adapter sends no `Authorization` header).
+- **Endpoint**: the profile `endpoint` is the base URL **without** `/v1` (for example `http://127.0.0.1:8080`); the adapter calls `POST {endpoint}/v1/audio/speech`, `Content-Type: application/json`. The JSON response is not used — the response body contains audio in the chosen `response_format`:
+  - `pcm` (default): chunked s16le PCM, 24 kHz mono, streamed in real time while generating. The adapter implements `ports.StreamingSynthesizer`; `SynthesizeStream` reads chunks incrementally and carries a trailing odd byte across reads (an odd final byte at EOF → `ErrProviderUnavailable`); closing the stream or canceling its context aborts the HTTP request (client disconnect stops synthesis on the server) and unblocks `Recv`. Streaming PCM has no total-size cap; `WithTimeout` bounds the whole streamed body, not only headers. One-shot `Synthesize` also supports `pcm`: s16le decode, odd payload length → error, response body limited to 64 MiB.
+  - `wav`: one-shot RIFF; `Synthesize` decodes it with `audio.DecodeWAV` (mono float32, rate from the WAV header). There is no streaming WAV wire format, so `SynthesizeStream` wraps one `Synthesize` call as a single-chunk stream.
+  - Any other `response_format` (for example `mp3`) → `ErrUnsupportedCapability`. HTTP/network errors are mapped to port sentinel errors (`ErrProviderUnavailable`, `ErrInvalidRequest`, `ErrUnsupportedCapability`, ...).
 - **Request fields:**
 
   | Field | Required | Meaning / Lily default |
@@ -274,18 +279,18 @@ The contract is fixed against the local `omnivoice-lora` repository (README date
   | `instructions` | no | Voice instruction; profile default `mita` (Mita's LoRA adapter) |
   | `voice` | no | Free-form voice name/text (if set in the profile/request); default `mita` when neither request nor profile sets it |
   | `seed` | no | Generation seed; by default not sent (non-deterministic) |
-  | `response_format` | no | `wav` only in the first slice (`pcm` unsupported: `ErrUnsupportedCapability`) |
-  | `speed` | no | 0.25–4.0, >1 faster; 0/not set = server default; forwarded from `SynthesizeRequest.Speed` |
-  | `duration` | no | Seconds in `(0, 300]` (other values → `ErrInvalidRequest`); exact one-shot output, overrides `speed` |
+  | `response_format` | no | `pcm` (default; streaming s16le 24 kHz mono) or `wav` (one-shot RIFF); others → `ErrUnsupportedCapability` |
+  | `speed` | no | `0.25–4.0`, >1 faster; unset = server default; request `Speed > 0` wins over the profile |
+  | `duration` | no | Seconds in `(0, 300]` (other values → `ErrInvalidRequest`); exact one-shot output, overrides `speed` on the server |
   | `num_step` / `steps` | no | Number of synthesis steps; `steps` is accepted as an alias, `num_step` wins and `steps` is not sent |
   | `guidance_scale`, `t_shift`, temperatures | no | Sampler |
   | `denoise`, `preprocess_prompt` | no | Prompt processing |
   | `chunk_duration`, `chunk_threshold` | no | Chunking of long text |
 
-  Unknown fields are ignored by the server. Fields not set in `SynthesizeRequest` are taken from `Profile.Params` (json), then from the adapter defaults; the profile defaults: `instructions: "mita"`, `language: "ru"`, `response_format: "wav"`, `voice: "mita"`, `seed` and sampler — not set (server defaults).
+  Unknown fields are ignored by the server. Fields not set in `SynthesizeRequest` are taken from `Profile.Params` (json), then from the adapter defaults; the profile defaults: `instructions: "mita"`, `language: "ru"`, `response_format: "pcm"`, `voice: "mita"`, `speed` — unset (server default), `seed` and sampler — unset (server defaults). `speed` from the profile is validated into `0.25..4.0` (NaN/Inf/non-positive → `ErrInvalidRequest`); `duration` must be in `(0, 300]`.
 - **Sound tags**: 13 inline tags of nonverbal sounds in square brackets, exact lowercase spelling, work in any language, placed at the start of a phrase or at the place of the sound; they are not passed via `instructions`: `[laughter]`, `[sigh]`, `[confirmation-en]`, `[question-en]`, `[question-ah]`, `[question-oh]`, `[question-ei]`, `[question-yi]`, `[surprise-ah]`, `[surprise-oh]`, `[surprise-wa]`, `[surprise-yo]`, `[dissatisfaction-hnn]`. Tags add a vocal sound but do not change the emotion of the whole phrase; there are no `[happy]`/`[angry]` emotions. The adapter passes the text as is (the tags are part of `input`), and publishes this list in `Capabilities.SoundTags` for the UI/hints.
-- **Capabilities**: `Streaming: false`, `Languages: ["ru"]` (the tags work in any language, but the LoRA is trained on Mita's Russian corpus), `Voices: []` (not declared: the provider exposes no voice list; `voice` is free-form text, default `mita`), `Formats: ["wav"]`, `SoundTags` — the 13 tags above. `SampleRates` are not declared (the adapter determines the rate from the WAV response and returns `AudioClip.SampleRate`; resampling — `internal/audio`).
-- **Adapter boundaries**: request/response DTOs, WAV parsing, mapping of `SynthesizeRequest` (`Text`→`input`, `Language`, `Speed`, `Voice`) to API fields; `Close()` is idempotent (HTTP client without long-lived connections); contract tests — `httptest.NewServer` with recorded WAV fixtures.
+- **Capabilities**: `Streaming: true`, `Languages: ["ru"]` (the tags work in any language, but the LoRA is trained on Mita's Russian corpus), `Voices: []` (not declared: the provider exposes no voice list; `voice` is free-form text, default `mita`), `Formats: ["pcm", "wav"]`, `SampleRates: [24000]`, `SoundTags` — the 13 tags above. `AudioClip.SampleRate` / `AudioChunk.SampleRate` is 24000; resampling — `internal/audio`.
+- **Adapter boundaries**: request/response DTOs, raw PCM s16le decode and streaming chunk reader (odd-byte carry, cancellation), WAV parsing, mapping of `SynthesizeRequest` (`Text`→`input`, `Language`, `Speed`, `Voice`) to API fields; `Close()` is idempotent (HTTP client without long-lived connections); contract tests — `httptest.NewServer` with WAV and PCM fixtures and chunked streaming responses; see [ADR-0011](../decisions/0011-streaming-tts.md).
 
 ## Registration in the composition root
 
@@ -320,4 +325,4 @@ Descriptor, factory and validator live in the adapter package (`adapters/llm/ope
 5. Contract tests of the adapter on an httptest server ([testing.md](../standards/testing.md)) and profile validator tests.
 6. Verify that `Close()` releases resources and is idempotent.
 
-The pattern decision — [ADR-0003](../decisions/0003-engine-registry.md); app tools — [ADR-0006](../decisions/0006-app-tools.md); profiles/secrets — [ADR-0009](../decisions/0009-profiles-and-secrets.md); barge-in/arbiter — [ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0010](../decisions/0010-decision-model-arbiter.md); the `omnivoice` contract — [product-decisions.md](../product-decisions.md) (item 6, refined by item 11); voice STT/TTS parameters and adapter details — [ports.md](ports.md); the future vision engine — [features/vision.md](../features/vision.md).
+The pattern decision — [ADR-0003](../decisions/0003-engine-registry.md); app tools — [ADR-0006](../decisions/0006-app-tools.md); profiles/secrets — [ADR-0009](../decisions/0009-profiles-and-secrets.md); barge-in/arbiter — [ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0010](../decisions/0010-decision-model-arbiter.md), [ADR-0012](../decisions/0012-decision-context-budget.md); streaming TTS — [ADR-0011](../decisions/0011-streaming-tts.md); the `omnivoice` contract — [product-decisions.md](../product-decisions.md) (item 6, refined by items 11 and 20); voice STT/TTS parameters and adapter details — [ports.md](ports.md); the future vision engine — [features/vision.md](../features/vision.md).

@@ -43,7 +43,7 @@ Frontend (TypeScript + React, Zustand, shadcn/ui, Tailwind, Vite, etc.) — a se
 | Logging | `log/slog` | Structured logs in the stdlib |
 | WAV encoding/decoding for STT and `omnivoice` | `encoding/binary` (a minimal RIFF/WAV writer/reader in `internal/audio`) | A small amount of code, no extra dependency |
 | Resampling/audio slicing | our own package `internal/audio` (pure Go) | 48↔16 kHz and 16↔48 kHz rates for speech; no cgo libsamplerate dependency |
-| Secrets | resolved by `platform/secrets.Store` (`process env > OS keyring > .env`); keyring adapter uses `golang.org/x/sys/windows` directly (`advapi32` Credential Manager calls); `.env` parsing via koanf | No keyring library (`go-keyring`) is pulled in — three Win32 calls behind `secrets.Keyring`; only `.env.example` is in the repository; non-Windows stub reports unavailable ([ADR-0009](../decisions/0009-profiles-and-secrets.md)) |
+| Secrets | resolved by `platform/secrets.Store` (`process env > OS keyring > .env`) under engine-profile derived names (`LILY_<TYPE>_<ID>`, e.g. `LILY_LLM_OPENAI_MAIN`; old generic names are not migrated); keyring adapter uses `golang.org/x/sys/windows` directly (`advapi32` Credential Manager calls); `.env` parsing via koanf | No keyring library (`go-keyring`) is pulled in — three Win32 calls behind `secrets.Keyring`; only `.env.example` is in the repository; non-Windows stub reports unavailable ([ADR-0009](../decisions/0009-profiles-and-secrets.md)) |
 
 ## Platform and cgo consequences
 

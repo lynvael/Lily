@@ -28,11 +28,12 @@ func paramSpecs() []engines.ParamSpec {
 		{
 			Key:     "response_format",
 			Label:   "Response format",
-			Help:    "Audio response format",
+			Help:    "PCM streams audio while it is generated, WAV returns a one-shot file; fork default is pcm",
 			Kind:    engines.ParamEnum,
-			Default: supportedFormat,
+			Default: defaultFormat,
 			Enum: []engines.ParamOption{
-				{Value: supportedFormat, Label: "WAV"},
+				{Value: formatPCM, Label: "PCM"},
+				{Value: formatWAV, Label: "WAV"},
 			},
 		},
 		{
@@ -50,9 +51,21 @@ func paramSpecs() []engines.ParamSpec {
 		{Key: "preprocess_prompt", Label: "Preprocess prompt", Kind: engines.ParamBoolean},
 		{Key: "chunk_duration", Label: "Chunk duration", Kind: engines.ParamNumber},
 		{Key: "chunk_threshold", Label: "Chunk threshold", Kind: engines.ParamNumber},
+		{
+			Key:      "speed",
+			Label:    "Speed",
+			Help:     "Speech speed multiplier (0.25–4.0); server default when unset; duration overrides speed on the server.",
+			Kind:     engines.ParamNumber,
+			Required: false,
+			Min:      floatSpecPtr(minSpeed),
+			Max:      floatSpecPtr(maxSpeed),
+			Step:     floatSpecPtr(0.05),
+		},
 		{Key: "duration", Label: "Duration", Kind: engines.ParamNumber},
 	}
 }
+
+func floatSpecPtr(v float64) *float64 { return &v }
 
 // ValidateProfile checks the omnivoice profile fields and params without a network call.
 func ValidateProfile(p engines.Profile) error {

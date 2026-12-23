@@ -12,13 +12,12 @@ import (
 
 func validLLMProfile() engines.Profile {
 	return engines.Profile{
-		ID:        "openai-main",
-		Engine:    openai.EngineID,
-		Type:      engines.EngineLLM,
-		Endpoint:  "https://api.openai.com/v1",
-		Model:     "gpt-test",
-		SecretRef: "OPENAI_API_KEY",
-		Params:    json.RawMessage(`{}`),
+		ID:       "openai-main",
+		Engine:   openai.EngineID,
+		Type:     engines.EngineLLM,
+		Endpoint: "https://api.openai.com/v1",
+		Model:    "gpt-test",
+		Params:   json.RawMessage(`{}`),
 	}
 }
 

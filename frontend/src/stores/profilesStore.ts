@@ -26,13 +26,14 @@ interface ProfilesState {
 }
 
 function applySecretStatus(snapshot: ProfilesSnapshot, status: SecretStatus): ProfilesSnapshot {
-  if (!status.ref) {
+  const ref = status.ref.trim();
+  if (!ref) {
     return snapshot;
   }
   return {
     ...snapshot,
     profiles: snapshot.profiles.map((profile) =>
-      profile.secretRef.trim() === status.ref
+      profile.secretRef.trim() === ref
         ? {
             ...profile,
             hasSecret: status.hasSecret,

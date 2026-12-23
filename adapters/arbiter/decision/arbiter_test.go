@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -245,47 +244,6 @@ func TestDecideCustomInstructions(t *testing.T) {
 	reqs, _ := fx.model.snapshot()
 	require.Len(t, reqs, 1)
 	require.Equal(t, "Pick the best option.", reqs[0].Question.Prompt)
-}
-
-func TestDecideStateOmitEmptyAndLimits(t *testing.T) {
-	fx := newFixture(t)
-	cfg := voiceports.ArbiterConfig{DecisionProfileID: "decision-main"}
-	in := voiceports.ArbiterInput{UserPhrase: "  " + strings.Repeat("u", 4001) + "  "}
-	_, err := fx.arbiter.Decide(context.Background(), cfg, in)
-	require.NoError(t, err)
-
-	reqs, _ := fx.model.snapshot()
-	require.Len(t, reqs, 1)
-	var state map[string]any
-	require.NoError(t, json.Unmarshal(reqs[0].State, &state))
-	_, hasSystem := state["systemPrompt"]
-	require.False(t, hasSystem)
-	_, hasContext := state["context"]
-	require.False(t, hasContext)
-	_, hasReply := state["currentReply"]
-	require.False(t, hasReply)
-	userPhrase, ok := state["userPhrase"].(string)
-	require.True(t, ok)
-	require.Len(t, []rune(userPhrase), 4000)
-
-	fx2 := newFixture(t)
-	cfg.MainSystemPrompt = strings.Repeat("я", 8001)
-	in = voiceports.ArbiterInput{
-		Context:      strings.Repeat("c", 4001),
-		CurrentReply: strings.Repeat("r", 4001),
-		UserPhrase:   "go",
-	}
-	_, err = fx2.arbiter.Decide(context.Background(), cfg, in)
-	require.NoError(t, err)
-	reqs, _ = fx2.model.snapshot()
-	require.Len(t, reqs, 1)
-	require.NoError(t, json.Unmarshal(reqs[0].State, &state))
-	systemPrompt, _ := state["systemPrompt"].(string)
-	require.Len(t, []rune(systemPrompt), 8000)
-	contextText, _ := state["context"].(string)
-	require.Len(t, []rune(contextText), 4000)
-	currentReply, _ := state["currentReply"].(string)
-	require.Len(t, []rune(currentReply), 4000)
 }
 
 func TestDecideErrors(t *testing.T) {

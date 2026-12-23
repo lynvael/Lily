@@ -4,8 +4,8 @@ Lily — an AI chat application: text and voice conversation with pluggable LLM,
 local Silero VAD (ONNX Runtime), a desktop app on Wails v3 and a headless/server mode.
 
 Status: architecture agreed 2026-12-23; the MVP is implemented (text chat, settings with auto-save,
-engine profiles with write-only OS-keyring secrets, voice pipeline with barge-in and a decision-model
-arbiter, STT/TTS/VAD/audio adapters). Server mode and OpenCode/Discord
+engine profiles with derived per-profile secret references and write-only OS-keyring secrets, voice pipeline with barge-in, a decision-model
+arbiter with a context-window budget and streaming PCM TTS, STT/TTS/VAD/audio adapters). Server mode and OpenCode/Discord
 integrations are planned. Code — `cmd/`, `internal/`, `adapters/`, `frontend/`; the rest —
 documentation (`docs/`), `config.example.json`, `.env.example`, CI and tool configs.
 
@@ -49,8 +49,10 @@ documentation (`docs/`), `config.example.json`, `.env.example`, CI and tool conf
   [ADR-0007 barge-in arbiter](docs/decisions/0007-barge-in-arbiter.md),
   [ADR-0008 voice playback and event spool](docs/decisions/0008-voice-playback-and-event-spool.md),
   [ADR-0009 profiles and secrets](docs/decisions/0009-profiles-and-secrets.md),
-  [ADR-0010 decision-model arbiter](docs/decisions/0010-decision-model-arbiter.md) — all Accepted
-- Product decisions: [product-decisions](docs/product-decisions.md) — 19 owner decisions
+  [ADR-0010 decision-model arbiter](docs/decisions/0010-decision-model-arbiter.md),
+  [ADR-0011 streaming TTS](docs/decisions/0011-streaming-tts.md),
+  [ADR-0012 decision context budget](docs/decisions/0012-decision-context-budget.md) — all Accepted
+- Product decisions: [product-decisions](docs/product-decisions.md) — 21 owner decisions
 
 Full index with descriptions and statuses: [docs/README.md](docs/README.md).
 

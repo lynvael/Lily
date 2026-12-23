@@ -28,7 +28,7 @@ The Discord bot is planned to run in **server/headless** mode (Wails server buil
 
 Integration configuration (profile/settings via koanf, not in the domain):
 - `enabled` (bool);
-- `token_ref` — secret reference (`DISCORD_BOT_TOKEN` in `.env`/env via `SecretResolver`); the token itself is not written to the config file;
+- `token_ref` — secret reference (`DISCORD_BOT_TOKEN` in `.env`/env via `SecretResolver`); the token itself is not written to the config file; this is a planned integration setting, distinct from engine-profile derived references (profiles derive `LILY_<TYPE>_<ID>` from type/id);
 - `allowed_channels` — list of text channel/thread IDs where the bot replies; an empty list = the bot does not reply in text (fail-closed);
 - `voice_channels` — list of `{guild_id, channel_id}` pairs of voice channels the bot joins at startup and leaves on stop; an empty list = voice is off (fail-closed); the bot does not visit channels outside the list;
 - `reply_mode` — `final` (planned first cut) or `edit_stream` (future).

@@ -107,13 +107,12 @@ type EngineProfile struct {
 
 // ProfileInput is the create/update profile request without derived fields.
 type ProfileInput struct {
-	ID        string         `json:"id"`
-	Type      string         `json:"type"`
-	Engine    string         `json:"engine"`
-	Endpoint  string         `json:"endpoint"`
-	Model     string         `json:"model"`
-	SecretRef string         `json:"secretRef"`
-	Params    map[string]any `json:"params"`
+	ID       string         `json:"id"`
+	Type     string         `json:"type"`
+	Engine   string         `json:"engine"`
+	Endpoint string         `json:"endpoint"`
+	Model    string         `json:"model"`
+	Params   map[string]any `json:"params"`
 }
 
 // EngineDescriptor describes a registered engine and its parameter schema.

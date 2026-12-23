@@ -675,12 +675,23 @@ func (s *Service) runPlaybackWorker(turn *turnState, pb *playbackRun) {
 				return
 			}
 		}
-		clip, err := synth.Synthesize(pb.ctx, ports.SynthesizeRequest{
+		req := ports.SynthesizeRequest{
 			Text:     phrase,
 			Voice:    voice,
 			Language: "",
 			Speed:    0,
-		})
+		}
+		if streamingSynth, ok := synth.(ports.StreamingSynthesizer); ok {
+			var err error
+			stream, info, err = s.playStreamingPhrase(pb.ctx, turn, pb, streamingSynth, req, stream, info)
+			if err != nil {
+				cleanup()
+				s.postPlaybackError(turn, pb, err)
+				return
+			}
+			continue
+		}
+		clip, err := synth.Synthesize(pb.ctx, req)
 		if err != nil {
 			cleanup()
 			s.postPlaybackError(turn, pb, err)
@@ -726,6 +737,119 @@ func (s *Service) runPlaybackWorker(turn *turnState, pb *playbackRun) {
 			return
 		}
 	}
+}
+
+// playStreamingPhrase converts streamed mono chunks to the playback format
+// and writes each converted chunk immediately (backpressured by Write),
+// flushing the resampler tail after EOF.
+func (s *Service) playStreamingPhrase(
+	ctx context.Context,
+	turn *turnState,
+	pb *playbackRun,
+	synth ports.StreamingSynthesizer,
+	req ports.SynthesizeRequest,
+	stream ports.PlaybackStream,
+	info ports.PlaybackInfo,
+) (ports.PlaybackStream, ports.PlaybackInfo, error) {
+	clipStream, err := synth.SynthesizeStream(ctx, req)
+	if err != nil {
+		if clipStream != nil {
+			if closeErr := clipStream.Close(); closeErr != nil {
+				s.logger.Warn("voice: close synthesis stream", "error", closeErr)
+			}
+		}
+		return stream, info, fmt.Errorf("voice: synthesize stream: %w", err)
+	}
+	if clipStream == nil {
+		return stream, info, fmt.Errorf("voice: nil synthesis stream")
+	}
+	defer func() {
+		if closeErr := clipStream.Close(); closeErr != nil {
+			s.logger.Warn("voice: close synthesis stream", "error", closeErr)
+		}
+	}()
+
+	var (
+		converter *audio.PlaybackConverter
+		chunkRate int
+		opened    bool
+		gotAudio  bool
+	)
+	for {
+		chunk, recvErr := clipStream.Recv()
+		if recvErr != nil {
+			if errors.Is(recvErr, io.EOF) {
+				break
+			}
+			if ctx.Err() != nil {
+				return stream, info, ctx.Err()
+			}
+			if errors.Is(recvErr, context.Canceled) || errors.Is(recvErr, context.DeadlineExceeded) {
+				return stream, info, recvErr
+			}
+			return stream, info, fmt.Errorf("voice: recv synthesis stream: %w", recvErr)
+		}
+		if len(chunk.Samples) == 0 {
+			continue
+		}
+		if chunk.SampleRate < audio.MinSampleRate || chunk.SampleRate > audio.MaxSampleRate {
+			return stream, info, fmt.Errorf(
+				"voice: stream sample rate %d: %w",
+				chunk.SampleRate,
+				audio.ErrInvalidSampleRate,
+			)
+		}
+		if chunkRate == 0 {
+			chunkRate = chunk.SampleRate
+		} else if chunk.SampleRate != chunkRate {
+			return stream, info, fmt.Errorf(
+				"voice: stream sample rate changed from %d to %d",
+				chunkRate,
+				chunk.SampleRate,
+			)
+		}
+		if !opened {
+			if stream == nil {
+				stream, err = s.openPlaybackStream(turn, pb)
+				if err != nil {
+					return stream, info, err
+				}
+				info = stream.Info()
+				if err := validatePlaybackInfo(info); err != nil {
+					return stream, info, err
+				}
+			}
+			converter, err = audio.NewPlaybackConverter(chunkRate, info.SampleRate, info.Channels)
+			if err != nil {
+				return stream, info, err
+			}
+			opened = true
+		}
+		gotAudio = true
+		pcm, err := converter.Process(nil, chunk.Samples)
+		if err != nil {
+			return stream, info, err
+		}
+		if len(pcm) > 0 {
+			if err := stream.Write(ctx, pcm); err != nil {
+				return stream, info, err
+			}
+		}
+	}
+	if !gotAudio {
+		// No non-empty chunk would leave playback "speaking" silently.
+		return stream, info, fmt.Errorf("voice: empty synthesis stream")
+	}
+	tail, err := converter.Flush(nil)
+	if err != nil {
+		return stream, info, err
+	}
+	if len(tail) > 0 {
+		if err := stream.Write(ctx, tail); err != nil {
+			return stream, info, err
+		}
+	}
+	return stream, info, nil
 }
 
 func (s *Service) buildSynthesizer(ctx context.Context) (ports.Synthesizer, string, error) {

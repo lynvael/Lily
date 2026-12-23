@@ -588,10 +588,21 @@ func TestSecretStoreAdapter(t *testing.T) {
 	require.ErrorIs(t, nilAdapter.Set(ctx, "KEY", "value"), settingsports.ErrSecretStoreUnavailable)
 	require.ErrorIs(t, nilAdapter.Delete(ctx, "KEY"), settingsports.ErrSecretStoreUnavailable)
 
-	var resolver engines.SecretResolver = store
+	var resolver engines.SecretResolver = &engineSecretResolver{store: store}
 	value, err := resolver.Resolve(ctx, "KEY")
 	require.NoError(t, err)
 	require.Equal(t, "s3cret", value)
+
+	_, err = resolver.Resolve(ctx, "LILY_LLM_MISSING")
+	require.ErrorIs(t, err, engines.ErrSecretNotFound)
+
+	_, err = resolver.Resolve(ctx, "1BAD")
+	require.ErrorIs(t, err, secrets.ErrInvalidSecretID)
+	require.NotErrorIs(t, err, engines.ErrSecretNotFound)
+
+	var nilResolver engines.SecretResolver = (*engineSecretResolver)(nil)
+	_, err = nilResolver.Resolve(ctx, "KEY")
+	require.ErrorIs(t, err, engines.ErrSecretNotFound)
 }
 
 func TestArbiterDefaultPromptsAvailable(t *testing.T) {

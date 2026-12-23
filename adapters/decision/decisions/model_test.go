@@ -65,7 +65,7 @@ func TestDecisionDescriptor(t *testing.T) {
 	require.Equal(t, "Decisions API", desc.DisplayName)
 	require.Equal(t, "Decision model over an OpenRouter-style /decisions choice API", desc.Description)
 	require.False(t, desc.Capabilities.Streaming)
-	require.Len(t, desc.Params, 1)
+	require.Len(t, desc.Params, 2)
 	spec := desc.Params[0]
 	require.Equal(t, "confidence_threshold", spec.Key)
 	require.Equal(t, engines.ParamNumber, spec.Kind)
@@ -77,6 +77,19 @@ func TestDecisionDescriptor(t *testing.T) {
 	require.NotNil(t, spec.Step)
 	require.Equal(t, 0.05, *spec.Step)
 	require.Equal(t, "Answers below this confidence fall back to yield (0..1); default 0.5.", spec.Help)
+
+	window := desc.Params[1]
+	require.Equal(t, "context_window", window.Key)
+	require.Equal(t, "Context window", window.Label)
+	require.Equal(t, "Decision model context window in tokens; the arbiter trims its state to fit (default 16384).", window.Help)
+	require.Equal(t, engines.ParamInteger, window.Kind)
+	require.Equal(t, 16384, window.Default)
+	require.NotNil(t, window.Min)
+	require.Equal(t, 1024.0, *window.Min)
+	require.NotNil(t, window.Max)
+	require.Equal(t, 131072.0, *window.Max)
+	require.NotNil(t, window.Step)
+	require.Equal(t, 1024.0, *window.Step)
 }
 
 func TestValidateDecisionProfile(t *testing.T) {
@@ -130,6 +143,34 @@ func TestValidateDecisionProfile(t *testing.T) {
 			profile: testProfile("http://127.0.0.1:8088", `{"confidence_threshold":"high"}`),
 			wantErr: engines.ErrInvalidProfileParams,
 		},
+		{
+			name:    "context window min accepted",
+			profile: testProfile("http://127.0.0.1:8088", `{"context_window":1024}`),
+		},
+		{
+			name:    "context window max accepted",
+			profile: testProfile("http://127.0.0.1:8088", `{"context_window":131072}`),
+		},
+		{
+			name:    "context window below min",
+			profile: testProfile("http://127.0.0.1:8088", `{"context_window":1023}`),
+			wantErr: engines.ErrInvalidProfileParams,
+		},
+		{
+			name:    "context window above max",
+			profile: testProfile("http://127.0.0.1:8088", `{"context_window":131073}`),
+			wantErr: engines.ErrInvalidProfileParams,
+		},
+		{
+			name:    "context window wrong type",
+			profile: testProfile("http://127.0.0.1:8088", `{"context_window":"16384"}`),
+			wantErr: engines.ErrInvalidProfileParams,
+		},
+		{
+			name:    "context window fractional rejected",
+			profile: testProfile("http://127.0.0.1:8088", `{"context_window":16384.5}`),
+			wantErr: engines.ErrInvalidProfileParams,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -141,6 +182,37 @@ func TestValidateDecisionProfile(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+func TestDecisionModelContextWindow(t *testing.T) {
+	tests := []struct {
+		name   string
+		params string
+		want   int
+	}{
+		{name: "default when absent", params: `{}`, want: 16384},
+		{name: "default with threshold only", params: `{"confidence_threshold":0.7}`, want: 16384},
+		{name: "custom window", params: `{"context_window":32768}`, want: 32768},
+		{name: "minimum window", params: `{"context_window":1024}`, want: 1024},
+		{name: "maximum window", params: `{"context_window":131072}`, want: 131072},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			model := buildModel(t, testConfig("http://127.0.0.1:8088", tc.params))
+			reporter, ok := model.(interface{ ContextWindowTokens() int })
+			require.True(t, ok)
+			require.Equal(t, tc.want, reporter.ContextWindowTokens())
+			require.NoError(t, model.Close())
+		})
+	}
+
+	t.Run("invalid window rejected on build", func(t *testing.T) {
+		_, err := decisions.NewDecisionModel(
+			context.Background(),
+			testConfig("http://127.0.0.1:8088", `{"context_window":100}`),
+		)
+		require.ErrorIs(t, err, engines.ErrInvalidProfileParams)
+	})
 }
 
 func TestDecisionModelSuccess(t *testing.T) {

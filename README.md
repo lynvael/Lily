@@ -5,9 +5,9 @@ Lily — an AI chat application: text and voice conversation with pluggable LLM,
 ## Status
 
 Architecture agreed 2026-12-23; the MVP is implemented: text chat, settings (auto-save, engine
-profiles with schema-driven parameters, OS-keyring secrets), and the voice pipeline (mic capture →
-Silero VAD → STT → LLM → TTS → playback, barge-in with optional decision-model arbiter,
-OpenAI-compatible and `omnivoice` TTS adapters). Server mode and OpenCode/Discord integrations are
+profiles with schema-driven parameters and derived per-profile secret names, OS-keyring secrets), and the voice pipeline (mic capture →
+Silero VAD → STT → LLM → TTS → playback, barge-in with optional decision-model arbiter and
+context-window budget, OpenAI-compatible and streaming `omnivoice` PCM TTS adapters). Server mode and OpenCode/Discord integrations are
 planned.
 The repository contains code (`cmd/`, `internal/`, `adapters/`, `frontend/`), `docs/` (architecture, integrations, standards, ADRs, product decisions), `go.mod`, CI, `config.example.json` and tool configs.
 

@@ -14,7 +14,7 @@ import (
 // EngineProfile is the shared engine profile value type.
 type EngineProfile = engines.Profile
 
-var secretRefPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+var profileIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
 // NewEngineProfile trims text fields, normalizes params to a JSON object and
 // validates the profile invariants.
@@ -31,17 +31,18 @@ func NewEngineProfile(p engines.Profile) (EngineProfile, error) {
 
 // ValidateEngineProfile checks the profile invariants.
 func ValidateEngineProfile(p EngineProfile) error {
-	if strings.TrimSpace(string(p.ID)) == "" {
+	id := strings.TrimSpace(string(p.ID))
+	if id == "" {
 		return fmt.Errorf("%w: empty profile id", ErrInvalidProfile)
+	}
+	if !profileIDPattern.MatchString(id) {
+		return fmt.Errorf("%w: profile id %q is invalid", ErrInvalidProfile, id)
 	}
 	if err := p.Type.Validate(); err != nil {
 		return fmt.Errorf("%w: profile %q: %w", ErrInvalidProfile, p.ID, err)
 	}
 	if strings.TrimSpace(string(p.Engine)) == "" {
 		return fmt.Errorf("%w: profile %q: empty engine", ErrInvalidProfile, p.ID)
-	}
-	if p.SecretRef != "" && !secretRefPattern.MatchString(p.SecretRef) {
-		return fmt.Errorf("%w: %q", ErrInvalidSecretRef, p.SecretRef)
 	}
 	if _, err := normalizeProfileParams(p.Params); err != nil {
 		return err
@@ -55,7 +56,6 @@ func normalizeEngineProfile(p engines.Profile) (EngineProfile, error) {
 	p.Engine = engines.EngineID(strings.TrimSpace(string(p.Engine)))
 	p.Endpoint = strings.TrimSpace(p.Endpoint)
 	p.Model = strings.TrimSpace(p.Model)
-	p.SecretRef = strings.TrimSpace(p.SecretRef)
 	params, err := normalizeProfileParams(p.Params)
 	if err != nil {
 		return EngineProfile{}, err
@@ -142,11 +142,25 @@ func (c ProfileCatalog) Get(kind engines.EngineType, id engines.ProfileID) (engi
 	return cloneProfile(profile), true
 }
 
-// Add validates and inserts a new profile; duplicate (type, id) is rejected.
+// Add validates and inserts a new profile; duplicate (type, id) and
+// derived-secret-ref collisions are rejected.
 func (c *ProfileCatalog) Add(p engines.Profile) (engines.Profile, error) {
 	normalized, err := NewEngineProfile(p)
 	if err != nil {
 		return engines.Profile{}, err
+	}
+	if group := c.byType[normalized.Type]; group != nil {
+		if _, exists := group[normalized.ID]; exists {
+			return engines.Profile{}, fmt.Errorf(
+				"%w: %s profile %q",
+				ErrDuplicateProfile,
+				normalized.Type,
+				normalized.ID,
+			)
+		}
+	}
+	if collision, ok := c.findSecretRefCollision(normalized); ok {
+		return engines.Profile{}, collisionError(normalized, collision)
 	}
 	if c.byType == nil {
 		c.byType = map[engines.EngineType]map[engines.ProfileID]engines.Profile{}
@@ -156,19 +170,12 @@ func (c *ProfileCatalog) Add(p engines.Profile) (engines.Profile, error) {
 		group = map[engines.ProfileID]engines.Profile{}
 		c.byType[normalized.Type] = group
 	}
-	if _, exists := group[normalized.ID]; exists {
-		return engines.Profile{}, fmt.Errorf(
-			"%w: %s profile %q",
-			ErrDuplicateProfile,
-			normalized.Type,
-			normalized.ID,
-		)
-	}
 	group[normalized.ID] = cloneProfile(normalized)
 	return cloneProfile(normalized), nil
 }
 
-// Update replaces an existing profile by its (type, id) key.
+// Update replaces an existing profile by its (type, id) key; it rejects
+// derived-secret-ref collisions with other profiles.
 func (c *ProfileCatalog) Update(p engines.Profile) (engines.Profile, error) {
 	normalized, err := NewEngineProfile(p)
 	if err != nil {
@@ -183,8 +190,37 @@ func (c *ProfileCatalog) Update(p engines.Profile) (engines.Profile, error) {
 			normalized.ID,
 		)
 	}
+	if collision, ok := c.findSecretRefCollision(normalized); ok {
+		return engines.Profile{}, collisionError(normalized, collision)
+	}
 	group[normalized.ID] = cloneProfile(normalized)
 	return cloneProfile(normalized), nil
+}
+
+func (c ProfileCatalog) findSecretRefCollision(p engines.Profile) (engines.Profile, bool) {
+	ref := p.SecretRef()
+	for _, group := range c.byType {
+		for id, existing := range group {
+			if existing.Type == p.Type && id == p.ID {
+				continue
+			}
+			if existing.SecretRef() == ref {
+				return existing, true
+			}
+		}
+	}
+	return engines.Profile{}, false
+}
+
+func collisionError(p, other engines.Profile) error {
+	return fmt.Errorf(
+		"%w: profile %q derived secret ref %q collides with %s profile %q",
+		ErrInvalidProfile,
+		p.ID,
+		p.SecretRef(),
+		other.Type,
+		other.ID,
+	)
 }
 
 // Delete removes and returns the profile with the given type and id.

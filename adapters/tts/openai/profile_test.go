@@ -12,13 +12,12 @@ import (
 
 func validTTSProfile() engines.Profile {
 	return engines.Profile{
-		ID:        "openai-tts",
-		Engine:    openai.EngineID,
-		Type:      engines.EngineTTS,
-		Endpoint:  "https://api.openai.com/v1",
-		Model:     "tts-test",
-		SecretRef: "OPENAI_API_KEY",
-		Params:    json.RawMessage(`{"voice":"alloy"}`),
+		ID:       "openai-tts",
+		Engine:   openai.EngineID,
+		Type:     engines.EngineTTS,
+		Endpoint: "https://api.openai.com/v1",
+		Model:    "tts-test",
+		Params:   json.RawMessage(`{"voice":"alloy"}`),
 	}
 }
 

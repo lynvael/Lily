@@ -127,11 +127,10 @@ func TestRegistryLookupAndList(t *testing.T) {
 
 func TestRegistryBuild(t *testing.T) {
 	profile := engines.Profile{
-		ID:        "openai-main",
-		Engine:    "openai",
-		Type:      engines.EngineLLM,
-		Endpoint:  "https://example.com",
-		SecretRef: "OPENAI_API_KEY",
+		ID:       "openai-main",
+		Engine:   "openai",
+		Type:     engines.EngineLLM,
+		Endpoint: "https://example.com",
 	}
 
 	tests := []struct {
@@ -170,7 +169,7 @@ func TestRegistryBuild(t *testing.T) {
 		})
 	}
 
-	t.Run("secret resolved and passed to factory", func(t *testing.T) {
+	t.Run("secret resolved with derived ref and passed to factory", func(t *testing.T) {
 		r := engines.NewRegistry[*fakeEngine](engines.EngineLLM)
 		var gotSecret string
 		require.NoError(t, r.Register(
@@ -181,18 +180,44 @@ func TestRegistryBuild(t *testing.T) {
 				return &fakeEngine{name: "built"}, nil
 			},
 		))
-		deps := engines.BuildDeps{Secrets: staticSecrets{"OPENAI_API_KEY": "s3cret"}}
+		secrets := recordingSecrets{staticSecrets: staticSecrets{"LILY_LLM_OPENAI_MAIN": "s3cret"}}
+		deps := engines.BuildDeps{Secrets: &secrets}
 		got, err := r.Build(context.Background(), profile, deps)
 		require.NoError(t, err)
 		require.NotNil(t, got)
 		require.Equal(t, "s3cret", gotSecret)
+		require.Equal(t, []string{"LILY_LLM_OPENAI_MAIN"}, secrets.seen)
 	})
 
-	t.Run("secret without resolver", func(t *testing.T) {
+	t.Run("nil resolver means empty secret", func(t *testing.T) {
 		r := engines.NewRegistry[*fakeEngine](engines.EngineLLM)
-		require.NoError(t, r.Register(llmDescriptor("openai"), fakeFactory("openai", nil)))
+		var gotSecret = "sentinel"
+		require.NoError(t, r.Register(
+			llmDescriptor("openai"),
+			func(_ context.Context, cfg engines.BuildConfig) (*fakeEngine, error) {
+				gotSecret = cfg.Secret
+				return &fakeEngine{}, nil
+			},
+		))
 		_, err := r.Build(context.Background(), profile, engines.BuildDeps{})
-		require.ErrorIs(t, err, engines.ErrSecretResolve)
+		require.NoError(t, err)
+		require.Empty(t, gotSecret)
+	})
+
+	t.Run("missing secret allows empty secret", func(t *testing.T) {
+		r := engines.NewRegistry[*fakeEngine](engines.EngineLLM)
+		var gotSecret = "sentinel"
+		require.NoError(t, r.Register(
+			llmDescriptor("openai"),
+			func(_ context.Context, cfg engines.BuildConfig) (*fakeEngine, error) {
+				gotSecret = cfg.Secret
+				return &fakeEngine{}, nil
+			},
+		))
+		deps := engines.BuildDeps{Secrets: staticSecrets{}}
+		_, err := r.Build(context.Background(), profile, deps)
+		require.NoError(t, err)
+		require.Empty(t, gotSecret)
 	})
 
 	t.Run("secret resolve failure", func(t *testing.T) {
@@ -201,6 +226,7 @@ func TestRegistryBuild(t *testing.T) {
 		deps := engines.BuildDeps{Secrets: failingSecrets{err: errors.New("missing env")}}
 		_, err := r.Build(context.Background(), profile, deps)
 		require.ErrorIs(t, err, engines.ErrSecretResolve)
+		require.Contains(t, err.Error(), "LILY_LLM_OPENAI_MAIN")
 	})
 
 	t.Run("factory error wrapped", func(t *testing.T) {
@@ -239,9 +265,19 @@ type staticSecrets map[string]string
 func (s staticSecrets) Resolve(_ context.Context, ref string) (string, error) {
 	v, ok := s[ref]
 	if !ok {
-		return "", errors.New("secret not found: " + ref)
+		return "", engines.ErrSecretNotFound
 	}
 	return v, nil
+}
+
+type recordingSecrets struct {
+	staticSecrets
+	seen []string
+}
+
+func (s *recordingSecrets) Resolve(ctx context.Context, ref string) (string, error) {
+	s.seen = append(s.seen, ref)
+	return s.staticSecrets.Resolve(ctx, ref)
 }
 
 type failingSecrets struct {

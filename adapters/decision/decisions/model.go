@@ -15,15 +15,17 @@ import (
 )
 
 const (
-	defaultThreshold = 0.5
-	maxResponseBytes = 64 << 10
-	maxSnippetBytes  = 400
-	maxSnippetRunes  = 200
-	questionType     = "choice"
+	defaultThreshold     = 0.5
+	defaultContextWindow = 16384
+	maxResponseBytes     = 64 << 10
+	maxSnippetBytes      = 400
+	maxSnippetRunes      = 200
+	questionType         = "choice"
 )
 
 type paramsDTO struct {
 	ConfidenceThreshold *float64 `json:"confidence_threshold"`
+	ContextWindow       *float64 `json:"context_window"`
 }
 
 type questionDTO struct {
@@ -53,12 +55,13 @@ type answerDTO struct {
 
 // DecisionModel is a DecisionModel over POST {endpoint}/decisions.
 type DecisionModel struct {
-	endpoint  string
-	model     string
-	secret    string
-	threshold float64
-	client    *http.Client
-	logger    *slog.Logger
+	endpoint      string
+	model         string
+	secret        string
+	threshold     float64
+	contextWindow int
+	client        *http.Client
+	logger        *slog.Logger
 }
 
 var _ ports.DecisionModel = (*DecisionModel)(nil)
@@ -72,6 +75,7 @@ func NewDecisionModel(ctx context.Context, cfg engines.BuildConfig) (ports.Decis
 		return nil, err
 	}
 	threshold := defaultThreshold
+	contextWindow := defaultContextWindow
 	if len(bytes.TrimSpace(cfg.Profile.Params)) > 0 {
 		var params paramsDTO
 		if err := json.Unmarshal(cfg.Profile.Params, &params); err != nil {
@@ -79,6 +83,9 @@ func NewDecisionModel(ctx context.Context, cfg engines.BuildConfig) (ports.Decis
 		}
 		if params.ConfidenceThreshold != nil {
 			threshold = *params.ConfidenceThreshold
+		}
+		if params.ContextWindow != nil {
+			contextWindow = int(*params.ContextWindow)
 		}
 	}
 	client := cfg.HTTPClient
@@ -90,12 +97,13 @@ func NewDecisionModel(ctx context.Context, cfg engines.BuildConfig) (ports.Decis
 		logger = slog.Default()
 	}
 	return &DecisionModel{
-		endpoint:  strings.TrimRight(strings.TrimSpace(cfg.Profile.Endpoint), "/"),
-		model:     strings.TrimSpace(cfg.Profile.Model),
-		secret:    cfg.Secret,
-		threshold: threshold,
-		client:    client,
-		logger:    logger,
+		endpoint:      strings.TrimRight(strings.TrimSpace(cfg.Profile.Endpoint), "/"),
+		model:         strings.TrimSpace(cfg.Profile.Model),
+		secret:        cfg.Secret,
+		threshold:     threshold,
+		contextWindow: contextWindow,
+		client:        client,
+		logger:        logger,
 	}, nil
 }
 
@@ -175,6 +183,9 @@ func (m *DecisionModel) Decide(ctx context.Context, req ports.DecisionRequest) (
 	)
 	return result, nil
 }
+
+// ContextWindowTokens returns the configured decision model context window.
+func (m *DecisionModel) ContextWindowTokens() int { return m.contextWindow }
 
 // Close is idempotent; the HTTP client holds no long-lived resources.
 func (m *DecisionModel) Close() error { return nil }

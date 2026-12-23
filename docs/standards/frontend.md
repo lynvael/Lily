@@ -1,7 +1,7 @@
 # Frontend
 
-Status: up to date (agreed 2026-12-23)
-Date: 2026-12-23
+Status: up to date (agreed 2026-12-23; updated 2026-12-24 for streaming TTS notes)
+Date: 2026-12-24
 
 Owner decision: **TypeScript + React**; state — **Zustand**, components — **shadcn/ui**,
 styles — **Tailwind CSS**. The frontend is presentation and local UI state; business logic, data
@@ -127,7 +127,7 @@ Bound services in `internal/ui` (a thin presentation adapter — [project-struct
 |---|---|
 | `ChatService` | sending a message, streamed reply, cancelling generation, conversation history; events `reply.*` and `conversation.created` (app tools) |
 | `SettingsService` | default LLM model profile (system prompt, sampling), STT/TTS/arbiter profile selects (`sttProfile`/`ttsProfile`/`arbiterProfileId`), arbiter prompts (custom + read-only built-in previews), playback volume, TTS voice, voice barge-in toggle; auto-save debounce (no Save button) |
-| `ProfilesService` | engine profile catalog (LLM/STT/TTS/decision) CRUD, schema-driven parameter forms, write-only secret status/set/clear |
+| `ProfilesService` | engine profile catalog (LLM/STT/TTS/decision) CRUD, schema-driven parameter forms, read-only derived key name (`LILY_<TYPE>_<ID>`), write-only secret status/set/clear per profile |
 | `VoiceService` | microphone on/off (transcription-only semantics), voice session state, barge-in decisions, volume |
 
 **Planned (not implemented):**
@@ -135,9 +135,9 @@ Bound services in `internal/ui` (a thin presentation adapter — [project-struct
 | Service | UI scenarios |
 |---|---|
 | `IntegrationService` | Discord connection, channel bindings, status; OpenCode is a future separate dialogue window/app tool (not an in-chat integration screen) |
-| Streaming STT/TTS, AEC, wake-word, voice picker, device selection | separate future interfaces/screens — see "Future" |
+| Streaming STT, AEC, wake-word, voice picker, device selection | separate future interfaces/screens — see "Future" |
 
-Not implemented in the frontend: i18n (UI copy is English), Discord UI (`features/integrations`), the future OpenCode separate window, voice streaming (STT/TTS partial results), AEC. `features/voice`, `stores/voiceStore`, `VoiceService` bindings, the voice settings section, the profiles/secrets UI and the startup error screen are implemented.
+Not implemented in the frontend: i18n (UI copy is English), Discord UI (`features/integrations`), the future OpenCode separate window, streaming STT partial results, AEC. `features/voice`, `stores/voiceStore`, `VoiceService` bindings, the voice settings section, the profiles/secrets UI and the startup error screen are implemented. Streaming TTS is a backend capability (Go-side `StreamingSynthesizer`; [ADR-0011](../decisions/0011-streaming-tts.md)) and needs no separate UI.
 
 - Methods take primitives/DTOs and return DTOs/errors; domain types are not exposed outward
   (contracts — [ports.md](../architecture/ports.md)).
@@ -210,18 +210,23 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
 - `ProfilesService` (`profilesservice.js`): `GetProfiles()` returns `{profiles, engines}` —
   `EngineProfile { id, type, engine, endpoint, model, secretRef, hasSecret, secretSource,
   keyringStored, keyringAvailable, params }` and engine descriptors `{ id, type, displayName,
-  description, params: ParamSpec[] }` of all four kinds (LLM/STT/TTS/decision); `CreateProfile`/
-  `UpdateProfile(input: ProfileInput)` return the saved profile with fresh secret status;
-  `DeleteProfile(kind, id)` surfaces the backend "profile in use" error; `SetSecret(ref, value)` and
-  `ClearSecret(ref)` return `SecretStatus { ref, hasSecret, source, keyringStored, keyringAvailable }`.
-  Secret values are write-only and never returned. Settings "Engine profiles" card groups profiles
-  by type (inline create/edit/delete with a confirm step), renders a schema-driven `ProfileForm`
-  (`profileParams.ts`: string/number/integer/boolean/enum controls, defaults from the schema,
-  client validation for required/min/max/step/enum, params built as JSON), and a secret section
-  (`profileSecrets.ts`): source label (`From environment`, `From .env`, `Stored in keyring`,
-  `Not set`), Set/Replace/Clear, warnings when env/`.env` overrides the keyring and when the
-  keyring is unavailable, plus an inline confirm for deletion. `profilesStore` keeps the snapshot,
-  caches secret statuses and reloads after mutations.
+  description, params: ParamSpec[] }` of all four kinds (LLM/STT/TTS/decision); `secretRef` is
+  **read-only and derived** from `type`/`id` (`LILY_<TYPE>_<ID>`; the profile DTO exposes it,
+  profiles store no `secret_ref`). `CreateProfile`/`UpdateProfile(input: ProfileInput)` take
+  `{ id, type, engine, endpoint, model, params }` — **no secret reference field** — and return the
+  saved profile with fresh derived secret status; `DeleteProfile(kind, id)` surfaces the backend
+  "profile in use" error; `SetSecret(ref, value)` and `ClearSecret(ref)` remain ref-based (the ref
+  is the derived key name) and return `SecretStatus { ref, hasSecret, source, keyringStored,
+  keyringAvailable }`. Secret values are write-only and never returned. Settings "Engine profiles"
+  card groups profiles by type (inline create/edit/delete with a confirm step), renders a
+  schema-driven `ProfileForm` (`profileParams.ts`: string/number/integer/boolean/enum controls,
+  defaults from the schema, client validation for required/min/max/step/enum, params built as
+  JSON); the form shows the derived key name read-only for created profiles and has no Secret
+  reference input, and a per-profile key section (`profileSecrets.ts`) provides source label
+  (`From environment`, `From .env`, `Stored in keyring`, `Not set`), Set/Replace/Clear for the
+  derived ref, warnings when env/`.env` overrides the keyring and when the keyring is unavailable,
+  plus an inline confirm for deletion. `profilesStore` keeps the snapshot, caches secret statuses
+  and reloads after mutations.
 - Cancellation — a bound method call (`CancelGeneration`), not a local emulation; the UI reflects the
   terminal event, not its own assumption. `DisableMic` is not cancellation (the reply/playback
   continues); the voice session has no user-facing Stop.
@@ -286,8 +291,9 @@ setting; the half-duplex fallback is `bargeIn=false`, default). Implemented in `
   controls are hidden or disabled based on the backend status, not on a frontend build flag.
 
 No extra screens: chat + settings (+ voice controls). Wake-word and AEC are future; streaming
-STT/TTS is future (separate port interfaces; the current pipeline is one request per segment and
-one synthesis per phrase).
+STT is future (separate port interface; the current STT pipeline is one request per segment).
+Streaming TTS is implemented on the Go side (`StreamingSynthesizer`/`AudioClipStream`; no new UI
+state — the existing `speaking` indicator covers it).
 
 ## Tests and checks
 
@@ -315,7 +321,10 @@ npm run build       # tsc && vite build --mode production
 - Secrets (API keys) are not stored in the frontend: neither in localStorage nor in the bundle. The UI knows only
   the presence and source (env/`.env`/keyring/none) and whether the keyring is available; values
   are write-only (`SetSecret`) and go through Go to the OS keyring (env/`.env` remain
-  fallback/override: `process env > keyring > .env`) — see [product-decisions.md](../product-decisions.md),
+  fallback/override: `process env > keyring > .env`). Keys are entered per profile under the
+  read-only derived key name (`LILY_<TYPE>_<ID>`, e.g. the `llm/openai-main` profile uses
+  `LILY_LLM_OPENAI_MAIN`); old generic names (`OPENAI_API_KEY`, `OPENROUTER_API_KEY`) are not used
+  or migrated — see [product-decisions.md](../product-decisions.md),
   [libraries.md](libraries.md), [ADR-0009](../decisions/0009-profiles-and-secrets.md).
 - No direct network calls to providers from the browser: all I/O goes through bindings/events.
 - Errors of bound methods and `failed` events are shown to the user (toast/inline), without
@@ -326,7 +335,7 @@ npm run build       # tsc && vite build --mode production
 
 ## Future
 
-- Wake-word and AEC, streaming STT/TTS, TTS voice picker (free-text `ttsVoice` in the MVP; list when a provider exposes voices), device selection; i18n; Discord UI (`IntegrationService`, `features/integrations`); OpenCode as a future app tool/subagent with its own separate dialogue window (claudian-like; not an in-chat screen); Vitest/frontend tests; moving to TypeScript 7 (native compiler) after checking the toolchain.
+- Wake-word and AEC, streaming STT, TTS voice picker (free-text `ttsVoice` in the MVP; list when a provider exposes voices), device selection; i18n; Discord UI (`IntegrationService`, `features/integrations`); OpenCode as a future app tool/subagent with its own separate dialogue window (claudian-like; not an in-chat screen); Vitest/frontend tests; moving to TypeScript 7 (native compiler) after checking the toolchain.
 
 ## Links
 
@@ -336,6 +345,6 @@ npm run build       # tsc && vite build --mode production
 - [ADR-0005](../decisions/0005-cgo-audio-build.md) — cgo boundary, per-session VAD, provisioning, CI
 - [ui-ux.md](../design/ui-ux.md) — UI/UX design: principles, screens (chat, settings), states, interaction patterns, startup error screen
 - [ADR-0006](../decisions/0006-app-tools.md), [ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md) — app tools, barge-in mechanics, playback/spool
-- [ADR-0009](../decisions/0009-profiles-and-secrets.md), [ADR-0010](../decisions/0010-decision-model-arbiter.md) — engine profiles and keyring secrets, decision-model arbiter and outcome prompts
+- [ADR-0009](../decisions/0009-profiles-and-secrets.md), [ADR-0010](../decisions/0010-decision-model-arbiter.md), [ADR-0011](../decisions/0011-streaming-tts.md), [ADR-0012](../decisions/0012-decision-context-budget.md) — engine profiles and keyring secrets, decision-model arbiter and outcome prompts, streaming TTS, decision context-window budget
 - [libraries.md](libraries.md) — Go dependencies and Wails v3.1.0
 - [testing.md](testing.md) — testing approach
