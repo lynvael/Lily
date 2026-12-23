@@ -1,0 +1,96 @@
+# Normalize all text files to LF on checkout and in the repository.
+* text=auto eol=lf
+
+# Go sources and module files
+*.go text eol=lf
+*.mod text eol=lf
+*.sum text eol=lf
+
+# Shell / build scripts
+*.sh text eol=lf
+*.bash text eol=lf
+*.zsh text eol=lf
+Makefile text eol=lf
+*.mk text eol=lf
+Dockerfile text eol=lf
+
+# Config, data & docs
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+*.jsonc text eol=lf
+*.toml text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.xml text eol=lf
+*.sql text eol=lf
+*.csv text eol=lf
+.editorconfig text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+
+# Web frontend sources
+*.ts text eol=lf
+*.tsx text eol=lf
+*.js text eol=lf
+*.jsx text eol=lf
+*.mjs text eol=lf
+*.cjs text eol=lf
+*.css text eol=lf
+*.scss text eol=lf
+*.html text eol=lf
+*.vue text eol=lf
+*.svelte text eol=lf
+*.svg text eol=lf
+
+# Windows scripts keep CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary assets (no EOL conversion, no textual diff)
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.bmp binary
+*.tiff binary
+*.ico binary
+*.icns binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+*.eot binary
+*.pdf binary
+*.zip binary
+*.gz binary
+*.tgz binary
+*.bz2 binary
+*.xz binary
+*.7z binary
+*.exe binary
+*.dll binary
+*.so binary
+*.dylib binary
+*.a binary
+*.o binary
+*.syso binary
+*.wasm binary
+*.bin binary
+*.onnx binary
+*.ort binary
+*.gguf binary
+*.safetensors binary
+*.pt binary
+*.pth binary
+*.wav binary
+*.mp3 binary
+*.ogg binary
+*.flac binary
+*.mp4 binary
+*.webm binary
+*.db binary
+*.sqlite binary
+*.sqlite3 binary

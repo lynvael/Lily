@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: Lint, build & test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # The repository currently has no Go packages. These steps are skipped
+      # until the first *.go file lands and then run automatically.
+      - name: Lint
+        if: hashFiles('**/*.go') != ''
+        uses: golangci/golangci-lint-action@v10
+        with:
+          version: v2.16.0
+
+      - name: Build
+        if: hashFiles('**/*.go') != ''
+        run: go build ./...
+
+      - name: Test
+        if: hashFiles('**/*.go') != ''
+        run: go test -race -timeout 10m ./...
