@@ -46,7 +46,7 @@ A `ToolRegistry` is created **once** in `conversation/app.NewService`: the built
 
 - **Heuristics (keywords/title/number of messages)** — rejected: brittle, language-dependent, cannot judge context; false positives create stray conversations.
 - **UI-side tool calling** — rejected: business logic and data stay in Go; the same creation must work for text chat, voice and integrations.
-- **Separate planner model for tools** — rejected: extra latency/cost for every message; the main model knows the context and can call tools natively. (The voice arbiter is a separate concern — [ADR-0007](0007-barge-in-arbiter.md).)
+- **Separate planner model for tools** — rejected: extra latency/cost for every message; the main model knows the context and can call tools natively. (The voice arbiter is a separate concern — [ADR-0007](0007-barge-in-arbiter.md), [ADR-0010](0010-decision-model-arbiter.md).)
 - **A dedicated "new conversation" UI/API action only** — rejected: the requirement is that the model decides by context, not the user pressing a button.
 - **Persisting tool-call/tool-result messages in the conversation** — rejected for the MVP: visible history pollution, extra domain/schema surface; transient turn history is enough and matches how the reply is built.
 - **Unbounded tool loop** — rejected: risk of infinite loops/cost; bounded rounds with `ReplyFailed`.

@@ -142,6 +142,7 @@ func LLMDescriptor() engines.Descriptor {
 		Capabilities: engines.Capabilities{
 			Streaming: true,
 		},
+		Params: []engines.ParamSpec{},
 	}
 }
 

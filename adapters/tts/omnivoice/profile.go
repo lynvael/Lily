@@ -1,0 +1,90 @@
+package omnivoice
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"strings"
+
+	"github.com/lynvael/Lily/internal/engines"
+)
+
+func paramSpecs() []engines.ParamSpec {
+	return []engines.ParamSpec{
+		{
+			Key:     "instructions",
+			Label:   "Instructions",
+			Help:    "Speaker style instructions",
+			Kind:    engines.ParamString,
+			Default: defaultInstructions,
+		},
+		{
+			Key:     "language",
+			Label:   "Language",
+			Help:    "Language code",
+			Kind:    engines.ParamString,
+			Default: defaultLanguage,
+		},
+		{
+			Key:     "response_format",
+			Label:   "Response format",
+			Help:    "Audio response format",
+			Kind:    engines.ParamEnum,
+			Default: supportedFormat,
+			Enum: []engines.ParamOption{
+				{Value: supportedFormat, Label: "WAV"},
+			},
+		},
+		{
+			Key:     "voice",
+			Label:   "Voice",
+			Help:    "Voice name",
+			Kind:    engines.ParamString,
+			Default: defaultVoice,
+		},
+		{Key: "seed", Label: "Seed", Kind: engines.ParamInteger},
+		{Key: "num_step", Label: "Steps", Kind: engines.ParamInteger},
+		{Key: "guidance_scale", Label: "Guidance scale", Kind: engines.ParamNumber},
+		{Key: "t_shift", Label: "T-shift", Kind: engines.ParamNumber},
+		{Key: "denoise", Label: "Denoise", Kind: engines.ParamBoolean},
+		{Key: "preprocess_prompt", Label: "Preprocess prompt", Kind: engines.ParamBoolean},
+		{Key: "chunk_duration", Label: "Chunk duration", Kind: engines.ParamNumber},
+		{Key: "chunk_threshold", Label: "Chunk threshold", Kind: engines.ParamNumber},
+		{Key: "duration", Label: "Duration", Kind: engines.ParamNumber},
+	}
+}
+
+// ValidateProfile checks the omnivoice profile fields and params without a network call.
+func ValidateProfile(p engines.Profile) error {
+	if err := engines.ValidateParams(TTSDescriptor().Params, p.Params); err != nil {
+		return err
+	}
+	endpoint := strings.TrimSpace(p.Endpoint)
+	if endpoint == "" {
+		return fmt.Errorf("%w: endpoint is required", engines.ErrInvalidProfileParams)
+	}
+	if strings.HasSuffix(strings.TrimRight(endpoint, "/"), "/v1") {
+		return fmt.Errorf("%w: endpoint must not include /v1", engines.ErrInvalidProfileParams)
+	}
+	return validateDuration(p.Params)
+}
+
+func validateDuration(raw json.RawMessage) error {
+	var params struct {
+		Duration *float64 `json:"duration"`
+	}
+	if err := json.Unmarshal(raw, &params); err != nil || params.Duration == nil {
+		return nil
+	}
+	duration := *params.Duration
+	invalid := math.IsNaN(duration) || duration <= 0 || duration > maxDurationSeconds
+	if invalid {
+		return fmt.Errorf(
+			"%w: duration: value %v must be in (0, %d]",
+			engines.ErrInvalidProfileParams,
+			duration,
+			maxDurationSeconds,
+		)
+	}
+	return nil
+}

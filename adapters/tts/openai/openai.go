@@ -179,6 +179,7 @@ func TTSDescriptor() engines.Descriptor {
 		Capabilities: engines.Capabilities{
 			Streaming: false,
 		},
+		Params: paramSpecs(),
 	}
 }
 

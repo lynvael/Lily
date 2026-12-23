@@ -20,9 +20,9 @@ func mustSessionID(t *testing.T) domain.VoiceSessionID {
 	return id
 }
 
-func newSession(t *testing.T, opts ...domain.Option) *domain.VoiceSession {
+func newSession(t *testing.T) *domain.VoiceSession {
 	t.Helper()
-	v, err := domain.NewVoiceSession(mustSessionID(t), testNow, opts...)
+	v, err := domain.NewVoiceSession(mustSessionID(t), testNow)
 	require.NoError(t, err)
 	return v
 }
@@ -56,59 +56,59 @@ func eventNames(events []domain.Event) []string {
 	return names
 }
 
-func listeningSession(t *testing.T, opts ...domain.Option) *domain.VoiceSession {
+func listeningSession(t *testing.T) *domain.VoiceSession {
 	t.Helper()
-	v := newSession(t, opts...)
+	v := newSession(t)
 	require.NoError(t, v.EnableMic(testNow))
 	return v
 }
 
-func capturingSession(t *testing.T, opts ...domain.Option) *domain.VoiceSession {
+func capturingSession(t *testing.T) *domain.VoiceSession {
 	t.Helper()
-	v := listeningSession(t, opts...)
+	v := listeningSession(t)
 	require.NoError(t, v.SpeechStarted(testNow))
 	return v
 }
 
-func transcribingSession(t *testing.T, opts ...domain.Option) *domain.VoiceSession {
+func transcribingSession(t *testing.T) *domain.VoiceSession {
 	t.Helper()
-	v := capturingSession(t, opts...)
+	v := capturingSession(t)
 	require.NoError(t, v.SpeechEnded(testSegment(t), testNow))
 	return v
 }
 
-func thinkingSession(t *testing.T, opts ...domain.Option) *domain.VoiceSession {
+func thinkingSession(t *testing.T) *domain.VoiceSession {
 	t.Helper()
-	v := transcribingSession(t, opts...)
-	require.NoError(t, v.TranscriptReady(testTranscript(t), testNow))
+	v := transcribingSession(t)
+	require.NoError(t, v.TranscriptReady(testTranscript(t), false, testNow))
 	return v
 }
 
-func speakingSession(t *testing.T, opts ...domain.Option) *domain.VoiceSession {
+func speakingSession(t *testing.T) *domain.VoiceSession {
 	t.Helper()
-	v := thinkingSession(t, opts...)
+	v := thinkingSession(t)
 	require.NoError(t, v.SpeakingStarted(testNow))
 	return v
 }
 
-func bargeInCapturingSession(t *testing.T, opts ...domain.Option) *domain.VoiceSession {
+func bargeInCapturingSession(t *testing.T) *domain.VoiceSession {
 	t.Helper()
-	v := speakingSession(t, opts...)
+	v := speakingSession(t)
 	require.NoError(t, v.Interrupted(testNow))
 	return v
 }
 
-func bargeInTranscribingSession(t *testing.T, opts ...domain.Option) *domain.VoiceSession {
+func bargeInTranscribingSession(t *testing.T) *domain.VoiceSession {
 	t.Helper()
-	v := bargeInCapturingSession(t, opts...)
+	v := bargeInCapturingSession(t)
 	require.NoError(t, v.SpeechEnded(testSegment(t), testNow))
 	return v
 }
 
 func arbitratingSession(t *testing.T) *domain.VoiceSession {
 	t.Helper()
-	v := bargeInTranscribingSession(t, domain.WithArbiter(true))
-	require.NoError(t, v.TranscriptReady(testTranscript(t), testNow))
+	v := bargeInTranscribingSession(t)
+	require.NoError(t, v.TranscriptReady(testTranscript(t), true, testNow))
 	return v
 }
 
@@ -211,7 +211,6 @@ const (
 	fxBargeInCapturing    = "barge-in capturing"
 	fxTranscribing        = "transcribing"
 	fxBargeInTranscribing = "barge-in transcribing"
-	fxBargeInArbiter      = "barge-in transcribing with arbiter"
 	fxArbitrating         = "arbitrating"
 	fxThinkingMicOn       = "thinking mic on"
 	fxThinkingMicOff      = "thinking mic off"
@@ -281,15 +280,6 @@ func TestVoiceSessionTransitionMatrix(t *testing.T) {
 			},
 		},
 		{
-			name:  fxBargeInArbiter,
-			state: domain.VoiceTranscribing,
-			mic:   true,
-			build: func(t *testing.T) *domain.VoiceSession {
-				t.Helper()
-				return bargeInTranscribingSession(t, domain.WithArbiter(true))
-			},
-		},
-		{
 			name:  fxArbitrating,
 			state: domain.VoiceArbitrating,
 			mic:   true,
@@ -355,7 +345,6 @@ func TestVoiceSessionTransitionMatrix(t *testing.T) {
 				fxBargeInCapturing:    {state: domain.VoiceCapturing, mic: true},
 				fxTranscribing:        {state: domain.VoiceTranscribing, mic: true},
 				fxBargeInTranscribing: {state: domain.VoiceTranscribing, mic: true},
-				fxBargeInArbiter:      {state: domain.VoiceTranscribing, mic: true},
 				fxArbitrating:         {state: domain.VoiceArbitrating, mic: true},
 				fxThinkingMicOn:       {state: domain.VoiceThinking, mic: true},
 				fxThinkingMicOff:      {state: domain.VoiceThinking, mic: true, events: []string{"MicEnabled"}},
@@ -373,7 +362,6 @@ func TestVoiceSessionTransitionMatrix(t *testing.T) {
 				fxBargeInCapturing:    {state: domain.VoiceSpeaking, mic: false, events: []string{"MicDisabled"}},
 				fxTranscribing:        {state: domain.VoiceIdle, mic: false, events: []string{"MicDisabled"}},
 				fxBargeInTranscribing: {state: domain.VoiceSpeaking, mic: false, events: []string{"MicDisabled"}},
-				fxBargeInArbiter:      {state: domain.VoiceSpeaking, mic: false, events: []string{"MicDisabled"}},
 				fxArbitrating:         {state: domain.VoiceSpeaking, mic: false, events: []string{"MicDisabled"}},
 				fxThinkingMicOn:       {state: domain.VoiceThinking, mic: false, events: []string{"MicDisabled"}},
 				fxThinkingMicOff:      {state: domain.VoiceThinking, mic: false},
@@ -411,18 +399,31 @@ func TestVoiceSessionTransitionMatrix(t *testing.T) {
 			},
 		},
 		{
-			name: "TranscriptReady",
+			name: "TranscriptReady without arbiter",
 			run: func(v *domain.VoiceSession) error {
 				tr, err := domain.NewTranscript("hello", "en")
 				if err != nil {
 					return err
 				}
-				return v.TranscriptReady(tr, testNow)
+				return v.TranscriptReady(tr, false, testNow)
 			},
 			allowed: map[string]outcome{
 				fxTranscribing:        {state: domain.VoiceThinking, mic: true, events: []string{"TranscriptReady"}},
 				fxBargeInTranscribing: {state: domain.VoiceThinking, mic: true, events: []string{"TranscriptReady", "InterruptionDecided"}},
-				fxBargeInArbiter:      {state: domain.VoiceArbitrating, mic: true, events: []string{"TranscriptReady"}},
+			},
+		},
+		{
+			name: "TranscriptReady with arbiter",
+			run: func(v *domain.VoiceSession) error {
+				tr, err := domain.NewTranscript("hello", "en")
+				if err != nil {
+					return err
+				}
+				return v.TranscriptReady(tr, true, testNow)
+			},
+			allowed: map[string]outcome{
+				fxTranscribing:        {state: domain.VoiceThinking, mic: true, events: []string{"TranscriptReady"}},
+				fxBargeInTranscribing: {state: domain.VoiceArbitrating, mic: true, events: []string{"TranscriptReady"}},
 			},
 		},
 		{
@@ -431,7 +432,6 @@ func TestVoiceSessionTransitionMatrix(t *testing.T) {
 			allowed: map[string]outcome{
 				fxTranscribing:        {state: domain.VoiceListening, mic: true, events: []string{"TranscriptionFailed"}},
 				fxBargeInTranscribing: {state: domain.VoiceSpeaking, mic: true, events: []string{"TranscriptionFailed"}},
-				fxBargeInArbiter:      {state: domain.VoiceSpeaking, mic: true, events: []string{"TranscriptionFailed"}},
 			},
 		},
 		{
@@ -465,7 +465,7 @@ func TestVoiceSessionTransitionMatrix(t *testing.T) {
 				return v.InterruptionDecided(domain.InterruptionRetort, testNow)
 			},
 			allowed: map[string]outcome{
-				fxArbitrating: {state: domain.VoiceSpeaking, mic: true, events: []string{"InterruptionDecided"}},
+				fxArbitrating: {state: domain.VoiceThinking, mic: true, events: []string{"InterruptionDecided"}},
 			},
 		},
 		{
@@ -517,7 +517,6 @@ func TestVoiceSessionTransitionMatrix(t *testing.T) {
 				fxBargeInCapturing:    {state: domain.VoiceIdle, mic: false, events: []string{"VoiceSessionStopped"}},
 				fxTranscribing:        {state: domain.VoiceIdle, mic: false, events: []string{"VoiceSessionStopped"}},
 				fxBargeInTranscribing: {state: domain.VoiceIdle, mic: false, events: []string{"VoiceSessionStopped"}},
-				fxBargeInArbiter:      {state: domain.VoiceIdle, mic: false, events: []string{"VoiceSessionStopped"}},
 				fxArbitrating:         {state: domain.VoiceIdle, mic: false, events: []string{"VoiceSessionStopped"}},
 				fxThinkingMicOn:       {state: domain.VoiceIdle, mic: false, events: []string{"VoiceSessionStopped"}},
 				fxThinkingMicOff:      {state: domain.VoiceIdle, mic: false, events: []string{"VoiceSessionStopped"}},
@@ -605,7 +604,7 @@ func TestVoiceSessionTranscriptReadyRejectsEmptyTranscript(t *testing.T) {
 			v := transcribingSession(t)
 			v.PullEvents()
 
-			err := v.TranscriptReady(tc.transcript, testNow)
+			err := v.TranscriptReady(tc.transcript, false, testNow)
 			require.ErrorIs(t, err, domain.ErrEmptyTranscript)
 			require.Equal(t, domain.VoiceTranscribing, v.State())
 			require.Empty(t, v.PullEvents())
@@ -668,7 +667,7 @@ func TestVoiceSessionBargeInWithoutArbiter(t *testing.T) {
 	require.Equal(t, domain.VoiceTranscribing, v.State())
 	require.Equal(t, []string{"SpeechSegmentCaptured"}, eventNames(v.PullEvents()))
 
-	require.NoError(t, v.TranscriptReady(domain.Transcript{Text: "stop", Language: "en"}, testNow))
+	require.NoError(t, v.TranscriptReady(domain.Transcript{Text: "stop", Language: "en"}, false, testNow))
 	require.Equal(t, domain.VoiceThinking, v.State())
 	require.True(t, v.MicEnabled())
 
@@ -683,10 +682,10 @@ func TestVoiceSessionBargeInWithoutArbiter(t *testing.T) {
 
 func TestVoiceSessionBargeInWithArbiter(t *testing.T) {
 	t.Run("transcript moves to arbitrating", func(t *testing.T) {
-		v := bargeInTranscribingSession(t, domain.WithArbiter(true))
+		v := bargeInTranscribingSession(t)
 		v.PullEvents()
 
-		require.NoError(t, v.TranscriptReady(testTranscript(t), testNow))
+		require.NoError(t, v.TranscriptReady(testTranscript(t), true, testNow))
 		require.Equal(t, domain.VoiceArbitrating, v.State())
 		require.True(t, v.MicEnabled())
 		require.Equal(t, []string{"TranscriptReady"}, eventNames(v.PullEvents()))
@@ -699,7 +698,7 @@ func TestVoiceSessionBargeInWithArbiter(t *testing.T) {
 	}{
 		{name: "yield", decision: domain.InterruptionYield, wantState: domain.VoiceThinking},
 		{name: "continue", decision: domain.InterruptionContinue, wantState: domain.VoiceSpeaking},
-		{name: "retort", decision: domain.InterruptionRetort, wantState: domain.VoiceSpeaking},
+		{name: "retort", decision: domain.InterruptionRetort, wantState: domain.VoiceThinking},
 	}
 	for _, tc := range decisions {
 		t.Run(tc.name, func(t *testing.T) {
@@ -735,7 +734,7 @@ func TestVoiceSessionInterruptingClearedAfterDecision(t *testing.T) {
 			v := arbitratingSession(t)
 			require.NoError(t, v.InterruptionDecided(tc.decision, testNow))
 
-			if tc.decision == domain.InterruptionYield {
+			if tc.decision != domain.InterruptionContinue {
 				require.NoError(t, v.SpeakingStarted(testNow))
 			}
 			require.NoError(t, v.SpeakingFinished(testNow))
@@ -744,7 +743,7 @@ func TestVoiceSessionInterruptingClearedAfterDecision(t *testing.T) {
 			// A new phrase must be a normal capture, not another barge-in.
 			require.NoError(t, v.SpeechStarted(testNow))
 			require.NoError(t, v.SpeechEnded(testSegment(t), testNow))
-			require.NoError(t, v.TranscriptReady(testTranscript(t), testNow))
+			require.NoError(t, v.TranscriptReady(testTranscript(t), false, testNow))
 			require.Equal(t, domain.VoiceThinking, v.State())
 		})
 	}
@@ -761,7 +760,7 @@ func TestVoiceSessionBargeInAbortClearsInterrupting(t *testing.T) {
 			name: "speech discarded",
 			build: func(t *testing.T) *domain.VoiceSession {
 				t.Helper()
-				return bargeInCapturingSession(t, domain.WithArbiter(true))
+				return bargeInCapturingSession(t)
 			},
 			abort:       func(v *domain.VoiceSession) error { return v.SpeechDiscarded(testNow) },
 			abortEvents: []string{"SpeechDiscarded"},
@@ -770,7 +769,7 @@ func TestVoiceSessionBargeInAbortClearsInterrupting(t *testing.T) {
 			name: "transcription failed",
 			build: func(t *testing.T) *domain.VoiceSession {
 				t.Helper()
-				return bargeInTranscribingSession(t, domain.WithArbiter(true))
+				return bargeInTranscribingSession(t)
 			},
 			abort:       func(v *domain.VoiceSession) error { return v.TranscriptionFailed(testNow) },
 			abortEvents: []string{"TranscriptionFailed"},
@@ -792,7 +791,7 @@ func TestVoiceSessionBargeInAbortClearsInterrupting(t *testing.T) {
 			// A new phrase must be a normal capture, not another barge-in.
 			require.NoError(t, v.SpeechStarted(testNow))
 			require.NoError(t, v.SpeechEnded(testSegment(t), testNow))
-			require.NoError(t, v.TranscriptReady(testTranscript(t), testNow))
+			require.NoError(t, v.TranscriptReady(testTranscript(t), false, testNow))
 			require.Equal(t, domain.VoiceThinking, v.State())
 		})
 	}
@@ -807,14 +806,14 @@ func TestVoiceSessionDisableMicDuringBargeIn(t *testing.T) {
 			name: "capturing",
 			build: func(t *testing.T) *domain.VoiceSession {
 				t.Helper()
-				return bargeInCapturingSession(t, domain.WithArbiter(true))
+				return bargeInCapturingSession(t)
 			},
 		},
 		{
 			name: "transcribing",
 			build: func(t *testing.T) *domain.VoiceSession {
 				t.Helper()
-				return bargeInTranscribingSession(t, domain.WithArbiter(true))
+				return bargeInTranscribingSession(t)
 			},
 		},
 		{
@@ -839,7 +838,7 @@ func TestVoiceSessionDisableMicDuringBargeIn(t *testing.T) {
 			require.NoError(t, v.EnableMic(testNow))
 			require.NoError(t, v.SpeechStarted(testNow))
 			require.NoError(t, v.SpeechEnded(testSegment(t), testNow))
-			require.NoError(t, v.TranscriptReady(testTranscript(t), testNow))
+			require.NoError(t, v.TranscriptReady(testTranscript(t), false, testNow))
 			require.Equal(t, domain.VoiceThinking, v.State())
 		})
 	}
@@ -952,7 +951,7 @@ func TestVoiceSessionEventPayloads(t *testing.T) {
 	require.NoError(t, v.EnableMic(t1))
 	require.NoError(t, v.SpeechStarted(t2))
 	require.NoError(t, v.SpeechEnded(seg, t3))
-	require.NoError(t, v.TranscriptReady(domain.Transcript{Text: "  hello  ", Language: " en "}, t4))
+	require.NoError(t, v.TranscriptReady(domain.Transcript{Text: "  hello  ", Language: " en "}, false, t4))
 	require.NoError(t, v.SpeakingStarted(t5))
 	require.NoError(t, v.SpeakingFinished(t6))
 

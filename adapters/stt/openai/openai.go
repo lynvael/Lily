@@ -177,6 +177,7 @@ func STTDescriptor() engines.Descriptor {
 		Capabilities: engines.Capabilities{
 			Streaming: false,
 		},
+		Params: paramSpecs(),
 	}
 }
 

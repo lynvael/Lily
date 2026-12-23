@@ -21,8 +21,10 @@ import { Slider } from "../../components/ui/slider";
 import { Switch } from "../../components/ui/switch";
 import { Textarea } from "../../components/ui/textarea";
 import type { Settings, UpdateDefaultModelArgs } from "../../lib/backend";
+import { useProfilesStore } from "../../stores/profilesStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useVoiceStore } from "../../stores/voiceStore";
+import { EngineProfilesCard } from "./EngineProfilesCard";
 import {
   buildUpdateParams,
   draftFromParams,
@@ -37,10 +39,17 @@ import {
 /** Radix Select rejects empty item values: use a sentinel for "not selected". */
 const NONE_VALUE = "__none__";
 const MAX_TTS_VOICE_LENGTH = 100;
+const MAX_ARBITER_PROMPT_LENGTH = 8000;
 
 function validateTTSVoice(raw: string): string | null {
   return [...raw.trim()].length > MAX_TTS_VOICE_LENGTH
     ? `At most ${MAX_TTS_VOICE_LENGTH} characters`
+    : null;
+}
+
+function validateArbiterPrompt(raw: string): string | null {
+  return [...raw].length > MAX_ARBITER_PROMPT_LENGTH
+    ? `At most ${MAX_ARBITER_PROMPT_LENGTH} characters`
     : null;
 }
 
@@ -55,6 +64,13 @@ export function SettingsScreen() {
   const updateDefaultModel = useSettingsStore((state) => state.updateDefaultModel);
   const selectSTTProfile = useSettingsStore((state) => state.selectSTTProfile);
   const selectTTSProfile = useSettingsStore((state) => state.selectTTSProfile);
+  const selectArbiterProfile = useSettingsStore((state) => state.selectArbiterProfile);
+  const updateArbiterSystemPrompt = useSettingsStore(
+    (state) => state.updateArbiterSystemPrompt,
+  );
+  const updateArbiterRetortPrompt = useSettingsStore(
+    (state) => state.updateArbiterRetortPrompt,
+  );
   const updateTTSVoice = useSettingsStore((state) => state.updateTTSVoice);
   const updateBargeIn = useSettingsStore((state) => state.updateBargeIn);
   const updatePlaybackVolume = useSettingsStore((state) => state.updatePlaybackVolume);
@@ -65,11 +81,17 @@ export function SettingsScreen() {
   const voiceAvailable = useVoiceStore((state) => state.available);
   const voiceStatusLoaded = useVoiceStore((state) => state.statusLoaded);
 
+  const profilesSnapshot = useProfilesStore((state) => state.snapshot);
+  const profilesLoading = useProfilesStore((state) => state.loading);
+
   const [llmProfileId, setLlmProfileId] = useState("");
   const [systemPrompt, setSystemPrompt] = useState("");
   const [params, setParams] = useState<ParamsDraft>(emptyParamsDraft);
   const [sttProfile, setSttProfile] = useState("");
   const [ttsProfile, setTtsProfile] = useState("");
+  const [arbiterProfileId, setArbiterProfileId] = useState("");
+  const [arbiterSystemPrompt, setArbiterSystemPrompt] = useState("");
+  const [arbiterRetortPrompt, setArbiterRetortPrompt] = useState("");
   const [ttsVoice, setTtsVoice] = useState("");
   const [bargeIn, setBargeIn] = useState(false);
   const [playbackVolume, setPlaybackVolume] = useState(1);
@@ -124,6 +146,19 @@ export function SettingsScreen() {
     setTtsProfile((current) =>
       !previous || current === previous.ttsProfile ? settings.ttsProfile : current,
     );
+    setArbiterProfileId((current) =>
+      !previous || current === previous.arbiterProfileId ? settings.arbiterProfileId : current,
+    );
+    setArbiterSystemPrompt((current) =>
+      !previous || current === previous.arbiterSystemPrompt
+        ? settings.arbiterSystemPrompt
+        : current,
+    );
+    setArbiterRetortPrompt((current) =>
+      !previous || current === previous.arbiterRetortPrompt
+        ? settings.arbiterRetortPrompt
+        : current,
+    );
     setTtsVoice((current) =>
       !previous || current === previous.ttsVoice ? settings.ttsVoice : current,
     );
@@ -138,6 +173,34 @@ export function SettingsScreen() {
   const validationErrors = useMemo(() => validateParamsDraft(params), [params]);
   const isValid = Object.keys(validationErrors).length === 0;
   const ttsVoiceError = useMemo(() => validateTTSVoice(ttsVoice), [ttsVoice]);
+  const arbiterPromptError = useMemo(
+    () => validateArbiterPrompt(arbiterSystemPrompt),
+    [arbiterSystemPrompt],
+  );
+  const arbiterRetortPromptError = useMemo(
+    () => validateArbiterPrompt(arbiterRetortPrompt),
+    [arbiterRetortPrompt],
+  );
+
+  const llmProfiles = useMemo(
+    () => profilesSnapshot?.profiles.filter((profile) => profile.type === "llm") ?? [],
+    [profilesSnapshot],
+  );
+  const sttProfiles = useMemo(
+    () => profilesSnapshot?.profiles.filter((profile) => profile.type === "stt") ?? [],
+    [profilesSnapshot],
+  );
+  const ttsProfiles = useMemo(
+    () => profilesSnapshot?.profiles.filter((profile) => profile.type === "tts") ?? [],
+    [profilesSnapshot],
+  );
+  const decisionProfiles = useMemo(
+    () => profilesSnapshot?.profiles.filter((profile) => profile.type === "decision") ?? [],
+    [profilesSnapshot],
+  );
+  const noProfilesHint = profilesLoading
+    ? "Loading profiles…"
+    : "No profiles configured — add one in Engine profiles below.";
 
   const enqueueDefaultModel = (next: {
     llmProfileId: string;
@@ -184,6 +247,36 @@ export function SettingsScreen() {
     selectTTSProfile(id);
   };
 
+  const onArbiterProfileChange = (value: string): void => {
+    const id = value === NONE_VALUE ? "" : value;
+    setArbiterProfileId(id);
+    selectArbiterProfile(id);
+  };
+
+  const onArbiterSystemPromptChange = (value: string): void => {
+    setArbiterSystemPrompt(value);
+    if (validateArbiterPrompt(value) === null) {
+      updateArbiterSystemPrompt(value);
+    }
+  };
+
+  const onResetArbiterPrompt = (): void => {
+    setArbiterSystemPrompt("");
+    updateArbiterSystemPrompt("");
+  };
+
+  const onArbiterRetortPromptChange = (value: string): void => {
+    setArbiterRetortPrompt(value);
+    if (validateArbiterPrompt(value) === null) {
+      updateArbiterRetortPrompt(value);
+    }
+  };
+
+  const onResetArbiterRetortPrompt = (): void => {
+    setArbiterRetortPrompt("");
+    updateArbiterRetortPrompt("");
+  };
+
   const onTtsVoiceChange = (value: string): void => {
     setTtsVoice(value);
     if (validateTTSVoice(value) === null) {
@@ -227,7 +320,11 @@ export function SettingsScreen() {
   }
 
   const isSaving = saving || pending;
-  const hasValidationErrors = !isValid || ttsVoiceError !== null;
+  const hasValidationErrors =
+    !isValid ||
+    ttsVoiceError !== null ||
+    arbiterPromptError !== null ||
+    arbiterRetortPromptError !== null;
   const volumePercent = Math.round(playbackVolume * 100);
 
   return (
@@ -256,7 +353,7 @@ export function SettingsScreen() {
                   <SelectValue placeholder="Select a profile" />
                 </SelectTrigger>
                 <SelectContent>
-                  {settings.llmProfiles.map((profile) => (
+                  {llmProfiles.map((profile) => (
                     <SelectItem key={profile.id} value={profile.id}>
                       <span className="flex items-center gap-2">
                         <span>{profile.model || profile.id}</span>
@@ -268,10 +365,8 @@ export function SettingsScreen() {
                   ))}
                 </SelectContent>
               </Select>
-              {settings.llmProfiles.length === 0 && (
-                <p className="text-xs text-muted-foreground">
-                  No profiles configured — add them in the Lily config.
-                </p>
+              {llmProfiles.length === 0 && (
+                <p className="text-xs text-muted-foreground">{noProfilesHint}</p>
               )}
             </div>
 
@@ -370,7 +465,7 @@ export function SettingsScreen() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value={NONE_VALUE}>None (not selected)</SelectItem>
-                  {settings.sttProfiles.map((profile) => (
+                  {sttProfiles.map((profile) => (
                     <SelectItem key={profile.id} value={profile.id}>
                       <span className="flex items-center gap-2">
                         <span>{profile.model || profile.id}</span>
@@ -382,10 +477,8 @@ export function SettingsScreen() {
                   ))}
                 </SelectContent>
               </Select>
-              {settings.sttProfiles.length === 0 && (
-                <p className="text-xs text-muted-foreground">
-                  No profiles configured — add them in the Lily config.
-                </p>
+              {sttProfiles.length === 0 && (
+                <p className="text-xs text-muted-foreground">{noProfilesHint}</p>
               )}
             </div>
 
@@ -397,7 +490,7 @@ export function SettingsScreen() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value={NONE_VALUE}>None (not selected)</SelectItem>
-                  {settings.ttsProfiles.map((profile) => (
+                  {ttsProfiles.map((profile) => (
                     <SelectItem key={profile.id} value={profile.id}>
                       <span className="flex items-center gap-2">
                         <span>{profile.model || profile.id}</span>
@@ -409,10 +502,8 @@ export function SettingsScreen() {
                   ))}
                 </SelectContent>
               </Select>
-              {settings.ttsProfiles.length === 0 && (
-                <p className="text-xs text-muted-foreground">
-                  No profiles configured — add them in the Lily config.
-                </p>
+              {ttsProfiles.length === 0 && (
+                <p className="text-xs text-muted-foreground">{noProfilesHint}</p>
               )}
             </div>
 
@@ -457,6 +548,150 @@ export function SettingsScreen() {
             </div>
 
             <div className="flex flex-col gap-2">
+              <Label htmlFor="arbiter-profile">Decision model (interruption arbiter)</Label>
+              <Select
+                value={arbiterProfileId || NONE_VALUE}
+                onValueChange={onArbiterProfileChange}
+              >
+                <SelectTrigger id="arbiter-profile" className="w-full">
+                  <SelectValue placeholder="None" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NONE_VALUE}>None (no arbiter; yield immediately)</SelectItem>
+                  {decisionProfiles.map((profile) => (
+                    <SelectItem key={profile.id} value={profile.id}>
+                      <span className="flex items-center gap-2">
+                        <span>{profile.model || profile.id}</span>
+                        {profile.endpoint && (
+                          <span className="text-xs text-muted-foreground">{profile.endpoint}</span>
+                        )}
+                      </span>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {decisionProfiles.length === 0 && (
+                <p className="text-xs text-muted-foreground">{noProfilesHint}</p>
+              )}
+              <p className="text-xs text-muted-foreground">
+                Optional decision model that picks yield, continue or retort when you speak
+                during playback; retort replies are written by the main LLM with the retort
+                prompt below. Empty = Lily yields immediately. Used when voice barge-in is on.
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <Label id="arbiter-default-prompt-label">Built-in decision prompt</Label>
+              <pre
+                aria-labelledby="arbiter-default-prompt-label"
+                className="max-h-48 overflow-y-auto rounded-md border bg-muted/30 p-3 font-mono text-xs whitespace-pre-wrap text-muted-foreground"
+              >
+                {settings.arbiterDefaultPrompt || "Built-in prompt is provided by the backend."}
+              </pre>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-4">
+                <Label htmlFor="arbiter-system-prompt">
+                  Custom decision prompt (replaces built-in)
+                </Label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={onResetArbiterPrompt}
+                  disabled={arbiterSystemPrompt === ""}
+                >
+                  Reset to default
+                </Button>
+              </div>
+              <Textarea
+                id="arbiter-system-prompt"
+                value={arbiterSystemPrompt}
+                onChange={(event) => onArbiterSystemPromptChange(event.target.value)}
+                placeholder="Leave empty to use the built-in prompt shown above"
+                maxLength={MAX_ARBITER_PROMPT_LENGTH}
+                rows={3}
+                aria-invalid={arbiterPromptError ? true : undefined}
+                aria-describedby={
+                  arbiterPromptError
+                    ? "arbiter-system-prompt-error"
+                    : "arbiter-system-prompt-hint"
+                }
+              />
+              {arbiterPromptError ? (
+                <p id="arbiter-system-prompt-error" className="text-xs text-destructive">
+                  {arbiterPromptError}
+                </p>
+              ) : (
+                <p
+                  id="arbiter-system-prompt-hint"
+                  className="text-xs text-muted-foreground"
+                >
+                  Outcome choices yield / continue / retort stay fixed; custom text replaces the
+                  built-in prompt. Only used when a decision model is selected.
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <Label id="arbiter-retort-default-prompt-label">Built-in retort prompt</Label>
+              <pre
+                aria-labelledby="arbiter-retort-default-prompt-label"
+                className="max-h-48 overflow-y-auto rounded-md border bg-muted/30 p-3 font-mono text-xs whitespace-pre-wrap text-muted-foreground"
+              >
+                {settings.arbiterRetortDefaultPrompt ||
+                  "Built-in retort prompt is provided by the backend."}
+              </pre>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-4">
+                <Label htmlFor="arbiter-retort-prompt">
+                  Custom retort prompt (appended to the main LLM system prompt for retort
+                  replies)
+                </Label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={onResetArbiterRetortPrompt}
+                  disabled={arbiterRetortPrompt === ""}
+                >
+                  Reset to default
+                </Button>
+              </div>
+              <Textarea
+                id="arbiter-retort-prompt"
+                value={arbiterRetortPrompt}
+                onChange={(event) => onArbiterRetortPromptChange(event.target.value)}
+                placeholder="Leave empty to use the built-in prompt shown above"
+                maxLength={MAX_ARBITER_PROMPT_LENGTH}
+                rows={3}
+                aria-invalid={arbiterRetortPromptError ? true : undefined}
+                aria-describedby={
+                  arbiterRetortPromptError
+                    ? "arbiter-retort-prompt-error"
+                    : "arbiter-retort-prompt-hint"
+                }
+              />
+              {arbiterRetortPromptError ? (
+                <p id="arbiter-retort-prompt-error" className="text-xs text-destructive">
+                  {arbiterRetortPromptError}
+                </p>
+              ) : (
+                <p
+                  id="arbiter-retort-prompt-hint"
+                  className="text-xs text-muted-foreground"
+                >
+                  Used only for retort replies; yield replies use no instruction and continue
+                  replies are queued. The prompt is transient and is not stored in the
+                  conversation.
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between gap-4">
                 <Label id="playback-volume-label" htmlFor="playback-volume">
                   Playback volume
@@ -482,6 +717,8 @@ export function SettingsScreen() {
             </div>
           </CardContent>
         </Card>
+
+        <EngineProfilesCard />
 
         <div className="flex items-center justify-between gap-3 text-sm" role="status" aria-live="polite">
           <div className="flex min-w-0 items-center gap-2">

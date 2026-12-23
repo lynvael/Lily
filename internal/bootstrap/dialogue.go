@@ -18,32 +18,25 @@ type dialogueAdapter struct {
 
 var _ voiceports.Dialogue = (*dialogueAdapter)(nil)
 
-func (a *dialogueAdapter) SendMessage(ctx context.Context, conversationID, text, directive string) (voiceports.DialogueStream, error) {
+func (a *dialogueAdapter) SendMessages(
+	ctx context.Context,
+	conversationID string,
+	texts []string,
+	directive string,
+) (voiceports.DialogueStream, error) {
 	id, err := convdomain.ParseConversationID(conversationID)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", voiceports.ErrDialogueNotFound, err)
 	}
-	stream, err := a.service.SendMessage(ctx, conversationapp.SendMessageCommand{
+	stream, err := a.service.SendUserMessages(ctx, conversationapp.SendUserMessagesCommand{
 		ConversationID: id,
-		Text:           text,
+		Texts:          texts,
 		Directive:      directive,
 	})
 	if err != nil {
 		return nil, mapDialogueError(err)
 	}
 	return &dialogueStream{stream: stream}, nil
-}
-
-func (a *dialogueAdapter) RecordAssistantMessage(ctx context.Context, conversationID, text string) (string, error) {
-	id, err := convdomain.ParseConversationID(conversationID)
-	if err != nil {
-		return "", fmt.Errorf("%w: %w", voiceports.ErrDialogueNotFound, err)
-	}
-	messageID, err := a.service.RecordAssistantMessage(ctx, id, text)
-	if err != nil {
-		return "", mapDialogueError(err)
-	}
-	return string(messageID), nil
 }
 
 func (a *dialogueAdapter) Messages(ctx context.Context, conversationID string, limit int) ([]voiceports.DialogueMessage, error) {

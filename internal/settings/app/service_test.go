@@ -1,10 +1,14 @@
 package app_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"math"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,9 +18,11 @@ import (
 	"github.com/lynvael/Lily/internal/engines"
 	settingsapp "github.com/lynvael/Lily/internal/settings/app"
 	settingsdomain "github.com/lynvael/Lily/internal/settings/domain"
+	settingsports "github.com/lynvael/Lily/internal/settings/ports"
 )
 
 type fakeStore struct {
+	mu       sync.Mutex
 	settings settingsdomain.Settings
 	loaded   int
 	saved    int
@@ -25,6 +31,8 @@ type fakeStore struct {
 }
 
 func (f *fakeStore) Load(_ context.Context) (settingsdomain.Settings, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.loaded++
 	if f.loadErr != nil {
 		return settingsdomain.Settings{}, f.loadErr
@@ -33,12 +41,227 @@ func (f *fakeStore) Load(_ context.Context) (settingsdomain.Settings, error) {
 }
 
 func (f *fakeStore) Save(_ context.Context, s settingsdomain.Settings) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.saved++
 	if f.saveErr != nil {
 		return f.saveErr
 	}
 	f.settings = s
 	return nil
+}
+
+func (f *fakeStore) snapshot() (loaded, saved int, settings settingsdomain.Settings) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.loaded, f.saved, f.settings
+}
+
+func (f *fakeStore) setSettings(s settingsdomain.Settings) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.settings = s
+}
+
+type fakeProfileStore struct {
+	mu       sync.Mutex
+	catalog  settingsdomain.ProfileCatalog
+	loaded   int
+	saved    int
+	loadErr  error
+	saveErr  error
+	lastSave settingsdomain.ProfileCatalog
+}
+
+func (f *fakeProfileStore) Load(context.Context) (settingsdomain.ProfileCatalog, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.loaded++
+	if f.loadErr != nil {
+		return settingsdomain.ProfileCatalog{}, f.loadErr
+	}
+	return f.catalog, nil
+}
+
+func (f *fakeProfileStore) Save(_ context.Context, c settingsdomain.ProfileCatalog) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.saved++
+	if f.saveErr != nil {
+		return f.saveErr
+	}
+	f.catalog = c
+	f.lastSave = c
+	return nil
+}
+
+func (f *fakeProfileStore) snapshot() (loaded, saved int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.loaded, f.saved
+}
+
+type fakeEngineCatalog struct {
+	mu          sync.Mutex
+	descriptors map[engines.EngineType][]engines.Descriptor
+	listErr     error
+	validateErr error
+	validated   []engines.Profile
+}
+
+func (f *fakeEngineCatalog) List(_ context.Context, kind engines.EngineType) ([]engines.Descriptor, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return f.descriptors[kind], nil
+}
+
+func (f *fakeEngineCatalog) ValidateProfile(_ context.Context, p engines.Profile) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.validated = append(f.validated, p)
+	return f.validateErr
+}
+
+func (f *fakeEngineCatalog) validatedProfiles() []engines.Profile {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]engines.Profile, len(f.validated))
+	copy(out, f.validated)
+	return out
+}
+
+type fakeSecretStore struct {
+	mu          sync.Mutex
+	statuses    map[string]settingsports.SecretStatus
+	statusErr   error
+	setErr      error
+	deleteErr   error
+	statusCalls int
+	sets        []string
+	deletes     []string
+}
+
+func newFakeSecretStore() *fakeSecretStore {
+	return &fakeSecretStore{statuses: map[string]settingsports.SecretStatus{}}
+}
+
+func (f *fakeSecretStore) Status(_ context.Context, ref string) (settingsports.SecretStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.statusCalls++
+	if f.statusErr != nil {
+		return settingsports.SecretStatus{}, f.statusErr
+	}
+	if status, ok := f.statuses[ref]; ok {
+		return status, nil
+	}
+	if ref == "" {
+		return settingsports.SecretStatus{Ref: ref, Source: settingsports.SecretSourceNone}, nil
+	}
+	return settingsports.SecretStatus{Ref: ref, Source: settingsports.SecretSourceNone}, nil
+}
+
+func (f *fakeSecretStore) Set(_ context.Context, ref, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sets = append(f.sets, ref)
+	if f.setErr != nil {
+		return f.setErr
+	}
+	f.statuses[ref] = settingsports.SecretStatus{
+		Ref:              ref,
+		HasSecret:        true,
+		Source:           settingsports.SecretSourceKeyring,
+		KeyringStored:    true,
+		KeyringAvailable: true,
+	}
+	return nil
+}
+
+func (f *fakeSecretStore) Delete(_ context.Context, ref string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deletes = append(f.deletes, ref)
+	if f.deleteErr != nil {
+		return f.deleteErr
+	}
+	delete(f.statuses, ref)
+	return nil
+}
+
+func baseProfiles(t *testing.T) []engines.Profile {
+	t.Helper()
+	return []engines.Profile{
+		{
+			ID:       "openai-main",
+			Engine:   "openai",
+			Type:     engines.EngineLLM,
+			Endpoint: "https://api.example.com/v1",
+			Model:    "gpt-x",
+			Params:   json.RawMessage(`{}`),
+		},
+		{
+			ID:       "stt-1",
+			Engine:   "openai",
+			Type:     engines.EngineSTT,
+			Endpoint: "https://stt.example.com/v1",
+			Model:    "whisper",
+		},
+		{
+			ID:       "tts-1",
+			Engine:   "openai",
+			Type:     engines.EngineTTS,
+			Endpoint: "https://tts.example.com/v1",
+			Model:    "tts-1",
+		},
+		{
+			ID:       "decision-1",
+			Engine:   "decisions",
+			Type:     engines.EngineDecision,
+			Endpoint: "http://127.0.0.1:8088",
+			Model:    "jev-1",
+			Params:   json.RawMessage(`{"confidence_threshold":0.5}`),
+		},
+	}
+}
+
+type testService struct {
+	svc      *settingsapp.Service
+	store    *fakeStore
+	profiles *fakeProfileStore
+	engines  *fakeEngineCatalog
+	secrets  *fakeSecretStore
+}
+
+func newTestService(t *testing.T, opts ...settingsapp.Option) *testService {
+	t.Helper()
+	catalog := settingsdomain.NewProfileCatalog()
+	for _, profile := range baseProfiles(t) {
+		_, err := catalog.Add(profile)
+		require.NoError(t, err)
+	}
+	ts := &testService{
+		store: &fakeStore{
+			settings: settingsdomain.NewSettings(time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)),
+		},
+		profiles: &fakeProfileStore{catalog: catalog},
+		engines: &fakeEngineCatalog{
+			descriptors: map[engines.EngineType][]engines.Descriptor{
+				engines.EngineLLM: {{EngineID: "openai", Type: engines.EngineLLM, DisplayName: "OpenAI"}},
+				engines.EngineDecision: {{
+					EngineID:    "decisions",
+					Type:        engines.EngineDecision,
+					DisplayName: "Decisions API",
+				}},
+			},
+		},
+		secrets: newFakeSecretStore(),
+	}
+	ts.svc = settingsapp.New(ts.store, ts.profiles, ts.engines, ts.secrets, opts...)
+	return ts
 }
 
 func validProfile() convdomain.ModelProfile {
@@ -71,23 +294,145 @@ func withStop(p convdomain.GenerationParams, v []string) convdomain.GenerationPa
 	return p
 }
 
-func TestServiceGetLoadsOnce(t *testing.T) {
-	store := &fakeStore{}
-	svc := settingsapp.New(store)
+func storedSettings(t *testing.T, mutate func(s *settingsdomain.Settings)) settingsdomain.Settings {
+	t.Helper()
+	s := settingsdomain.NewSettings(time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC))
+	if mutate != nil {
+		mutate(&s)
+	}
+	return s
+}
 
-	_, err := svc.Get(context.Background())
+func TestServiceGetLoadsOnce(t *testing.T) {
+	ts := newTestService(t)
+	_, err := ts.svc.Get(context.Background())
 	require.NoError(t, err)
-	_, err = svc.Get(context.Background())
+	_, err = ts.svc.Get(context.Background())
 	require.NoError(t, err)
-	require.Equal(t, 1, store.loaded)
+	loaded, _, _ := ts.store.snapshot()
+	require.Equal(t, 1, loaded)
+	profileLoaded, _ := ts.profiles.snapshot()
+	require.Equal(t, 1, profileLoaded)
 }
 
 func TestServiceGetPropagatesLoadError(t *testing.T) {
-	notFound := errors.New("settings not found")
-	store := &fakeStore{loadErr: notFound}
-	svc := settingsapp.New(store)
-	_, err := svc.Get(context.Background())
-	require.ErrorIs(t, err, notFound)
+	errSettings := errors.New("settings not found")
+	errProfiles := errors.New("profiles corrupt")
+	tests := []struct {
+		name    string
+		prepare func(ts *testService)
+		wantErr error
+	}{
+		{
+			name: "settings load error",
+			prepare: func(ts *testService) {
+				ts.store.loadErr = errSettings
+			},
+			wantErr: errSettings,
+		},
+		{
+			name: "profile store load error",
+			prepare: func(ts *testService) {
+				ts.profiles.loadErr = errProfiles
+			},
+			wantErr: errProfiles,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := newTestService(t)
+			tc.prepare(ts)
+			_, err := ts.svc.Get(context.Background())
+			require.ErrorIs(t, err, tc.wantErr)
+		})
+	}
+}
+
+func TestServiceLoadCleansMissingReferences(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	parameterized := map[string]func(s *settingsdomain.Settings) error{
+		"missing llm": func(s *settingsdomain.Settings) error {
+			return s.UpdateDefaultModel(convdomain.ModelProfile{
+				LLMProfile: "gone-llm",
+				Params:     convdomain.DefaultGenerationParams(),
+			}, now)
+		},
+		"missing stt": func(s *settingsdomain.Settings) error {
+			return s.SelectSTTProfile("gone-stt", now)
+		},
+		"missing tts": func(s *settingsdomain.Settings) error {
+			return s.SelectTTSProfile("gone-tts", now)
+		},
+		"missing arbiter": func(s *settingsdomain.Settings) error {
+			return s.SelectArbiterProfile("gone-decision", now)
+		},
+		"existing references kept": func(s *settingsdomain.Settings) error {
+			if err := s.UpdateDefaultModel(convdomain.ModelProfile{
+				LLMProfile: "openai-main",
+				Params:     convdomain.DefaultGenerationParams(),
+			}, now); err != nil {
+				return err
+			}
+			if err := s.SelectSTTProfile("stt-1", now); err != nil {
+				return err
+			}
+			if err := s.SelectTTSProfile("tts-1", now); err != nil {
+				return err
+			}
+			return s.SelectArbiterProfile("decision-1", now)
+		},
+	}
+	for name, setup := range parameterized {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, nil))
+			ts := newTestService(t, settingsapp.WithLogger(logger))
+			stored := settingsdomain.NewSettings(now)
+			require.NoError(t, setup(&stored))
+			ts.store.setSettings(stored)
+			require.NoError(t, ts.svc.Load(context.Background()))
+
+			got, err := ts.svc.Get(context.Background())
+			require.NoError(t, err)
+			_, saved, persisted := ts.store.snapshot()
+			if name == "existing references kept" {
+				require.Equal(t, 0, saved)
+				require.Empty(t, logs.String())
+				require.Equal(t, engines.ProfileID("openai-main"), got.DefaultModel().LLMProfile)
+				require.Equal(t, engines.ProfileID("stt-1"), got.STTProfile())
+				require.Equal(t, engines.ProfileID("tts-1"), got.TTSProfile())
+				require.Equal(t, engines.ProfileID("decision-1"), got.ArbiterProfile())
+				return
+			}
+			require.Equal(t, 1, saved)
+			require.Contains(t, logs.String(), "clearing missing profile reference")
+			require.Empty(t, got.DefaultModel().LLMProfile)
+			require.Empty(t, got.STTProfile())
+			require.Empty(t, got.TTSProfile())
+			require.Empty(t, got.ArbiterProfile())
+			require.Equal(t, persisted.STTProfile(), got.STTProfile())
+			require.Equal(t, persisted.TTSProfile(), got.TTSProfile())
+			require.Equal(t, persisted.ArbiterProfile(), got.ArbiterProfile())
+			require.Equal(t, convdomain.DefaultGenerationParams(), got.DefaultModel().Params)
+		})
+	}
+}
+
+func TestServiceLoadCleanupSaveErrorIsBestEffort(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	ts := newTestService(t, settingsapp.WithLogger(logger))
+	stored := storedSettings(t, func(s *settingsdomain.Settings) {
+		require.NoError(t, s.SelectSTTProfile("gone", time.Now()))
+	})
+	ts.store.setSettings(stored)
+	ts.store.saveErr = errors.New("disk full")
+	require.NoError(t, ts.svc.Load(context.Background()))
+
+	got, err := ts.svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Empty(t, got.STTProfile())
+	require.Contains(t, logs.String(), "save cleaned profile references")
 }
 
 func TestServiceUpdateDefaultModelPatch(t *testing.T) {
@@ -184,17 +529,16 @@ func TestServiceUpdateDefaultModelPatch(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			store := &fakeStore{}
-			svc := settingsapp.New(store)
+			ts := newTestService(t)
+			require.NoError(t, ts.svc.UpdateDefaultModelPatch(context.Background(), tc.patch))
+			_, saved, _ := ts.store.snapshot()
+			require.Equal(t, 1, saved)
 
-			require.NoError(t, svc.UpdateDefaultModelPatch(context.Background(), tc.patch))
-			require.Equal(t, 1, store.saved)
-
-			got, err := svc.Get(context.Background())
+			got, err := ts.svc.Get(context.Background())
 			require.NoError(t, err)
 			require.Equal(t, tc.want, got.DefaultModel())
 
-			reloaded := settingsapp.New(store)
+			reloaded := settingsapp.New(ts.store, ts.profiles, ts.engines, ts.secrets)
 			fromStore, err := reloaded.Get(context.Background())
 			require.NoError(t, err)
 			require.Equal(t, tc.want, fromStore.DefaultModel())
@@ -209,16 +553,15 @@ func TestServiceUpdateDefaultModelPatchStartsFromDefaults(t *testing.T) {
 		LLMProfile: "openai-main",
 		Params:     withTemperature(convdomain.DefaultGenerationParams(), 0.2),
 	}, now))
-	store := &fakeStore{settings: stored}
-	svc := settingsapp.New(store)
+	ts := newTestService(t)
+	ts.store.setSettings(stored)
 
-	err := svc.UpdateDefaultModelPatch(context.Background(), settingsapp.DefaultModelPatch{
+	err := ts.svc.UpdateDefaultModelPatch(context.Background(), settingsapp.DefaultModelPatch{
 		LLMProfile: "openai-main",
 		Params:     settingsapp.GenerationParamsPatch{TopP: ptr(0.8)},
 	})
 	require.NoError(t, err)
-
-	got, err := svc.Get(context.Background())
+	got, err := ts.svc.Get(context.Background())
 	require.NoError(t, err)
 	want := withTopP(convdomain.DefaultGenerationParams(), 0.8)
 	require.Equal(t, want, got.DefaultModel().Params)
@@ -294,50 +637,101 @@ func TestServiceUpdateDefaultModelPatchValidation(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			store := &fakeStore{}
-			svc := settingsapp.New(store)
-
-			err := svc.UpdateDefaultModelPatch(context.Background(), tc.patch)
+			ts := newTestService(t)
+			err := ts.svc.UpdateDefaultModelPatch(context.Background(), tc.patch)
 			require.ErrorIs(t, err, tc.wantErr)
-			require.Equal(t, 0, store.saved)
+			_, saved, _ := ts.store.snapshot()
+			require.Equal(t, 0, saved)
 		})
 	}
 }
 
-func TestServiceUpdateDefaultModelPatchProfileLookup(t *testing.T) {
-	lookupErr := errors.New("profile not in config")
-	var seenKind engines.EngineType
-	var seenID engines.ProfileID
-	store := &fakeStore{}
-	svc := settingsapp.New(store, settingsapp.WithProfileLookup(
-		func(_ context.Context, kind engines.EngineType, id engines.ProfileID) error {
-			seenKind, seenID = kind, id
-			return lookupErr
+func TestServiceProfileValidationForSettings(t *testing.T) {
+	tests := []struct {
+		name    string
+		apply   func(s *settingsapp.Service, ctx context.Context) error
+		wantErr error
+	}{
+		{
+			name: "unknown llm profile",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdateDefaultModelPatch(ctx, settingsapp.DefaultModelPatch{LLMProfile: "missing"})
+			},
+			wantErr: settingsdomain.ErrProfileNotFound,
 		},
-	))
-
-	err := svc.UpdateDefaultModelPatch(context.Background(), settingsapp.DefaultModelPatch{
-		LLMProfile: "missing-profile",
-	})
-	require.ErrorIs(t, err, lookupErr)
-	require.Contains(t, err.Error(), `settings: profile "missing-profile"`)
-	require.Equal(t, engines.EngineLLM, seenKind)
-	require.Equal(t, engines.ProfileID("missing-profile"), seenID)
-	require.Equal(t, 0, store.saved)
+		{
+			name: "llm profile of wrong kind",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdateDefaultModelPatch(ctx, settingsapp.DefaultModelPatch{LLMProfile: "stt-1"})
+			},
+			wantErr: settingsdomain.ErrProfileNotFound,
+		},
+		{
+			name: "unknown stt profile",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.SelectSTTProfile(ctx, "missing")
+			},
+			wantErr: settingsdomain.ErrProfileNotFound,
+		},
+		{
+			name: "stt profile of wrong kind",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.SelectSTTProfile(ctx, "tts-1")
+			},
+			wantErr: settingsdomain.ErrProfileNotFound,
+		},
+		{
+			name: "unknown tts profile",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.SelectTTSProfile(ctx, "missing")
+			},
+			wantErr: settingsdomain.ErrProfileNotFound,
+		},
+		{
+			name: "tts profile of wrong kind",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.SelectTTSProfile(ctx, "stt-1")
+			},
+			wantErr: settingsdomain.ErrProfileNotFound,
+		},
+		{
+			name: "unknown arbiter profile",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.SelectArbiterProfile(ctx, "missing")
+			},
+			wantErr: settingsdomain.ErrProfileNotFound,
+		},
+		{
+			name: "arbiter profile of wrong kind",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.SelectArbiterProfile(ctx, "openai-main")
+			},
+			wantErr: settingsdomain.ErrProfileNotFound,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := newTestService(t)
+			err := tc.apply(ts.svc, context.Background())
+			require.ErrorIs(t, err, tc.wantErr)
+			_, saved, _ := ts.store.snapshot()
+			require.Equal(t, 0, saved)
+		})
+	}
 }
 
 func TestServiceUpdateDefaultModelPatchSaveError(t *testing.T) {
-	store := &fakeStore{saveErr: errors.New("disk full")}
-	svc := settingsapp.New(store)
-
-	err := svc.UpdateDefaultModelPatch(context.Background(), settingsapp.DefaultModelPatch{
+	ts := newTestService(t)
+	ts.store.saveErr = errors.New("disk full")
+	err := ts.svc.UpdateDefaultModelPatch(context.Background(), settingsapp.DefaultModelPatch{
 		LLMProfile: "openai-main",
 	})
 	require.ErrorContains(t, err, "settings: save")
 	require.ErrorContains(t, err, "disk full")
-	require.Equal(t, 1, store.saved)
+	_, saved, _ := ts.store.snapshot()
+	require.Equal(t, 1, saved)
 
-	got, err := svc.Get(context.Background())
+	got, err := ts.svc.Get(context.Background())
 	require.NoError(t, err)
 	require.Empty(t, got.DefaultModel().LLMProfile)
 }
@@ -348,24 +742,24 @@ func TestServiceUpdateDefaultModel(t *testing.T) {
 		profile convdomain.ModelProfile
 		wantErr error
 	}{
-		{name: "valid", profile: validProfile(), wantErr: nil},
+		{name: "valid", profile: validProfile()},
 		{name: "empty profile", profile: convdomain.ModelProfile{}, wantErr: convdomain.ErrInvalidModelProfile},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			store := &fakeStore{}
-			svc := settingsapp.New(store)
-
-			err := svc.UpdateDefaultModel(context.Background(), tc.profile)
+			ts := newTestService(t)
+			err := ts.svc.UpdateDefaultModel(context.Background(), tc.profile)
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
-				require.Equal(t, 0, store.saved)
+				_, saved, _ := ts.store.snapshot()
+				require.Equal(t, 0, saved)
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, 1, store.saved)
+			_, saved, _ := ts.store.snapshot()
+			require.Equal(t, 1, saved)
 
-			got, err := svc.Get(context.Background())
+			got, err := ts.svc.Get(context.Background())
 			require.NoError(t, err)
 			require.Equal(t, tc.profile.LLMProfile, got.DefaultModel().LLMProfile)
 		})
@@ -377,25 +771,175 @@ func TestServiceSelectAudioProfiles(t *testing.T) {
 		name string
 		call func(s *settingsapp.Service, ctx context.Context, id engines.ProfileID) error
 		id   engines.ProfileID
+		want func(t *testing.T, got settingsdomain.Settings)
 	}{
-		{name: "stt select", call: func(s *settingsapp.Service, ctx context.Context, id engines.ProfileID) error {
-			return s.SelectSTTProfile(ctx, id)
-		}, id: "whisper"},
-		{name: "stt deselect", call: func(s *settingsapp.Service, ctx context.Context, id engines.ProfileID) error {
-			return s.SelectSTTProfile(ctx, id)
-		}, id: ""},
-		{name: "tts select", call: func(s *settingsapp.Service, ctx context.Context, id engines.ProfileID) error {
-			return s.SelectTTSProfile(ctx, id)
-		}, id: "omnivoice-local"},
+		{
+			name: "stt select",
+			call: func(s *settingsapp.Service, ctx context.Context, id engines.ProfileID) error {
+				return s.SelectSTTProfile(ctx, id)
+			},
+			id: "stt-1",
+			want: func(t *testing.T, got settingsdomain.Settings) {
+				require.Equal(t, engines.ProfileID("stt-1"), got.STTProfile())
+			},
+		},
+		{
+			name: "stt deselect",
+			call: func(s *settingsapp.Service, ctx context.Context, id engines.ProfileID) error {
+				return s.SelectSTTProfile(ctx, id)
+			},
+			id: "",
+			want: func(t *testing.T, got settingsdomain.Settings) {
+				require.Empty(t, got.STTProfile())
+			},
+		},
+		{
+			name: "tts select",
+			call: func(s *settingsapp.Service, ctx context.Context, id engines.ProfileID) error {
+				return s.SelectTTSProfile(ctx, id)
+			},
+			id: "tts-1",
+			want: func(t *testing.T, got settingsdomain.Settings) {
+				require.Equal(t, engines.ProfileID("tts-1"), got.TTSProfile())
+			},
+		},
+		{
+			name: "tts deselect",
+			call: func(s *settingsapp.Service, ctx context.Context, id engines.ProfileID) error {
+				return s.SelectTTSProfile(ctx, id)
+			},
+			id: "",
+			want: func(t *testing.T, got settingsdomain.Settings) {
+				require.Empty(t, got.TTSProfile())
+			},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			store := &fakeStore{}
-			svc := settingsapp.New(store)
-			require.NoError(t, tc.call(svc, context.Background(), tc.id))
-			require.Equal(t, 1, store.saved)
+			ts := newTestService(t)
+			require.NoError(t, tc.call(ts.svc, context.Background(), tc.id))
+			_, saved, _ := ts.store.snapshot()
+			require.Equal(t, 1, saved)
+			got, err := ts.svc.Get(context.Background())
+			require.NoError(t, err)
+			tc.want(t, got)
 		})
 	}
+}
+
+func TestServiceSelectArbiterProfile(t *testing.T) {
+	t.Run("select decision profile", func(t *testing.T) {
+		ts := newTestService(t)
+		require.NoError(t, ts.svc.SelectArbiterProfile(context.Background(), "decision-1"))
+		got, err := ts.svc.Get(context.Background())
+		require.NoError(t, err)
+		require.Equal(t, engines.ProfileID("decision-1"), got.ArbiterProfile())
+	})
+
+	t.Run("empty clears arbiter", func(t *testing.T) {
+		ts := newTestService(t)
+		require.NoError(t, ts.svc.SelectArbiterProfile(context.Background(), "decision-1"))
+		require.NoError(t, ts.svc.SelectArbiterProfile(context.Background(), ""))
+		got, err := ts.svc.Get(context.Background())
+		require.NoError(t, err)
+		require.Empty(t, got.ArbiterProfile())
+	})
+
+	t.Run("save error preserves state", func(t *testing.T) {
+		ts := newTestService(t)
+		ts.store.saveErr = errors.New("disk full")
+		err := ts.svc.SelectArbiterProfile(context.Background(), "decision-1")
+		require.ErrorContains(t, err, "settings: save arbiter profile")
+		got, getErr := ts.svc.Get(context.Background())
+		require.NoError(t, getErr)
+		require.Empty(t, got.ArbiterProfile())
+	})
+}
+
+func TestServiceUpdateArbiterSystemPrompt(t *testing.T) {
+	tests := []struct {
+		name    string
+		prompt  string
+		want    string
+		wantErr error
+	}{
+		{name: "custom prompt trimmed", prompt: "  Be brief.  ", want: "Be brief."},
+		{name: "empty restores default", prompt: "   ", want: ""},
+		{
+			name:    "too long",
+			prompt:  strings.Repeat("a", 8001),
+			wantErr: settingsdomain.ErrInvalidArbiterPrompt,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := newTestService(t)
+			err := ts.svc.UpdateArbiterSystemPrompt(context.Background(), tc.prompt)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				_, saved, _ := ts.store.snapshot()
+				require.Equal(t, 0, saved)
+				return
+			}
+			require.NoError(t, err)
+			got, err := ts.svc.Get(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got.ArbiterSystemPrompt())
+		})
+	}
+
+	t.Run("save error", func(t *testing.T) {
+		ts := newTestService(t)
+		ts.store.saveErr = errors.New("disk full")
+		require.ErrorContains(
+			t,
+			ts.svc.UpdateArbiterSystemPrompt(context.Background(), "prompt"),
+			"settings: save arbiter system prompt",
+		)
+	})
+}
+
+func TestServiceUpdateArbiterRetortPrompt(t *testing.T) {
+	tests := []struct {
+		name    string
+		prompt  string
+		want    string
+		wantErr error
+	}{
+		{name: "custom prompt trimmed", prompt: "  Snap back.  ", want: "Snap back."},
+		{name: "empty restores default", prompt: "   ", want: ""},
+		{
+			name:    "too long",
+			prompt:  strings.Repeat("a", 8001),
+			wantErr: settingsdomain.ErrInvalidArbiterPrompt,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := newTestService(t)
+			err := ts.svc.UpdateArbiterRetortPrompt(context.Background(), tc.prompt)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				_, saved, _ := ts.store.snapshot()
+				require.Equal(t, 0, saved)
+				return
+			}
+			require.NoError(t, err)
+			got, err := ts.svc.Get(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got.ArbiterRetortPrompt())
+		})
+	}
+
+	t.Run("save error", func(t *testing.T) {
+		ts := newTestService(t)
+		ts.store.saveErr = errors.New("disk full")
+		require.ErrorContains(
+			t,
+			ts.svc.UpdateArbiterRetortPrompt(context.Background(), "prompt"),
+			"settings: save arbiter retort prompt",
+		)
+	})
 }
 
 func TestServiceUpdateVoiceSettings(t *testing.T) {
@@ -434,20 +978,16 @@ func TestServiceUpdateVoiceSettings(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			store := &fakeStore{}
-			svc := settingsapp.New(store)
-			require.NoError(t, tc.apply(svc, context.Background()))
-			require.Equal(t, 1, store.saved)
+			ts := newTestService(t)
+			require.NoError(t, tc.apply(ts.svc, context.Background()))
+			_, saved, _ := ts.store.snapshot()
+			require.Equal(t, 1, saved)
 
-			got, err := svc.Get(context.Background())
+			got, err := ts.svc.Get(context.Background())
 			require.NoError(t, err)
 			tc.check(t, got)
 
-			persisted, err := store.Load(context.Background())
-			require.NoError(t, err)
-			tc.check(t, persisted)
-
-			reloaded := settingsapp.New(store)
+			reloaded := settingsapp.New(ts.store, ts.profiles, ts.engines, ts.secrets)
 			fromStore, err := reloaded.Get(context.Background())
 			require.NoError(t, err)
 			tc.check(t, fromStore)
@@ -492,13 +1032,13 @@ func TestServiceUpdateVoiceSettingsValidation(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			store := &fakeStore{settings: settingsdomain.NewSettings(time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC))}
-			svc := settingsapp.New(store)
-			err := tc.apply(svc, context.Background())
+			ts := newTestService(t)
+			err := tc.apply(ts.svc, context.Background())
 			require.ErrorIs(t, err, tc.wantErr)
-			require.Equal(t, 0, store.saved)
+			_, saved, _ := ts.store.snapshot()
+			require.Equal(t, 0, saved)
 
-			got, err := svc.Get(context.Background())
+			got, err := ts.svc.Get(context.Background())
 			require.NoError(t, err)
 			require.Equal(t, 1.0, got.PlaybackVolume())
 			require.Empty(t, got.TTSVoice())
@@ -532,38 +1072,13 @@ func TestServiceUpdateVoiceSettingsSaveError(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			store := &fakeStore{saveErr: errors.New("disk full")}
-			svc := settingsapp.New(store)
-			err := tc.apply(svc, context.Background())
+			ts := newTestService(t)
+			ts.store.saveErr = errors.New("disk full")
+			err := tc.apply(ts.svc, context.Background())
 			require.ErrorContains(t, err, "disk full")
 			require.Contains(t, err.Error(), "settings: save")
 		})
 	}
-}
-
-func TestServiceProfileLookup(t *testing.T) {
-	lookupErr := errors.New("profile not in config")
-	store := &fakeStore{}
-	svc := settingsapp.New(store, settingsapp.WithProfileLookup(
-		func(_ context.Context, _ engines.EngineType, _ engines.ProfileID) error {
-			return lookupErr
-		},
-	))
-
-	err := svc.UpdateDefaultModel(context.Background(), validProfile())
-	require.ErrorIs(t, err, lookupErr)
-	require.Equal(t, 0, store.saved)
-
-	err = svc.SelectSTTProfile(context.Background(), "whatever")
-	require.ErrorIs(t, err, lookupErr)
-}
-
-func TestServiceSaveError(t *testing.T) {
-	store := &fakeStore{saveErr: errors.New("disk full")}
-	svc := settingsapp.New(store)
-	err := svc.UpdateDefaultModel(context.Background(), validProfile())
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "disk full")
 }
 
 func TestServiceSaveErrorPreservesState(t *testing.T) {
@@ -614,15 +1129,17 @@ func TestServiceSaveErrorPreservesState(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			store := &fakeStore{settings: base, saveErr: errors.New("disk full")}
-			svc := settingsapp.New(store)
+			ts := newTestService(t)
+			ts.store.setSettings(base)
+			ts.store.saveErr = errors.New("disk full")
 
-			err := tc.apply(svc)
+			err := tc.apply(ts.svc)
 			require.ErrorContains(t, err, "settings: save")
 			require.ErrorContains(t, err, "disk full")
-			require.Equal(t, 1, store.saved)
+			_, saved, _ := ts.store.snapshot()
+			require.Equal(t, 1, saved)
 
-			got, err := svc.Get(context.Background())
+			got, err := ts.svc.Get(context.Background())
 			require.NoError(t, err)
 			require.Equal(t, base.DefaultModel(), got.DefaultModel())
 			require.Equal(t, base.STTProfile(), got.STTProfile())
@@ -631,17 +1148,484 @@ func TestServiceSaveErrorPreservesState(t *testing.T) {
 			require.Equal(t, base.TTSVoice(), got.TTSVoice())
 			require.Equal(t, base.BargeIn(), got.BargeIn())
 			require.True(t, got.UpdatedAt().Equal(now))
-
-			events := got.PullEvents()
-			require.Len(t, events, 1)
-			updated, ok := events[0].(settingsdomain.SettingsUpdated)
-			require.True(t, ok)
-			require.Equal(t, settingsdomain.FieldBargeIn, updated.Field)
-			require.True(t, updated.OccurredAt.Equal(now))
-
-			require.Equal(t, base.DefaultModel(), store.settings.DefaultModel())
-			require.Equal(t, base.PlaybackVolume(), store.settings.PlaybackVolume())
-			require.True(t, store.settings.UpdatedAt().Equal(now))
 		})
 	}
+}
+
+func TestServiceProfileCRUD(t *testing.T) {
+	ctx := context.Background()
+	ts := newTestService(t)
+
+	profiles, err := ts.svc.ListProfiles(ctx)
+	require.NoError(t, err)
+	require.Len(t, profiles, 4)
+
+	got, err := ts.svc.GetProfile(ctx, engines.EngineLLM, "openai-main")
+	require.NoError(t, err)
+	require.Equal(t, engines.ProfileID("openai-main"), got.ID)
+	_, err = ts.svc.GetProfile(ctx, engines.EngineLLM, "missing")
+	require.ErrorIs(t, err, settingsdomain.ErrProfileNotFound)
+	_, err = ts.svc.GetProfile(ctx, engines.EngineSTT, "openai-main")
+	require.ErrorIs(t, err, settingsdomain.ErrProfileNotFound)
+
+	created, err := ts.svc.CreateProfile(ctx, engines.Profile{
+		ID:       " new-llm ",
+		Engine:   " openai ",
+		Type:     engines.EngineLLM,
+		Endpoint: " https://new.example.com/v1 ",
+		Model:    " model-new ",
+	})
+	require.NoError(t, err)
+	require.Equal(t, engines.ProfileID("new-llm"), created.ID)
+	require.Equal(t, "https://new.example.com/v1", created.Endpoint)
+	require.Equal(t, "model-new", created.Model)
+	require.JSONEq(t, `{}`, string(created.Params))
+	validated := ts.engines.validatedProfiles()
+	require.Len(t, validated, 1)
+	require.Equal(t, created, validated[0])
+	_, saved := ts.profiles.snapshot()
+	require.Equal(t, 1, saved)
+
+	_, err = ts.svc.GetProfile(ctx, engines.EngineLLM, "new-llm")
+	require.NoError(t, err)
+
+	updatedInput := created
+	updatedInput.Endpoint = "https://updated.example.com/v1"
+	updatedInput.Model = "model-updated"
+	updatedInput.Params = json.RawMessage(`{"temperature":0.5}`)
+	updated, err := ts.svc.UpdateProfile(ctx, updatedInput)
+	require.NoError(t, err)
+	require.Equal(t, "https://updated.example.com/v1", updated.Endpoint)
+	require.Equal(t, "model-updated", updated.Model)
+	got, err = ts.svc.GetProfile(ctx, engines.EngineLLM, "new-llm")
+	require.NoError(t, err)
+	require.Equal(t, "model-updated", got.Model)
+	_, saved = ts.profiles.snapshot()
+	require.Equal(t, 2, saved)
+
+	require.NoError(t, ts.svc.DeleteProfile(ctx, engines.EngineLLM, "new-llm"))
+	_, err = ts.svc.GetProfile(ctx, engines.EngineLLM, "new-llm")
+	require.ErrorIs(t, err, settingsdomain.ErrProfileNotFound)
+	_, saved = ts.profiles.snapshot()
+	require.Equal(t, 3, saved)
+}
+
+func TestServiceProfileCreateValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		profile engines.Profile
+		prepare func(ts *testService)
+		wantErr error
+	}{
+		{
+			name: "empty id",
+			profile: engines.Profile{
+				Engine: "openai",
+				Type:   engines.EngineLLM,
+			},
+			wantErr: settingsdomain.ErrInvalidProfile,
+		},
+		{
+			name: "invalid type",
+			profile: engines.Profile{
+				ID:     "x",
+				Engine: "openai",
+				Type:   "image",
+			},
+			wantErr: settingsdomain.ErrInvalidProfile,
+		},
+		{
+			name: "duplicate",
+			profile: engines.Profile{
+				ID:     "openai-main",
+				Engine: "openai",
+				Type:   engines.EngineLLM,
+			},
+			wantErr: settingsdomain.ErrDuplicateProfile,
+		},
+		{
+			name: "engine validation failure",
+			profile: engines.Profile{
+				ID:     "new-profile",
+				Engine: "openai",
+				Type:   engines.EngineLLM,
+			},
+			prepare: func(ts *testService) {
+				ts.engines.validateErr = engines.ErrInvalidProfileParams
+			},
+			wantErr: engines.ErrInvalidProfileParams,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := newTestService(t)
+			if tc.prepare != nil {
+				tc.prepare(ts)
+			}
+			_, err := ts.svc.CreateProfile(context.Background(), tc.profile)
+			require.ErrorIs(t, err, tc.wantErr)
+			_, saved := ts.profiles.snapshot()
+			require.Equal(t, 0, saved)
+			if tc.name != "duplicate" {
+				_, getErr := ts.svc.GetProfile(context.Background(), tc.profile.Type, tc.profile.ID)
+				require.ErrorIs(t, getErr, settingsdomain.ErrProfileNotFound)
+			}
+		})
+	}
+}
+
+func TestServiceProfileCreateSaveErrorPreservesCatalog(t *testing.T) {
+	ts := newTestService(t)
+	ts.profiles.saveErr = errors.New("disk full")
+	_, err := ts.svc.CreateProfile(context.Background(), engines.Profile{
+		ID:       "new-profile",
+		Engine:   "openai",
+		Type:     engines.EngineLLM,
+		Endpoint: "https://x/v1",
+		Model:    "m",
+	})
+	require.ErrorContains(t, err, "settings: save create profile")
+	require.ErrorContains(t, err, "disk full")
+	_, err = ts.svc.GetProfile(context.Background(), engines.EngineLLM, "new-profile")
+	require.ErrorIs(t, err, settingsdomain.ErrProfileNotFound)
+}
+
+func TestServiceProfileUpdateErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		profile engines.Profile
+		prepare func(ts *testService)
+		wantErr error
+	}{
+		{
+			name: "not found",
+			profile: engines.Profile{
+				ID:       "missing",
+				Engine:   "openai",
+				Type:     engines.EngineLLM,
+				Endpoint: "https://x/v1",
+			},
+			wantErr: settingsdomain.ErrProfileNotFound,
+		},
+		{
+			name: "wrong key type",
+			profile: engines.Profile{
+				ID:       "openai-main",
+				Engine:   "openai",
+				Type:     engines.EngineSTT,
+				Endpoint: "https://x/v1",
+			},
+			wantErr: settingsdomain.ErrProfileNotFound,
+		},
+		{
+			name: "engine validation failure",
+			profile: engines.Profile{
+				ID:       "openai-main",
+				Engine:   "openai",
+				Type:     engines.EngineLLM,
+				Endpoint: "https://changed/v1",
+				Model:    "changed",
+			},
+			prepare: func(ts *testService) {
+				ts.engines.validateErr = engines.ErrInvalidProfileParams
+			},
+			wantErr: engines.ErrInvalidProfileParams,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := newTestService(t)
+			original, err := ts.svc.GetProfile(
+				context.Background(),
+				engines.EngineLLM,
+				"openai-main",
+			)
+			require.NoError(t, err)
+			if tc.prepare != nil {
+				tc.prepare(ts)
+			}
+			_, err = ts.svc.UpdateProfile(context.Background(), tc.profile)
+			require.ErrorIs(t, err, tc.wantErr)
+			_, saved := ts.profiles.snapshot()
+			require.Equal(t, 0, saved)
+			after, err := ts.svc.GetProfile(context.Background(), engines.EngineLLM, "openai-main")
+			require.NoError(t, err)
+			require.Equal(t, original, after)
+		})
+	}
+
+	t.Run("save error preserves profile", func(t *testing.T) {
+		ts := newTestService(t)
+		ts.profiles.saveErr = errors.New("disk full")
+		_, err := ts.svc.UpdateProfile(context.Background(), engines.Profile{
+			ID:       "openai-main",
+			Engine:   "openai",
+			Type:     engines.EngineLLM,
+			Endpoint: "https://changed/v1",
+			Model:    "changed",
+		})
+		require.ErrorContains(t, err, "settings: save update profile")
+		got, err := ts.svc.GetProfile(context.Background(), engines.EngineLLM, "openai-main")
+		require.NoError(t, err)
+		require.Equal(t, "https://api.example.com/v1", got.Endpoint)
+	})
+}
+
+func TestServiceDeleteProfileInUse(t *testing.T) {
+	tests := []struct {
+		name     string
+		kind     engines.EngineType
+		id       engines.ProfileID
+		settings func(s *settingsdomain.Settings)
+		usage    settingsapp.ProfileUsage
+	}{
+		{
+			name: "default model",
+			kind: engines.EngineLLM,
+			id:   "openai-main",
+			settings: func(s *settingsdomain.Settings) {
+				require.NoError(t, s.UpdateDefaultModel(convdomain.ModelProfile{
+					LLMProfile: "openai-main",
+					Params:     convdomain.DefaultGenerationParams(),
+				}, time.Now()))
+			},
+			usage: settingsapp.UsageDefaultModel,
+		},
+		{
+			name: "stt profile",
+			kind: engines.EngineSTT,
+			id:   "stt-1",
+			settings: func(s *settingsdomain.Settings) {
+				require.NoError(t, s.SelectSTTProfile("stt-1", time.Now()))
+			},
+			usage: settingsapp.UsageSTTProfile,
+		},
+		{
+			name: "tts profile",
+			kind: engines.EngineTTS,
+			id:   "tts-1",
+			settings: func(s *settingsdomain.Settings) {
+				require.NoError(t, s.SelectTTSProfile("tts-1", time.Now()))
+			},
+			usage: settingsapp.UsageTTSProfile,
+		},
+		{
+			name: "arbiter profile",
+			kind: engines.EngineDecision,
+			id:   "decision-1",
+			settings: func(s *settingsdomain.Settings) {
+				require.NoError(t, s.SelectArbiterProfile("decision-1", time.Now()))
+			},
+			usage: settingsapp.UsageArbiterProfile,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := newTestService(t)
+			stored := settingsdomain.NewSettings(time.Now())
+			tc.settings(&stored)
+			ts.store.setSettings(stored)
+
+			err := ts.svc.DeleteProfile(context.Background(), tc.kind, tc.id)
+			require.ErrorIs(t, err, settingsapp.ErrProfileInUse)
+			var inUse *settingsapp.ProfileInUseError
+			require.ErrorAs(t, err, &inUse)
+			require.Equal(t, tc.kind, inUse.Kind)
+			require.Equal(t, tc.id, inUse.ID)
+			require.Equal(t, []settingsapp.ProfileUsage{tc.usage}, inUse.UsedBy)
+			_, saved := ts.profiles.snapshot()
+			require.Equal(t, 0, saved)
+			_, getErr := ts.svc.GetProfile(context.Background(), tc.kind, tc.id)
+			require.NoError(t, getErr)
+		})
+	}
+
+	t.Run("same id under another kind is not in use", func(t *testing.T) {
+		ts := newTestService(t)
+		stored := settingsdomain.NewSettings(time.Now())
+		require.NoError(t, stored.UpdateDefaultModel(convdomain.ModelProfile{
+			LLMProfile: "openai-main",
+			Params:     convdomain.DefaultGenerationParams(),
+		}, time.Now()))
+		ts.store.setSettings(stored)
+		_, err := ts.svc.CreateProfile(context.Background(), engines.Profile{
+			ID:       "openai-main",
+			Engine:   "openai",
+			Type:     engines.EngineSTT,
+			Endpoint: "https://x/v1",
+		})
+		require.NoError(t, err)
+
+		require.NoError(t, ts.svc.DeleteProfile(context.Background(), engines.EngineSTT, "openai-main"))
+		_, err = ts.svc.GetProfile(context.Background(), engines.EngineSTT, "openai-main")
+		require.ErrorIs(t, err, settingsdomain.ErrProfileNotFound)
+		_, err = ts.svc.GetProfile(context.Background(), engines.EngineLLM, "openai-main")
+		require.NoError(t, err)
+	})
+}
+
+func TestServiceDeleteProfileErrors(t *testing.T) {
+	t.Run("not found", func(t *testing.T) {
+		ts := newTestService(t)
+		err := ts.svc.DeleteProfile(context.Background(), engines.EngineLLM, "missing")
+		require.ErrorIs(t, err, settingsdomain.ErrProfileNotFound)
+	})
+
+	t.Run("save error preserves profile", func(t *testing.T) {
+		ts := newTestService(t)
+		ts.profiles.saveErr = errors.New("disk full")
+		err := ts.svc.DeleteProfile(context.Background(), engines.EngineLLM, "openai-main")
+		require.ErrorContains(t, err, "settings: save delete profile")
+		_, err = ts.svc.GetProfile(context.Background(), engines.EngineLLM, "openai-main")
+		require.NoError(t, err)
+	})
+}
+
+func TestServiceListEngines(t *testing.T) {
+	ts := newTestService(t)
+	descriptors, err := ts.svc.ListEngines(context.Background(), engines.EngineLLM)
+	require.NoError(t, err)
+	require.Len(t, descriptors, 1)
+	require.Equal(t, engines.EngineID("openai"), descriptors[0].EngineID)
+
+	ts.engines.listErr = engines.ErrKindMismatch
+	_, err = ts.svc.ListEngines(context.Background(), engines.EngineTTS)
+	require.ErrorIs(t, err, engines.ErrKindMismatch)
+}
+
+func TestServiceSecrets(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("status passthrough", func(t *testing.T) {
+		ts := newTestService(t)
+		ts.secrets.statuses["OPENAI_API_KEY"] = settingsports.SecretStatus{
+			Ref:              "OPENAI_API_KEY",
+			HasSecret:        true,
+			Source:           settingsports.SecretSourceEnv,
+			KeyringAvailable: true,
+		}
+		status, err := ts.svc.SecretStatus(ctx, "OPENAI_API_KEY")
+		require.NoError(t, err)
+		require.Equal(t, ts.secrets.statuses["OPENAI_API_KEY"], status)
+	})
+
+	t.Run("empty ref status delegates", func(t *testing.T) {
+		ts := newTestService(t)
+		status, err := ts.svc.SecretStatus(ctx, "")
+		require.NoError(t, err)
+		require.Equal(t, settingsports.SecretSourceNone, status.Source)
+		require.False(t, status.HasSecret)
+	})
+
+	t.Run("status error", func(t *testing.T) {
+		ts := newTestService(t)
+		ts.secrets.statusErr = settingsports.ErrSecretStoreUnavailable
+		_, err := ts.svc.SecretStatus(ctx, "KEY")
+		require.ErrorIs(t, err, settingsports.ErrSecretStoreUnavailable)
+	})
+
+	t.Run("set stores and returns fresh status", func(t *testing.T) {
+		ts := newTestService(t)
+		status, err := ts.svc.SetSecret(ctx, "OPENAI_API_KEY", "sk-secret")
+		require.NoError(t, err)
+		require.Equal(t, "OPENAI_API_KEY", status.Ref)
+		require.True(t, status.HasSecret)
+		require.Equal(t, settingsports.SecretSourceKeyring, status.Source)
+		require.True(t, status.KeyringStored)
+		require.True(t, status.KeyringAvailable)
+		require.Equal(t, []string{"OPENAI_API_KEY"}, ts.secrets.sets)
+		require.Equal(t, 1, ts.secrets.statusCalls)
+	})
+
+	t.Run("set empty ref rejected", func(t *testing.T) {
+		ts := newTestService(t)
+		_, err := ts.svc.SetSecret(ctx, "  ", "sk-secret")
+		require.ErrorIs(t, err, settingsdomain.ErrInvalidSecretRef)
+		require.Empty(t, ts.secrets.sets)
+	})
+
+	t.Run("set error propagates", func(t *testing.T) {
+		tests := []error{
+			settingsports.ErrEmptySecret,
+			settingsports.ErrSecretTooLarge,
+			settingsports.ErrSecretStoreUnavailable,
+		}
+		for _, storeErr := range tests {
+			ts := newTestService(t)
+			ts.secrets.setErr = storeErr
+			_, err := ts.svc.SetSecret(ctx, "KEY", "value")
+			require.ErrorIs(t, err, storeErr)
+		}
+	})
+
+	t.Run("clear deletes and returns fresh status", func(t *testing.T) {
+		ts := newTestService(t)
+		_, err := ts.svc.SetSecret(ctx, "KEY", "value")
+		require.NoError(t, err)
+		status, err := ts.svc.ClearSecret(ctx, "KEY")
+		require.NoError(t, err)
+		require.False(t, status.HasSecret)
+		require.Equal(t, settingsports.SecretSourceNone, status.Source)
+		require.Equal(t, []string{"KEY"}, ts.secrets.deletes)
+	})
+
+	t.Run("clear empty ref rejected", func(t *testing.T) {
+		ts := newTestService(t)
+		_, err := ts.svc.ClearSecret(ctx, "")
+		require.ErrorIs(t, err, settingsdomain.ErrInvalidSecretRef)
+		require.Empty(t, ts.secrets.deletes)
+	})
+
+	t.Run("clear error propagates", func(t *testing.T) {
+		ts := newTestService(t)
+		ts.secrets.deleteErr = settingsports.ErrSecretStoreUnavailable
+		_, err := ts.svc.ClearSecret(ctx, "KEY")
+		require.ErrorIs(t, err, settingsports.ErrSecretStoreUnavailable)
+	})
+
+	t.Run("nil secret store", func(t *testing.T) {
+		ts := newTestService(t)
+		svc := settingsapp.New(ts.store, ts.profiles, ts.engines, nil)
+		_, err := svc.SecretStatus(ctx, "KEY")
+		require.ErrorIs(t, err, settingsports.ErrSecretStoreUnavailable)
+		_, err = svc.SetSecret(ctx, "KEY", "value")
+		require.ErrorIs(t, err, settingsports.ErrSecretStoreUnavailable)
+		_, err = svc.ClearSecret(ctx, "KEY")
+		require.ErrorIs(t, err, settingsports.ErrSecretStoreUnavailable)
+	})
+}
+
+func TestServiceConcurrentReadsAndUpdates(t *testing.T) {
+	ts := newTestService(t)
+	require.NoError(t, ts.svc.Load(context.Background()))
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				_, err := ts.svc.Get(context.Background())
+				require.NoError(t, err)
+				_, err = ts.svc.ListProfiles(context.Background())
+				require.NoError(t, err)
+				require.NoError(t, ts.svc.UpdateBargeIn(context.Background(), true))
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func TestServiceLoadCleanupPreservesRetortPrompt(t *testing.T) {
+	ts := newTestService(t)
+	stored := settingsdomain.NewSettings(time.Now())
+	require.NoError(t, stored.SelectSTTProfile("gone", time.Now()))
+	require.NoError(t, stored.UpdateArbiterRetortPrompt("  Snap back.  ", time.Now()))
+	ts.store.setSettings(stored)
+
+	require.NoError(t, ts.svc.Load(context.Background()))
+	got, err := ts.svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Empty(t, got.STTProfile())
+	require.Equal(t, "Snap back.", got.ArbiterRetortPrompt())
 }

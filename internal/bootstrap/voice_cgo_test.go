@@ -9,16 +9,13 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/lynvael/Lily/internal/platform/config"
 	voiceapp "github.com/lynvael/Lily/internal/voice/app"
 )
 
 func TestNewVoiceBackendFallsBackWithoutONNXRuntime(t *testing.T) {
 	t.Setenv("LILY_ONNXRUNTIME_PATH", filepath.Join(t.TempDir(), "missing-onnxruntime.dll"))
 
-	backend, closeVoice := newVoiceBackend(context.Background(), voiceDependencies{
-		cfg: &config.Config{},
-	})
+	backend, closeVoice := newVoiceBackend(context.Background(), voiceDependencies{})
 	require.NotNil(t, backend)
 	require.NoError(t, closeVoice(context.Background()))
 

@@ -161,7 +161,7 @@ func TestDialogueAdapter(t *testing.T) {
 	require.NoError(t, err)
 	convID := string(conv.ID())
 
-	stream, err := adapter.SendMessage(ctx, convID, "hi", "Be brief.")
+	stream, err := adapter.SendMessages(ctx, convID, []string{"first", "second"}, "Be brief.")
 	require.NoError(t, err)
 	var events []voiceports.DialogueEvent
 	for {
@@ -189,15 +189,19 @@ func TestDialogueAdapter(t *testing.T) {
 	require.Contains(t, model.systemPrompt, "Be brief.")
 	model.mu.Unlock()
 
-	messageID, err := adapter.RecordAssistantMessage(ctx, convID, "  retort  ")
-	require.NoError(t, err)
-	require.NotEmpty(t, messageID)
-
 	messages, err := adapter.Messages(ctx, convID, 2)
 	require.NoError(t, err)
 	require.Equal(t, []voiceports.DialogueMessage{
+		{Role: string(convdomain.RoleUser), Text: "second"},
 		{Role: string(convdomain.RoleAssistant), Text: "Hello."},
-		{Role: string(convdomain.RoleAssistant), Text: "retort"},
+	}, messages)
+
+	messages, err = adapter.Messages(ctx, convID, 3)
+	require.NoError(t, err)
+	require.Equal(t, []voiceports.DialogueMessage{
+		{Role: string(convdomain.RoleUser), Text: "first"},
+		{Role: string(convdomain.RoleUser), Text: "second"},
+		{Role: string(convdomain.RoleAssistant), Text: "Hello."},
 	}, messages)
 
 	messages, err = adapter.Messages(ctx, convID, 0)
@@ -209,10 +213,10 @@ func TestDialogueAdapter(t *testing.T) {
 	_, err = adapter.Messages(ctx, string(unknown), 1)
 	require.ErrorIs(t, err, voiceports.ErrDialogueNotFound)
 	require.ErrorIs(t, err, convports.ErrNotFound)
-	_, err = adapter.RecordAssistantMessage(ctx, string(unknown), "x")
-	require.ErrorIs(t, err, voiceports.ErrDialogueNotFound)
 	_, err = adapter.Messages(ctx, "not-an-id", 1)
 	require.ErrorIs(t, err, voiceports.ErrDialogueNotFound)
-	_, err = adapter.SendMessage(ctx, string(unknown), "hi", "")
+	_, err = adapter.SendMessages(ctx, string(unknown), []string{"hi"}, "")
+	require.ErrorIs(t, err, voiceports.ErrDialogueNotFound)
+	_, err = adapter.SendMessages(ctx, "not-an-id", []string{"hi"}, "")
 	require.ErrorIs(t, err, voiceports.ErrDialogueNotFound)
 }

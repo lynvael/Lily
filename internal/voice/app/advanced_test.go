@@ -215,7 +215,7 @@ func TestPhraseQueueBackpressure(t *testing.T) {
 	counted := newCountingDialogueStream(phrases)
 	env.conversations = &hookDialogue{
 		base: env.dialogue,
-		sendFn: func(context.Context, string, string, string) (ports.DialogueStream, error) {
+		sendFn: func(context.Context, string, []string, string) (ports.DialogueStream, error) {
 			return counted, nil
 		},
 	}

@@ -5,14 +5,11 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"strings"
 	"sync/atomic"
 
-	"github.com/lynvael/Lily/adapters/stt/openai"
-	ttsomnivoice "github.com/lynvael/Lily/adapters/tts/omnivoice"
-	ttsopenai "github.com/lynvael/Lily/adapters/tts/openai"
-	convports "github.com/lynvael/Lily/internal/conversation/ports"
+	arbiterdecision "github.com/lynvael/Lily/adapters/arbiter/decision"
 	"github.com/lynvael/Lily/internal/engines"
-	"github.com/lynvael/Lily/internal/platform/config"
 	settingsapp "github.com/lynvael/Lily/internal/settings/app"
 	"github.com/lynvael/Lily/internal/ui"
 	voiceapp "github.com/lynvael/Lily/internal/voice/app"
@@ -27,14 +24,14 @@ func noopVoiceCloser(context.Context) error { return nil }
 
 // voiceDependencies are the inputs shared by the cgo and no-cgo voice wiring.
 type voiceDependencies struct {
-	cfg           *config.Config
-	logger        *slog.Logger
-	buildDeps     engines.BuildDeps
-	chatModels    convports.ChatModelFactory
-	settings      *settingsapp.Service
-	conversations voiceports.Dialogue
-	emitter       ui.EventEmitter
-	spool         voiceports.EventSpool
+	logger         *slog.Logger
+	decisionModels voiceports.DecisionModelFactory
+	transcribers   voiceports.TranscriberFactory
+	synthesizers   voiceports.SynthesizerFactory
+	settings       *settingsapp.Service
+	conversations  voiceports.Dialogue
+	emitter        ui.EventEmitter
+	spool          voiceports.EventSpool
 }
 
 var (
@@ -43,64 +40,6 @@ var (
 	_ voiceports.ActiveAudioProfiles = (*settingsAudioProfiles)(nil)
 	_ voiceports.AudioPreferences    = (*settingsAudioProfiles)(nil)
 )
-
-func newSTTRegistry() (*engines.Registry[voiceports.Transcriber], error) {
-	registry := engines.NewRegistry[voiceports.Transcriber](engines.EngineSTT)
-	if err := registry.Register(openai.STTDescriptor(), openai.NewTranscriber); err != nil {
-		return nil, fmt.Errorf("bootstrap: register openai stt: %w", err)
-	}
-	return registry, nil
-}
-
-func newTTSRegistry() (*engines.Registry[voiceports.Synthesizer], error) {
-	registry := engines.NewRegistry[voiceports.Synthesizer](engines.EngineTTS)
-	if err := registry.Register(ttsopenai.TTSDescriptor(), ttsopenai.NewSynthesizer); err != nil {
-		return nil, fmt.Errorf("bootstrap: register openai tts: %w", err)
-	}
-	if err := registry.Register(ttsomnivoice.TTSDescriptor(), ttsomnivoice.NewSynthesizer); err != nil {
-		return nil, fmt.Errorf("bootstrap: register omnivoice tts: %w", err)
-	}
-	return registry, nil
-}
-
-// registryTranscriberFactory builds STT engines from the registry by profile ID.
-type registryTranscriberFactory struct {
-	registry *engines.Registry[voiceports.Transcriber]
-	profiles []engines.Profile
-	deps     engines.BuildDeps
-}
-
-func (f *registryTranscriberFactory) Build(ctx context.Context, profileID engines.ProfileID) (voiceports.Transcriber, error) {
-	profile, ok := findProfile(f.profiles, profileID)
-	if !ok {
-		return nil, fmt.Errorf("bootstrap: unknown stt profile %q", profileID)
-	}
-	return f.registry.Build(ctx, profile, f.deps)
-}
-
-// registrySynthesizerFactory builds TTS engines from the registry by profile ID.
-type registrySynthesizerFactory struct {
-	registry *engines.Registry[voiceports.Synthesizer]
-	profiles []engines.Profile
-	deps     engines.BuildDeps
-}
-
-func (f *registrySynthesizerFactory) Build(ctx context.Context, profileID engines.ProfileID) (voiceports.Synthesizer, error) {
-	profile, ok := findProfile(f.profiles, profileID)
-	if !ok {
-		return nil, fmt.Errorf("bootstrap: unknown tts profile %q", profileID)
-	}
-	return f.registry.Build(ctx, profile, f.deps)
-}
-
-func findProfile(profiles []engines.Profile, id engines.ProfileID) (engines.Profile, bool) {
-	for _, profile := range profiles {
-		if profile.ID == id {
-			return profile, true
-		}
-	}
-	return engines.Profile{}, false
-}
 
 // settingsAudioProfiles adapts settings/app to voice/ports audio profiles and
 // preferences.
@@ -154,6 +93,23 @@ func (a *settingsAudioProfiles) TTSVoice(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("bootstrap: tts voice preference: %w", err)
 	}
 	return current.TTSVoice(), nil
+}
+
+func (a *settingsAudioProfiles) ArbiterConfig(ctx context.Context) (voiceports.ArbiterConfig, error) {
+	current, err := a.settings.Get(ctx)
+	if err != nil {
+		return voiceports.ArbiterConfig{}, fmt.Errorf("bootstrap: arbiter config: %w", err)
+	}
+	retortPrompt := strings.TrimSpace(current.ArbiterRetortPrompt())
+	if retortPrompt == "" {
+		retortPrompt = arbiterdecision.DefaultRetortPrompt
+	}
+	return voiceports.ArbiterConfig{
+		DecisionProfileID:    current.ArbiterProfile(),
+		DecisionInstructions: current.ArbiterSystemPrompt(),
+		MainSystemPrompt:     current.DefaultModel().SystemPrompt,
+		RetortPrompt:         retortPrompt,
+	}, nil
 }
 
 // unavailableVoiceBackend is the no-cgo/unavailable voice stub: the UI hides

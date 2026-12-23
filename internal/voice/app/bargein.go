@@ -9,16 +9,11 @@ import (
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
-func (s *Service) startArbiter(transcriptText string) {
-	if s.arbiter == nil {
-		// The session only enters arbitrating when constructed WithArbiter(true);
-		// a missing arbiter still degrades deterministically to yield.
-		if err := s.session.InterruptionDecided(domain.InterruptionYield, s.clock()); err == nil {
-			s.discardDomainEvents()
-			s.emitState("")
-			s.emitInterruption(domain.InterruptionYield, transcriptText, "", "", "")
-			s.yieldToPhrase(transcriptText, "")
-		}
+func (s *Service) startArbiter(sttAttempt *captureAttempt) {
+	transcriptText := sttAttempt.transcript
+	cfg := sttAttempt.arbiterConfig
+	if strings.TrimSpace(string(cfg.DecisionProfileID)) == "" || s.arbiter == nil {
+		s.fallbackYield(transcriptText)
 		return
 	}
 	convID := s.conversationID
@@ -34,10 +29,12 @@ func (s *Service) startArbiter(transcriptText string) {
 		baseCancel()
 	}
 	attempt := &captureAttempt{
-		interrupting: true,
-		transcript:   transcriptText,
-		ctx:          arbCtx,
-		cancel:       cancel,
+		interrupting:  true,
+		transcript:    transcriptText,
+		arbiterConfig: cfg,
+		hasArbiter:    true,
+		ctx:           arbCtx,
+		cancel:        cancel,
 	}
 	s.attempt = attempt
 	arbiter := s.arbiter
@@ -61,7 +58,7 @@ func (s *Service) startArbiter(transcriptText string) {
 		if err := arbCtx.Err(); err != nil {
 			decErr = err
 		} else {
-			result, decErr = arbiter.Decide(arbCtx, ports.ArbiterInput{
+			result, decErr = arbiter.Decide(arbCtx, cfg, ports.ArbiterInput{
 				Context:      contextText,
 				CurrentReply: currentReply,
 				UserPhrase:   transcriptText,
@@ -69,6 +66,20 @@ func (s *Service) startArbiter(transcriptText string) {
 		}
 		_ = s.post(s.ctx, func() { s.completeArbiter(attempt, result, decErr) })
 	}()
+}
+
+func (s *Service) fallbackYield(transcriptText string) {
+	if s.session.State() != domain.VoiceArbitrating {
+		return
+	}
+	if err := s.session.InterruptionDecided(domain.InterruptionYield, s.clock()); err != nil {
+		s.logger.Warn("voice: interruption decided", "error", err)
+		return
+	}
+	s.discardDomainEvents()
+	s.emitState("")
+	s.emitInterruption(domain.InterruptionYield, transcriptText, "", "", "")
+	s.flushPendingAndSend([]string{transcriptText}, "")
 }
 
 func (s *Service) completeArbiter(attempt *captureAttempt, result ports.ArbiterResult, err error) {
@@ -80,11 +91,11 @@ func (s *Service) completeArbiter(attempt *captureAttempt, result ports.ArbiterR
 	if s.session.State() != domain.VoiceArbitrating {
 		return
 	}
-	decision, emotion, style, retort := normalizeArbiterResult(result, err)
+	decision := normalizeArbiterResult(result, err)
 	if err != nil {
 		s.logger.Warn("voice: arbiter failed, yielding", "error", err)
 	}
-	s.emitInterruption(decision, attempt.transcript, emotion, style, retort)
+	s.emitInterruption(decision, attempt.transcript, "", "", "")
 	if dErr := s.session.InterruptionDecided(decision, s.clock()); dErr != nil {
 		s.logger.Warn("voice: interruption decided", "error", dErr)
 		return
@@ -93,42 +104,28 @@ func (s *Service) completeArbiter(attempt *captureAttempt, result ports.ArbiterR
 	s.emitState("")
 	switch decision {
 	case domain.InterruptionYield:
-		s.yieldToPhrase(attempt.transcript, "")
+		s.flushPendingAndSend([]string{attempt.transcript}, "")
 	case domain.InterruptionContinue:
-		s.queuePending(attempt.transcript, directiveFrom(emotion, style))
+		s.queuePending(attempt.transcript)
 		s.settleSpeakingAfterBargeIn()
 	case domain.InterruptionRetort:
-		s.queuePending(attempt.transcript, directiveFrom(emotion, style))
-		convID := s.conversationID
-		if s.turn != nil {
-			convID = s.turn.conversationID
+		retortPrompt := strings.TrimSpace(attempt.arbiterConfig.RetortPrompt)
+		if retortPrompt == "" {
+			retortPrompt = ports.RetortPrompt
 		}
-		s.cancelCurrentTurn(func() { s.startRetort(convID, retort) })
+		s.flushPendingAndSend([]string{attempt.transcript}, retortPrompt)
 	}
 }
 
-func normalizeArbiterResult(result ports.ArbiterResult, err error) (domain.InterruptionDecision, string, string, string) {
+func normalizeArbiterResult(result ports.ArbiterResult, err error) domain.InterruptionDecision {
 	if err != nil {
-		return domain.InterruptionYield, "", "", ""
+		return domain.InterruptionYield
 	}
 	decision := domain.InterruptionDecision(result.Decision)
 	if dErr := decision.Validate(); dErr != nil {
-		return domain.InterruptionYield, "", "", ""
+		return domain.InterruptionYield
 	}
-	emotion := strings.TrimSpace(result.Emotion)
-	style := strings.TrimSpace(result.Style)
-	retort := strings.TrimSpace(result.Retort)
-	switch decision {
-	case domain.InterruptionContinue:
-		return decision, emotion, style, ""
-	case domain.InterruptionRetort:
-		if retort == "" {
-			return domain.InterruptionYield, "", "", ""
-		}
-		return decision, emotion, style, retort
-	default:
-		return domain.InterruptionYield, "", "", ""
-	}
+	return decision
 }
 
 const arbiterContextMessages = 12
@@ -143,59 +140,4 @@ func formatConversationContext(messages []ports.DialogueMessage) string {
 		lines = append(lines, fmt.Sprintf("%s: %s", message.Role, text))
 	}
 	return strings.Join(lines, "\n")
-}
-
-func (s *Service) startRetort(convID, retortText string) {
-	if s.stopping {
-		return
-	}
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
-		messageID, err := s.deps.Conversations.RecordAssistantMessage(s.ctx, convID, retortText)
-		if !s.post(s.ctx, func() { s.completeRetortRecorded(convID, retortText, messageID, err) }) {
-			return
-		}
-	}()
-}
-
-func (s *Service) completeRetortRecorded(convID, retortText, messageID string, err error) {
-	if s.stopping {
-		return
-	}
-	if err != nil {
-		s.logger.Warn("voice: record retort failed", "error", err)
-		// No assistant message was recorded, so the terminal failure carries an
-		// empty MessageID; emitReplyFailed keeps one-terminal-per-message rules.
-		failed := &turnState{conversationID: convID}
-		s.emitReplyFailed(failed, "", err.Error())
-		if s.session.State() == domain.VoiceSpeaking {
-			if fErr := s.session.SpeakingFailed(s.clock()); fErr != nil {
-				s.logger.Warn("voice: mark speaking failed", "error", fErr)
-				return
-			}
-			s.discardDomainEvents()
-			s.emitStateError("failed to record retort")
-			s.resetVADIfListening()
-			s.maybeStartPending()
-		}
-		return
-	}
-	if s.session.State() != domain.VoiceSpeaking || s.turn != nil {
-		return
-	}
-	// TTS port has no emotion/style fields: emotion/style go to the
-	// voice.interruption event and the next phrase's Directive; the retort
-	// itself is spoken as plain text through the shared TTS/playback path.
-	turn := &turnState{
-		conversationID:  convID,
-		streamSettled:   true,
-		speakingStarted: true,
-		messageID:       messageID,
-	}
-	s.turn = turn
-	s.emitReplyDone(turn, messageID, retortText)
-	pb := s.startPlaybackWorker(turn, true)
-	pb.phraseCh <- retortText
-	close(pb.phraseCh)
 }

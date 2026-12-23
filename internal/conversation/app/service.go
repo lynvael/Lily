@@ -59,6 +59,14 @@ type SendMessageCommand struct {
 	Directive      string // optional transient style directive; not persisted
 }
 
+// SendUserMessagesCommand carries a batch of user messages that are appended
+// in order before one assistant reply is generated.
+type SendUserMessagesCommand struct {
+	ConversationID domain.ConversationID
+	Texts          []string
+	Directive      string // optional transient style directive; not persisted
+}
+
 // Option configures a Service.
 type Option func(*Service)
 
@@ -238,12 +246,27 @@ func (s *Service) ListConversations(ctx context.Context) ([]ports.ConversationSu
 // profile and returns a ReplyStream. The returned stream owns the chat model
 // and closes it after the terminal event or Close.
 func (s *Service) SendMessage(ctx context.Context, cmd SendMessageCommand) (ReplyStream, error) {
+	return s.sendUserTexts(ctx, cmd.ConversationID, []string{cmd.Text}, cmd.Directive)
+}
+
+// SendUserMessages appends every text as a separate user message in order,
+// then starts one assistant reply with the optional transient directive.
+func (s *Service) SendUserMessages(ctx context.Context, cmd SendUserMessagesCommand) (ReplyStream, error) {
+	return s.sendUserTexts(ctx, cmd.ConversationID, cmd.Texts, cmd.Directive)
+}
+
+func (s *Service) sendUserTexts(
+	ctx context.Context,
+	conversationID domain.ConversationID,
+	texts []string,
+	directive string,
+) (ReplyStream, error) {
 	if !s.begin() {
-		return nil, fmt.Errorf("conversation: send %s: %w", cmd.ConversationID, ErrStopped)
+		return nil, fmt.Errorf("conversation: send %s: %w", conversationID, ErrStopped)
 	}
 	defer s.end()
 
-	lock := s.convLock(cmd.ConversationID)
+	lock := s.convLock(conversationID)
 	lock.Lock()
 	handedOff := false
 	defer func() {
@@ -252,58 +275,69 @@ func (s *Service) SendMessage(ctx context.Context, cmd SendMessageCommand) (Repl
 		}
 	}()
 	if s.isStopped() {
-		return nil, fmt.Errorf("conversation: send %s: %w", cmd.ConversationID, ErrStopped)
+		return nil, fmt.Errorf("conversation: send %s: %w", conversationID, ErrStopped)
 	}
-	if strings.TrimSpace(cmd.Text) == "" {
+	if len(texts) == 0 {
 		return nil, fmt.Errorf(
-			"conversation: send %s: %w: user message text is empty",
-			cmd.ConversationID,
+			"conversation: send %s: %w: no user messages",
+			conversationID,
 			domain.ErrEmptyMessage,
 		)
 	}
+	for _, text := range texts {
+		if strings.TrimSpace(text) == "" {
+			return nil, fmt.Errorf(
+				"conversation: send %s: %w: user message text is empty",
+				conversationID,
+				domain.ErrEmptyMessage,
+			)
+		}
+	}
 
-	conv, err := s.store.Get(ctx, cmd.ConversationID)
+	conv, err := s.store.Get(ctx, conversationID)
 	if err != nil {
-		return nil, fmt.Errorf("conversation: load %s: %w", cmd.ConversationID, err)
+		return nil, fmt.Errorf("conversation: load %s: %w", conversationID, err)
 	}
 
 	profile, err := s.profiles.ActiveModelProfile(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("conversation: send %s: active profile: %w", cmd.ConversationID, err)
+		return nil, fmt.Errorf("conversation: send %s: active profile: %w", conversationID, err)
 	}
 	if profile.LLMProfile == "" {
-		return nil, fmt.Errorf("conversation: send %s: no model profile configured", cmd.ConversationID)
+		return nil, fmt.Errorf("conversation: send %s: no model profile configured", conversationID)
 	}
 	model, err := s.chat.Build(ctx, profile.LLMProfile)
 	if err != nil {
-		return nil, fmt.Errorf("conversation: send %s: build chat model: %w", cmd.ConversationID, err)
+		return nil, fmt.Errorf("conversation: send %s: build chat model: %w", conversationID, err)
 	}
 
-	userMsgID, err := domain.NewMessageID()
-	if err != nil {
-		_ = model.Close()
-		return nil, fmt.Errorf("conversation: send %s: %w", cmd.ConversationID, err)
-	}
-	if _, err := conv.AppendUserMessage(userMsgID, cmd.Text, s.clock()); err != nil {
-		_ = model.Close()
-		return nil, fmt.Errorf("conversation: send %s: %w", cmd.ConversationID, err)
+	for _, text := range texts {
+		userMsgID, idErr := domain.NewMessageID()
+		if idErr != nil {
+			_ = model.Close()
+			return nil, fmt.Errorf("conversation: send %s: %w", conversationID, idErr)
+		}
+		if _, appendErr := conv.AppendUserMessage(userMsgID, text, s.clock()); appendErr != nil {
+			_ = model.Close()
+			return nil, fmt.Errorf("conversation: send %s: %w", conversationID, appendErr)
+		}
 	}
 	replyID, err := domain.NewMessageID()
 	if err != nil {
 		_ = model.Close()
-		return nil, fmt.Errorf("conversation: send %s: %w", cmd.ConversationID, err)
+		return nil, fmt.Errorf("conversation: send %s: %w", conversationID, err)
 	}
 	if _, err := conv.BeginAssistantReply(replyID, s.clock()); err != nil {
 		_ = model.Close()
-		return nil, fmt.Errorf("conversation: send %s: %w", cmd.ConversationID, err)
+		return nil, fmt.Errorf("conversation: send %s: %w", conversationID, err)
 	}
 	if err := conv.StartAssistantStreaming(replyID, s.clock()); err != nil {
 		_ = model.Close()
-		return nil, fmt.Errorf("conversation: send %s: %w", cmd.ConversationID, err)
+		return nil, fmt.Errorf("conversation: send %s: %w", conversationID, err)
 	}
 	if err := s.store.Save(ctx, conv); err != nil {
 		_ = model.Close()
-		return nil, fmt.Errorf("conversation: send %s: %w", cmd.ConversationID, err)
+		return nil, fmt.Errorf("conversation: send %s: %w", conversationID, err)
 	}
 
 	genCtx, cancel := context.WithCancel(context.Background())
@@ -312,12 +346,12 @@ func (s *Service) SendMessage(ctx context.Context, cmd SendMessageCommand) (Repl
 		cancel()
 	}
 	s.active++
-	s.gens[cmd.ConversationID] = &generation{cancel: cancel}
+	s.gens[conversationID] = &generation{cancel: cancel}
 	s.mu.Unlock()
 
 	stream := newReplyStream(genCtx, cancel)
 	handedOff = true
-	go s.runGeneration(stream, conv, replyID, model, profile, cmd.Directive)
+	go s.runGeneration(stream, conv, replyID, model, profile, directive)
 	return stream, nil
 }
 

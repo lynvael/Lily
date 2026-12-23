@@ -13,16 +13,13 @@ import (
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
-type pendingUtterance struct {
-	text      string
-	directive string
-}
-
 type captureAttempt struct {
-	interrupting bool
-	transcript   string
-	ctx          context.Context
-	cancel       context.CancelFunc
+	interrupting  bool
+	transcript    string
+	arbiterConfig ports.ArbiterConfig
+	hasArbiter    bool
+	ctx           context.Context
+	cancel        context.CancelFunc
 }
 
 type turnFailureKind int
@@ -166,12 +163,16 @@ func (s *Service) emitReplyCancelled(turn *turnState, messageID string) {
 	})
 }
 
-func (s *Service) startSTT(seg domain.SpeechSegment, interrupting bool) {
+func (s *Service) startSTT(seg domain.SpeechSegment, interrupting bool, arbiterConfig ports.ArbiterConfig) {
 	ctx, cancel := context.WithCancel(s.ctx)
+	hasArbiter := interrupting &&
+		strings.TrimSpace(string(arbiterConfig.DecisionProfileID)) != ""
 	attempt := &captureAttempt{
-		interrupting: interrupting,
-		ctx:          ctx,
-		cancel:       cancel,
+		interrupting:  interrupting,
+		arbiterConfig: arbiterConfig,
+		hasArbiter:    hasArbiter,
+		ctx:           ctx,
+		cancel:        cancel,
 	}
 	s.attempt = attempt
 	s.wg.Add(1)
@@ -247,7 +248,7 @@ func (s *Service) completeSTT(attempt *captureAttempt, result sttResult) {
 	if s.session.State() != domain.VoiceTranscribing {
 		return
 	}
-	if err := s.session.TranscriptReady(result.transcript, s.clock()); err != nil {
+	if err := s.session.TranscriptReady(result.transcript, attempt.hasArbiter, s.clock()); err != nil {
 		s.logger.Warn("voice: transcript ready", "error", err)
 		return
 	}
@@ -257,33 +258,34 @@ func (s *Service) completeSTT(attempt *captureAttempt, result sttResult) {
 	case domain.VoiceThinking:
 		if attempt.interrupting {
 			s.emitInterruption(domain.InterruptionYield, result.transcript.Text, "", "", "")
-			s.yieldToPhrase(result.transcript.Text, "")
+			s.flushPendingAndSend([]string{result.transcript.Text}, "")
 		} else {
-			s.sendVoiceTurn(result.transcript.Text, "")
+			s.sendVoiceTurn([]string{result.transcript.Text}, "")
 		}
 	case domain.VoiceArbitrating:
-		s.startArbiter(result.transcript.Text)
+		attempt.transcript = result.transcript.Text
+		s.startArbiter(attempt)
 	default:
 		s.logger.Warn("voice: unexpected state after transcript", "state", string(s.session.State()))
 	}
 }
 
-func (s *Service) sendVoiceTurn(text, directive string) {
-	if s.stopping {
+func (s *Service) sendVoiceTurn(texts []string, directive string) {
+	if s.stopping || len(texts) == 0 {
 		return
 	}
 	convID := s.conversationID
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		stream, err := s.deps.Conversations.SendMessage(s.ctx, convID, text, directive)
-		if !s.post(s.ctx, func() { s.completeSend(convID, text, stream, err) }) {
+		stream, err := s.deps.Conversations.SendMessages(s.ctx, convID, texts, directive)
+		if !s.post(s.ctx, func() { s.completeSend(convID, texts, stream, err) }) {
 			drainReplyStream(stream)
 		}
 	}()
 }
 
-func (s *Service) completeSend(convID, text string, stream ports.DialogueStream, sendErr error) {
+func (s *Service) completeSend(convID string, texts []string, stream ports.DialogueStream, sendErr error) {
 	if s.stopping {
 		drainReplyStream(stream)
 		return
@@ -319,7 +321,9 @@ func (s *Service) completeSend(convID, text string, stream ports.DialogueStream,
 		splitter:       splitter,
 	}
 	s.turn = turn
-	s.emitTranscript(convID, text)
+	for _, text := range texts {
+		s.emitTranscript(convID, text)
+	}
 	s.wg.Add(1)
 	go s.runReplyReader(turn)
 }
@@ -1089,8 +1093,15 @@ func (s *Service) cancelCurrentTurn(after func()) {
 	turn.afterSettle = after
 }
 
-func (s *Service) yieldToPhrase(text, directive string) {
-	s.cancelCurrentTurn(func() { s.sendVoiceTurn(text, directive) })
+func (s *Service) flushPendingAndSend(extraTexts []string, directive string) {
+	texts := make([]string, 0, len(s.pending)+len(extraTexts))
+	texts = append(texts, s.pending...)
+	texts = append(texts, extraTexts...)
+	s.pending = nil
+	if len(texts) == 0 {
+		return
+	}
+	s.cancelCurrentTurn(func() { s.sendVoiceTurn(texts, directive) })
 }
 
 func (s *Service) maybeStartPending() {
@@ -1100,40 +1111,27 @@ func (s *Service) maybeStartPending() {
 	if s.turn != nil {
 		return
 	}
-	next := s.pending[0]
-	s.pending = s.pending[1:]
+	texts := append([]string(nil), s.pending...)
 	if err := s.session.StartPendingTurn(s.clock()); err != nil {
 		s.logger.Warn("voice: start pending turn", "error", err)
 		return
 	}
+	s.pending = nil
 	s.discardDomainEvents()
 	s.emitState("")
-	s.sendVoiceTurn(next.text, next.directive)
+	s.sendVoiceTurn(texts, "")
 }
 
-func (s *Service) queuePending(text, directive string) {
+func (s *Service) queuePending(text string) {
 	if len(s.pending) >= maxPendingUtterances {
 		s.logger.Warn("voice: pending utterance queue full, dropping phrase")
 		return
 	}
-	s.pending = append(s.pending, pendingUtterance{text: text, directive: directive})
+	s.pending = append(s.pending, text)
 }
 
 func (s *Service) cancelTurn() {
 	if s.turn != nil {
 		s.cancelAbandonedTurn(s.turn)
 	}
-}
-
-func directiveFrom(emotion, style string) string {
-	emotion = strings.TrimSpace(emotion)
-	style = strings.TrimSpace(style)
-	parts := []string{}
-	if emotion != "" {
-		parts = append(parts, "Emotion: "+emotion+".")
-	}
-	if style != "" {
-		parts = append(parts, "Style: "+style+".")
-	}
-	return strings.Join(parts, "\n")
 }

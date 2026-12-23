@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1386,3 +1387,246 @@ func (s *releaseStream) Recv() (ports.ChatChunk, error) {
 func (s *releaseStream) Close() error {
 	return nil
 }
+
+func TestSendUserMessagesBatch(t *testing.T) {
+	var (
+		mu         sync.Mutex
+		requests   []ports.ChatRequest
+		streamCall int
+	)
+	model := &fakeChatModel{streamFn: func(_ context.Context, req ports.ChatRequest) (ports.ChatStream, error) {
+		mu.Lock()
+		requests = append(requests, req)
+		streamCall++
+		call := streamCall
+		mu.Unlock()
+		if call == 1 {
+			return &scriptedStream{chunks: []ports.ChatChunk{
+				{TextDelta: "Batch "},
+				{TextDelta: "reply"},
+				{FinishReason: ports.FinishStop},
+			}}, nil
+		}
+		return &scriptedStream{chunks: []ports.ChatChunk{
+			{TextDelta: "Next reply"},
+			{FinishReason: ports.FinishStop},
+		}}, nil
+	}}
+	svc, store, factory := setup(t, model)
+	id := createConversation(t, svc)
+	ctx := context.Background()
+
+	stream, err := svc.SendUserMessages(ctx, app.SendUserMessagesCommand{
+		ConversationID: id,
+		Texts:          []string{"first", "second", " third "},
+		Directive:      "Be brief.",
+	})
+	require.NoError(t, err)
+	events := collect(t, stream)
+	require.Equal(t, []app.ReplyEventKind{
+		app.ReplyStarted, app.ReplyDelta, app.ReplyDelta, app.ReplyDone,
+	}, kinds(events))
+	require.Equal(t, "Batch reply", events[3].Text)
+	require.Equal(t, engines.ProfileID("openai-main"), factory.lastID)
+
+	conv, err := svc.GetConversation(ctx, id)
+	require.NoError(t, err)
+	messages := conv.Messages()
+	require.Len(t, messages, 4)
+	require.Equal(t, domain.RoleUser, messages[0].Role())
+	require.Equal(t, "first", messages[0].Text())
+	require.Equal(t, domain.RoleUser, messages[1].Role())
+	require.Equal(t, "second", messages[1].Text())
+	require.Equal(t, domain.RoleUser, messages[2].Role())
+	require.Equal(t, "third", messages[2].Text())
+	require.Equal(t, domain.RoleAssistant, messages[3].Role())
+	require.Equal(t, "Batch reply", messages[3].Text())
+	require.Equal(t, domain.MessageCompleted, messages[3].Status())
+
+	stored, err := store.Get(ctx, id)
+	require.NoError(t, err)
+	require.Len(t, stored.Messages(), 4)
+	require.Equal(t, "first", stored.Messages()[0].Text())
+	require.Equal(t, "second", stored.Messages()[1].Text())
+	require.Equal(t, "third", stored.Messages()[2].Text())
+
+	mu.Lock()
+	require.Len(t, requests, 1)
+	firstReq := requests[0]
+	mu.Unlock()
+	require.Equal(t, "You are Lily.\n\nBe brief.", firstReq.SystemPrompt)
+	require.Len(t, firstReq.Messages, 3)
+	require.Equal(t, "first", firstReq.Messages[0].Content)
+	require.Equal(t, "second", firstReq.Messages[1].Content)
+	require.Equal(t, "third", firstReq.Messages[2].Content)
+
+	stream, err = svc.SendUserMessages(ctx, app.SendUserMessagesCommand{
+		ConversationID: id,
+		Texts:          []string{"next"},
+	})
+	require.NoError(t, err)
+	events = collect(t, stream)
+	require.Equal(t, "Next reply", events[len(events)-1].Text)
+
+	mu.Lock()
+	require.Len(t, requests, 2)
+	secondReq := requests[1]
+	mu.Unlock()
+	require.Equal(t, "You are Lily.", secondReq.SystemPrompt)
+	history := make([]string, 0, len(secondReq.Messages))
+	for _, message := range secondReq.Messages {
+		history = append(history, string(message.Role)+":"+message.Content)
+	}
+	require.Equal(t, []string{
+		"user:first",
+		"user:second",
+		"user:third",
+		"assistant:Batch reply",
+		"user:next",
+	}, history)
+	require.NotContains(t, secondReq.SystemPrompt, "Be brief.")
+}
+
+func TestSendUserMessagesValidationIsAtomic(t *testing.T) {
+	tests := []struct {
+		name  string
+		texts []string
+	}{
+		{name: "no texts", texts: nil},
+		{name: "empty texts", texts: []string{}},
+		{name: "single empty", texts: []string{""}},
+		{name: "blank in middle", texts: []string{"ok", "   ", "later"}},
+		{name: "blank at end", texts: []string{"ok", "\t\n"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			streamCalls := 0
+			model := &fakeChatModel{streamFn: func(context.Context, ports.ChatRequest) (ports.ChatStream, error) {
+				streamCalls++
+				return &scriptedStream{}, nil
+			}}
+			svc, store, factory := setup(t, model)
+			id := createConversation(t, svc)
+			before, err := store.Get(context.Background(), id)
+			require.NoError(t, err)
+			beforeMessages := before.Messages()
+			savesBefore := store.saveCount()
+
+			_, err = svc.SendUserMessages(context.Background(), app.SendUserMessagesCommand{
+				ConversationID: id,
+				Texts:          tc.texts,
+				Directive:      "directive",
+			})
+			require.ErrorIs(t, err, domain.ErrEmptyMessage)
+			require.Zero(t, streamCalls)
+			require.Empty(t, factory.lastID)
+			require.Equal(t, savesBefore, store.saveCount())
+
+			after, err := store.Get(context.Background(), id)
+			require.NoError(t, err)
+			require.Equal(t, beforeMessages, after.Messages())
+		})
+	}
+
+	t.Run("unknown conversation", func(t *testing.T) {
+		model := &fakeChatModel{}
+		svc, _, _ := setup(t, model)
+		_, err := svc.SendUserMessages(context.Background(), app.SendUserMessagesCommand{
+			ConversationID: "conv_unknown",
+			Texts:          []string{"hello"},
+		})
+		require.ErrorIs(t, err, ports.ErrNotFound)
+		require.Zero(t, model.closeCount())
+	})
+}
+
+func TestSendUserMessagesSerializesPerConversation(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	model := &fakeChatModel{streamFn: func(ctx context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {
+		if calls.Add(1) == 1 {
+			return &blockingChatStream{started: started, release: release, ctx: ctx}, nil
+		}
+		return &scriptedStream{chunks: []ports.ChatChunk{
+			{TextDelta: "Second reply"},
+			{FinishReason: ports.FinishStop},
+		}}, nil
+	}}
+	svc, store, _ := setup(t, model)
+	id := createConversation(t, svc)
+	ctx := context.Background()
+
+	first, err := svc.SendUserMessages(ctx, app.SendUserMessagesCommand{
+		ConversationID: id,
+		Texts:          []string{"first", "second"},
+	})
+	require.NoError(t, err)
+	<-started
+	firstDone := make(chan app.ReplyStream, 1)
+	firstErr := make(chan error, 1)
+	go func() {
+		stream, sendErr := svc.SendUserMessages(ctx, app.SendUserMessagesCommand{
+			ConversationID: id,
+			Texts:          []string{"next"},
+		})
+		firstDone <- stream
+		firstErr <- sendErr
+	}()
+	time.Sleep(30 * time.Millisecond)
+
+	before, err := store.Get(ctx, id)
+	require.NoError(t, err)
+	require.Len(t, before.Messages(), 3)
+	require.Equal(t, "first", before.Messages()[0].Text())
+	require.Equal(t, "second", before.Messages()[1].Text())
+
+	close(release)
+	events := collect(t, first)
+	require.Equal(t, "First batch reply", events[len(events)-1].Text)
+
+	select {
+	case second := <-firstDone:
+		require.NoError(t, <-firstErr)
+		require.NotNil(t, second)
+		secondEvents := collect(t, second)
+		require.Equal(t, "Second reply", secondEvents[len(secondEvents)-1].Text)
+	case <-time.After(3 * time.Second):
+		t.Fatal("second send did not proceed after the first generation settled")
+	}
+
+	stored, err := store.Get(ctx, id)
+	require.NoError(t, err)
+	messages := stored.Messages()
+	require.Len(t, messages, 5)
+	require.Equal(t, []string{"first", "second", "First batch reply", "next", "Second reply"}, []string{
+		messages[0].Text(),
+		messages[1].Text(),
+		messages[2].Text(),
+		messages[3].Text(),
+		messages[4].Text(),
+	})
+}
+
+type blockingChatStream struct {
+	ctx     context.Context
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+	done    atomic.Bool
+}
+
+func (s *blockingChatStream) Recv() (ports.ChatChunk, error) {
+	s.once.Do(func() { close(s.started) })
+	select {
+	case <-s.release:
+	case <-s.ctx.Done():
+		return ports.ChatChunk{}, s.ctx.Err()
+	}
+	if s.done.CompareAndSwap(false, true) {
+		return ports.ChatChunk{TextDelta: "First batch reply", FinishReason: ports.FinishStop}, nil
+	}
+	return ports.ChatChunk{}, io.EOF
+}
+
+func (s *blockingChatStream) Close() error { return nil }

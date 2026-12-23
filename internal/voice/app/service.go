@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	defaultArbiterTimeout     = 1500 * time.Millisecond
+	defaultArbiterTimeout     = 3 * time.Second
 	defaultPlaybackSampleRate = 48000
 	defaultPlaybackChannels   = 2
 	defaultPhraseQueue        = 4
@@ -177,11 +177,12 @@ type Service struct {
 	session          *domain.VoiceSession
 	conversationID   string
 	capture          *capturePipeline
-	pending          []pendingUtterance
+	pending          []string
 	enableToken      uint64
 	pendingEnable    context.CancelFunc
 	pendingEnableNew bool
 	captureBargeIn   bool
+	bargeInConfig    ports.ArbiterConfig
 	attempt          *captureAttempt
 	turn             *turnState
 	stopping         bool
@@ -257,7 +258,7 @@ func NewService(ctx context.Context, deps Dependencies, opts ...Option) (*Servic
 	if err != nil {
 		return nil, fmt.Errorf("voice: new session id: %w", err)
 	}
-	session, err := domain.NewVoiceSession(sessionID, o.clock(), domain.WithArbiter(o.arbiter != nil))
+	session, err := domain.NewVoiceSession(sessionID, o.clock())
 	if err != nil {
 		return nil, fmt.Errorf("voice: new session: %w", err)
 	}
@@ -659,6 +660,7 @@ func (s *Service) completeEnable(token uint64, conversationID string, opened *op
 	}
 	s.capture = pipeline
 	s.captureBargeIn = false
+	s.bargeInConfig = ports.ArbiterConfig{}
 	s.wg.Add(2)
 	go s.runCaptureReader(pipeline, opened.resampler)
 	go s.runCaptureProcessor(pipeline)
@@ -693,6 +695,7 @@ func (s *Service) handleDisableMic() {
 		s.logger.Warn("voice: disable mic", "error", err)
 	}
 	s.captureBargeIn = false
+	s.bargeInConfig = ports.ArbiterConfig{}
 	s.discardDomainEvents()
 	s.emitState("")
 	s.settleSpeakingAfterBargeIn()
@@ -876,6 +879,7 @@ func (s *Service) handleSpeechStarted(p *capturePipeline, allowBargeIn bool) {
 			return
 		}
 		s.captureBargeIn = false
+		s.bargeInConfig = ports.ArbiterConfig{}
 	case domain.VoiceSpeaking:
 		if !allowBargeIn {
 			return
@@ -889,7 +893,13 @@ func (s *Service) handleSpeechStarted(p *capturePipeline, allowBargeIn bool) {
 			s.logger.Warn("voice: barge-in interrupted", "error", err)
 			return
 		}
+		arbiterCfg, err := s.deps.Preferences.ArbiterConfig(s.ctx)
+		if err != nil {
+			s.logger.Warn("voice: read arbiter config", "error", err)
+			arbiterCfg = ports.ArbiterConfig{}
+		}
 		s.captureBargeIn = true
+		s.bargeInConfig = arbiterCfg
 	default:
 		return
 	}
@@ -909,6 +919,7 @@ func (s *Service) handleSpeechDiscarded(p *capturePipeline) {
 		return
 	}
 	s.captureBargeIn = false
+	s.bargeInConfig = ports.ArbiterConfig{}
 	s.discardDomainEvents()
 	s.emitState("")
 	s.resetVADIfListening()
@@ -932,10 +943,12 @@ func (s *Service) handleSpeechSegment(p *capturePipeline, seg Segment) {
 		return
 	}
 	interrupting := s.captureBargeIn
+	arbiterCfg := s.bargeInConfig
 	s.captureBargeIn = false
+	s.bargeInConfig = ports.ArbiterConfig{}
 	s.discardDomainEvents()
 	s.emitState("")
-	s.startSTT(domainSeg, interrupting)
+	s.startSTT(domainSeg, interrupting, arbiterCfg)
 }
 
 func (s *Service) resetVADIfListening() {

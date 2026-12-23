@@ -18,9 +18,15 @@ import type {
   Conversation,
   ConversationCreatedEvent,
   ConversationSummary,
+  EngineDescriptor,
+  EngineProfile,
   GenerationParams,
   Message,
+  ParamSpec,
+  ProfileInput,
+  ProfilesSnapshot,
   ReplyEventDTO,
+  SecretStatus,
   Settings,
   UpdateDefaultModelArgs,
   VoiceInterruptionEvent,
@@ -33,6 +39,15 @@ import type {
 const LATENCY_MS = 180;
 const VOICE_LATENCY_MS = 60;
 const MAX_TTS_VOICE_LENGTH = 100;
+const MAX_ARBITER_PROMPT_LENGTH = 8000;
+
+const ARBITER_DEFAULT_PROMPT = `You are the fast interruption decision model for a voice assistant. The assistant is speaking and the user has just said something. Choose exactly one outcome:
+- yield: the user is interrupting; stop speaking and listen.
+- continue: the user's remark is not an interruption; finish the current idea.
+- retort: the user is interrupting but a short response is appropriate.
+Consider the current reply, the recent conversation and the user's phrase. Answer with one outcome: yield, continue or retort.`;
+
+const ARBITER_RETORT_DEFAULT_PROMPT = `The user interrupted you while you were speaking. Reply in character with a short, emotional, annoyed or cheeky retort that fits the conversation context and what the user just said. Keep it to one or two sentences, stay in the scene, and do not repeat your previous reply.`;
 
 const CANNED_REPLIES = [
   "Hi! I'm Lily — a text and voice assistant.\n\nThe frontend is currently running on the mock backend: replies are generated locally to test the interface. Once bindings and Go services are ready, the connection switches over automatically.",
@@ -66,41 +81,319 @@ const DEFAULT_PARAMS: GenerationParams = {
 
 const DEFAULT_SETTINGS: Settings = {
   defaultModel: {
-    llmProfileId: "llm-openai-gpt-4o-mini",
+    llmProfileId: "openai-main",
     systemPrompt: "You are Lily, a friendly assistant. Keep answers short and to the point.",
     params: structuredClone(DEFAULT_PARAMS),
   },
   sttProfile: "",
   ttsProfile: "",
+  arbiterProfileId: "",
+  arbiterSystemPrompt: "",
+  arbiterDefaultPrompt: ARBITER_DEFAULT_PROMPT,
+  arbiterRetortPrompt: "",
+  arbiterRetortDefaultPrompt: ARBITER_RETORT_DEFAULT_PROMPT,
   playbackVolume: 1,
   ttsVoice: "",
   bargeIn: false,
-  llmProfiles: [
-    {
-      id: "llm-openai-gpt-4o-mini",
-      model: "gpt-4o-mini",
-      endpoint: "https://api.openai.com/v1",
-    },
-    { id: "llm-openai-gpt-4o", model: "gpt-4o", endpoint: "https://api.openai.com/v1" },
-    { id: "llm-ollama-llama", model: "llama3.1", endpoint: "http://localhost:11434/v1" },
-  ],
-  sttProfiles: [
-    { id: "stt-openai-whisper", model: "whisper-1", endpoint: "https://api.openai.com/v1" },
-    {
-      id: "stt-local-whisper",
-      model: "whisper-large-v3",
-      endpoint: "http://localhost:8000/v1",
-    },
-  ],
-  ttsProfiles: [
-    {
-      id: "tts-openai-alloy",
-      model: "gpt-4o-mini-tts",
-      endpoint: "https://api.openai.com/v1",
-    },
-    { id: "tts-omnivoice-mita", model: "omnivoice", endpoint: "http://localhost:8080" },
-  ],
 };
+
+const DEFAULT_ENGINES: EngineDescriptor[] = [
+  {
+    id: "openai",
+    type: "llm",
+    displayName: "OpenAI-compatible",
+    description:
+      "Chat Completions endpoint (OpenAI, Azure-compatible gateways, local servers with an OpenAI API).",
+    params: [],
+  },
+  {
+    id: "openai",
+    type: "stt",
+    displayName: "OpenAI-compatible STT",
+    description: "Speech-to-text via an OpenAI-compatible /audio/transcriptions endpoint.",
+    params: [
+      {
+        key: "language",
+        label: "Language",
+        help: "Optional language code (for example en, ru). Empty = auto-detect.",
+        kind: "string",
+        required: false,
+        default: "",
+      },
+    ],
+  },
+  {
+    id: "openai",
+    type: "tts",
+    displayName: "OpenAI-compatible TTS",
+    description: "Speech synthesis via an OpenAI-compatible /audio/speech endpoint.",
+    params: [
+      {
+        key: "voice",
+        label: "Voice",
+        help: "Voice name (for example alloy, nova).",
+        kind: "string",
+        required: false,
+        default: "alloy",
+      },
+      {
+        key: "instructions",
+        label: "Instructions",
+        help: "Optional tone and style instructions for the voice.",
+        kind: "string",
+        required: false,
+        default: "",
+      },
+    ],
+  },
+  {
+    id: "decisions",
+    type: "decision",
+    displayName: "Decisions API",
+    description: "Decision model over an OpenRouter-style /decisions choice API",
+    params: [
+      {
+        key: "confidence_threshold",
+        label: "Confidence threshold",
+        help: "Answers below this confidence fall back to yield (0..1); default 0.5.",
+        kind: "number",
+        required: false,
+        default: 0.5,
+        min: 0,
+        max: 1,
+        step: 0.05,
+      },
+    ],
+  },
+  {
+    id: "omnivoice",
+    type: "tts",
+    displayName: "OmniVoice (local)",
+    description:
+      "Local omnivoice.cpp TTS server. Endpoint is the base URL without /v1 (for example http://127.0.0.1:8080).",
+    params: [
+      {
+        key: "instructions",
+        label: "Instructions",
+        help: "Voice instruction or LoRA adapter name.",
+        kind: "string",
+        required: false,
+        default: "mita",
+      },
+      {
+        key: "language",
+        label: "Language",
+        help: "Language code passed to the TTS server.",
+        kind: "string",
+        required: false,
+        default: "ru",
+      },
+      {
+        key: "voice",
+        label: "Voice",
+        help: "Free-form voice name.",
+        kind: "string",
+        required: false,
+        default: "mita",
+      },
+      {
+        key: "response_format",
+        label: "Response format",
+        help: "Output audio format; only WAV is supported.",
+        kind: "enum",
+        required: false,
+        default: "wav",
+        enum: [{ value: "wav", label: "WAV" }],
+      },
+      {
+        key: "seed",
+        label: "Seed",
+        help: "Generation seed. Leave empty for a random result.",
+        kind: "integer",
+        required: false,
+      },
+      {
+        key: "num_step",
+        label: "Synthesis steps",
+        help: "Number of synthesis steps.",
+        kind: "integer",
+        required: false,
+        min: 1,
+      },
+      {
+        key: "guidance_scale",
+        label: "Guidance scale",
+        help: "Classifier-free guidance strength.",
+        kind: "number",
+        required: false,
+        min: 0,
+      },
+      {
+        key: "t_shift",
+        label: "T shift",
+        help: "Sampler time shift.",
+        kind: "number",
+        required: false,
+      },
+      {
+        key: "denoise",
+        label: "Denoise",
+        help: "Enable prompt denoising.",
+        kind: "boolean",
+        required: false,
+        default: false,
+      },
+      {
+        key: "preprocess_prompt",
+        label: "Preprocess prompt",
+        help: "Preprocess the prompt before synthesis.",
+        kind: "boolean",
+        required: false,
+        default: false,
+      },
+      {
+        key: "chunk_duration",
+        label: "Chunk duration",
+        help: "Chunk duration for long text, in seconds.",
+        kind: "number",
+        required: false,
+        min: 0,
+      },
+      {
+        key: "chunk_threshold",
+        label: "Chunk threshold",
+        help: "Chunk threshold for long text.",
+        kind: "number",
+        required: false,
+        min: 0,
+      },
+      {
+        key: "duration",
+        label: "Duration (seconds)",
+        help: "Exact output duration in seconds (0–300). Overrides speed.",
+        kind: "number",
+        required: false,
+        min: 0,
+        max: 300,
+        step: 0.1,
+      },
+    ],
+  },
+];
+
+type StoredProfile = ProfileInput;
+
+const DEFAULT_PROFILES: StoredProfile[] = [
+  {
+    id: "openai-main",
+    type: "llm",
+    engine: "openai",
+    endpoint: "https://api.openai.com/v1",
+    model: "gpt-4o-mini",
+    secretRef: "OPENAI_API_KEY",
+    params: {},
+  },
+  {
+    id: "jev-arbiter",
+    type: "decision",
+    engine: "decisions",
+    endpoint: "https://openrouter.ai/api/v1",
+    model: "typesafe/jev-1.14",
+    secretRef: "OPENROUTER_API_KEY",
+    params: { confidence_threshold: 0.5 },
+  },
+  {
+    id: "openai-stt",
+    type: "stt",
+    engine: "openai",
+    endpoint: "https://api.openai.com/v1",
+    model: "whisper-1",
+    secretRef: "OPENAI_API_KEY",
+    params: { language: "" },
+  },
+  {
+    id: "omnivoice-local",
+    type: "tts",
+    engine: "omnivoice",
+    endpoint: "http://127.0.0.1:8080",
+    model: "",
+    secretRef: "",
+    params: {
+      instructions: "mita",
+      language: "ru",
+      voice: "mita",
+      response_format: "wav",
+    },
+  },
+  {
+    id: "openai-tts",
+    type: "tts",
+    engine: "openai",
+    endpoint: "https://api.openai.com/v1",
+    model: "gpt-4o-mini-tts",
+    secretRef: "OPENAI_API_KEY",
+    params: { voice: "alloy", instructions: "" },
+  },
+];
+
+const PROFILE_TYPES = ["llm", "stt", "tts", "decision"];
+
+function validateParamsAgainstSpecs(specs: ParamSpec[], raw: Record<string, unknown>): void {
+  for (const key of Object.keys(raw)) {
+    const spec = specs.find((item) => item.key === key);
+    if (!spec) {
+      throw new Error(`unknown parameter "${key}" for this engine`);
+    }
+  }
+  for (const spec of specs) {
+    const value = raw[spec.key];
+    const missing = value === undefined || value === null || value === "";
+    if (missing) {
+      if (spec.required) {
+        throw new Error(`parameter "${spec.key}" is required`);
+      }
+      continue;
+    }
+    switch (spec.kind) {
+      case "string":
+        if (typeof value !== "string") {
+          throw new Error(`parameter "${spec.key}" must be a string`);
+        }
+        if (spec.required && value.trim() === "") {
+          throw new Error(`parameter "${spec.key}" is required`);
+        }
+        break;
+      case "number":
+      case "integer":
+        if (typeof value !== "number" || !Number.isFinite(value)) {
+          throw new Error(`parameter "${spec.key}" must be a number`);
+        }
+        if (spec.kind === "integer" && !Number.isInteger(value)) {
+          throw new Error(`parameter "${spec.key}" must be an integer`);
+        }
+        if (spec.min !== undefined && value < spec.min) {
+          throw new Error(`parameter "${spec.key}" must be at least ${spec.min}`);
+        }
+        if (spec.max !== undefined && value > spec.max) {
+          throw new Error(`parameter "${spec.key}" must be at most ${spec.max}`);
+        }
+        break;
+      case "boolean":
+        if (typeof value !== "boolean") {
+          throw new Error(`parameter "${spec.key}" must be a boolean`);
+        }
+        break;
+      case "enum":
+        if (
+          typeof value !== "string" ||
+          !(spec.enum ?? []).some((option) => option.value === value)
+        ) {
+          throw new Error(`parameter "${spec.key}" has an unsupported value`);
+        }
+        break;
+    }
+  }
+}
 
 interface Generation {
   cancelled: boolean;
@@ -124,6 +417,10 @@ class MockBackend implements Backend {
   private voiceInterruptionListeners = new Set<(event: VoiceInterruptionEvent) => void>();
   private generations = new Map<string, Generation>();
   private settings: Settings = structuredClone(DEFAULT_SETTINGS);
+  private profiles: StoredProfile[] = structuredClone(DEFAULT_PROFILES);
+  private keyringSecrets = new Set<string>();
+  private envSecrets = new Set<string>();
+  private dotenvSecrets = new Set<string>();
   private seq = 0;
 
   private voiceState: VoiceState = "idle";
@@ -337,7 +634,7 @@ class MockBackend implements Backend {
 
   async selectSTTProfile(id: string): Promise<void> {
     await delay(LATENCY_MS);
-    if (id !== "" && !this.settings.sttProfiles.some((profile) => profile.id === id)) {
+    if (id !== "" && !this.profiles.some((profile) => profile.type === "stt" && profile.id === id)) {
       throw new Error(`STT profile not found: ${id}`);
     }
     this.settings = { ...this.settings, sttProfile: id };
@@ -345,10 +642,37 @@ class MockBackend implements Backend {
 
   async selectTTSProfile(id: string): Promise<void> {
     await delay(LATENCY_MS);
-    if (id !== "" && !this.settings.ttsProfiles.some((profile) => profile.id === id)) {
+    if (id !== "" && !this.profiles.some((profile) => profile.type === "tts" && profile.id === id)) {
       throw new Error(`TTS profile not found: ${id}`);
     }
     this.settings = { ...this.settings, ttsProfile: id };
+  }
+
+  async selectArbiterProfile(id: string): Promise<void> {
+    await delay(LATENCY_MS);
+    if (
+      id !== "" &&
+      !this.profiles.some((profile) => profile.type === "decision" && profile.id === id)
+    ) {
+      throw new Error(`Decision profile not found: ${id}`);
+    }
+    this.settings = { ...this.settings, arbiterProfileId: id };
+  }
+
+  async updateArbiterSystemPrompt(prompt: string): Promise<void> {
+    await delay(LATENCY_MS);
+    if ([...prompt].length > MAX_ARBITER_PROMPT_LENGTH) {
+      throw new Error(`Arbiter system prompt must be at most ${MAX_ARBITER_PROMPT_LENGTH} characters`);
+    }
+    this.settings = { ...this.settings, arbiterSystemPrompt: prompt };
+  }
+
+  async updateArbiterRetortPrompt(prompt: string): Promise<void> {
+    await delay(LATENCY_MS);
+    if ([...prompt].length > MAX_ARBITER_PROMPT_LENGTH) {
+      throw new Error(`Arbiter retort prompt must be at most ${MAX_ARBITER_PROMPT_LENGTH} characters`);
+    }
+    this.settings = { ...this.settings, arbiterRetortPrompt: prompt };
   }
 
   async updatePlaybackVolume(volume: number): Promise<void> {
@@ -372,6 +696,158 @@ class MockBackend implements Backend {
   async updateBargeIn(enabled: boolean): Promise<void> {
     await delay(LATENCY_MS);
     this.settings = { ...this.settings, bargeIn: enabled };
+  }
+
+  async getProfiles(): Promise<ProfilesSnapshot> {
+    await delay(LATENCY_MS);
+    return {
+      profiles: this.profiles.map((profile) => this.profileView(profile)),
+      engines: structuredClone(DEFAULT_ENGINES),
+    };
+  }
+
+  async createProfile(input: ProfileInput): Promise<EngineProfile> {
+    await delay(LATENCY_MS);
+    const profile = this.validateProfileInput(input);
+    if (this.profiles.some((p) => p.type === profile.type && p.id === profile.id)) {
+      throw new Error(`profile "${profile.id}" already exists for type "${profile.type}"`);
+    }
+    this.profiles.push(profile);
+    return this.profileView(profile);
+  }
+
+  async updateProfile(input: ProfileInput): Promise<EngineProfile> {
+    await delay(LATENCY_MS);
+    const profile = this.validateProfileInput(input);
+    const index = this.profiles.findIndex(
+      (p) => p.type === profile.type && p.id === profile.id,
+    );
+    if (index === -1) {
+      throw new Error(`profile not found: ${profile.type}/${profile.id}`);
+    }
+    this.profiles[index] = profile;
+    return this.profileView(profile);
+  }
+
+  async deleteProfile(kind: string, id: string): Promise<void> {
+    await delay(LATENCY_MS);
+    const index = this.profiles.findIndex((p) => p.type === kind && p.id === id);
+    if (index === -1) {
+      throw new Error(`profile not found: ${kind}/${id}`);
+    }
+    const usage = this.profileUsage(kind, id);
+    if (usage) {
+      throw new Error(`profile "${id}" is in use by ${usage}; select another profile first`);
+    }
+    this.profiles.splice(index, 1);
+  }
+
+  async setSecret(ref: string, value: string): Promise<SecretStatus> {
+    await delay(LATENCY_MS);
+    const trimmedRef = ref.trim();
+    if (!trimmedRef) {
+      throw new Error("secret reference is required");
+    }
+    if (value.trim() === "") {
+      throw new Error("secret value must not be empty");
+    }
+    this.keyringSecrets.add(trimmedRef);
+    return this.secretStatus(trimmedRef);
+  }
+
+  async clearSecret(ref: string): Promise<SecretStatus> {
+    await delay(LATENCY_MS);
+    const trimmedRef = ref.trim();
+    if (!trimmedRef) {
+      throw new Error("secret reference is required");
+    }
+    this.keyringSecrets.delete(trimmedRef);
+    return this.secretStatus(trimmedRef);
+  }
+
+  private secretStatus(ref: string): SecretStatus {
+    const trimmedRef = ref.trim();
+    if (!trimmedRef) {
+      return {
+        ref: "",
+        hasSecret: false,
+        source: "none",
+        keyringStored: false,
+        keyringAvailable: true,
+      };
+    }
+    const keyringStored = this.keyringSecrets.has(trimmedRef);
+    const source = this.envSecrets.has(trimmedRef)
+      ? "env"
+      : this.dotenvSecrets.has(trimmedRef)
+        ? "dotenv"
+        : keyringStored
+          ? "keyring"
+          : "none";
+    return {
+      ref: trimmedRef,
+      hasSecret: source !== "none",
+      source,
+      keyringStored,
+      keyringAvailable: true,
+    };
+  }
+
+  private profileView(profile: StoredProfile): EngineProfile {
+    const secret = this.secretStatus(profile.secretRef);
+    return structuredClone({
+      ...profile,
+      hasSecret: secret.hasSecret,
+      secretSource: secret.source,
+      keyringStored: secret.keyringStored,
+      keyringAvailable: secret.keyringAvailable,
+    });
+  }
+
+  private validateProfileInput(input: ProfileInput): StoredProfile {
+    const id = input.id.trim();
+    const type = input.type.trim();
+    const engine = input.engine.trim();
+    if (!id) {
+      throw new Error("profile id is required");
+    }
+    if (!PROFILE_TYPES.includes(type)) {
+      throw new Error(`unknown profile type: ${type || "(empty)"}`);
+    }
+    if (!engine) {
+      throw new Error("engine is required");
+    }
+    const descriptor = DEFAULT_ENGINES.find((item) => item.type === type && item.id === engine);
+    if (!descriptor) {
+      throw new Error(`unknown engine "${engine}" for profile type "${type}"`);
+    }
+    const params = input.params ?? {};
+    validateParamsAgainstSpecs(descriptor.params, params);
+    return {
+      id,
+      type,
+      engine,
+      endpoint: input.endpoint.trim(),
+      model: input.model.trim(),
+      secretRef: input.secretRef.trim(),
+      params: structuredClone(params),
+    };
+  }
+
+  private profileUsage(kind: string, id: string): string | null {
+    if (kind === "llm" && this.settings.defaultModel.llmProfileId === id) {
+      return "the default model";
+    }
+    if (kind === "decision" && this.settings.arbiterProfileId === id) {
+      return "the voice interruption arbiter";
+    }
+    if (kind === "stt" && this.settings.sttProfile === id) {
+      return "the STT profile selection";
+    }
+    if (kind === "tts" && this.settings.ttsProfile === id) {
+      return "the TTS profile selection";
+    }
+    return null;
   }
 
   async enableMic(conversationID: string): Promise<void> {

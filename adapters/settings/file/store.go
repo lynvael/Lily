@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
@@ -42,13 +41,16 @@ type modelProfileDTO struct {
 }
 
 type settingsDTO struct {
-	DefaultModel   modelProfileDTO `json:"defaultModel"`
-	STTProfile     string          `json:"sttProfile"`
-	TTSProfile     string          `json:"ttsProfile"`
-	PlaybackVolume *float64        `json:"playbackVolume,omitempty"`
-	TTSVoice       string          `json:"ttsVoice"`
-	BargeIn        bool            `json:"bargeIn"`
-	UpdatedAt      int64           `json:"updatedAt"`
+	DefaultModel        modelProfileDTO `json:"defaultModel"`
+	STTProfile          string          `json:"sttProfile"`
+	TTSProfile          string          `json:"ttsProfile"`
+	ArbiterProfileID    string          `json:"arbiterProfileId"`
+	ArbiterSystemPrompt string          `json:"arbiterSystemPrompt"`
+	ArbiterRetortPrompt string          `json:"arbiterRetortPrompt"`
+	PlaybackVolume      *float64        `json:"playbackVolume,omitempty"`
+	TTSVoice            string          `json:"ttsVoice"`
+	BargeIn             bool            `json:"bargeIn"`
+	UpdatedAt           int64           `json:"updatedAt"`
 }
 
 // Load reads settings from disk. A missing file yields default settings;
@@ -94,6 +96,9 @@ func (s *Store) Load(_ context.Context) (settingsdomain.Settings, error) {
 		profile,
 		engines.ProfileID(dto.STTProfile),
 		engines.ProfileID(dto.TTSProfile),
+		engines.ProfileID(dto.ArbiterProfileID),
+		dto.ArbiterSystemPrompt,
+		dto.ArbiterRetortPrompt,
 		playbackVolume,
 		dto.TTSVoice,
 		dto.BargeIn,
@@ -114,12 +119,15 @@ func (s *Store) Save(_ context.Context, settings settingsdomain.Settings) error 
 			SystemPrompt: settings.DefaultModel().SystemPrompt,
 			Params:       paramsFromDomain(settings.DefaultModel().Params),
 		},
-		STTProfile:     string(settings.STTProfile()),
-		TTSProfile:     string(settings.TTSProfile()),
-		PlaybackVolume: &playbackVolume,
-		TTSVoice:       settings.TTSVoice(),
-		BargeIn:        settings.BargeIn(),
-		UpdatedAt:      settings.UpdatedAt().UnixMilli(),
+		STTProfile:          string(settings.STTProfile()),
+		TTSProfile:          string(settings.TTSProfile()),
+		ArbiterProfileID:    string(settings.ArbiterProfile()),
+		ArbiterSystemPrompt: settings.ArbiterSystemPrompt(),
+		ArbiterRetortPrompt: settings.ArbiterRetortPrompt(),
+		PlaybackVolume:      &playbackVolume,
+		TTSVoice:            settings.TTSVoice(),
+		BargeIn:             settings.BargeIn(),
+		UpdatedAt:           settings.UpdatedAt().UnixMilli(),
 	}
 	data, err := json.MarshalIndent(dto, "", "  ")
 	if err != nil {
@@ -139,34 +147,4 @@ func paramsFromDomain(p convdomain.GenerationParams) paramsDTO {
 		Stop:             p.Stop,
 		Seed:             p.Seed,
 	}
-}
-
-func writeFileAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("settings/file: create dir %s: %w", dir, err)
-	}
-	tmp, err := os.CreateTemp(dir, ".settings-*.tmp")
-	if err != nil {
-		return fmt.Errorf("settings/file: create temp: %w", err)
-	}
-	tmpName := tmp.Name()
-	defer func() {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-	}()
-
-	if _, err := tmp.Write(data); err != nil {
-		return fmt.Errorf("settings/file: write temp: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		return fmt.Errorf("settings/file: sync temp: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("settings/file: close temp: %w", err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("settings/file: rename to %s: %w", path, err)
-	}
-	return nil
 }

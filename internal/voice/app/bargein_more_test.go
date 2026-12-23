@@ -96,7 +96,7 @@ func TestDisableMicDuringBargeInStates(t *testing.T) {
 		env.prefs.setBargeIn(true)
 		env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "phrase").fn)
 		arbiterStarted := make(chan struct{})
-		env.arbiter.setDecideFn(func(ctx context.Context, _ ports.ArbiterInput) (ports.ArbiterResult, error) {
+		env.arbiter.setDecideFn(func(ctx context.Context, _ ports.ArbiterConfig, _ ports.ArbiterInput) (ports.ArbiterResult, error) {
 			close(arbiterStarted)
 			<-ctx.Done()
 			return ports.ArbiterResult{}, ctx.Err()
@@ -130,7 +130,7 @@ func TestDisableMicClearsPendingQueue(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "queued").fn)
-	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterInput) (ports.ArbiterResult, error) {
+	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
 		return ports.ArbiterResult{Decision: ports.ArbiterContinue}, nil
 	})
 	release := make(chan struct{})

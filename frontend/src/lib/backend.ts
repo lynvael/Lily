@@ -40,16 +40,6 @@ export interface Conversation {
   messages: Message[];
 }
 
-/** LLM profile from the config; contains no secrets. */
-export interface LLMProfile {
-  id: string;
-  model: string;
-  endpoint: string;
-}
-
-/** STT/TTS profiles share the shape of an LLM profile (no secrets). */
-export type AudioProfile = LLMProfile;
-
 /**
  * Generation params in the GetSettings response: materialized values
  * (backend defaults arrive as numbers, 0 is a real value).
@@ -91,15 +81,94 @@ export interface Settings {
   /** Empty string = STT/TTS profile not selected. */
   sttProfile: string;
   ttsProfile: string;
+  /** Empty string = no voice interruption arbiter (immediate yield). */
+  arbiterProfileId: string;
+  /** Custom arbiter system prompt; empty = backend built-in prompt. */
+  arbiterSystemPrompt: string;
+  /** Read-only built-in arbiter prompt provided by the backend. */
+  arbiterDefaultPrompt: string;
+  /** Custom retort instruction appended to the main LLM system prompt; empty = built-in. */
+  arbiterRetortPrompt: string;
+  /** Read-only built-in retort prompt provided by the backend. */
+  arbiterRetortDefaultPrompt: string;
   /** Playback volume in [0, 1]; default 1.0. */
   playbackVolume: number;
   /** Free-text TTS voice; empty = engine/profile default. */
   ttsVoice: string;
   /** Voice barge-in during speaking (headphones-first); default false. */
   bargeIn: boolean;
-  llmProfiles: LLMProfile[];
-  sttProfiles: AudioProfile[];
-  ttsProfiles: AudioProfile[];
+}
+
+export type EngineType = "llm" | "stt" | "tts" | "decision";
+
+export type ParamKind = "string" | "number" | "integer" | "boolean" | "enum";
+
+export interface ParamOption {
+  value: string;
+  label: string;
+}
+
+/** Schema of one engine-specific profile parameter. */
+export interface ParamSpec {
+  key: string;
+  label: string;
+  help: string;
+  kind: ParamKind;
+  required: boolean;
+  default?: unknown;
+  enum?: ParamOption[];
+  min?: number;
+  max?: number;
+  step?: number;
+}
+
+/** Descriptor of a registered engine (no secrets). */
+export interface EngineDescriptor {
+  id: string;
+  type: EngineType | string;
+  displayName: string;
+  description: string;
+  params: ParamSpec[];
+}
+
+/** Configured engine profile with derived secret metadata (never the secret value). */
+export interface EngineProfile {
+  id: string;
+  type: EngineType | string;
+  engine: string;
+  endpoint: string;
+  model: string;
+  secretRef: string;
+  hasSecret: boolean;
+  /** Effective source: "env" | "keyring" | "dotenv" | "none". */
+  secretSource: string;
+  keyringStored: boolean;
+  keyringAvailable: boolean;
+  params: Record<string, unknown>;
+}
+
+export interface ProfileInput {
+  id: string;
+  type: EngineType | string;
+  engine: string;
+  endpoint: string;
+  model: string;
+  secretRef: string;
+  params: Record<string, unknown>;
+}
+
+export interface ProfilesSnapshot {
+  profiles: EngineProfile[];
+  engines: EngineDescriptor[];
+}
+
+export interface SecretStatus {
+  ref: string;
+  hasSecret: boolean;
+  /** Effective source: "env" | "keyring" | "dotenv" | "none". */
+  source: string;
+  keyringStored: boolean;
+  keyringAvailable: boolean;
 }
 
 export interface UpdateDefaultModelArgs {
@@ -175,9 +244,21 @@ export interface Backend {
   updateDefaultModel(args: UpdateDefaultModelArgs): Promise<void>;
   selectSTTProfile(id: string): Promise<void>;
   selectTTSProfile(id: string): Promise<void>;
+  /** Empty string disables arbitration (immediate yield). */
+  selectArbiterProfile(id: string): Promise<void>;
+  /** Empty string restores the built-in arbiter system prompt. */
+  updateArbiterSystemPrompt(prompt: string): Promise<void>;
+  /** Empty string restores the built-in retort prompt. */
+  updateArbiterRetortPrompt(prompt: string): Promise<void>;
   updatePlaybackVolume(volume: number): Promise<void>;
   updateTTSVoice(voice: string): Promise<void>;
   updateBargeIn(enabled: boolean): Promise<void>;
+  getProfiles(): Promise<ProfilesSnapshot>;
+  createProfile(input: ProfileInput): Promise<EngineProfile>;
+  updateProfile(input: ProfileInput): Promise<EngineProfile>;
+  deleteProfile(kind: string, id: string): Promise<void>;
+  setSecret(ref: string, value: string): Promise<SecretStatus>;
+  clearSecret(ref: string): Promise<SecretStatus>;
   /** Opens capture/VAD and targets the given conversation (must exist). */
   enableMic(conversationID: string): Promise<void>;
   /** Microphone off only: never cancels the current reply/playback. */

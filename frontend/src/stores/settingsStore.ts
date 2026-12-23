@@ -13,6 +13,9 @@ interface PendingUpdates {
   defaultModel?: UpdateDefaultModelArgs;
   sttProfile?: string;
   ttsProfile?: string;
+  arbiterProfileId?: string;
+  arbiterSystemPrompt?: string;
+  arbiterRetortPrompt?: string;
   ttsVoice?: string;
   bargeIn?: boolean;
   playbackVolume?: number;
@@ -37,6 +40,9 @@ interface SettingsState {
   updateDefaultModel: (args: UpdateDefaultModelArgs) => void;
   selectSTTProfile: (id: string) => void;
   selectTTSProfile: (id: string) => void;
+  selectArbiterProfile: (id: string) => void;
+  updateArbiterSystemPrompt: (prompt: string) => void;
+  updateArbiterRetortPrompt: (prompt: string) => void;
   updateTTSVoice: (voice: string) => void;
   updateBargeIn: (enabled: boolean) => void;
   updatePlaybackVolume: (volume: number) => void;
@@ -119,6 +125,18 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
         const id = batch.ttsProfile;
         await attempt(() => backend.selectTTSProfile(id));
       }
+      if (batch.arbiterProfileId !== undefined) {
+        const id = batch.arbiterProfileId;
+        await attempt(() => backend.selectArbiterProfile(id));
+      }
+      if (batch.arbiterSystemPrompt !== undefined) {
+        const prompt = batch.arbiterSystemPrompt;
+        await attempt(() => backend.updateArbiterSystemPrompt(prompt));
+      }
+      if (batch.arbiterRetortPrompt !== undefined) {
+        const prompt = batch.arbiterRetortPrompt;
+        await attempt(() => backend.updateArbiterRetortPrompt(prompt));
+      }
       if (batch.ttsVoice !== undefined) {
         const voice = batch.ttsVoice;
         await attempt(() => backend.updateTTSVoice(voice));
@@ -193,6 +211,9 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
     updateDefaultModel: (args) => queue({ defaultModel: args }),
     selectSTTProfile: (id) => queue({ sttProfile: id }),
     selectTTSProfile: (id) => queue({ ttsProfile: id }),
+    selectArbiterProfile: (id) => queue({ arbiterProfileId: id }),
+    updateArbiterSystemPrompt: (prompt) => queue({ arbiterSystemPrompt: prompt }),
+    updateArbiterRetortPrompt: (prompt) => queue({ arbiterRetortPrompt: prompt }),
     updateTTSVoice: (voice) => queue({ ttsVoice: voice }),
     updateBargeIn: (enabled) => queue({ bargeIn: enabled }),
     updatePlaybackVolume: (volume) => queue({ playbackVolume: volume }),

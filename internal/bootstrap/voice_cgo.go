@@ -9,7 +9,7 @@ import (
 	"log/slog"
 	"sync"
 
-	voicearbiter "github.com/lynvael/Lily/adapters/arbiter/llm"
+	arbiterdecision "github.com/lynvael/Lily/adapters/arbiter/decision"
 	"github.com/lynvael/Lily/adapters/audio/malgo"
 	"github.com/lynvael/Lily/adapters/vad/sileroonnx"
 	"github.com/lynvael/Lily/internal/ui"
@@ -39,16 +39,6 @@ func newVoiceBackend(ctx context.Context, deps voiceDependencies) (ui.VoiceBacke
 		_ = sileroonnx.CloseEnvironment()
 		return unavailable("silero vad factory", err)
 	}
-	sttRegistry, err := newSTTRegistry()
-	if err != nil {
-		_ = sileroonnx.CloseEnvironment()
-		return unavailable("stt registry", err)
-	}
-	ttsRegistry, err := newTTSRegistry()
-	if err != nil {
-		_ = sileroonnx.CloseEnvironment()
-		return unavailable("tts registry", err)
-	}
 
 	profiles := &settingsAudioProfiles{settings: deps.settings}
 	audio := malgo.New()
@@ -56,29 +46,22 @@ func newVoiceBackend(ctx context.Context, deps voiceDependencies) (ui.VoiceBacke
 		voiceapp.WithLogger(logger),
 		voiceapp.WithEventSink(ui.NewVoiceEventSink(deps.emitter)),
 	}
-	if deps.cfg.ArbiterProfileID != "" {
-		arbiter, arbiterErr := voicearbiter.New(
-			deps.chatModels,
-			deps.cfg.ArbiterProfileID,
-			voicearbiter.WithLogger(logger),
-		)
-		if arbiterErr != nil {
-			logger.Warn(
-				"voice: arbiter disabled",
-				"profile", deps.cfg.ArbiterProfileID,
-				"error", arbiterErr,
-			)
-		} else {
-			opts = append(opts, voiceapp.WithArbiter(arbiter))
-		}
+	arbiter, arbiterErr := arbiterdecision.New(
+		deps.decisionModels,
+		arbiterdecision.WithLogger(logger),
+	)
+	if arbiterErr != nil {
+		logger.Warn("voice: arbiter disabled", "error", arbiterErr)
+	} else {
+		opts = append(opts, voiceapp.WithArbiter(arbiter))
 	}
 
 	svc, err := voiceapp.NewService(ctx, voiceapp.Dependencies{
 		Conversations: deps.conversations,
 		Profiles:      profiles,
 		Preferences:   profiles,
-		Transcribers:  &registryTranscriberFactory{registry: sttRegistry, profiles: deps.cfg.STT, deps: deps.buildDeps},
-		Synthesizers:  &registrySynthesizerFactory{registry: ttsRegistry, profiles: deps.cfg.TTS, deps: deps.buildDeps},
+		Transcribers:  deps.transcribers,
+		Synthesizers:  deps.synthesizers,
 		VAD:           vadFactory,
 		AudioInput:    audio,
 		AudioOutput:   audio,

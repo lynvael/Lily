@@ -213,6 +213,7 @@ func TTSDescriptor() engines.Descriptor {
 			Formats:   []string{supportedFormat},
 			SoundTags: slices.Clone(soundTags),
 		},
+		Params: paramSpecs(),
 	}
 }
 

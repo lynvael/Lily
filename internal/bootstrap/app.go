@@ -15,7 +15,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	lily "github.com/lynvael/Lily"
-	"github.com/lynvael/Lily/adapters/llm/openai"
+	arbiterdecision "github.com/lynvael/Lily/adapters/arbiter/decision"
 	sqliteadapter "github.com/lynvael/Lily/adapters/persistence/sqlite"
 	settingsfile "github.com/lynvael/Lily/adapters/settings/file"
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
@@ -24,7 +24,6 @@ import (
 	"github.com/lynvael/Lily/internal/engines"
 	"github.com/lynvael/Lily/internal/platform/config"
 	"github.com/lynvael/Lily/internal/platform/logging"
-	"github.com/lynvael/Lily/internal/platform/secrets"
 	settingsapp "github.com/lynvael/Lily/internal/settings/app"
 	"github.com/lynvael/Lily/internal/ui"
 	voiceports "github.com/lynvael/Lily/internal/voice/ports"
@@ -42,9 +41,9 @@ func Run(ctx context.Context) error {
 	logger := logging.New(cfg.LogLevel)
 	slog.SetDefault(logger)
 
-	resolver, err := secrets.New(config.EnvFilePath())
+	secretStore, err := newSecretStore()
 	if err != nil {
-		return fmt.Errorf("bootstrap: secrets: %w", err)
+		return err
 	}
 
 	db, err := sqliteadapter.Open(ctx, cfg.DBPath)
@@ -96,15 +95,28 @@ func Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	sttRegistry, err := newSTTRegistry()
+	if err != nil {
+		return err
+	}
+	ttsRegistry, err := newTTSRegistry()
+	if err != nil {
+		return err
+	}
+	decisionRegistry, err := newDecisionRegistry()
+	if err != nil {
+		return err
+	}
+	catalog := &engineCatalog{
+		llm:      llmRegistry,
+		stt:      sttRegistry,
+		tts:      ttsRegistry,
+		decision: decisionRegistry,
+	}
 	buildDeps := engines.BuildDeps{
 		HTTPClient: &http.Client{},
 		Logger:     logger,
-		Secrets:    resolver,
-	}
-	chatFactory := &registryChatFactory{
-		registry: llmRegistry,
-		profiles: cfg.LLM,
-		deps:     buildDeps,
+		Secrets:    secretStore,
 	}
 
 	configDir, err := config.DefaultConfigDir()
@@ -113,9 +125,39 @@ func Run(ctx context.Context) error {
 	}
 	settingsSvc := settingsapp.New(
 		settingsfile.New(filepath.Join(configDir, "settings.json")),
+		settingsfile.NewProfileStore(filepath.Join(configDir, "profiles.json")),
+		catalog,
+		&secretStoreAdapter{store: secretStore},
 		settingsapp.WithLogger(logger),
-		settingsapp.WithProfileLookup(profileLookup(cfg)),
 	)
+	if err := settingsSvc.Load(ctx); err != nil {
+		return fmt.Errorf("bootstrap: load settings: %w", err)
+	}
+
+	chatFactory := &registryFactory[convports.ChatModel]{
+		registry: llmRegistry,
+		lookup:   settingsSvc,
+		kind:     engines.EngineLLM,
+		deps:     buildDeps,
+	}
+	transcriberFactory := &registryFactory[voiceports.Transcriber]{
+		registry: sttRegistry,
+		lookup:   settingsSvc,
+		kind:     engines.EngineSTT,
+		deps:     buildDeps,
+	}
+	synthesizerFactory := &registryFactory[voiceports.Synthesizer]{
+		registry: ttsRegistry,
+		lookup:   settingsSvc,
+		kind:     engines.EngineTTS,
+		deps:     buildDeps,
+	}
+	decisionFactory := &registryFactory[voiceports.DecisionModel]{
+		registry: decisionRegistry,
+		lookup:   settingsSvc,
+		kind:     engines.EngineDecision,
+		deps:     buildDeps,
+	}
 
 	chatSvc = conversationapp.NewService(
 		convRepo,
@@ -129,24 +171,24 @@ func Run(ctx context.Context) error {
 
 	emitter := &appEmitter{}
 	voiceBackend, newCloser := newVoiceBackend(ctx, voiceDependencies{
-		cfg:           cfg,
-		logger:        logger,
-		buildDeps:     buildDeps,
-		chatModels:    chatFactory,
-		settings:      settingsSvc,
-		conversations: &dialogueAdapter{service: chatSvc},
-		emitter:       emitter,
-		spool:         voiceSpool,
+		logger:         logger,
+		decisionModels: decisionFactory,
+		transcribers:   transcriberFactory,
+		synthesizers:   synthesizerFactory,
+		settings:       settingsSvc,
+		conversations:  &dialogueAdapter{service: chatSvc},
+		emitter:        emitter,
+		spool:          voiceSpool,
 	})
 	closeVoice = newCloser
 
 	chatService := ui.NewChatService(chatSvc, emitter)
 	settingsService := ui.NewSettingsService(
 		settingsSvc,
-		llmProfileSource(cfg),
-		ui.WithSTTProfileSource(audioProfileSource(cfg, engines.EngineSTT)),
-		ui.WithTTSProfileSource(audioProfileSource(cfg, engines.EngineTTS)),
+		ui.WithArbiterDefaultPrompt(arbiterdecision.DefaultSystemPrompt),
+		ui.WithArbiterRetortDefaultPrompt(arbiterdecision.DefaultRetortPrompt),
 	)
+	profilesService := ui.NewProfilesService(settingsSvc)
 	voiceService := ui.NewVoiceService(voiceBackend)
 
 	registerEvents()
@@ -157,6 +199,7 @@ func Run(ctx context.Context) error {
 		Services: []application.Service{
 			application.NewService(chatService),
 			application.NewService(settingsService),
+			application.NewService(profilesService),
 			application.NewService(voiceService),
 		},
 		Assets: application.AssetOptions{
@@ -195,14 +238,6 @@ func prepareVoiceEventSpool(
 	return spool
 }
 
-func newLLMRegistry() (*engines.Registry[convports.ChatModel], error) {
-	registry := engines.NewRegistry[convports.ChatModel](engines.EngineLLM)
-	if err := registry.Register(openai.LLMDescriptor(), openai.NewChatModel); err != nil {
-		return nil, fmt.Errorf("bootstrap: register openai llm: %w", err)
-	}
-	return registry, nil
-}
-
 func registerEvents() {
 	application.RegisterEvent[ui.ReplyDeltaPayload](ui.EventReplyDelta)
 	application.RegisterEvent[ui.ReplyDonePayload](ui.EventReplyDone)
@@ -212,22 +247,6 @@ func registerEvents() {
 	application.RegisterEvent[ui.VoiceStatePayload](ui.EventVoiceState)
 	application.RegisterEvent[ui.VoiceTranscriptPayload](ui.EventVoiceTranscript)
 	application.RegisterEvent[ui.VoiceInterruptionPayload](ui.EventVoiceInterruption)
-}
-
-// registryChatFactory builds chat models from the engine registry by profile ID.
-type registryChatFactory struct {
-	registry *engines.Registry[convports.ChatModel]
-	profiles []engines.Profile
-	deps     engines.BuildDeps
-}
-
-func (f *registryChatFactory) Build(ctx context.Context, profileID engines.ProfileID) (convports.ChatModel, error) {
-	for _, profile := range f.profiles {
-		if profile.ID == profileID {
-			return f.registry.Build(ctx, profile, f.deps)
-		}
-	}
-	return nil, fmt.Errorf("bootstrap: unknown llm profile %q", profileID)
 }
 
 // settingsProfileProvider adapts settings/app to conversation/ports.ProfileProvider.
@@ -261,41 +280,5 @@ func (e *appEmitter) Emit(name string, data any) {
 	e.mu.Unlock()
 	if app != nil {
 		app.Event.Emit(name, data)
-	}
-}
-
-func profileLookup(cfg *config.Config) settingsapp.ProfileLookup {
-	return func(_ context.Context, kind engines.EngineType, id engines.ProfileID) error {
-		for _, profile := range profilesFor(cfg, kind) {
-			if profile.ID == id {
-				return nil
-			}
-		}
-		return fmt.Errorf("profile %q not found in config", id)
-	}
-}
-
-func llmProfileSource(cfg *config.Config) ui.LLMProfileSource {
-	return func(_ context.Context) ([]engines.Profile, error) {
-		return cfg.LLM, nil
-	}
-}
-
-func audioProfileSource(cfg *config.Config, kind engines.EngineType) ui.AudioProfileSource {
-	return func(_ context.Context) ([]engines.Profile, error) {
-		return profilesFor(cfg, kind), nil
-	}
-}
-
-func profilesFor(cfg *config.Config, kind engines.EngineType) []engines.Profile {
-	switch kind {
-	case engines.EngineLLM:
-		return cfg.LLM
-	case engines.EngineSTT:
-		return cfg.STT
-	case engines.EngineTTS:
-		return cfg.TTS
-	default:
-		return nil
 	}
 }

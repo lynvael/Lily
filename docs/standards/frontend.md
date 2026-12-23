@@ -36,8 +36,9 @@ actual installed ranges — `frontend/package.json` and `frontend/package-lock.j
   in the root; `vite.config.ts` wires the `wails("./bindings")` plugin from `@wailsio/runtime/plugins/vite`.
 - `wails3 dev` / `wails3 build` build the frontend and generate bindings into
   `frontend/bindings/github.com/lynvael/Lily/internal/ui/...`: JS modules with JSDoc
-  (`chatservice.js`, `settingsservice.js`, `voiceservice.js`, `models.js`, `events/index.js`). We do
-  not edit or commit generated code (`.gitignore`); in CI/builds it is generated in place.
+  (`chatservice.js`, `settingsservice.js`, `profilesservice.js`, `voiceservice.js`, `models.js`,
+  `events/index.js`). We do not edit or commit generated code (`.gitignore`); in CI/builds it is
+  generated in place.
 - `frontend/dist` (the `vite build` output) is embedded into the binary via `embed.FS` in the root
   `assets.go` (`package lily`, `//go:embed all:frontend/dist`) or served by the planned Wails server
   build (server mode). `frontend/dist/.gitkeep` is a placeholder for embed on a clean clone: `.gitignore`
@@ -75,7 +76,13 @@ frontend/
 └── tsconfig.json
 ```
 
-In practice, the implemented frontend contains `features/chat`, `features/settings`, `features/voice`, `stores/chatStore|settingsStore|voiceStore|uiStore`, `lib/backend.ts|wailsBackend.ts|mockBackend.ts`; `features/integrations`, `stores/integrationStore` and a separate `lib/wails/`/`hooks/` layer are planned (the current code keeps backend wrappers in `lib/` and event subscriptions in feature hooks such as `features/chat/useReplyEvents.ts` and `features/voice/useVoiceEvents.ts`).
+In practice, the implemented frontend contains `features/chat`, `features/settings` (incl.
+`EngineProfilesCard.tsx`, `ProfileForm.tsx`, `profileParams.ts`, `profileSecrets.ts`),
+`features/voice`, `stores/chatStore|settingsStore|profilesStore|voiceStore|uiStore`,
+`lib/backend.ts|wailsBackend.ts|mockBackend.ts`; `features/integrations`,
+`stores/integrationStore` and a separate `lib/wails/`/`hooks/` layer are planned (the current code
+keeps backend wrappers in `lib/` and event subscriptions in feature hooks such as
+`features/chat/useReplyEvents.ts` and `features/voice/useVoiceEvents.ts`).
 
 Rules:
 
@@ -84,9 +91,10 @@ Rules:
 - Bindings are generated as JS modules with JSDoc and are not committed, so TS DTO types are currently
   mirrored manually in `src/lib/backend.ts` (checked against `internal/ui/dto.go`), and service modules
   are connected dynamically via `import.meta.glob` in `src/lib/wailsBackend.ts` using the masks
-  `../../bindings/**/chatservice.js`, `../../bindings/**/settingsservice.js` and
-  `../../bindings/**/voiceservice.js` (voice module optional) — without generated bindings the project
-  still compiles. Events are subscribed via `Events.On` from `@wailsio/runtime`.
+  `../../bindings/**/chatservice.js`, `../../bindings/**/settingsservice.js`,
+  `../../bindings/**/profilesservice.js` and `../../bindings/**/voiceservice.js` (voice module
+  optional) — without generated bindings the project still compiles. Events are subscribed via
+  `Events.On` from `@wailsio/runtime`.
 - **Backend selection** — `initBackend(): Promise<Backend>` (memoized) and `getBackend()` in
   `src/lib/backend.ts`; `main.tsx` awaits `initBackend()` before rendering and on failure renders the
   `Lily cannot start` screen with the error text. Rules: `VITE_BACKEND=wails` without bindings → an
@@ -96,7 +104,9 @@ Rules:
   bundle); production without bindings and without `VITE_BACKEND=mock` → an error with the same
   `wails3 generate bindings` hint (no silent mock). `getBackend()` throws if called before
   initialization. The mock (`mockBackend.ts`, browser development without Go) has canned replies and
-  demo triggers `/fail`, `/slow`; it does not persist data and is never used in a production bundle.
+  demo triggers `/fail`, `/slow`, an in-memory profile catalog with engine descriptors/schemas, secret
+  statuses (a `keyringSecrets` set), decision profiles and arbiter prompts; it does not persist data
+  and is never used in a production bundle.
 - A store is a slice of feature state (selectors, no business rules); settings are persisted only
   through Go (`SettingsService`), not in localStorage. Settings edits are auto-saved after a 300 ms
   debounce (`SETTINGS_SAVE_DEBOUNCE_MS` in `settingsStore.ts`): there is no Save button; pending
@@ -116,7 +126,8 @@ Bound services in `internal/ui` (a thin presentation adapter — [project-struct
 | Service | UI scenarios |
 |---|---|
 | `ChatService` | sending a message, streamed reply, cancelling generation, conversation history; events `reply.*` and `conversation.created` (app tools) |
-| `SettingsService` | default LLM model profile (system prompt, sampling), STT/TTS profile selects (`sttProfiles`/`ttsProfiles`), playback volume, TTS voice, voice barge-in toggle; auto-save debounce (no Save button) |
+| `SettingsService` | default LLM model profile (system prompt, sampling), STT/TTS/arbiter profile selects (`sttProfile`/`ttsProfile`/`arbiterProfileId`), arbiter prompts (custom + read-only built-in previews), playback volume, TTS voice, voice barge-in toggle; auto-save debounce (no Save button) |
+| `ProfilesService` | engine profile catalog (LLM/STT/TTS/decision) CRUD, schema-driven parameter forms, write-only secret status/set/clear |
 | `VoiceService` | microphone on/off (transcription-only semantics), voice session state, barge-in decisions, volume |
 
 **Planned (not implemented):**
@@ -126,7 +137,7 @@ Bound services in `internal/ui` (a thin presentation adapter — [project-struct
 | `IntegrationService` | Discord connection, channel bindings, status; OpenCode is a future separate dialogue window/app tool (not an in-chat integration screen) |
 | Streaming STT/TTS, AEC, wake-word, voice picker, device selection | separate future interfaces/screens — see "Future" |
 
-Not implemented in the frontend: i18n (UI copy is English), Discord UI (`features/integrations`), the future OpenCode separate window, voice streaming (STT/TTS partial results), AEC. `features/voice`, `stores/voiceStore`, `VoiceService` bindings, the voice settings section and the startup error screen are implemented.
+Not implemented in the frontend: i18n (UI copy is English), Discord UI (`features/integrations`), the future OpenCode separate window, voice streaming (STT/TTS partial results), AEC. `features/voice`, `stores/voiceStore`, `VoiceService` bindings, the voice settings section, the profiles/secrets UI and the startup error screen are implemented.
 
 - Methods take primitives/DTOs and return DTOs/errors; domain types are not exposed outward
   (contracts — [ports.md](../architecture/ports.md)).
@@ -168,28 +179,49 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
   the pending queue is cleared, VAD/segmenter are reset, `voice.state` is emitted with the new
   `conversationId`); `DisableMic` while already disabled is a no-op.
 - `SettingsService`: `GetSettings()` returns `defaultModel { llmProfileId, systemPrompt, params }`,
-  `sttProfile`, `ttsProfile`, `playbackVolume` (0..1), `ttsVoice` (free text), `bargeIn` (bool,
-  default false), and profile lists `llmProfiles`, `sttProfiles`, `ttsProfiles`
-  (`[{ id, model, endpoint }]`, no secrets); `UpdateDefaultModel(args)` returns `void`
-  (`Promise<void>`) — `SettingsService` only maps the DTO to `settings/app.DefaultModelPatch`; the
-  domain merge lives in `settings/app.UpdateDefaultModelPatch` (starts from
-  `DefaultGenerationParams()`, nil/omitted fields → backend default, explicit `0` preserved, `Stop: []`
-  overrides the default), so the UI re-reads `GetSettings()` after saving because the backend
-  normalizes/merges `params`; an empty
-  `sttProfile`/`ttsProfile` means "profile not selected"; there are also `SelectSTTProfile(id)`,
-  `SelectTTSProfile(id)`, `UpdatePlaybackVolume(v)`, `UpdateTTSVoice(voice)`,
-  `UpdateBargeIn(enabled)` — all return `void` (`Promise<void>`). Backend methods are immediate
-  (no server-side debounce). The frontend debounces **all** settings changes by 300 ms after the
-  last edit (no Save button; Saving…/Saved statuses and a Retry button on error remain; invalid
-  values are not saved and show an error under the field/footer; leaving Settings or
-  `beforeunload` flushes pending edits). Playback volume applies to playback immediately via
+  `sttProfile`, `ttsProfile`, `arbiterProfileId`, `arbiterSystemPrompt`, `arbiterDefaultPrompt`
+  (read-only built-in), `arbiterRetortPrompt`, `arbiterRetortDefaultPrompt` (read-only built-in),
+  `playbackVolume` (0..1), `ttsVoice` (free text), `bargeIn` (bool, default false). There are no
+  profile lists in the DTO anymore: profile options and schemas come from
+  `ProfilesService.GetProfiles()`. `UpdateDefaultModel(args)` returns `void` (`Promise<void>`) —
+  `SettingsService` only maps the DTO to `settings/app.DefaultModelPatch`; the domain merge lives in
+  `settings/app.UpdateDefaultModelPatch` (starts from `DefaultGenerationParams()`, nil/omitted
+  fields → backend default, explicit `0` preserved, `Stop: []` overrides the default), so the UI
+  re-reads `GetSettings()` after saving because the backend normalizes/merges `params`; an empty
+  `sttProfile`/`ttsProfile`/`arbiterProfileId` means "not selected" (arbiter empty = immediate
+  yield); there are also `SelectSTTProfile(id)`, `SelectTTSProfile(id)`,
+  `SelectArbiterProfile(id)` (decision profiles only), `UpdateArbiterSystemPrompt(prompt)`,
+  `UpdateArbiterRetortPrompt(prompt)` (trimmed, ≤8000 runes, empty = built-in), `UpdatePlaybackVolume(v)`,
+  `UpdateTTSVoice(voice)`, `UpdateBargeIn(enabled)` — all return `void` (`Promise<void>`). Backend
+  methods are immediate (no server-side debounce). The frontend debounces **all** settings changes
+  by 300 ms after the last edit (no Save button; Saving…/Saved statuses and a Retry button on error
+  remain; invalid values are not saved and show an error under the field/footer; leaving Settings
+  or `beforeunload` flushes pending edits). Playback volume applies to playback immediately via
   `VoiceService.SetVolume` while `playbackVolume` is persisted through the debounced settings
   update. `ttsVoice` is a free-text field (empty = engine/profile default; max 100 characters);
   there is no voice list from the provider in the MVP — a picker replaces it when a provider
   exposes a voice endpoint. `bargeIn` is a "Voice barge-in (headphones only)" toggle (default
   off = half-duplex fallback for speakers; no AEC): when off, frames during `speaking` are
-  dropped; when on, barge-in can interrupt Lily (optionally via the arbiter configured in
-  `config.json`).
+  dropped; when on, barge-in can interrupt Lily (optionally via the decision-model arbiter selected
+  in Settings — only `decision` profiles are listed; helper text explains empty = yield immediately).
+  The two arbiter prompts show the built-in text read-only (`<pre>`), a custom textarea and a
+  "Reset to default" button; helper texts explain that the outcome keys stay fixed and that the
+  retort prompt is transient and used only for retort replies.
+- `ProfilesService` (`profilesservice.js`): `GetProfiles()` returns `{profiles, engines}` —
+  `EngineProfile { id, type, engine, endpoint, model, secretRef, hasSecret, secretSource,
+  keyringStored, keyringAvailable, params }` and engine descriptors `{ id, type, displayName,
+  description, params: ParamSpec[] }` of all four kinds (LLM/STT/TTS/decision); `CreateProfile`/
+  `UpdateProfile(input: ProfileInput)` return the saved profile with fresh secret status;
+  `DeleteProfile(kind, id)` surfaces the backend "profile in use" error; `SetSecret(ref, value)` and
+  `ClearSecret(ref)` return `SecretStatus { ref, hasSecret, source, keyringStored, keyringAvailable }`.
+  Secret values are write-only and never returned. Settings "Engine profiles" card groups profiles
+  by type (inline create/edit/delete with a confirm step), renders a schema-driven `ProfileForm`
+  (`profileParams.ts`: string/number/integer/boolean/enum controls, defaults from the schema,
+  client validation for required/min/max/step/enum, params built as JSON), and a secret section
+  (`profileSecrets.ts`): source label (`From environment`, `From .env`, `Stored in keyring`,
+  `Not set`), Set/Replace/Clear, warnings when env/`.env` overrides the keyring and when the
+  keyring is unavailable, plus an inline confirm for deletion. `profilesStore` keeps the snapshot,
+  caches secret statuses and reloads after mutations.
 - Cancellation — a bound method call (`CancelGeneration`), not a local emulation; the UI reflects the
   terminal event, not its own assumption. `DisableMic` is not cancellation (the reply/playback
   continues); the voice session has no user-facing Stop.
@@ -229,12 +261,15 @@ setting; the half-duplex fallback is `bargeIn=false`, default). Implemented in `
   turn state, and a dismissible error line; when voice is unavailable it is hidden unless the
   status request failed (then an alert with Retry).
 - Barge-in: with `bargeIn=true` and mic on, user speech during `speaking` is captured, transcribed
-  and decided (`yield`/`continue`/`retort`; without an arbiter it yields immediately). The UI
-  receives `voice.interruption {sessionId, conversationId, decision, transcript, emotion?, style?,
-  retort?}` and shows a subtle inline indicator ("Barge-in: Lily stopped/continued/retorted");
-  `continue` queues the user phrase for the next turn (not lost), `retort` plays a short
-  in-character reply first, `yield` interrupts Lily and processes the phrase next. With
-  `bargeIn=false` (half-duplex fallback for speakers) frames during `speaking` are dropped.
+  and decided (`yield`/`continue`/`retort`; without an arbiter or on decision error it yields
+  immediately). The UI receives `voice.interruption {sessionId, conversationId, decision,
+  transcript, emotion?, style?, retort?}` and shows a subtle inline indicator ("Barge-in: Lily
+  stopped/continued/retorted"); `emotion`/`style`/`retort` stay optional and are no longer
+  populated. Semantics: `continue` queues the phrase and sends all pending phrases as one batch on
+  the natural reply end; `yield` cancels the current reply and sends pending phrases plus the
+  current phrase as one batch of user messages; `retort` does the same and the main LLM answers in
+  character with the transient retort prompt (an ordinary assistant message). With `bargeIn=false`
+  (half-duplex fallback for speakers) frames during `speaking` are dropped.
 - Playback volume control (`SetVolume`, slider 0–100% mapped to 0..1) is a setting
   (`playbackVolume`): it applies to current playback immediately and persists via the 300 ms
   debounced settings save (the hint says the value is still saved when voice is unavailable).
@@ -278,8 +313,10 @@ npm run build       # tsc && vite build --mode production
 ## Security and UX basics
 
 - Secrets (API keys) are not stored in the frontend: neither in localStorage nor in the bundle. The UI knows only
-  the fact that a key is present (a masked indicator); values go through Go (`SecretResolver`,
-  env/.env) — see [product-decisions.md](../product-decisions.md), [libraries.md](libraries.md).
+  the presence and source (env/`.env`/keyring/none) and whether the keyring is available; values
+  are write-only (`SetSecret`) and go through Go to the OS keyring (env/`.env` remain
+  fallback/override: `process env > keyring > .env`) — see [product-decisions.md](../product-decisions.md),
+  [libraries.md](libraries.md), [ADR-0009](../decisions/0009-profiles-and-secrets.md).
 - No direct network calls to providers from the browser: all I/O goes through bindings/events.
 - Errors of bound methods and `failed` events are shown to the user (toast/inline), without
   unhandled promises; cancellation is an explicit action, not a timeout.
@@ -298,6 +335,7 @@ npm run build       # tsc && vite build --mode production
 - [ports.md](../architecture/ports.md) — `ReplyStream` contracts, voice ports and API, settings
 - [ADR-0005](../decisions/0005-cgo-audio-build.md) — cgo boundary, per-session VAD, provisioning, CI
 - [ui-ux.md](../design/ui-ux.md) — UI/UX design: principles, screens (chat, settings), states, interaction patterns, startup error screen
-- [ADR-0006](../decisions/0006-app-tools.md), [ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md) — app tools, barge-in/arbiter, playback/spool
+- [ADR-0006](../decisions/0006-app-tools.md), [ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md) — app tools, barge-in mechanics, playback/spool
+- [ADR-0009](../decisions/0009-profiles-and-secrets.md), [ADR-0010](../decisions/0010-decision-model-arbiter.md) — engine profiles and keyring secrets, decision-model arbiter and outcome prompts
 - [libraries.md](libraries.md) — Go dependencies and Wails v3.1.0
 - [testing.md](testing.md) — testing approach

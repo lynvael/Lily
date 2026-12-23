@@ -1,6 +1,6 @@
 # UI/UX Design
 
-Status: actual (MVP implemented: text chat, settings with auto-save, voice controls and voice settings, startup error screen; integrations — planned)
+Status: actual (MVP implemented: text chat, settings with auto-save, engine profiles with write-only secrets, arbiter/retort prompts, voice controls, startup error screen; integrations — planned)
 Date: 2026-12-23
 
 This document describes the intended UI/UX of Lily: what is implemented in the MVP (text chat,
@@ -64,7 +64,7 @@ the items listed in §8–§9 remain planned/future.
 | Area | Status | Notes |
 |---|---|---|
 | Chat | implemented | messages, composer with mic button, cancel, error banner, voice state indicator; `reply.*` and `conversation.created` events plus voice events — §3, §8 |
-| Settings | implemented | default LLM model card + voice and speech card; auto-save debounce (no Save button) — §4 |
+| Settings | implemented | default LLM model card + voice and speech card + engine profiles card (LLM/STT/TTS/decision, schema-driven params, write-only keys); auto-save debounce (no Save button) for settings, immediate save for profiles — §4 |
 | App tools | implemented | `conversation.created {conversationId, title}` from `create_conversation` refreshes the list and selects the new conversation — §9 |
 | Voice controls (chat) | implemented | mic button, state indicator, barge-in indicator, volume, `EnableMic(conversationID)`/`DisableMic()` — §8 |
 | Startup error screen | implemented | `Lily cannot start` with the backend-init error text when `initBackend()` fails (e.g. production without bindings) — §2, §6 |
@@ -135,14 +135,16 @@ the items listed in §8–§9 remain planned/future.
 ## 4. Settings screen (implemented)
 
 Scrollable centered column (`max-w-2xl`), header "Settings", subtitle "Changes are saved
-automatically and apply to the next message or voice turn.". Two cards: "Default model"
-(description "LLM profile, system prompt and default generation parameters.") and "Voice and
-speech" (see below). All edits are auto-saved 300 ms after the last change; there is no Save
-button.
+automatically and apply to the next message or voice turn.". Three cards: "Default model"
+(description "LLM profile, system prompt and default generation parameters."), "Voice and
+speech" (see below) and "Engine profiles" (last, see "Engine profiles card" below). Settings
+edits are auto-saved 300 ms after the last change (no Save button); profile create/edit/delete
+and secret set/clear are immediate calls and show their own inline statuses.
 
 - **LLM profile**: `Select` ("LLM profile", placeholder "Select a profile"); options show
-  `profile.model || profile.id` with endpoint as muted suffix. Empty `llmProfiles` → hint "No
-  profiles configured — add them in the Lily config."; no onboarding or config link.
+  `profile.model || profile.id` with endpoint as muted suffix. The profile list comes from
+  `ProfilesService.GetProfiles()`; empty list → hint "No profiles configured — add one in Engine
+  profiles below.".
 - **System prompt**: `Textarea` (4 rows), placeholder "Define how Lily should behave…".
 - **Generation params**: fieldset "Generation parameters" with note "Leave a field empty to keep the
   parameter unset (null) and use the backend default; 0 is an explicit value.". Values are edited as
@@ -181,20 +183,72 @@ large" (safe-integer limit), "Minimum N", "Maximum N", "At most 4 sequences". In
 Second card, title "Voice and speech", description "Speech recognition, speech synthesis and
 playback. Changes apply to the next voice turn; volume applies to playback immediately.". Fields:
 
-- **STT profile** (`sttProfiles`) and **TTS profile** (`ttsProfiles`) selects: options show
-  `model || id` with endpoint as muted suffix; the first item is "None (not selected)" mapping to
-  an empty id; empty lists show "No profiles configured — add them in the Lily config.".
+- **STT profile** and **TTS profile** selects: options come from `ProfilesService` (`type: "stt"` /
+  `"tts"`), show `model || id` with endpoint as muted suffix; the first item is "None (not
+  selected)" mapping to an empty id; empty lists show "No profiles configured — add one in Engine
+  profiles below.".
 - **TTS voice**: free-text input `ttsVoice` (placeholder "Engine default", max 100 characters,
   validation "At most 100 characters"; hint "Free-text voice name for the TTS provider; leave
   empty to use the engine or profile default."). No voice list from the provider yet.
 - **Voice barge-in (headphones only)**: `Switch` `bargeIn` (default off), hint "Requires
   headphones. Leave off when using speakers — without echo cancellation Lily's own voice can
   interrupt her. Off is the safe half-duplex behavior.".
+- **Decision model (interruption arbiter)**: `Select` over **decision** profiles only
+  (`type: "decision"`); first item "None (no arbiter; yield immediately)". Helper text: "Optional
+  decision model that picks yield, continue or retort when you speak during playback; retort
+  replies are written by the main LLM with the retort prompt below. Empty = Lily yields
+  immediately. Used when voice barge-in is on.".
+- **Built-in decision prompt**: read-only `<pre>` (max height, scrollable, monospace) showing
+  `arbiterDefaultPrompt` from `GetSettings()` (fallback text if absent).
+- **Custom decision prompt (replaces built-in)**: `Textarea` `arbiterSystemPrompt` (placeholder
+  "Leave empty to use the built-in prompt shown above", max 8000 characters, validation "At most
+  8000 characters"), "Reset to default" button (disabled when empty) setting it to `""`; hint
+  "Outcome choices yield / continue / retort stay fixed; custom text replaces the built-in prompt.
+  Only used when a decision model is selected.".
+- **Built-in retort prompt**: read-only `<pre>` showing `arbiterRetortDefaultPrompt`.
+- **Custom retort prompt (appended to the main LLM system prompt for retort replies)**:
+  `Textarea` `arbiterRetortPrompt` (same length rule/placeholder), "Reset to default"; hint "Used
+  only for retort replies; yield replies use no instruction and continue replies are queued. The
+  prompt is transient and is not stored in the conversation.".
 - **Playback volume**: `Slider` 0–100% mapped to `playbackVolume` 0..1, with a numeric `N%`
   label; it calls `VoiceService.SetVolume` immediately (live playback) while persistence goes
   through the debounced settings save; hint "Applies to playback immediately and is saved
   automatically." (or "Live playback is unavailable in this build; the value is still saved."
   when the voice status settled with `available=false`).
+
+### Engine profiles card (implemented)
+
+Third card, title "Engine profiles", description "Configure LLM, STT, TTS and decision engines
+and their API keys. Profiles and keys apply to the next message or voice turn.", with an "Add
+profile" button in the header. Content:
+
+- **Groups**: sections "LLM profiles", "STT profiles", "TTS profiles", "Decision profiles" (empty
+  hints "No <kind> profiles yet."). Each profile row shows `id`, a secret badge ("No key needed"
+  when `secretRef` is empty; otherwise "Key: env|.env|keyring|none" with a tooltip "Secret <ref>:
+  <source> (stored in keyring)"), engine display name/id, endpoint, model, secret ref, Edit and
+  Delete buttons. Delete uses an inline confirmation ("Delete this profile? Delete / Cancel");
+  a backend "in use" error (`ErrProfileInUse`) is shown next to the confirmation and the profile
+  is not removed. Loading shows "Loading profiles…"; load errors show the error + Retry.
+- **Profile form** (`ProfileForm`, inline): Type select (LLM/STT/TTS/Decision; disabled in edit
+  with hint "Type and ID cannot be changed after creation."), Profile ID (unique within the type),
+  Engine select from descriptors of the type (describe hint "DisplayName (id): description"),
+  Endpoint, Model, Secret reference, and the secret section; decision profiles show endpoint
+  placeholders like `https://openrouter.ai/api/v1` and model `typesafe/jev-1.14`.
+  "Profile saved." on success; backend validation errors appear inline under the form.
+- **Engine parameters**: rendered from `EngineDescriptor.params` when non-empty — string/number/
+  integer inputs (min/max/step from the spec, integer step 1), boolean `Switch`, enum `Select`
+  (optional "Not set"), labels with required `*`, help text, live validation (`Required`, `Enter a
+  number`, `Whole number required`, `Number is too large`, `Minimum N`, `Maximum N`, `Unsupported
+  value`); defaults are prefilled from the schema; the backend validates the final values.
+- **API key (write-only)**: when `secretRef` is empty — "No secret reference is set: this profile
+  does not use an API key." Otherwise a password input (placeholder "New value for <ref>") with
+  Set/Replace and Clear buttons and helper text "Write-only value, never shown again after saving.
+  Stored under the reference `<ref>`." A status pill shows the source ("From environment", "From
+  .env", "Stored in keyring", "Not set"). If the keyring is unavailable: notice "Keyring is
+  unavailable; the key is read from environment or .env only." and the input/buttons are disabled.
+  If env/`.env` provides the key: a notice that it overrides the keyring and saving here will not
+  change the effective key while `<ref>` is set externally. Inline "Key stored."/"Key cleared."
+  statuses; Set/Replace is disabled for an empty value, Clear is disabled unless `keyringStored`.
 
 ## 5. State matrix
 
@@ -215,10 +269,15 @@ playback. Changes apply to the next voice turn; volume applies to playback immed
 | Chat / voice | voice unavailable (no-cgo/server) | mic button disabled with title "Voice is unavailable in this build"; status failure → alert + "Retry" |
 | Chat / voice | voice error | dismissible error line in the indicator, `role="alert"`; state returns from Go |
 | Settings | loading (no data) / load error | "Loading settings…" / error text + "Retry" |
-| Settings | no LLM/STT/TTS profiles | hint under the select |
+| Settings | no LLM/STT/TTS/decision profiles | hint under the select ("No profiles configured — add one in Engine profiles below.") |
 | Settings | editing (debounce 300 ms) / saving / saved | pending auto-save (no Save button) / spinner + "Saving…" / check + "Saved" |
-| Settings | invalid field | inline error, `aria-invalid`, "Fix invalid fields to save"; value not auto-saved |
+| Settings | invalid field | inline error, `aria-invalid`, "Fix invalid fields to save"; value not auto-saved (arbiter prompts: "At most 8000 characters") |
 | Settings | save error | destructive footer text, "Retry" button; next edit retries together with the failed batch |
+| Settings / profiles | loading / load error | "Loading profiles…" / error + "Retry" |
+| Settings / profiles | creating/editing a profile | inline form with schema params, required/min/max validation, "Create profile"/"Save profile", inline backend error, "Profile saved." |
+| Settings / profiles | deleting an in-use profile | inline confirm shows the backend "in use" error; profile stays |
+| Settings / secrets | no ref / source env/.env/keyring/none | "No secret reference is set" / status pill; env/.env override warning; keyring-unavailable notice with disabled controls |
+| Settings / secrets | set/replace/clear | inline "Key stored."/"Key cleared." or error; input cleared after save; key value never shown |
 | Startup | backend init failure | full-screen `Lily cannot start` heading + error text (e.g. `wails3 generate bindings` hint) |
 
 **Planned (not implemented):** Discord integration screens (`IntegrationService`); OpenCode as a separate future dialogue window (app tool/subagent) — §9.
@@ -239,8 +298,10 @@ playback. Changes apply to the next voice turn; volume applies to playback immed
   "Generation stopped.", "Could not load settings.", fallback "Unknown error"). Provider/backend
   errors pass through as text from Go (`errorMessage` in `lib/utils.ts`); the UI neither translates
   nor classifies them.
-- **No secrets**: the `Settings` DTO carries only profile `id/model/endpoint`; API keys stay in
-  `.env`/env on the Go side and never reach the UI. No browser network calls to providers.
+- **No secrets**: DTOs carry only profile metadata and derived secret status (`hasSecret`,
+  `secretSource`, `keyringStored`, `keyringAvailable`); the key value is write-only (`SetSecret`)
+  and lives in the OS keyring (env/`.env` fallback) on the Go side — it never reaches the UI or
+  logs. No browser network calls to providers.
 - **Cancellation is explicit**: only the "Stop" button triggers it (no timeout auto-cancel),
   available only while streaming in the active conversation.
 
@@ -300,13 +361,16 @@ and [ADR-0007](../decisions/0007-barge-in-arbiter.md); reference is the OpenAI v
 - **Barge-in (headphones-first)**: the `bargeIn` setting (default off) enables capture/VAD during
   `speaking`; without AEC, speakers should keep it off — the half-duplex fallback drops frames
   during `speaking`. When enabled, a user phrase during `speaking` is transcribed and either
-  immediately interrupts Lily (no arbiter / arbiter error/timeout → `yield`), or the optional
-  arbiter decides: `yield` (cancel playback/TTS and the current generation, process the user
-  phrase next), `continue` (finish the current reply; the phrase is queued and answered next with
-  an emotion/style directive), `retort` (short in-character reply first, then the user phrase).
-  `voice.interruption {sessionId, conversationId, decision, transcript, emotion?, style?, retort?}`
-  informs the UI; the indicator shows "Barge-in: Lily stopped/continued/retorted" with the
-  transcript in the title, and `arbitrating` is shown while the arbiter runs.
+  immediately interrupts Lily (no arbiter / arbiter error/timeout/low confidence/refusal →
+  `yield`), or the optional decision-model arbiter decides: `yield` (cancel playback/TTS and the
+  current generation; pending phrases plus this phrase are sent as one batch of user messages and
+  answered normally), `continue` (finish the current reply; the phrase is queued and all pending
+  phrases are sent as one batch when the reply ends), `retort` (cancel the current reply, send the
+  batch with the transient retort prompt; the main LLM answers in character as an ordinary
+  assistant message). `voice.interruption {sessionId, conversationId, decision, transcript,
+  emotion?, style?, retort?}` informs the UI (the optional fields are kept in the payload but no
+  longer filled); the indicator shows "Barge-in: Lily stopped/continued/retorted" with the
+  transcript in the title, and `arbitrating` is shown while the decision model runs.
 - **Volume and devices**: the playback volume slider and free-text TTS voice field live in the
   Settings "Voice and speech" card (§4); volume applies to current playback immediately through
   `VoiceService.SetVolume` and persists via the debounced save. Microphone/speaker selection
@@ -348,8 +412,9 @@ events/`VoiceService` (§2–§4, §6, §8).
   again", but the user retypes.
 - **No conversation rename** (domain has `Rename`, no service/UI); new conversations keep "New
   conversation" — no auto-title from the first message.
-- **No onboarding without an LLM profile**: settings only show a hint; sending fails with a backend
-  error in the banner; nothing links to the config.
+- **No onboarding without an LLM profile**: settings only show a hint under the select and the
+  Engine profiles card is below on the same screen; sending fails with a backend error in the
+  banner; no dedicated setup wizard.
 - **Background stream is invisible**: switching to settings or another conversation drops the live
   view of a reply (no per-conversation marker); returning mid-stream picks it up on the next delta.
 - **Error banner only on the chat screen**: sidebar load/delete errors appear in the chat banner,
@@ -367,23 +432,27 @@ events/`VoiceService` (§2–§4, §6, §8).
   `/slow`; data is not persisted and the UI does not indicate demo mode. The mock is absent from
   the production bundle: production without generated bindings shows `Lily cannot start` with the
   `wails3 generate bindings` hint instead of falling back to the mock.
-- **Settings cover the default LLM model and the voice and speech card** (STT/TTS profiles,
-  free-text TTS voice, barge-in toggle, playback volume; auto-save, no Save button; §4). No
-  microphone/speaker device selection, no TTS voice list from the provider and no settings UI for
-  the arbiter profile (`arbiterProfileId` lives in `config.json`). Settings changes apply to the
-  next message/turn; volume also applies immediately to playback and `bargeIn` to the next
-  frame/speech decision.
+- **Settings cover the default LLM model, the voice and speech card (STT/TTS/arbiter selects,
+  arbiter prompts, free-text TTS voice, barge-in toggle, playback volume; auto-save, no Save
+  button) and the engine profiles card (LLM/STT/TTS/decision CRUD, schema-driven params, write-only
+  keys; immediate save)** (§4). No microphone/speaker device selection and no TTS voice list from
+  the provider. There is no migration from the legacy `config.json` engine sections: profiles are
+  created in the app (`profiles.json`); legacy keys are ignored. Settings/profile changes apply to
+  the next message/turn (arbiter config to the next barge-in attempt); volume also applies
+  immediately to playback and `bargeIn` to the next frame/speech decision.
 - **Voice limitations (implemented, headphones-first)**: barge-in has no AEC yet; with
   `bargeIn=true` and speakers, Lily's own voice can trigger VAD; default is off (half-duplex
   fallback). Speech echo cancellation is a future item. Playback requests 48 kHz stereo as the
   desired format; the adapter reports the negotiated `PlaybackStream.Info()` and the pipeline
-  converts clips to it (device format no longer assumed). The arbiter's
-  `emotion`/`style` affect the `voice.interruption` event and the next queued phrase's directive,
-  but the retort itself is spoken as plain text because the TTS port has no tone field.
-- **No arbiter profile by default**: `arbiterProfileId` is empty in `config.example.json`;
-  without it any user speech during `speaking` immediately yields (no `continue`/`retort`).
-  Configuring it requires editing `config.json` and selecting an existing `engines.llm[]` profile;
-  there is no settings UI for it.
+  converts clips to it (device format no longer assumed). `voice.interruption` keeps optional
+  `emotion`/`style`/`retort` fields but they are no longer populated; a retort is an ordinary
+  assistant reply written by the main LLM with the transient retort prompt.
+- **No arbiter profile by default**: `arbiterProfileId` is empty in default settings; without it
+  any user speech during `speaking` immediately yields (no `continue`/`retort`). The arbiter is
+  optional: select a `decision` profile in Settings → Voice and speech (a decision profile is
+  created in Engine profiles; a local decision endpoint needs no API key); deleting the selected
+  profile is blocked while it is in use. Built-in decision/retort prompts are visible read-only
+  and can be replaced by custom text or reset.
 - **Mic off semantics are implemented**: the mic button controls only transcription/sending
   speech; it does not stop Lily's current reply or playback, and the user can turn the mic back on
   while Lily is speaking (barge-in applies when `bargeIn` is enabled). Switching the active
@@ -410,7 +479,8 @@ events/`VoiceService` (§2–§4, §6, §8).
 - [product-decisions.md](../product-decisions.md) — owner decisions (voice UX — items 10, 11, 12, 13)
 - [audio-pipeline.md](../architecture/audio-pipeline.md) — voice states, half-duplex, cgo/VAD provisioning, barge-in/wake-word
 - [ADR-0005](../decisions/0005-cgo-audio-build.md) — cgo boundary, per-session VAD, provisioning, CI
-- [ADR-0006](../decisions/0006-app-tools.md), [ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md) — app tools, barge-in/arbiter, playback/spool
+- [ADR-0006](../decisions/0006-app-tools.md), [ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md) — app tools, barge-in mechanics, playback/spool
+- [ADR-0009](../decisions/0009-profiles-and-secrets.md), [ADR-0010](../decisions/0010-decision-model-arbiter.md) — engine profiles/keyring secrets, decision-model arbiter and outcome prompts
 - [overview.md](../architecture/overview.md) — runtime modes (desktop/server), MVP boundaries
 - [opencode.md](../integrations/opencode.md), [discord.md](../integrations/discord.md) — future integrations
 - [vision.md](../features/vision.md) — future vision feature

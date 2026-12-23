@@ -287,6 +287,9 @@ type fakeSettingsBackend struct {
 	patches   []settingsapp.DefaultModelPatch
 	stt       []engines.ProfileID
 	tts       []engines.ProfileID
+	arbiter   []engines.ProfileID
+	prompts   []string
+	retorts   []string
 	volumes   []float64
 	voices    []string
 	bargeIns  []bool
@@ -325,6 +328,30 @@ func (f *fakeSettingsBackend) SelectTTSProfile(_ context.Context, id engines.Pro
 	return nil
 }
 
+func (f *fakeSettingsBackend) SelectArbiterProfile(_ context.Context, id engines.ProfileID) error {
+	if f.updateErr != nil {
+		return f.updateErr
+	}
+	f.arbiter = append(f.arbiter, id)
+	return nil
+}
+
+func (f *fakeSettingsBackend) UpdateArbiterSystemPrompt(_ context.Context, prompt string) error {
+	if f.updateErr != nil {
+		return f.updateErr
+	}
+	f.prompts = append(f.prompts, prompt)
+	return nil
+}
+
+func (f *fakeSettingsBackend) UpdateArbiterRetortPrompt(_ context.Context, prompt string) error {
+	if f.updateErr != nil {
+		return f.updateErr
+	}
+	f.retorts = append(f.retorts, prompt)
+	return nil
+}
+
 func (f *fakeSettingsBackend) UpdatePlaybackVolume(_ context.Context, volume float64) error {
 	if f.updateErr != nil {
 		return f.updateErr
@@ -349,20 +376,19 @@ func (f *fakeSettingsBackend) UpdateBargeIn(_ context.Context, enabled bool) err
 	return nil
 }
 
-func convdomainDefaultParams() domain.GenerationParams {
-	return domain.DefaultGenerationParams()
-}
-
 func TestSettingsServiceGetSettings(t *testing.T) {
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 	stored, err := settingsdomain.RestoreSettings(
 		domain.ModelProfile{
 			LLMProfile:   engines.ProfileID("openai-main"),
 			SystemPrompt: "You are Lily.",
-			Params:       convdomainDefaultParams(),
+			Params:       domain.DefaultGenerationParams(),
 		},
 		"stt-1",
 		"tts-1",
+		"decision-1",
+		"Judge the interruption.",
+		"Snap back.",
 		0.6,
 		"alloy",
 		true,
@@ -371,23 +397,10 @@ func TestSettingsServiceGetSettings(t *testing.T) {
 	require.NoError(t, err)
 
 	backend := &fakeSettingsBackend{settings: stored}
-	profileSource := func(profiles ...engines.Profile) func(context.Context) ([]engines.Profile, error) {
-		return func(context.Context) ([]engines.Profile, error) { return profiles, nil }
-	}
 	svc := ui.NewSettingsService(
 		backend,
-		profileSource(
-			engines.Profile{ID: "openai-main", Engine: "openai", Type: engines.EngineLLM, Endpoint: "https://api.example.com", Model: "gpt-x", SecretRef: "OPENAI_API_KEY"},
-			engines.Profile{ID: "not-llm", Engine: "openai", Type: engines.EngineSTT, Endpoint: "https://stt.example.com"},
-		),
-		ui.WithSTTProfileSource(profileSource(
-			engines.Profile{ID: "stt-1", Engine: "openai", Type: engines.EngineSTT, Endpoint: "https://stt.example.com", Model: "whisper", SecretRef: "STT_KEY"},
-			engines.Profile{ID: "not-stt", Engine: "openai", Type: engines.EngineTTS},
-		)),
-		ui.WithTTSProfileSource(profileSource(
-			engines.Profile{ID: "tts-1", Engine: "omnivoice", Type: engines.EngineTTS, Endpoint: "http://localhost:8080", Model: "voice-model"},
-			engines.Profile{ID: "not-tts", Engine: "openai", Type: engines.EngineLLM},
-		)),
+		ui.WithArbiterDefaultPrompt("Built-in arbiter prompt."),
+		ui.WithArbiterRetortDefaultPrompt("Built-in retort prompt."),
 	)
 
 	settings, err := svc.GetSettings()
@@ -396,46 +409,47 @@ func TestSettingsServiceGetSettings(t *testing.T) {
 	require.Equal(t, "You are Lily.", settings.DefaultModel.SystemPrompt)
 	require.Equal(t, "stt-1", settings.STTProfile)
 	require.Equal(t, "tts-1", settings.TTSProfile)
+	require.Equal(t, "decision-1", settings.ArbiterProfileID)
+	require.Equal(t, "Judge the interruption.", settings.ArbiterSystemPrompt)
+	require.Equal(t, "Built-in arbiter prompt.", settings.ArbiterDefaultPrompt)
+	require.Equal(t, "Snap back.", settings.ArbiterRetortPrompt)
+	require.Equal(t, "Built-in retort prompt.", settings.ArbiterRetortDefaultPrompt)
 	require.Equal(t, 0.6, settings.PlaybackVolume)
 	require.Equal(t, "alloy", settings.TTSVoice)
 	require.True(t, settings.BargeIn)
-	require.Equal(t, []ui.LLMProfile{{ID: "openai-main", Model: "gpt-x", Endpoint: "https://api.example.com"}}, settings.LLMProfiles)
-	require.Equal(t, []ui.AudioProfile{{ID: "stt-1", Model: "whisper", Endpoint: "https://stt.example.com"}}, settings.STTProfiles)
-	require.Equal(t, []ui.AudioProfile{{ID: "tts-1", Model: "voice-model", Endpoint: "http://localhost:8080"}}, settings.TTSProfiles)
 
 	payload, err := json.Marshal(settings)
 	require.NoError(t, err)
-	require.NotContains(t, string(payload), "secret")
-	require.NotContains(t, string(payload), "OPENAI_API_KEY")
-	require.NotContains(t, string(payload), "STT_KEY")
 	require.JSONEq(t, `{
 		"defaultModel":{"llmProfileId":"openai-main","systemPrompt":"You are Lily.","params":{"temperature":0.7,"topP":1,"topK":0,"maxTokens":2048,"presencePenalty":0,"frequencyPenalty":0,"stop":null,"seed":null}},
 		"sttProfile":"stt-1",
 		"ttsProfile":"tts-1",
+		"arbiterProfileId":"decision-1",
+		"arbiterSystemPrompt":"Judge the interruption.",
+		"arbiterDefaultPrompt":"Built-in arbiter prompt.",
+		"arbiterRetortPrompt":"Snap back.",
+		"arbiterRetortDefaultPrompt":"Built-in retort prompt.",
 		"playbackVolume":0.6,
 		"ttsVoice":"alloy",
-		"bargeIn":true,
-		"llmProfiles":[{"id":"openai-main","model":"gpt-x","endpoint":"https://api.example.com"}],
-		"sttProfiles":[{"id":"stt-1","model":"whisper","endpoint":"https://stt.example.com"}],
-		"ttsProfiles":[{"id":"tts-1","model":"voice-model","endpoint":"http://localhost:8080"}]
+		"bargeIn":true
 	}`, string(payload))
+	require.NotContains(t, string(payload), "secret")
 }
 
-func TestSettingsServiceGetSettingsEmptyLists(t *testing.T) {
+func TestSettingsServiceGetSettingsDefaults(t *testing.T) {
 	backend := &fakeSettingsBackend{settings: settingsdomain.NewSettings(time.Now())}
-	svc := ui.NewSettingsService(backend, nil)
+	svc := ui.NewSettingsService(backend)
 
 	settings, err := svc.GetSettings()
 	require.NoError(t, err)
-	require.NotNil(t, settings.LLMProfiles)
-	require.NotNil(t, settings.STTProfiles)
-	require.NotNil(t, settings.TTSProfiles)
-	require.Empty(t, settings.LLMProfiles)
-	require.Empty(t, settings.STTProfiles)
-	require.Empty(t, settings.TTSProfiles)
 	require.Equal(t, 1.0, settings.PlaybackVolume)
 	require.Empty(t, settings.TTSVoice)
 	require.False(t, settings.BargeIn)
+	require.Empty(t, settings.ArbiterProfileID)
+	require.Empty(t, settings.ArbiterSystemPrompt)
+	require.Empty(t, settings.ArbiterDefaultPrompt)
+	require.Empty(t, settings.ArbiterRetortPrompt)
+	require.Empty(t, settings.ArbiterRetortDefaultPrompt)
 	require.Equal(t, 0.7, settings.DefaultModel.Params.Temperature)
 	require.Equal(t, 1.0, settings.DefaultModel.Params.TopP)
 	require.Equal(t, 2048, settings.DefaultModel.Params.MaxTokens)
@@ -446,66 +460,23 @@ func TestSettingsServiceGetSettingsEmptyLists(t *testing.T) {
 		"defaultModel":{"llmProfileId":"","systemPrompt":"","params":{"temperature":0.7,"topP":1,"topK":0,"maxTokens":2048,"presencePenalty":0,"frequencyPenalty":0,"stop":null,"seed":null}},
 		"sttProfile":"",
 		"ttsProfile":"",
+		"arbiterProfileId":"",
+		"arbiterSystemPrompt":"",
+		"arbiterDefaultPrompt":"",
+		"arbiterRetortPrompt":"",
+		"arbiterRetortDefaultPrompt":"",
 		"playbackVolume":1,
 		"ttsVoice":"",
-		"bargeIn":false,
-		"llmProfiles":[],
-		"sttProfiles":[],
-		"ttsProfiles":[]
+		"bargeIn":false
 	}`, string(payload))
 }
 
-func TestSettingsServiceGetSettingsErrors(t *testing.T) {
+func TestSettingsServiceGetSettingsError(t *testing.T) {
 	boom := errors.New("boom")
-	sourceErr := func(context.Context) ([]engines.Profile, error) { return nil, boom }
-	restored, err := settingsdomain.RestoreSettings(domain.ModelProfile{}, "", "", 1, "", false, time.Now())
-	require.NoError(t, err)
-
-	tests := []struct {
-		name    string
-		backend *fakeSettingsBackend
-		llm     ui.LLMProfileSource
-		stt     ui.AudioProfileSource
-		tts     ui.AudioProfileSource
-		wantErr string
-	}{
-		{
-			name:    "settings get error",
-			backend: &fakeSettingsBackend{err: boom},
-			wantErr: "ui: get settings: boom",
-		},
-		{
-			name:    "llm source error",
-			backend: &fakeSettingsBackend{settings: restored},
-			llm:     sourceErr,
-			wantErr: "ui: list llm profiles: boom",
-		},
-		{
-			name:    "stt source error",
-			backend: &fakeSettingsBackend{settings: restored},
-			stt:     sourceErr,
-			wantErr: "ui: list stt profiles: boom",
-		},
-		{
-			name:    "tts source error",
-			backend: &fakeSettingsBackend{settings: restored},
-			tts:     sourceErr,
-			wantErr: "ui: list tts profiles: boom",
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			svc := ui.NewSettingsService(
-				tc.backend,
-				tc.llm,
-				ui.WithSTTProfileSource(tc.stt),
-				ui.WithTTSProfileSource(tc.tts),
-			)
-			_, err := svc.GetSettings()
-			require.Error(t, err)
-			require.Contains(t, err.Error(), tc.wantErr)
-		})
-	}
+	svc := ui.NewSettingsService(&fakeSettingsBackend{err: boom})
+	_, err := svc.GetSettings()
+	require.ErrorIs(t, err, boom)
+	require.Contains(t, err.Error(), "ui: get settings: boom")
 }
 
 func TestSettingsServiceUpdateVoiceSettings(t *testing.T) {
@@ -561,7 +532,7 @@ func TestSettingsServiceUpdateVoiceSettings(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			backend := &fakeSettingsBackend{updateErr: tc.updateErr}
-			svc := ui.NewSettingsService(backend, nil)
+			svc := ui.NewSettingsService(backend)
 
 			err := tc.call(svc)
 			if tc.wantErr != "" {
@@ -577,7 +548,7 @@ func TestSettingsServiceUpdateVoiceSettings(t *testing.T) {
 
 func TestSettingsServiceUpdateDefaultModel(t *testing.T) {
 	backend := &fakeSettingsBackend{}
-	svc := ui.NewSettingsService(backend, nil)
+	svc := ui.NewSettingsService(backend)
 
 	err := svc.UpdateDefaultModel(ui.UpdateDefaultModelArgs{
 		LLMProfileID: "openai-main",
@@ -651,7 +622,7 @@ func TestSettingsServiceUpdateDefaultModelMapsParamsToPatch(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			backend := &fakeSettingsBackend{}
-			svc := ui.NewSettingsService(backend, nil)
+			svc := ui.NewSettingsService(backend)
 
 			err := svc.UpdateDefaultModel(ui.UpdateDefaultModelArgs{
 				LLMProfileID: "openai-main",
@@ -669,7 +640,7 @@ func TestSettingsServiceUpdateDefaultModelMapsParamsToPatch(t *testing.T) {
 
 func TestSettingsServiceUpdateDefaultModelError(t *testing.T) {
 	backend := &fakeSettingsBackend{updateErr: errors.New("save failed")}
-	svc := ui.NewSettingsService(backend, nil)
+	svc := ui.NewSettingsService(backend)
 
 	err := svc.UpdateDefaultModel(ui.UpdateDefaultModelArgs{LLMProfileID: "openai-main"})
 	require.ErrorContains(t, err, "ui: update default model: save failed")
@@ -701,18 +672,36 @@ func TestUpdateDefaultModelArgsJSONContract(t *testing.T) {
 	}`, string(payload))
 }
 
-func TestSettingsServiceSelectAudioProfiles(t *testing.T) {
+func TestSettingsServiceSelectProfiles(t *testing.T) {
 	backend := &fakeSettingsBackend{}
-	svc := ui.NewSettingsService(backend, nil)
+	svc := ui.NewSettingsService(backend)
 
 	require.NoError(t, svc.SelectSTTProfile("stt-1"))
 	require.NoError(t, svc.SelectTTSProfile(""))
+	require.NoError(t, svc.SelectArbiterProfile("decision-1"))
+	require.NoError(t, svc.SelectArbiterProfile(""))
+	require.NoError(t, svc.UpdateArbiterSystemPrompt("  Be brief.  "))
+	require.NoError(t, svc.UpdateArbiterRetortPrompt("  Snap back.  "))
 	require.Equal(t, []engines.ProfileID{"stt-1"}, backend.stt)
 	require.Equal(t, []engines.ProfileID{""}, backend.tts)
+	require.Equal(t, []engines.ProfileID{"decision-1", ""}, backend.arbiter)
+	require.Equal(t, []string{"  Be brief.  "}, backend.prompts)
+	require.Equal(t, []string{"  Snap back.  "}, backend.retorts)
 
 	boom := errors.New("boom")
 	backend = &fakeSettingsBackend{updateErr: boom}
-	svc = ui.NewSettingsService(backend, nil)
+	svc = ui.NewSettingsService(backend)
 	require.ErrorContains(t, svc.SelectSTTProfile("stt-1"), "ui: select stt profile: boom")
 	require.ErrorContains(t, svc.SelectTTSProfile("tts-1"), "ui: select tts profile: boom")
+	require.ErrorContains(t, svc.SelectArbiterProfile("decision-1"), "ui: select arbiter profile: boom")
+	require.ErrorContains(
+		t,
+		svc.UpdateArbiterSystemPrompt("prompt"),
+		"ui: update arbiter system prompt: boom",
+	)
+	require.ErrorContains(
+		t,
+		svc.UpdateArbiterRetortPrompt("prompt"),
+		"ui: update arbiter retort prompt: boom",
+	)
 }

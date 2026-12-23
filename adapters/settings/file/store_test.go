@@ -40,6 +40,9 @@ func sampleSettings(t *testing.T, now time.Time) settingsdomain.Settings {
 		},
 		"stt-1",
 		"tts-1",
+		"arbiter-1",
+		"  You are the arbiter.\nBe brief.  ",
+		"  Retort briefly.\nStay in character.  ",
 		0.6,
 		"  alloy  ",
 		true,
@@ -81,6 +84,9 @@ func TestStoreSaveLoadRoundTrip(t *testing.T) {
 	require.Equal(t, int64(42), *loaded.DefaultModel().Params.Seed)
 	require.Equal(t, engines.ProfileID("stt-1"), loaded.STTProfile())
 	require.Equal(t, engines.ProfileID("tts-1"), loaded.TTSProfile())
+	require.Equal(t, engines.ProfileID("arbiter-1"), loaded.ArbiterProfile())
+	require.Equal(t, "You are the arbiter.\nBe brief.", loaded.ArbiterSystemPrompt())
+	require.Equal(t, "Retort briefly.\nStay in character.", loaded.ArbiterRetortPrompt())
 	require.Equal(t, 0.6, loaded.PlaybackVolume())
 	require.Equal(t, "alloy", loaded.TTSVoice())
 	require.True(t, loaded.BargeIn())
@@ -99,6 +105,9 @@ func TestStoreSaveWritesVoiceFields(t *testing.T) {
 		convdomain.ModelProfile{},
 		"",
 		"",
+		"",
+		"",
+		"",
 		0.25,
 		"some-voice",
 		true,
@@ -111,7 +120,14 @@ func TestStoreSaveWritesVoiceFields(t *testing.T) {
 	require.NoError(t, err)
 	var raw map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(data, &raw))
-	for _, key := range []string{"playbackVolume", "ttsVoice", "bargeIn"} {
+	for _, key := range []string{
+		"playbackVolume",
+		"ttsVoice",
+		"bargeIn",
+		"arbiterProfileId",
+		"arbiterSystemPrompt",
+		"arbiterRetortPrompt",
+	} {
 		_, ok := raw[key]
 		require.True(t, ok, "missing json field %q", key)
 	}
@@ -141,6 +157,9 @@ func TestStoreLoadLegacyFileDefaults(t *testing.T) {
 	require.Equal(t, engines.ProfileID("openai-main"), loaded.DefaultModel().LLMProfile)
 	require.Equal(t, engines.ProfileID("stt-1"), loaded.STTProfile())
 	require.Equal(t, engines.ProfileID("tts-1"), loaded.TTSProfile())
+	require.Empty(t, loaded.ArbiterProfile())
+	require.Empty(t, loaded.ArbiterSystemPrompt())
+	require.Empty(t, loaded.ArbiterRetortPrompt())
 	require.Equal(t, 1.0, loaded.PlaybackVolume())
 	require.Empty(t, loaded.TTSVoice())
 	require.False(t, loaded.BargeIn())
@@ -197,6 +216,9 @@ func TestStoreSaveOverwrites(t *testing.T) {
 		},
 		"",
 		"",
+		"",
+		"",
+		"",
 		0.2,
 		"",
 		false,
@@ -209,6 +231,9 @@ func TestStoreSaveOverwrites(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, engines.ProfileID("local"), loaded.DefaultModel().LLMProfile)
 	require.Empty(t, loaded.STTProfile())
+	require.Empty(t, loaded.ArbiterProfile())
+	require.Empty(t, loaded.ArbiterSystemPrompt())
+	require.Empty(t, loaded.ArbiterRetortPrompt())
 	require.Equal(t, 0.2, loaded.PlaybackVolume())
 	require.Empty(t, loaded.TTSVoice())
 	require.False(t, loaded.BargeIn())
@@ -257,6 +282,16 @@ func TestStoreLoadInvalidVoiceFields(t *testing.T) {
 			name:    "tts voice too long",
 			payload: map[string]any{"ttsVoice": strings.Repeat("a", 101)},
 			wantErr: settingsdomain.ErrInvalidTTSVoice,
+		},
+		{
+			name:    "arbiter prompt too long",
+			payload: map[string]any{"arbiterSystemPrompt": strings.Repeat("a", 8001)},
+			wantErr: settingsdomain.ErrInvalidArbiterPrompt,
+		},
+		{
+			name:    "arbiter retort prompt too long",
+			payload: map[string]any{"arbiterRetortPrompt": strings.Repeat("a", 8001)},
+			wantErr: settingsdomain.ErrInvalidArbiterPrompt,
 		},
 	}
 	for _, tc := range tests {

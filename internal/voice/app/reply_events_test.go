@@ -112,7 +112,7 @@ func TestReplyEventsEmptyAndFailed(t *testing.T) {
 				}
 				env.conversations = &hookDialogue{
 					base: env.dialogue,
-					sendFn: func(context.Context, string, string, string) (ports.DialogueStream, error) {
+					sendFn: func(context.Context, string, []string, string) (ports.DialogueStream, error) {
 						return stream, nil
 					},
 				}
@@ -185,7 +185,7 @@ func TestReplyEventsRetortAndQueuedTurn(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "wait").fn)
-	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterInput) (ports.ArbiterResult, error) {
+	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
 		return ports.ArbiterResult{
 			Decision: ports.ArbiterRetort,
 			Emotion:  "annoyed",
@@ -208,15 +208,13 @@ func TestReplyEventsRetortAndQueuedTurn(t *testing.T) {
 	env.feedSegment(8)
 	env.waitInterruptions(1)
 	env.waitListeningClean(2)
-	env.waitReplyState(2, 0, 1)
+	env.waitReplyState(1, 0, 1)
 
 	dones := env.sink.replyDonesSnapshot()
-	require.Len(t, dones, 2)
+	require.Len(t, dones, 1)
 	require.Equal(t, string(env.convID), dones[0].ConversationID)
 	require.NotEmpty(t, dones[0].MessageID)
-	require.Equal(t, "Hold on!", dones[0].Text)
-	require.Equal(t, "Okay.", dones[1].Text)
-	require.NotEqual(t, dones[0].MessageID, dones[1].MessageID)
+	require.Equal(t, "Okay.", dones[0].Text)
 
 	cancels := env.sink.replyCancelsSnapshot()
 	require.Len(t, cancels, 1)
@@ -225,14 +223,29 @@ func TestReplyEventsRetortAndQueuedTurn(t *testing.T) {
 	require.Equal(t, "Long answer.", deltas[0].Delta)
 	require.Equal(t, "Okay.", deltas[1].Delta)
 	require.Equal(t, deltas[0].MessageID, cancels[0].MessageID)
+	require.NotEqual(t, deltas[0].MessageID, dones[0].MessageID)
 	require.Empty(t, env.sink.replyFailuresSnapshot())
+
+	reqs := env.dialogue.requestSnapshot()
+	require.Len(t, reqs, 2)
+	require.Equal(t, []string{"wait"}, reqs[1].Texts)
+	require.Equal(t, ports.RetortPrompt, reqs[1].Directive)
+	messages := env.messages(env.convID)
+	require.Equal(t, []string{
+		"user:hello",
+		"assistant:Long answer.",
+		"user:wait",
+		"assistant:Okay.",
+	}, messageRolesTexts(messages))
+	require.Equal(t, statusCancelled, messages[1].Status)
+	require.Equal(t, statusCompleted, messages[3].Status)
 }
 
 func TestReplyEventsContinueQueuedTurn(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "queued").fn)
-	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterInput) (ports.ArbiterResult, error) {
+	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
 		return ports.ArbiterResult{Decision: ports.ArbiterContinue, Emotion: "calm", Style: "short"}, nil
 	})
 	release := make(chan struct{})
@@ -269,7 +282,7 @@ func TestReplyEventsDeferredFailureDuringBargeIn(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "phrase").fn)
-	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterInput) (ports.ArbiterResult, error) {
+	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
 		return ports.ArbiterResult{Decision: ports.ArbiterContinue}, nil
 	})
 	controlled := env.addControlledReply()
@@ -298,13 +311,13 @@ func TestReplyEventsDeferredFailureDuringBargeIn(t *testing.T) {
 	require.Empty(t, env.sink.replyCancelsSnapshot())
 }
 
-func TestRetortPlaybackFailureEmitsSingleReplyTerminal(t *testing.T) {
+func TestRetortReplyPlaybackFailureEmitsSingleReplyTerminal(t *testing.T) {
 	tests := []struct {
 		name  string
 		setup func(env *testEnv)
 	}{
 		{
-			name: "synthesize retort fails",
+			name: "synthesize retort reply fails",
 			setup: func(env *testEnv) {
 				var synthMu sync.Mutex
 				synthCalls := 0
@@ -321,7 +334,7 @@ func TestRetortPlaybackFailureEmitsSingleReplyTerminal(t *testing.T) {
 			},
 		},
 		{
-			name: "open playback retort fails",
+			name: "open playback retort reply fails",
 			setup: func(env *testEnv) {
 				env.output.setOpenErrAt(2, errors.New("retort playback open failed"))
 			},
@@ -332,8 +345,8 @@ func TestRetortPlaybackFailureEmitsSingleReplyTerminal(t *testing.T) {
 			env := newTestEnv(t)
 			env.prefs.setBargeIn(true)
 			env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "wait").fn)
-			env.arbiter.setDecideFn(func(context.Context, ports.ArbiterInput) (ports.ArbiterResult, error) {
-				return ports.ArbiterResult{Decision: ports.ArbiterRetort, Retort: "Retort!"}, nil
+			env.arbiter.setDecideFn(func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
+				return ports.ArbiterResult{Decision: ports.ArbiterRetort}, nil
 			})
 			release := make(chan struct{})
 			defer close(release)
@@ -349,44 +362,29 @@ func TestRetortPlaybackFailureEmitsSingleReplyTerminal(t *testing.T) {
 			env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 			env.feedSegment(8)
 			env.waitInterruptions(1)
-			env.waitListeningClean(2)
-			env.waitReplyState(2, 0, 1)
+			env.waitStateError(domain.VoiceListening, "speech synthesis failed")
 
 			dones := env.sink.replyDonesSnapshot()
-			require.Len(t, dones, 2)
-			retortDones := 0
-			for _, done := range dones {
-				if done.Text == "Retort!" {
-					retortDones++
-					require.Equal(t, string(env.convID), done.ConversationID)
-					require.NotEmpty(t, done.MessageID)
-				}
-			}
-			require.Equal(t, 1, retortDones)
+			require.Len(t, dones, 1)
+			require.Equal(t, "After.", dones[0].Text)
 			require.Empty(t, env.sink.replyFailuresSnapshot())
+			cancels := env.sink.replyCancelsSnapshot()
+			require.Len(t, cancels, 1)
+
+			reqs := env.dialogue.requestSnapshot()
+			require.Len(t, reqs, 2)
+			require.Equal(t, []string{"wait"}, reqs[1].Texts)
+			require.Equal(t, ports.RetortPrompt, reqs[1].Directive)
 
 			messages := env.messages(env.convID)
-			var storedRetortID string
-			for _, message := range messages {
-				if message.Role == roleAssistant && message.Text == "Retort!" {
-					storedRetortID = message.ID
-				}
-			}
-			require.NotEmpty(t, storedRetortID)
-			for _, done := range dones {
-				if done.Text == "Retort!" {
-					require.Equal(t, storedRetortID, done.MessageID)
-				}
-			}
-
-			foundError := false
-			for _, ev := range env.statesAfter(mark) {
-				if ev.State == domain.VoiceListening && ev.Error == "speech synthesis failed" {
-					foundError = true
-				}
-			}
-			require.True(t, foundError, "retort playback failure must surface as voice.state error")
-			require.True(t, hasCompletedAssistantText(messages, "After."), messageRolesTexts(messages))
+			require.Equal(t, []string{
+				"user:hello",
+				"assistant:Long answer.",
+				"user:wait",
+				"assistant:After.",
+			}, messageRolesTexts(messages))
+			require.Equal(t, statusCancelled, messages[1].Status)
+			require.Equal(t, statusCompleted, messages[3].Status)
 			require.LessOrEqual(t, env.output.maxOpen(), 1)
 		})
 	}

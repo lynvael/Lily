@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 )
@@ -15,10 +16,21 @@ import (
 type EngineType string
 
 const (
-	EngineLLM EngineType = "llm"
-	EngineSTT EngineType = "stt"
-	EngineTTS EngineType = "tts"
+	EngineLLM      EngineType = "llm"
+	EngineSTT      EngineType = "stt"
+	EngineTTS      EngineType = "tts"
+	EngineDecision EngineType = "decision"
 )
+
+// Validate reports whether the engine type is one of the known kinds.
+func (t EngineType) Validate() error {
+	switch t {
+	case EngineLLM, EngineSTT, EngineTTS, EngineDecision:
+		return nil
+	default:
+		return fmt.Errorf("%w: %q", ErrInvalidEngineType, t)
+	}
+}
 
 // EngineID identifies an engine implementation, e.g. "openai".
 type EngineID string
@@ -44,6 +56,7 @@ type Descriptor struct {
 	DisplayName  string
 	Description  string
 	Capabilities Capabilities
+	Params       []ParamSpec
 }
 
 // Profile is a configured engine instance. SecretRef names a secret;
@@ -82,6 +95,7 @@ type BuildDeps struct {
 }
 
 var (
+	ErrInvalidEngineType = errors.New("engines: invalid engine type")
 	ErrInvalidDescriptor = errors.New("engines: invalid descriptor")
 	ErrKindMismatch      = errors.New("engines: kind mismatch")
 	ErrDuplicateEngine   = errors.New("engines: duplicate engine")

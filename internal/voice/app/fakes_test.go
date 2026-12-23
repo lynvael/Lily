@@ -194,6 +194,7 @@ type fakeConversation struct {
 type dialogueRequest struct {
 	ConversationID string
 	Text           string
+	Texts          []string
 	Directive      string
 }
 
@@ -253,7 +254,12 @@ func (d *fakeDialogue) appendMessageLocked(convID, role, text, status string) (*
 	return msg, nil
 }
 
-func (d *fakeDialogue) SendMessage(_ context.Context, conversationID, text, directive string) (ports.DialogueStream, error) {
+func (d *fakeDialogue) SendMessages(
+	_ context.Context,
+	conversationID string,
+	texts []string,
+	directive string,
+) (ports.DialogueStream, error) {
 	d.mu.Lock()
 	if d.sendErr != nil {
 		err := d.sendErr
@@ -272,10 +278,16 @@ func (d *fakeDialogue) SendMessage(_ context.Context, conversationID, text, dire
 	d.scripts = d.scripts[1:]
 	d.requests = append(d.requests, dialogueRequest{
 		ConversationID: conversationID,
-		Text:           text,
+		Text:           strings.Join(texts, " "),
+		Texts:          append([]string(nil), texts...),
 		Directive:      directive,
 	})
-	_, _ = d.appendMessageLocked(conversationID, roleUser, strings.TrimSpace(text), statusCompleted)
+	for _, text := range texts {
+		if _, err := d.appendMessageLocked(conversationID, roleUser, strings.TrimSpace(text), statusCompleted); err != nil {
+			d.mu.Unlock()
+			return nil, err
+		}
+	}
 	msg, err := d.appendMessageLocked(conversationID, roleAssistant, "", statusPending)
 	if err != nil {
 		d.mu.Unlock()
@@ -308,16 +320,6 @@ func (d *fakeDialogue) cancelGeneration(conversationID string) error {
 	}
 	cancel()
 	return nil
-}
-
-func (d *fakeDialogue) RecordAssistantMessage(_ context.Context, conversationID, text string) (string, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	msg, err := d.appendMessageLocked(conversationID, roleAssistant, strings.TrimSpace(text), statusCompleted)
-	if err != nil {
-		return "", err
-	}
-	return msg.ID, nil
 }
 
 func (d *fakeDialogue) Messages(_ context.Context, conversationID string, limit int) ([]ports.DialogueMessage, error) {
@@ -1296,18 +1298,26 @@ func (p *fakeProfiles) setTTS(id engines.ProfileID, err error) {
 }
 
 type fakePreferences struct {
-	mu          sync.Mutex
-	bargeIn     bool
-	bargeInErr  error
-	volume      float64
-	volumeErr   error
-	ttsVoice    string
-	ttsVoiceErr error
-	playbackErr error
+	mu            sync.Mutex
+	bargeIn       bool
+	bargeInErr    error
+	volume        float64
+	volumeErr     error
+	ttsVoice      string
+	ttsVoiceErr   error
+	playbackErr   error
+	arbiterCfg    ports.ArbiterConfig
+	arbiterCfgErr error
 }
 
 func newFakePreferences() *fakePreferences {
-	return &fakePreferences{volume: 1.0}
+	return &fakePreferences{
+		volume: 1.0,
+		arbiterCfg: ports.ArbiterConfig{
+			DecisionProfileID: "decision-1",
+			RetortPrompt:      ports.RetortPrompt,
+		},
+	}
 }
 
 func (p *fakePreferences) BargeInEnabled(_ context.Context) (bool, error) {
@@ -1355,25 +1365,52 @@ func (p *fakePreferences) setPlaybackErr(err error) {
 	p.playbackErr = err
 }
 
+func (p *fakePreferences) ArbiterConfig(_ context.Context) (ports.ArbiterConfig, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.arbiterCfgErr != nil {
+		return ports.ArbiterConfig{}, p.arbiterCfgErr
+	}
+	return p.arbiterCfg, nil
+}
+
+func (p *fakePreferences) setArbiterConfig(cfg ports.ArbiterConfig) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.arbiterCfg = cfg
+}
+
+func (p *fakePreferences) setArbiterConfigErr(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.arbiterCfgErr = err
+}
+
 type fakeArbiter struct {
 	mu       sync.Mutex
-	decideFn func(ctx context.Context, in ports.ArbiterInput) (ports.ArbiterResult, error)
+	decideFn func(ctx context.Context, cfg ports.ArbiterConfig, in ports.ArbiterInput) (ports.ArbiterResult, error)
+	configs  []ports.ArbiterConfig
 	inputs   []ports.ArbiterInput
 }
 
-func (a *fakeArbiter) setDecideFn(fn func(ctx context.Context, in ports.ArbiterInput) (ports.ArbiterResult, error)) {
+func (a *fakeArbiter) setDecideFn(fn func(ctx context.Context, cfg ports.ArbiterConfig, in ports.ArbiterInput) (ports.ArbiterResult, error)) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.decideFn = fn
 }
 
-func (a *fakeArbiter) Decide(ctx context.Context, in ports.ArbiterInput) (ports.ArbiterResult, error) {
+func (a *fakeArbiter) Decide(
+	ctx context.Context,
+	cfg ports.ArbiterConfig,
+	in ports.ArbiterInput,
+) (ports.ArbiterResult, error) {
 	a.mu.Lock()
+	a.configs = append(a.configs, cfg)
 	a.inputs = append(a.inputs, in)
 	fn := a.decideFn
 	a.mu.Unlock()
 	if fn != nil {
-		return fn(ctx, in)
+		return fn(ctx, cfg, in)
 	}
 	return ports.ArbiterResult{Decision: ports.ArbiterYield}, nil
 }
@@ -1383,6 +1420,14 @@ func (a *fakeArbiter) inputSnapshot() []ports.ArbiterInput {
 	defer a.mu.Unlock()
 	out := make([]ports.ArbiterInput, len(a.inputs))
 	copy(out, a.inputs)
+	return out
+}
+
+func (a *fakeArbiter) configSnapshot() []ports.ArbiterConfig {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]ports.ArbiterConfig, len(a.configs))
+	copy(out, a.configs)
 	return out
 }
 

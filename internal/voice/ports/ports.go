@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/lynvael/Lily/internal/engines"
@@ -70,11 +71,13 @@ type ActiveAudioProfiles interface {
 }
 
 // AudioPreferences exposes the voice-related settings without importing
-// settings: barge-in toggle, startup playback volume and TTS voice.
+// settings: barge-in toggle, startup playback volume, TTS voice and the
+// arbiter snapshot read at barge-in start.
 type AudioPreferences interface {
 	BargeInEnabled(ctx context.Context) (bool, error)
 	PlaybackVolume(ctx context.Context) (float64, error)
 	TTSVoice(ctx context.Context) (string, error)
+	ArbiterConfig(ctx context.Context) (ArbiterConfig, error)
 }
 
 type VoiceActivityDetector interface {
@@ -93,6 +96,47 @@ type VoiceActivityDetectorFactory interface {
 	New(ctx context.Context) (VoiceActivityDetector, error)
 }
 
+// Decision option keys used by decision models and the interruption arbiter.
+const (
+	DecisionKeyYield    = "yield"
+	DecisionKeyContinue = "continue"
+	DecisionKeyRetort   = "retort"
+)
+
+// DecisionQuestion is one choice question sent to a decision model.
+type DecisionQuestion struct {
+	Key     string
+	Prompt  string
+	Options []string
+}
+
+// DecisionRequest carries the model state object and one question.
+type DecisionRequest struct {
+	State    json.RawMessage
+	Question DecisionQuestion
+}
+
+// DecisionResult is the model answer for the question.
+type DecisionResult struct {
+	Key           string
+	Choice        string
+	Confidence    float64
+	Probabilities map[string]float64
+}
+
+// DecisionModel answers one decision question per call. Implementations must
+// be safe for concurrent calls after construction.
+type DecisionModel interface {
+	Decide(ctx context.Context, req DecisionRequest) (DecisionResult, error)
+	Close() error
+}
+
+// DecisionModelFactory builds a decision model for a decision profile. The
+// caller owns the instance and closes it after the call completes.
+type DecisionModelFactory interface {
+	Build(ctx context.Context, profileID engines.ProfileID) (DecisionModel, error)
+}
+
 type ArbiterDecision string
 
 const (
@@ -100,6 +144,18 @@ const (
 	ArbiterContinue ArbiterDecision = "continue"
 	ArbiterRetort   ArbiterDecision = "retort"
 )
+
+// ArbiterConfig is the settings snapshot used for one barge-in attempt.
+type ArbiterConfig struct {
+	DecisionProfileID    engines.ProfileID // "" = no arbiter
+	DecisionInstructions string            // "" = built-in decision prompt
+	MainSystemPrompt     string            // main LLM system prompt for state
+	RetortPrompt         string            // effective retort directive (custom or built-in)
+}
+
+// RetortPrompt is the fixed transient directive for retort replies: it is
+// appended to the main system prompt for that reply only and never persisted.
+const RetortPrompt = `The user interrupted you while you were speaking. Respond in character with a short, emotional, annoyed or cheeky comeback that fits the conversation context.`
 
 type ArbiterInput struct {
 	Context      string // recent dialogue context (formatted)
@@ -117,7 +173,7 @@ type ArbiterResult struct {
 // InterruptionArbiter decides whether a barge-in phrase yields, continues or
 // retorts. A nil arbiter means no arbiter configured → immediate yield.
 type InterruptionArbiter interface {
-	Decide(ctx context.Context, in ArbiterInput) (ArbiterResult, error)
+	Decide(ctx context.Context, cfg ArbiterConfig, in ArbiterInput) (ArbiterResult, error)
 }
 
 type CaptureRequest struct {

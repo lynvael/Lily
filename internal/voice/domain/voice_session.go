@@ -47,23 +47,12 @@ func (d InterruptionDecision) Validate() error {
 	}
 }
 
-// Option configures optional VoiceSession behavior at construction.
-type Option func(*VoiceSession)
-
-// WithArbiter tells the session whether an interruption arbiter is configured.
-// With an arbiter a barge-in transcript moves to arbitrating; without one it
-// performs an immediate yield.
-func WithArbiter(enabled bool) Option {
-	return func(v *VoiceSession) { v.hasArbiter = enabled }
-}
-
 // VoiceSession is the aggregate root of the voice loop state machine.
 type VoiceSession struct {
 	id           VoiceSessionID
 	state        VoiceState
 	micEnabled   bool // only capture/transcription/sending speech; never cancels reply/TTS/playback
 	interrupting bool // barge-in capture/arbitration started from speaking; the reply may still be active
-	hasArbiter   bool
 	startedAt    time.Time
 	segment      *SpeechSegment
 	transcript   string
@@ -71,7 +60,7 @@ type VoiceSession struct {
 }
 
 // NewVoiceSession creates an idle session with the microphone off.
-func NewVoiceSession(id VoiceSessionID, now time.Time, opts ...Option) (*VoiceSession, error) {
+func NewVoiceSession(id VoiceSessionID, now time.Time) (*VoiceSession, error) {
 	if err := id.Validate(); err != nil {
 		return nil, err
 	}
@@ -79,9 +68,6 @@ func NewVoiceSession(id VoiceSessionID, now time.Time, opts ...Option) (*VoiceSe
 		id:        id,
 		state:     VoiceIdle,
 		startedAt: now,
-	}
-	for _, opt := range opts {
-		opt(v)
 	}
 	v.events = append(v.events, VoiceSessionStarted{
 		SessionID:  id,
@@ -183,11 +169,11 @@ func (v *VoiceSession) SpeechDiscarded(now time.Time) error {
 }
 
 // TranscriptReady consumes the recognized text. A normal capture moves to
-// thinking; a barge-in capture moves to arbitrating with an arbiter or does
-// an immediate yield to thinking without one.
-func (v *VoiceSession) TranscriptReady(t Transcript, now time.Time) error {
+// thinking; a barge-in capture moves to arbitrating when an arbiter is
+// available or does an immediate yield to thinking without one.
+func (v *VoiceSession) TranscriptReady(t Transcript, arbiterAvailable bool, now time.Time) error {
 	if v.state != VoiceTranscribing {
-		return v.invalidTransition("transcript ready", v.transcriptTarget())
+		return v.invalidTransition("transcript ready", transcriptTarget(v.interrupting, arbiterAvailable))
 	}
 	normalized, err := NewTranscript(t.Text, t.Language)
 	if err != nil {
@@ -203,7 +189,7 @@ func (v *VoiceSession) TranscriptReady(t Transcript, now time.Time) error {
 	switch {
 	case !v.interrupting:
 		v.state = VoiceThinking
-	case v.hasArbiter:
+	case arbiterAvailable:
 		v.state = VoiceArbitrating
 	default:
 		v.interrupting = false
@@ -250,8 +236,9 @@ func (v *VoiceSession) Interrupted(now time.Time) error {
 	return nil
 }
 
-// InterruptionDecided applies the arbiter verdict: yield moves to thinking,
-// continue and retort keep speaking. It is allowed only from arbitrating.
+// InterruptionDecided applies the arbiter verdict: yield and retort cancel the
+// current reply and move to thinking for a new reply, continue keeps speaking.
+// It is allowed only from arbitrating.
 func (v *VoiceSession) InterruptionDecided(d InterruptionDecision, now time.Time) error {
 	if err := d.Validate(); err != nil {
 		return err
@@ -372,16 +359,16 @@ func (v *VoiceSession) abortTarget() VoiceState {
 	return v.micTarget()
 }
 
-func (v *VoiceSession) transcriptTarget() VoiceState {
-	if v.interrupting && v.hasArbiter {
+func transcriptTarget(interrupting, arbiterAvailable bool) VoiceState {
+	if interrupting && arbiterAvailable {
 		return VoiceArbitrating
 	}
 	return VoiceThinking
 }
 
 func decisionTarget(d InterruptionDecision) VoiceState {
-	if d == InterruptionYield {
-		return VoiceThinking
+	if d == InterruptionContinue {
+		return VoiceSpeaking
 	}
-	return VoiceSpeaking
+	return VoiceThinking
 }

@@ -1,5 +1,6 @@
-// Package domain holds the Settings aggregate: the default model profile,
-// the active STT/TTS engine profiles and voice preferences.
+// Package domain holds the Settings aggregate (the default model profile,
+// active STT/TTS/arbiter engine profiles, arbiter prompt and voice
+// preferences) and the engine profile catalog.
 package domain
 
 import (
@@ -14,18 +15,22 @@ import (
 )
 
 const (
-	maxTTSVoiceLength = 100
-	defaultVolume     = 1.0
+	maxTTSVoiceLength     = 100
+	maxArbiterPromptChars = 8000
+	defaultVolume         = 1.0
 )
 
 // Field names used in SettingsUpdated events.
 const (
-	FieldDefaultModel   = "defaultModel"
-	FieldSTTProfile     = "sttProfile"
-	FieldTTSProfile     = "ttsProfile"
-	FieldPlaybackVolume = "playbackVolume"
-	FieldTTSVoice       = "ttsVoice"
-	FieldBargeIn        = "bargeIn"
+	FieldDefaultModel        = "defaultModel"
+	FieldSTTProfile          = "sttProfile"
+	FieldTTSProfile          = "ttsProfile"
+	FieldArbiterProfile      = "arbiterProfileId"
+	FieldArbiterSystemPrompt = "arbiterSystemPrompt"
+	FieldArbiterRetortPrompt = "arbiterRetortPrompt"
+	FieldPlaybackVolume      = "playbackVolume"
+	FieldTTSVoice            = "ttsVoice"
+	FieldBargeIn             = "bargeIn"
 )
 
 // Event is a settings domain fact.
@@ -43,14 +48,17 @@ func (SettingsUpdated) isSettingsEvent() {}
 
 // Settings is the application settings aggregate.
 type Settings struct {
-	defaultModel   convdomain.ModelProfile
-	sttProfile     engines.ProfileID
-	ttsProfile     engines.ProfileID
-	playbackVolume float64
-	ttsVoice       string
-	bargeIn        bool
-	updatedAt      time.Time
-	events         []Event
+	defaultModel        convdomain.ModelProfile
+	sttProfile          engines.ProfileID
+	ttsProfile          engines.ProfileID
+	arbiterProfileID    engines.ProfileID
+	arbiterSystemPrompt string
+	arbiterRetortPrompt string
+	playbackVolume      float64
+	ttsVoice            string
+	bargeIn             bool
+	updatedAt           time.Time
+	events              []Event
 }
 
 // NewSettings creates empty settings: no model profile, no audio profiles,
@@ -69,7 +77,9 @@ func NewSettings(now time.Time) Settings {
 // params; non-zero params and non-empty profiles are validated.
 func RestoreSettings(
 	defaultModel convdomain.ModelProfile,
-	stt, tts engines.ProfileID,
+	stt, tts, arbiter engines.ProfileID,
+	arbiterSystemPrompt string,
+	arbiterRetortPrompt string,
 	playbackVolume float64,
 	ttsVoice string,
 	bargeIn bool,
@@ -84,6 +94,14 @@ func RestoreSettings(
 	} else if err := defaultModel.Params.Validate(); err != nil {
 		return Settings{}, err
 	}
+	prompt, err := normalizeArbiterPrompt(arbiterSystemPrompt)
+	if err != nil {
+		return Settings{}, fmt.Errorf("settings: restore: %w", err)
+	}
+	retortPrompt, err := normalizeArbiterPrompt(arbiterRetortPrompt)
+	if err != nil {
+		return Settings{}, fmt.Errorf("settings: restore: %w", err)
+	}
 	if err := validatePlaybackVolume(playbackVolume); err != nil {
 		return Settings{}, fmt.Errorf("settings: restore: %w", err)
 	}
@@ -92,19 +110,25 @@ func RestoreSettings(
 		return Settings{}, fmt.Errorf("settings: restore: %w", err)
 	}
 	return Settings{
-		defaultModel:   defaultModel,
-		sttProfile:     stt,
-		ttsProfile:     tts,
-		playbackVolume: playbackVolume,
-		ttsVoice:       voice,
-		bargeIn:        bargeIn,
-		updatedAt:      updatedAt,
+		defaultModel:        defaultModel,
+		sttProfile:          stt,
+		ttsProfile:          tts,
+		arbiterProfileID:    arbiter,
+		arbiterSystemPrompt: prompt,
+		arbiterRetortPrompt: retortPrompt,
+		playbackVolume:      playbackVolume,
+		ttsVoice:            voice,
+		bargeIn:             bargeIn,
+		updatedAt:           updatedAt,
 	}, nil
 }
 
 func (s *Settings) DefaultModel() convdomain.ModelProfile { return s.defaultModel }
 func (s *Settings) STTProfile() engines.ProfileID         { return s.sttProfile }
 func (s *Settings) TTSProfile() engines.ProfileID         { return s.ttsProfile }
+func (s *Settings) ArbiterProfile() engines.ProfileID     { return s.arbiterProfileID }
+func (s *Settings) ArbiterSystemPrompt() string           { return s.arbiterSystemPrompt }
+func (s *Settings) ArbiterRetortPrompt() string           { return s.arbiterRetortPrompt }
 func (s *Settings) PlaybackVolume() float64               { return s.playbackVolume }
 func (s *Settings) TTSVoice() string                      { return s.ttsVoice }
 func (s *Settings) BargeIn() bool                         { return s.bargeIn }
@@ -142,6 +166,38 @@ func (s *Settings) UpdatePlaybackVolume(volume float64, now time.Time) error {
 	}
 	s.playbackVolume = volume
 	s.touch(FieldPlaybackVolume, now)
+	return nil
+}
+
+// SelectArbiterProfile selects the arbiter LLM profile; an empty ID disables it.
+// Profile existence is checked by the application layer against the catalog.
+func (s *Settings) SelectArbiterProfile(id engines.ProfileID, now time.Time) error {
+	s.arbiterProfileID = id
+	s.touch(FieldArbiterProfile, now)
+	return nil
+}
+
+// UpdateArbiterSystemPrompt stores the trimmed arbiter system prompt; empty
+// means the adapter's built-in prompt.
+func (s *Settings) UpdateArbiterSystemPrompt(prompt string, now time.Time) error {
+	normalized, err := normalizeArbiterPrompt(prompt)
+	if err != nil {
+		return fmt.Errorf("settings: update arbiter system prompt: %w", err)
+	}
+	s.arbiterSystemPrompt = normalized
+	s.touch(FieldArbiterSystemPrompt, now)
+	return nil
+}
+
+// UpdateArbiterRetortPrompt stores the trimmed custom retort prompt; empty
+// uses the adapter's built-in retort prompt.
+func (s *Settings) UpdateArbiterRetortPrompt(prompt string, now time.Time) error {
+	normalized, err := normalizeArbiterPrompt(prompt)
+	if err != nil {
+		return fmt.Errorf("settings: update arbiter retort prompt: %w", err)
+	}
+	s.arbiterRetortPrompt = normalized
+	s.touch(FieldArbiterRetortPrompt, now)
 	return nil
 }
 
@@ -194,6 +250,18 @@ func validatePlaybackVolume(volume float64) error {
 		return fmt.Errorf("%w: %v", ErrInvalidPlaybackVolume, volume)
 	}
 	return nil
+}
+
+func normalizeArbiterPrompt(prompt string) (string, error) {
+	trimmed := strings.TrimSpace(prompt)
+	if utf8.RuneCountInString(trimmed) > maxArbiterPromptChars {
+		return "", fmt.Errorf(
+			"%w: longer than %d characters",
+			ErrInvalidArbiterPrompt,
+			maxArbiterPromptChars,
+		)
+	}
+	return trimmed, nil
 }
 
 func normalizeTTSVoice(voice string) (string, error) {

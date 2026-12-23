@@ -16,40 +16,36 @@ type SettingsBackend interface {
 	UpdateDefaultModelPatch(ctx context.Context, patch settingsapp.DefaultModelPatch) error
 	SelectSTTProfile(ctx context.Context, id engines.ProfileID) error
 	SelectTTSProfile(ctx context.Context, id engines.ProfileID) error
+	SelectArbiterProfile(ctx context.Context, id engines.ProfileID) error
+	UpdateArbiterSystemPrompt(ctx context.Context, prompt string) error
+	UpdateArbiterRetortPrompt(ctx context.Context, prompt string) error
 	UpdatePlaybackVolume(ctx context.Context, volume float64) error
 	UpdateTTSVoice(ctx context.Context, voice string) error
 	UpdateBargeIn(ctx context.Context, enabled bool) error
 }
 
-// LLMProfileSource lists configured LLM profiles for the settings screen.
-type LLMProfileSource func(ctx context.Context) ([]engines.Profile, error)
-
-// AudioProfileSource lists configured STT/TTS profiles for the settings screen.
-type AudioProfileSource func(ctx context.Context) ([]engines.Profile, error)
-
 // SettingsOption configures optional SettingsService dependencies.
 type SettingsOption func(*SettingsService)
 
-// WithSTTProfileSource supplies the configured STT profiles for GetSettings.
-func WithSTTProfileSource(source AudioProfileSource) SettingsOption {
-	return func(s *SettingsService) { s.sttProfiles = source }
+// WithArbiterDefaultPrompt supplies the built-in arbiter prompt shown by the UI.
+func WithArbiterDefaultPrompt(prompt string) SettingsOption {
+	return func(s *SettingsService) { s.arbiterDefaultPrompt = prompt }
 }
 
-// WithTTSProfileSource supplies the configured TTS profiles for GetSettings.
-func WithTTSProfileSource(source AudioProfileSource) SettingsOption {
-	return func(s *SettingsService) { s.ttsProfiles = source }
+// WithArbiterRetortDefaultPrompt supplies the built-in retort prompt shown by the UI.
+func WithArbiterRetortDefaultPrompt(prompt string) SettingsOption {
+	return func(s *SettingsService) { s.arbiterRetortDefaultPrompt = prompt }
 }
 
 // SettingsService binds settings use cases to the frontend.
 type SettingsService struct {
-	settings    SettingsBackend
-	llmProfiles LLMProfileSource
-	sttProfiles AudioProfileSource
-	ttsProfiles AudioProfileSource
+	settings                   SettingsBackend
+	arbiterDefaultPrompt       string
+	arbiterRetortDefaultPrompt string
 }
 
-func NewSettingsService(settings SettingsBackend, llmProfiles LLMProfileSource, opts ...SettingsOption) *SettingsService {
-	svc := &SettingsService{settings: settings, llmProfiles: llmProfiles}
+func NewSettingsService(settings SettingsBackend, opts ...SettingsOption) *SettingsService {
+	svc := &SettingsService{settings: settings}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(svc)
@@ -58,78 +54,29 @@ func NewSettingsService(settings SettingsBackend, llmProfiles LLMProfileSource, 
 	return svc
 }
 
-// GetSettings returns the current settings plus the available LLM, STT and
-// TTS profiles (IDs, models, endpoints — never secrets).
+// GetSettings returns the current settings without any secret values.
 func (s *SettingsService) GetSettings() (Settings, error) {
 	current, err := s.settings.Get(context.Background())
 	if err != nil {
 		return Settings{}, fmt.Errorf("ui: get settings: %w", err)
 	}
-
-	profiles := []LLMProfile{}
-	if s.llmProfiles != nil {
-		configured, err := s.llmProfiles(context.Background())
-		if err != nil {
-			return Settings{}, fmt.Errorf("ui: list llm profiles: %w", err)
-		}
-		for _, p := range configured {
-			if p.Type != engines.EngineLLM {
-				continue
-			}
-			profiles = append(profiles, LLMProfile{
-				ID:       string(p.ID),
-				Model:    p.Model,
-				Endpoint: p.Endpoint,
-			})
-		}
-	}
-
-	sttProfiles, err := listAudioProfiles(context.Background(), s.sttProfiles, engines.EngineSTT)
-	if err != nil {
-		return Settings{}, fmt.Errorf("ui: list stt profiles: %w", err)
-	}
-	ttsProfiles, err := listAudioProfiles(context.Background(), s.ttsProfiles, engines.EngineTTS)
-	if err != nil {
-		return Settings{}, fmt.Errorf("ui: list tts profiles: %w", err)
-	}
-
 	return Settings{
 		DefaultModel: ModelProfile{
 			LLMProfileID: string(current.DefaultModel().LLMProfile),
 			SystemPrompt: current.DefaultModel().SystemPrompt,
 			Params:       toParamsDTO(current.DefaultModel().Params),
 		},
-		STTProfile:     string(current.STTProfile()),
-		TTSProfile:     string(current.TTSProfile()),
-		PlaybackVolume: current.PlaybackVolume(),
-		TTSVoice:       current.TTSVoice(),
-		BargeIn:        current.BargeIn(),
-		LLMProfiles:    profiles,
-		STTProfiles:    sttProfiles,
-		TTSProfiles:    ttsProfiles,
+		STTProfile:                 string(current.STTProfile()),
+		TTSProfile:                 string(current.TTSProfile()),
+		ArbiterProfileID:           string(current.ArbiterProfile()),
+		ArbiterSystemPrompt:        current.ArbiterSystemPrompt(),
+		ArbiterDefaultPrompt:       s.arbiterDefaultPrompt,
+		ArbiterRetortPrompt:        current.ArbiterRetortPrompt(),
+		ArbiterRetortDefaultPrompt: s.arbiterRetortDefaultPrompt,
+		PlaybackVolume:             current.PlaybackVolume(),
+		TTSVoice:                   current.TTSVoice(),
+		BargeIn:                    current.BargeIn(),
 	}, nil
-}
-
-func listAudioProfiles(ctx context.Context, source AudioProfileSource, kind engines.EngineType) ([]AudioProfile, error) {
-	out := []AudioProfile{}
-	if source == nil {
-		return out, nil
-	}
-	configured, err := source(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, p := range configured {
-		if p.Type != kind {
-			continue
-		}
-		out = append(out, AudioProfile{
-			ID:       string(p.ID),
-			Model:    p.Model,
-			Endpoint: p.Endpoint,
-		})
-	}
-	return out, nil
 }
 
 func (s *SettingsService) UpdateDefaultModel(args UpdateDefaultModelArgs) error {
@@ -163,6 +110,27 @@ func (s *SettingsService) SelectSTTProfile(id string) error {
 func (s *SettingsService) SelectTTSProfile(id string) error {
 	if err := s.settings.SelectTTSProfile(context.Background(), engines.ProfileID(id)); err != nil {
 		return fmt.Errorf("ui: select tts profile: %w", err)
+	}
+	return nil
+}
+
+func (s *SettingsService) SelectArbiterProfile(id string) error {
+	if err := s.settings.SelectArbiterProfile(context.Background(), engines.ProfileID(id)); err != nil {
+		return fmt.Errorf("ui: select arbiter profile: %w", err)
+	}
+	return nil
+}
+
+func (s *SettingsService) UpdateArbiterSystemPrompt(prompt string) error {
+	if err := s.settings.UpdateArbiterSystemPrompt(context.Background(), prompt); err != nil {
+		return fmt.Errorf("ui: update arbiter system prompt: %w", err)
+	}
+	return nil
+}
+
+func (s *SettingsService) UpdateArbiterRetortPrompt(prompt string) error {
+	if err := s.settings.UpdateArbiterRetortPrompt(context.Background(), prompt); err != nil {
+		return fmt.Errorf("ui: update arbiter retort prompt: %w", err)
 	}
 	return nil
 }

@@ -112,7 +112,7 @@ Discord data (author, guildID, messageID, SSRC) does not leak into the domain; a
 
 ## Security
 
-- Token — only from `SecretResolver` (env/`.env`; future — OS keyring), not logged, not included in errors/UI; on leak — rotation in the Developer Portal.
+- Token — only from the secret store (OS keyring with env/`.env` fallback; precedence `process env > keyring > .env`), not logged, not included in errors/UI; on leak — rotation in the Developer Portal.
 - Least-privilege principle and channel allowlist (text and voice); the bot ignores its own messages/audio and other bots. DMs are disabled by default.
 - User texts and voice transcripts are not written to logs in full (only metadata/sizes); message content is not included in metrics. Audio is not stored (bounded buffers; temporary spool to Temp — only future and with encryption/deletion, [audio-pipeline.md](../architecture/audio-pipeline.md)).
 - DAVE is always enabled (mandatory in Discord); its keys/sessions are not exported or logged.

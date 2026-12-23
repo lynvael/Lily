@@ -3,6 +3,7 @@
 // Bindings (`wails3 generate bindings`) live in frontend/bindings/:
 //   - github.com/lynvael/Lily/internal/ui/chatservice.js
 //   - github.com/lynvael/Lily/internal/ui/settingsservice.js
+//   - github.com/lynvael/Lily/internal/ui/profilesservice.js
 //   - github.com/lynvael/Lily/internal/ui/voiceservice.js (optional, voice build)
 //   - github.com/lynvael/Lily/internal/ui/models.js (JSDoc DTO types)
 //   - events/index.js (event names)
@@ -18,7 +19,15 @@ import type {
   Conversation,
   ConversationSummary,
   ConversationCreatedEvent,
+  EngineDescriptor,
+  EngineProfile,
   InterruptionDecision,
+  ParamKind,
+  ParamOption,
+  ParamSpec,
+  ProfileInput,
+  ProfilesSnapshot,
+  SecretStatus,
   Settings,
   UpdateDefaultModelArgs,
   VoiceInterruptionEvent,
@@ -42,9 +51,21 @@ interface SettingsServiceModule {
   UpdateDefaultModel(args: UpdateDefaultModelArgs): Promise<void>;
   SelectSTTProfile(id: string): Promise<void>;
   SelectTTSProfile(id: string): Promise<void>;
+  SelectArbiterProfile(id: string): Promise<void>;
+  UpdateArbiterSystemPrompt(prompt: string): Promise<void>;
+  UpdateArbiterRetortPrompt(prompt: string): Promise<void>;
   UpdatePlaybackVolume(volume: number): Promise<void>;
   UpdateTTSVoice(voice: string): Promise<void>;
   UpdateBargeIn(enabled: boolean): Promise<void>;
+}
+
+interface ProfilesServiceModule {
+  GetProfiles(): Promise<ProfilesSnapshot>;
+  CreateProfile(args: ProfileInput): Promise<EngineProfile>;
+  UpdateProfile(args: ProfileInput): Promise<EngineProfile>;
+  DeleteProfile(kind: string, id: string): Promise<void>;
+  SetSecret(ref: string, value: string): Promise<SecretStatus>;
+  ClearSecret(ref: string): Promise<SecretStatus>;
 }
 
 interface VoiceServiceModule {
@@ -59,6 +80,9 @@ const chatServiceModules = import.meta.glob<ChatServiceModule>(
 );
 const settingsServiceModules = import.meta.glob<SettingsServiceModule>(
   "../../bindings/**/settingsservice.js",
+);
+const profilesServiceModules = import.meta.glob<ProfilesServiceModule>(
+  "../../bindings/**/profilesservice.js",
 );
 const voiceServiceModules = import.meta.glob<VoiceServiceModule>(
   "../../bindings/**/voiceservice.js",
@@ -76,6 +100,7 @@ function voiceBindingsAvailable(): boolean {
 
 let chatServicePromise: Promise<ChatServiceModule> | null = null;
 let settingsServicePromise: Promise<SettingsServiceModule> | null = null;
+let profilesServicePromise: Promise<ProfilesServiceModule> | null = null;
 let voiceServicePromise: Promise<VoiceServiceModule> | null = null;
 
 // Loader from import.meta.glob — already a dynamic import of the generated module.
@@ -95,6 +120,32 @@ function loadChatService(): Promise<ChatServiceModule> {
 function loadSettingsService(): Promise<SettingsServiceModule> {
   settingsServicePromise ??= firstLoader(settingsServiceModules, "SettingsService")();
   return settingsServicePromise;
+}
+
+function loadProfilesService(): Promise<ProfilesServiceModule> {
+  if (Object.keys(profilesServiceModules).length === 0) {
+    return Promise.reject(
+      new Error(
+        "ProfilesService bindings not found in frontend/bindings: run `wails3 generate bindings`",
+      ),
+    );
+  }
+  profilesServicePromise ??= firstLoader(profilesServiceModules, "ProfilesService")();
+  return profilesServicePromise;
+}
+
+async function profilesCall<T>(
+  method: keyof ProfilesServiceModule,
+  ...args: unknown[]
+): Promise<T> {
+  const service = await loadProfilesService();
+  const fn = (service as unknown as Record<string, unknown>)[method as string];
+  if (typeof fn !== "function") {
+    throw new Error(
+      `ProfilesService.${String(method)} is missing from generated bindings: run \`wails3 generate bindings\``,
+    );
+  }
+  return await (fn as (...callArgs: unknown[]) => Promise<T>)(...args);
 }
 
 function loadVoiceService(): Promise<VoiceServiceModule> {
@@ -140,13 +191,81 @@ function normalizeSettings(raw: Settings): Settings {
     },
     sttProfile: settings.sttProfile ?? "",
     ttsProfile: settings.ttsProfile ?? "",
+    arbiterProfileId: settings.arbiterProfileId ?? "",
+    arbiterSystemPrompt: settings.arbiterSystemPrompt ?? "",
+    arbiterDefaultPrompt: settings.arbiterDefaultPrompt ?? "",
+    arbiterRetortPrompt: settings.arbiterRetortPrompt ?? "",
+    arbiterRetortDefaultPrompt: settings.arbiterRetortDefaultPrompt ?? "",
     playbackVolume:
       typeof settings.playbackVolume === "number" ? settings.playbackVolume : 1,
     ttsVoice: settings.ttsVoice ?? "",
     bargeIn: settings.bargeIn ?? false,
-    llmProfiles: settings.llmProfiles ?? [],
-    sttProfiles: settings.sttProfiles ?? [],
-    ttsProfiles: settings.ttsProfiles ?? [],
+  };
+}
+
+function normalizeProfile(raw: EngineProfile): EngineProfile {
+  return {
+    id: raw.id ?? "",
+    type: raw.type ?? "",
+    engine: raw.engine ?? "",
+    endpoint: raw.endpoint ?? "",
+    model: raw.model ?? "",
+    secretRef: raw.secretRef ?? "",
+    hasSecret: raw.hasSecret ?? false,
+    secretSource: raw.secretSource ?? "none",
+    keyringStored: raw.keyringStored ?? false,
+    keyringAvailable: raw.keyringAvailable ?? false,
+    params: raw.params ?? {},
+  };
+}
+
+function normalizeParamOption(raw: ParamOption): ParamOption {
+  return {
+    value: raw?.value ?? "",
+    label: raw?.label ?? raw?.value ?? "",
+  };
+}
+
+function normalizeParamSpec(raw: ParamSpec): ParamSpec {
+  const options = Array.isArray(raw?.enum) ? raw.enum.map(normalizeParamOption) : undefined;
+  return {
+    key: raw?.key ?? "",
+    label: raw?.label ?? raw?.key ?? "",
+    help: raw?.help ?? "",
+    kind: (raw?.kind ?? "string") as ParamKind,
+    required: raw?.required ?? false,
+    ...(raw?.default !== undefined ? { default: raw.default } : {}),
+    ...(options && options.length > 0 ? { enum: options } : {}),
+    ...(typeof raw?.min === "number" ? { min: raw.min } : {}),
+    ...(typeof raw?.max === "number" ? { max: raw.max } : {}),
+    ...(typeof raw?.step === "number" ? { step: raw.step } : {}),
+  };
+}
+
+function normalizeEngine(raw: EngineDescriptor): EngineDescriptor {
+  return {
+    id: raw.id ?? "",
+    type: raw.type ?? "",
+    displayName: raw.displayName ?? raw.id ?? "",
+    description: raw.description ?? "",
+    params: (raw.params ?? []).map(normalizeParamSpec),
+  };
+}
+
+function normalizeProfilesSnapshot(raw: ProfilesSnapshot): ProfilesSnapshot {
+  return {
+    profiles: (raw.profiles ?? []).map(normalizeProfile),
+    engines: (raw.engines ?? []).map(normalizeEngine),
+  };
+}
+
+function normalizeSecretStatus(raw: SecretStatus, ref: string): SecretStatus {
+  return {
+    ref: raw.ref ?? ref,
+    hasSecret: raw.hasSecret ?? false,
+    source: raw.source ?? "none",
+    keyringStored: raw.keyringStored ?? false,
+    keyringAvailable: raw.keyringAvailable ?? false,
   };
 }
 
@@ -248,6 +367,46 @@ export function createWailsBackend(): Backend {
 
     async updateBargeIn(enabled) {
       await settingsCall("UpdateBargeIn", enabled);
+    },
+
+    async selectArbiterProfile(id) {
+      await settingsCall("SelectArbiterProfile", id);
+    },
+
+    async updateArbiterSystemPrompt(prompt) {
+      await settingsCall("UpdateArbiterSystemPrompt", prompt);
+    },
+
+    async updateArbiterRetortPrompt(prompt) {
+      await settingsCall("UpdateArbiterRetortPrompt", prompt);
+    },
+
+    async getProfiles() {
+      const snapshot = await profilesCall<ProfilesSnapshot>("GetProfiles");
+      return normalizeProfilesSnapshot(snapshot);
+    },
+
+    async createProfile(input) {
+      return normalizeProfile(await profilesCall<EngineProfile>("CreateProfile", input));
+    },
+
+    async updateProfile(input) {
+      return normalizeProfile(await profilesCall<EngineProfile>("UpdateProfile", input));
+    },
+
+    async deleteProfile(kind, id) {
+      await profilesCall<void>("DeleteProfile", kind, id);
+    },
+
+    async setSecret(ref, value) {
+      return normalizeSecretStatus(await profilesCall<SecretStatus>("SetSecret", ref, value), ref);
+    },
+
+    async clearSecret(ref) {
+      return normalizeSecretStatus(
+        await profilesCall<SecretStatus>("ClearSecret", ref),
+        ref,
+      );
     },
 
     async enableMic(conversationID) {

@@ -8,8 +8,21 @@ import (
 )
 
 type entry[T any] struct {
-	desc    Descriptor
-	factory Factory[T]
+	desc      Descriptor
+	factory   Factory[T]
+	validator ProfileValidator
+}
+
+type registerOptions struct {
+	validator ProfileValidator
+}
+
+// RegisterOption customizes engine registration.
+type RegisterOption func(*registerOptions)
+
+// WithProfileValidator attaches an engine-specific profile validator.
+func WithProfileValidator(v ProfileValidator) RegisterOption {
+	return func(o *registerOptions) { o.validator = v }
 }
 
 // Registry is a concurrency-safe registry of factories for one engine kind.
@@ -25,7 +38,7 @@ func NewRegistry[T any](kind EngineType) *Registry[T] {
 
 // Register adds a factory under desc.EngineID. The descriptor kind must match
 // the registry kind; duplicate EngineIDs are rejected.
-func (r *Registry[T]) Register(desc Descriptor, factory Factory[T]) error {
+func (r *Registry[T]) Register(desc Descriptor, factory Factory[T], opts ...RegisterOption) error {
 	if desc.EngineID == "" {
 		return fmt.Errorf("%w: empty engine id", ErrInvalidDescriptor)
 	}
@@ -35,13 +48,43 @@ func (r *Registry[T]) Register(desc Descriptor, factory Factory[T]) error {
 	if factory == nil {
 		return fmt.Errorf("%w: nil factory for engine %q", ErrInvalidDescriptor, desc.EngineID)
 	}
+	var options registerOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&options)
+		}
+	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, exists := r.items[desc.EngineID]; exists {
 		return fmt.Errorf("%w: engine %q", ErrDuplicateEngine, desc.EngineID)
 	}
-	r.items[desc.EngineID] = entry[T]{desc: desc, factory: factory}
+	r.items[desc.EngineID] = entry[T]{desc: desc, factory: factory, validator: options.validator}
+	return nil
+}
+
+// ValidateProfile checks the profile kind, engine, declared params schema and
+// the engine-specific validator registered for that engine.
+func (r *Registry[T]) ValidateProfile(p Profile) error {
+	if p.Type != r.kind {
+		return fmt.Errorf("%w: profile %q type %q, registry kind %q", ErrKindMismatch, p.ID, p.Type, r.kind)
+	}
+	r.mu.RLock()
+	e, ok := r.items[p.Engine]
+	r.mu.RUnlock()
+	if !ok {
+		return fmt.Errorf("%w: engine %q for profile %q", ErrUnknownEngine, p.Engine, p.ID)
+	}
+	if err := ValidateParams(e.desc.Params, p.Params); err != nil {
+		return err
+	}
+	if e.validator == nil {
+		return nil
+	}
+	if err := e.validator(p); err != nil {
+		return fmt.Errorf("engines: profile %q: %w", p.ID, err)
+	}
 	return nil
 }
 

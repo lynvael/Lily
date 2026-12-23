@@ -1,9 +1,9 @@
-// Package config loads Lily configuration: engine profiles from a JSON file
-// plus environment overrides via koanf.
+// Package config loads Lily's scalar configuration (database path and log
+// level) from a JSON file with environment overrides via koanf. Engine
+// profiles live in the profile catalog, not in config.json.
 package config
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,7 +13,6 @@ import (
 	"github.com/knadh/koanf/providers/file"
 	"github.com/knadh/koanf/v2"
 
-	"github.com/lynvael/Lily/internal/engines"
 	"github.com/lynvael/Lily/internal/platform/secrets"
 )
 
@@ -25,18 +24,13 @@ const (
 
 // Config is the loaded application configuration.
 type Config struct {
-	LLM              []engines.Profile
-	STT              []engines.Profile
-	TTS              []engines.Profile
-	DBPath           string
-	LogLevel         string
-	ArbiterProfileID engines.ProfileID
+	DBPath   string
+	LogLevel string
 }
 
 type scalarConfig struct {
-	DBPath           string            `mapstructure:"dbPath"`
-	LogLevel         string            `mapstructure:"logLevel"`
-	ArbiterProfileID engines.ProfileID `mapstructure:"arbiterProfileId"`
+	DBPath   string `mapstructure:"dbPath"`
+	LogLevel string `mapstructure:"logLevel"`
 }
 
 // DefaultConfigDir returns the per-user Lily config directory
@@ -80,8 +74,8 @@ func EnvFilePath() string {
 	return ""
 }
 
-// Load reads the configuration. A missing config file is not an error:
-// the result contains empty profiles and default paths. Precedence:
+// Load reads the configuration. A missing config file is not an error; unknown
+// keys (including legacy engine profiles) are ignored. Precedence:
 // config JSON < .env file < process environment.
 func Load() (*Config, error) {
 	path, err := ConfigFilePath()
@@ -130,33 +124,9 @@ func load(cfgPath, envFile string, environ []string) (*Config, error) {
 	}
 
 	cfg := &Config{
-		LLM:              []engines.Profile{},
-		STT:              []engines.Profile{},
-		TTS:              []engines.Profile{},
-		DBPath:           scalars.DBPath,
-		LogLevel:         scalars.LogLevel,
-		ArbiterProfileID: scalars.ArbiterProfileID,
+		DBPath:   scalars.DBPath,
+		LogLevel: scalars.LogLevel,
 	}
-	for _, section := range []struct {
-		key    string
-		kind   engines.EngineType
-		target *[]engines.Profile
-	}{
-		{key: "engines.llm", kind: engines.EngineLLM, target: &cfg.LLM},
-		{key: "engines.stt", kind: engines.EngineSTT, target: &cfg.STT},
-		{key: "engines.tts", kind: engines.EngineTTS, target: &cfg.TTS},
-	} {
-		profiles, err := loadProfiles(k, section.key, section.kind)
-		if err != nil {
-			return nil, err
-		}
-		*section.target = profiles
-	}
-
-	if cfg.ArbiterProfileID != "" && !hasLLMProfile(cfg.LLM, cfg.ArbiterProfileID) {
-		return nil, fmt.Errorf("config: arbiterProfileId %q: unknown llm profile", cfg.ArbiterProfileID)
-	}
-
 	if cfg.DBPath == "" {
 		dir, err := DefaultConfigDir()
 		if err != nil {
@@ -165,50 +135,6 @@ func load(cfgPath, envFile string, environ []string) (*Config, error) {
 		cfg.DBPath = filepath.Join(dir, "lily.db")
 	}
 	return cfg, nil
-}
-
-func hasLLMProfile(profiles []engines.Profile, id engines.ProfileID) bool {
-	for _, p := range profiles {
-		if p.ID == id {
-			return true
-		}
-	}
-	return false
-}
-
-// loadProfiles extracts an engine section through a JSON round-trip so that
-// Params stays json.RawMessage.
-func loadProfiles(k *koanf.Koanf, key string, kind engines.EngineType) ([]engines.Profile, error) {
-	raw := k.Get(key)
-	if raw == nil {
-		return []engines.Profile{}, nil
-	}
-	data, err := json.Marshal(raw)
-	if err != nil {
-		return nil, fmt.Errorf("config: encode %s: %w", key, err)
-	}
-	var profiles []engines.Profile
-	if err := json.Unmarshal(data, &profiles); err != nil {
-		return nil, fmt.Errorf("config: parse %s: %w", key, err)
-	}
-
-	seen := map[engines.ProfileID]struct{}{}
-	for _, p := range profiles {
-		if p.ID == "" {
-			return nil, fmt.Errorf("config: %s: profile with empty id", key)
-		}
-		if p.Engine == "" {
-			return nil, fmt.Errorf("config: %s: profile %q: empty engine", key, p.ID)
-		}
-		if p.Type != kind {
-			return nil, fmt.Errorf("config: %s: profile %q: type %q does not match section", key, p.ID, p.Type)
-		}
-		if _, dup := seen[p.ID]; dup {
-			return nil, fmt.Errorf("config: %s: duplicate profile id %q", key, p.ID)
-		}
-		seen[p.ID] = struct{}{}
-	}
-	return profiles, nil
 }
 
 // transformEnvKey maps supported LILY_* variables to koanf keys; unknown

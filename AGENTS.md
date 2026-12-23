@@ -4,7 +4,8 @@ Lily — an AI chat application: text and voice conversation with pluggable LLM,
 local Silero VAD (ONNX Runtime), a desktop app on Wails v3 and a headless/server mode.
 
 Status: architecture agreed 2026-12-23; the MVP is implemented (text chat, settings with auto-save,
-voice pipeline with barge-in/arbiter, STT/TTS/VAD/audio adapters). Server mode and OpenCode/Discord
+engine profiles with write-only OS-keyring secrets, voice pipeline with barge-in and a decision-model
+arbiter, STT/TTS/VAD/audio adapters). Server mode and OpenCode/Discord
 integrations are planned. Code — `cmd/`, `internal/`, `adapters/`, `frontend/`; the rest —
 documentation (`docs/`), `config.example.json`, `.env.example`, CI and tool configs.
 
@@ -12,7 +13,7 @@ documentation (`docs/`), `config.example.json`, `.env.example`, CI and tool conf
 
 - Go 1.27.5, module `github.com/lynvael/Lily`.
 - Desktop: Wails v3 + TypeScript/React frontend; server build — `go build -tags server ./cmd/lily` (planned).
-- Storage: SQLite (sqlx + modernc.org/sqlite + goose); settings — JSON; secrets — `.env`/env.
+- Storage: SQLite (sqlx + modernc.org/sqlite + goose); settings and engine profiles — JSON (`settings.json`, `profiles.json`); secrets — OS keyring (Windows Credential Manager) with `.env`/env fallback.
 - Target OS: Windows-first, Linux later.
 - Documentation language — English; code and identifiers — English. UI copy is English; Russian localization is planned as future i18n.
 
@@ -46,8 +47,10 @@ documentation (`docs/`), `config.example.json`, `.env.example`, CI and tool conf
   [ADR-0005 cgo audio build](docs/decisions/0005-cgo-audio-build.md),
   [ADR-0006 app tools](docs/decisions/0006-app-tools.md),
   [ADR-0007 barge-in arbiter](docs/decisions/0007-barge-in-arbiter.md),
-  [ADR-0008 voice playback and event spool](docs/decisions/0008-voice-playback-and-event-spool.md) — all Accepted
-- Product decisions: [product-decisions](docs/product-decisions.md) — 15 owner decisions
+  [ADR-0008 voice playback and event spool](docs/decisions/0008-voice-playback-and-event-spool.md),
+  [ADR-0009 profiles and secrets](docs/decisions/0009-profiles-and-secrets.md),
+  [ADR-0010 decision-model arbiter](docs/decisions/0010-decision-model-arbiter.md) — all Accepted
+- Product decisions: [product-decisions](docs/product-decisions.md) — 19 owner decisions
 
 Full index with descriptions and statuses: [docs/README.md](docs/README.md).
 

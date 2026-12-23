@@ -38,12 +38,11 @@ type DialogueMessage struct {
 	Text string
 }
 
-// Dialogue is the consumer-owned port to the conversation context: sending a
-// user message with a streaming reply, recording a direct assistant message
-// and reading recent history. Identifiers are opaque strings.
+// Dialogue is the consumer-owned port to the conversation context: sending
+// one batch of user messages with a streaming reply and reading recent
+// history. Identifiers are opaque strings.
 type Dialogue interface {
-	SendMessage(ctx context.Context, conversationID, text, directive string) (DialogueStream, error)
-	RecordAssistantMessage(ctx context.Context, conversationID, text string) (messageID string, err error)
+	SendMessages(ctx context.Context, conversationID string, texts []string, directive string) (DialogueStream, error)
 	// Messages returns up to the last limit messages in chronological order;
 	// limit <= 0 only checks that the conversation exists.
 	Messages(ctx context.Context, conversationID string, limit int) ([]DialogueMessage, error)

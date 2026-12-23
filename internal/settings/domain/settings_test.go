@@ -31,6 +31,9 @@ func TestNewSettingsDefaults(t *testing.T) {
 	require.NoError(t, s.DefaultModel().Params.Validate())
 	require.Empty(t, s.STTProfile())
 	require.Empty(t, s.TTSProfile())
+	require.Empty(t, s.ArbiterProfile())
+	require.Empty(t, s.ArbiterSystemPrompt())
+	require.Empty(t, s.ArbiterRetortPrompt())
 	require.Equal(t, 1.0, s.PlaybackVolume())
 	require.Empty(t, s.TTSVoice())
 	require.False(t, s.BargeIn())
@@ -84,6 +87,126 @@ func TestSettingsSelectAudioProfiles(t *testing.T) {
 		require.NoError(t, s.SelectSTTProfile("other", testNow))
 		require.Equal(t, engines.ProfileID("other"), s.STTProfile())
 	})
+}
+
+func TestSettingsSelectArbiterProfile(t *testing.T) {
+	t.Run("selection emits event and empty disables", func(t *testing.T) {
+		later := testNow.Add(time.Hour)
+		s := settingsdomain.NewSettings(testNow)
+		require.NoError(t, s.SelectArbiterProfile("arbiter-fast", later))
+		require.Equal(t, engines.ProfileID("arbiter-fast"), s.ArbiterProfile())
+		require.True(t, s.UpdatedAt().Equal(later))
+
+		events := s.PullEvents()
+		require.Len(t, events, 1)
+		updated, ok := events[0].(settingsdomain.SettingsUpdated)
+		require.True(t, ok)
+		require.Equal(t, settingsdomain.FieldArbiterProfile, updated.Field)
+		require.True(t, updated.OccurredAt.Equal(later))
+
+		require.NoError(t, s.SelectArbiterProfile("", later))
+		require.Empty(t, s.ArbiterProfile())
+		require.Len(t, s.PullEvents(), 1)
+	})
+}
+
+func TestSettingsUpdateArbiterSystemPrompt(t *testing.T) {
+	later := testNow.Add(time.Hour)
+	tests := []struct {
+		name    string
+		prompt  string
+		want    string
+		wantErr error
+	}{
+		{name: "empty", prompt: "", want: ""},
+		{name: "whitespace only becomes empty", prompt: " \n\t ", want: ""},
+		{name: "trimmed multiline preserved", prompt: "  Line one.\nLine two.  ", want: "Line one.\nLine two."},
+		{name: "exactly 8000 chars", prompt: strings.Repeat("a", 8000), want: strings.Repeat("a", 8000)},
+		{name: "8000 multibyte runes", prompt: strings.Repeat("я", 8000), want: strings.Repeat("я", 8000)},
+		{
+			name:    "8001 chars rejected",
+			prompt:  strings.Repeat("a", 8001),
+			wantErr: settingsdomain.ErrInvalidArbiterPrompt,
+		},
+		{
+			name:    "8001 multibyte runes rejected",
+			prompt:  strings.Repeat("я", 8001),
+			wantErr: settingsdomain.ErrInvalidArbiterPrompt,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := settingsdomain.NewSettings(testNow)
+			err := s.UpdateArbiterSystemPrompt(tc.prompt, later)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				require.Empty(t, s.ArbiterSystemPrompt())
+				require.True(t, s.UpdatedAt().Equal(testNow))
+				require.Empty(t, s.PullEvents())
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, s.ArbiterSystemPrompt())
+			require.True(t, s.UpdatedAt().Equal(later))
+
+			events := s.PullEvents()
+			require.Len(t, events, 1)
+			updated, ok := events[0].(settingsdomain.SettingsUpdated)
+			require.True(t, ok)
+			require.Equal(t, settingsdomain.FieldArbiterSystemPrompt, updated.Field)
+			require.True(t, updated.OccurredAt.Equal(later))
+		})
+	}
+}
+
+func TestSettingsUpdateArbiterRetortPrompt(t *testing.T) {
+	later := testNow.Add(time.Hour)
+	multi := "\u044f"
+	tests := []struct {
+		name    string
+		prompt  string
+		want    string
+		wantErr error
+	}{
+		{name: "empty", prompt: "", want: ""},
+		{name: "whitespace only becomes empty", prompt: " \n\t ", want: ""},
+		{name: "trimmed multiline preserved", prompt: "  Snap back.\nStay in character.  ", want: "Snap back.\nStay in character."},
+		{name: "exactly 8000 chars", prompt: strings.Repeat("a", 8000), want: strings.Repeat("a", 8000)},
+		{name: "8000 multibyte runes", prompt: strings.Repeat(multi, 8000), want: strings.Repeat(multi, 8000)},
+		{
+			name:    "8001 chars rejected",
+			prompt:  strings.Repeat("a", 8001),
+			wantErr: settingsdomain.ErrInvalidArbiterPrompt,
+		},
+		{
+			name:    "8001 multibyte runes rejected",
+			prompt:  strings.Repeat(multi, 8001),
+			wantErr: settingsdomain.ErrInvalidArbiterPrompt,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := settingsdomain.NewSettings(testNow)
+			err := s.UpdateArbiterRetortPrompt(tc.prompt, later)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				require.Empty(t, s.ArbiterRetortPrompt())
+				require.True(t, s.UpdatedAt().Equal(testNow))
+				require.Empty(t, s.PullEvents())
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, s.ArbiterRetortPrompt())
+			require.True(t, s.UpdatedAt().Equal(later))
+
+			events := s.PullEvents()
+			require.Len(t, events, 1)
+			updated, ok := events[0].(settingsdomain.SettingsUpdated)
+			require.True(t, ok)
+			require.Equal(t, settingsdomain.FieldArbiterRetortPrompt, updated.Field)
+			require.True(t, updated.OccurredAt.Equal(later))
+		})
+	}
 }
 
 func TestSettingsUpdatePlaybackVolume(t *testing.T) {
@@ -202,14 +325,19 @@ func TestRestoreSettings(t *testing.T) {
 		MaxTokens:   64,
 	}
 	tests := []struct {
-		name        string
-		profile     convdomain.ModelProfile
-		volume      float64
-		voice       string
-		bargeIn     bool
-		wantVoice   string
-		wantErr     error
-		wantProfile convdomain.ModelProfile
+		name             string
+		profile          convdomain.ModelProfile
+		arbiter          engines.ProfileID
+		prompt           string
+		retortPrompt     string
+		volume           float64
+		voice            string
+		bargeIn          bool
+		wantArbiter      engines.ProfileID
+		wantPrompt       string
+		wantRetortPrompt string
+		wantErr          error
+		wantProfile      convdomain.ModelProfile
 	}{
 		{
 			name:        "valid restore",
@@ -218,6 +346,48 @@ func TestRestoreSettings(t *testing.T) {
 			voice:       "  alloy  ",
 			bargeIn:     true,
 			wantProfile: validProfile(),
+		},
+		{
+			name:        "arbiter profile and prompt restored",
+			profile:     validProfile(),
+			arbiter:     "arbiter-1",
+			prompt:      "  You are the arbiter.\nBe strict.  ",
+			volume:      1,
+			wantArbiter: "arbiter-1",
+			wantPrompt:  "You are the arbiter.\nBe strict.",
+			wantProfile: validProfile(),
+		},
+		{
+			name:        "arbiter prompt at limit restored",
+			profile:     validProfile(),
+			prompt:      strings.Repeat("я", 8000),
+			volume:      1,
+			wantPrompt:  strings.Repeat("я", 8000),
+			wantProfile: validProfile(),
+		},
+		{
+			name:             "arbiter retort prompt restored",
+			profile:          validProfile(),
+			prompt:           "Arbitrate.",
+			retortPrompt:     "  Snap back.\nStay in character.  ",
+			volume:           1,
+			wantPrompt:       "Arbitrate.",
+			wantRetortPrompt: "Snap back.\nStay in character.",
+			wantProfile:      validProfile(),
+		},
+		{
+			name:         "arbiter retort prompt too long rejected",
+			profile:      validProfile(),
+			retortPrompt: strings.Repeat("a", 8001),
+			volume:       1,
+			wantErr:      settingsdomain.ErrInvalidArbiterPrompt,
+		},
+		{
+			name:    "arbiter prompt too long rejected",
+			profile: validProfile(),
+			prompt:  strings.Repeat("a", 8001),
+			volume:  1,
+			wantErr: settingsdomain.ErrInvalidArbiterPrompt,
 		},
 		{
 			name:        "empty default model materializes default params",
@@ -284,7 +454,16 @@ func TestRestoreSettings(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			s, err := settingsdomain.RestoreSettings(
-				tc.profile, "stt-1", "tts-1", tc.volume, tc.voice, tc.bargeIn, testNow,
+				tc.profile,
+				"stt-1",
+				"tts-1",
+				tc.arbiter,
+				tc.prompt,
+				tc.retortPrompt,
+				tc.volume,
+				tc.voice,
+				tc.bargeIn,
+				testNow,
 			)
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
@@ -294,6 +473,9 @@ func TestRestoreSettings(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, engines.ProfileID("stt-1"), s.STTProfile())
 			require.Equal(t, engines.ProfileID("tts-1"), s.TTSProfile())
+			require.Equal(t, tc.wantArbiter, s.ArbiterProfile())
+			require.Equal(t, tc.wantPrompt, s.ArbiterSystemPrompt())
+			require.Equal(t, tc.wantRetortPrompt, s.ArbiterRetortPrompt())
 			require.Equal(t, tc.volume, s.PlaybackVolume())
 			require.Equal(t, strings.TrimSpace(tc.voice), s.TTSVoice())
 			require.Equal(t, tc.bargeIn, s.BargeIn())

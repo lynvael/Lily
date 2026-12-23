@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,23 +17,20 @@ import (
 
 // hookDialogue wraps a Dialogue with optional hooks.
 type hookDialogue struct {
-	base     ports.Dialogue
-	sendFn   func(ctx context.Context, conversationID, text, directive string) (ports.DialogueStream, error)
-	recordFn func(ctx context.Context, conversationID, text string) (string, error)
+	base   ports.Dialogue
+	sendFn func(ctx context.Context, conversationID string, texts []string, directive string) (ports.DialogueStream, error)
 }
 
-func (h *hookDialogue) SendMessage(ctx context.Context, conversationID, text, directive string) (ports.DialogueStream, error) {
+func (h *hookDialogue) SendMessages(
+	ctx context.Context,
+	conversationID string,
+	texts []string,
+	directive string,
+) (ports.DialogueStream, error) {
 	if h.sendFn != nil {
-		return h.sendFn(ctx, conversationID, text, directive)
+		return h.sendFn(ctx, conversationID, texts, directive)
 	}
-	return h.base.SendMessage(ctx, conversationID, text, directive)
-}
-
-func (h *hookDialogue) RecordAssistantMessage(ctx context.Context, conversationID, text string) (string, error) {
-	if h.recordFn != nil {
-		return h.recordFn(ctx, conversationID, text)
-	}
-	return h.base.RecordAssistantMessage(ctx, conversationID, text)
+	return h.base.SendMessages(ctx, conversationID, texts, directive)
 }
 
 func (h *hookDialogue) Messages(ctx context.Context, conversationID string, limit int) ([]ports.DialogueMessage, error) {
@@ -175,7 +171,7 @@ func runDeferredFailureCase(
 	arbiterEntered := make(chan struct{})
 	decideRelease := make(chan struct{})
 	var arbiterOnce sync.Once
-	env.arbiter.setDecideFn(func(ctx context.Context, _ ports.ArbiterInput) (ports.ArbiterResult, error) {
+	env.arbiter.setDecideFn(func(ctx context.Context, _ ports.ArbiterConfig, _ ports.ArbiterInput) (ports.ArbiterResult, error) {
 		arbiterOnce.Do(func() { close(arbiterEntered) })
 		select {
 		case <-decideRelease:
@@ -214,11 +210,11 @@ func runDeferredFailureCase(
 		var sent atomic.Int32
 		env.conversations = &hookDialogue{
 			base: env.dialogue,
-			sendFn: func(ctx context.Context, conversationID, text, directive string) (ports.DialogueStream, error) {
+			sendFn: func(ctx context.Context, conversationID string, texts []string, directive string) (ports.DialogueStream, error) {
 				if sent.Add(1) == 1 {
 					return replyErr, nil
 				}
-				return env.dialogue.SendMessage(ctx, conversationID, text, directive)
+				return env.dialogue.SendMessages(ctx, conversationID, texts, directive)
 			},
 		}
 	} else {
@@ -298,8 +294,6 @@ func runDeferredFailureCase(
 		env.waitListeningClean(2)
 	case domain.InterruptionRetort:
 		env.waitListeningClean(2)
-		messages := env.messages(env.convID)
-		require.True(t, hasCompletedAssistantText(messages, "Retort."), messageRolesTexts(messages))
 	}
 
 	transcripts := env.sink.transcriptsSnapshot()
@@ -316,10 +310,16 @@ func runDeferredFailureCase(
 		ttsTexts = append(ttsTexts, req.Text)
 	}
 	require.Contains(t, ttsTexts, "Long answer.")
-	if wantDecision == domain.InterruptionRetort {
-		require.Contains(t, ttsTexts, "Retort.")
-	}
 	require.Contains(t, ttsTexts, "After.")
+	reqs := env.dialogue.requestSnapshot()
+	require.NotEmpty(t, reqs)
+	last := reqs[len(reqs)-1]
+	require.Equal(t, []string{"phrase"}, last.Texts)
+	if wantDecision == domain.InterruptionRetort {
+		require.Equal(t, ports.RetortPrompt, last.Directive)
+	} else {
+		require.Empty(t, last.Directive)
+	}
 	require.LessOrEqual(t, env.output.maxOpen(), 1, "playback streams must not overlap")
 }
 
@@ -327,26 +327,28 @@ func TestBargeInInRetortGapIsIgnored(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "wait").fn)
-	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterInput) (ports.ArbiterResult, error) {
-		return ports.ArbiterResult{Decision: ports.ArbiterRetort, Retort: "Retort!"}, nil
+	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
+		return ports.ArbiterResult{Decision: ports.ArbiterRetort}, nil
 	})
 	releaseOld := make(chan struct{})
 	env.dialogue.addBlockingReply(releaseOld, "Long answer.")
 	env.dialogue.addReply("After.")
 
-	recordEntered := make(chan struct{})
-	recordRelease := make(chan struct{})
-	var recordOnce sync.Once
+	retortSendEntered := make(chan struct{})
+	retortSendRelease := make(chan struct{})
+	var sendOnce sync.Once
 	env.conversations = &hookDialogue{
 		base: env.dialogue,
-		recordFn: func(ctx context.Context, id, text string) (string, error) {
-			recordOnce.Do(func() { close(recordEntered) })
-			select {
-			case <-recordRelease:
-			case <-ctx.Done():
-				return "", ctx.Err()
+		sendFn: func(ctx context.Context, conversationID string, texts []string, directive string) (ports.DialogueStream, error) {
+			if directive == ports.RetortPrompt {
+				sendOnce.Do(func() { close(retortSendEntered) })
+				select {
+				case <-retortSendRelease:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
 			}
-			return env.dialogue.RecordAssistantMessage(ctx, id, text)
+			return env.dialogue.SendMessages(ctx, conversationID, texts, directive)
 		},
 	}
 
@@ -359,14 +361,16 @@ func TestBargeInInRetortGapIsIgnored(t *testing.T) {
 
 	env.feedSegment(8)
 	env.waitInterruptions(1)
-	<-recordEntered
-	require.Equal(t, domain.VoiceSpeaking, env.svc.GetVoiceStatus().State)
+	<-retortSendEntered
+	require.Equal(t, domain.VoiceThinking, env.svc.GetVoiceStatus().State)
 	require.Equal(t, 2, len(env.sttFactory.requestsSnapshot()))
 
-	// Speech in the gap between the retort decision and retort playback must
+	// Speech in the gap between the retort decision and the new reply must
 	// not start a barge-in capture.
 	markGap := env.stateMark()
-	env.feedSegment(8)
+	for range 12 {
+		require.True(t, env.pushRawFrame())
+	}
 	time.Sleep(20 * time.Millisecond)
 	states := env.stateNamesAfter(markGap)
 	require.False(t, containsState(states, domain.VoiceCapturing), states)
@@ -375,12 +379,15 @@ func TestBargeInInRetortGapIsIgnored(t *testing.T) {
 	require.Equal(t, 2, len(env.sttFactory.requestsSnapshot()))
 	require.Equal(t, 1, len(env.sink.interruptionsSnapshot()))
 
-	close(recordRelease)
+	close(retortSendRelease)
 	env.waitListeningClean(2)
 	messages := env.messages(env.convID)
-	require.True(t, hasCompletedAssistantText(messages, "Retort!"), messageRolesTexts(messages))
 	require.True(t, hasCompletedAssistantText(messages, "After."), messageRolesTexts(messages))
 	require.True(t, hasMessageText(messages, roleUser, "wait"), messageRolesTexts(messages))
+	reqs := env.dialogue.requestSnapshot()
+	require.Len(t, reqs, 2)
+	require.Equal(t, []string{"wait"}, reqs[1].Texts)
+	require.Equal(t, ports.RetortPrompt, reqs[1].Directive)
 }
 
 func TestStopGateDrainsReturnedStream(t *testing.T) {
@@ -392,7 +399,7 @@ func TestStopGateDrainsReturnedStream(t *testing.T) {
 	sendRelease := make(chan struct{})
 	env.conversations = &hookDialogue{
 		base: env.dialogue,
-		sendFn: func(context.Context, string, string, string) (ports.DialogueStream, error) {
+		sendFn: func(context.Context, string, []string, string) (ports.DialogueStream, error) {
 			sendOnce.Do(func() { close(sendEntered) })
 			<-sendRelease
 			lockHeld.Store(true)
@@ -493,7 +500,7 @@ func TestEventsAfterReplyTerminalAreIgnored(t *testing.T) {
 	var sent atomic.Int32
 	env.conversations = &hookDialogue{
 		base: env.dialogue,
-		sendFn: func(context.Context, string, string, string) (ports.DialogueStream, error) {
+		sendFn: func(context.Context, string, []string, string) (ports.DialogueStream, error) {
 			sent.Add(1)
 			return stream, nil
 		},
@@ -582,7 +589,7 @@ func TestConversationSwitchDuringBargeInArbitrating(t *testing.T) {
 	arbiterEntered := make(chan struct{})
 	decideRelease := make(chan struct{})
 	var arbiterOnce sync.Once
-	env.arbiter.setDecideFn(func(ctx context.Context, _ ports.ArbiterInput) (ports.ArbiterResult, error) {
+	env.arbiter.setDecideFn(func(ctx context.Context, _ ports.ArbiterConfig, _ ports.ArbiterInput) (ports.ArbiterResult, error) {
 		arbiterOnce.Do(func() { close(arbiterEntered) })
 		select {
 		case <-decideRelease:
@@ -634,32 +641,26 @@ func TestDisableMicDuringRetortPlayback(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "queued").fn)
-	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterInput) (ports.ArbiterResult, error) {
-		return ports.ArbiterResult{Decision: ports.ArbiterRetort, Retort: "Retort!"}, nil
+	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
+		return ports.ArbiterResult{Decision: ports.ArbiterRetort}, nil
 	})
-	retortStarted := make(chan struct{})
-	retortRelease := make(chan struct{})
-	var synthMu sync.Mutex
-	synthCalls := 0
+	replyStarted := make(chan struct{})
+	replyRelease := make(chan struct{})
+	var replyOnce sync.Once
 	env.ttsFactory.setSynthFn(func(ctx context.Context, req ports.SynthesizeRequest) (ports.AudioClip, error) {
-		synthMu.Lock()
-		synthCalls++
-		call := synthCalls
-		synthMu.Unlock()
-		if req.Text == "Retort!" {
-			close(retortStarted)
+		if req.Text == "Retort reply." {
+			replyOnce.Do(func() { close(replyStarted) })
 			select {
-			case <-retortRelease:
+			case <-replyRelease:
 			case <-ctx.Done():
 				return ports.AudioClip{}, ctx.Err()
 			}
 		}
-		_ = call
 		return ports.AudioClip{Samples: []float32{0.25, -0.25}, SampleRate: 24000, Channels: 1}, nil
 	})
 	releaseOld := make(chan struct{})
 	env.dialogue.addBlockingReply(releaseOld, "Long answer.")
-	env.dialogue.addReply("Should not be sent.")
+	env.dialogue.addReply("Retort reply.")
 	env.start(WithArbiter(env.arbiter))
 	env.enableMic()
 	mark := env.stateMark()
@@ -669,37 +670,47 @@ func TestDisableMicDuringRetortPlayback(t *testing.T) {
 
 	env.feedSegment(8)
 	env.waitInterruptions(1)
-	<-retortStarted
+	<-replyStarted
+	env.waitFor("speaking retort reply", func() bool {
+		ev, ok := env.sink.lastState()
+		return ok && ev.State == domain.VoiceSpeaking
+	})
 	env.disableMic()
 	env.waitFor("speaking mic off during retort", func() bool {
 		ev, ok := env.sink.lastState()
 		return ok && ev.State == domain.VoiceSpeaking && !ev.MicEnabled
 	})
-	close(retortRelease)
-	env.waitFor("retort finishes to idle", func() bool {
+	close(replyRelease)
+	env.waitFor("retort reply finishes to idle", func() bool {
 		ev, ok := env.sink.lastState()
 		return ok && ev.State == domain.VoiceIdle && !ev.MicEnabled && ev.Error == ""
 	})
 	time.Sleep(20 * time.Millisecond)
-	require.Len(t, env.dialogue.requestSnapshot(), 1, "queued phrase must be cleared by DisableMic")
-	require.Len(t, env.sink.transcriptsSnapshot(), 1)
+	reqs := env.dialogue.requestSnapshot()
+	require.Len(t, reqs, 2)
+	require.Equal(t, []string{"queued"}, reqs[1].Texts)
+	require.Equal(t, ports.RetortPrompt, reqs[1].Directive)
+	require.Len(t, env.sink.transcriptsSnapshot(), 2)
 	messages := env.messages(env.convID)
-	require.True(t, hasCompletedAssistantText(messages, "Retort!"), messageRolesTexts(messages))
+	require.True(t, hasCompletedAssistantText(messages, "Retort reply."), messageRolesTexts(messages))
+	require.True(t, hasMessageText(messages, roleUser, "queued"), messageRolesTexts(messages))
 }
 
-func TestRecordRetortError(t *testing.T) {
+func TestRetortBatchSendFailure(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "queued").fn)
-	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterInput) (ports.ArbiterResult, error) {
-		return ports.ArbiterResult{Decision: ports.ArbiterRetort, Retort: "Retort!"}, nil
+	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
+		return ports.ArbiterResult{Decision: ports.ArbiterRetort}, nil
 	})
 	env.dialogue.addBlockingReply(make(chan struct{}), "Long answer.")
-	env.dialogue.addReply("After.")
 	env.conversations = &hookDialogue{
 		base: env.dialogue,
-		recordFn: func(context.Context, string, string) (string, error) {
-			return "", errors.New("record failed")
+		sendFn: func(ctx context.Context, conversationID string, texts []string, directive string) (ports.DialogueStream, error) {
+			if directive == ports.RetortPrompt {
+				return nil, errors.New("send failed")
+			}
+			return env.dialogue.SendMessages(ctx, conversationID, texts, directive)
 		},
 	}
 	env.start(WithArbiter(env.arbiter))
@@ -711,20 +722,11 @@ func TestRecordRetortError(t *testing.T) {
 
 	env.feedSegment(8)
 	env.waitInterruptions(1)
-	env.waitFor("record retort error reported", func() bool {
-		for _, ev := range env.statesAfter(mark) {
-			if ev.Error == "failed to record retort" {
-				return true
-			}
-		}
-		return false
-	})
-	env.waitListeningClean(2)
+	env.waitStateError(domain.VoiceListening, "failed to send message")
 	messages := env.messages(env.convID)
-	require.False(t, hasCompletedAssistantText(messages, "Retort!"), messageRolesTexts(messages))
-	require.True(t, hasMessageText(messages, roleUser, "queued"), messageRolesTexts(messages))
-	require.True(t, hasCompletedAssistantText(messages, "After."), messageRolesTexts(messages))
-	require.True(t, strings.Contains(messages[0].Text, "hello"))
+	require.False(t, hasCompletedAssistantText(messages, "After."), messageRolesTexts(messages))
+	require.False(t, hasMessageText(messages, roleUser, "queued"), messageRolesTexts(messages))
+	require.Len(t, env.sink.transcriptsSnapshot(), 1)
 }
 
 type panicOnceSink struct {
@@ -786,7 +788,7 @@ func TestPlaybackFailureDuringBargeInDoesNotReopenPlayback(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "phrase").fn)
-	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterInput) (ports.ArbiterResult, error) {
+	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
 		return ports.ArbiterResult{Decision: ports.ArbiterContinue}, nil
 	})
 	var synthMu sync.Mutex

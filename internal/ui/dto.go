@@ -68,31 +68,90 @@ type ModelProfile struct {
 	Params       GenerationParams `json:"params"`
 }
 
-// LLMProfile DTO: a configured LLM profile without secrets.
-type LLMProfile struct {
-	ID       string `json:"id"`
-	Model    string `json:"model"`
-	Endpoint string `json:"endpoint"`
-}
-
-// AudioProfile DTO: a configured STT/TTS profile without secrets.
-type AudioProfile struct {
-	ID       string `json:"id"`
-	Model    string `json:"model"`
-	Endpoint string `json:"endpoint"`
-}
-
 // Settings DTO returned by GetSettings.
 type Settings struct {
-	DefaultModel   ModelProfile   `json:"defaultModel"`
-	STTProfile     string         `json:"sttProfile"`
-	TTSProfile     string         `json:"ttsProfile"`
-	PlaybackVolume float64        `json:"playbackVolume"`
-	TTSVoice       string         `json:"ttsVoice"`
-	BargeIn        bool           `json:"bargeIn"`
-	LLMProfiles    []LLMProfile   `json:"llmProfiles"`
-	STTProfiles    []AudioProfile `json:"sttProfiles"`
-	TTSProfiles    []AudioProfile `json:"ttsProfiles"`
+	DefaultModel               ModelProfile `json:"defaultModel"`
+	STTProfile                 string       `json:"sttProfile"`
+	TTSProfile                 string       `json:"ttsProfile"`
+	ArbiterProfileID           string       `json:"arbiterProfileId"`
+	ArbiterSystemPrompt        string       `json:"arbiterSystemPrompt"`
+	ArbiterDefaultPrompt       string       `json:"arbiterDefaultPrompt"`
+	ArbiterRetortPrompt        string       `json:"arbiterRetortPrompt"`
+	ArbiterRetortDefaultPrompt string       `json:"arbiterRetortDefaultPrompt"`
+	PlaybackVolume             float64      `json:"playbackVolume"`
+	TTSVoice                   string       `json:"ttsVoice"`
+	BargeIn                    bool         `json:"bargeIn"`
+}
+
+// ProfilesSnapshot is the profile catalog plus all registered engines.
+type ProfilesSnapshot struct {
+	Profiles []EngineProfile    `json:"profiles"`
+	Engines  []EngineDescriptor `json:"engines"`
+}
+
+// EngineProfile is a configured engine profile with derived secret metadata
+// (never the secret value).
+type EngineProfile struct {
+	ID               string         `json:"id"`
+	Type             string         `json:"type"`
+	Engine           string         `json:"engine"`
+	Endpoint         string         `json:"endpoint"`
+	Model            string         `json:"model"`
+	SecretRef        string         `json:"secretRef"`
+	HasSecret        bool           `json:"hasSecret"`
+	SecretSource     string         `json:"secretSource"`
+	KeyringStored    bool           `json:"keyringStored"`
+	KeyringAvailable bool           `json:"keyringAvailable"`
+	Params           map[string]any `json:"params"`
+}
+
+// ProfileInput is the create/update profile request without derived fields.
+type ProfileInput struct {
+	ID        string         `json:"id"`
+	Type      string         `json:"type"`
+	Engine    string         `json:"engine"`
+	Endpoint  string         `json:"endpoint"`
+	Model     string         `json:"model"`
+	SecretRef string         `json:"secretRef"`
+	Params    map[string]any `json:"params"`
+}
+
+// EngineDescriptor describes a registered engine and its parameter schema.
+type EngineDescriptor struct {
+	ID          string      `json:"id"`
+	Type        string      `json:"type"`
+	DisplayName string      `json:"displayName"`
+	Description string      `json:"description"`
+	Params      []ParamSpec `json:"params"`
+}
+
+// ParamSpec is the schema of one engine-specific profile parameter.
+type ParamSpec struct {
+	Key      string        `json:"key"`
+	Label    string        `json:"label"`
+	Help     string        `json:"help"`
+	Kind     string        `json:"kind"`
+	Required bool          `json:"required"`
+	Default  any           `json:"default,omitempty"`
+	Enum     []ParamOption `json:"enum,omitempty"`
+	Min      *float64      `json:"min,omitempty"`
+	Max      *float64      `json:"max,omitempty"`
+	Step     *float64      `json:"step,omitempty"`
+}
+
+// ParamOption is one allowed value of an enum parameter.
+type ParamOption struct {
+	Value string `json:"value"`
+	Label string `json:"label"`
+}
+
+// SecretStatus describes a secret reference without exposing its value.
+type SecretStatus struct {
+	Ref              string `json:"ref"`
+	HasSecret        bool   `json:"hasSecret"`
+	Source           string `json:"source"`
+	KeyringStored    bool   `json:"keyringStored"`
+	KeyringAvailable bool   `json:"keyringAvailable"`
 }
 
 // UpdateParams is the input side of UpdateDefaultModel. A null or omitted
