@@ -196,3 +196,48 @@ func TestLoadEnvFileUnknownKeysIgnored(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "envfile.db", cfg.DBPath)
 }
+
+func TestLoadArbiterProfileID(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		want    engines.ProfileID
+		wantErr string
+	}{
+		{
+			name:    "absent is empty",
+			content: `{"engines": {"llm": []}}`,
+		},
+		{
+			name:    "empty is empty",
+			content: `{"engines": {"llm": []}, "arbiterProfileId": ""}`,
+		},
+		{
+			name:    "references existing llm profile",
+			content: `{"engines": {"llm": [{"id": "fast", "engine": "openai", "type": "llm"}]}, "arbiterProfileId": "fast"}`,
+			want:    "fast",
+		},
+		{
+			name:    "unknown profile is an error",
+			content: `{"engines": {"llm": [{"id": "main", "engine": "openai", "type": "llm"}]}, "arbiterProfileId": "fast"}`,
+			wantErr: "unknown llm profile",
+		},
+		{
+			name:    "invalid type is an error",
+			content: `{"engines": {"llm": []}, "arbiterProfileId": ["fast"]}`,
+			wantErr: "unmarshal",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := load(writeConfig(t, tc.content), "", nil)
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				require.Contains(t, err.Error(), tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, cfg.ArbiterProfileID)
+		})
+	}
+}

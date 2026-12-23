@@ -265,11 +265,15 @@ func TestChatServiceConversationCRUD(t *testing.T) {
 }
 
 type fakeSettingsBackend struct {
-	settings settingsdomain.Settings
-	updated  []domain.ModelProfile
-	stt      []engines.ProfileID
-	tts      []engines.ProfileID
-	err      error
+	settings  settingsdomain.Settings
+	updated   []domain.ModelProfile
+	stt       []engines.ProfileID
+	tts       []engines.ProfileID
+	volumes   []float64
+	voices    []string
+	bargeIns  []bool
+	err       error
+	updateErr error
 }
 
 func (f *fakeSettingsBackend) Get(_ context.Context) (settingsdomain.Settings, error) {
@@ -280,20 +284,50 @@ func (f *fakeSettingsBackend) Get(_ context.Context) (settingsdomain.Settings, e
 }
 
 func (f *fakeSettingsBackend) UpdateDefaultModel(_ context.Context, p domain.ModelProfile) error {
-	if f.err != nil {
-		return f.err
+	if f.updateErr != nil {
+		return f.updateErr
 	}
 	f.updated = append(f.updated, p)
 	return nil
 }
 
 func (f *fakeSettingsBackend) SelectSTTProfile(_ context.Context, id engines.ProfileID) error {
+	if f.updateErr != nil {
+		return f.updateErr
+	}
 	f.stt = append(f.stt, id)
 	return nil
 }
 
 func (f *fakeSettingsBackend) SelectTTSProfile(_ context.Context, id engines.ProfileID) error {
+	if f.updateErr != nil {
+		return f.updateErr
+	}
 	f.tts = append(f.tts, id)
+	return nil
+}
+
+func (f *fakeSettingsBackend) UpdatePlaybackVolume(_ context.Context, volume float64) error {
+	if f.updateErr != nil {
+		return f.updateErr
+	}
+	f.volumes = append(f.volumes, volume)
+	return nil
+}
+
+func (f *fakeSettingsBackend) UpdateTTSVoice(_ context.Context, voice string) error {
+	if f.updateErr != nil {
+		return f.updateErr
+	}
+	f.voices = append(f.voices, voice)
+	return nil
+}
+
+func (f *fakeSettingsBackend) UpdateBargeIn(_ context.Context, enabled bool) error {
+	if f.updateErr != nil {
+		return f.updateErr
+	}
+	f.bargeIns = append(f.bargeIns, enabled)
 	return nil
 }
 
@@ -311,21 +345,32 @@ func TestSettingsServiceGetSettings(t *testing.T) {
 		},
 		"stt-1",
 		"tts-1",
-		1,
-		"",
-		false,
+		0.6,
+		"alloy",
+		true,
 		now,
 	)
 	require.NoError(t, err)
 
 	backend := &fakeSettingsBackend{settings: stored}
-	source := func(_ context.Context) ([]engines.Profile, error) {
-		return []engines.Profile{
-			{ID: "openai-main", Engine: "openai", Type: engines.EngineLLM, Endpoint: "https://api.example.com", Model: "gpt-x"},
-			{ID: "stt-1", Engine: "openai", Type: engines.EngineSTT},
-		}, nil
+	profileSource := func(profiles ...engines.Profile) func(context.Context) ([]engines.Profile, error) {
+		return func(context.Context) ([]engines.Profile, error) { return profiles, nil }
 	}
-	svc := ui.NewSettingsService(backend, source)
+	svc := ui.NewSettingsService(
+		backend,
+		profileSource(
+			engines.Profile{ID: "openai-main", Engine: "openai", Type: engines.EngineLLM, Endpoint: "https://api.example.com", Model: "gpt-x", SecretRef: "OPENAI_API_KEY"},
+			engines.Profile{ID: "not-llm", Engine: "openai", Type: engines.EngineSTT, Endpoint: "https://stt.example.com"},
+		),
+		ui.WithSTTProfileSource(profileSource(
+			engines.Profile{ID: "stt-1", Engine: "openai", Type: engines.EngineSTT, Endpoint: "https://stt.example.com", Model: "whisper", SecretRef: "STT_KEY"},
+			engines.Profile{ID: "not-stt", Engine: "openai", Type: engines.EngineTTS},
+		)),
+		ui.WithTTSProfileSource(profileSource(
+			engines.Profile{ID: "tts-1", Engine: "omnivoice", Type: engines.EngineTTS, Endpoint: "http://localhost:8080", Model: "voice-model"},
+			engines.Profile{ID: "not-tts", Engine: "openai", Type: engines.EngineLLM},
+		)),
+	)
 
 	settings, err := svc.GetSettings()
 	require.NoError(t, err)
@@ -333,9 +378,180 @@ func TestSettingsServiceGetSettings(t *testing.T) {
 	require.Equal(t, "You are Lily.", settings.DefaultModel.SystemPrompt)
 	require.Equal(t, "stt-1", settings.STTProfile)
 	require.Equal(t, "tts-1", settings.TTSProfile)
-	require.Len(t, settings.LLMProfiles, 1)
-	require.Equal(t, "openai-main", settings.LLMProfiles[0].ID)
-	require.Equal(t, "gpt-x", settings.LLMProfiles[0].Model)
+	require.Equal(t, 0.6, settings.PlaybackVolume)
+	require.Equal(t, "alloy", settings.TTSVoice)
+	require.True(t, settings.BargeIn)
+	require.Equal(t, []ui.LLMProfile{{ID: "openai-main", Model: "gpt-x", Endpoint: "https://api.example.com"}}, settings.LLMProfiles)
+	require.Equal(t, []ui.AudioProfile{{ID: "stt-1", Model: "whisper", Endpoint: "https://stt.example.com"}}, settings.STTProfiles)
+	require.Equal(t, []ui.AudioProfile{{ID: "tts-1", Model: "voice-model", Endpoint: "http://localhost:8080"}}, settings.TTSProfiles)
+
+	payload, err := json.Marshal(settings)
+	require.NoError(t, err)
+	require.NotContains(t, string(payload), "secret")
+	require.NotContains(t, string(payload), "OPENAI_API_KEY")
+	require.NotContains(t, string(payload), "STT_KEY")
+	require.JSONEq(t, `{
+		"defaultModel":{"llmProfileId":"openai-main","systemPrompt":"You are Lily.","params":{"temperature":0.7,"topP":1,"topK":0,"maxTokens":2048,"presencePenalty":0,"frequencyPenalty":0,"stop":null,"seed":null}},
+		"sttProfile":"stt-1",
+		"ttsProfile":"tts-1",
+		"playbackVolume":0.6,
+		"ttsVoice":"alloy",
+		"bargeIn":true,
+		"llmProfiles":[{"id":"openai-main","model":"gpt-x","endpoint":"https://api.example.com"}],
+		"sttProfiles":[{"id":"stt-1","model":"whisper","endpoint":"https://stt.example.com"}],
+		"ttsProfiles":[{"id":"tts-1","model":"voice-model","endpoint":"http://localhost:8080"}]
+	}`, string(payload))
+}
+
+func TestSettingsServiceGetSettingsEmptyLists(t *testing.T) {
+	backend := &fakeSettingsBackend{settings: settingsdomain.NewSettings(time.Now())}
+	svc := ui.NewSettingsService(backend, nil)
+
+	settings, err := svc.GetSettings()
+	require.NoError(t, err)
+	require.NotNil(t, settings.LLMProfiles)
+	require.NotNil(t, settings.STTProfiles)
+	require.NotNil(t, settings.TTSProfiles)
+	require.Empty(t, settings.LLMProfiles)
+	require.Empty(t, settings.STTProfiles)
+	require.Empty(t, settings.TTSProfiles)
+	require.Equal(t, 1.0, settings.PlaybackVolume)
+	require.Empty(t, settings.TTSVoice)
+	require.False(t, settings.BargeIn)
+
+	payload, err := json.Marshal(settings)
+	require.NoError(t, err)
+	require.JSONEq(t, `{
+		"defaultModel":{"llmProfileId":"","systemPrompt":"","params":{"temperature":0,"topP":0,"topK":0,"maxTokens":0,"presencePenalty":0,"frequencyPenalty":0,"stop":null,"seed":null}},
+		"sttProfile":"",
+		"ttsProfile":"",
+		"playbackVolume":1,
+		"ttsVoice":"",
+		"bargeIn":false,
+		"llmProfiles":[],
+		"sttProfiles":[],
+		"ttsProfiles":[]
+	}`, string(payload))
+}
+
+func TestSettingsServiceGetSettingsErrors(t *testing.T) {
+	boom := errors.New("boom")
+	sourceErr := func(context.Context) ([]engines.Profile, error) { return nil, boom }
+	restored, err := settingsdomain.RestoreSettings(domain.ModelProfile{}, "", "", 1, "", false, time.Now())
+	require.NoError(t, err)
+
+	tests := []struct {
+		name    string
+		backend *fakeSettingsBackend
+		llm     ui.LLMProfileSource
+		stt     ui.AudioProfileSource
+		tts     ui.AudioProfileSource
+		wantErr string
+	}{
+		{
+			name:    "settings get error",
+			backend: &fakeSettingsBackend{err: boom},
+			wantErr: "ui: get settings: boom",
+		},
+		{
+			name:    "llm source error",
+			backend: &fakeSettingsBackend{settings: restored},
+			llm:     sourceErr,
+			wantErr: "ui: list llm profiles: boom",
+		},
+		{
+			name:    "stt source error",
+			backend: &fakeSettingsBackend{settings: restored},
+			stt:     sourceErr,
+			wantErr: "ui: list stt profiles: boom",
+		},
+		{
+			name:    "tts source error",
+			backend: &fakeSettingsBackend{settings: restored},
+			tts:     sourceErr,
+			wantErr: "ui: list tts profiles: boom",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := ui.NewSettingsService(
+				tc.backend,
+				tc.llm,
+				ui.WithSTTProfileSource(tc.stt),
+				ui.WithTTSProfileSource(tc.tts),
+			)
+			_, err := svc.GetSettings()
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tc.wantErr)
+		})
+	}
+}
+
+func TestSettingsServiceUpdateVoiceSettings(t *testing.T) {
+	boom := errors.New("save failed")
+
+	tests := []struct {
+		name      string
+		updateErr error
+		call      func(svc *ui.SettingsService) error
+		check     func(t *testing.T, backend *fakeSettingsBackend)
+		wantErr   string
+	}{
+		{
+			name: "playback volume",
+			call: func(svc *ui.SettingsService) error { return svc.UpdatePlaybackVolume(0.35) },
+			check: func(t *testing.T, backend *fakeSettingsBackend) {
+				require.Equal(t, []float64{0.35}, backend.volumes)
+			},
+		},
+		{
+			name: "tts voice",
+			call: func(svc *ui.SettingsService) error { return svc.UpdateTTSVoice("mita") },
+			check: func(t *testing.T, backend *fakeSettingsBackend) {
+				require.Equal(t, []string{"mita"}, backend.voices)
+			},
+		},
+		{
+			name: "barge in",
+			call: func(svc *ui.SettingsService) error { return svc.UpdateBargeIn(true) },
+			check: func(t *testing.T, backend *fakeSettingsBackend) {
+				require.Equal(t, []bool{true}, backend.bargeIns)
+			},
+		},
+		{
+			name:      "playback volume error",
+			updateErr: boom,
+			call:      func(svc *ui.SettingsService) error { return svc.UpdatePlaybackVolume(0.5) },
+			wantErr:   "ui: update playback volume: save failed",
+		},
+		{
+			name:      "tts voice error",
+			updateErr: boom,
+			call:      func(svc *ui.SettingsService) error { return svc.UpdateTTSVoice("mita") },
+			wantErr:   "ui: update tts voice: save failed",
+		},
+		{
+			name:      "barge in error",
+			updateErr: boom,
+			call:      func(svc *ui.SettingsService) error { return svc.UpdateBargeIn(true) },
+			wantErr:   "ui: update barge in: save failed",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &fakeSettingsBackend{updateErr: tc.updateErr}
+			svc := ui.NewSettingsService(backend, nil)
+
+			err := tc.call(svc)
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				require.Contains(t, err.Error(), tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			tc.check(t, backend)
+		})
+	}
 }
 
 func TestSettingsServiceUpdateDefaultModel(t *testing.T) {
@@ -447,4 +663,10 @@ func TestSettingsServiceSelectAudioProfiles(t *testing.T) {
 	require.NoError(t, svc.SelectTTSProfile(""))
 	require.Equal(t, []engines.ProfileID{"stt-1"}, backend.stt)
 	require.Equal(t, []engines.ProfileID{""}, backend.tts)
+
+	boom := errors.New("boom")
+	backend = &fakeSettingsBackend{updateErr: boom}
+	svc = ui.NewSettingsService(backend, nil)
+	require.ErrorContains(t, svc.SelectSTTProfile("stt-1"), "ui: select stt profile: boom")
+	require.ErrorContains(t, svc.SelectTTSProfile("tts-1"), "ui: select tts profile: boom")
 }

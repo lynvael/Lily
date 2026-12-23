@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
@@ -58,6 +59,16 @@ func Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	buildDeps := engines.BuildDeps{
+		HTTPClient: &http.Client{},
+		Logger:     logger,
+		Secrets:    resolver,
+	}
+	chatFactory := &registryChatFactory{
+		registry: llmRegistry,
+		profiles: cfg.LLM,
+		deps:     buildDeps,
+	}
 
 	configDir, err := config.DefaultConfigDir()
 	if err != nil {
@@ -71,22 +82,37 @@ func Run(ctx context.Context) error {
 
 	chatSvc := conversationapp.NewService(
 		convRepo,
-		&registryChatFactory{
-			registry: llmRegistry,
-			profiles: cfg.LLM,
-			deps: engines.BuildDeps{
-				HTTPClient: &http.Client{},
-				Logger:     logger,
-				Secrets:    resolver,
-			},
-		},
+		chatFactory,
 		&settingsProfileProvider{settings: settingsSvc},
 		conversationapp.WithLogger(logger),
 	)
 
 	emitter := &appEmitter{}
+	voiceBackend, closeVoice := newVoiceBackend(ctx, voiceDependencies{
+		cfg:           cfg,
+		logger:        logger,
+		buildDeps:     buildDeps,
+		chatModels:    chatFactory,
+		settings:      settingsSvc,
+		conversations: chatSvc,
+		emitter:       emitter,
+	})
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := closeVoice(shutdownCtx); err != nil {
+			logger.Warn("bootstrap: close voice", "error", err)
+		}
+	}()
+
 	chatService := ui.NewChatService(chatSvc, emitter)
-	settingsService := ui.NewSettingsService(settingsSvc, llmProfileSource(cfg))
+	settingsService := ui.NewSettingsService(
+		settingsSvc,
+		llmProfileSource(cfg),
+		ui.WithSTTProfileSource(audioProfileSource(cfg, engines.EngineSTT)),
+		ui.WithTTSProfileSource(audioProfileSource(cfg, engines.EngineTTS)),
+	)
+	voiceService := ui.NewVoiceService(voiceBackend)
 
 	registerEvents()
 
@@ -96,12 +122,18 @@ func Run(ctx context.Context) error {
 		Services: []application.Service{
 			application.NewService(chatService),
 			application.NewService(settingsService),
+			application.NewService(voiceService),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(lily.Assets),
 		},
 		Logger: logger,
 		OnShutdown: func() {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := closeVoice(shutdownCtx); err != nil {
+				logger.Warn("bootstrap: close voice", "error", err)
+			}
 			_ = db.Close()
 		},
 	})
@@ -131,6 +163,9 @@ func registerEvents() {
 	application.RegisterEvent[ui.ReplyFailedPayload](ui.EventReplyFailed)
 	application.RegisterEvent[ui.ReplyCancelledPayload](ui.EventReplyCancelled)
 	application.RegisterEvent[ui.ConversationCreatedPayload](ui.EventConversationCreated)
+	application.RegisterEvent[ui.VoiceStatePayload](ui.EventVoiceState)
+	application.RegisterEvent[ui.VoiceTranscriptPayload](ui.EventVoiceTranscript)
+	application.RegisterEvent[ui.VoiceInterruptionPayload](ui.EventVoiceInterruption)
 }
 
 // registryChatFactory builds chat models from the engine registry by profile ID.
@@ -197,6 +232,12 @@ func profileLookup(cfg *config.Config) settingsapp.ProfileLookup {
 func llmProfileSource(cfg *config.Config) ui.LLMProfileSource {
 	return func(_ context.Context) ([]engines.Profile, error) {
 		return cfg.LLM, nil
+	}
+}
+
+func audioProfileSource(cfg *config.Config, kind engines.EngineType) ui.AudioProfileSource {
+	return func(_ context.Context) ([]engines.Profile, error) {
+		return profilesFor(cfg, kind), nil
 	}
 }
 

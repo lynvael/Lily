@@ -25,16 +25,18 @@ const (
 
 // Config is the loaded application configuration.
 type Config struct {
-	LLM      []engines.Profile
-	STT      []engines.Profile
-	TTS      []engines.Profile
-	DBPath   string
-	LogLevel string
+	LLM              []engines.Profile
+	STT              []engines.Profile
+	TTS              []engines.Profile
+	DBPath           string
+	LogLevel         string
+	ArbiterProfileID engines.ProfileID
 }
 
 type scalarConfig struct {
-	DBPath   string `mapstructure:"dbPath"`
-	LogLevel string `mapstructure:"logLevel"`
+	DBPath           string            `mapstructure:"dbPath"`
+	LogLevel         string            `mapstructure:"logLevel"`
+	ArbiterProfileID engines.ProfileID `mapstructure:"arbiterProfileId"`
 }
 
 // DefaultConfigDir returns the per-user Lily config directory
@@ -128,11 +130,12 @@ func load(cfgPath, envFile string, environ []string) (*Config, error) {
 	}
 
 	cfg := &Config{
-		LLM:      []engines.Profile{},
-		STT:      []engines.Profile{},
-		TTS:      []engines.Profile{},
-		DBPath:   scalars.DBPath,
-		LogLevel: scalars.LogLevel,
+		LLM:              []engines.Profile{},
+		STT:              []engines.Profile{},
+		TTS:              []engines.Profile{},
+		DBPath:           scalars.DBPath,
+		LogLevel:         scalars.LogLevel,
+		ArbiterProfileID: scalars.ArbiterProfileID,
 	}
 	for _, section := range []struct {
 		key    string
@@ -150,6 +153,10 @@ func load(cfgPath, envFile string, environ []string) (*Config, error) {
 		*section.target = profiles
 	}
 
+	if cfg.ArbiterProfileID != "" && !hasLLMProfile(cfg.LLM, cfg.ArbiterProfileID) {
+		return nil, fmt.Errorf("config: arbiterProfileId %q: unknown llm profile", cfg.ArbiterProfileID)
+	}
+
 	if cfg.DBPath == "" {
 		dir, err := DefaultConfigDir()
 		if err != nil {
@@ -158,6 +165,15 @@ func load(cfgPath, envFile string, environ []string) (*Config, error) {
 		cfg.DBPath = filepath.Join(dir, "lily.db")
 	}
 	return cfg, nil
+}
+
+func hasLLMProfile(profiles []engines.Profile, id engines.ProfileID) bool {
+	for _, p := range profiles {
+		if p.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // loadProfiles extracts an engine section through a JSON round-trip so that

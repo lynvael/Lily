@@ -5,13 +5,16 @@ package ui
 
 import "time"
 
-// Wails event names for reply streaming and app tool side effects.
+// Wails event names for reply streaming, app tool side effects and voice.
 const (
 	EventReplyDelta          = "reply.delta"
 	EventReplyDone           = "reply.done"
 	EventReplyFailed         = "reply.failed"
 	EventReplyCancelled      = "reply.cancelled"
 	EventConversationCreated = "conversation.created"
+	EventVoiceState          = "voice.state"
+	EventVoiceTranscript     = "voice.transcript"
+	EventVoiceInterruption   = "voice.interruption"
 )
 
 // EventEmitter publishes UI events; in production it is backed by
@@ -72,12 +75,24 @@ type LLMProfile struct {
 	Endpoint string `json:"endpoint"`
 }
 
+// AudioProfile DTO: a configured STT/TTS profile without secrets.
+type AudioProfile struct {
+	ID       string `json:"id"`
+	Model    string `json:"model"`
+	Endpoint string `json:"endpoint"`
+}
+
 // Settings DTO returned by GetSettings.
 type Settings struct {
-	DefaultModel ModelProfile `json:"defaultModel"`
-	STTProfile   string       `json:"sttProfile"`
-	TTSProfile   string       `json:"ttsProfile"`
-	LLMProfiles  []LLMProfile `json:"llmProfiles"`
+	DefaultModel   ModelProfile   `json:"defaultModel"`
+	STTProfile     string         `json:"sttProfile"`
+	TTSProfile     string         `json:"ttsProfile"`
+	PlaybackVolume float64        `json:"playbackVolume"`
+	TTSVoice       string         `json:"ttsVoice"`
+	BargeIn        bool           `json:"bargeIn"`
+	LLMProfiles    []LLMProfile   `json:"llmProfiles"`
+	STTProfiles    []AudioProfile `json:"sttProfiles"`
+	TTSProfiles    []AudioProfile `json:"ttsProfiles"`
 }
 
 // UpdateParams is the input side of UpdateDefaultModel. A null or omitted
@@ -133,4 +148,38 @@ type ReplyCancelledPayload struct {
 type ConversationCreatedPayload struct {
 	ConversationID string `json:"conversationId"`
 	Title          string `json:"title"`
+}
+
+// VoiceStatus DTO returned by GetVoiceStatus.
+type VoiceStatus struct {
+	State      string  `json:"state"`
+	Available  bool    `json:"available"`
+	MicEnabled bool    `json:"micEnabled"`
+	Volume     float64 `json:"volume"`
+}
+
+// VoiceStatePayload is the voice.state event payload.
+type VoiceStatePayload struct {
+	State          string `json:"state"`
+	SessionID      string `json:"sessionId"`
+	ConversationID string `json:"conversationId"`
+	MicEnabled     bool   `json:"micEnabled"`
+	Error          string `json:"error,omitempty"`
+}
+
+// VoiceTranscriptPayload is the voice.transcript event payload.
+type VoiceTranscriptPayload struct {
+	ConversationID string `json:"conversationId"`
+	Text           string `json:"text"`
+}
+
+// VoiceInterruptionPayload is the voice.interruption event payload.
+type VoiceInterruptionPayload struct {
+	SessionID      string `json:"sessionId"`
+	ConversationID string `json:"conversationId"`
+	Decision       string `json:"decision"`
+	Transcript     string `json:"transcript"`
+	Emotion        string `json:"emotion,omitempty"`
+	Style          string `json:"style,omitempty"`
+	Retort         string `json:"retort,omitempty"`
 }
