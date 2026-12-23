@@ -118,6 +118,49 @@ func (s *Service) selectAudioProfile(ctx context.Context, kind engines.EngineTyp
 	return nil
 }
 
+// UpdatePlaybackVolume sets and persists the playback volume in [0,1].
+func (s *Service) UpdatePlaybackVolume(ctx context.Context, volume float64) error {
+	return s.updateVoiceSetting(ctx, "playback volume", func(settings *domain.Settings, now time.Time) error {
+		return settings.UpdatePlaybackVolume(volume, now)
+	})
+}
+
+// UpdateTTSVoice sets and persists the trimmed TTS voice (empty = default).
+func (s *Service) UpdateTTSVoice(ctx context.Context, voice string) error {
+	return s.updateVoiceSetting(ctx, "tts voice", func(settings *domain.Settings, now time.Time) error {
+		return settings.UpdateTTSVoice(voice, now)
+	})
+}
+
+// UpdateBargeIn enables or disables voice barge-in during speaking.
+func (s *Service) UpdateBargeIn(ctx context.Context, enabled bool) error {
+	return s.updateVoiceSetting(ctx, "barge in", func(settings *domain.Settings, now time.Time) error {
+		return settings.UpdateBargeIn(enabled, now)
+	})
+}
+
+func (s *Service) updateVoiceSetting(
+	ctx context.Context,
+	name string,
+	update func(settings *domain.Settings, now time.Time) error,
+) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	settings, err := s.ensureLoaded(ctx)
+	if err != nil {
+		return err
+	}
+	if err := update(settings, time.Now()); err != nil {
+		return err
+	}
+	if err := s.store.Save(ctx, *settings); err != nil {
+		return fmt.Errorf("settings: save %s: %w", name, err)
+	}
+	s.drainEvents(settings)
+	return nil
+}
+
 func (s *Service) ensureLoaded(ctx context.Context) (*domain.Settings, error) {
 	if s.settings != nil {
 		return s.settings, nil

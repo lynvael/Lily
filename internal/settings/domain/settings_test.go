@@ -1,6 +1,8 @@
 package domain_test
 
 import (
+	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +21,18 @@ func validProfile() convdomain.ModelProfile {
 		SystemPrompt: "You are Lily.",
 		Params:       convdomain.DefaultGenerationParams(),
 	}
+}
+
+func TestNewSettingsDefaults(t *testing.T) {
+	s := settingsdomain.NewSettings(testNow)
+	require.Empty(t, s.DefaultModel().LLMProfile)
+	require.Empty(t, s.STTProfile())
+	require.Empty(t, s.TTSProfile())
+	require.Equal(t, 1.0, s.PlaybackVolume())
+	require.Empty(t, s.TTSVoice())
+	require.False(t, s.BargeIn())
+	require.True(t, s.UpdatedAt().Equal(testNow))
+	require.Empty(t, s.PullEvents())
 }
 
 func TestSettingsUpdateDefaultModel(t *testing.T) {
@@ -69,26 +83,197 @@ func TestSettingsSelectAudioProfiles(t *testing.T) {
 	})
 }
 
+func TestSettingsUpdatePlaybackVolume(t *testing.T) {
+	later := testNow.Add(time.Hour)
+	tests := []struct {
+		name    string
+		volume  float64
+		wantErr error
+	}{
+		{name: "zero", volume: 0},
+		{name: "mid", volume: 0.5},
+		{name: "one", volume: 1},
+		{name: "below zero", volume: -0.01, wantErr: settingsdomain.ErrInvalidPlaybackVolume},
+		{name: "above one", volume: 1.01, wantErr: settingsdomain.ErrInvalidPlaybackVolume},
+		{name: "nan", volume: math.NaN(), wantErr: settingsdomain.ErrInvalidPlaybackVolume},
+		{name: "positive inf", volume: math.Inf(1), wantErr: settingsdomain.ErrInvalidPlaybackVolume},
+		{name: "negative inf", volume: math.Inf(-1), wantErr: settingsdomain.ErrInvalidPlaybackVolume},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := settingsdomain.NewSettings(testNow)
+			err := s.UpdatePlaybackVolume(tc.volume, later)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				require.Equal(t, 1.0, s.PlaybackVolume())
+				require.True(t, s.UpdatedAt().Equal(testNow))
+				require.Empty(t, s.PullEvents())
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.volume, s.PlaybackVolume())
+			require.True(t, s.UpdatedAt().Equal(later))
+
+			events := s.PullEvents()
+			require.Len(t, events, 1)
+			updated, ok := events[0].(settingsdomain.SettingsUpdated)
+			require.True(t, ok)
+			require.Equal(t, settingsdomain.FieldPlaybackVolume, updated.Field)
+			require.True(t, updated.OccurredAt.Equal(later))
+		})
+	}
+}
+
+func TestSettingsUpdateTTSVoice(t *testing.T) {
+	later := testNow.Add(time.Hour)
+	tests := []struct {
+		name    string
+		voice   string
+		want    string
+		wantErr error
+	}{
+		{name: "empty", voice: "", want: ""},
+		{name: "whitespace only becomes empty", voice: "   ", want: ""},
+		{name: "trimmed", voice: "  alloy  ", want: "alloy"},
+		{name: "exactly 100 chars", voice: strings.Repeat("a", 100), want: strings.Repeat("a", 100)},
+		{name: "100 runes multibyte", voice: strings.Repeat("я", 100), want: strings.Repeat("я", 100)},
+		{name: "101 chars rejected", voice: strings.Repeat("a", 101), wantErr: settingsdomain.ErrInvalidTTSVoice},
+		{name: "101 runes rejected", voice: strings.Repeat("я", 101), wantErr: settingsdomain.ErrInvalidTTSVoice},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := settingsdomain.NewSettings(testNow)
+			err := s.UpdateTTSVoice(tc.voice, later)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				require.Empty(t, s.TTSVoice())
+				require.True(t, s.UpdatedAt().Equal(testNow))
+				require.Empty(t, s.PullEvents())
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, s.TTSVoice())
+			require.True(t, s.UpdatedAt().Equal(later))
+
+			events := s.PullEvents()
+			require.Len(t, events, 1)
+			updated, ok := events[0].(settingsdomain.SettingsUpdated)
+			require.True(t, ok)
+			require.Equal(t, settingsdomain.FieldTTSVoice, updated.Field)
+			require.True(t, updated.OccurredAt.Equal(later))
+		})
+	}
+}
+
+func TestSettingsUpdateBargeIn(t *testing.T) {
+	tests := []struct {
+		name    string
+		enabled bool
+		want    bool
+	}{
+		{name: "enable", enabled: true, want: true},
+		{name: "disable", enabled: false, want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			later := testNow.Add(time.Hour)
+			s := settingsdomain.NewSettings(testNow)
+			require.NoError(t, s.UpdateBargeIn(tc.enabled, later))
+			require.Equal(t, tc.want, s.BargeIn())
+			require.True(t, s.UpdatedAt().Equal(later))
+
+			events := s.PullEvents()
+			require.Len(t, events, 1)
+			updated, ok := events[0].(settingsdomain.SettingsUpdated)
+			require.True(t, ok)
+			require.Equal(t, settingsdomain.FieldBargeIn, updated.Field)
+			require.True(t, updated.OccurredAt.Equal(later))
+		})
+	}
+}
+
 func TestRestoreSettings(t *testing.T) {
-	t.Run("valid restore without events", func(t *testing.T) {
-		s, err := settingsdomain.RestoreSettings(validProfile(), "stt-1", "tts-1", testNow)
-		require.NoError(t, err)
-		require.Equal(t, engines.ProfileID("openai-main"), s.DefaultModel().LLMProfile)
-		require.Equal(t, engines.ProfileID("stt-1"), s.STTProfile())
-		require.Equal(t, engines.ProfileID("tts-1"), s.TTSProfile())
-		require.Empty(t, s.PullEvents())
-	})
-
-	t.Run("empty default model allowed", func(t *testing.T) {
-		s, err := settingsdomain.RestoreSettings(convdomain.ModelProfile{}, "", "", testNow)
-		require.NoError(t, err)
-		require.Empty(t, s.DefaultModel().LLMProfile)
-	})
-
-	t.Run("invalid stored profile rejected", func(t *testing.T) {
-		bad := validProfile()
-		bad.Params.MaxTokens = 0
-		_, err := settingsdomain.RestoreSettings(bad, "", "", testNow)
-		require.ErrorIs(t, err, convdomain.ErrInvalidGenerationParams)
-	})
+	tests := []struct {
+		name           string
+		profile        convdomain.ModelProfile
+		volume         float64
+		voice          string
+		bargeIn        bool
+		wantVoice      string
+		wantErr        error
+		wantEmptyModel bool
+	}{
+		{
+			name:    "valid restore",
+			profile: validProfile(),
+			volume:  0.35,
+			voice:   "  alloy  ",
+			bargeIn: true,
+		},
+		{
+			name:           "empty default model allowed",
+			profile:        convdomain.ModelProfile{},
+			volume:         1,
+			wantEmptyModel: true,
+		},
+		{
+			name:    "zero volume allowed",
+			profile: validProfile(),
+			volume:  0,
+		},
+		{
+			name: "invalid stored profile rejected",
+			profile: func() convdomain.ModelProfile {
+				bad := validProfile()
+				bad.Params.MaxTokens = 0
+				return bad
+			}(),
+			volume:  1,
+			wantErr: convdomain.ErrInvalidGenerationParams,
+		},
+		{
+			name:    "volume out of range rejected",
+			profile: validProfile(),
+			volume:  1.5,
+			wantErr: settingsdomain.ErrInvalidPlaybackVolume,
+		},
+		{
+			name:    "volume nan rejected",
+			profile: validProfile(),
+			volume:  math.NaN(),
+			wantErr: settingsdomain.ErrInvalidPlaybackVolume,
+		},
+		{
+			name:    "tts voice too long rejected",
+			profile: validProfile(),
+			volume:  1,
+			voice:   strings.Repeat("a", 101),
+			wantErr: settingsdomain.ErrInvalidTTSVoice,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := settingsdomain.RestoreSettings(
+				tc.profile, "stt-1", "tts-1", tc.volume, tc.voice, tc.bargeIn, testNow,
+			)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				require.Empty(t, s.PullEvents())
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, engines.ProfileID("stt-1"), s.STTProfile())
+			require.Equal(t, engines.ProfileID("tts-1"), s.TTSProfile())
+			require.Equal(t, tc.volume, s.PlaybackVolume())
+			require.Equal(t, strings.TrimSpace(tc.voice), s.TTSVoice())
+			require.Equal(t, tc.bargeIn, s.BargeIn())
+			require.True(t, s.UpdatedAt().Equal(testNow))
+			require.Empty(t, s.PullEvents())
+			if tc.wantEmptyModel {
+				require.Empty(t, s.DefaultModel().LLMProfile)
+				return
+			}
+			require.Equal(t, engines.ProfileID("openai-main"), s.DefaultModel().LLMProfile)
+		})
+	}
 }

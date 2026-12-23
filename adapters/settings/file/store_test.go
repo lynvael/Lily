@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ func testStore(t *testing.T) (*fileadapter.Store, string) {
 }
 
 func sampleSettings(t *testing.T, now time.Time) settingsdomain.Settings {
+	t.Helper()
 	seed := int64(42)
 	settings, err := settingsdomain.RestoreSettings(
 		convdomain.ModelProfile{
@@ -38,6 +40,9 @@ func sampleSettings(t *testing.T, now time.Time) settingsdomain.Settings {
 		},
 		"stt-1",
 		"tts-1",
+		0.6,
+		"  alloy  ",
+		true,
 		now,
 	)
 	require.NoError(t, err)
@@ -49,6 +54,9 @@ func TestStoreLoadMissingFile(t *testing.T) {
 	settings, err := store.Load(context.Background())
 	require.NoError(t, err)
 	require.Empty(t, settings.DefaultModel().LLMProfile)
+	require.Equal(t, 1.0, settings.PlaybackVolume())
+	require.Empty(t, settings.TTSVoice())
+	require.False(t, settings.BargeIn())
 
 	_, err = os.Stat(path)
 	require.True(t, os.IsNotExist(err))
@@ -71,12 +79,80 @@ func TestStoreSaveLoadRoundTrip(t *testing.T) {
 	require.Equal(t, int64(42), *loaded.DefaultModel().Params.Seed)
 	require.Equal(t, engines.ProfileID("stt-1"), loaded.STTProfile())
 	require.Equal(t, engines.ProfileID("tts-1"), loaded.TTSProfile())
+	require.Equal(t, 0.6, loaded.PlaybackVolume())
+	require.Equal(t, "alloy", loaded.TTSVoice())
+	require.True(t, loaded.BargeIn())
 	require.True(t, loaded.UpdatedAt().Equal(now))
 
 	// No temp files left behind.
 	entries, err := os.ReadDir(filepath.Dir(path))
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
+}
+
+func TestStoreSaveWritesVoiceFields(t *testing.T) {
+	store, path := testStore(t)
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	settings, err := settingsdomain.RestoreSettings(
+		convdomain.ModelProfile{},
+		"",
+		"",
+		0.25,
+		"some-voice",
+		true,
+		now,
+	)
+	require.NoError(t, err)
+	require.NoError(t, store.Save(context.Background(), settings))
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var raw map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &raw))
+	for _, key := range []string{"playbackVolume", "ttsVoice", "bargeIn"} {
+		_, ok := raw[key]
+		require.True(t, ok, "missing json field %q", key)
+	}
+}
+
+func TestStoreLoadLegacyFileDefaults(t *testing.T) {
+	store, path := testStore(t)
+	legacy := map[string]any{
+		"defaultModel": map[string]any{
+			"llmProfile": "openai-main",
+			"params": map[string]any{
+				"temperature": 0.7,
+				"topP":        1,
+				"maxTokens":   2048,
+			},
+		},
+		"sttProfile": "stt-1",
+		"ttsProfile": "tts-1",
+		"updatedAt":  time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC).UnixMilli(),
+	}
+	data, err := json.Marshal(legacy)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+
+	loaded, err := store.Load(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, engines.ProfileID("openai-main"), loaded.DefaultModel().LLMProfile)
+	require.Equal(t, engines.ProfileID("stt-1"), loaded.STTProfile())
+	require.Equal(t, engines.ProfileID("tts-1"), loaded.TTSProfile())
+	require.Equal(t, 1.0, loaded.PlaybackVolume())
+	require.Empty(t, loaded.TTSVoice())
+	require.False(t, loaded.BargeIn())
+}
+
+func TestStoreLoadLegacyFileZeroVolumeKept(t *testing.T) {
+	store, path := testStore(t)
+	data := []byte(`{"defaultModel":{"llmProfile":"","params":{}},"playbackVolume":0}`)
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+
+	loaded, err := store.Load(context.Background())
+	require.NoError(t, err)
+	require.Empty(t, loaded.DefaultModel().LLMProfile)
+	require.Equal(t, 0.0, loaded.PlaybackVolume())
 }
 
 func TestStoreSaveOverwrites(t *testing.T) {
@@ -92,6 +168,9 @@ func TestStoreSaveOverwrites(t *testing.T) {
 		},
 		"",
 		"",
+		0.2,
+		"",
+		false,
 		now.Add(time.Hour),
 	)
 	require.NoError(t, err)
@@ -101,6 +180,9 @@ func TestStoreSaveOverwrites(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, engines.ProfileID("local"), loaded.DefaultModel().LLMProfile)
 	require.Empty(t, loaded.STTProfile())
+	require.Equal(t, 0.2, loaded.PlaybackVolume())
+	require.Empty(t, loaded.TTSVoice())
+	require.False(t, loaded.BargeIn())
 }
 
 func TestStoreLoadInvalidJSON(t *testing.T) {
@@ -129,6 +211,36 @@ func TestStoreLoadInvalidSettings(t *testing.T) {
 
 	_, err = store.Load(context.Background())
 	require.ErrorIs(t, err, convdomain.ErrInvalidGenerationParams)
+}
+
+func TestStoreLoadInvalidVoiceFields(t *testing.T) {
+	tests := []struct {
+		name    string
+		payload map[string]any
+		wantErr error
+	}{
+		{
+			name:    "volume out of range",
+			payload: map[string]any{"playbackVolume": 1.5},
+			wantErr: settingsdomain.ErrInvalidPlaybackVolume,
+		},
+		{
+			name:    "tts voice too long",
+			payload: map[string]any{"ttsVoice": strings.Repeat("a", 101)},
+			wantErr: settingsdomain.ErrInvalidTTSVoice,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store, path := testStore(t)
+			data, err := json.Marshal(tc.payload)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(path, data, 0o600))
+
+			_, err = store.Load(context.Background())
+			require.ErrorIs(t, err, tc.wantErr)
+		})
+	}
 }
 
 func TestStoreSaveCreatesDirectory(t *testing.T) {

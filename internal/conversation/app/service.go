@@ -232,6 +232,31 @@ func (s *Service) DeleteConversation(ctx context.Context, id domain.Conversation
 	return nil
 }
 
+// RecordAssistantMessage records a completed assistant message without a user
+// message or chat generation. It respects the single active generation rule.
+func (s *Service) RecordAssistantMessage(ctx context.Context, conversationID domain.ConversationID, text string) (domain.MessageID, error) {
+	lock := s.convLock(conversationID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	conv, err := s.store.Get(ctx, conversationID)
+	if err != nil {
+		return "", fmt.Errorf("conversation: record assistant message %s: %w", conversationID, err)
+	}
+	id, err := domain.NewMessageID()
+	if err != nil {
+		return "", fmt.Errorf("conversation: record assistant message %s: %w", conversationID, err)
+	}
+	if _, err := conv.AppendAssistantMessage(id, text, s.clock()); err != nil {
+		return "", fmt.Errorf("conversation: record assistant message %s: %w", conversationID, err)
+	}
+	if err := s.store.Save(ctx, conv); err != nil {
+		return "", fmt.Errorf("conversation: record assistant message %s: %w", conversationID, err)
+	}
+	s.drainEvents(conv)
+	return id, nil
+}
+
 // BeginExternalTurnCommand starts a turn whose assistant reply is produced
 // by an external system instead of a ChatModel.
 type BeginExternalTurnCommand struct {

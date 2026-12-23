@@ -179,6 +179,38 @@ func (c *Conversation) AppendUserMessage(id MessageID, text string, now time.Tim
 	return msg, nil
 }
 
+// AppendAssistantMessage records a completed assistant message without a user
+// message or streaming generation; no generation may be active.
+func (c *Conversation) AppendAssistantMessage(id MessageID, text string, now time.Time) (Message, error) {
+	content := strings.TrimSpace(text)
+	if content == "" {
+		return Message{}, fmt.Errorf("%w: assistant message text is empty", ErrEmptyMessage)
+	}
+	if err := id.Validate(); err != nil {
+		return Message{}, err
+	}
+	if c.hasActiveGeneration() {
+		return Message{}, fmt.Errorf("%w: conversation %s already has an active reply", ErrGenerationInProgress, c.id)
+	}
+	msg := Message{
+		id:        id,
+		role:      RoleAssistant,
+		content:   content,
+		status:    MessageCompleted,
+		createdAt: now,
+		updatedAt: now,
+	}
+	c.messages = append(c.messages, msg)
+	c.touch(now)
+	c.events = append(c.events, AssistantReplyCompleted{
+		ConversationID: c.id,
+		MessageID:      id,
+		Text:           content,
+		OccurredAt:     now,
+	})
+	return msg, nil
+}
+
 // BeginAssistantReply creates the assistant reply placeholder in pending state.
 func (c *Conversation) BeginAssistantReply(id MessageID, now time.Time) (Message, error) {
 	if err := id.Validate(); err != nil {

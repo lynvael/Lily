@@ -42,10 +42,13 @@ type modelProfileDTO struct {
 }
 
 type settingsDTO struct {
-	DefaultModel modelProfileDTO `json:"defaultModel"`
-	STTProfile   string          `json:"sttProfile"`
-	TTSProfile   string          `json:"ttsProfile"`
-	UpdatedAt    int64           `json:"updatedAt"`
+	DefaultModel   modelProfileDTO `json:"defaultModel"`
+	STTProfile     string          `json:"sttProfile"`
+	TTSProfile     string          `json:"ttsProfile"`
+	PlaybackVolume *float64        `json:"playbackVolume,omitempty"`
+	TTSVoice       string          `json:"ttsVoice"`
+	BargeIn        bool            `json:"bargeIn"`
+	UpdatedAt      int64           `json:"updatedAt"`
 }
 
 // Load reads settings from disk. A missing file yields default settings;
@@ -82,10 +85,18 @@ func (s *Store) Load(_ context.Context) (settingsdomain.Settings, error) {
 			Seed:             dto.DefaultModel.Params.Seed,
 		},
 	}
+	// Older files lack playbackVolume: default to full volume, not 0.
+	playbackVolume := 1.0
+	if dto.PlaybackVolume != nil {
+		playbackVolume = *dto.PlaybackVolume
+	}
 	settings, err := settingsdomain.RestoreSettings(
 		profile,
 		engines.ProfileID(dto.STTProfile),
 		engines.ProfileID(dto.TTSProfile),
+		playbackVolume,
+		dto.TTSVoice,
+		dto.BargeIn,
 		updatedAt,
 	)
 	if err != nil {
@@ -96,15 +107,19 @@ func (s *Store) Load(_ context.Context) (settingsdomain.Settings, error) {
 
 // Save writes settings atomically: temp file in the same directory, then rename.
 func (s *Store) Save(_ context.Context, settings settingsdomain.Settings) error {
+	playbackVolume := settings.PlaybackVolume()
 	dto := settingsDTO{
 		DefaultModel: modelProfileDTO{
 			LLMProfile:   string(settings.DefaultModel().LLMProfile),
 			SystemPrompt: settings.DefaultModel().SystemPrompt,
 			Params:       paramsFromDomain(settings.DefaultModel().Params),
 		},
-		STTProfile: string(settings.STTProfile()),
-		TTSProfile: string(settings.TTSProfile()),
-		UpdatedAt:  settings.UpdatedAt().UnixMilli(),
+		STTProfile:     string(settings.STTProfile()),
+		TTSProfile:     string(settings.TTSProfile()),
+		PlaybackVolume: &playbackVolume,
+		TTSVoice:       settings.TTSVoice(),
+		BargeIn:        settings.BargeIn(),
+		UpdatedAt:      settings.UpdatedAt().UnixMilli(),
 	}
 	data, err := json.MarshalIndent(dto, "", "  ")
 	if err != nil {

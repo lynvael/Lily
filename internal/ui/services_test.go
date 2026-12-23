@@ -273,6 +273,9 @@ func TestSettingsServiceGetSettings(t *testing.T) {
 		},
 		"stt-1",
 		"tts-1",
+		1,
+		"",
+		false,
 		now,
 	)
 	require.NoError(t, err)

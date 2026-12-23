@@ -220,6 +220,106 @@ func TestConversationMessageFlow(t *testing.T) {
 	})
 }
 
+func TestConversationAppendAssistantMessage(t *testing.T) {
+	tests := []struct {
+		name    string
+		text    string
+		prepare func(t *testing.T, conv *domain.Conversation)
+		wantErr error
+	}{
+		{name: "plain text", text: "Hello"},
+		{name: "trimmed text", text: "  Hello  "},
+		{name: "empty text", text: "", wantErr: domain.ErrEmptyMessage},
+		{name: "whitespace text", text: "   \n\t ", wantErr: domain.ErrEmptyMessage},
+		{
+			name: "pending generation active",
+			text: "Hello",
+			prepare: func(t *testing.T, conv *domain.Conversation) {
+				_, err := conv.BeginAssistantReply(mustMessageID(t), testNow)
+				require.NoError(t, err)
+			},
+			wantErr: domain.ErrGenerationInProgress,
+		},
+		{
+			name: "streaming generation active",
+			text: "Hello",
+			prepare: func(t *testing.T, conv *domain.Conversation) {
+				id := mustMessageID(t)
+				_, err := conv.BeginAssistantReply(id, testNow)
+				require.NoError(t, err)
+				require.NoError(t, conv.StartAssistantStreaming(id, testNow))
+			},
+			wantErr: domain.ErrGenerationInProgress,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			conv := newTestConversation(t)
+			conv.PullEvents()
+			if tc.prepare != nil {
+				tc.prepare(t, conv)
+				conv.PullEvents()
+			}
+			before := len(conv.Messages())
+			later := testNow.Add(time.Hour)
+
+			id := mustMessageID(t)
+			msg, err := conv.AppendAssistantMessage(id, tc.text, later)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				require.Len(t, conv.Messages(), before)
+				require.True(t, conv.UpdatedAt().Equal(testNow))
+				require.Empty(t, conv.PullEvents())
+				return
+			}
+			require.NoError(t, err)
+			want := strings.TrimSpace(tc.text)
+			require.Equal(t, id, msg.ID())
+			require.Equal(t, domain.RoleAssistant, msg.Role())
+			require.Equal(t, want, msg.Text())
+			require.Equal(t, domain.MessageCompleted, msg.Status())
+			require.True(t, msg.CreatedAt().Equal(later))
+			require.True(t, msg.UpdatedAt().Equal(later))
+			require.True(t, conv.UpdatedAt().Equal(later))
+			require.Len(t, conv.Messages(), before+1)
+
+			events := conv.PullEvents()
+			require.Len(t, events, 1)
+			completed, ok := events[0].(domain.AssistantReplyCompleted)
+			require.True(t, ok)
+			require.Equal(t, conv.ID(), completed.ConversationID)
+			require.Equal(t, id, completed.MessageID)
+			require.Equal(t, want, completed.Text)
+			require.True(t, completed.OccurredAt.Equal(later))
+		})
+	}
+
+	t.Run("invalid message id rejected", func(t *testing.T) {
+		conv := newTestConversation(t)
+		conv.PullEvents()
+		_, err := conv.AppendAssistantMessage(domain.MessageID("bad-id"), "Hello", testNow)
+		require.Error(t, err)
+		require.Empty(t, conv.Messages())
+		require.Empty(t, conv.PullEvents())
+	})
+
+	t.Run("allowed after completed reply", func(t *testing.T) {
+		conv := newTestConversation(t)
+		conv.PullEvents()
+		replyID := mustMessageID(t)
+		_, err := conv.BeginAssistantReply(replyID, testNow)
+		require.NoError(t, err)
+		require.NoError(t, conv.StartAssistantStreaming(replyID, testNow))
+		require.NoError(t, conv.CompleteAssistantReply(replyID, testNow))
+		conv.PullEvents()
+
+		msg, err := conv.AppendAssistantMessage(mustMessageID(t), "retort", testNow.Add(time.Minute))
+		require.NoError(t, err)
+		require.Equal(t, domain.MessageCompleted, msg.Status())
+		require.Len(t, conv.Messages(), 2)
+	})
+}
+
 func TestRestoreConversation(t *testing.T) {
 	t.Run("restores without events", func(t *testing.T) {
 		msgID := mustMessageID(t)

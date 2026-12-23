@@ -1,20 +1,31 @@
-// Package domain holds the Settings aggregate: the default model profile
-// and the active STT/TTS engine profiles.
+// Package domain holds the Settings aggregate: the default model profile,
+// the active STT/TTS engine profiles and voice preferences.
 package domain
 
 import (
 	"fmt"
+	"math"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/engines"
 )
 
+const (
+	maxTTSVoiceLength = 100
+	defaultVolume     = 1.0
+)
+
 // Field names used in SettingsUpdated events.
 const (
-	FieldDefaultModel = "defaultModel"
-	FieldSTTProfile   = "sttProfile"
-	FieldTTSProfile   = "ttsProfile"
+	FieldDefaultModel   = "defaultModel"
+	FieldSTTProfile     = "sttProfile"
+	FieldTTSProfile     = "ttsProfile"
+	FieldPlaybackVolume = "playbackVolume"
+	FieldTTSVoice       = "ttsVoice"
+	FieldBargeIn        = "bargeIn"
 )
 
 // Event is a settings domain fact.
@@ -32,36 +43,60 @@ func (SettingsUpdated) isSettingsEvent() {}
 
 // Settings is the application settings aggregate.
 type Settings struct {
-	defaultModel convdomain.ModelProfile
-	sttProfile   engines.ProfileID
-	ttsProfile   engines.ProfileID
-	updatedAt    time.Time
-	events       []Event
+	defaultModel   convdomain.ModelProfile
+	sttProfile     engines.ProfileID
+	ttsProfile     engines.ProfileID
+	playbackVolume float64
+	ttsVoice       string
+	bargeIn        bool
+	updatedAt      time.Time
+	events         []Event
 }
 
-// NewSettings creates empty settings: no model profile, no audio profiles.
+// NewSettings creates empty settings: no model profile, no audio profiles,
+// full playback volume, default voice and barge-in disabled.
 func NewSettings(now time.Time) Settings {
-	return Settings{updatedAt: now}
+	return Settings{playbackVolume: defaultVolume, updatedAt: now}
 }
 
 // RestoreSettings rebuilds settings from persistence without producing events.
-func RestoreSettings(defaultModel convdomain.ModelProfile, stt, tts engines.ProfileID, updatedAt time.Time) (Settings, error) {
+func RestoreSettings(
+	defaultModel convdomain.ModelProfile,
+	stt, tts engines.ProfileID,
+	playbackVolume float64,
+	ttsVoice string,
+	bargeIn bool,
+	updatedAt time.Time,
+) (Settings, error) {
 	if defaultModel.LLMProfile != "" {
 		if err := defaultModel.Validate(); err != nil {
 			return Settings{}, err
 		}
 	}
+	if err := validatePlaybackVolume(playbackVolume); err != nil {
+		return Settings{}, fmt.Errorf("settings: restore: %w", err)
+	}
+	voice, err := normalizeTTSVoice(ttsVoice)
+	if err != nil {
+		return Settings{}, fmt.Errorf("settings: restore: %w", err)
+	}
 	return Settings{
-		defaultModel: defaultModel,
-		sttProfile:   stt,
-		ttsProfile:   tts,
-		updatedAt:    updatedAt,
+		defaultModel:   defaultModel,
+		sttProfile:     stt,
+		ttsProfile:     tts,
+		playbackVolume: playbackVolume,
+		ttsVoice:       voice,
+		bargeIn:        bargeIn,
+		updatedAt:      updatedAt,
 	}, nil
 }
 
 func (s *Settings) DefaultModel() convdomain.ModelProfile { return s.defaultModel }
 func (s *Settings) STTProfile() engines.ProfileID         { return s.sttProfile }
 func (s *Settings) TTSProfile() engines.ProfileID         { return s.ttsProfile }
+func (s *Settings) PlaybackVolume() float64               { return s.playbackVolume }
+func (s *Settings) TTSVoice() string                      { return s.ttsVoice }
+func (s *Settings) BargeIn() bool                         { return s.bargeIn }
 func (s *Settings) UpdatedAt() time.Time                  { return s.updatedAt }
 
 // UpdateDefaultModel validates and replaces the default model profile.
@@ -70,8 +105,7 @@ func (s *Settings) UpdateDefaultModel(p convdomain.ModelProfile, now time.Time) 
 		return fmt.Errorf("settings: update default model: %w", err)
 	}
 	s.defaultModel = p
-	s.updatedAt = now
-	s.events = append(s.events, SettingsUpdated{Field: FieldDefaultModel, OccurredAt: now})
+	s.touch(FieldDefaultModel, now)
 	return nil
 }
 
@@ -79,16 +113,42 @@ func (s *Settings) UpdateDefaultModel(p convdomain.ModelProfile, now time.Time) 
 // Profile existence is checked by the application layer against the config.
 func (s *Settings) SelectSTTProfile(id engines.ProfileID, now time.Time) error {
 	s.sttProfile = id
-	s.updatedAt = now
-	s.events = append(s.events, SettingsUpdated{Field: FieldSTTProfile, OccurredAt: now})
+	s.touch(FieldSTTProfile, now)
 	return nil
 }
 
 // SelectTTSProfile selects the active TTS profile; an empty ID disables it.
 func (s *Settings) SelectTTSProfile(id engines.ProfileID, now time.Time) error {
 	s.ttsProfile = id
-	s.updatedAt = now
-	s.events = append(s.events, SettingsUpdated{Field: FieldTTSProfile, OccurredAt: now})
+	s.touch(FieldTTSProfile, now)
+	return nil
+}
+
+// UpdatePlaybackVolume sets the playback volume in [0,1].
+func (s *Settings) UpdatePlaybackVolume(volume float64, now time.Time) error {
+	if err := validatePlaybackVolume(volume); err != nil {
+		return fmt.Errorf("settings: update playback volume: %w", err)
+	}
+	s.playbackVolume = volume
+	s.touch(FieldPlaybackVolume, now)
+	return nil
+}
+
+// UpdateTTSVoice stores the trimmed free-form voice; empty means engine default.
+func (s *Settings) UpdateTTSVoice(voice string, now time.Time) error {
+	normalized, err := normalizeTTSVoice(voice)
+	if err != nil {
+		return fmt.Errorf("settings: update tts voice: %w", err)
+	}
+	s.ttsVoice = normalized
+	s.touch(FieldTTSVoice, now)
+	return nil
+}
+
+// UpdateBargeIn toggles voice barge-in during speaking.
+func (s *Settings) UpdateBargeIn(enabled bool, now time.Time) error {
+	s.bargeIn = enabled
+	s.touch(FieldBargeIn, now)
 	return nil
 }
 
@@ -100,4 +160,24 @@ func (s *Settings) PullEvents() []Event {
 	out := s.events
 	s.events = nil
 	return out
+}
+
+func (s *Settings) touch(field string, now time.Time) {
+	s.updatedAt = now
+	s.events = append(s.events, SettingsUpdated{Field: field, OccurredAt: now})
+}
+
+func validatePlaybackVolume(volume float64) error {
+	if math.IsNaN(volume) || math.IsInf(volume, 0) || volume < 0 || volume > 1 {
+		return fmt.Errorf("%w: %v", ErrInvalidPlaybackVolume, volume)
+	}
+	return nil
+}
+
+func normalizeTTSVoice(voice string) (string, error) {
+	trimmed := strings.TrimSpace(voice)
+	if utf8.RuneCountInString(trimmed) > maxTTSVoiceLength {
+		return "", fmt.Errorf("%w: longer than %d characters", ErrInvalidTTSVoice, maxTTSVoiceLength)
+	}
+	return trimmed, nil
 }
