@@ -171,7 +171,7 @@ Rules:
 - The `<...>` placeholders in the example are not real values; the user sets the actual models/ports.
 - A profile whose `type` does not match the registry type is rejected at build (`ErrKindMismatch`).
 - For `omnivoice`, `model` is not sent in the request: the `tts-server.exe` server is launched with `--model`/`--codec` and fixes the voice on its side; the field remains for uniformity and UI hints. The `endpoint` is the server base URL **without** `/v1` (`http://127.0.0.1:8080`); the adapter appends `/v1/audio/speech`.
-- STT/TTS profile `params` in the MVP: `openai` STT — `language` (optional BCP-47; empty = auto/not sent); `openai` TTS — `voice` (default `alloy`), `instructions` (optional); `omnivoice` — `instructions` (default `mita`), `language` (default `ru`), `response_format` (only `wav`), `voice` (free-form text, default `mita`).
+- STT/TTS profile `params` in the MVP: `openai` STT — `language` (optional BCP-47; empty = auto/not sent; request `Language` has priority over it, then omitted); `openai` TTS — `voice` (default `alloy`), `instructions` (optional); `omnivoice` — `instructions` (default `mita`), `language` (default `ru`), `response_format` (only `wav`), `voice` (free-form text, default `mita`), plus optional `seed`, `num_step`/`steps`, `guidance_scale`, `t_shift`, `denoise`, `preprocess_prompt`, `chunk_duration`, `chunk_threshold`, `duration`.
 - The example `config.example.json` in the repository carries one example profile per STT/TTS engine (with placeholders instead of real models/keys) and an empty `arbiterProfileId`; profiles are edited by the user in the JSON config.
 
 ## Optional arbiter profile (LLM)
@@ -179,8 +179,8 @@ Rules:
 The voice interruption arbiter is not a new engine type: it is an optional LLM profile configured by the top-level `arbiterProfileId` in `config.json` (see the example above; empty/absent = disabled). The composition root builds `adapters/arbiter/llm` over the existing LLM registry/`ChatModelFactory` and the configured `engines.ProfileID`; it implements `voice/ports.InterruptionArbiter` (`Decide(ctx, ArbiterInput) (ArbiterResult, error)` — [ports.md](ports.md)).
 
 - Model: a fast/cheap LLM profile (System 1); a separate dedicated system prompt is built into the adapter (decide `yield | continue | retort`, keep it short, return strict JSON with `decision`, `emotion`, `style`, `retort?`).
-- Request: non-streaming semantics over `ChatModel.Stream` (chunks collected until finish), no tools, short input (recent conversation context + what Lily is currently generating/saying + recognized user phrase), low token budget and low temperature.
-- Response: strict JSON `{decision, emotion, style, retort?}`; `retort` is required for `decision: retort`. Any transport/provider error, timeout (default ~1.5 s, context deadline set by `voice/app`), invalid JSON or invalid decision falls back to immediate `yield`.
+- Request: non-streaming semantics over `ChatModel.Stream` (chunks collected until finish), no tools; one user message with JSON `{"context", "currentReply", "userPhrase"}` (each field truncated to 4000 characters; `voice/app` passes the last 12 messages as `context`, accumulated reply text as `currentReply`, transcript as `userPhrase`); temperature 0.2, top_p 1.0, max tokens 256; the model is built per decision through `ChatModelFactory` and closed afterwards.
+- Response: strict JSON `{decision, emotion, style, retort?}` (caps: `emotion` 120, `style` 240, `retort` 400 characters; responses over 8 KiB rejected); `retort` is required for `decision: retort`. Any transport/provider error, timeout (default 1.5 s — both `voice/app` `WithArbiterTimeout` and the adapter `WithTimeout`, the smaller budget wins), invalid JSON or invalid decision falls back to immediate `yield`.
 - Semantics of the decisions and the pending queue/directives — [audio-pipeline.md](audio-pipeline.md); decision rationale — [ADR-0007](../decisions/0007-barge-in-arbiter.md).
 
 ## Adapters and capabilities
@@ -188,7 +188,7 @@ The voice interruption arbiter is not a new engine type: it is an optional LLM p
 | `EngineID` | Type | Status | Note |
 |---|---|---|---|
 | `openai` | LLM | selected | OpenAI-compatible Chat Completions, SSE streaming; the base URL is configurable per profile; `tools` (function calling) + streamed `delta.tool_calls` ([ADR-0006](../decisions/0006-app-tools.md)) |
-| `openai` | STT | selected | OpenAI-compatible `/audio/transcriptions`; `model` required; `params.language` (empty = auto/not sent); `response_format=json`; multipart WAV 16 kHz mono; `Transcript.Language=""` |
+| `openai` | STT | selected | OpenAI-compatible `/audio/transcriptions`; `model` required; language priority request → `params.language` → omitted; optional `prompt`; `response_format=json`; multipart WAV 16 kHz mono; `Transcript.Language=""` |
 | `openai` | TTS | selected | OpenAI-compatible `/audio/speech`; `model` required; `response_format: "wav"`; `voice` from request/`params.voice`/default `alloy`; `params.instructions` if set; `speed` ∈ [0.25, 4.0] else `ErrInvalidRequest`; returns an `AudioClip` |
 | `omnivoice` | TTS | selected | `omnivoice.cpp` TTS server, `POST {endpoint}/v1/audio/speech` (endpoint without `/v1`); `wav` only in the first slice; free-text `voice`; its own fields and defaults |
 
@@ -207,7 +207,7 @@ The `openai` LLM adapter supports OpenAI-compatible function calling for app too
 
 The `openai` STT and TTS adapters share one provider but have separate ports (`Transcriber`/`Synthesizer`) and independent profiles (`type: "stt"`/`"tts"`). `Profile.Model` is required for both: an empty `model` → `ErrInvalidRequest` at build/request time. The base endpoint is OpenAI-compatible with `/v1` (for example `https://api.openai.com/v1`); the adapter appends `/audio/transcriptions` or `/audio/speech`.
 
-- **STT** (`adapters/stt/openai`): multipart `POST {endpoint}/audio/transcriptions` with `file` (WAV 16 kHz mono), `model`, `response_format=json`; `Profile.Params.language` is forwarded only when non-empty (empty = auto, field omitted). Response JSON `text` → `Transcript.Text`; `Transcript.Language` is always `""` (the response has no language). Mapping/contract — [ports.md](ports.md).
+- **STT** (`adapters/stt/openai`): multipart `POST {endpoint}/audio/transcriptions` with `file` (`audio.wav`, WAV 16 kHz mono), `model`, `response_format=json`; `language` is resolved as request `Language` → `Profile.Params.language` → omitted (the tag is trimmed, reduced to its primary subtag before `-`/`_` and lowercased; empty = auto, field omitted); `prompt` (request `Prompt`) is forwarded only when non-empty after trim. Response JSON `text` is trimmed → `Transcript.Text`; `Transcript.Language` is always `""` (the response has no language). Mapping/contract — [ports.md](ports.md).
 - **TTS** (`adapters/tts/openai`): JSON `POST {endpoint}/audio/speech` with `model`, `input`, `response_format: "wav"`, `voice` = request `Voice` → `Profile.Params.voice` → default `"alloy"`; `instructions` from `Profile.Params.instructions` when set; `speed` = request `Speed` when > 0 — outside the range 0.25–4.0 → `ErrInvalidRequest` before the HTTP call (zero = provider default, not sent). Response WAV is decoded into `AudioClip` (mono float32; sample rate from the WAV header).
 
 ### Adapter `omnivoice` (TTS)
@@ -229,8 +229,8 @@ The contract is fixed against the local `omnivoice-lora` repository (README date
   | `seed` | no | Generation seed; by default not sent (non-deterministic) |
   | `response_format` | no | `wav` only in the first slice (`pcm` unsupported: `ErrUnsupportedCapability`) |
   | `speed` | no | 0.25–4.0, >1 faster; 0/not set = server default; forwarded from `SynthesizeRequest.Speed` |
-  | `duration` | no | Seconds, ≤ 300; exact one-shot output, overrides `speed` |
-  | `num_step` / `steps` | no | Number of synthesis steps |
+  | `duration` | no | Seconds in `(0, 300]` (other values → `ErrInvalidRequest`); exact one-shot output, overrides `speed` |
+  | `num_step` / `steps` | no | Number of synthesis steps; `steps` is accepted as an alias, `num_step` wins and `steps` is not sent |
   | `guidance_scale`, `t_shift`, temperatures | no | Sampler |
   | `denoise`, `preprocess_prompt` | no | Prompt processing |
   | `chunk_duration`, `chunk_threshold` | no | Chunking of long text |

@@ -1,6 +1,6 @@
 # Lily documentation
 
-Status: up to date (architecture agreed 2026-12-23)
+Status: up to date (architecture agreed 2026-12-23; MVP implemented: text chat, settings, voice pipeline)
 Date: 2026-12-23
 
 Documentation language — English; code and identifiers — English. UI copy is English; Russian localization is planned as future i18n.
@@ -17,9 +17,9 @@ Owner decisions are in [product-decisions.md](product-decisions.md).
 | [domain-model.md](architecture/domain-model.md) | aggregates, value objects, domain events, invariants | Up to date |
 | [ports.md](architecture/ports.md) | Go port contracts: LLM, STT, TTS, VAD, audio, repositories | Up to date |
 | [engines.md](architecture/engines.md) | engine Factory/Registry, profiles, capabilities, explicit registration | Up to date |
-| [audio-pipeline.md](architecture/audio-pipeline.md) | voice loop: capture → VAD → STT → LLM → TTS → playback | Up to date |
+| [audio-pipeline.md](architecture/audio-pipeline.md) | voice loop: capture → VAD → STT → LLM → TTS → playback, barge-in/arbiter, events | Up to date (implemented) |
 | [persistence.md](architecture/persistence.md) | SQLite storage: ports and adapters, schema, goose migrations, PRAGMA, tests | Up to date |
-| [project-structure.md](architecture/project-structure.md) | target package tree, composition root, build entry points (desktop/server) | Up to date |
+| [project-structure.md](architecture/project-structure.md) | package tree, composition root, build entry points (desktop implemented; server planned; integrations planned) | Up to date |
 
 ## Features
 
@@ -40,13 +40,13 @@ Owner decisions are in [product-decisions.md](product-decisions.md).
 |---|---|---|
 | [libraries.md](standards/libraries.md) | chosen dependencies and versions, the "minimum dependencies" principle | Up to date |
 | [testing.md](standards/testing.md) | test pyramid, table-driven tests, testify, testcontainers under the `integration` tag | Up to date |
-| [frontend.md](standards/frontend.md) | TypeScript + React frontend: Zustand, Tailwind, shadcn/ui, Wails bindings/events, voice UX | Up to date |
+| [frontend.md](standards/frontend.md) | TypeScript + React frontend: Zustand, Tailwind, shadcn/ui, Wails bindings/events, settings auto-save, voice UX; planned integrations/i18n | Up to date |
 
 ## Design
 
 | Document | What it covers | Status |
 |---|---|---|
-| [ui-ux.md](design/ui-ux.md) | UI/UX design: principles, screens (chat, settings), states, interaction patterns; what is implemented in the first slice and the target UX | Up to date |
+| [ui-ux.md](design/ui-ux.md) | UI/UX design: principles, screens (chat, settings, voice controls), states, interaction patterns; implemented MVP and planned integrations | Up to date |
 
 ## Decisions (ADRs)
 

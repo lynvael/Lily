@@ -4,7 +4,10 @@ Lily — an AI chat application: text and voice conversation with pluggable LLM,
 
 ## Status
 
-Architecture agreed 2026-12-23; the first vertical slice is implemented (text chat + settings).
+Architecture agreed 2026-12-23; the MVP is implemented: text chat, settings (auto-save), and the
+voice pipeline (mic capture → Silero VAD → STT → LLM → TTS → playback, barge-in with optional
+arbiter, OpenAI-compatible and `omnivoice` TTS adapters). Server mode and OpenCode/Discord
+integrations are planned.
 The repository contains code (`cmd/`, `internal/`, `adapters/`, `frontend/`), `docs/` (architecture, integrations, standards, ADRs, product decisions), `go.mod`, CI, `config.example.json` and tool configs.
 
 ## Repository
@@ -17,7 +20,7 @@ The repository contains code (`cmd/`, `internal/`, `adapters/`, `frontend/`), `d
 | [.env.example](.env.example)                                                                                               | template for secrets and environment variables (`.env` gitignored)                                     |
 | [.github/workflows/ci.yml](.github/workflows/ci.yml)                                                                       | CI (Windows-only): two jobs — `windows-nocgo` (lint, build, tests without `-race`) and `windows-cgo` (MinGW-w64, ONNX Runtime cache, `-race`, lint); a Linux job will return when we move to Linux |
 | [.golangci.yml](.golangci.yml), [.editorconfig](.editorconfig), [.gitattributes](.gitattributes), [.gitignore](.gitignore) | tool configs                                                                                           |
-| `cmd/`, `internal/`, `adapters/`, `frontend/`                                                                              | code of the first slice (chat + settings); target layout — [project-structure](docs/architecture/project-structure.md) |
+| `cmd/`, `internal/`, `adapters/`, `frontend/`                                                                              | code of the MVP (chat + settings + voice); layout — [project-structure](docs/architecture/project-structure.md) |
 
 ## Requirements
 

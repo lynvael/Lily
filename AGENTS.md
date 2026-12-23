@@ -3,9 +3,10 @@
 Lily — an AI chat application: text and voice conversation with pluggable LLM, STT and TTS,
 local Silero VAD (ONNX Runtime), a desktop app on Wails v3 and a headless/server mode.
 
-Status: architecture agreed 2026-12-23, the first vertical slice is implemented (text chat +
-settings). Code — `cmd/`, `internal/`, `adapters/`, `frontend/`; the rest — documentation (`docs/`),
-`config.example.json`, `.env.example`, CI and tool configs.
+Status: architecture agreed 2026-12-23; the MVP is implemented (text chat, settings with auto-save,
+voice pipeline with barge-in/arbiter, STT/TTS/VAD/audio adapters). Server mode and OpenCode/Discord
+integrations are planned. Code — `cmd/`, `internal/`, `adapters/`, `frontend/`; the rest —
+documentation (`docs/`), `config.example.json`, `.env.example`, CI and tool configs.
 
 ## Stack
 

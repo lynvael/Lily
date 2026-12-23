@@ -1,17 +1,19 @@
 # UI/UX Design
 
-Status: actual (MVP; voice/integrations — planned)
+Status: actual (MVP implemented: text chat, settings with auto-save, voice controls and voice settings; integrations — planned)
 Date: 2026-12-23
 
-This document describes the intended UI/UX of Lily: what is implemented in the first vertical slice
-(text chat + settings) and the target UX for later stages. It gathers UX decisions previously
-spread across [frontend.md](../standards/frontend.md), [product-decisions.md](../product-decisions.md)
-(decisions 10–13) and [audio-pipeline.md](../architecture/audio-pipeline.md). Current-slice facts come
-from `frontend/src/**` and `internal/bootstrap/app.go`. UI copy is English; Russian localization is
-future i18n, so UI strings are quoted verbatim as in the code. **implemented** = exists in the first
-slice; **planned (voice increment)** / **target UX** = agreed in docs, not built yet. The current
-slice has no voice controls, no `conversation.created` handling, and Settings uses an explicit
-Save button; voice/settings/DTO additions described below are marked planned.
+This document describes the intended UI/UX of Lily: what is implemented in the MVP (text chat,
+settings, voice controls) and the target UX for later stages (integrations). It gathers UX
+decisions previously spread across [frontend.md](../standards/frontend.md),
+[product-decisions.md](../product-decisions.md) (decisions 10–13) and
+[audio-pipeline.md](../architecture/audio-pipeline.md). Implemented facts come from
+`frontend/src/**` and `internal/bootstrap/app.go`. UI copy is English; Russian localization is
+future i18n, so UI strings are quoted verbatim as in the code. **implemented** = exists in the
+MVP; **planned** / **future** = agreed in docs, not built yet. Settings auto-save all edits
+(300 ms debounce, no Save button), the chat screen has the microphone button and voice state
+indicator, and `conversation.created` is handled; only integrations and the items listed in
+§8–§9 remain planned/future.
 
 ## 1. UX principles
 
@@ -22,10 +24,10 @@ Save button; voice/settings/DTO additions described below are marked planned.
 - **One attention stream**: one active generation per conversation; while streaming the composer is
   disabled and the only secondary action is an explicit "Stop" button.
 - **Predictability**: UI mirrors backend facts — streaming is driven by backend events, terminal
-  status comes from `reply.done/failed/cancelled`; settings are saved explicitly with Save and the
-  form re-syncs from `GetSettings()`. Target UX (planned voice increment): settings auto-save
-  300 ms after the last edit (no Save button).
-- **Minimum of modals**: no dialogs/overlays in the current slice; errors and statuses appear inline
+  status comes from `reply.done/failed/cancelled`; settings auto-save 300 ms after the last edit
+  (no Save button), and the form re-syncs from `GetSettings()` after saves without overwriting
+  values edited meanwhile. Voice state comes only from `voice.state` events, no UI timers.
+- **Minimum of modals**: no dialogs/overlays in the MVP; errors and statuses appear inline
   next to the action that caused them.
 - **Errors next to the action**: chat errors in a banner above the thread and inline on the failed
   message; settings errors in the card footer and under invalid fields.
@@ -49,32 +51,32 @@ Save button; voice/settings/DTO additions described below are marked planned.
   "Switch to light theme" / "Switch to dark theme").
 - **Window**: 1200×800, title "Lily" (`internal/bootstrap/app.go`); no minimum size, no responsive
   breakpoints.
-- **Entry flow**: on mount `App` loads conversations; `useReplyEvents()` subscribes to stream events
-  at `App` level so generation is not lost when opening settings.
+- **Entry flow**: on mount `App` loads conversations and voice status (`loadStatus()`);
+  `useReplyEvents()` and `useVoiceEvents()` subscribe to stream and voice events at `App` level so
+  generation is not lost when opening settings; voice settings/status are synced on startup.
 
-**Implemented** (first slice):
-
-| Area | Status | Notes |
-|---|---|---|
-| Chat | implemented | messages, composer, cancel, error banner; only `reply.*` events |
-| Settings | implemented | default LLM model card only; explicit Save button with dirty/saving/saved states |
-
-**Planned (voice increment / target UX, not built yet):**
+**Implemented (MVP):**
 
 | Area | Status | Notes |
 |---|---|---|
-| Voice controls (chat) | planned (voice increment) | mic button, state indicator, barge-in decisions, volume, `EnableMic(conversationID)`/`DisableMic()` — §8 |
-| Settings: voice additions | planned (voice increment) | auto-save debounce (no Save button), STT/TTS profile selects, playback volume, free-text TTS voice, `bargeIn` toggle — §4, §9 |
-| App tools | planned (voice increment) | `conversation.created {conversationId, title}` from `create_conversation` — §9 |
+| Chat | implemented | messages, composer with mic button, cancel, error banner, voice state indicator; `reply.*` and `conversation.created` events plus voice events — §3, §8 |
+| Settings | implemented | default LLM model card + voice and speech card; auto-save debounce (no Save button) — §4 |
+| App tools | implemented | `conversation.created {conversationId, title}` from `create_conversation` refreshes the list and selects the new conversation — §9 |
+| Voice controls (chat) | implemented | mic button, state indicator, barge-in indicator, volume, `EnableMic(conversationID)`/`DisableMic()` — §8 |
+
+**Planned (not built yet):**
+
+| Area | Status | Notes |
+|---|---|---|
 | Integrations (OpenCode, Discord) | planned | `features/integrations`, `IntegrationService` — §9 |
 
 ## 3. Chat screen (implemented)
 
-- **Header**: `h1` = active conversation title (truncated) or "Chat" when none. While streaming,
-  `StreamingIndicator` appears on the right: three animated `primary` dots, "Lily is typing…",
-  `role="status" aria-live="polite"`, and outline `sm` button "Stop" → "Stopping…" disabled while
-  the cancel call is in flight. Cancel calls `CancelGeneration`; terminal state is awaited via
-  `reply.cancelled`, not assumed locally.
+- **Header**: `h1` = active conversation title (truncated) or "Chat" when none. On the right,
+  `VoiceIndicator` (§8) and, while streaming, `StreamingIndicator`: three animated `primary` dots
+  ("Lily is typing…"), `role="status" aria-live="polite"`, and outline `sm` button "Stop" →
+  "Stopping…" disabled while the cancel call is in flight. Cancel calls `CancelGeneration`;
+  terminal state is awaited via `reply.cancelled`, not assumed locally.
 - **Error banner** (`ErrorBanner.tsx`): `role="alert"` strip under the header, destructive tint,
   error text + close button (`X`, `aria-label="Close error"`) clearing `chatStore.error`.
 - **Message thread** (`MessageList.tsx`): scrollable `min-h-0 flex-1`; auto-scrolls to bottom on
@@ -89,14 +91,15 @@ Save button; voice/settings/DTO additions described below are marked planned.
     concrete error is in the banner.
   - `cancelled` → muted caption "Generation stopped."; `completed` → plain bubble. No timestamps,
     avatars, copy or retry controls.
-- **Composer** (`Composer.tsx`): bottom bar with border-top; auto-growing `Textarea` (rows=1,
-  `min-h-10`, grows up to 160 px / `max-h-40`, then scrolls) and a 40×40 primary icon button
-  (`SendHorizontal`, `aria-label="Send message"`, textarea `aria-label="Message"`). `Enter` sends,
-  `Shift+Enter` inserts a newline; whitespace-only input is not sent. Disabled when there is no
-  active conversation, while sending or while streaming; the button is also disabled when trimmed
-  input is empty. Placeholders: no conversation "Select or create a conversation first"; streaming
-  "Lily is typing — wait for the reply or stop generation"; idle "Write a message… (Enter to send,
-  Shift+Enter for a new line)".
+- **Composer** (`Composer.tsx`): bottom bar with border-top; a 40×40 `MicButton` on the left (§8),
+  an auto-growing `Textarea` (rows=1, `min-h-10`, grows up to 160 px / `max-h-40`, then scrolls)
+  and a 40×40 primary icon button (`SendHorizontal`, `aria-label="Send message"`, textarea
+  `aria-label="Message"`). `Enter` sends, `Shift+Enter` inserts a newline; whitespace-only input
+  is not sent. The textarea and send button are disabled when there is no active conversation,
+  while sending or while streaming; the button is also disabled when trimmed input is empty. The
+  mic button stays usable while streaming (mic on/off never blocks text). Placeholders: no
+  conversation "Select or create a conversation first"; streaming "Lily is typing — wait for the
+  reply or stop generation"; idle "Write a message… (Enter to send, Shift+Enter for a new line)".
 - **Empty/loading states**: no conversation → "Select a conversation on the left or create a new
   one — then start chatting with Lily."; loading → "Loading messages…"; empty conversation → "This
   conversation is empty — write the first message.".
@@ -109,17 +112,27 @@ Save button; voice/settings/DTO additions described below are marked planned.
   thread and selects the next one if any.
 - **Optimistic send**: user message appears immediately; if `SendMessage` rejects, the optimistic
   copy is removed and the error goes to the banner. On success conversations are reloaded.
-- **Streaming across screens/conversations**: the event subscription is app-level, so opening
+- **Streaming across screens/conversations**: the event subscriptions are app-level, so opening
   settings does not interrupt a reply. `applyReplyEvent` ignores events for non-active
   conversations; switching conversations clears `streamingMessageId` and loads stored messages (§10).
-- Current slice subscribes only to `reply.*` events; `conversation.created` (app tools) and voice
-  events are planned (voice increment) and not handled by the current frontend (§9).
+- **Voice turns in the thread**: `voice.transcript` for the active conversation appends an
+  optimistic user message (ids prefixed `temp_voice_`, duplicate events deduped) and marks a voice
+  turn; when the reply reaches a terminal `reply.done`/`reply.failed`/`reply.cancelled` event,
+  `chatStore` reconciles the thread from `GetConversation` (replacing the temporary user message
+  with the stored one). Voice turns also stream through the same `reply.*` events.
+- **App tools**: `conversation.created` reloads the conversation list and selects the new
+  conversation (`handleConversationCreated`), in text and voice turns; the origin reply keeps
+  streaming in its conversation.
+- **Voice events**: `useVoiceEvents()` subscribes to `voice.state`, `voice.transcript`,
+  `voice.interruption` at `App` level (§8).
 
 ## 4. Settings screen (implemented)
 
-Centered column (`max-w-2xl`), header "Settings", subtitle "Default model changes apply to the next
-message.". One card "Default model" (description "LLM profile, system prompt and default generation
-parameters.").
+Scrollable centered column (`max-w-2xl`), header "Settings", subtitle "Changes are saved
+automatically and apply to the next message or voice turn.". Two cards: "Default model"
+(description "LLM profile, system prompt and default generation parameters.") and "Voice and
+speech" (see below). All edits are auto-saved 300 ms after the last change; there is no Save
+button.
 
 - **LLM profile**: `Select` ("LLM profile", placeholder "Select a profile"); options show
   `profile.model || profile.id` with endpoint as muted suffix. Empty `llmProfiles` → hint "No
@@ -146,37 +159,40 @@ Validation runs live before sending: "Enter a number", "Whole number required", 
 large" (safe-integer limit), "Minimum N", "Maximum N", "At most 4 sequences". Invalid fields get
 `aria-invalid` and replace their hint with the error via `aria-describedby`.
 
-- **Footer** (`role="status" aria-live="polite"`): status left, primary "Save" button right, disabled
-  while `!isDirty || !isValid || saving`. Priority: saving → spinner + "Saving…"; error →
-  destructive truncated clickable text (click dismisses, full text in `title`); saved and clean →
-  check icon + "Saved"; dirty → "Unsaved changes"; else empty. Dirty is compared to the last
-  loaded/saved settings; after save the form re-syncs from re-read `GetSettings()` because the
-  backend normalizes/merges params.
+- **Footer** (`role="status" aria-live="polite"`): status left; outline "Retry" button on the
+  right when an error is shown and no save is in progress. Priority: saving/pending → spinner +
+  "Saving…"; error → destructive truncated clickable text (click dismisses, full text in
+  `title`); invalid fields → "Fix invalid fields to save"; saved → check icon + "Saved"; else
+  empty. Edits are debounced 300 ms (`SETTINGS_SAVE_DEBOUNCE_MS`), saved in serialized batches
+  (latest value wins), and flushed when leaving the screen or on `beforeunload`. Invalid values
+  are not sent; the form re-syncs from re-read `GetSettings()` after saves without overwriting
+  values edited meanwhile.
 - **Screen states**: first load → centered spinner "Loading settings…"; load failure with no data →
   error text (or "Could not load settings.") + outline "Retry".
 
-### Planned (voice increment) — settings additions (not implemented)
+### Voice and speech card (implemented)
 
-The current slice has only the default LLM model card and uses the explicit Save button/dirty
-statuses above. The planned voice increment changes Settings as follows (target DTO fields
-`playbackVolume`, `ttsVoice`, `bargeIn`, `sttProfiles`, `ttsProfiles` do not exist in the current
-`SettingsService` DTO yet):
+Second card, title "Voice and speech", description "Speech recognition, speech synthesis and
+playback. Changes apply to the next voice turn; volume applies to playback immediately.". Fields:
 
-- All settings changes are auto-saved 300 ms after the last edit; the manual Save button is
-  removed, while Saving…/Saved statuses remain; invalid values are not saved and show an inline
-  error.
-- Add STT/TTS profile selects (`sttProfiles`/`ttsProfiles`, target DTO), a playback volume slider
-  0–100% (mapped to `playbackVolume` 0..1), a free-text `ttsVoice` input (placeholder:
-  engine/profile default; no voice list from the provider yet — a select replaces it later), and
-  a `bargeIn` toggle (default off, labelled "Voice barge-in (headphones only)" with a hint that it
-  requires headphones and that switching it off gives the safe half-duplex behavior for speakers;
-  no AEC yet). Playback volume is applied to current playback immediately via
-  `VoiceService.SetVolume` (target voice service) while `playbackVolume` is persisted through the
-  debounced settings save.
+- **STT profile** (`sttProfiles`) and **TTS profile** (`ttsProfiles`) selects: options show
+  `model || id` with endpoint as muted suffix; the first item is "None (not selected)" mapping to
+  an empty id; empty lists show "No profiles configured — add them in the Lily config.".
+- **TTS voice**: free-text input `ttsVoice` (placeholder "Engine default", max 100 characters,
+  validation "At most 100 characters"; hint "Free-text voice name for the TTS provider; leave
+  empty to use the engine or profile default."). No voice list from the provider yet.
+- **Voice barge-in (headphones only)**: `Switch` `bargeIn` (default off), hint "Requires
+  headphones. Leave off when using speakers — without echo cancellation Lily's own voice can
+  interrupt her. Off is the safe half-duplex behavior.".
+- **Playback volume**: `Slider` 0–100% mapped to `playbackVolume` 0..1, with a numeric `N%`
+  label; it calls `VoiceService.SetVolume` immediately (live playback) while persistence goes
+  through the debounced settings save; hint "Applies to playback immediately and is saved
+  automatically." (or "Live playback is unavailable in this build; the value is still saved."
+  when the voice status settled with `available=false`).
 
 ## 5. State matrix
 
-**Implemented (current slice):**
+**Implemented (MVP):**
 
 | Screen | State | UI |
 |---|---|---|
@@ -186,28 +202,29 @@ statuses above. The planned voice increment changes Settings as follows (target 
 | Chat | sending | composer + send button disabled |
 | Chat | streaming / cancelling | header indicator + "Stop" / "Stopping…"; composer disabled; typing dots |
 | Chat | message `failed` / `cancelled` | inline caption + tint; banner for `failed` |
+| Chat / voice | mic off and idle (voice available) | `VoiceIndicator` hidden; `MicButton` outline |
+| Chat / voice | mic on, listening/capturing/transcribing | `MicButton` active (`aria-pressed`, primary ring); indicator shows the state label and "Mic on"/"Mic off" from `voice.state` |
+| Chat / voice | thinking / speaking (mic off) | indicator keeps showing the reply; mic off never cancels it; playback continues |
+| Chat / voice | speaking with barge-in (`bargeIn=true`) | capture stays active; "Deciding how to respond…" for `arbitrating`; inline "Barge-in: Lily stopped/continued/retorted" |
+| Chat / voice | voice unavailable (no-cgo/server) | mic button disabled with title "Voice is unavailable in this build"; status failure → alert + "Retry" |
+| Chat / voice | voice error | dismissible error line in the indicator, `role="alert"`; state returns from Go |
 | Settings | loading (no data) / load error | "Loading settings…" / error text + "Retry" |
-| Settings | no LLM profiles | hint under the select |
-| Settings | invalid field / dirty and valid | inline error, `aria-invalid`, Save disabled / "Unsaved changes", Save enabled |
-| Settings | saving / saved and clean | "Saving…", Save disabled / check + "Saved" |
-| Settings | save error | destructive footer text, Save enabled if still dirty |
-
-**Planned (voice increment / target UX, not implemented):**
-
-| Screen | State | UI |
-|---|---|---|
-| Chat / voice | mic on, listening/capturing/transcribing | Mic button active; state indicator + `micEnabled` from `voice.state` |
-| Chat / voice | thinking / speaking (mic off) | state indicator keeps showing the reply; mic off never cancels it; playback continues |
-| Chat / voice | speaking with barge-in (`bargeIn=true`) | capture stays active; `arbitrating` shown while the arbiter decides; `voice.interruption` decision (`yield`/`continue`/`retort`) may show inline |
+| Settings | no LLM/STT/TTS profiles | hint under the select |
 | Settings | editing (debounce 300 ms) / saving / saved | pending auto-save (no Save button) / spinner + "Saving…" / check + "Saved" |
-| Settings | invalid field / save error | inline error, `aria-invalid`; value not auto-saved / destructive footer text, next edit retries |
+| Settings | invalid field | inline error, `aria-invalid`, "Fix invalid fields to save"; value not auto-saved |
+| Settings | save error | destructive footer text, "Retry" button; next edit retries together with the failed batch |
+
+**Planned (not implemented):** integrations screens (`IntegrationService`, OpenCode/Discord) — §9.
 
 ## 6. Errors and feedback
 
 - **Placement**: chat-level failures (list/select/create/delete/send/cancel rejects, `reply.failed`,
   failed event without `messageId`) go to `chatStore.error` → `ErrorBanner`; a failed assistant
   message also gets its inline caption. Settings load failure without data takes the whole screen;
-  save failure goes to the footer status; field validation is inline under the field. No toasts, no
+  save failure goes to the footer status; field validation is inline under the field. Voice errors
+  (failed mic enable, session errors from `voice.state.error`, status load failure) live in
+  `voiceStore.error`: a dismissible line in the `VoiceIndicator` (or the mic button title when
+  voice is unavailable, and an alert with "Retry" when the status request failed). No toasts, no
   modal error dialogs.
 - **Wording**: UI texts are short English sentences ("Generation failed — please try again.",
   "Generation stopped.", "Could not load settings.", fallback "Unknown error"). Provider/backend
@@ -227,73 +244,79 @@ statuses above. The planned voice increment changes Settings as follows (target 
 - **Typography**: sans stack starting with "Segoe UI", system fallbacks, emoji fonts; body
   `antialiased`; `text-sm` body, `text-xs` captions/hints, `text-base`/`text-xl` headers.
 - **Details**: thin scrollbars globally (`scrollbar-width: thin`, thumb `--border`); streaming dots
-  use `pulse-dot` (opacity 0.25→1, −2 px translate, 1.2 s); icons `lucide-react`; primitives are
-  shadcn/ui-style components in `components/ui` (Button with cva variants, Card, Input, Label,
-  Select on Radix, Textarea) with `radix-ui` and `cn`.
+  use the `streaming-dot` class with the `pulse-dot` animation (opacity 0.25→1, −2 px translate,
+  1.2 s); icons `lucide-react`; primitives are shadcn/ui-style components in `components/ui`
+  (Button with cva variants, Card, Input, Label, Select on Radix, Slider, Switch, Textarea) with
+  `radix-ui` and `cn`.
 - **Accessibility**: visible focus (`focus-visible` ring-2 `ring-ring` on custom buttons, 3 px
   `ring-ring/50` in shadcn Button); `aria-current` on nav and active conversation; icon buttons
   have `aria-label`; decorative icons `aria-hidden`; `role="log"` on the thread,
-  `role="status" aria-live="polite"` on streaming and settings status, `role="alert"` on the error
-  banner; `aria-invalid`/`aria-describedby` on params; keyboard: Enter/Shift+Enter in composer,
+  `role="status" aria-live="polite"` on streaming, voice indicator and settings status,
+  `role="alert"` on the error banner and voice errors; `aria-invalid`/`aria-describedby` on
+  params and `ttsVoice`; `aria-pressed` on the mic button; keyboard: Enter/Shift+Enter in composer,
   native button/Select focus order, delete reachable via keyboard (shown on `focus-within`/
   `focus-visible`). Contrast relies on OKLCH tokens; param labels use standard Latin names
   (Temperature, Top P, …).
 
-## 8. Voice UX (planned voice increment / target UX; not implemented)
+## 8. Voice UX (implemented)
 
 From [frontend.md](../standards/frontend.md), [audio-pipeline.md](../architecture/audio-pipeline.md)
 and [ADR-0007](../decisions/0007-barge-in-arbiter.md); reference is the OpenAI voice mode
-(decision 10):
+(decision 10). Implemented in `frontend/src/features/voice` (`MicButton`, `VoiceIndicator`,
+`useVoiceEvents`), `stores/voiceStore` and `App.tsx`:
 
-- **Single activation point**: one microphone on/off button in chat (`VoiceService.EnableMic(conversationID)`
-  / `DisableMic()`). `EnableMic` passes the ID of the currently open conversation (it must exist:
-  new conversations are created by the model's `create_conversation` app tool —
-  `conversation.created` refreshes the list and switches to it — or by the UI "New conversation"
-  action); VAD segmentation happens inside Go. The UI stays on the chat screen: voice turns are
-  ordinary messages in that conversation, `reply.*` events stream the answer, and
-  `voice.transcript {conversationId, text}` reports the recognized user text.
-- **Mic semantics**: mic off is *only* "do not transcribe speech to text and do not send it to
-  chat". It closes capture and makes barge-in impossible, but it does **not** cancel Lily's
+- **Single activation point**: one microphone on/off button in the composer (`MicButton`,
+  `VoiceService.EnableMic(conversationID)` / `DisableMic()`). `EnableMic` passes the ID of the
+  currently open conversation (it must exist: new conversations are created by the model's
+  `create_conversation` app tool — `conversation.created` refreshes the list and switches to it —
+  or by the UI "New conversation" action); the button is disabled when the mic is off and no
+  conversation is active, and its title hints "Select or create a conversation first". VAD
+  segmentation happens inside Go. The UI stays on the chat screen: voice turns are ordinary
+  messages in that conversation, `reply.*` events stream the answer, and
+  `voice.transcript {conversationId, text}` reports the recognized user text (shown as an
+  optimistic user message and reconciled on the terminal event).
+- **Mic button semantics**: mic off is *only* "do not transcribe speech to text and do not send it
+  to chat". It closes capture and makes barge-in impossible, but it does **not** cancel Lily's
   current reply/playback/TTS and does **not** end the voice session; the answer keeps playing and
   the state moves to `idle` only after it finishes. Mic on makes capture/VAD active (including
-  during `speaking` when barge-in is enabled).
-- **Honest state indicator**: `listening → capturing → transcribing → arbitrating → thinking →
-  speaking`, fed only by `voice.state` events `{state, sessionId, conversationId, micEnabled,
-  error?}` from Go; no UI timers or guesses; `micEnabled` and the turn state are shown
-  independently; state exposed with ARIA.
-- **Barge-in (headphones-first, planned voice increment)**: the `bargeIn` setting (default off) enables
-  capture/VAD during `speaking`; without AEC, speakers should keep it off — the half-duplex
-  fallback drops frames during `speaking` as before. When enabled, a user phrase during
-  `speaking` is transcribed and either immediately interrupts Lily (no arbiter / arbiter
-  error/timeout → `yield`), or the optional arbiter decides: `yield` (cancel playback/TTS and the
-  current generation, process the user phrase next), `continue` (finish the current reply; the
-  phrase is queued and answered next with an emotion/style directive), `retort` (short
-  in-character reply first, then the user phrase). `voice.interruption {sessionId,
-  conversationId, decision, transcript, emotion?, style?, retort?}` informs the UI; `arbitrating`
-  is shown while the arbiter runs.
-- **Volume and devices**: playback volume and free-text TTS voice are the planned settings described
-  in §4 (not in the current DTO/UI); microphone/speaker selection appears only if the backend
-  exposes devices.
+  during `speaking` when barge-in is enabled). While the mic is on, switching the active
+  conversation in the sidebar re-targets the session (`EnableMic(newId)`); clearing the active
+  conversation calls `DisableMic()`.
+- **Honest state indicator**: `VoiceIndicator` in the chat header shows `listening → capturing →
+  transcribing → arbitrating → thinking → speaking`, fed only by `voice.state` events `{state,
+  sessionId, conversationId, micEnabled, error?}` from Go; no UI timers or guesses; labels
+  "Listening…", "Capturing speech…", "Transcribing…", "Deciding how to respond…", "Thinking…",
+  "Speaking…", with "Mic on"/"Mic off" shown independently of the turn state. It renders nothing
+  while idle with the mic off and no error/interruption; `role="status" aria-live="polite"`.
+- **Barge-in (headphones-first)**: the `bargeIn` setting (default off) enables capture/VAD during
+  `speaking`; without AEC, speakers should keep it off — the half-duplex fallback drops frames
+  during `speaking`. When enabled, a user phrase during `speaking` is transcribed and either
+  immediately interrupts Lily (no arbiter / arbiter error/timeout → `yield`), or the optional
+  arbiter decides: `yield` (cancel playback/TTS and the current generation, process the user
+  phrase next), `continue` (finish the current reply; the phrase is queued and answered next with
+  an emotion/style directive), `retort` (short in-character reply first, then the user phrase).
+  `voice.interruption {sessionId, conversationId, decision, transcript, emotion?, style?, retort?}`
+  informs the UI; the indicator shows "Barge-in: Lily stopped/continued/retorted" with the
+  transcript in the title, and `arbitrating` is shown while the arbiter runs.
+- **Volume and devices**: the playback volume slider and free-text TTS voice field live in the
+  Settings "Voice and speech" card (§4); volume applies to current playback immediately through
+  `VoiceService.SetVolume` and persists via the debounced save. Microphone/speaker selection
+  appears only if the backend exposes devices (future).
 - **Errors**: missing active STT/TTS profile, provider failure, empty LLM reply (`ReplyFailed` from
-  `thinking`) or TTS/synthesis failure (`SpeakingFailed` from `speaking`) are reported by Go; the
-  UI shows the message and the session returns to `listening` (or `idle` if mic is off). Mic off
-  never cancels the current reply.
-- **Server/no-cgo mode**: `GetVoiceStatus().available=false` and `EnableMic` returns an error;
-  local voice controls are hidden or disabled based on the backend status, not a frontend build
-  flag.
-- **Future**: wake-word, AEC (speaker-safe barge-in), TTS voice picker when a provider exposes
-  voices. No extra voice screens: controls live in chat and settings.
+  `thinking`), TTS/synthesis failure (`SpeakingFailed` from `speaking`) or a failed `EnableMic`
+  call are reported by Go; the UI shows the message (dismissible line in the indicator or the mic
+  button title for availability) and the session returns to `listening` (or `idle` if mic is off).
+  Mic off never cancels the current reply.
+- **Server/no-cgo mode**: `GetVoiceStatus().available=false` and `EnableMic` returns an error; the
+  local voice controls are hidden/disabled based on the backend status (`MicButton` disabled with
+  the unavailable title, `VoiceIndicator` hidden unless the status request failed — then an alert
+  with "Retry"), not a frontend build flag.
+- **Future**: wake-word, AEC (speaker-safe barge-in), streaming STT/TTS, TTS voice picker when a
+  provider exposes voices, device selection. No extra voice screens: controls live in chat and
+  settings.
 
 ## 9. Future screens and extensions (planned, not implemented)
 
-- **Voice controls in chat**: `features/voice` + `stores/voiceStore` per §8 (planned voice increment).
-- **Settings: voice additions and auto-save**: see §4 "Planned (voice increment)" (not implemented;
-  target DTO fields do not exist in the current `SettingsService` DTO/UI yet).
-- **App tools**: `conversation.created {conversationId, title}` from `create_conversation` will
-  refresh and select the new conversation in chat and voice ([ADR-0006](../decisions/0006-app-tools.md));
-  current frontend handles only `reply.*` events (planned voice increment).
-- **Voice events**: `voice.state`, `voice.transcript`, `voice.interruption` and `VoiceService`
-  are planned (voice increment); not emitted/generated by the current slice (§8).
 - **OpenCode**: `features/integrations` + `IntegrationService` — connection, session bindings,
   status; tool events may surface as status (future), reasoning ignored, permissions not
   auto-approved — see [opencode.md](../integrations/opencode.md); UI design not fixed in docs yet.
@@ -302,7 +325,11 @@ and [ADR-0007](../decisions/0007-barge-in-arbiter.md); reference is the OpenAI v
 - **Vision (VLLM)**: future "eyes" for text-only models (screen/webcam); not MVP; see
   [vision.md](../features/vision.md); UI surface not designed yet.
 
-## 10. Known limitations and UX backlog of the current slice
+Implemented and therefore no longer in this list: voice controls in chat, settings voice additions
+and auto-save, `conversation.created` handling, and the `voice.*` events/`VoiceService` (§3, §4,
+§8).
+
+## 10. Known limitations and UX backlog of the MVP
 
 - **No confirmation or undo for deleting a conversation**; one click removes history. Deleting during
   an active stream does not call cancel from the UI (mock cancels internally; real behavior depends
@@ -328,22 +355,27 @@ and [ADR-0007](../decisions/0007-barge-in-arbiter.md); reference is the OpenAI v
 - **Mock mode**: without bindings or with `VITE_BACKEND=mock` the app runs on an in-memory mock with
   canned replies and demo triggers `/fail`, `/slow`; data is not persisted and the UI does not
   indicate demo mode.
-- **Settings cover only the default LLM model** in the current slice (explicit Save, dirty/saving/
-  saved states); STT/TTS profiles, playback volume, TTS voice (free-text), barge-in toggle,
-  auto-save debounce, devices and integration settings are planned (voice increment; §4, §9).
-  Settings changes apply to the next message/turn; target voice settings apply on the next turn
-  (volume also immediately to playback; `bargeIn` to the next frame/frame decision).
-- **Voice features are planned (voice increment), not in the current slice**: barge-in is
-  headphones-first and has no AEC yet; with `bargeIn=true` and speakers, Lily's own voice can
-  trigger VAD; default is off (half-duplex fallback). Speech echo cancellation is a future item.
-- **No arbiter profile by default** (target voice increment): `arbiterProfileId` is empty in
-  `config.example.json`; without it any user speech during `speaking` immediately yields (no
-  `continue`/`retort`). Configuring it requires editing `config.json`; there is no settings UI
-  for it.
-- **Planned mic off semantics** (voice increment, not exposed in UI yet): the mic button only
-  controls transcription/sending speech; it does not stop Lily's current reply or playback, and
-  the user can turn the mic back on while Lily is speaking (barge-in applies when `bargeIn` is
-  enabled).
+- **Settings cover the default LLM model and the voice and speech card** (STT/TTS profiles,
+  free-text TTS voice, barge-in toggle, playback volume; auto-save, no Save button; §4). No
+  microphone/speaker device selection, no TTS voice list from the provider and no settings UI for
+  the arbiter profile (`arbiterProfileId` lives in `config.json`). Settings changes apply to the
+  next message/turn; volume also applies immediately to playback and `bargeIn` to the next
+  frame/speech decision.
+- **Voice limitations (implemented, headphones-first)**: barge-in has no AEC yet; with
+  `bargeIn=true` and speakers, Lily's own voice can trigger VAD; default is off (half-duplex
+  fallback). Speech echo cancellation is a future item. Playback requests a fixed 48 kHz stereo
+  format in the MVP (the output adapter cannot report the device's native format). The arbiter's
+  `emotion`/`style` affect the `voice.interruption` event and the next queued phrase's directive,
+  but the retort itself is spoken as plain text because the TTS port has no tone field.
+- **No arbiter profile by default**: `arbiterProfileId` is empty in `config.example.json`;
+  without it any user speech during `speaking` immediately yields (no `continue`/`retort`).
+  Configuring it requires editing `config.json` and selecting an existing `engines.llm[]` profile;
+  there is no settings UI for it.
+- **Mic off semantics are implemented**: the mic button controls only transcription/sending
+  speech; it does not stop Lily's current reply or playback, and the user can turn the mic back on
+  while Lily is speaking (barge-in applies when `bargeIn` is enabled). Switching the active
+  conversation while the mic is on re-targets the session; clearing the active conversation turns
+  the mic off.
 - **No component/interaction tests** (Vitest for pure logic only, see
   [frontend.md](../standards/frontend.md)).
 

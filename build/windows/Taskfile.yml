@@ -26,9 +26,11 @@ tasks:
           EXTRA_TAGS: '{{.EXTRA_TAGS}}'
           OBFUSCATED: '{{.OBFUSCATED}}'
           GARBLE_ARGS: '{{.GARBLE_ARGS}}'
+          CGO_ENABLED: '{{.CGO_ENABLED}}'
     vars:
-      # Default to CGO_ENABLED=0 if not explicitly set
-      CGO_ENABLED: '{{.CGO_ENABLED | default "0"}}'
+      # Desktop builds include cgo adapters (native audio/VAD) by default;
+      # set CGO_ENABLED=0 for a pure-Go build (voice unavailable at runtime).
+      CGO_ENABLED: '{{.CGO_ENABLED | default "1"}}'
 
   build:native:
     summary: Builds the application using native Go cross-compilation
@@ -56,11 +58,24 @@ tasks:
         platforms: [windows]
       - cmd: rm -f *.syso
         platforms: [linux, darwin]
+      # Ship onnxruntime.dll next to the binary; the voice pipeline looks for it
+      # beside the executable when LILY_ONNXRUNTIME_PATH is unset.
+      - cmd: >-
+          powershell -NoProfile -Command "if (Test-Path -LiteralPath 'third_party/onnxruntime/win-x64/onnxruntime.dll') { New-Item -ItemType Directory -Force -Path '{{.BIN_DIR}}' | Out-Null; Copy-Item -Force -LiteralPath 'third_party/onnxruntime/win-x64/onnxruntime.dll' -Destination '{{.BIN_DIR}}/onnxruntime.dll' } else { Write-Host 'Warning: third_party/onnxruntime/win-x64/onnxruntime.dll not found; voice will be unavailable. Run: wails3 task fetch:onnxruntime' }"
+        platforms: [windows]
+      - cmd: |
+          if [ -f third_party/onnxruntime/win-x64/onnxruntime.dll ]; then
+            mkdir -p "{{.BIN_DIR}}"
+            cp -f third_party/onnxruntime/win-x64/onnxruntime.dll "{{.BIN_DIR}}/onnxruntime.dll"
+          else
+            echo "Warning: third_party/onnxruntime/win-x64/onnxruntime.dll not found; voice will be unavailable. Run: wails3 task fetch:onnxruntime"
+          fi
+        platforms: [linux, darwin]
     vars:
       BUILD_FLAGS: '{{if eq .DEV "true"}}{{if or .EXTRA_TAGS (eq .OBFUSCATED "true")}}-tags {{if eq .OBFUSCATED "true"}}wails_obfuscated{{if .EXTRA_TAGS}},{{end}}{{end}}{{.EXTRA_TAGS}} {{end}}-buildvcs=false -gcflags=all="-l"{{else}}-tags production{{if eq .OBFUSCATED "true"}},wails_obfuscated{{end}}{{if .EXTRA_TAGS}},{{.EXTRA_TAGS}}{{end}} -trimpath -buildvcs=false -ldflags="-w -s -H windowsgui"{{end}}'
     env:
       GOOS: windows
-      CGO_ENABLED: '{{.CGO_ENABLED | default "0"}}'
+      CGO_ENABLED: '{{.CGO_ENABLED | default "1"}}'
       GOARCH: '{{.ARCH | default ARCH}}'
 
   build:docker:
