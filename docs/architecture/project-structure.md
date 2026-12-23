@@ -75,6 +75,8 @@ Lily/
 - `config.example.json` — пример конфигурации (схема и переменные — в разделе «Конфигурация и окружение»); `.env.example` — шаблон секретов/переменных, реальный `.env` игнорируется git.
 - `frontend/dist/.gitkeep` — placeholder для Go embed: `.gitignore` игнорирует `frontend/dist/*`, кроме `.gitkeep`, поэтому чистый клон собирается; `vite build` пересоздаёт `dist` (placeholder не мешает).
 - `build/` — vendored Wails scaffold; `build/ios/app_options_default.go` удалён (неиспользуемый файл ломал `go build ./...`), `.golangci.yml` исключает путь `^build/` из линтинга и форматирования.
+  - Вендорные Taskfile/Dockerfile в `build/` вызывают `go build` с пакетом `./cmd/lily` (точка входа; корневой пакет `lily` — библиотека с `assets.go`); при обновлении scaffold (`wails3 update build-assets`) это можно потерять — проверять после обновления.
+  - `build/ios` и `build/android` — overlay-задачи, по-прежнему рассчитанные на `main` в корне, и временно нерабочие (Windows-first; мобильные платформы не используются) — известное ограничение.
 
 ## Composition root
 

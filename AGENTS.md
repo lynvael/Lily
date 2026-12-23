@@ -10,7 +10,7 @@ Lily — приложение для общения с ИИ: текстовый 
 ## Стек
 
 - Go 1.27.5, модуль `github.com/lynvael/Lily`.
-- Desktop: Wails v3 + фронтенд TypeScript/React; server-сборка — `go build -tags server` (план).
+- Desktop: Wails v3 + фронтенд TypeScript/React; server-сборка — `go build -tags server ./cmd/lily` (план).
 - Хранение: SQLite (sqlx + modernc.org/sqlite + goose); настройки — JSON; секреты — `.env`/env.
 - Целевая ОС: Windows-first, Linux позже.
 - Язык документации — русский; код и идентификаторы — английские.
