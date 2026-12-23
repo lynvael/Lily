@@ -156,6 +156,11 @@ func (s *ChatService) pump(stream conversationapp.ReplyStream, conversationID do
 				ConversationID: string(conversationID),
 				MessageID:      string(ev.MessageID),
 			})
+		case conversationapp.ReplyConversationCreated:
+			s.emitter.Emit(EventConversationCreated, ConversationCreatedPayload{
+				ConversationID: string(ev.ConversationID),
+				Title:          ev.Title,
+			})
 		}
 	}
 }

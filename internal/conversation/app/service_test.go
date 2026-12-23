@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"strings"
@@ -17,14 +18,22 @@ import (
 	"github.com/lynvael/Lily/internal/engines"
 )
 
+func fixedTestTime() time.Time {
+	return time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+}
+
 func setup(t *testing.T, model ports.ChatModel) (*app.Service, *fakeStore, *fakeChatFactory) {
+	t.Helper()
+	return setupWithOptions(t, model)
+}
+
+func setupWithOptions(t *testing.T, model ports.ChatModel, opts ...app.Option) (*app.Service, *fakeStore, *fakeChatFactory) {
 	t.Helper()
 	store := newFakeStore()
 	factory := &fakeChatFactory{model: model}
 	profiles := staticProfileProvider{profile: testProfile()}
-	svc := app.NewService(store, factory, profiles, app.WithClock(func() time.Time {
-		return time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
-	}))
+	all := append([]app.Option{app.WithClock(fixedTestTime)}, opts...)
+	svc := app.NewService(store, factory, profiles, all...)
 	return svc, store, factory
 }
 
@@ -578,6 +587,693 @@ func TestExternalTurn(t *testing.T) {
 		})
 		require.Error(t, err)
 	})
+}
+
+func TestSendMessageToolDefinitions(t *testing.T) {
+	custom := &fakeTool{definition: ports.ToolDefinition{
+		Name:        "custom_tool",
+		Description: "Custom tool",
+		Parameters:  json.RawMessage(`{"type":"object"}`),
+	}}
+	tests := []struct {
+		name      string
+		opts      []app.Option
+		wantNames []string
+	}{
+		{name: "builtin registered by default", wantNames: []string{"create_conversation"}},
+		{
+			name:      "custom registry adds tools",
+			opts:      []app.Option{app.WithTools(app.NewToolRegistry(custom))},
+			wantNames: []string{"custom_tool", "create_conversation"},
+		},
+		{
+			name: "custom tool shadows builtin",
+			opts: []app.Option{app.WithTools(app.NewToolRegistry(&fakeTool{
+				definition: ports.ToolDefinition{Name: "create_conversation"},
+			}))},
+			wantNames: []string{"create_conversation"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotRequest ports.ChatRequest
+			model := &fakeChatModel{streamFn: func(_ context.Context, req ports.ChatRequest) (ports.ChatStream, error) {
+				gotRequest = req
+				return &scriptedStream{chunks: []ports.ChatChunk{{TextDelta: "ok", FinishReason: ports.FinishStop}}}, nil
+			}}
+			svc, _, _ := setupWithOptions(t, model, tc.opts...)
+			id := createConversation(t, svc)
+
+			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+			require.NoError(t, err)
+			collect(t, stream)
+
+			names := make([]string, 0, len(gotRequest.Tools))
+			for _, def := range gotRequest.Tools {
+				names = append(names, def.Name)
+			}
+			require.Equal(t, tc.wantNames, names)
+		})
+	}
+}
+
+func TestSendMessageToolLoopCreatesConversation(t *testing.T) {
+	model, requests := newRequestsRecorder(
+		[]ports.ChatChunk{
+			{ToolCalls: []ports.ToolCallDelta{{Index: 0, ID: "call_1", Name: "create_conversation", ArgumentsDelta: `{"title":`}}},
+			{ToolCalls: []ports.ToolCallDelta{{Index: 0, ArgumentsDelta: `"New topic"}`}}},
+			{FinishReason: ports.FinishToolCalls},
+		},
+		[]ports.ChatChunk{
+			{TextDelta: "Started "},
+			{TextDelta: "a new chat."},
+			{FinishReason: ports.FinishStop},
+		},
+	)
+	svc, store, _ := setup(t, model)
+	id := createConversation(t, svc)
+
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+	require.NoError(t, err)
+	events := collect(t, stream)
+
+	require.Equal(t, []app.ReplyEventKind{
+		app.ReplyStarted, app.ReplyConversationCreated, app.ReplyDelta, app.ReplyDelta, app.ReplyDone,
+	}, kinds(events))
+	require.Equal(t, "Started a new chat.", events[len(events)-1].Text)
+
+	created := events[1]
+	require.NoError(t, created.ConversationID.Validate())
+	require.NotEqual(t, id, created.ConversationID)
+	require.Equal(t, "New topic", created.Title)
+
+	newConv, err := svc.GetConversation(context.Background(), created.ConversationID)
+	require.NoError(t, err)
+	require.Equal(t, "New topic", newConv.Title())
+	require.Empty(t, newConv.Messages())
+
+	origin, err := svc.GetConversation(context.Background(), id)
+	require.NoError(t, err)
+	messages := origin.Messages()
+	require.Len(t, messages, 2)
+	require.Equal(t, domain.RoleUser, messages[0].Role())
+	require.Equal(t, "hi", messages[0].Text())
+	require.Equal(t, domain.RoleAssistant, messages[1].Role())
+	require.Equal(t, "Started a new chat.", messages[1].Text())
+	require.Equal(t, domain.MessageCompleted, messages[1].Status())
+
+	stored, err := store.Get(context.Background(), id)
+	require.NoError(t, err)
+	require.Len(t, stored.Messages(), 2)
+
+	require.Len(t, *requests, 2)
+	first := (*requests)[0]
+	require.Equal(t, []ports.ChatMessage{{Role: domain.RoleUser, Content: "hi"}}, first.Messages)
+	require.Len(t, first.Tools, 1)
+	second := (*requests)[1]
+	require.Equal(t, first.Tools, second.Tools)
+	require.Len(t, second.Messages, 3)
+	require.Equal(t, ports.ChatMessage{Role: domain.RoleUser, Content: "hi"}, second.Messages[0])
+	toolCallMsg := second.Messages[1]
+	require.Equal(t, domain.RoleAssistant, toolCallMsg.Role)
+	require.Empty(t, toolCallMsg.Content)
+	require.Equal(t, []ports.ToolCall{{
+		ID:        "call_1",
+		Name:      "create_conversation",
+		Arguments: `{"title":"New topic"}`,
+	}}, toolCallMsg.ToolCalls)
+	toolMsg := second.Messages[2]
+	require.Equal(t, domain.RoleTool, toolMsg.Role)
+	require.Equal(t, "call_1", toolMsg.ToolCallID)
+	require.Equal(t, "create_conversation", toolMsg.Name)
+	var payload struct {
+		ConversationID string `json:"conversationId"`
+		Title          string `json:"title"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(toolMsg.Content), &payload))
+	require.Equal(t, string(created.ConversationID), payload.ConversationID)
+	require.Equal(t, "New topic", payload.Title)
+
+	// The next turn goes into the new conversation.
+	stream, err = svc.SendMessage(context.Background(), app.SendMessageCommand{
+		ConversationID: created.ConversationID,
+		Text:           "follow up",
+	})
+	require.NoError(t, err)
+	events = collect(t, stream)
+	require.Equal(t, app.ReplyDone, events[len(events)-1].Kind)
+
+	newConv, err = svc.GetConversation(context.Background(), created.ConversationID)
+	require.NoError(t, err)
+	require.Len(t, newConv.Messages(), 2)
+	require.Equal(t, "follow up", newConv.Messages()[0].Text())
+	require.Equal(t, "done", newConv.Messages()[1].Text())
+}
+
+func TestSendMessageToolLoopReturnsToolErrorsToModel(t *testing.T) {
+	tests := []struct {
+		name           string
+		call           ports.ToolCall
+		toolResult     app.ToolResult
+		toolErr        error
+		wantExecuted   bool
+		wantContentHas string
+	}{
+		{
+			name:           "unknown tool",
+			call:           ports.ToolCall{ID: "call_1", Name: "missing_tool", Arguments: `{}`},
+			wantContentHas: "unknown tool",
+		},
+		{
+			name:           "invalid json arguments",
+			call:           ports.ToolCall{ID: "call_1", Name: "custom", Arguments: `{"x":`},
+			wantContentHas: "invalid arguments",
+		},
+		{
+			name:           "non-object arguments",
+			call:           ports.ToolCall{ID: "call_1", Name: "custom", Arguments: `"text"`},
+			wantContentHas: "invalid arguments",
+		},
+		{
+			name:           "empty arguments",
+			call:           ports.ToolCall{ID: "call_1", Name: "custom", Arguments: ""},
+			wantContentHas: "invalid arguments",
+		},
+		{
+			name:           "tool returns error",
+			call:           ports.ToolCall{ID: "call_1", Name: "custom", Arguments: `{}`},
+			toolErr:        errors.New("boom"),
+			wantExecuted:   true,
+			wantContentHas: "boom",
+		},
+		{
+			name:           "tool returns error result",
+			call:           ports.ToolCall{ID: "call_1", Name: "custom", Arguments: `{}`},
+			toolResult:     app.ToolResult{Content: `{"error":"handle failed"}`, IsError: true},
+			wantExecuted:   true,
+			wantContentHas: `{"error":"handle failed"}`,
+		},
+		{
+			name:           "tool returns empty error result",
+			call:           ports.ToolCall{ID: "call_1", Name: "custom", Arguments: `{}`},
+			toolResult:     app.ToolResult{IsError: true},
+			wantExecuted:   true,
+			wantContentHas: "failed",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tool := &fakeTool{
+				definition: ports.ToolDefinition{
+					Name:       "custom",
+					Parameters: json.RawMessage(`{"type":"object"}`),
+				},
+				execute: func(_ context.Context, _ ports.ToolCall) (app.ToolResult, error) {
+					if tc.toolErr != nil {
+						return app.ToolResult{}, tc.toolErr
+					}
+					if tc.toolResult != (app.ToolResult{}) {
+						return tc.toolResult, nil
+					}
+					return app.ToolResult{Content: `{"ok":true}`}, nil
+				},
+			}
+			model, requests := newRequestsRecorder(
+				[]ports.ChatChunk{
+					scriptedToolCallChunk(tc.call.ID, tc.call.Name, tc.call.Arguments, ports.FinishToolCalls),
+				},
+				[]ports.ChatChunk{{TextDelta: "Recovered", FinishReason: ports.FinishStop}},
+			)
+			svc, _, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+			id := createConversation(t, svc)
+
+			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+			require.NoError(t, err)
+			events := collect(t, stream)
+
+			require.Equal(t, []app.ReplyEventKind{app.ReplyStarted, app.ReplyDelta, app.ReplyDone}, kinds(events))
+			require.Equal(t, "Recovered", events[len(events)-1].Text)
+			require.Len(t, *requests, 2)
+
+			messages := (*requests)[1].Messages
+			require.Len(t, messages, 3)
+			toolMsg := messages[2]
+			require.Equal(t, domain.RoleTool, toolMsg.Role)
+			require.Equal(t, tc.call.ID, toolMsg.ToolCallID)
+			require.Equal(t, tc.call.Name, toolMsg.Name)
+			require.Contains(t, toolMsg.Content, tc.wantContentHas)
+
+			calls := tool.recordedCalls()
+			if tc.wantExecuted {
+				require.Equal(t, []ports.ToolCall{tc.call}, calls)
+			} else {
+				require.Empty(t, calls)
+			}
+		})
+	}
+}
+
+func TestSendMessageToolLoopAccumulatesMultipleCalls(t *testing.T) {
+	tool := &fakeTool{
+		definition: ports.ToolDefinition{
+			Name:       "echo",
+			Parameters: json.RawMessage(`{"type":"object"}`),
+		},
+		execute: func(_ context.Context, call ports.ToolCall) (app.ToolResult, error) {
+			return app.ToolResult{Content: call.Arguments}, nil
+		},
+	}
+	model, requests := newRequestsRecorder(
+		[]ports.ChatChunk{
+			{ToolCalls: []ports.ToolCallDelta{
+				{Index: 0, ID: "call_a", Name: "echo", ArgumentsDelta: `{"v":`},
+				{Index: 1, ID: "call_b", Name: "echo", ArgumentsDelta: `{"v":`},
+			}},
+			{ToolCalls: []ports.ToolCallDelta{{Index: 1, ArgumentsDelta: `"two"}`}}},
+			{ToolCalls: []ports.ToolCallDelta{{Index: 0, ArgumentsDelta: `"one"}`}}},
+			{FinishReason: ports.FinishToolCalls},
+		},
+		[]ports.ChatChunk{{TextDelta: "Both done.", FinishReason: ports.FinishStop}},
+	)
+	svc, _, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+	id := createConversation(t, svc)
+
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+	require.NoError(t, err)
+	events := collect(t, stream)
+	require.Equal(t, []app.ReplyEventKind{app.ReplyStarted, app.ReplyDelta, app.ReplyDone}, kinds(events))
+
+	wantCalls := []ports.ToolCall{
+		{ID: "call_a", Name: "echo", Arguments: `{"v":"one"}`},
+		{ID: "call_b", Name: "echo", Arguments: `{"v":"two"}`},
+	}
+	require.Equal(t, wantCalls, tool.recordedCalls())
+
+	messages := (*requests)[1].Messages
+	require.Len(t, messages, 4)
+	require.Equal(t, domain.RoleAssistant, messages[1].Role)
+	require.Equal(t, wantCalls, messages[1].ToolCalls)
+	require.Equal(t, domain.RoleTool, messages[2].Role)
+	require.Equal(t, "call_a", messages[2].ToolCallID)
+	require.Equal(t, `{"v":"one"}`, messages[2].Content)
+	require.Equal(t, domain.RoleTool, messages[3].Role)
+	require.Equal(t, "call_b", messages[3].ToolCallID)
+	require.Equal(t, `{"v":"two"}`, messages[3].Content)
+}
+
+func TestSendMessageToolLoopRoundLimit(t *testing.T) {
+	tool := &fakeTool{definition: ports.ToolDefinition{
+		Name:       "tick",
+		Parameters: json.RawMessage(`{"type":"object"}`),
+	}}
+	streamCalls := 0
+	model := &fakeChatModel{streamFn: func(_ context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {
+		streamCalls++
+		return &scriptedStream{chunks: []ports.ChatChunk{
+			scriptedToolCallChunk("call_1", "tick", `{}`, ports.FinishToolCalls),
+		}}, nil
+	}}
+	svc, _, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+	id := createConversation(t, svc)
+
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+	require.NoError(t, err)
+	events := collect(t, stream)
+
+	require.Equal(t, []app.ReplyEventKind{app.ReplyStarted, app.ReplyFailed}, kinds(events))
+	require.ErrorContains(t, events[1].Err, "exceeded 4 rounds")
+	require.Equal(t, 5, streamCalls)
+	require.Len(t, tool.recordedCalls(), 4)
+
+	conv, err := svc.GetConversation(context.Background(), id)
+	require.NoError(t, err)
+	messages := conv.Messages()
+	require.Len(t, messages, 2)
+	require.Equal(t, domain.MessageFailed, messages[1].Status())
+}
+
+func TestSendMessageToolLoopFinishWithoutCalls(t *testing.T) {
+	model, requests := newRequestsRecorder(
+		[]ports.ChatChunk{{FinishReason: ports.FinishToolCalls}},
+	)
+	svc, _, _ := setup(t, model)
+	id := createConversation(t, svc)
+
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+	require.NoError(t, err)
+	events := collect(t, stream)
+
+	require.Equal(t, []app.ReplyEventKind{app.ReplyStarted, app.ReplyFailed}, kinds(events))
+	require.ErrorContains(t, events[1].Err, "without returning any")
+	require.Len(t, *requests, 1)
+
+	conv, err := svc.GetConversation(context.Background(), id)
+	require.NoError(t, err)
+	require.Equal(t, domain.MessageFailed, conv.Messages()[1].Status())
+}
+
+func TestSendMessageToolLoopEmptyFinalText(t *testing.T) {
+	tool := &fakeTool{definition: ports.ToolDefinition{
+		Name:       "custom",
+		Parameters: json.RawMessage(`{"type":"object"}`),
+	}}
+	model, requests := newRequestsRecorder(
+		[]ports.ChatChunk{scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls)},
+		[]ports.ChatChunk{{FinishReason: ports.FinishStop}},
+	)
+	svc, _, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+	id := createConversation(t, svc)
+
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+	require.NoError(t, err)
+	events := collect(t, stream)
+
+	require.Equal(t, []app.ReplyEventKind{app.ReplyStarted, app.ReplyDone}, kinds(events))
+	require.Empty(t, events[len(events)-1].Text)
+	require.Len(t, *requests, 2)
+
+	conv, err := svc.GetConversation(context.Background(), id)
+	require.NoError(t, err)
+	messages := conv.Messages()
+	require.Len(t, messages, 2)
+	require.Equal(t, domain.MessageCompleted, messages[1].Status())
+	require.Empty(t, messages[1].Text())
+}
+
+func TestSendMessageToolLoopMixedContent(t *testing.T) {
+	tool := &fakeTool{definition: ports.ToolDefinition{
+		Name:       "custom",
+		Parameters: json.RawMessage(`{"type":"object"}`),
+	}}
+	model, requests := newRequestsRecorder(
+		[]ports.ChatChunk{
+			{TextDelta: "Let me "},
+			{
+				TextDelta: "check. ",
+				ToolCalls: []ports.ToolCallDelta{{Index: 0, ID: "call_1", Name: "custom", ArgumentsDelta: `{}`}},
+			},
+			{FinishReason: ports.FinishToolCalls},
+		},
+		[]ports.ChatChunk{{TextDelta: "Done.", FinishReason: ports.FinishStop}},
+	)
+	svc, store, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+	id := createConversation(t, svc)
+
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+	require.NoError(t, err)
+	events := collect(t, stream)
+
+	require.Equal(t, []app.ReplyEventKind{
+		app.ReplyStarted, app.ReplyDelta, app.ReplyDelta, app.ReplyDelta, app.ReplyDone,
+	}, kinds(events))
+	deltas := make([]string, 0, 3)
+	for _, ev := range events {
+		if ev.Kind == app.ReplyDelta {
+			deltas = append(deltas, ev.Delta)
+		}
+	}
+	require.Equal(t, []string{"Let me ", "check. ", "Done."}, deltas)
+	require.Equal(t, "Let me check. Done.", events[len(events)-1].Text)
+
+	conv, err := svc.GetConversation(context.Background(), id)
+	require.NoError(t, err)
+	messages := conv.Messages()
+	require.Len(t, messages, 2)
+	require.Equal(t, domain.RoleUser, messages[0].Role())
+	require.Equal(t, domain.RoleAssistant, messages[1].Role())
+	require.Equal(t, domain.MessageCompleted, messages[1].Status())
+	require.Equal(t, "Let me check. Done.", messages[1].Text())
+
+	stored, err := store.Get(context.Background(), id)
+	require.NoError(t, err)
+	require.Len(t, stored.Messages(), 2)
+	for _, m := range stored.Messages() {
+		require.NotEqual(t, domain.RoleTool, m.Role())
+	}
+
+	require.Len(t, *requests, 2)
+	history := (*requests)[1].Messages
+	require.Len(t, history, 3)
+	assistantMsg := history[1]
+	require.Equal(t, domain.RoleAssistant, assistantMsg.Role)
+	require.Equal(t, "Let me check. ", assistantMsg.Content)
+	require.Equal(t, []ports.ToolCall{{ID: "call_1", Name: "custom", Arguments: "{}"}}, assistantMsg.ToolCalls)
+	require.Equal(t, domain.RoleTool, history[2].Role)
+	require.Equal(t, "call_1", history[2].ToolCallID)
+}
+
+func TestSendMessageToolLoopRoundStreamsClosed(t *testing.T) {
+	first := &scriptedStream{chunks: []ports.ChatChunk{
+		scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls),
+	}}
+	second := &scriptedStream{chunks: []ports.ChatChunk{
+		{TextDelta: "done", FinishReason: ports.FinishStop},
+	}}
+	rounds := []*scriptedStream{first, second}
+	var contexts []context.Context
+	model := &fakeChatModel{streamFn: func(ctx context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {
+		roundStream := rounds[len(contexts)]
+		contexts = append(contexts, ctx)
+		return roundStream, nil
+	}}
+	tool := &fakeTool{definition: ports.ToolDefinition{
+		Name:       "custom",
+		Parameters: json.RawMessage(`{"type":"object"}`),
+	}}
+	svc, _, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+	id := createConversation(t, svc)
+
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+	require.NoError(t, err)
+	collect(t, stream)
+
+	require.True(t, first.wasClosed())
+	require.True(t, second.wasClosed())
+	require.Len(t, contexts, 2)
+	require.True(t, contexts[0] == contexts[1])
+	require.ErrorIs(t, contexts[0].Err(), context.Canceled)
+}
+
+func TestSendMessageToolLoopCancelBetweenRounds(t *testing.T) {
+	tests := []struct {
+		name   string
+		cancel func(svc *app.Service, id domain.ConversationID, stream app.ReplyStream)
+	}{
+		{
+			name: "stream close",
+			cancel: func(_ *app.Service, _ domain.ConversationID, stream app.ReplyStream) {
+				_ = stream.Close()
+			},
+		},
+		{
+			name: "cancel generation",
+			cancel: func(svc *app.Service, id domain.ConversationID, _ app.ReplyStream) {
+				_ = svc.CancelGeneration(context.Background(), id)
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tool := &fakeTool{definition: ports.ToolDefinition{
+				Name:       "custom",
+				Parameters: json.RawMessage(`{"type":"object"}`),
+			}}
+			trigger := make(chan struct{})
+			modelStream := &cancelThenEOFStream{
+				chunk:   scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls),
+				trigger: trigger,
+			}
+			streamCalls := 0
+			model := &fakeChatModel{streamFn: func(_ context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {
+				streamCalls++
+				return modelStream, nil
+			}}
+			svc, _, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+			id := createConversation(t, svc)
+
+			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+			require.NoError(t, err)
+
+			started, err := stream.Recv()
+			require.NoError(t, err)
+			require.Equal(t, app.ReplyStarted, started.Kind)
+
+			// The round stream is parked between the finish chunk and EOF;
+			// cancel now, while still inside the tool-call round.
+			tc.cancel(svc, id, stream)
+			close(trigger)
+
+			events := collect(t, stream)
+			require.Equal(t, []app.ReplyEventKind{app.ReplyCancelled}, kinds(events))
+			require.Equal(t, 1, streamCalls)
+			require.Empty(t, tool.recordedCalls())
+			require.True(t, modelStream.wasClosed())
+
+			conv, err := svc.GetConversation(context.Background(), id)
+			require.NoError(t, err)
+			messages := conv.Messages()
+			require.Len(t, messages, 2)
+			require.Equal(t, domain.MessageCancelled, messages[1].Status())
+		})
+	}
+}
+
+func TestSendMessageToolLoopCancelDuringToolExecute(t *testing.T) {
+	toolStarted := make(chan struct{})
+	tool := &fakeTool{
+		definition: ports.ToolDefinition{
+			Name:       "custom",
+			Parameters: json.RawMessage(`{"type":"object"}`),
+		},
+		execute: func(ctx context.Context, _ ports.ToolCall) (app.ToolResult, error) {
+			close(toolStarted)
+			<-ctx.Done()
+			return app.ToolResult{}, ctx.Err()
+		},
+	}
+	roundStream := &scriptedStream{chunks: []ports.ChatChunk{
+		scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls),
+	}}
+	streamCalls := 0
+	model := &fakeChatModel{streamFn: func(_ context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {
+		streamCalls++
+		return roundStream, nil
+	}}
+	svc, _, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+	id := createConversation(t, svc)
+
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+	require.NoError(t, err)
+	started, err := stream.Recv()
+	require.NoError(t, err)
+	require.Equal(t, app.ReplyStarted, started.Kind)
+
+	select {
+	case <-toolStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("tool did not start")
+	}
+	require.NoError(t, stream.Close())
+
+	events := collect(t, stream)
+	require.Equal(t, []app.ReplyEventKind{app.ReplyCancelled}, kinds(events))
+	require.Equal(t, 1, streamCalls)
+	require.True(t, roundStream.wasClosed())
+	require.Len(t, tool.recordedCalls(), 1)
+
+	conv, err := svc.GetConversation(context.Background(), id)
+	require.NoError(t, err)
+	messages := conv.Messages()
+	require.Len(t, messages, 2)
+	require.Equal(t, domain.MessageCancelled, messages[1].Status())
+}
+
+func TestSendMessageToolLoopUnfinishedToolCalls(t *testing.T) {
+	tool := &fakeTool{definition: ports.ToolDefinition{
+		Name:       "custom",
+		Parameters: json.RawMessage(`{"type":"object"}`),
+	}}
+	roundStream := &scriptedStream{chunks: []ports.ChatChunk{
+		{ToolCalls: []ports.ToolCallDelta{{Index: 0, ID: "call_1", Name: "custom", ArgumentsDelta: `{}`}}},
+	}}
+	streamCalls := 0
+	model := &fakeChatModel{streamFn: func(_ context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {
+		streamCalls++
+		return roundStream, nil
+	}}
+	svc, _, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+	id := createConversation(t, svc)
+
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+	require.NoError(t, err)
+	events := collect(t, stream)
+
+	require.Equal(t, []app.ReplyEventKind{app.ReplyStarted, app.ReplyFailed}, kinds(events))
+	require.ErrorContains(t, events[1].Err, "tool call")
+	require.Equal(t, 1, streamCalls)
+	require.Empty(t, tool.recordedCalls())
+	require.True(t, roundStream.wasClosed())
+
+	conv, err := svc.GetConversation(context.Background(), id)
+	require.NoError(t, err)
+	messages := conv.Messages()
+	require.Len(t, messages, 2)
+	require.Equal(t, domain.MessageFailed, messages[1].Status())
+}
+
+func TestSendMessageDirective(t *testing.T) {
+	tests := []struct {
+		name         string
+		systemPrompt string
+		directive    string
+		wantPrompt   string
+	}{
+		{
+			name:         "no directive",
+			systemPrompt: "You are Lily.",
+			wantPrompt:   "You are Lily.",
+		},
+		{
+			name:         "directive appended to system prompt",
+			systemPrompt: "You are Lily.",
+			directive:    "Be brief.",
+			wantPrompt:   "You are Lily.\n\nBe brief.",
+		},
+		{
+			name:         "empty base prompt uses directive",
+			systemPrompt: "   ",
+			directive:    "Be brief.",
+			wantPrompt:   "Be brief.",
+		},
+		{
+			name:         "whitespace directive ignored",
+			systemPrompt: "You are Lily.",
+			directive:    "   ",
+			wantPrompt:   "You are Lily.",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			model, requests := newRequestsRecorder(
+				[]ports.ChatChunk{{TextDelta: "ok", FinishReason: ports.FinishStop}},
+				[]ports.ChatChunk{{TextDelta: "again", FinishReason: ports.FinishStop}},
+			)
+			profile := testProfile()
+			profile.SystemPrompt = tc.systemPrompt
+			svc := app.NewService(
+				newFakeStore(),
+				&fakeChatFactory{model: model},
+				staticProfileProvider{profile: profile},
+				app.WithClock(fixedTestTime),
+			)
+			id := createConversation(t, svc)
+
+			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
+				ConversationID: id,
+				Text:           "hi",
+				Directive:      tc.directive,
+			})
+			require.NoError(t, err)
+			collect(t, stream)
+
+			conv, err := svc.GetConversation(context.Background(), id)
+			require.NoError(t, err)
+			for _, m := range conv.Messages() {
+				require.NotContains(t, m.Text(), "Be brief.")
+			}
+
+			stream, err = svc.SendMessage(context.Background(), app.SendMessageCommand{
+				ConversationID: id,
+				Text:           "again",
+			})
+			require.NoError(t, err)
+			collect(t, stream)
+
+			require.Len(t, *requests, 2)
+			require.Equal(t, tc.wantPrompt, (*requests)[0].SystemPrompt)
+			require.Equal(t, tc.systemPrompt, (*requests)[1].SystemPrompt)
+		})
+	}
 }
 
 func kinds(events []app.ReplyEvent) []app.ReplyEventKind {

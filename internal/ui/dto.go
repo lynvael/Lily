@@ -5,12 +5,13 @@ package ui
 
 import "time"
 
-// Wails event names for reply streaming.
+// Wails event names for reply streaming and app tool side effects.
 const (
-	EventReplyDelta     = "reply.delta"
-	EventReplyDone      = "reply.done"
-	EventReplyFailed    = "reply.failed"
-	EventReplyCancelled = "reply.cancelled"
+	EventReplyDelta          = "reply.delta"
+	EventReplyDone           = "reply.done"
+	EventReplyFailed         = "reply.failed"
+	EventReplyCancelled      = "reply.cancelled"
+	EventConversationCreated = "conversation.created"
 )
 
 // EventEmitter publishes UI events; in production it is backed by
@@ -126,4 +127,10 @@ type ReplyFailedPayload struct {
 type ReplyCancelledPayload struct {
 	ConversationID string `json:"conversationId"`
 	MessageID      string `json:"messageId"`
+}
+
+// ConversationCreatedPayload is the conversation.created event payload.
+type ConversationCreatedPayload struct {
+	ConversationID string `json:"conversationId"`
+	Title          string `json:"title"`
 }

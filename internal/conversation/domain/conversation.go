@@ -16,6 +16,9 @@ const (
 	RoleUser      Role = "user"
 	RoleAssistant Role = "assistant"
 	RoleSystem    Role = "system"
+	// RoleTool is a transient tool-result role in provider requests; it is
+	// never stored in a Conversation.
+	RoleTool Role = "tool"
 )
 
 // MessageStatus is the lifecycle state of a message.

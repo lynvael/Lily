@@ -357,7 +357,8 @@ func TestRestoreConversation(t *testing.T) {
 			wantErr bool
 		}{
 			{name: "valid", role: domain.RoleAssistant, status: domain.MessageStreaming},
-			{name: "unknown role", role: domain.Role("tool"), status: domain.MessageCompleted, wantErr: true},
+			{name: "tool role rejected", role: domain.RoleTool, status: domain.MessageCompleted, wantErr: true},
+			{name: "unknown role", role: domain.Role("weird"), status: domain.MessageCompleted, wantErr: true},
 			{name: "unknown status", role: domain.RoleUser, status: domain.MessageStatus("weird"), wantErr: true},
 			{name: "active user message", role: domain.RoleUser, status: domain.MessagePending, wantErr: true},
 		}

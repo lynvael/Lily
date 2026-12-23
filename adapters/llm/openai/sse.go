@@ -33,7 +33,15 @@ var _ ports.ChatStream = (*sseStream)(nil)
 type completionDTO struct {
 	Choices []struct {
 		Delta struct {
-			Content string `json:"content"`
+			Content   string `json:"content"`
+			ToolCalls []struct {
+				Index    int    `json:"index"`
+				ID       string `json:"id"`
+				Function struct {
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
@@ -104,7 +112,19 @@ func parseChunk(payload string) (ports.ChatChunk, bool, error) {
 		}
 	}
 	if len(dto.Choices) > 0 {
-		chunk.TextDelta = dto.Choices[0].Delta.Content
+		delta := dto.Choices[0].Delta
+		chunk.TextDelta = delta.Content
+		if len(delta.ToolCalls) > 0 {
+			chunk.ToolCalls = make([]ports.ToolCallDelta, 0, len(delta.ToolCalls))
+			for _, call := range delta.ToolCalls {
+				chunk.ToolCalls = append(chunk.ToolCalls, ports.ToolCallDelta{
+					Index:          call.Index,
+					ID:             call.ID,
+					Name:           call.Function.Name,
+					ArgumentsDelta: call.Function.Arguments,
+				})
+			}
+		}
 		if reason := dto.Choices[0].FinishReason; reason != nil {
 			chunk.FinishReason = mapFinishReason(*reason)
 			return chunk, true, nil

@@ -132,6 +132,141 @@ func TestStreamSSE(t *testing.T) {
 	}
 }
 
+func TestStreamSSEToolCalls(t *testing.T) {
+	tests := []struct {
+		name   string
+		events []string
+		want   []ports.ChatChunk
+	}{
+		{
+			name: "fragments with empty arguments fragment and finish reason",
+			events: []string{
+				"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"create_conversation\",\"arguments\":\"\"}}]}}]}\n\n",
+				"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"title\\\":\"}}]}}]}\n\n",
+				"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"New chat\\\"}\"}}]}}]}\n\n",
+				"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: [DONE]\n\n",
+			},
+			want: []ports.ChatChunk{
+				{ToolCalls: []ports.ToolCallDelta{{Index: 0, ID: "call_1", Name: "create_conversation", ArgumentsDelta: ""}}},
+				{ToolCalls: []ports.ToolCallDelta{{Index: 0, ArgumentsDelta: `{"title":`}}},
+				{ToolCalls: []ports.ToolCallDelta{{Index: 0, ArgumentsDelta: `"New chat"}`}}},
+				{FinishReason: ports.FinishToolCalls},
+			},
+		},
+		{
+			name: "multiple calls interleaved by index",
+			events: []string{
+				"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"function\":{\"name\":\"first\",\"arguments\":\"\"}},{\"index\":1,\"id\":\"call_b\",\"function\":{\"name\":\"second\",\"arguments\":\"\"}}]}}]}\n\n",
+				"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\"{\\\"b\\\":2}\"}}]}}]}\n\n",
+				"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"a\\\":1}\"}}]}}]}\n\n",
+				"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+			},
+			want: []ports.ChatChunk{
+				{ToolCalls: []ports.ToolCallDelta{
+					{Index: 0, ID: "call_a", Name: "first"},
+					{Index: 1, ID: "call_b", Name: "second"},
+				}},
+				{ToolCalls: []ports.ToolCallDelta{{Index: 1, ArgumentsDelta: `{"b":2}`}}},
+				{ToolCalls: []ports.ToolCallDelta{{Index: 0, ArgumentsDelta: `{"a":1}`}}},
+				{FinishReason: ports.FinishToolCalls},
+			},
+		},
+		{
+			name: "mixed text and tool calls",
+			events: []string{
+				"data: {\"choices\":[{\"delta\":{\"content\":\"Calling \",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"create_conversation\",\"arguments\":\"{}\"}}]}}]}\n\n",
+				"data: {\"choices\":[{\"delta\":{\"content\":\"now\"},\"finish_reason\":\"tool_calls\"}]}\n\n",
+			},
+			want: []ports.ChatChunk{
+				{
+					TextDelta: "Calling ",
+					ToolCalls: []ports.ToolCallDelta{
+						{Index: 0, ID: "call_1", Name: "create_conversation", ArgumentsDelta: "{}"},
+					},
+				},
+				{TextDelta: "now", FinishReason: ports.FinishToolCalls},
+			},
+		},
+		{
+			name: "empty tool_calls array and empty fragment",
+			events: []string{
+				"data: {\"choices\":[{\"delta\":{\"tool_calls\":[]}}]}\n\n",
+				"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\"}}]}}]}\n\n",
+			},
+			want: []ports.ChatChunk{
+				{},
+				{ToolCalls: []ports.ToolCallDelta{{Index: 0}}},
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(sseHandler(t, tc.events))
+			t.Cleanup(server.Close)
+
+			model, err := openai.New(testConfig(server.URL))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = model.Close() })
+
+			stream, err := model.Stream(context.Background(), sampleRequest())
+			require.NoError(t, err)
+
+			var got []ports.ChatChunk
+			for {
+				chunk, err := stream.Recv()
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				require.NoError(t, err)
+				got = append(got, chunk)
+			}
+			require.Equal(t, tc.want, got)
+			require.NoError(t, stream.Close())
+		})
+	}
+}
+
+func TestStreamToolCallsSplitMidLine(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher := w.(http.Flusher)
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",")
+		flusher.Flush()
+		time.Sleep(10 * time.Millisecond)
+		_, _ = io.WriteString(w, "\"function\":{\"name\":\"create_conversation\",\"arguments\":\"{\\\"title\\\":\\\"Split\\\"}\"}}]}}]}")
+		flusher.Flush()
+		time.Sleep(10 * time.Millisecond)
+		_, _ = io.WriteString(w, "\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n")
+		flusher.Flush()
+	}))
+	t.Cleanup(server.Close)
+
+	model, err := openai.New(testConfig(server.URL))
+	require.NoError(t, err)
+
+	stream, err := model.Stream(context.Background(), sampleRequest())
+	require.NoError(t, err)
+
+	chunk, err := stream.Recv()
+	require.NoError(t, err)
+	require.Equal(t, []ports.ToolCallDelta{{
+		Index:          0,
+		ID:             "call_1",
+		Name:           "create_conversation",
+		ArgumentsDelta: `{"title":"Split"}`,
+	}}, chunk.ToolCalls)
+
+	chunk, err = stream.Recv()
+	require.NoError(t, err)
+	require.Equal(t, ports.FinishToolCalls, chunk.FinishReason)
+
+	_, err = stream.Recv()
+	require.ErrorIs(t, err, io.EOF)
+	require.NoError(t, stream.Close())
+}
+
 func TestStreamChunkSplitMidLine(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -199,6 +334,8 @@ func TestStreamRequestBody(t *testing.T) {
 	require.Equal(t, []any{"END"}, gotBody["stop"])
 	require.Equal(t, float64(7), gotBody["seed"])
 	require.NotContains(t, gotBody, "top_k")
+	require.NotContains(t, gotBody, "tools")
+	require.NotContains(t, gotBody, "tool_choice")
 
 	messages, ok := gotBody["messages"].([]any)
 	require.True(t, ok)
@@ -209,6 +346,130 @@ func TestStreamRequestBody(t *testing.T) {
 	second := messages[1].(map[string]any)
 	require.Equal(t, "user", second["role"])
 	require.Equal(t, "hello", second["content"])
+}
+
+func TestStreamRequestBodyTools(t *testing.T) {
+	var gotBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		require.NoError(t, json.Unmarshal(data, &gotBody))
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(server.Close)
+
+	model, err := openai.New(testConfig(server.URL))
+	require.NoError(t, err)
+
+	req := sampleRequest()
+	req.Tools = []ports.ToolDefinition{
+		{
+			Name:        "create_conversation",
+			Description: "Create a conversation",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"title":{"type":"string","maxLength":200}},"required":["title"]}`),
+		},
+		{Name: "no_params"},
+	}
+	stream, err := model.Stream(context.Background(), req)
+	require.NoError(t, err)
+	_, _ = stream.Recv()
+	require.NoError(t, stream.Close())
+
+	require.Equal(t, "auto", gotBody["tool_choice"])
+	tools, ok := gotBody["tools"].([]any)
+	require.True(t, ok)
+	require.Len(t, tools, 2)
+
+	first := tools[0].(map[string]any)
+	require.Equal(t, "function", first["type"])
+	fn := first["function"].(map[string]any)
+	require.Equal(t, "create_conversation", fn["name"])
+	require.Equal(t, "Create a conversation", fn["description"])
+	require.Equal(t, map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"title": map[string]any{"type": "string", "maxLength": float64(200)},
+		},
+		"required": []any{"title"},
+	}, fn["parameters"])
+
+	second := tools[1].(map[string]any)
+	fn2 := second["function"].(map[string]any)
+	require.Equal(t, "no_params", fn2["name"])
+	require.NotContains(t, fn2, "description")
+	require.Equal(t, map[string]any{"type": "object", "properties": map[string]any{}}, fn2["parameters"])
+}
+
+func TestStreamRequestBodyToolMessages(t *testing.T) {
+	var gotBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		require.NoError(t, json.Unmarshal(data, &gotBody))
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(server.Close)
+
+	model, err := openai.New(testConfig(server.URL))
+	require.NoError(t, err)
+
+	req := sampleRequest()
+	req.Messages = []ports.ChatMessage{
+		{Role: domain.RoleUser, Content: "start a new topic"},
+		{
+			Role: domain.RoleAssistant,
+			ToolCalls: []ports.ToolCall{{
+				ID:        "call_1",
+				Name:      "create_conversation",
+				Arguments: `{"title":"New topic"}`,
+			}},
+		},
+		{
+			Role:       domain.RoleTool,
+			Content:    `{"conversationId":"conv_1","title":"New topic"}`,
+			ToolCallID: "call_1",
+			Name:       "create_conversation",
+		},
+		{Role: domain.RoleAssistant, Content: "Done."},
+	}
+	stream, err := model.Stream(context.Background(), req)
+	require.NoError(t, err)
+	_, _ = stream.Recv()
+	require.NoError(t, stream.Close())
+
+	messages := gotBody["messages"].([]any)
+	require.Len(t, messages, 5)
+
+	user := messages[1].(map[string]any)
+	require.Equal(t, "user", user["role"])
+	require.Equal(t, "start a new topic", user["content"])
+	require.NotContains(t, user, "tool_calls")
+	require.NotContains(t, user, "tool_call_id")
+	require.NotContains(t, user, "name")
+
+	assistant := messages[2].(map[string]any)
+	require.Equal(t, "assistant", assistant["role"])
+	require.Equal(t, "", assistant["content"])
+	require.NotContains(t, assistant, "tool_call_id")
+	require.NotContains(t, assistant, "name")
+	require.Equal(t, []any{map[string]any{
+		"id":   "call_1",
+		"type": "function",
+		"function": map[string]any{
+			"name":      "create_conversation",
+			"arguments": `{"title":"New topic"}`,
+		},
+	}}, assistant["tool_calls"])
+
+	tool := messages[3].(map[string]any)
+	require.Equal(t, "tool", tool["role"])
+	require.Equal(t, "call_1", tool["tool_call_id"])
+	require.NotContains(t, tool, "name")
+	require.Equal(t, `{"conversationId":"conv_1","title":"New topic"}`, tool["content"])
+	require.NotContains(t, tool, "tool_calls")
+
+	reply := messages[4].(map[string]any)
+	require.Equal(t, "assistant", reply["role"])
+	require.Equal(t, "Done.", reply["content"])
+	require.NotContains(t, reply, "tool_calls")
 }
 
 func TestStreamRequestBodyTopKAndNoSecret(t *testing.T) {
@@ -248,6 +509,9 @@ func TestStreamStatusErrors(t *testing.T) {
 		{name: "rate limited", status: 429, body: `{}`, wantErr: ports.ErrRateLimited},
 		{name: "context length", status: 400, body: `{"error":{"message":"This model's maximum context length is 4096"}}`, wantErr: ports.ErrContextLengthExceeded},
 		{name: "bad request", status: 400, body: `{"error":{"message":"invalid model"}}`, wantErr: ports.ErrInvalidRequest},
+		{name: "tools not supported", status: 400, body: `{"error":{"message":"model does not support tools"}}`, wantErr: ports.ErrUnsupportedCapability},
+		{name: "tools unknown field", status: 400, body: `{"error":{"message":"Unrecognized request argument supplied: tools"}}`, wantErr: ports.ErrUnsupportedCapability},
+		{name: "invalid tool definition", status: 400, body: `{"error":{"message":"tools[0].function.name is invalid"}}`, wantErr: ports.ErrInvalidRequest},
 		{name: "server error", status: 500, body: `{}`, wantErr: ports.ErrProviderUnavailable},
 		{name: "bad gateway", status: 502, body: `{}`, wantErr: ports.ErrProviderUnavailable},
 	}

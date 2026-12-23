@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -16,26 +17,32 @@ import (
 	"github.com/lynvael/Lily/internal/conversation/ports"
 )
 
-const defaultTitle = "New conversation"
+const (
+	defaultTitle  = "New conversation"
+	maxToolRounds = 4
+)
 
 // ReplyEventKind classifies a reply stream event.
 type ReplyEventKind string
 
 const (
-	ReplyStarted   ReplyEventKind = "started"
-	ReplyDelta     ReplyEventKind = "delta"
-	ReplyDone      ReplyEventKind = "done"
-	ReplyFailed    ReplyEventKind = "failed"
-	ReplyCancelled ReplyEventKind = "cancelled"
+	ReplyStarted             ReplyEventKind = "started"
+	ReplyDelta               ReplyEventKind = "delta"
+	ReplyDone                ReplyEventKind = "done"
+	ReplyFailed              ReplyEventKind = "failed"
+	ReplyCancelled           ReplyEventKind = "cancelled"
+	ReplyConversationCreated ReplyEventKind = "conversation_created"
 )
 
 // ReplyEvent is one event of a reply stream.
 type ReplyEvent struct {
-	Kind      ReplyEventKind
-	MessageID domain.MessageID
-	Delta     string
-	Text      string
-	Err       error
+	Kind           ReplyEventKind
+	MessageID      domain.MessageID
+	Delta          string
+	Text           string                // set in ReplyDone
+	Err            error                 // set in ReplyFailed
+	ConversationID domain.ConversationID // set in ReplyConversationCreated
+	Title          string                // set in ReplyConversationCreated
 }
 
 // ReplyStream delivers reply events to the caller. Recv returns io.EOF after
@@ -49,6 +56,7 @@ type ReplyStream interface {
 type SendMessageCommand struct {
 	ConversationID domain.ConversationID
 	Text           string
+	Directive      string // optional transient style directive; not persisted
 }
 
 // Option configures a Service.
@@ -62,6 +70,12 @@ func WithClock(clock func() time.Time) Option {
 	return func(s *Service) { s.clock = clock }
 }
 
+// WithTools adds app tools to the built-in registry; a tool with the same
+// name as a built-in shadows it.
+func WithTools(registry ToolRegistry) Option {
+	return func(s *Service) { s.tools = registry }
+}
+
 type generation struct {
 	cancel context.CancelFunc
 }
@@ -73,6 +87,7 @@ type Service struct {
 	profiles ports.ProfileProvider
 	logger   *slog.Logger
 	clock    func() time.Time
+	tools    ToolRegistry
 
 	mu    sync.Mutex
 	locks map[domain.ConversationID]*sync.Mutex
@@ -197,7 +212,7 @@ func (s *Service) SendMessage(ctx context.Context, cmd SendMessageCommand) (Repl
 
 	stream := newReplyStream(genCtx, cancel)
 	handedOff = true
-	go s.runGeneration(stream, conv, replyID, model, profile)
+	go s.runGeneration(stream, conv, replyID, model, profile, cmd.Directive)
 	return stream, nil
 }
 
@@ -424,6 +439,7 @@ func (s *Service) runGeneration(
 	replyID domain.MessageID,
 	model ports.ChatModel,
 	profile domain.ModelProfile,
+	directive string,
 ) {
 	defer stream.finish()
 	defer func() {
@@ -440,40 +456,201 @@ func (s *Service) runGeneration(
 
 	stream.emit(ReplyEvent{Kind: ReplyStarted, MessageID: replyID})
 
-	chatStream, err := model.Stream(stream.ctx, buildRequest(profile, conv))
-	if err != nil {
-		s.finalizeFailure(stream, conv, replyID, err)
-		return
-	}
-	defer func() { _ = chatStream.Close() }()
+	tools := s.turnTools(stream)
+	definitions := tools.Definitions()
+	systemPrompt := effectiveSystemPrompt(profile.SystemPrompt, directive)
+	history := buildHistory(conv)
 
-	for {
-		chunk, err := chatStream.Recv()
-		if err == nil {
-			if chunk.TextDelta != "" {
-				if aerr := conv.AppendAssistantDelta(replyID, chunk.TextDelta, s.clock()); aerr != nil {
-					s.finalizeFailure(stream, conv, replyID, aerr)
-					return
-				}
-				if serr := s.store.Save(stream.ctx, conv); serr != nil {
-					s.finalizeFailure(stream, conv, replyID, serr)
-					return
-				}
-				stream.emit(ReplyEvent{Kind: ReplyDelta, MessageID: replyID, Delta: chunk.TextDelta})
+	for toolRounds := 0; ; {
+		result, err := s.streamRound(stream, conv, replyID, model, ports.ChatRequest{
+			SystemPrompt: systemPrompt,
+			Messages:     history,
+			Params:       profile.Params,
+			Tools:        definitions,
+		})
+		if err != nil {
+			if stream.ctx.Err() != nil {
+				s.finalizeCancel(stream, conv, replyID)
+				return
 			}
-			continue
+			s.finalizeFailure(stream, conv, replyID, err)
+			return
 		}
-		if errors.Is(err, io.EOF) {
+
+		if result.finishReason != ports.FinishToolCalls {
+			// Tool-call fragments without a tool_calls finish reason mean the
+			// stream ended mid-round; completing silently would drop the calls.
+			if len(result.toolCalls) > 0 {
+				s.finalizeFailure(stream, conv, replyID, errors.New("conversation: stream ended before tool call round completed"))
+				return
+			}
 			s.finalizeComplete(stream, conv, replyID)
 			return
 		}
-		if stream.ctx.Err() != nil {
-			s.finalizeCancel(stream, conv, replyID)
+		if len(result.toolCalls) == 0 {
+			s.finalizeFailure(stream, conv, replyID, errors.New("conversation: model requested tool calls without returning any"))
 			return
 		}
-		s.finalizeFailure(stream, conv, replyID, err)
-		return
+		if toolRounds >= maxToolRounds {
+			s.finalizeFailure(stream, conv, replyID, fmt.Errorf("conversation: tool loop exceeded %d rounds", maxToolRounds))
+			return
+		}
+		toolRounds++
+
+		// Text streamed in a tool-call round stays visible in the same
+		// assistant message (deltas were already emitted and persisted);
+		// only the assistant tool-call message and tool results are transient.
+		history = append(history, ports.ChatMessage{
+			Role:      domain.RoleAssistant,
+			Content:   result.text,
+			ToolCalls: result.toolCalls,
+		})
+		for _, call := range result.toolCalls {
+			if stream.ctx.Err() != nil {
+				s.finalizeCancel(stream, conv, replyID)
+				return
+			}
+			toolResult := s.executeTool(stream.ctx, tools, call)
+			if stream.ctx.Err() != nil {
+				s.finalizeCancel(stream, conv, replyID)
+				return
+			}
+			history = append(history, ports.ChatMessage{
+				Role:       domain.RoleTool,
+				Content:    toolResult.Content,
+				ToolCallID: call.ID,
+				Name:       call.Name,
+			})
+		}
 	}
+}
+
+type roundResult struct {
+	text         string
+	toolCalls    []ports.ToolCall
+	finishReason ports.FinishReason
+}
+
+func (s *Service) streamRound(
+	stream *replyStream,
+	conv *domain.Conversation,
+	replyID domain.MessageID,
+	model ports.ChatModel,
+	req ports.ChatRequest,
+) (roundResult, error) {
+	chatStream, err := model.Stream(stream.ctx, req)
+	if err != nil {
+		return roundResult{}, err
+	}
+	defer func() { _ = chatStream.Close() }()
+
+	var result roundResult
+	var text strings.Builder
+	var calls toolCallAccumulator
+	for {
+		chunk, err := chatStream.Recv()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				result.text = text.String()
+				result.toolCalls = calls.result()
+				return result, nil
+			}
+			return roundResult{}, err
+		}
+		if chunk.FinishReason != "" {
+			result.finishReason = chunk.FinishReason
+		}
+		for _, delta := range chunk.ToolCalls {
+			calls.add(delta)
+		}
+		if chunk.TextDelta == "" {
+			continue
+		}
+		if aerr := conv.AppendAssistantDelta(replyID, chunk.TextDelta, s.clock()); aerr != nil {
+			return roundResult{}, aerr
+		}
+		if serr := s.store.Save(stream.ctx, conv); serr != nil {
+			return roundResult{}, serr
+		}
+		stream.emit(ReplyEvent{Kind: ReplyDelta, MessageID: replyID, Delta: chunk.TextDelta})
+		text.WriteString(chunk.TextDelta)
+	}
+}
+
+func (s *Service) executeTool(ctx context.Context, tools ToolRegistry, call ports.ToolCall) ToolResult {
+	tool, ok := tools.Lookup(call.Name)
+	if !ok {
+		return errorToolResult(fmt.Sprintf("unknown tool %q", call.Name))
+	}
+	if !isJSONObject(call.Arguments) {
+		return errorToolResult(fmt.Sprintf("invalid arguments for tool %q: expected a JSON object", call.Name))
+	}
+	result, err := tool.Execute(ctx, call)
+	if err != nil {
+		return errorToolResult(fmt.Sprintf("tool %q failed: %v", call.Name, err))
+	}
+	if result.IsError && result.Content == "" {
+		result.Content = encodeToolError(fmt.Sprintf("tool %q failed", call.Name))
+	}
+	return result
+}
+
+func (s *Service) turnTools(stream *replyStream) ToolRegistry {
+	builtin := NewToolRegistry(&createConversationTool{service: s, stream: stream})
+	if s.tools == nil {
+		return builtin
+	}
+	return overlayRegistry{primary: s.tools, fallback: builtin}
+}
+
+type toolCallAccumulator struct {
+	indices []int
+	calls   map[int]*pendingToolCall
+}
+
+type pendingToolCall struct {
+	id   string
+	name string
+	args strings.Builder
+}
+
+func (a *toolCallAccumulator) add(delta ports.ToolCallDelta) {
+	if a.calls == nil {
+		a.calls = make(map[int]*pendingToolCall)
+	}
+	pending, ok := a.calls[delta.Index]
+	if !ok {
+		pending = &pendingToolCall{}
+		a.calls[delta.Index] = pending
+		a.indices = append(a.indices, delta.Index)
+	}
+	if pending.id == "" {
+		pending.id = delta.ID
+	}
+	if pending.name == "" {
+		pending.name = delta.Name
+	}
+	if delta.ArgumentsDelta != "" {
+		pending.args.WriteString(delta.ArgumentsDelta)
+	}
+}
+
+func (a *toolCallAccumulator) result() []ports.ToolCall {
+	if len(a.indices) == 0 {
+		return nil
+	}
+	indices := slices.Clone(a.indices)
+	slices.Sort(indices)
+	calls := make([]ports.ToolCall, 0, len(indices))
+	for _, idx := range indices {
+		pending := a.calls[idx]
+		calls = append(calls, ports.ToolCall{
+			ID:        pending.id,
+			Name:      pending.name,
+			Arguments: pending.args.String(),
+		})
+	}
+	return calls
 }
 
 func (s *Service) finalizeComplete(stream *replyStream, conv *domain.Conversation, replyID domain.MessageID) {
@@ -533,7 +710,7 @@ func messageText(conv *domain.Conversation, id domain.MessageID) string {
 	return ""
 }
 
-func buildRequest(profile domain.ModelProfile, conv *domain.Conversation) ports.ChatRequest {
+func buildHistory(conv *domain.Conversation) []ports.ChatMessage {
 	messages := make([]ports.ChatMessage, 0, len(conv.Messages()))
 	for _, m := range conv.Messages() {
 		if m.Role() == domain.RoleSystem || m.Status() != domain.MessageCompleted {
@@ -541,9 +718,17 @@ func buildRequest(profile domain.ModelProfile, conv *domain.Conversation) ports.
 		}
 		messages = append(messages, ports.ChatMessage{Role: m.Role(), Content: m.Text()})
 	}
-	return ports.ChatRequest{
-		SystemPrompt: profile.SystemPrompt,
-		Messages:     messages,
-		Params:       profile.Params,
+	return messages
+}
+
+func effectiveSystemPrompt(base, directive string) string {
+	directive = strings.TrimSpace(directive)
+	if directive == "" {
+		return base
 	}
+	base = strings.TrimSpace(base)
+	if base == "" {
+		return directive
+	}
+	return base + "\n\n" + directive
 }

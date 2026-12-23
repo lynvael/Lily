@@ -130,6 +130,7 @@ func registerEvents() {
 	application.RegisterEvent[ui.ReplyDonePayload](ui.EventReplyDone)
 	application.RegisterEvent[ui.ReplyFailedPayload](ui.EventReplyFailed)
 	application.RegisterEvent[ui.ReplyCancelledPayload](ui.EventReplyCancelled)
+	application.RegisterEvent[ui.ConversationCreatedPayload](ui.EventConversationCreated)
 }
 
 // registryChatFactory builds chat models from the engine registry by profile ID.

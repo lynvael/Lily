@@ -164,8 +164,32 @@ func orDefaultLogger(logger *slog.Logger) *slog.Logger {
 }
 
 type messageDTO struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role       string        `json:"role"`
+	Content    string        `json:"content"`
+	ToolCallID string        `json:"tool_call_id,omitempty"`
+	ToolCalls  []toolCallDTO `json:"tool_calls,omitempty"`
+}
+
+type toolCallDTO struct {
+	ID       string              `json:"id"`
+	Type     string              `json:"type"`
+	Function toolCallFunctionDTO `json:"function"`
+}
+
+type toolCallFunctionDTO struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+type toolDTO struct {
+	Type     string          `json:"type"`
+	Function toolFunctionDTO `json:"function"`
+}
+
+type toolFunctionDTO struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	Parameters  json.RawMessage `json:"parameters,omitempty"`
 }
 
 type requestDTO struct {
@@ -180,6 +204,8 @@ type requestDTO struct {
 	TopK             int          `json:"top_k,omitempty"`
 	Stop             []string     `json:"stop,omitempty"`
 	Seed             *int64       `json:"seed,omitempty"`
+	Tools            []toolDTO    `json:"tools,omitempty"`
+	ToolChoice       string       `json:"tool_choice,omitempty"`
 }
 
 func buildRequestBody(model string, req ports.ChatRequest) ([]byte, error) {
@@ -191,7 +217,7 @@ func buildRequestBody(model string, req ports.ChatRequest) ([]byte, error) {
 		messages = append(messages, messageDTO{Role: string(domain.RoleSystem), Content: req.SystemPrompt})
 	}
 	for _, m := range req.Messages {
-		messages = append(messages, messageDTO{Role: string(m.Role), Content: m.Content})
+		messages = append(messages, toMessageDTO(m))
 	}
 	dto := requestDTO{
 		Model:            model,
@@ -206,11 +232,56 @@ func buildRequestBody(model string, req ports.ChatRequest) ([]byte, error) {
 		Stop:             req.Params.Stop,
 		Seed:             req.Params.Seed,
 	}
+	if len(req.Tools) > 0 {
+		dto.Tools = make([]toolDTO, 0, len(req.Tools))
+		for _, tool := range req.Tools {
+			dto.Tools = append(dto.Tools, toToolDTO(tool))
+		}
+		dto.ToolChoice = "auto"
+	}
 	data, err := json.Marshal(dto)
 	if err != nil {
 		return nil, fmt.Errorf("openai: encode request: %w", err)
 	}
 	return data, nil
+}
+
+func toMessageDTO(m ports.ChatMessage) messageDTO {
+	dto := messageDTO{
+		Role:       string(m.Role),
+		Content:    m.Content,
+		ToolCallID: m.ToolCallID,
+	}
+	if len(m.ToolCalls) == 0 {
+		return dto
+	}
+	dto.ToolCalls = make([]toolCallDTO, 0, len(m.ToolCalls))
+	for _, call := range m.ToolCalls {
+		dto.ToolCalls = append(dto.ToolCalls, toolCallDTO{
+			ID:   call.ID,
+			Type: "function",
+			Function: toolCallFunctionDTO{
+				Name:      call.Name,
+				Arguments: call.Arguments,
+			},
+		})
+	}
+	return dto
+}
+
+func toToolDTO(tool ports.ToolDefinition) toolDTO {
+	parameters := tool.Parameters
+	if len(parameters) == 0 {
+		parameters = json.RawMessage(`{"type":"object","properties":{}}`)
+	}
+	return toolDTO{
+		Type: "function",
+		Function: toolFunctionDTO{
+			Name:        tool.Name,
+			Description: tool.Description,
+			Parameters:  parameters,
+		},
+	}
 }
 
 func mapStatusError(resp *http.Response) error {
@@ -224,14 +295,41 @@ func mapStatusError(resp *http.Response) error {
 	case resp.StatusCode == http.StatusTooManyRequests:
 		return fmt.Errorf("%w: status %d: %s", ports.ErrRateLimited, resp.StatusCode, snippet)
 	case resp.StatusCode == http.StatusBadRequest:
-		lowered := strings.ToLower(snippet)
-		if strings.Contains(lowered, "context length") || strings.Contains(lowered, "maximum context") {
-			return fmt.Errorf("%w: status %d: %s", ports.ErrContextLengthExceeded, resp.StatusCode, snippet)
-		}
-		return fmt.Errorf("%w: status %d: %s", ports.ErrInvalidRequest, resp.StatusCode, snippet)
+		return mapBadRequestError(snippet)
 	case resp.StatusCode >= 500:
 		return fmt.Errorf("%w: status %d: %s", ports.ErrProviderUnavailable, resp.StatusCode, snippet)
 	default:
 		return fmt.Errorf("%w: status %d: %s", ports.ErrInvalidRequest, resp.StatusCode, snippet)
 	}
+}
+
+func mapBadRequestError(snippet string) error {
+	lowered := strings.ToLower(snippet)
+	if strings.Contains(lowered, "context length") || strings.Contains(lowered, "maximum context") {
+		return fmt.Errorf("%w: status %d: %s", ports.ErrContextLengthExceeded, http.StatusBadRequest, snippet)
+	}
+	if rejectsTools(lowered) {
+		return fmt.Errorf("%w: status %d: %s", ports.ErrUnsupportedCapability, http.StatusBadRequest, snippet)
+	}
+	return fmt.Errorf("%w: status %d: %s", ports.ErrInvalidRequest, http.StatusBadRequest, snippet)
+}
+
+func rejectsTools(lowered string) bool {
+	mentionsFunctionCalling := strings.Contains(lowered, "tool") || strings.Contains(lowered, "function")
+	if !mentionsFunctionCalling {
+		return false
+	}
+	for _, phrase := range []string{
+		"not support",
+		"unsupported",
+		"unknown field",
+		"unrecognized request argument",
+		"unknown parameter",
+		"unexpected field",
+	} {
+		if strings.Contains(lowered, phrase) {
+			return true
+		}
+	}
+	return false
 }

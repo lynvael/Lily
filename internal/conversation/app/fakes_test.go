@@ -5,6 +5,7 @@ import (
 	"io"
 	"sync"
 
+	app "github.com/lynvael/Lily/internal/conversation/app"
 	"github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/engines"
@@ -70,13 +71,28 @@ type fakeChatModel struct {
 	streamFn func(ctx context.Context, req ports.ChatRequest) (ports.ChatStream, error)
 }
 
+type contextAwareStream interface {
+	setContext(ctx context.Context)
+}
+
 func (f *fakeChatModel) Stream(ctx context.Context, req ports.ChatRequest) (ports.ChatStream, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	var (
+		stream ports.ChatStream
+		err    error
+	)
 	if f.streamFn != nil {
-		return f.streamFn(ctx, req)
+		stream, err = f.streamFn(ctx, req)
+	} else {
+		stream, err = newScriptedStream(), nil
 	}
-	return newScriptedStream(), nil
+	if err == nil {
+		if aware, ok := stream.(contextAwareStream); ok {
+			aware.setContext(ctx)
+		}
+	}
+	return stream, err
 }
 
 func (f *fakeChatModel) Close() error {
@@ -110,6 +126,8 @@ func (f *fakeChatFactory) Build(_ context.Context, profileID engines.ProfileID) 
 }
 
 type scriptedStream struct {
+	mu     sync.Mutex
+	ctx    context.Context
 	chunks []ports.ChatChunk
 	err    error
 	idx    int
@@ -120,7 +138,20 @@ func newScriptedStream() *scriptedStream {
 	return &scriptedStream{}
 }
 
+var _ contextAwareStream = (*scriptedStream)(nil)
+
+func (s *scriptedStream) setContext(ctx context.Context) {
+	s.mu.Lock()
+	s.ctx = ctx
+	s.mu.Unlock()
+}
+
 func (s *scriptedStream) Recv() (ports.ChatChunk, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx != nil && s.ctx.Err() != nil {
+		return ports.ChatChunk{}, s.ctx.Err()
+	}
 	if s.idx >= len(s.chunks) {
 		if s.err != nil {
 			return ports.ChatChunk{}, s.err
@@ -133,8 +164,16 @@ func (s *scriptedStream) Recv() (ports.ChatChunk, error) {
 }
 
 func (s *scriptedStream) Close() error {
+	s.mu.Lock()
 	s.closed = true
+	s.mu.Unlock()
 	return nil
+}
+
+func (s *scriptedStream) wasClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
 }
 
 type staticProfileProvider struct {
@@ -155,4 +194,111 @@ func testProfile() domain.ModelProfile {
 		SystemPrompt: "You are Lily.",
 		Params:       domain.DefaultGenerationParams(),
 	}
+}
+
+type fakeTool struct {
+	mu         sync.Mutex
+	definition ports.ToolDefinition
+	calls      []ports.ToolCall
+	execute    func(ctx context.Context, call ports.ToolCall) (app.ToolResult, error)
+}
+
+func (t *fakeTool) Definition() ports.ToolDefinition {
+	return t.definition
+}
+
+func (t *fakeTool) Execute(ctx context.Context, call ports.ToolCall) (app.ToolResult, error) {
+	t.mu.Lock()
+	t.calls = append(t.calls, call)
+	fn := t.execute
+	t.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, call)
+	}
+	return app.ToolResult{Content: `{"ok":true}`}, nil
+}
+
+func (t *fakeTool) recordedCalls() []ports.ToolCall {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]ports.ToolCall, len(t.calls))
+	copy(out, t.calls)
+	return out
+}
+
+// cancelThenEOFStream emits one chunk, then waits for the trigger and ends
+// the stream; the test cancels the turn before releasing the trigger.
+type cancelThenEOFStream struct {
+	mu      sync.Mutex
+	ctx     context.Context
+	chunk   ports.ChatChunk
+	sent    bool
+	trigger <-chan struct{}
+	closed  bool
+}
+
+var _ contextAwareStream = (*cancelThenEOFStream)(nil)
+
+func (s *cancelThenEOFStream) setContext(ctx context.Context) {
+	s.mu.Lock()
+	s.ctx = ctx
+	s.mu.Unlock()
+}
+
+func (s *cancelThenEOFStream) Recv() (ports.ChatChunk, error) {
+	s.mu.Lock()
+	if s.ctx != nil && s.ctx.Err() != nil {
+		ctxErr := s.ctx.Err()
+		s.mu.Unlock()
+		return ports.ChatChunk{}, ctxErr
+	}
+	if !s.sent {
+		s.sent = true
+		chunk := s.chunk
+		s.mu.Unlock()
+		return chunk, nil
+	}
+	s.mu.Unlock()
+	<-s.trigger
+	return ports.ChatChunk{}, io.EOF
+}
+
+func (s *cancelThenEOFStream) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *cancelThenEOFStream) wasClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
+func scriptedToolCallChunk(id, name, arguments string, finish ports.FinishReason) ports.ChatChunk {
+	return ports.ChatChunk{
+		ToolCalls: []ports.ToolCallDelta{{
+			Index:          0,
+			ID:             id,
+			Name:           name,
+			ArgumentsDelta: arguments,
+		}},
+		FinishReason: finish,
+	}
+}
+
+func newRequestsRecorder(rounds ...[]ports.ChatChunk) (*fakeChatModel, *[]ports.ChatRequest) {
+	requests := &[]ports.ChatRequest{}
+	next := 0
+	model := &fakeChatModel{streamFn: func(_ context.Context, req ports.ChatRequest) (ports.ChatStream, error) {
+		*requests = append(*requests, req)
+		if next >= len(rounds) {
+			return &scriptedStream{chunks: []ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}}}, nil
+		}
+		chunks := rounds[next]
+		next++
+		return &scriptedStream{chunks: chunks}, nil
+	}}
+	return model, requests
 }

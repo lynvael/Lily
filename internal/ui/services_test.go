@@ -2,6 +2,7 @@ package ui_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"sync"
@@ -152,6 +153,43 @@ func TestChatServiceSendMessageStreamsEvents(t *testing.T) {
 	done, ok := events[1].Data.(ui.ReplyDonePayload)
 	require.True(t, ok)
 	require.Equal(t, "Hi", done.Text)
+}
+
+func TestChatServiceSendMessageConversationCreated(t *testing.T) {
+	msgID, err := domain.NewMessageID()
+	require.NoError(t, err)
+	newID, err := domain.NewConversationID()
+	require.NoError(t, err)
+
+	stream := &scriptedReplyStream{events: []conversationapp.ReplyEvent{
+		{Kind: conversationapp.ReplyStarted, MessageID: msgID},
+		{Kind: conversationapp.ReplyConversationCreated, ConversationID: newID, Title: "New topic"},
+		{Kind: conversationapp.ReplyDone, MessageID: msgID, Text: "Done."},
+	}}
+	backend := &fakeChatBackend{conversations: map[domain.ConversationID]domain.Conversation{}, stream: stream}
+	emitter := &fakeEmitter{}
+	svc := ui.NewChatService(backend, emitter)
+
+	convID, err := domain.NewConversationID()
+	require.NoError(t, err)
+
+	_, err = svc.SendMessage(string(convID), "start a new topic")
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool { return len(emitter.snapshot()) == 2 }, time.Second, 10*time.Millisecond)
+	events := emitter.snapshot()
+
+	require.Equal(t, ui.EventConversationCreated, events[0].Name)
+	created, ok := events[0].Data.(ui.ConversationCreatedPayload)
+	require.True(t, ok)
+	require.Equal(t, string(newID), created.ConversationID)
+	require.Equal(t, "New topic", created.Title)
+
+	payload, err := json.Marshal(created)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"conversationId":"`+string(newID)+`","title":"New topic"}`, string(payload))
+
+	require.Equal(t, ui.EventReplyDone, events[1].Name)
 }
 
 func TestChatServiceSendMessageFailed(t *testing.T) {

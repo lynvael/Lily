@@ -5,6 +5,7 @@ package ports
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -14,8 +15,33 @@ import (
 
 // ChatMessage is one message in a chat request.
 type ChatMessage struct {
-	Role    domain.Role
-	Content string
+	Role       domain.Role
+	Content    string
+	ToolCallID string     // tool result messages (RoleTool): ID of the call being answered
+	Name       string     // optional tool name for a tool result message
+	ToolCalls  []ToolCall // assistant message that requested tool calls
+}
+
+// ToolDefinition describes an app tool offered to the model.
+type ToolDefinition struct {
+	Name        string
+	Description string
+	Parameters  json.RawMessage // JSON Schema object describing the arguments
+}
+
+// ToolCall is a complete tool call requested by the model.
+type ToolCall struct {
+	ID        string
+	Name      string
+	Arguments string // complete JSON arguments object
+}
+
+// ToolCallDelta is one streamed fragment of a tool call.
+type ToolCallDelta struct {
+	Index          int
+	ID             string // set on the first fragment
+	Name           string // set on the first fragment
+	ArgumentsDelta string
 }
 
 // ChatRequest is a chat completion request without engine-specific details.
@@ -23,6 +49,7 @@ type ChatRequest struct {
 	SystemPrompt string
 	Messages     []ChatMessage
 	Params       domain.GenerationParams
+	Tools        []ToolDefinition // empty = no tools are offered to the model
 }
 
 // FinishReason explains why generation stopped.
@@ -43,10 +70,11 @@ type TokenUsage struct {
 	TotalTokens      int
 }
 
-// ChatChunk is one streamed chunk. TextDelta may be empty; FinishReason is
-// filled only in the terminating chunk.
+// ChatChunk is one streamed chunk. TextDelta and ToolCalls may be empty;
+// FinishReason is filled only in the terminating chunk.
 type ChatChunk struct {
 	TextDelta    string
+	ToolCalls    []ToolCallDelta
 	FinishReason FinishReason
 	Usage        *TokenUsage
 }
