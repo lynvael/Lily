@@ -9,14 +9,14 @@ We need local speech start/end segmentation, without network, with low latency a
 
 ## Decision
 
-Use Silero VAD (`silero_vad.onnx`, tag v6.3, MIT) via the adapter `adapters/vad/sileroonnx` on `github.com/yalue/onnxruntime_go` v1.38.0 and ONNX Runtime 1.31.x shared libs. The `VoiceActivityDetector` port returns only speech probability per 512-sample frame; thresholds and segmentation — in `voice/app` (rules testable without ONNX). The model is stored in `assets/models/` with a fixed version/checksum; ONNX Runtime shared libraries are not committed. The adapter is built only with cgo; the library path and environment initialization — in the composition root, not in `init()`. Details — [audio-pipeline.md](../architecture/audio-pipeline.md).
+Use Silero VAD (`silero_vad.onnx`, tag v6.3, MIT) via the adapter `adapters/vad/sileroonnx` on `github.com/yalue/onnxruntime_go` v1.38.0 and ONNX Runtime 1.31.1 shared libs. The `VoiceActivityDetector` port returns only speech probability per 512-sample frame; thresholds and segmentation — in `voice/app` (rules testable without ONNX). The model is stored in `assets/models/` with a fixed version/checksum; ONNX Runtime shared libraries are not committed. The adapter is built only with cgo; the library path and environment initialization — in the composition root, not in `init()`. Details — [audio-pipeline.md](../architecture/audio-pipeline.md); per-session detector factory, exact provisioning and CI — [ADR-0005](0005-cgo-audio-build.md).
 
 Alternatives: WebRTC VAD (simpler/no ONNX, but weaker quality and requires cgo glue/another dependency); an external VAD process (extra complexity and IPC); an energy threshold (insufficient quality in noise). We do not take the separate Go wrapper `silero-vad-go` — a direct adapter gives control over the model version and contract.
 
 ## Consequences
 
 - Simpler: one self-contained adapter, fast CPU inference (<1 ms per frame according to Silero data), segmentation is tested with tables without the model.
-- More complex: platform ONNX Runtime libraries (Windows-first: `onnxruntime.dll`, MinGW; Linux later; macOS not a priority), cgo build, the need for version matching `onnxruntime_go` ↔ ONNX Runtime 1.31.x; a server build without cgo remains without local VAD (voice input from a local microphone is not in the MVP in headless). The model's output names (`output`/`stateN`) must be verified against the ONNX file metadata during integration.
+- More complex: platform ONNX Runtime libraries (Windows-first: `onnxruntime.dll`, MinGW; Linux later; macOS not a priority), cgo build, the need for version matching `onnxruntime_go` ↔ ONNX Runtime 1.31.1; a server build without cgo remains without local VAD (voice input from a local microphone is not in the MVP in headless). The model's outputs (`output`/`stateN`) are verified against the ONNX file metadata ([ADR-0005](0005-cgo-audio-build.md)).
 - Accuracy depends on threshold calibration; default values are taken from the Silero reference and moved to the segmenter config.
 
 See [ports.md](../architecture/ports.md), [libraries.md](../standards/libraries.md), [testing.md](../standards/testing.md), [product-decisions.md](../product-decisions.md).

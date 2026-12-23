@@ -40,8 +40,11 @@ settings). Code — `cmd/`, `internal/`, `adapters/`, `frontend/`; the rest — 
 - Decisions: [ADR-0001 Wails v3](docs/decisions/0001-wails-v3.md),
   [ADR-0002 modular monolith](docs/decisions/0002-modular-monolith-ddd.md),
   [ADR-0003 engine registry](docs/decisions/0003-engine-registry.md),
-  [ADR-0004 Silero VAD](docs/decisions/0004-audio-vad-onnx.md) — all Accepted
-- Product decisions: [product-decisions](docs/product-decisions.md) — 10 owner decisions
+  [ADR-0004 Silero VAD](docs/decisions/0004-audio-vad-onnx.md),
+  [ADR-0005 cgo audio build](docs/decisions/0005-cgo-audio-build.md),
+  [ADR-0006 app tools](docs/decisions/0006-app-tools.md),
+  [ADR-0007 barge-in arbiter](docs/decisions/0007-barge-in-arbiter.md) — all Accepted
+- Product decisions: [product-decisions](docs/product-decisions.md) — 13 owner decisions
 
 Full index with descriptions and statuses: [docs/README.md](docs/README.md).
 
@@ -58,5 +61,8 @@ Frontend bindings are generated with `wails3 generate bindings ./...` (the `gene
 before the first run or UI build a frontend build is needed (`wails3 dev` or `wails3 build`), while Go commands
 work on a clean clone — the empty `frontend/dist/.gitkeep` keeps `embed` happy.
 
-CI: [.github/workflows/ci.yml](.github/workflows/ci.yml) — Windows-only: lint (`golangci-lint`), build,
-`go test` (without `-race`). A Linux job with `go test -race` will return when we move to Linux.
+CI: [.github/workflows/ci.yml](.github/workflows/ci.yml) — currently one Windows job with `CGO_ENABLED=0`;
+planned per [ADR-0005](docs/decisions/0005-cgo-audio-build.md) (workflow not updated yet): `windows-nocgo` (lint,
+build, `go test` without cgo/`-race`) and `windows-cgo` (MSYS2 MinGW, ONNX Runtime 1.31.1 zip + cache,
+`CGO_ENABLED=1`, `go test -race ./...`, build, lint with cgo). A Linux job with `go test -race` will return
+when we move to Linux.

@@ -56,12 +56,15 @@ Owner decisions are in [product-decisions.md](product-decisions.md).
 | [0002-modular-monolith-ddd.md](decisions/0002-modular-monolith-ddd.md) | modular monolith with DDD boundaries | Accepted |
 | [0003-engine-registry.md](decisions/0003-engine-registry.md) | Factory/Registry for STT/TTS/LLM | Accepted |
 | [0004-audio-vad-onnx.md](decisions/0004-audio-vad-onnx.md) | local VAD: Silero VAD in ONNX Runtime | Accepted |
+| [0005-cgo-audio-build.md](decisions/0005-cgo-audio-build.md) | cgo audio/VAD boundary, per-session ONNX Runtime, model/DLL provisioning, two CI jobs | Accepted |
+| [0006-app-tools.md](decisions/0006-app-tools.md) | app tools via LLM function calling (`create_conversation`) | Accepted |
+| [0007-barge-in-arbiter.md](decisions/0007-barge-in-arbiter.md) | barge-in with optional LLM arbiter (headphones-first) | Accepted |
 
 ## Product decisions
 
 | Document | What it covers | Status |
 |---|---|---|
-| [product-decisions.md](product-decisions.md) | 10 owner decisions (2026-12-23) and what is left for the future | Up to date |
+| [product-decisions.md](product-decisions.md) | 13 owner decisions (2026-12-23) and what is left for the future | Up to date |
 
 ## Reading order
 
@@ -75,6 +78,6 @@ Owner decisions are in [product-decisions.md](product-decisions.md).
 8. [project-structure](architecture/project-structure.md) — package tree
 9. Standards: [libraries](standards/libraries.md), [testing](standards/testing.md), [frontend](standards/frontend.md), [ui-ux](design/ui-ux.md)
 10. Integrations: [opencode](integrations/opencode.md), [discord](integrations/discord.md)
-11. Decisions: [ADR-0001](decisions/0001-wails-v3.md), [ADR-0002](decisions/0002-modular-monolith-ddd.md), [ADR-0003](decisions/0003-engine-registry.md), [ADR-0004](decisions/0004-audio-vad-onnx.md)
+11. Decisions: [ADR-0001](decisions/0001-wails-v3.md), [ADR-0002](decisions/0002-modular-monolith-ddd.md), [ADR-0003](decisions/0003-engine-registry.md), [ADR-0004](decisions/0004-audio-vad-onnx.md), [ADR-0005](decisions/0005-cgo-audio-build.md), [ADR-0006](decisions/0006-app-tools.md), [ADR-0007](decisions/0007-barge-in-arbiter.md)
 12. [product-decisions](product-decisions.md) — owner decisions and future items
 13. [vision](features/vision.md) — the future "vision" feature (not MVP)

@@ -7,7 +7,7 @@ The tree below is the target layout of the Go backend and frontend. Dependency r
 
 ```
 Lily/
-├── assets.go                       # package lily; //go:embed all:frontend/dist (embed only from the repo root)
+├── assets.go                       # package lily; //go:embed all:frontend/dist + assets/models/silero_vad.onnx (extracted to disk for ORT)
 ├── cmd/
 │   └── lily/
 │       └── main.go                 # entry point: signal ctx → bootstrap.Run
@@ -16,10 +16,10 @@ Lily/
 │   │   └── app.go                  # composition root (desktop slice; server mode — planned)
 │   ├── conversation/
 │   │   ├── domain/                 # Conversation, Message, VO, events, errors
-│   │   ├── app/                    # use cases, ReplyStream, public API
-│   │   └── ports/                  # ChatModel, ChatModelFactory, ConversationRepository, ProfileProvider
+│   │   ├── app/                    # use cases, ReplyStream, public API; planned: app tool registry (create_conversation)
+│   │   └── ports/                  # ChatModel, ChatModelFactory, ConversationRepository, ProfileProvider; planned: tool fields
 │   ├── settings/
-│   │   ├── domain/                 # Settings, events; ModelProfile — from conversation/domain
+│   │   ├── domain/                 # Settings (model profile, stt/tts profiles); planned: playbackVolume, ttsVoice, bargeIn, events
 │   │   ├── app/                    # loading/saving settings, validation, use cases
 │   │   └── ports/                  # SettingsStore
 │   ├── engines/                    # generic Registry[T], Descriptor, Capabilities, Profile, errors
@@ -27,19 +27,20 @@ Lily/
 │   │   ├── config/                 # koanf: JSON config + .env + env (see "Configuration and environment")
 │   │   ├── secrets/                # SecretResolver: env/.env (future — OS keyring)
 │   │   └── logging/                # log/slog setup
-│   ├── ui/                         # chat_service.go, settings_service.go, dto.go (thin presentation)
-│   ├── voice/                      # planned: domain/, app/, ports/ (voice loop)
+│   ├── ui/                         # chat_service.go, settings_service.go, dto.go (thin presentation); voice_service.go planned
+│   ├── voice/                      # planned: domain/ (mic/barge-in states), app/ (segmenter, SentenceSplitter, pending queue, interruption decisions), ports/ (VAD factory, audio, STT/TTS, arbiter, preferences)
 │   ├── integrations/               # planned: domain/, app/, ports/ (OpenCode, Discord)
-│   └── audio/                      # planned: pure Go downmix/resampling/framing/ring buffer
+│   └── audio/                      # planned: pure Go downmix/resampling/framing/ring buffer, WAV encode/decode
 ├── adapters/
 │   ├── llm/openai/                 # ChatModel: OpenAI-compatible Chat Completions (SSE)
 │   ├── persistence/sqlite/         # ConversationRepository; db.go, migrations.go, migrations/00001_init.sql
 │   ├── settings/file/              # SettingsStore: JSON file, atomic write
-│   ├── stt/openai/                 # planned: Transcriber (/audio/transcriptions, WAV 16k mono)
-│   ├── tts/openai/                 # planned: Synthesizer (/audio/speech, PCM/WAV)
-│   ├── tts/omnivoice/              # planned: Synthesizer (POST /v1/audio/speech)
-│   ├── vad/sileroonnx/             # planned: VoiceActivityDetector on onnxruntime_go (cgo)
-│   ├── audio/malgo/                # planned: AudioInput/AudioOutput on gen2brain/malgo (cgo)
+│   ├── stt/openai/                 # planned: Transcriber (/audio/transcriptions, WAV 16k mono, json, language param)
+│   ├── tts/openai/                 # planned: Synthesizer (/audio/speech, WAV, voice/instructions params)
+│   ├── tts/omnivoice/              # planned: Synthesizer (POST {endpoint}/v1/audio/speech, wav only)
+│   ├── vad/sileroonnx/             # planned: VoiceActivityDetectorFactory on onnxruntime_go (cgo, per-session session)
+│   ├── arbiter/llm/                # planned: InterruptionArbiter over the LLM profile (optional System 1 model), JSON decision
+│   ├── audio/malgo/                # planned: AudioInput/AudioOutput on gen2brain/malgo (cgo, shared mode)
 │   └── integrations/               # planned: opencode/ (HTTP+SSE), discord/ (disgo voice/DAVE)
 ├── frontend/
 │   ├── src/
@@ -56,12 +57,17 @@ Lily/
 │   ├── package.json / package-lock.json / vite.config.ts / tsconfig.json / components.json
 │   └── public/                     # Vite static assets
 ├── build/                          # Wails scaffold (Taskfile, icons, packaging); build/ios/app_options_default.go removed
-├── assets/models/                  # planned: silero_vad.onnx (v6.3, ~2.2 MB) + checksum in docs/CI
-├── config.example.json             # config example: engines.{llm,stt,tts}, dbPath, logLevel
+├── scripts/
+│   └── fetch-onnxruntime.ps1       # downloads pinned onnxruntime-win-x64-1.31.1.zip (sha256), extracts only onnxruntime.dll
+├── third_party/                    # native binaries, gitignored (not committed)
+│   └── onnxruntime/win-x64/        # onnxruntime.dll fetched by `wails3 task fetch:onnxruntime` (provisioned; not committed)
+├── assets/models/                  # committed: silero_vad.onnx (v6.3, 2,204,103 bytes, sha256 f6f4407b...e09b31) + checksum test/CI
+├── config.example.json             # config example: engines.{llm,stt,tts} profiles, dbPath, logLevel, arbiterProfileId
 ├── .env.example                    # secrets/environment variables template (real .env gitignored)
 ├── docs/                           # this document package
 ├── go.mod / go.sum                 # module github.com/lynvael/Lily
-├── .github/workflows/ci.yml        # CI: Windows-only lint/build/test; steps skipped without *.go
+├── Taskfile.yml                    # Wails tasks; fetch:onnxruntime provisions onnxruntime.dll (Windows)
+├── .github/workflows/ci.yml        # CI: currently one Windows job (CGO_ENABLED=0); two-job layout planned (ADR-0005)
 ├── .golangci.yml                   # linter; excludes ^build/ (vendored Wails scaffold)
 ├── .gitignore                      # ignore rules (.env, dist/*, bindings/, /build/bin/, etc.)
 ├── .gitattributes                  # git attributes
@@ -85,12 +91,12 @@ The only place where all layers meet is `internal/bootstrap` + `cmd/lily/main.go
 1. `main.go` creates a signal context (SIGINT/SIGTERM) and calls `bootstrap.Run(ctx)`; flag parsing and explicit mode selection are planned (server mode is planned).
 2. `platform/config.Load()` reads the JSON config and env overrides, then `platform/secrets.New(config.EnvFilePath())` creates a `SecretResolver` over env/`.env` (see "Configuration and environment").
 3. The LLM registry is created (`engines.NewRegistry[ports.ChatModel](EngineLLM)`), and the `openai` adapter is registered — explicit `Register` only, no `init()`. STT/TTS registries and adapters are planned.
-4. Engine factories over the registries are created (registries + profiles + `SecretResolver`), without building instances at startup; SQLite is opened (`adapters/persistence/sqlite.Open` → `Migrate` → `NewConversationRepository`; schema — [persistence.md](persistence.md)); `adapters/settings/file` is created (`settings.json` in the config directory). With `cgo` — `vad/sileroonnx`, `audio/malgo` and the voice part of `integrations/discord`; OpenCode/Discord integrations are planned.
-5. App services are assembled: `settings/app` — settings source (with `ProfileLookup` from config); `conversation/app` receives `ChatModelFactory` (`registryChatFactory` in bootstrap over the registry and profiles) and `ProfileProvider` (`settingsProfileProvider` — an adapter over `settings/app`, implemented in bootstrap). `ActiveAudioProfiles` adapters for `voice/app` and `integrations/app` are planned. External dependencies are passed through ports; for tests, substitution with fakes (including storage) is possible here as well.
+4. Engine factories over the registries are created (registries + profiles + `SecretResolver`), without building instances at startup; SQLite is opened (`adapters/persistence/sqlite.Open` → `Migrate` → `NewConversationRepository`; schema — [persistence.md](persistence.md)); `adapters/settings/file` is created (`settings.json` in the config directory). Planned (voice increment, with `cgo`): `ort.SetSharedLibraryPath` (path to the `onnxruntime.dll` file from `LILY_ONNXRUNTIME_PATH`, default `onnxruntime.dll` next to the binary) and `ort.InitializeEnvironment` once, the `sileroonnx` factory (`VoiceActivityDetectorFactory`), `audio/malgo` (`AudioInput`/`AudioOutput`), and the voice part of `integrations/discord`; every `VoiceSession` gets a fresh detector from the factory (no shared singleton; [ADR-0005](../decisions/0005-cgo-audio-build.md)). OpenCode/Discord text integrations are planned.
+5. App services are assembled: `settings/app` — settings source (with `ProfileLookup` from config); `conversation/app` receives `ChatModelFactory` (`registryChatFactory` in bootstrap over the registry and profiles) and `ProfileProvider` (`settingsProfileProvider` — an adapter over `settings/app`, implemented in bootstrap). Planned (voice increment): `conversation/app` also receives the `ToolRegistry` with the built-in `create_conversation` app tool ([ADR-0006](../decisions/0006-app-tools.md)); `ActiveAudioProfiles` and `AudioPreferences` adapters for `voice/app` and `integrations/app` are planned; bootstrap reads `Settings.PlaybackVolume` as the initial voice volume (via `AudioPreferences.PlaybackVolume`); `voice/app` is wired to `conversation/app` directly (its public API; `EnableMic(conversationID)` selects the current conversation; `ReplyConversationCreated` switches the session target to the new `conversationId`), `TranscriberFactory`/`SynthesizerFactory`, `VoiceActivityDetectorFactory`, `AudioInput`/`AudioOutput`, and (only when `arbiterProfileId` is non-empty) the `adapters/arbiter/llm` `InterruptionArbiter` built through the same LLM registry/factory; empty `arbiterProfileId` → no arbiter (immediate yield; [ADR-0007](../decisions/0007-barge-in-arbiter.md)). External dependencies are passed through ports; for tests, substitution with fakes (including storage) is possible here as well.
 6. Mode:
-   - **desktop** (implemented): a Wails application is created (`application.New(application.Options{Services: ..., Assets: ...})`), bound services from `internal/ui` (`ChatService`, `SettingsService`) wrap the app services, event types `reply.*` are registered, the window is created in bootstrap.
-   - **server** (planned): Wails server build (`go build -tags server`) or a headless runner; local audio adapters are not registered (build tag `!cgo`/`server`), microphone voice input is unavailable; Discord voice works via the integration's network transport (needs `cgo` + `libdave`).
-7. Closing in reverse order: UI/app services → adapters → `db.Close()` (in `OnShutdown` and at the end of `Run`) → `ort.DestroyEnvironment` (when ONNX appears).
+   - **desktop** (implemented): a Wails application is created (`application.New(application.Options{Services: ..., Assets: ...})`), bound services from `internal/ui` (`ChatService`, `SettingsService`) wrap the app services and event types `reply.*` are registered; the window is created in bootstrap. Planned (voice increment): bound `VoiceService` and events `conversation.created`, `voice.state`, `voice.transcript`, `voice.interruption`.
+   - **server** (planned): Wails server build (`go build -tags server`) or a headless runner; local audio adapters are not registered (build tag `!cgo`/`server`), microphone voice input is unavailable (`VoiceStatus.available=false`; `VoiceService.EnableMic` returns an error); Discord voice works via the integration's network transport (needs `cgo` + `libdave`).
+7. Closing in reverse order: UI/app services → adapters → `db.Close()` (in `OnShutdown` and at the end of `Run`) → `ort.DestroyEnvironment` (when ONNX Runtime was initialized).
 
 `internal/ui` contains no business logic: bound service methods accept primitives/DTOs, call app services and translate `ReplyStream`/events to the frontend via Wails events. Actual shape (reference):
 
@@ -115,11 +121,13 @@ Configuration data is looked up as follows (`internal/platform/config`, `interna
 | `LILY_ENV_FILE` | path to `.env` | `<configDir>/.env` if it exists, otherwise `./.env`; a missing file is acceptable |
 | `LILY_DB_PATH` | path to SQLite | `<configDir>/lily.db` (`%APPDATA%\Lily\lily.db` on Windows) |
 | `LILY_LOG_LEVEL` | `log/slog` level: `debug`/`info`/`warn`/`error` (unknown value → `info`) | `info` |
+| `LILY_ONNXRUNTIME_PATH` | path to the ONNX Runtime shared library **file** (`onnxruntime.dll`) | `onnxruntime.dll` next to the binary (application directory); dev/provisioned file — `third_party/onnxruntime/win-x64/onnxruntime.dll` (fetched by `wails3 task fetch:onnxruntime`) |
+| `LILY_VAD_MODEL_PATH` | path to the Silero VAD model file | `assets/models/silero_vad.onnx`; if absent, the embedded copy is materialized to a disk cache file |
 
-- **Priority**: JSON config < `.env` < process environment variables. `config.Load()` connects `.env` (path from `EnvFilePath`) between JSON and env; from `.env`/env, `LILY_DB_PATH` and `LILY_LOG_LEVEL` are used for config, the remaining `.env` variables are available as secrets. `LILY_CONFIG` and `LILY_ENV_FILE` are read directly from the process environment. `SecretResolver` reads `.env` (the same `EnvFilePath`) and gives precedence to process environment variables over the file; an unknown/empty `secret_ref` is an error.
-- **`config.example.json`**: `engines.llm` / `engines.stt` / `engines.tts` — arrays of profiles (`id`, `engine`, `type`, `endpoint`, `model`, `secret_ref`, `params`); `dbPath` and `logLevel` — scalar fields. Empty `dbPath` → default path. On load, the following are validated: non-empty `id` and `engine`, `type` matching the section, `id` uniqueness within the section; a missing config file is not an error (empty profiles, default paths). The example contains one LLM profile `openai-main` (`engine: "openai"`, `secret_ref: "OPENAI_API_KEY"`), empty `stt`/`tts`.
-- **`.env.example`** (repository; real `.env` in `.gitignore`): examples of secret names `OPENAI_API_KEY`, `OPENCODE_PASSWORD`, `DISCORD_BOT_TOKEN`; the profile stores only the name (`secret_ref`), not the value. The same variables can set `LILY_DB_PATH`/`LILY_LOG_LEVEL` (see priority above).
-- **`settings.json`**: application settings (`Settings` — model profile, selected STT/TTS profiles) are written by `adapters/settings/file` to `configDir` (`%APPDATA%\Lily\settings.json`) separately from `config.json`; if the file is absent, default values are returned.
+- **Priority**: JSON config < `.env` < process environment variables. `config.Load()` connects `.env` (path from `EnvFilePath`) between JSON and env; from `.env`/env, `LILY_DB_PATH`, `LILY_LOG_LEVEL`, `LILY_ONNXRUNTIME_PATH`, `LILY_VAD_MODEL_PATH` are used for config, the remaining `.env` variables are available as secrets. `LILY_CONFIG` and `LILY_ENV_FILE` are read directly from the process environment. `SecretResolver` reads `.env` (the same `EnvFilePath`) and gives precedence to process environment variables over the file; an unknown/empty `secret_ref` is an error.
+- **`config.example.json`**: `engines.llm` / `engines.stt` / `engines.tts` — arrays of profiles (`id`, `engine`, `type`, `endpoint`, `model`, `secret_ref`, `params`); `dbPath`, `logLevel`, `arbiterProfileId` — scalar fields. Empty `dbPath` → default path. On load, the following are validated: non-empty `id` and `engine`, `type` matching the section, `id` uniqueness within the section; a missing config file is not an error (empty profiles, default paths). The example contains one LLM profile `openai-main` (`engine: "openai"`, `secret_ref: "OPENAI_API_KEY"`), an STT profile `openai-stt` (`endpoint` with `/v1`, `model`, `params.language`), TTS profiles `omnivoice-local` (`endpoint` without `/v1`, `params.instructions/language/voice/response_format`) and `openai-tts` (`params.voice`), and an empty `arbiterProfileId`. Planned (voice increment): a non-empty `arbiterProfileId` must reference an existing `engines.llm[]` profile (empty = no arbiter; unknown id → config error); the current slice does not consume the voice profiles/arbiter field yet. The example profiles are documented in [engines.md](engines.md).
+- **`.env.example`** (repository; real `.env` in `.gitignore`): examples of secret names `OPENAI_API_KEY`, `OPENCODE_PASSWORD`, `DISCORD_BOT_TOKEN`; the profile stores only the name (`secret_ref`), not the value. The same variables can set `LILY_DB_PATH`/`LILY_LOG_LEVEL`/`LILY_ONNXRUNTIME_PATH`/`LILY_VAD_MODEL_PATH` (these are not secrets; see priority above).
+- **`settings.json`**: current slice: application settings (`Settings` — model profile, selected STT/TTS profiles) are written by `adapters/settings/file` to `configDir` (`%APPDATA%\Lily\settings.json`) separately from `config.json`; if the file is absent, default values are returned. Planned (voice increment): the settings file adds `playbackVolume` [0,1] (default `1.0`), `ttsVoice` (default `""`) and `bargeIn` (default `false`).
 - **SQLite**: the `lily.db` file is opened in bootstrap before assembling app services; goose migrations are applied at startup; path and PRAGMA — [persistence.md](persistence.md).
 
 ## Wails bindings and frontend
@@ -127,20 +135,23 @@ Configuration data is looked up as follows (`internal/platform/config`, `interna
 - Stack: **TypeScript + React**, state — **Zustand**, components — **shadcn/ui**, styles — **Tailwind CSS**; versions, `frontend/` structure and rules — [frontend.md](../standards/frontend.md). Scaffold — `wails3 init -t react`.
 - Bound services live in `internal/ui`; Wails generates modules under `frontend/bindings/github.com/lynvael/Lily/internal/ui/...` with the `wails3 generate bindings` command (also automatically on `wails3 dev` / `wails3 build`). Generated files are overwritten on every generation: not edited by hand; not committed to git (added to `.gitignore`) and generated in CI/build.
 - `frontend/dist` is embedded into the binary via `embed.FS` in desktop mode (`application.AssetFileServerFS(assets)`); in server mode the same assets are served by the Wails server build.
-- Contract with the backend: generated bindings + Wails events for streams (`reply.delta`, `voice.state`, etc.). The event format is defined by `internal/ui`. Business logic, data and secrets — only in Go; the frontend — presentation and local UI state.
+- Contract with the backend — current slice: generated bindings + Wails events `reply.delta`/`reply.done`/`reply.failed`/`reply.cancelled`; the current `SettingsService` contract covers the default model profile and profile selection. Planned (voice increment / target contract, not implemented): events `conversation.created`, `voice.state`, `voice.transcript`, `voice.interruption`; `SettingsService` adds `playbackVolume`/`ttsVoice`/`bargeIn` and profile lists `sttProfiles`/`ttsProfiles` with immediate update methods, and the UI auto-save debounces all settings changes by 300 ms (no Save button); `VoiceService` wraps `voice/app.Service`: `EnableMic(conversationID)`, `DisableMic()`, `GetVoiceStatus() VoiceStatus` (`state`, `available`, `micEnabled`, `volume`), `SetVolume(v)`; `voice.state {state, sessionId, conversationId, micEnabled, error?}`, `voice.transcript {conversationId, text}`, `voice.interruption {sessionId, conversationId, decision, transcript, emotion?, style?, retort?}`; `conversation.created {conversationId, title}` comes from the `create_conversation` app tool ([ADR-0006](../decisions/0006-app-tools.md), [ADR-0007](../decisions/0007-barge-in-arbiter.md)). The event format is defined by `internal/ui`. Business logic, data and secrets — only in Go; the frontend — presentation and local UI state.
 
 ## Build tags and platforms
 
 | Tag/condition | What it includes | Why |
 |---|---|---|
 | `server` (Wails) | Wails server build; no native window | headless deployment, Discord bot |
-| `cgo` | `adapters/vad/sileroonnx`, `adapters/audio/malgo`, the voice part of `adapters/integrations/discord` (golibdave/libdave), their registration in bootstrap | ONNX Runtime, local audio and Discord voice require CGO; without cgo these parts are absent |
+| `cgo` | `adapters/vad/sileroonnx`, `adapters/audio/malgo`, the voice part of `adapters/integrations/discord` (golibdave/libdave), their registration in bootstrap | ONNX Runtime, local audio and Discord voice require CGO; without cgo these parts are absent and `VoiceStatus.available=false`, `VoiceService.EnableMic` returns an error |
 | `integration` (tests) | integration tests with testcontainers | not run in regular `go test ./...`; SQLite tests do not belong here |
 
-The target OS is currently **Windows** (desktop and server); Linux — later, when it matures; macOS is not a priority. The Wails desktop build uses CGO by default; the experimental purego backend Wails 3.1.0 is not the reference (see [0001](../decisions/0001-wails-v3.md)). On Windows, cgo needs MinGW.
+The target OS is currently **Windows** (desktop and server); Linux — later, when it matures; macOS is not a priority. The Wails desktop build uses CGO by default; the experimental purego backend Wails 3.1.0 is not the reference (see [0001](../decisions/0001-wails-v3.md)). On Windows, cgo needs MinGW (MSYS2).
+
+CI (`.github/workflows/ci.yml`, Windows) currently runs a single `windows` job with `CGO_ENABLED=0`. Planned per [ADR-0005](../decisions/0005-cgo-audio-build.md) (workflow not updated yet): two jobs — `windows-nocgo` (the baseline without a C compiler/ONNX Runtime: lint, `go build ./...`, `go test ./...` without `-race`) and `windows-cgo` (MSYS2 MinGW in `PATH`, ONNX Runtime zip `onnxruntime-win-x64-1.31.1.zip` downloaded/extracted with a version-keyed cache, `CGO_ENABLED=1`, `go test -race ./...`, `go build ./...`, `golangci-lint` with cgo). Test matrix — [testing.md](../standards/testing.md).
 
 Native artifacts are not committed to the repository — rules in `.gitignore` + download/packaging at build/install time:
-- ONNX Runtime shared libraries 1.31.x (on Windows — `onnxruntime.dll`), path via `ort.SetSharedLibraryPath`; the Silero VAD model (~2.2 MB) is stored in `assets/models` with a fixed version/checksum.
+- ONNX Runtime shared library **1.31.1** (on Windows — `onnxruntime.dll`, from `onnxruntime-win-x64-1.31.1.zip`; 1.32 is not compatible with `onnxruntime_go` v1.38.0 because its `ORT_API_VERSION` is 32). Provisioning: `wails3 task fetch:onnxruntime` (Windows) runs `scripts/fetch-onnxruntime.ps1`, which downloads the pinned release zip, verifies its pinned SHA-256, extracts only `onnxruntime.dll` (also verified) into `third_party/onnxruntime/win-x64/onnxruntime.dll` (gitignored; idempotent). `LILY_ONNXRUNTIME_PATH` is the path to the DLL **file** (default: `onnxruntime.dll` next to the binary; copy the provisioned file there or point the variable at it); `ort.SetSharedLibraryPath` gets that file path; `ort.InitializeEnvironment` is called once in the composition root.
+- The Silero VAD model `assets/models/silero_vad.onnx` (v6.3, 2,204,103 bytes, sha256 `f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31`) **is committed**; size/checksum are verified by a test and in CI. The model is embedded into the binary (`//go:embed`) and materialized to a disk cache file when `LILY_VAD_MODEL_PATH` is not set and the repository file is absent.
 - `libdave` for Discord voice (version from `libdave/release.txt` godave v0.3.0 — v1.1.0; installed by the `libdave_install.ps1` script from the godave repository; `libdave_install.sh` for Linux later); Opus — `kazzmir/opus-go` (pure Go, no cgo and no ffmpeg).
 - Secrets — in `.env` (gitignored) and environment variables; only `.env.example` is in the repository.
 

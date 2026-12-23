@@ -23,6 +23,7 @@ const (
     RoleUser      Role = "user"
     RoleAssistant Role = "assistant"
     RoleSystem    Role = "system"
+    RoleTool      Role = "tool" // transient tool-result role in provider requests; never stored in Conversation
 )
 
 type GenerationParams struct {
@@ -105,6 +106,11 @@ func (c *Conversation) Message(id MessageID) (Message, bool)
 
 func (c *Conversation) AppendUserMessage(id MessageID, text string, now time.Time) (Message, error)
 func (c *Conversation) BeginAssistantReply(id MessageID, now time.Time) (Message, error)
+// AppendAssistantMessage records a completed assistant message without a user message
+// or streaming generation (used for the voice arbiter retort / direct assistant inserts):
+// text must be non-empty after trim (ErrEmptyMessage) and no generation may be active
+// (ErrGenerationInProgress); emits AssistantReplyCompleted.
+func (c *Conversation) AppendAssistantMessage(id MessageID, text string, now time.Time) (Message, error)
 // StartAssistantStreaming moves pending → streaming; a technical transition with no event.
 func (c *Conversation) StartAssistantStreaming(id MessageID, now time.Time) error
 func (c *Conversation) AppendAssistantDelta(id MessageID, delta string, now time.Time) error
@@ -118,6 +124,7 @@ func (c *Conversation) PullEvents() []Event
 **Invariants and behavior**
 - The title after `strings.TrimSpace` is non-empty and no longer than 200 characters; `NewConversation` and `Rename` reject an empty/overlong title with `ErrInvalidTitle`. Substitution of the default title (for example, `"New conversation"`) is done by the application before calling the method, if needed.
 - User text is non-empty after trim; the message is created immediately in `MessageCompleted`.
+- `AppendAssistantMessage` creates an assistant message immediately in `MessageCompleted` from non-empty trimmed text (empty → `ErrEmptyMessage`), only when no generation is active (pending/streaming → `ErrGenerationInProgress`), and records `AssistantReplyCompleted`; the application exposes it as `conversation/app.RecordAssistantMessage(ctx, conversationID, text) (MessageID, error)` for the voice arbiter's `retort` and future direct assistant inserts. `voice/app` calls it only after the previous generation is cancelled and drained ([ports.md](ports.md)).
 - A dialogue has at most one active generation: `BeginAssistantReply` returns `ErrGenerationInProgress` if there is a message in `MessagePending` or `MessageStreaming`. Only an assistant reply may be active (`RestoreMessage`/`RestoreConversation` also reject pending/streaming on a non-assistant message and more than one active generation).
 - `BeginAssistantReply` creates an assistant message in `MessagePending` and records `AssistantReplyStarted`; `StartAssistantStreaming` moves `pending` → `streaming` with no domain event (a technical transition, allowed only from `pending`, otherwise `ErrInvalidMessageState`).
 - `AppendAssistantDelta` is allowed only for a message in `MessageStreaming` and a non-empty delta; an empty delta is ignored; text accumulates.
@@ -137,7 +144,7 @@ Assistant message status transitions:
 | `streaming` | `FailAssistantReply` | `failed` | `AssistantReplyFailed` |
 | `pending`, `streaming` | `CancelAssistantReply` | `cancelled` | `AssistantReplyCancelled` |
 
-A user message is created immediately in `completed`; `pending`/`streaming` occur only on assistant messages. Messages in `failed`/`cancelled`/`completed` never change again.
+A user message is created immediately in `completed`; `pending`/`streaming` occur only on assistant messages. Messages in `failed`/`cancelled`/`completed` never change again. `RoleTool` messages and assistant tool-call requests are transient in `conversation/app` during a single turn (provider protocol only) and are never stored in the `Conversation` aggregate; the tool loop, `AppTool` registry and `create_conversation` events are described in [ports.md](ports.md) and [ADR-0006](../decisions/0006-app-tools.md).
 
 ### Domain events (`conversation/domain`)
 
@@ -201,34 +208,48 @@ import (
 )
 
 type Settings struct {
-    defaultModel convdomain.ModelProfile // ModelProfile from the conversation core domain
-    sttProfile   engines.ProfileID       // active STT profile; "" = not selected
-    ttsProfile   engines.ProfileID       // active TTS profile; "" = not selected
-    updatedAt    time.Time
-    events       []Event
+    defaultModel    convdomain.ModelProfile // ModelProfile from the conversation core domain
+    sttProfile      engines.ProfileID       // active STT profile; "" = not selected
+    ttsProfile      engines.ProfileID       // active TTS profile; "" = not selected
+    playbackVolume  float64                 // [0,1]; default 1.0 (100%)
+    ttsVoice        string                  // free text; "" = engine/profile default
+    bargeIn         bool                    // voice barge-in during speaking (headphones-first); default false
+    updatedAt       time.Time
+    events          []Event
 }
 
 func NewSettings(now time.Time) Settings
 // RestoreSettings restores settings from persistence without events;
-// an empty LLMProfile is allowed (no model selected yet), a non-empty one is validated.
-func RestoreSettings(defaultModel convdomain.ModelProfile, stt, tts engines.ProfileID, updatedAt time.Time) (Settings, error)
+// an empty LLMProfile is allowed (no model selected yet), a non-empty one is validated;
+// playbackVolume must be in [0,1] and ttsVoice is trimmed.
+func RestoreSettings(defaultModel convdomain.ModelProfile, stt, tts engines.ProfileID, playbackVolume float64, ttsVoice string, bargeIn bool, updatedAt time.Time) (Settings, error)
 func (s *Settings) DefaultModel() convdomain.ModelProfile
 func (s *Settings) STTProfile() engines.ProfileID
 func (s *Settings) TTSProfile() engines.ProfileID
+func (s *Settings) PlaybackVolume() float64
+func (s *Settings) TTSVoice() string
+func (s *Settings) BargeIn() bool
 func (s *Settings) UpdatedAt() time.Time
 func (s *Settings) UpdateDefaultModel(p convdomain.ModelProfile, now time.Time) error
 func (s *Settings) SelectSTTProfile(id engines.ProfileID, now time.Time) error
 func (s *Settings) SelectTTSProfile(id engines.ProfileID, now time.Time) error
+func (s *Settings) UpdatePlaybackVolume(volume float64, now time.Time) error
+func (s *Settings) UpdateTTSVoice(voice string, now time.Time) error
+func (s *Settings) UpdateBargeIn(enabled bool, now time.Time) error
 func (s *Settings) PullEvents() []Event
 ```
 
 **Invariants**
-- `NewSettings` creates empty settings (`defaultModel.LLMProfile == ""`, STT/TTS profiles not selected).
+- `NewSettings` creates empty settings (`defaultModel.LLMProfile == ""`, STT/TTS profiles not selected, `playbackVolume == 1.0`, `ttsVoice == ""`, `bargeIn == false`).
 - `UpdateDefaultModel` validates `ModelProfile` (`ErrInvalidModelProfile` on an empty `LLMProfile`, `ErrInvalidGenerationParams` on invalid sampling parameters); the existence of the LLM profile is checked by the application layer (`settings/app` via `ProfileLookup`).
 - `SelectSTTProfile`/`SelectTTSProfile` allow an empty ID (engine off/not selected); the existence of a non-empty ID is checked by the application layer against the configuration (`engines`), not by the aggregate.
-- `RestoreSettings` emits no events (`PullEvents()` is empty); an invalid non-empty `defaultModel` is rejected.
-- Events: `SettingsUpdated{Field, OccurredAt}`; `Field` values — `FieldDefaultModel = "defaultModel"`, `FieldSTTProfile = "sttProfile"`, `FieldTTSProfile = "ttsProfile"`.
-- Engine profiles (`engines.Profile`) are configuration data (koanf), not part of the `Settings` aggregate (see [engines.md](engines.md)). The `Settings` aggregate is saved as a JSON file (`adapters/settings/file`, path — [project-structure.md](project-structure.md#configuration-and-environment)).
+- `UpdatePlaybackVolume` accepts only a finite value in `[0,1]` (otherwise `ErrInvalidPlaybackVolume`); the scale is the same as `PlaybackStream.SetVolume` — the UI slider 0–100% maps to `[0,1]`. The volume applies to current playback immediately via `VoiceService.SetVolume`; the aggregate persists the value.
+- `UpdateTTSVoice` stores the trimmed free-form text (empty = engine/profile default); longer than 100 characters → `ErrInvalidTTSVoice`. There is no voice list from the provider in the MVP (free-text field in settings; later replaced by a list when a provider exposes one).
+- `UpdateBargeIn` toggles voice barge-in during `speaking` (default `false`: half-duplex fallback for speakers without AEC; the UI explains "headphones only"). `voice/app` reads the current value through its consumer port (`voice/ports.AudioPreferences`, implemented over `settings/app`); a change applies to the next frame/speech decision, and toggling resets VAD/segmenter when mic is on. `bargeIn=false` drops frames during `speaking`; `bargeIn=true` enables barge-in ([ADR-0007](../decisions/0007-barge-in-arbiter.md)).
+- `RestoreSettings` emits no events (`PullEvents()` is empty); an invalid non-empty `defaultModel`, out-of-range `playbackVolume` or invalid `ttsVoice` is rejected.
+- Events: `SettingsUpdated{Field, OccurredAt}`; `Field` values — `FieldDefaultModel = "defaultModel"`, `FieldSTTProfile = "sttProfile"`, `FieldTTSProfile = "ttsProfile"`, `FieldPlaybackVolume = "playbackVolume"`, `FieldTTSVoice = "ttsVoice"`, `FieldBargeIn = "bargeIn"`.
+- `SettingsService` DTO exposes `playbackVolume`, `ttsVoice`, `bargeIn`, and `sttProfiles`/`ttsProfiles` (same shape as `llmProfiles`: `id`, `model`, `endpoint`, no secrets); backend methods stay immediate (`UpdatePlaybackVolume`, `UpdateTTSVoice`, `UpdateBargeIn`). The 300 ms debounce of all settings edits lives on the frontend, not in the aggregate or the service; `playbackVolume` is applied to playback immediately while persisted through the debounced settings save.
+- Engine profiles (`engines.Profile`) are configuration data (koanf), not part of the `Settings` aggregate (see [engines.md](engines.md)); this includes the optional arbiter LLM profile (`arbiterProfileId` in `config.json`). The `Settings` aggregate is saved as a JSON file (`adapters/settings/file`, path — [project-structure.md](project-structure.md#configuration-and-environment)).
 
 ## Context `voice` (core)
 
@@ -260,7 +281,7 @@ func NewTranscript(text, language string) (Transcript, error)
 
 ### Aggregate `VoiceSession`
 
-State of the voice loop. The aggregate does not hold a reference to the dialogue (`ConversationID`): the `VoiceSessionID → ConversationID` mapping is kept by the `voice/app` application so that the domain does not depend on `conversation/domain`.
+State of the voice loop. The aggregate does not hold a reference to the dialogue (`ConversationID`): `voice/app.Service.EnableMic(conversationID)` receives the ID of the currently open conversation from the UI, and `voice/app` keeps the `VoiceSessionID → ConversationID` mapping so that the domain does not depend on `conversation/domain` and the user sees voice turns as normal messages in that conversation. New conversations are created by the `create_conversation` app tool (text and voice; [ADR-0006](../decisions/0006-app-tools.md)); when `conversation.created`/`ReplyConversationCreated` arrives during a voice turn, `voice/app` switches the session target to the new `conversationId` (the current reply finishes in the origin conversation).
 
 ```go
 type VoiceState string
@@ -270,52 +291,74 @@ const (
     VoiceListening    VoiceState = "listening"
     VoiceCapturing    VoiceState = "capturing"
     VoiceTranscribing VoiceState = "transcribing"
+    VoiceArbitrating  VoiceState = "arbitrating"
     VoiceThinking     VoiceState = "thinking"
     VoiceSpeaking     VoiceState = "speaking"
 )
 
+type InterruptionDecision string
+
+const (
+    InterruptionYield    InterruptionDecision = "yield"
+    InterruptionContinue InterruptionDecision = "continue"
+    InterruptionRetort   InterruptionDecision = "retort"
+)
+
 type VoiceSession struct {
-    id          VoiceSessionID
-    state       VoiceState
-    startedAt   time.Time
-    segment     *SpeechSegment // current segment during the transcribing/thinking stages
-    transcript  string         // last recognized text
-    events      []Event
+    id           VoiceSessionID
+    state        VoiceState
+    micEnabled   bool // microphone on/off: only capture/transcription/sending speech; never cancels a reply/playback
+    interrupting bool // barge-in capture/arbitration started from speaking; the current reply may still be active
+    startedAt    time.Time
+    segment      *SpeechSegment // current segment during the transcribing/thinking stages
+    transcript   string         // last recognized text
+    events       []Event
 }
 
-func NewVoiceSession(id VoiceSessionID, now time.Time) (*VoiceSession, error) // state idle
+func NewVoiceSession(id VoiceSessionID, now time.Time) (*VoiceSession, error) // state idle, micEnabled=false
 func (v *VoiceSession) ID() VoiceSessionID
 func (v *VoiceSession) State() VoiceState
+func (v *VoiceSession) MicEnabled() bool
 
-func (v *VoiceSession) Start(now time.Time) error                        // idle → listening
-func (v *VoiceSession) SpeechStarted(now time.Time) error                // listening → capturing
-func (v *VoiceSession) SpeechEnded(seg SpeechSegment, now time.Time) error // capturing → transcribing
-func (v *VoiceSession) SpeechDiscarded(now time.Time) error              // capturing → listening
-func (v *VoiceSession) TranscriptReady(t Transcript, now time.Time) error // transcribing → thinking
-func (v *VoiceSession) TranscriptionFailed(now time.Time) error          // transcribing → listening
-func (v *VoiceSession) SpeakingStarted(now time.Time) error              // thinking → speaking
-func (v *VoiceSession) SpeakingFinished(now time.Time) error             // speaking → listening
-func (v *VoiceSession) ReplyFailed(now time.Time) error                  // thinking → listening
-func (v *VoiceSession) Stop(now time.Time) error                         // any → idle
+func (v *VoiceSession) EnableMic(now time.Time) error                         // micEnabled=true; idle → listening; thinking/speaking keep state
+func (v *VoiceSession) DisableMic(now time.Time) error                        // micEnabled=false; never cancels reply/TTS/playback
+func (v *VoiceSession) SpeechStarted(now time.Time) error                     // listening → capturing
+func (v *VoiceSession) SpeechEnded(seg SpeechSegment, now time.Time) error    // capturing → transcribing
+func (v *VoiceSession) SpeechDiscarded(now time.Time) error                   // capturing → listening; barge-in abort → speaking (clears interrupting)
+func (v *VoiceSession) TranscriptReady(t Transcript, now time.Time) error     // transcribing → thinking (normal / barge-in without arbiter = yield) | arbitrating (barge-in with arbiter)
+func (v *VoiceSession) TranscriptionFailed(now time.Time) error               // transcribing → listening (or idle if mic off), or speaking when interrupting=true
+func (v *VoiceSession) Interrupted(now time.Time) error                       // speaking → capturing (barge-in: micEnabled && bargeIn)
+func (v *VoiceSession) InterruptionDecided(d InterruptionDecision, now time.Time) error // arbitrating → thinking (yield) | speaking (continue/retort)
+func (v *VoiceSession) SpeakingStarted(now time.Time) error                   // thinking → speaking
+func (v *VoiceSession) SpeakingFinished(now time.Time) error                  // speaking → listening if micEnabled else idle
+func (v *VoiceSession) SpeakingFailed(now time.Time) error                    // speaking → listening if micEnabled else idle (TTS/synthesis error)
+func (v *VoiceSession) ReplyFailed(now time.Time) error                       // thinking → listening if micEnabled else idle
+func (v *VoiceSession) StartPendingTurn(now time.Time) error                  // listening → thinking (queued utterance after continue/retort)
+func (v *VoiceSession) Stop(now time.Time) error                              // hard teardown: any → idle (app shutdown, not the mic button)
 func (v *VoiceSession) PullEvents() []Event
 ```
 
 **Invariants**
-- All transitions strictly follow the table above; an invalid transition returns `ErrInvalidStateTransition` with the pair of states. `Stop` from `idle` is a no-op with no event and no error.
-- `Start` is called when the microphone is enabled by a button in the UI (MVP voice UX), `Stop` — when it is disabled; playback volume is a setting of the application/audio adapter and is not part of the `VoiceSession` state.
-- `SpeechEnded` accepts only a valid `SpeechSegment` and keeps it until `TranscriptReady`/`TranscriptionFailed`; `TranscriptReady` clears the segment.
-- `TranscriptReady` is allowed only from `transcribing` and with a valid `Transcript`.
-- The default mode is half-duplex: during `speaking` capture is paused. The MVP has no `speaking → capturing` transition: for future barge-in, add a method `Interrupted(now)` (`speaking → capturing`) and cancellation of the LLM/TTS/playback contexts in `voice/app`; the current table does not contain it. Wake-word is a future trigger for `Start`/session start and is absent in the MVP (more in [audio-pipeline.md](audio-pipeline.md)).
-- `Stop` from any state (except `idle`) → `idle`, clears the segment and emits `VoiceSessionStopped`.
+- All transitions strictly follow the table above; an invalid transition returns `ErrInvalidStateTransition` with the pair of states. `Stop` from `idle` is a no-op with no event and no error; `Stop`/`VoiceSessionStopped` is a terminal teardown (app shutdown), not the microphone button.
+- **Microphone semantics**: `EnableMic`/`DisableMic` control only capture/VAD/transcription/sending speech to chat. Mic on opens capture (shared mode) and makes speech processing active; mic off closes capture and makes barge-in impossible. `DisableMic` never cancels the current LLM reply, TTS or playback: from `thinking`/`speaking` the state is unchanged with `micEnabled=false` and the session moves to `idle` when the reply/playback finishes; from `listening` it goes to `idle`; from `capturing`/`transcribing` with `interrupting=false` (a normal phrase not yet sent to chat) it discards the segment/hypothesis and goes to `idle`; from `capturing`/`transcribing`/`arbitrating` with `interrupting=true` it cancels the barge-in capture/arbitration, clears `interrupting` and returns to `speaking` (the current reply/playback continues; the phrase is discarded). The pending utterance queue lives in `voice/app` and is cleared on `DisableMic`. `EnableMic` is allowed from `idle` (`→ listening`), from `thinking`/`speaking` (state unchanged, micEnabled=true; capture active for barge-in when the setting allows) and is idempotent while mic is already on; `DisableMic` while already off is a no-op. At the domain level `EnableMic` only sets the flag/state; the `conversationID` target is held by `voice/app`: calling it again with the same `conversationID` is an idempotent no-op, while a different `conversationID` switches the target (the in-flight reply stays in the origin conversation, the pending queue is cleared, VAD/segmenter are `Reset`, `voice.state` is emitted with the new `conversationId`).
+- `StartPendingTurn` (`listening → thinking`) starts the queued `continue`/`retort` utterance with the arbiter directive and emits `PendingTurnStarted`.
+- `SpeechEnded` accepts only a valid `SpeechSegment` and keeps it until `TranscriptReady`/`TranscriptionFailed`; `TranscriptReady` clears the segment. Aborting a barge-in capture (`SpeechDiscarded`/`TranscriptionFailed` while `interrupting=true`) clears `interrupting` and returns to `speaking` without cancelling the current reply/playback; otherwise `SpeechDiscarded`/`TranscriptionFailed` returns to `listening` (or `idle` if mic is off).
+- `TranscriptReady` is allowed only from `transcribing` and with a valid `Transcript`. For a normal capture it goes `transcribing → thinking`. For a barge-in capture (`interrupting=true`): without an arbiter it performs immediate `yield` (`transcribing → thinking`, emits `InterruptionDecided{Decision: yield}`); with an arbiter it goes `transcribing → arbitrating`.
+- `Interrupted` is allowed only from `speaking` when `micEnabled=true` and the `bargeIn` setting is enabled (`voice/app` checks the setting via `voice/ports.AudioPreferences`; the domain only requires `micEnabled`). It sets `interrupting=true`, emits `BargeInDetected`; playback/TTS are not cancelled until the decision.
+- `InterruptionDecided` is allowed only from `arbitrating`: `yield` → `thinking` (cancel playback/TTS and current LLM generation, process the user phrase as the next message); `continue` → `speaking` (keep generation and playback; the phrase is queued in `voice/app` with the arbiter's `emotion`/`style` directive); `retort` → `speaking` (cancel playback/TTS and generation, record the short arbiter retort via `conversation/app.RecordAssistantMessage`/`AppendAssistantMessage` — after draining the old generation — and play it, queue the phrase for the next turn). `interrupting` is cleared. An arbiter error/timeout/invalid result is handled as `yield`.
+- An empty LLM reply (no phrases to voice) is `ReplyFailed` from `thinking` → `listening` (or `idle` if mic off) with the `ReplyFailed` event; `SpeakingStarted` is never entered for it.
+- `SpeakingFailed` is the failure of TTS/synthesis during `speaking`: `speaking → listening` (or `idle` if mic off) with the `SpeakingFailed` event; the error is reported to the UI and the turn is abandoned. `SpeakingFinished` is the normal end of playback; with `micEnabled=false` it goes to `idle`.
+- After `continue`/`retort`, when playback finishes (`SpeakingFinished` → `listening` if mic on) `voice/app` starts the queued utterance via `StartPendingTurn` (`listening → thinking`) with the directive passed as `SendMessageCommand.Directive`; if mic was turned off, the queue is cleared.
+- `bargeIn=false` (default) is the half-duplex fallback: frames during `speaking` are dropped while the capture stream stays open for the enabled mic. `bargeIn=true` enables `speaking → capturing` barge-in (`Interrupted`); AEC is not implemented (headphones-first, [ADR-0007](../decisions/0007-barge-in-arbiter.md)). Wake-word remains a future trigger for enabling a session and is absent in the MVP.
 - Audio is not stored at all: segments and clips live in bounded in-memory buffers; a temporary spool in the Temp folder when memory is short is an optional future mechanism ([audio-pipeline.md](audio-pipeline.md)).
 
 ### Domain events (`voice/domain`)
 
-`VoiceSessionStarted{SessionID, OccurredAt}`, `SpeechStarted{SessionID, OccurredAt}`, `SpeechSegmentCaptured{SessionID, Segment, OccurredAt}`, `TranscriptReady{SessionID, Transcript, OccurredAt}`, `SpeakingStarted{SessionID, OccurredAt}`, `SpeakingFinished{SessionID, OccurredAt}`, `VoiceSessionStopped{SessionID, OccurredAt}`.
+`VoiceSessionStarted{SessionID, OccurredAt}`, `MicEnabled{SessionID, OccurredAt}`, `MicDisabled{SessionID, OccurredAt}`, `SpeechStarted{SessionID, OccurredAt}`, `SpeechSegmentCaptured{SessionID, Segment, OccurredAt}`, `SpeechDiscarded{SessionID, OccurredAt}`, `TranscriptReady{SessionID, Transcript, OccurredAt}`, `TranscriptionFailed{SessionID, OccurredAt}`, `BargeInDetected{SessionID, OccurredAt}`, `InterruptionDecided{SessionID, Decision, OccurredAt}`, `SpeakingStarted{SessionID, OccurredAt}`, `SpeakingFinished{SessionID, OccurredAt}`, `SpeakingFailed{SessionID, OccurredAt}`, `ReplyFailed{SessionID, OccurredAt}`, `PendingTurnStarted{SessionID, OccurredAt}`, `VoiceSessionStopped{SessionID, OccurredAt}`.
 
 ### Voice UX (boundaries)
 
-The reference is OpenAI's voice mode. MVP: mic on/off button (`voice/app.Service.Start`/`Stop` → `VoiceSession.Start`/`Stop`), playback volume control, half-duplex by default. Target future features: barge-in (the user's voice during `speaking` cancels the LLM/TTS/playback and moves the session `speaking → capturing` via `Interrupted`) and wake-word (an alternative trigger for starting a session). Pipeline and cancellation details — [audio-pipeline.md](audio-pipeline.md).
+The reference is OpenAI's voice mode. MVP: Mic on/off (`voice/app.Service.EnableMic(conversationID)`/`DisableMic` → `VoiceSession.EnableMic`/`DisableMic`), playback volume control (`playbackVolume` setting, applied via `VoiceService.SetVolume`), optional barge-in (`bargeIn` setting, default off = half-duplex fallback; headphones-first with optional arbiter) and free-text `ttsVoice`. Voice turns are ordinary messages in the conversation passed to `EnableMic`; the UI stays on the chat screen consuming `reply.*` events, and `conversation.created` from the model's `create_conversation` tool selects the new conversation (including the voice session target). Mic off does not cancel the current reply/TTS/playback and does not end the session. UI event/contract details — [ports.md](ports.md) ("Voice service API"), [frontend.md](../standards/frontend.md). Target future feature: wake-word (an alternative trigger for enabling a session). Pipeline, interruption decisions and cancellation details — [audio-pipeline.md](audio-pipeline.md), [ADR-0007](../decisions/0007-barge-in-arbiter.md).
 
 ## Context `integrations` (supporting)
 
@@ -364,8 +407,8 @@ func (b *ChannelBinding) PullEvents() []Event
 | Aggregate | Consistency boundary | Key invariant |
 |---|---|---|
 | `Conversation` | one dialogue | ≤ 1 active generation; valid message status transitions |
-| `VoiceSession` | one voice session | strict state machine; segment only 16 kHz mono |
-| `Settings` | application settings | valid `ModelProfile`; selected profiles exist (checked in app) |
+| `VoiceSession` | one voice session | strict state machine (incl. `interrupting`/`arbitrating`); microphone flag never cancels reply/TTS/playback; segment only 16 kHz mono |
+| `Settings` | application settings | valid `ModelProfile`; selected profiles exist (checked in app); `playbackVolume` ∈ [0,1]; `ttsVoice` free text (trimmed, ≤100 chars); `bargeIn` bool (default false) |
 | `ChannelBinding` | one binding | uniqueness of `(channel, externalRef)`, immutability |
 
 Repositories and ports — in [ports.md](ports.md); engine registration — in [engines.md](engines.md).

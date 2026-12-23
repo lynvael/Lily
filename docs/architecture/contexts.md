@@ -32,7 +32,10 @@ Terms are used in code and documents without synonyms.
 | `Capabilities` | Declared engine capabilities (streaming, languages, voices, sample rates, formats) |
 | `SpeechSegment` | A speech fragment of 16 kHz mono selected by the VAD segmenter |
 | `Transcript` | Recognized text of a segment |
-| `VoiceSession` | A voice loop session with state (`idle`/`listening`/`capturing`/`transcribing`/`thinking`/`speaking`) |
+| `VoiceSession` | A voice loop session with state (`idle`/`listening`/`capturing`/`transcribing`/`arbitrating`/`thinking`/`speaking`) and microphone flag |
+| `App tool` | An application action exposed to the model via function calling (MVP: `create_conversation`); executed by `conversation/app` through a tool registry |
+| `Barge-in` | User speech during `speaking` (mic on, `bargeIn` setting); decision `yield`/`continue`/`retort` via the optional arbiter |
+| `Arbiter` | Optional fast LLM profile (`arbiterProfileId` in `config.json`) deciding whether a barge-in yields, continues or retorts |
 | `ChannelBinding` | Link of an external channel (`discord`, `opencode`) to a Lily dialogue: `externalRef` — Discord channel/voice channel or OpenCode session ID |
 
 ## Classification
@@ -68,8 +71,8 @@ Terms are used in code and documents without synonyms.
 
 1. **Domain knows nothing about infrastructure.** Packages `*/domain` import only the stdlib, `internal/engines` (engine identifiers/types) and — for supporting domains — core domains within the scope of rule 5 (`settings/domain`, `integrations/domain` → `conversation/domain`). Forbidden: `adapters/...`, `platform/...`, `net/http`, DB, Wails, `ui`, any external SDKs; core domains (`conversation/domain`, `voice/domain`) do not import supporting domains or the domains of other core contexts.
 2. **App depends on its own domain and its own ports.** `*/app` imports `*/domain`, `*/ports` (where separated) and the stdlib. External packages only through ports declared by the consumer.
-3. **Ports are declared by the consumer.** `conversation/ports` contains `ChatModel`, `ChatModelFactory`, `ConversationRepository`, `ProfileProvider`; `voice/ports` — `Transcriber`, `TranscriberFactory`, `Synthesizer`, `SynthesizerFactory`, `ActiveAudioProfiles`, `VoiceActivityDetector`, `AudioInput`, `AudioOutput`; `settings/ports` — `SettingsStore`; `integrations/ports` — `ChannelBindingRepository`. Adapters import a port and implement it: `ConversationRepository` and `ChannelBindingRepository` — SQLite (`adapters/persistence/sqlite`), `SettingsStore` — a JSON file (`adapters/settings/file`).
-4. **Cross-context calls go only through the provider's public app API.** Allowed: `voice/app` → `conversation/app` (create a dialogue, send text, read `ReplyStream`); `integrations/app` → `conversation/app`; `adapters/*` and `ui` → public app services. Forbidden: calling another context's repository or manipulating its aggregates.
+3. **Ports are declared by the consumer.** `conversation/ports` contains `ChatModel`, `ChatModelFactory`, `ConversationRepository`, `ProfileProvider`; `voice/ports` — `Transcriber`, `TranscriberFactory`, `Synthesizer`, `SynthesizerFactory`, `ActiveAudioProfiles`, `AudioPreferences`, `InterruptionArbiter`, `VoiceActivityDetector`, `VoiceActivityDetectorFactory`, `AudioInput`, `AudioOutput`; `settings/ports` — `SettingsStore`; `integrations/ports` — `ChannelBindingRepository`. Adapters import a port and implement it: `ConversationRepository` and `ChannelBindingRepository` — SQLite (`adapters/persistence/sqlite`), `SettingsStore` — a JSON file (`adapters/settings/file`).
+4. **Cross-context calls go only through the provider's public app API.** Allowed: `voice/app` → `conversation/app` (use the conversation passed to `EnableMic(conversationID)`, switch target on `ReplyConversationCreated` from the `create_conversation` app tool, send text with an optional transient `Directive`, record the arbiter retort via `RecordAssistantMessage`, read `ReplyStream`); `integrations/app` → `conversation/app`; `adapters/*` and `ui` → public app services. Forbidden: calling another context's repository or manipulating its aggregates.
 5. **Supporting may reference the core language.** `settings/domain` uses `conversation/domain.ModelProfile` and `GenerationParams`; `integrations/domain` uses `conversation/domain.ConversationID`. The reverse (core → supporting) is forbidden: `conversation` and `voice` do not import `settings` and `integrations`; the core gets the data it needs through its own ports (for example, `ProfileProvider`), implemented by an adapter in the composition root.
 6. **Core contexts do not import each other's domain.** `voice` does not import `conversation/domain`; the interaction goes through `conversation/app` and the IDs/streams it returns.
 7. **`engines` is the shared engine language.** It contains only value types and a generic registry with no dependencies on contexts (see [engines.md](engines.md)); it does not import `conversation`, `voice`, or adapters.
@@ -82,9 +85,10 @@ Terms are used in code and documents without synonyms.
 | Data | Owner | Comment |
 |---|---|---|
 | `Conversation`, `Message` | `conversation` | Access only through `conversation/app` and `ConversationRepository`; storage — SQLite ([persistence.md](persistence.md)) |
-| `Settings`, `ModelProfile`, `GenerationParams` | `settings` | `ModelProfile` is a VO of the `conversation` domain, persisted by the `Settings` aggregate; persistence — a JSON file (`adapters/settings/file`) |
+| `Settings`, `ModelProfile`, `GenerationParams` | `settings` | `ModelProfile` is a VO of the `conversation` domain, persisted by the `Settings` aggregate together with STT/TTS profile IDs, `playbackVolume`, `ttsVoice` and `bargeIn`; persistence — a JSON file (`adapters/settings/file`) |
 | `VoiceSession`, `SpeechSegment`, `Transcript` | `voice` | Audio is not persisted; the MVP uses bounded in-memory buffers, an optional future spool in Temp — [audio-pipeline.md](audio-pipeline.md) |
+| App tool calls/results | `conversation` (turn-scoped) | Transient during a turn; tool definitions registry lives in `conversation/app`; not persisted in `Conversation`/SQLite ([ADR-0006](../decisions/0006-app-tools.md)) |
 | `ChannelBinding` | `integrations` | Binding of an external channel to a `ConversationID`; storage — SQLite ([persistence.md](persistence.md)) |
 | `EngineProfile` | `engines` (config) | Configuration data (koanf), not an aggregate; validated when the engine is built |
 
-See [domain-model.md](domain-model.md), [ports.md](ports.md) and decision [0002](../decisions/0002-modular-monolith-ddd.md).
+See [domain-model.md](domain-model.md), [ports.md](ports.md) and decisions [0002](../decisions/0002-modular-monolith-ddd.md), [0006](../decisions/0006-app-tools.md), [0007](../decisions/0007-barge-in-arbiter.md).

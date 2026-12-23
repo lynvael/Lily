@@ -11,9 +11,48 @@
         "params": {}
       }
     ],
-    "stt": [],
-    "tts": []
+    "stt": [
+      {
+        "id": "openai-stt",
+        "engine": "openai",
+        "type": "stt",
+        "endpoint": "https://api.openai.com/v1",
+        "model": "<stt-model>",
+        "secret_ref": "OPENAI_API_KEY",
+        "params": {
+          "language": ""
+        }
+      }
+    ],
+    "tts": [
+      {
+        "id": "omnivoice-local",
+        "engine": "omnivoice",
+        "type": "tts",
+        "endpoint": "http://127.0.0.1:8080",
+        "model": "",
+        "secret_ref": "",
+        "params": {
+          "instructions": "mita",
+          "language": "ru",
+          "voice": "mita",
+          "response_format": "wav"
+        }
+      },
+      {
+        "id": "openai-tts",
+        "engine": "openai",
+        "type": "tts",
+        "endpoint": "https://api.openai.com/v1",
+        "model": "<tts-model>",
+        "secret_ref": "OPENAI_API_KEY",
+        "params": {
+          "voice": "alloy"
+        }
+      }
+    ]
   },
   "dbPath": "",
-  "logLevel": "info"
+  "logLevel": "info",
+  "arbiterProfileId": ""
 }

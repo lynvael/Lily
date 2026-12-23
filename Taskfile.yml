@@ -4,6 +4,7 @@ vars:
   APP_NAME: "lily"
   BIN_DIR: "bin"
   PACKAGE_MANAGER: '{{.PACKAGE_MANAGER | default "npm"}}'
+  ONNXRUNTIME_VERSION: '{{.ONNXRUNTIME_VERSION | default "1.31.1"}}'
   VITE_PORT: '{{.WAILS_VITE_PORT | default 9245}}'
   # Target OS for build/package/run. Defaults to the host OS, and is overridden
   # by `wails3 build GOOS=...` (or the GOOS env var) for cross-compilation. The
@@ -68,3 +69,9 @@ tasks:
     summary: Builds and runs the Docker image
     cmds:
       - task: common:run:docker
+
+  fetch:onnxruntime:
+    summary: Downloads ONNX Runtime 1.31.1 onnxruntime.dll into third_party/onnxruntime/win-x64
+    platforms: [windows]
+    cmds:
+      - powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-onnxruntime.ps1 -Version '{{.ONNXRUNTIME_VERSION}}'

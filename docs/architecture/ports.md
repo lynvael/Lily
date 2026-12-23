@@ -12,6 +12,7 @@ package ports
 
 import (
     "context"
+    "encoding/json"
     "errors"
     "io"
     "time"
@@ -21,14 +22,37 @@ import (
 )
 
 type ChatMessage struct {
-    Role    domain.Role
-    Content string
+    Role       domain.Role
+    Content    string
+    ToolCallID string     // tool result messages (RoleTool): ID of the call being answered
+    Name       string     // optional tool name for a tool result message
+    ToolCalls  []ToolCall // assistant message that requested tool calls
+}
+
+type ToolDefinition struct {
+    Name        string
+    Description string
+    Parameters  json.RawMessage // JSON Schema object describing the arguments
+}
+
+type ToolCall struct {
+    ID        string
+    Name      string
+    Arguments string // complete JSON arguments object
+}
+
+type ToolCallDelta struct {
+    Index          int
+    ID             string // set on the first fragment
+    Name           string // set on the first fragment
+    ArgumentsDelta string
 }
 
 type ChatRequest struct {
     SystemPrompt string
-    Messages     []ChatMessage // conversation history without system
+    Messages     []ChatMessage // conversation history without system; includes transient tool messages
     Params       domain.GenerationParams
+    Tools        []ToolDefinition // empty = no tools are offered to the model
 }
 
 type FinishReason string
@@ -48,9 +72,10 @@ type TokenUsage struct {
 }
 
 type ChatChunk struct {
-    TextDelta    string       // may be empty
-    FinishReason FinishReason // set only in the final chunk
-    Usage        *TokenUsage  // if the provider returned usage
+    TextDelta    string         // may be empty
+    ToolCalls    []ToolCallDelta // streamed tool-call fragments; empty for text chunks
+    FinishReason FinishReason   // set only in the final chunk
+    Usage        *TokenUsage    // if the provider returned usage
 }
 
 // ChatStream yields chunks as they arrive. On normal completion
@@ -76,6 +101,8 @@ type ChatModelFactory interface {
 ```
 
 Port errors (sentinels, `errors.Is`): `ErrProviderUnavailable`, `ErrProviderUnauthorized`, `ErrRateLimited`, `ErrContextLengthExceeded`, `ErrInvalidRequest`, `ErrUnsupportedCapability`. The adapter must map provider HTTP statuses/errors to these values.
+
+Tool calling: when `ChatRequest.Tools` is non-empty, the adapter sends the definitions in the provider's `tools` field (`type: "function"`, `function: {name, description, parameters}`; OpenAI-compatible `Chat Completions`, `tool_choice: "auto"`), emits `ChatChunk.ToolCalls` from streamed `delta.tool_calls` (`index`, `id`, `function.name`, `function.arguments` fragments), and finishes with `FinishToolCalls`; a `RoleTool` message is sent back with `tool_call_id` and `content`. A provider that does not support tools returns `ErrUnsupportedCapability`/`ErrInvalidRequest` instead of silently dropping them. The tool loop and app tools registry live in `conversation/app` (see the app API section and [ADR-0006](../decisions/0006-app-tools.md)).
 
 ## `conversation/ports` — profile and storage
 
@@ -150,6 +177,8 @@ type TranscriberFactory interface {
 
 `ports.Transcript` and `ports.AudioSegment` are port DTOs, while `domain.Transcript` and `domain.SpeechSegment` are aggregate VOs; they must not be mixed. The only place for mapping is `voice/app`: `ports.AudioSegment` → `domain.SpeechSegment` (adds `StartedAt` from the session timeline), `ports.Transcript` → `domain.Transcript` (VO validation); reverse conversions are not needed.
 
+`openai` STT (`adapters/stt/openai`): `Profile.Model` is required (empty → `ErrInvalidRequest`); `POST {endpoint}/audio/transcriptions` with multipart `file` (WAV 16 kHz mono), `model`, `response_format=json`; `Profile.Params.language` is forwarded only when non-empty (empty = auto/detect, field not sent); the response `text` is returned as `Transcript.Text`, and `Transcript.Language` is always `""` (the provider response does not carry a language). Details — [engines.md](engines.md).
+
 MVP: one request per segment after VAD. Streaming STT (partial hypotheses) is future: add a separate `StreamingTranscriber` interface with `OpenStream(ctx) (TranscriptStream, error)`, without changing `Transcriber`.
 
 ### TTS
@@ -178,7 +207,14 @@ type SynthesizerFactory interface {
 }
 ```
 
-The adapter must return unpacked PCM (request PCM/WAV from the provider, not mp3); resampling to the playback device is done by the audio pipeline. Zero-valued request fields mean "take the default from the profile configuration" (engine-specific parameters are in `Profile.Params`); for `omnivoice` these are `instructions`/`language`/`response_format` etc. (see [engines.md](engines.md)). One synthesis — one `AudioClip`; size limits and the phrase queue are in `voice/app`. Streaming TTS is future: a separate `StreamingSynthesizer` interface with `AudioClipStream` (`Recv() (AudioChunk, error)` / `Close() error`).
+The adapter must return unpacked PCM (request WAV in the first slice, not mp3); resampling to the playback device is done by the audio pipeline. Zero-valued request fields mean "take the default from the profile configuration" (engine-specific parameters are in `Profile.Params`); for `omnivoice` these are `instructions`/`language`/`response_format` etc. (see [engines.md](engines.md)). One synthesis — one `AudioClip`; size limits and the phrase queue are in `voice/app`. Streaming TTS is future: a separate `StreamingSynthesizer` interface with `AudioClipStream` (`Recv() (AudioChunk, error)` / `Close() error`).
+
+Port sentinel errors (`voice/ports`, checked with `errors.Is`): `ErrInvalidRequest`, `ErrUnsupportedCapability`, plus the provider-error sentinels `ErrProviderUnavailable`, `ErrProviderUnauthorized`, `ErrRateLimited`, `ErrContextLengthExceeded`; adapters map provider HTTP statuses/errors to these values.
+
+Adapter parameters in the MVP:
+
+- `openai` TTS (`adapters/tts/openai`): `Profile.Model` is required (empty → `ErrInvalidRequest`); `POST {endpoint}/audio/speech` with `model`, `input`, `response_format: "wav"`, `voice` = request `Voice` → `Profile.Params.voice` → default `alloy`, `instructions` from `Profile.Params.instructions` if set, `speed` forwarded if `Speed > 0`; `Speed` outside `[0.25, 4.0]` (when non-zero) → `ErrInvalidRequest` before any HTTP call. Response WAV → `AudioClip` (mono float32, rate from the WAV header).
+- `omnivoice` (`adapters/tts/omnivoice`): `Profile.Endpoint` is the base URL **without** `/v1`; the adapter calls `POST {endpoint}/v1/audio/speech`. `response_format` is always `"wav"`; `pcm` is not supported in the first slice (the PCM sample rate is not verified) — requesting or configuring it → `ErrUnsupportedCapability`. Defaults: `instructions: "mita"`, `language: "ru"`, `response_format: "wav"`; `voice` is free-form text (request `Voice` → `Profile.Params.voice` → `"mita"`), and the provider exposes no voice list. Contract — [engines.md](engines.md).
 
 ### Active STT/TTS profiles
 
@@ -193,7 +229,21 @@ type ActiveAudioProfiles interface {
 }
 ```
 
-Semantics: an empty `ProfileID` = no engine selected → the implementation returns `ErrNoActiveProfile` (not an empty string with `nil`). Before a voice turn, `voice/app` gets the active `ProfileID`s through `ActiveAudioProfiles`, then calls `TranscriberFactory.Build(ctx, profileID)` / `SynthesizerFactory.Build(ctx, profileID)`; the factories assemble the engine strictly by the passed `ProfileID`. A profile change in settings applies to the next turn; on `ErrNoActiveProfile` the turn fails and the session returns to `listening`.
+Semantics: an empty `ProfileID` = no engine selected → the implementation returns `ErrNoActiveProfile` (not an empty string with `nil`). Before a voice turn, `voice/app` gets the active `ProfileID`s through `ActiveAudioProfiles`, then calls `TranscriberFactory.Build(ctx, profileID)` / `SynthesizerFactory.Build(ctx, profileID)`; the factories assemble the engine strictly by the passed `ProfileID`. A profile change in settings applies to the next turn; on `ErrNoActiveProfile` the turn fails and the session returns to `listening` (or `idle` if mic is off).
+
+### Audio preferences
+
+```go
+// AudioPreferences is declared by the consumer (voice); implemented by an adapter
+// over settings/app in the composition root — voice does not import settings.
+type AudioPreferences interface {
+    BargeInEnabled(ctx context.Context) (bool, error) // barge-in during speaking (default false)
+    PlaybackVolume(ctx context.Context) (float64, error) // startup volume [0,1]; live SetVolume wins
+    TTSVoice(ctx context.Context) (string, error)       // "" = engine/profile default
+}
+```
+
+`voice/app` reads `BargeInEnabled` before deciding whether frames during `speaking` are processed (barge-in) or dropped (half-duplex fallback); a change applies to the next frame/speech decision and resets VAD/segmenter when mic is on. Initial volume: bootstrap reads `Settings.PlaybackVolume` from `settings/app` and passes it to `voice/app.Service` at construction (`AudioPreferences.PlaybackVolume` exposes the same setting value); `VoiceStatus.Volume` reflects the live in-memory volume, initialized from that startup value. After startup the live `SetVolume` value is authoritative (the UI persists `playbackVolume` via the debounced settings update, so a mid-debounce settings read must not overwrite the live volume); enabling the mic/opening a playback stream applies the current in-memory volume. `TTSVoice` is read before building each `SynthesizeRequest`: the returned non-empty string is mapped to `SynthesizeRequest.Voice`; an empty value leaves `Voice` empty so the adapter uses the profile/engine default. The pending queue lives in `voice/app` and is cleared on `DisableMic` ([ADR-0007](../decisions/0007-barge-in-arbiter.md)).
 
 ### VAD
 
@@ -207,9 +257,50 @@ type VoiceActivityDetector interface {
     Reset() error
     Close() error
 }
+
+// VoiceActivityDetectorFactory creates an independent detector with its own
+// ONNX Runtime session and tensors for one VoiceSession. Sessions do not share
+// detector state or a lock; only the ORT environment is process-wide.
+type VoiceActivityDetectorFactory interface {
+    New(ctx context.Context) (VoiceActivityDetector, error)
+}
 ```
 
-The port deliberately returns a probability rather than a "speech start/end" decision: thresholds, minimum duration and segment stitching are a domain/application rule, so they are tested without ONNX. Silero details — [audio-pipeline.md](audio-pipeline.md).
+The port deliberately returns a probability rather than a "speech start/end" decision: thresholds, minimum duration and segment stitching are a domain/application rule, so they are tested without ONNX. Each `VoiceSession` calls `New(ctx)` once and owns the returned detector (`Close` on session stop); there is no shared singleton detector. `ort.SetSharedLibraryPath`/`ort.InitializeEnvironment` are called once in the composition root; the detector's `AdvancedSession` and `input`/`state`/`sr`/`output`/`stateN` tensors are per instance. The adapter package is built with the `cgo` build tag; without cgo the factory is not registered and `VoiceService` reports `available=false` ([ADR-0005](../decisions/0005-cgo-audio-build.md)). Silero details — [audio-pipeline.md](audio-pipeline.md).
+
+### Interruption arbiter (optional)
+
+```go
+type ArbiterDecision string
+
+const (
+    ArbiterYield    ArbiterDecision = "yield"
+    ArbiterContinue ArbiterDecision = "continue"
+    ArbiterRetort   ArbiterDecision = "retort"
+)
+
+type ArbiterInput struct {
+    Context      string // recent dialogue context (formatted)
+    CurrentReply string // what Lily is generating/saying (partial or full text)
+    UserPhrase   string // recognized user speech during speaking
+}
+
+type ArbiterResult struct {
+    Decision ArbiterDecision
+    Emotion  string // free-form tone hint for the colored response
+    Style    string // free-form style directive for the colored response
+    Retort   string // required when Decision == ArbiterRetort
+}
+
+// InterruptionArbiter is declared by the consumer (voice); implemented by an adapter
+// over the LLM engine (adapters/arbiter/llm) in the composition root. A nil arbiter
+// means "no arbiter configured" → immediate yield on any speech during speaking.
+type InterruptionArbiter interface {
+    Decide(ctx context.Context, in ArbiterInput) (ArbiterResult, error)
+}
+```
+
+Semantics: the arbiter is an optional fast LLM (System 1) profile configured by `arbiterProfileId` in `config.json` (references an `engines.llm[]` profile; empty/absent → nil, no arbiter). `voice/app` calls `Decide` with a short timeout (~1.5 s default); `continue` keeps generation/playback and queues the user phrase with the `Emotion`/`Style` directive for the next turn; `yield`/`retort` cancel playback/TTS and the current generation (`retort` speaks the short in-character retort first, then processes the user phrase); any error, timeout, invalid JSON or invalid decision is treated as `yield` (immediate interruption). Details — [ADR-0007](../decisions/0007-barge-in-arbiter.md), [audio-pipeline.md](audio-pipeline.md).
 
 ### Audio I/O
 
@@ -262,7 +353,42 @@ type AudioOutput interface {
 }
 ```
 
-The pipeline converts rate/channels itself: capture yields the native rate, resampling to 16 kHz mono happens in `internal/audio`; before playback PCM is converted to `PlaybackRequest`. `voice/app.Service` gives the UI control of the voice UX: microphone on/off (`Start`/`Stop` → `VoiceSession.Start`/`Stop`), volume (`SetVolume`), and the `VoiceSession` state stream (details — [audio-pipeline.md](audio-pipeline.md)). Future groundwork: barge-in — a separate capture context during `speaking` and an `Interrupted` method; wake-word — a separate trigger on top of `AudioInput`; streaming `StreamingTranscriber`/`StreamingSynthesizer` — separate interfaces that do not change the current ports.
+The pipeline converts rate/channels itself: capture yields the native rate, resampling to 16 kHz mono happens in `internal/audio`; before playback PCM is converted to `PlaybackRequest`.
+
+Microphone semantics: the capture stream is opened by `EnableMic(conversationID)` and closed by `DisableMic()` (once while the mic is enabled, not per turn), always in shared mode (malgo/miniaudio WASAPI; exclusive mode is never requested, so other applications can still use the microphone). While mic is off capture is closed and voice barge-in is impossible; turning the mic off does not cancel the current LLM reply, TTS or playback. Frames are processed only in `listening`/`capturing` — and in `speaking` only when the `bargeIn` setting is enabled (barge-in, headphones-first) — otherwise they are discarded. `speaking` with `bargeIn=false` is the half-duplex fallback. VAD and segmenter are `Reset` when returning to `listening` and when toggling `bargeIn`; the audio device adapter does not know the state machine, `voice/app` decides whether a frame is processed or dropped. Details — [ADR-0007](../decisions/0007-barge-in-arbiter.md).
+
+### Voice service API (UI boundary)
+
+The UI controls the microphone and volume only through `internal/ui`'s thin `VoiceService` wrapper over `voice/app.Service`:
+
+```go
+// voice/app public API (shape is the reference for internal/ui)
+type VoiceStatus struct {
+    State      domain.VoiceState // idle/listening/capturing/transcribing/arbitrating/thinking/speaking
+    Available  bool              // false without cgo/audio adapters (server/headless)
+    MicEnabled bool              // microphone (capture/VAD) is on
+    Volume     float64           // playback volume [0,1]
+}
+
+func (s *Service) EnableMic(ctx context.Context, conversationID string) error
+func (s *Service) DisableMic(ctx context.Context) error
+func (s *Service) GetVoiceStatus() VoiceStatus
+func (s *Service) SetVolume(volume float64)
+
+// Wails events (camelCase payloads from internal/ui)
+// voice.state        { state, sessionId, conversationId, micEnabled, error? }
+// voice.transcript   { conversationId, text }
+// voice.interruption { sessionId, conversationId, decision, transcript, emotion?, style?, retort? }
+// conversation.created { conversationId, title }  // emitted by the create_conversation app tool
+```
+
+- `EnableMic(conversationID)` — the UI passes the ID of the currently open conversation (non-empty, existing; empty/unknown → error — new dialogues are created by the `create_conversation` app tool or manually via the UI "New conversation" action, not implicitly by the first speech segment). Opens capture/VAD (shared mode), sets `micEnabled=true`, and starts/reuses the voice session (`idle → listening` if idle). Does not cancel an already running reply/playback; if mic is enabled while Lily is `thinking`/`speaking`, the state is unchanged and capture is active for barge-in when `bargeIn=true`. Voice turns go into the given conversation as ordinary messages via `conversation/app`; the UI stays on the chat screen and consumes the usual `reply.*` events. Calling `EnableMic` while mic is already enabled: the same `conversationID` is an idempotent no-op; a different `conversationID` switches the session target to the new conversation (the in-flight reply stays in the origin conversation and is not cancelled, the pending utterance queue is cleared, VAD/segmenter are `Reset`, and `voice.state` is emitted with the new `conversationId`; subsequent turns use the new conversation).
+- `DisableMic()` — microphone off: closes capture, sets `micEnabled=false`, discards an in-flight not-yet-sent capture/transcription and the pending utterance queue. Calling it while already disabled is a no-op. It never cancels the current LLM reply, TTS or playback and does not end the voice session: an active `thinking`/`speaking` turn continues, a barge-in `capturing`/`transcribing`/`arbitrating` capture/arbitration is cancelled and returns to `speaking` (Lily continues; the phrase is discarded), a normal `capturing`/`transcribing` goes to `idle`, `listening` goes to `idle`, and the session moves to `idle` when no turn/playback remains. Barge-in is impossible while mic is off. `Stop()` remains only as app-shutdown/hard teardown, not bound to the mic button.
+- `GetVoiceStatus()` — state, availability, mic flag and volume; in a no-cgo/server build `available=false` and `EnableMic` returns an error (the UI hides/disables voice controls from this flag, not from a build flag). `Volume` is the live authoritative volume of `voice/app`; bootstrap reads `Settings.PlaybackVolume` from `settings/app` and passes it at construction (`AudioPreferences.PlaybackVolume` exposes the same value), `SetVolume(v)` updates it live and applies it to the open `PlaybackStream`, and new playback streams use the current in-memory value rather than re-reading a possibly stale (debounced) setting.
+- `SetVolume(v)` — applies the playback volume `[0,1]` immediately (`PlaybackStream.SetVolume`); the value is also persisted in settings via the debounced settings update (see [frontend.md](../standards/frontend.md), [domain-model.md](domain-model.md)).
+- `voice.state` is emitted on every state change, mic toggle and conversation switch (`conversationId`); `voice.transcript` carries the recognized user text that was sent to the chat (mic on only) with its conversation; `voice.interruption` is emitted when a barge-in decision is made (`decision: yield|continue|retort`, user transcript, arbiter `emotion`/`style`/`retort` when present); `conversation.created` comes from the `create_conversation` app tool ([ADR-0006](../decisions/0006-app-tools.md)) and the UI selects the new conversation. When a tool creates a conversation during a voice turn, `voice/app` switches the session target to the new `conversationId` and emits `voice.state` with it; the current reply finishes in the origin conversation. All of these are presentation events from `internal/ui`/app, not domain events.
+
+`voice/app.Service` gives the UI control of the voice UX: microphone on/off (`EnableMic`/`DisableMic`), volume (`SetVolume`), barge-in decisions (`voice.interruption`), and the `VoiceSession` state stream (details — [audio-pipeline.md](audio-pipeline.md)). Wake-word remains a future separate trigger on top of `AudioInput`; streaming `StreamingTranscriber`/`StreamingSynthesizer` are future separate interfaces that do not change the current ports.
 
 ## `settings/ports` — settings storage
 
@@ -284,7 +410,7 @@ type SettingsStore interface {
 var ErrSettingsNotFound = errors.New("settings not found") // Load returns defaults provided by the adapter/application
 ```
 
-The MVP adapter is `adapters/settings/file` (JSON in the config directory, atomic write). Engine profiles (`engines.Profile`) are loaded by `platform/config` (koanf: JSON + `.env`/env) and passed to `settings/app`/the composition root.
+The MVP adapter is `adapters/settings/file` (JSON in the config directory, atomic write). Engine profiles (`engines.Profile`) are loaded by `platform/config` (koanf: JSON + `.env`/env) and passed to `settings/app`/the composition root. Settings methods are immediate on the backend (no server-side debounce): the frontend debounces all settings edits by 300 ms before calling `SettingsService` (see [frontend.md](../standards/frontend.md)); volume is applied to playback immediately via `VoiceService.SetVolume` while `playbackVolume` is persisted through the same debounced settings update.
 
 ## `integrations/ports` — channel bindings
 
@@ -334,29 +460,33 @@ package app
 type ReplyEventKind string
 
 const (
-    ReplyStarted ReplyEventKind = "started"
-    ReplyDelta   ReplyEventKind = "delta"
-    ReplyDone    ReplyEventKind = "done"
-    ReplyFailed  ReplyEventKind = "failed"
-    ReplyCancelled ReplyEventKind = "cancelled"
+    ReplyStarted              ReplyEventKind = "started"
+    ReplyDelta                ReplyEventKind = "delta"
+    ReplyDone                 ReplyEventKind = "done"
+    ReplyFailed               ReplyEventKind = "failed"
+    ReplyCancelled            ReplyEventKind = "cancelled"
+    ReplyConversationCreated  ReplyEventKind = "conversation_created"
 )
 
 type ReplyEvent struct {
-    Kind      ReplyEventKind
-    MessageID domain.MessageID
-    Delta     string
-    Text      string // set in ReplyDone
-    Err       error  // set in ReplyFailed
+    Kind         ReplyEventKind
+    MessageID    domain.MessageID
+    Delta        string
+    Text         string // set in ReplyDone
+    Err          error  // set in ReplyFailed
+    ConversationID domain.ConversationID // set in ReplyConversationCreated
+    Title        string                  // set in ReplyConversationCreated
 }
 
 type ReplyStream interface {
     Recv() (ReplyEvent, error) // io.EOF after the terminal event
-    Close() error              // cancels generation
+    Close() error              // requests cancellation; does not wait for settlement
 }
 
 type SendMessageCommand struct {
     ConversationID domain.ConversationID
     Text           string
+    Directive      string // optional transient style directive (e.g. from the voice arbiter); not persisted
 }
 
 type Service struct { /* ... */ }
@@ -364,9 +494,29 @@ type Service struct { /* ... */ }
 func NewService(store ports.ConversationRepository, chat ports.ChatModelFactory, profiles ports.ProfileProvider, opts ...Option) *Service
 func (s *Service) CreateConversation(ctx context.Context, title string) (domain.Conversation, error)
 func (s *Service) SendMessage(ctx context.Context, cmd SendMessageCommand) (ReplyStream, error)
+func (s *Service) RecordAssistantMessage(ctx context.Context, conversationID domain.ConversationID, text string) (domain.MessageID, error)
 func (s *Service) GetConversation(ctx context.Context, id domain.ConversationID) (domain.Conversation, error)
 func (s *Service) ListConversations(ctx context.Context) ([]ports.ConversationSummary, error)
+func (s *Service) DeleteConversation(ctx context.Context, id domain.ConversationID) error
 func (s *Service) CancelGeneration(ctx context.Context, id domain.ConversationID) error
+
+// App tools (registered in the composition root via Functional Options; built-ins include
+// create_conversation). Definitions are passed to the model each turn; execution is bounded
+// to max 4 tool rounds per user message.
+type AppTool interface {
+    Definition() ports.ToolDefinition
+    Execute(ctx context.Context, call ports.ToolCall) (ToolResult, error)
+}
+
+type ToolResult struct {
+    Content string // returned to the model as the tool message content (JSON by convention)
+    IsError bool
+}
+
+type ToolRegistry interface {
+    Definitions() []ports.ToolDefinition
+    Lookup(name string) (AppTool, bool)
+}
 
 // External turn — the answer is generated not by ChatModel but by an external system
 // (OpenCode bridge): app only routes messages through the aggregate invariants.
@@ -386,7 +536,7 @@ type ExternalTurn interface {
 func (s *Service) BeginExternalTurn(ctx context.Context, cmd BeginExternalTurnCommand) (ExternalTurn, error)
 ```
 
-`SendMessage` creates a reply "placeholder" (assistant `pending`) and returns a `ReplyStream`; while the stream is being read, the service translates `ChatChunk.TextDelta` into `ReplyDelta`, and on completion records `complete/fail/cancel` in the aggregate and saves it. `Close` on the stream cancels the generation context. The UI driver decides on its own how to deliver `ReplyEvent` to the frontend (Wails events). Similarly, `voice/app` and `integrations/app` provide their own public services by the same rules.
+`SendMessage` creates a reply "placeholder" (assistant `pending`) and returns a `ReplyStream`; while the stream is being read, the service translates `ChatChunk.TextDelta` into `ReplyDelta`, and on completion records `complete/fail/cancel` in the aggregate and saves it. `Close()` only requests cancellation: the generation goroutine may still emit the terminal `ReplyCancelled`/`ReplyFailed` event and holds the per-conversation lock until it exits. Consumers must drain `Recv()` to the terminal event/`io.EOF` and wait for the old generation to settle before mutating the same conversation again (`voice/app` on `yield`/`retort` drains the old `ReplyStream` before calling `SendMessage`/`RecordAssistantMessage`; otherwise it blocks on the per-conversation lock). `RecordAssistantMessage` is the direct-assistant-message API (no `ChatModel` generation, no user message): it validates non-empty text, respects the "≤1 active generation" invariant (`ErrGenerationInProgress` if a generation is still active) and records a completed assistant message; `voice/app` uses it for the arbiter's `retort` after cancelling and draining the previous generation. When the model returns `FinishToolCalls`, the service runs the tool loop: it accumulates `ChatChunk.ToolCalls` by index, executes the calls through the registry (unknown tool / invalid arguments / tool error → error tool result returned to the model), appends transient assistant tool-call and tool-result messages to the request, and calls `ChatModel.Stream` again (max 4 rounds; exceeding → `ReplyFailed`). Intermediate tool messages are not persisted in the aggregate or SQLite; only the final assistant text is recorded. The built-in `create_conversation` tool creates a dialogue via the normal path and emits `ReplyConversationCreated` (UI event `conversation.created {conversationId, title}`) as soon as it succeeds. `Directive` is prepended/appended to the effective system prompt for that turn only and is never stored in `Conversation`. `CancelGeneration` cancels the active generation (terminal event still delivered on the stream); the UI driver decides on its own how to deliver `ReplyEvent` to the frontend (Wails events). Similarly, `voice/app` and `integrations/app` provide their own public services by the same rules; `voice/app` consumes `ReplyConversationCreated` to switch the voice session's `conversationId`.
 
 Switching the active engine: `SendMessage` gets the current `ModelProfile` through `ProfileProvider`, builds the engine `chat.Build(ctx, profile.LLMProfile)` for that turn and opens `Stream`. The `ReplyStream` owns the instance: on a terminal event, error or `Close` it closes the `ChatStream` and calls `ChatModel.Close()`. Therefore the active turn keeps running on the old instance, while a profile change in settings applies to the next turn; the old engine is closed when its last stream finishes/is cancelled. The same principle applies to `TranscriberFactory`/`SynthesizerFactory` in `voice/app`: the `ProfileID` is taken from `voice/ports.ActiveAudioProfiles` on a voice turn (see the "Active STT/TTS profiles" section).
 

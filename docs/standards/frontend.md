@@ -86,7 +86,10 @@ Rules:
   (`mockBackend.ts`, browser development without Go); `VITE_BACKEND=wails` without bindings → an error with
   the hint `wails3 generate bindings`; otherwise the Wails backend if bindings are present, else the mock.
 - A store is a slice of feature state (selectors, no business rules); settings are persisted only
-  through Go (`SettingsService`), not in localStorage.
+  through Go (`SettingsService`), not in localStorage. Current slice: SettingsScreen submits with
+  an explicit Save button (dirty/saving/saved statuses). Planned (voice increment): settings
+  edits are auto-saved after a 300 ms debounce (Saving…/Saved statuses, invalid values not sent,
+  no manual Save button); backend methods stay immediate.
 - `components/ui` — shadcn primitives only; custom components go in `components/common`
   or inside a feature.
 
@@ -94,48 +97,131 @@ Rules:
 
 Bound services in `internal/ui` (a thin presentation adapter — [project-structure.md](../architecture/project-structure.md)):
 
+**Implemented (current slice):**
+
 | Service | UI scenarios |
 |---|---|
-| `ChatService` (exists) | sending a message, streamed reply, cancelling generation, conversation history |
-| `SettingsService` (exists) | main model profile (system prompt, sampling), STT/TTS profiles, saving settings |
-| `VoiceService` (planned) | microphone on/off, voice session state, devices/volume |
+| `ChatService` (exists) | sending a message, streamed reply, cancelling generation, conversation history; events are only `reply.*` |
+| `SettingsService` (exists) | main model profile (system prompt, sampling), saving settings with the explicit Save button, `sttProfile`/`ttsProfile` selection in the backend (UI section not built) |
+
+**Planned (voice increment / target UX, not implemented):**
+
+| Service | UI scenarios |
+|---|---|
+| `VoiceService` (planned) | microphone on/off (transcription-only semantics), voice session state, barge-in decisions, volume |
+| `SettingsService` additions (planned) | STT/TTS profile selects (`sttProfiles`/`ttsProfiles` DTO), playback volume, TTS voice, voice barge-in; auto-save debounce (no Save button) |
+| `ChatService` event additions (planned) | `conversation.created` from app tools |
 | `IntegrationService` (planned) | OpenCode/Discord connection, channel bindings, status |
 
 - Methods take primitives/DTOs and return DTOs/errors; domain types are not exposed outward
   (contracts — [ports.md](../architecture/ports.md)).
-- Streamed replies — via Wails events: `reply.delta`, `reply.done`, `reply.failed`,
+- Streamed replies — current slice: via Wails events `reply.delta`, `reply.done`, `reply.failed`,
   `reply.cancelled`. Payload fields — camelCase from the JSON tags of `internal/ui/dto.go`:
-  `conversationId`, `messageId`, plus `delta` / `text` / `error`; `SendMessage(conversationID, text)`
-  immediately returns the `messageId` of the assistant message, and further chunks and the terminal state come
-  as events. Voice session state — `voice.state` (planned). In the UI — the `src/lib/wailsBackend.ts` wrapper
-  and `Events.On` from `@wailsio/runtime` with unsubscribe in `useEffect`.
-- `SettingsService`: `GetSettings()` returns `defaultModel { llmProfileId, systemPrompt, params }`,
-  `sttProfile`, `ttsProfile`, `llmProfiles [{ id, model, endpoint }]` (no secrets);
-  `UpdateDefaultModel(args)` returns `void` (`Promise<void>`) — the UI re-reads `GetSettings()`
-  after saving, because the backend normalizes/merges `params` (null/omitted fields → backend
-  defaults); an empty `sttProfile`/`ttsProfile` means "profile not selected". There are also
-  `SelectSTTProfile(id)` and `SelectTTSProfile(id)`.
-- Cancellation — a bound method call (`CancelGeneration`, `Stop`), not a local emulation; the UI
-  reflects the terminal event, not its own assumption.
-- In server mode voice is unavailable (no audio adapters): voice controls are hidden or
-  disabled based on the backend state, not on a frontend build flag.
+  `conversationId`, `messageId`, plus `delta` / `text` / `error`; `SendMessage(conversationID,
+  text)` immediately returns the `messageId` of the assistant message, and further chunks and the
+  terminal state come as events. Planned (voice increment): app tools add `conversation.created
+  {conversationId, title}` — the UI will refresh the conversation list and select/switch to the
+  new conversation (text and voice; `voice/app` also switches its session target and emits
+  `voice.state` with the new `conversationId`). Planned voice events — `voice.state {state,
+  sessionId, conversationId, micEnabled, error?}`, `voice.transcript {conversationId, text}`,
+  `voice.interruption {sessionId, conversationId, decision, transcript, emotion?, style?,
+  retort?}` (camelCase, planned). In the UI — the `src/lib/wailsBackend.ts` wrapper and
+  `Events.On` from `@wailsio/runtime` with unsubscribe in `useEffect`.
+- `VoiceService` (planned voice increment, thin wrapper over `voice/app.Service`): `EnableMic(conversationID)`
+  (the UI passes the ID of the currently open conversation, which must exist — new conversations
+  come from the `create_conversation` app tool or the "New conversation" button, not implicitly
+  from the first speech segment; empty/unknown ID → error), `DisableMic()`, `GetVoiceStatus()
+  VoiceStatus` (`state`, `available`, `micEnabled`, `volume`), `SetVolume(v float64)` (0..1).
+  Mic semantics: `EnableMic` opens capture and makes speech transcription/sending active
+  (including during `speaking` for barge-in when the `bargeIn` setting is on); `DisableMic` is
+  **microphone off only** — it stops capture/transcription/sending speech and clears pending
+  utterances, and never cancels Lily's current LLM reply, TTS or playback and never ends the
+  session (state continues to `idle` when the reply finishes). `Stop` is not bound to the mic
+  button. Voice turns are ordinary messages in that conversation: the UI stays on the chat
+  screen and consumes `reply.*` events as for text. In a no-cgo/server backend `available=false`
+  and `EnableMic` returns an error (controls hidden/disabled from the status, not from a build
+  flag). `state` includes `arbitrating` while the optional arbiter is deciding a barge-in.
+  `EnableMic` while already enabled: same `conversationID` → idempotent no-op; different
+  `conversationID` → switches the session target (the in-flight reply stays in the origin
+  conversation, the pending queue is cleared, VAD/segmenter are reset, `voice.state` is emitted
+  with the new `conversationId`); `DisableMic` while already disabled is a no-op.
+- `SettingsService` — current slice: `GetSettings()` returns `defaultModel { llmProfileId,
+  systemPrompt, params }`, `sttProfile`, `ttsProfile`, `llmProfiles [{ id, model, endpoint }]`
+  (no secrets); `UpdateDefaultModel(args)` returns `void` (`Promise<void>`) — the UI re-reads
+  `GetSettings()` after saving, because the backend normalizes/merges `params` (null/omitted
+  fields → backend defaults); an empty `sttProfile`/`ttsProfile` means "profile not selected";
+  there are also `SelectSTTProfile(id)` and `SelectTTSProfile(id)` (UI section not built). The
+  current SettingsScreen has an explicit Save button with dirty/saving/saved states; there is no
+  auto-save and no `conversation.created` handling.
+- `SettingsService` — planned (voice increment; target contract, not in the current DTO):
+  `GetSettings()` will additionally return `playbackVolume` (0..1), `ttsVoice`, `bargeIn` (bool,
+  default false), and profile lists `sttProfiles`, `ttsProfiles` (`[{ id, model, endpoint }]`);
+  `UpdatePlaybackVolume(v)`, `UpdateTTSVoice(voice)`, `UpdateBargeIn(enabled)` return
+  `void` (`Promise<void>`). Backend methods are immediate (no server-side debounce): the target
+  frontend debounces **all** settings changes by 300 ms after the last edit (no manual Save button
+  for settings; Saving…/Saved statuses remain; invalid values are not saved and show an error
+  next to the field/footer). Target playback volume applies to playback immediately via
+  `VoiceService.SetVolume`, while `playbackVolume` is persisted through the debounced settings
+  update. Target `ttsVoice` is a free-text field (empty = engine/profile default); there is no
+  voice list from the provider in the MVP — a picker replaces it when a provider exposes a voice
+  endpoint. Target `bargeIn` is a toggle labelled for headphones (default off = half-duplex
+  fallback for speakers; no AEC): when off, frames during `speaking` are dropped; when on,
+  barge-in can interrupt Lily (optionally via the arbiter configured in `config.json`).
+- Cancellation — a bound method call (`CancelGeneration`), not a local emulation; the UI reflects the
+  terminal event, not its own assumption. `DisableMic` is not cancellation (the reply/playback
+  continues); the voice session has no user-facing Stop.
+- In server mode voice is unavailable (no audio adapters registered without cgo): voice controls are hidden or
+  disabled based on the backend status (`available=false`), not on a frontend build flag.
 
-## Voice UX
+## Voice UX (planned voice increment / target UX; not implemented)
 
-The reference is OpenAI's voice mode: one microphone button + an honest state indicator.
-MVP — half-duplex (see [audio-pipeline.md](../architecture/audio-pipeline.md)):
+The reference is OpenAI's voice mode: one microphone button + an honest state indicator. The mic
+button controls capture/transcription only; barge-in is in scope (headphones-first, `bargeIn`
+setting; the half-duplex fallback is `bargeIn=false`, default). This section describes the
+planned voice increment, not the current slice. Details — [audio-pipeline.md](../architecture/audio-pipeline.md),
+[ADR-0007](../decisions/0007-barge-in-arbiter.md):
 
-- The "microphone on/off" button — the only activation point; VAD segmentation is inside Go.
-- Session state indicator: `listening → capturing → transcribing → thinking → speaking`;
-  the source of truth is `voice.state` events from Go, no timers or guesses in the UI.
-- Playback volume control and device selection (microphone/speakers) — if the backend
-  provides them; if there is no selection at the OS/engine level, we do not show the control.
+- The "microphone on/off" button is the only activation point: `VoiceService.EnableMic(conversationID)`
+  passes the ID of the currently open conversation (new conversations are created by the
+  `create_conversation` app tool or the UI "New conversation" action). VAD segmentation is
+  inside Go. The UI stays on the chat screen: voice turns (user transcript + assistant reply)
+  appear as normal messages in that conversation and `reply.*` events stream the answer;
+  `voice.transcript {conversationId, text}` reports the recognized user text. When the
+  `create_conversation` tool emits `conversation.created {conversationId, title}`, the UI
+  refreshes the list and switches to the new conversation.
+- Mic on/off semantics: turning the mic **off** (`DisableMic()`) only stops capturing and
+  transcribing speech into chat messages — it does **not** stop Lily's current reply, TTS or
+  playback, and does **not** end the voice session; the state indicator keeps showing
+  `thinking`/`speaking` and then moves to `idle` when the reply finishes. While mic is off
+  barge-in is impossible. Turning the mic on while Lily is speaking is allowed and enables
+  capture (for barge-in when `bargeIn` is on).
+- Session state indicator: `listening → capturing → transcribing → arbitrating → thinking →
+  speaking`; the source of truth is `voice.state` events `{state, sessionId, conversationId,
+  micEnabled, error?}` from Go, no timers or guesses in the UI. `micEnabled` is shown
+  independently of the turn state.
+- Barge-in: with `bargeIn=true` and mic on, user speech during `speaking` is captured, transcribed
+  and decided (`yield`/`continue`/`retort`; without an arbiter it yields immediately). The UI
+  receives `voice.interruption {sessionId, conversationId, decision, transcript, emotion?, style?,
+  retort?}` and may show a subtle inline indicator; `continue` queues the user phrase for the
+  next turn (not lost), `retort` plays a short in-character reply first, `yield` interrupts Lily
+  and processes the phrase next. With `bargeIn=false` (half-duplex fallback for speakers) frames
+  during `speaking` are dropped.
+- Playback volume control (`SetVolume`, slider 0–100% mapped to 0..1) is a setting
+  (`playbackVolume`): it applies to current playback immediately and persists via the 300 ms
+  debounced settings save. Device selection (microphone/speakers) appears only if the backend
+  provides it.
+- TTS voice: `ttsVoice` is a free-text field in settings in the MVP (empty = engine/profile
+  default); there is no voice list from the provider yet — a select replaces it when the provider
+  exposes voices.
 - The UI does not block the stream: deltas render incrementally, voice status is a separate
   indicator, the chat stays scrollable.
-- Errors (no active STT/TTS profile, provider failure) are shown by Go: the UI displays the
-  message, the session returns to `listening`.
+- Errors (no active STT/TTS profile, provider failure, empty LLM reply, TTS/synthesis failure,
+  arbiter failure → yield fallback) are shown by Go: the UI displays the message, the session
+  returns to `listening` (or `idle` if mic is off). Mic off never cancels the current reply.
+- In server/no-cgo mode `VoiceStatus.available=false` and `EnableMic` returns an error: voice
+  controls are hidden or disabled based on the backend status, not on a frontend build flag.
 
-No extra screens: chat + settings (+ voice controls). Barge-in and wake-word are future.
+No extra screens: chat + settings (+ voice controls). Wake-word and AEC are future.
 
 ## Tests and checks
 
@@ -143,8 +229,8 @@ No extra screens: chat + settings (+ voice controls). Barge-in and wake-word are
 - Vitest (optional) — pure logic only: store selectors/reducers, `lib/` utilities,
   event parsing. We do not introduce component or browser e2e tests in the MVP — see [testing.md](testing.md).
 - The table-driven Go test rule (testify/testcontainers) applies to Go; we do not bloat frontend tests.
-- Node CI steps will appear once `frontend/package.json` exists (see `.github/workflows/ci.yml`;
-  currently the workflow covers Go only).
+- CI builds the frontend in the current Windows job (`npm ci`, `npm run build`); additional
+  typecheck/lint/test scripts are run once they exist in `frontend/package.json`.
 
 ```bash
 npm run typecheck   # tsc --noEmit
@@ -167,14 +253,15 @@ npm run test        # vitest run (when we add it)
 
 ## Future
 
-- Barge-in and wake-word, TTS voice selection; i18n; moving to TypeScript 7 (native compiler)
-  after checking the toolchain.
+- Wake-word and AEC, TTS voice picker (free-text `ttsVoice` in the MVP; list when a provider exposes voices); i18n; moving to TypeScript 7 (native compiler) after checking the toolchain.
 
 ## Links
 
 - [project-structure.md](../architecture/project-structure.md) — `frontend/`, bindings, build entry points
 - [audio-pipeline.md](../architecture/audio-pipeline.md) — voice loop and session states
-- [ports.md](../architecture/ports.md) — `ReplyStream` contracts, voice ports, settings
+- [ports.md](../architecture/ports.md) — `ReplyStream` contracts, voice ports and API, settings
+- [ADR-0005](../decisions/0005-cgo-audio-build.md) — cgo boundary, per-session VAD, provisioning, CI
 - [ui-ux.md](../design/ui-ux.md) — UI/UX design: principles, screens (chat, settings), states, interaction patterns
+- [ADR-0006](../decisions/0006-app-tools.md), [ADR-0007](../decisions/0007-barge-in-arbiter.md) — app tools, barge-in/arbiter
 - [libraries.md](libraries.md) — Go dependencies and Wails v3.1.0
 - [testing.md](testing.md) — testing approach
