@@ -2,34 +2,42 @@
 
 Lily — приложение для общения с ИИ: текстовый и голосовой диалог с подключаемыми движками LLM, STT и TTS.
 Голосовой ввод сегментируется локальным Silero VAD (ONNX Runtime), без облачных сервисов.
-Архитектура — модульный монолит на Go с DDD-границами; две поставки: десктоп на Wails v3 и headless/server.
-В планах — интеграции с OpenCode и Discord.
+Архитектура — модульный монолит на Go с DDD-границами; две поставки: десктоп на Wails v3
+(фронтенд TypeScript + React) и headless/server.
+История диалогов и привязки каналов хранятся в SQLite, настройки — в JSON, секреты — в `.env`/переменных
+окружения. Целевая платформа — Windows (Linux позже).
+Интеграции: OpenCode (HTTP API) и Discord — текст и голос (DAVE, Opus).
+В планах (future, не MVP) — «зрение»: VLLM как «глаза» text-only основной модели для экрана и веб-камеры.
 
 ## Статус
 
-Этап архитектуры: документация на согласовании, кода приложения ещё нет.
-В репозитории — `docs/` (архитектура, интеграции, стандарты, ADR), `go.mod`, CI и конфиги инструментов.
+Архитектура согласована 2026-12-23; кода приложения ещё нет.
+В репозитории — `docs/` (архитектура, интеграции, стандарты, ADR, продуктовые решения), `go.mod`, CI и конфиги инструментов.
 
 ## Репозиторий
 
 | Путь | Что это |
 |---|---|
-| [docs/](docs/README.md) | документация: [индекс](docs/README.md), [открытые вопросы](docs/open-questions.md) |
+| [docs/](docs/README.md) | документация: [индекс](docs/README.md), [продуктовые решения](docs/product-decisions.md) |
+| [AGENTS.md](AGENTS.md) | правила работы, стек, команды, карта документов |
 | [go.mod](go.mod) | модуль `github.com/lynvael/Lily`, Go 1.27.5 |
-| [.github/workflows/ci.yml](.github/workflows/ci.yml) | CI: lint, build, тесты |
+| [.env.example](.env.example) | шаблон секретов и переменных окружения (`.env` gitignored) |
+| [.github/workflows/ci.yml](.github/workflows/ci.yml) | CI: Linux — lint, build, тесты с `-race`; Windows — build и тесты |
 | [.golangci.yml](.golangci.yml), [.editorconfig](.editorconfig), [.gitattributes](.gitattributes), [.gitignore](.gitignore) | конфиги инструментов |
 | `cmd/`, `internal/`, `adapters/`, `frontend/` | код приложения — план, целевая раскладка в [project-structure](docs/architecture/project-structure.md) |
 
-## Требования и проверки
+## Требования
 
 - Go 1.27.5 — для сборки и тестов; код появится позже.
 - Wails v3 CLI и Node 26 — понадобятся позже, для фронтенда и desktop-сборки.
+- SQLite — отдельно ставить не нужно: встроен через драйвер `modernc.org/sqlite` (pure Go).
+- Windows-first: MinGW-w64/CGO и нативные библиотеки (`onnxruntime`, `libdave`) — на этапе кода; Linux — позже.
 
 Пока Go-кода нет, проверять нечего. Команды (`go build ./...`, `go test ./...`, `go test -race ./...`,
-`golangci-lint run`), правила работы и карта документов — в [AGENTS.md](AGENTS.md).
+`golangci-lint run`) — в [AGENTS.md](AGENTS.md).
 
 ## Документация
 
 - [docs/README.md](docs/README.md) — индекс документации: описание, статусы, порядок чтения
 - [AGENTS.md](AGENTS.md) — правила, стек, команды
-- [docs/open-questions.md](docs/open-questions.md) — открытые вопросы к владельцу
+- [docs/product-decisions.md](docs/product-decisions.md) — решения владельца и что осталось на будущее

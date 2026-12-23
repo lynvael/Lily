@@ -1,6 +1,6 @@
 # Порты и контракты
 
-Статус: черновик на согласование
+Статус: актуально (согласовано 2026-12-23)
 Дата: 2026-12-23
 
 Принцип: интерфейс объявляет **потребитель** (в своём пакете портов), адаптер реализует его и импортирует порт. Все операции с I/O принимают `context.Context`; отмена контекста должна прерывать ожидание/стрим и возвращать `ctx.Err()` (или ошибку, оборачивающую его). Сигнатуры ниже — эталон для реализации. Доменные типы и инварианты — в [domain-model.md](domain-model.md), реестр движков — в [engines.md](engines.md).
@@ -100,7 +100,7 @@ type ConversationRepository interface {
 var ErrNotFound = errors.New("not found")
 ```
 
-`ProfileProvider` реализуется адаптером над `settings/app`; `ConversationRepository` в MVP — `adapters/persistence/memory`, future — файл/БД. Сохранение — после каждого изменения агрегата в application-сервисе.
+`ProfileProvider` реализуется адаптером над `settings/app`; `ConversationRepository` — `adapters/persistence/sqlite` (SQLite + миграции goose, схема и индексы — [persistence.md](persistence.md)), альтернативы на будущее не вводятся. Сохранение — после каждого изменения агрегата в application-сервисе. `List` возвращает сводки, отсортированные по `UpdatedAt` (детали SQL — в persistence.md).
 
 ## `voice/ports` — STT, TTS, VAD, аудио
 
@@ -178,7 +178,7 @@ type SynthesizerFactory interface {
 }
 ```
 
-Адаптер обязан вернуть распакованный PCM (запрашивать у провайдера PCM/WAV, а не mp3); приведение частоты к устройству воспроизведения делает аудио-конвейер. Стриминговый TTS — future: отдельный интерфейс `StreamingSynthesizer` с `AudioClipStream` (`Recv() (AudioChunk, error)` / `Close() error`).
+Адаптер обязан вернуть распакованный PCM (запрашивать у провайдера PCM/WAV, а не mp3); приведение частоты к устройству воспроизведения делает аудио-конвейер. Нулевые поля запроса означают «взять дефолт из конфигурации профиля» (engine-specific параметры — в `Profile.Params`); для `omnivoice` это `instructions`/`language`/`response_format` и др. (см. [engines.md](engines.md)). Один синтез — один `AudioClip`; ограничение размера и очередь фраз — в `voice/app`. Стриминговый TTS — future: отдельный интерфейс `StreamingSynthesizer` с `AudioClipStream` (`Recv() (AudioChunk, error)` / `Close() error`).
 
 ### Активные профили STT/TTS
 
@@ -249,6 +249,9 @@ type PlaybackRequest struct {
 type PlaybackStream interface {
     // Write блокируется при переполнении буфера (backpressure), пока проигрывается очередь.
     Write(ctx context.Context, samples []float32) error
+    // SetVolume задаёт громкость [0,1]; применяется к последующим и уже буферизованным сэмплам
+    // по усмотрению адаптера. Регулировка громкости — MVP голосового UX.
+    SetVolume(volume float64) error
     // Drain ждёт окончания воспроизведения записанного буфера.
     Drain(ctx context.Context) error
     Close() error
@@ -259,7 +262,7 @@ type AudioOutput interface {
 }
 ```
 
-Конвейер сам приводит частоту/каналы: захват отдаёт нативную частоту, ресемплинг в 16 кГц моно — в `internal/audio`; перед воспроизведением PCM приводится к `PlaybackRequest`.
+Конвейер сам приводит частоту/каналы: захват отдаёт нативную частоту, ресемплинг в 16 кГц моно — в `internal/audio`; перед воспроизведением PCM приводится к `PlaybackRequest`. `voice/app.Service` даёт UI управление голосовым UX: включение/выключение микрофона (`Start`/`Stop` → `VoiceSession.Start`/`Stop`), громкость (`SetVolume`), а также поток состояний `VoiceSession` (детали — [audio-pipeline.md](audio-pipeline.md)). Задел на future: barge-in — отдельный контекст захвата во время `speaking` и метод `Interrupted`; wake-word — отдельный триггер поверх `AudioInput`; стриминговые `StreamingTranscriber`/`StreamingSynthesizer` — отдельные интерфейсы, не меняющие текущие порты.
 
 ## `settings/ports` — хранилище настроек
 
@@ -281,7 +284,33 @@ type SettingsStore interface {
 var ErrSettingsNotFound = errors.New("settings not found") // Load возвращает значения по умолчанию адаптером/приложением
 ```
 
-MVP-адаптер — `adapters/settings/file` (JSON в конфиг-директории, атомарная запись). Профили движков (`engines.Profile`) загружаются `platform/config` и передаются в `settings/app`/composition root.
+MVP-адаптер — `adapters/settings/file` (JSON в конфиг-директории, атомарная запись). Профили движков (`engines.Profile`) загружаются `platform/config` (koanf: JSON + `.env`/env) и передаются в `settings/app`/composition root.
+
+## `integrations/ports` — привязки каналов
+
+```go
+package ports
+
+import (
+    "context"
+
+    "github.com/lynvael/Lily/internal/integrations/domain"
+)
+
+type ChannelBindingRepository interface {
+    GetByRef(ctx context.Context, channel domain.ChannelKind, externalRef string) (*domain.ChannelBinding, error)
+    Save(ctx context.Context, b *domain.ChannelBinding) error
+    Delete(ctx context.Context, id domain.BindingID) error
+    ListByChannel(ctx context.Context, channel domain.ChannelKind) ([]domain.ChannelBinding, error)
+}
+
+var (
+    ErrBindingNotFound = errors.New("binding not found")
+    ErrBindingExists   = errors.New("channel binding already exists")
+)
+```
+
+Реализация — `adapters/persistence/sqlite` (та же БД, что и диалоги; уникальность `(channel, external_ref)` — [persistence.md](persistence.md)); выполнение SQL и порядок `ListByChannel` — там же. Исходящий транспорт канала (Discord, OpenCode) объявляется в `integrations/ports` по необходимости (например, `ChannelResponder`) и реализуется адаптером интеграции.
 
 ## Платформенные порты
 
@@ -293,7 +322,7 @@ type SecretResolver interface {
 }
 ```
 
-`ref` — имя секрета (например, имя переменной окружения или ключ будущего keyring). В MVP — реализация из переменных окружения; значения секретов не логируются и не попадают в профили на диске. Интерфейс структурно совпадает с `engines.SecretResolver` (объявлен потребителем в [engines.md](engines.md)); адаптер `platform/secrets` удовлетворяет обоим.
+`ref` — имя секрета (например, имя переменной окружения). В MVP — реализация из переменных окружения и `.env`-файла (gitignored; в репозитории только `.env.example`), загрузка через koanf parsers/dotenv + providers/env: `SecretResolver` читает `.env` и env, приоритет — у переменных окружения. Future: OS keyring (одна строка в контексте — тот же интерфейс, другой адаптер). Значения секретов не логируются и не попадают в профили на диске. Интерфейс структурно совпадает с `engines.SecretResolver` (объявлен потребителем в [engines.md](engines.md)); адаптер `platform/secrets` удовлетворяет обоим.
 
 ## Межконтекстные контракты (app API)
 

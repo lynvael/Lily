@@ -1,6 +1,6 @@
 # Доменная модель
 
-Статус: черновик на согласование
+Статус: актуально (согласовано 2026-12-23)
 Дата: 2026-12-23
 
 Модель — поведенческая: состояние агрегатов закрыто, изменения только через методы с проверкой инвариантов. Go-сниппеты ниже — ориентир для реализации, а не готовый код. Доменные события — факты прошлого; они накапливаются в агрегате и забираются приложением (`PullEvents`), брокер сообщений в MVP не вводится. Дельты стриминга — транспортное событие, а не доменное.
@@ -52,7 +52,7 @@ func (p ModelProfile) Validate() error
 
 ### Агрегат `Conversation`
 
-Корень агрегата. Хранит сообщения целиком; история в MVP помещается в память.
+Корень агрегата. Хранит сообщения целиком; персистенция — SQLite через `ConversationRepository` (`adapters/persistence/sqlite`, схема и миграции — [persistence.md](persistence.md)), агрегат целиком загружается в память для операций и сохраняется приложением после каждого изменения.
 
 ```go
 type MessageStatus string
@@ -91,8 +91,14 @@ type Conversation struct {
 }
 
 func NewConversation(id ConversationID, title string, now time.Time) (*Conversation, error)
+// RestoreConversation восстанавливает агрегат из персистенции: валидирует ID/заголовок,
+// роли/статусы и инвариант «≤1 активной генерации», событий не порождает (PullEvents пуст).
+func RestoreConversation(id ConversationID, title string, createdAt, updatedAt time.Time, messages []Message) (*Conversation, error)
+func RestoreMessage(id MessageID, role Role, content string, status MessageStatus, createdAt, updatedAt time.Time) (Message, error)
 func (c *Conversation) ID() ConversationID
 func (c *Conversation) Title() string
+func (c *Conversation) CreatedAt() time.Time
+func (c *Conversation) UpdatedAt() time.Time
 func (c *Conversation) Messages() []Message // копия среза
 
 func (c *Conversation) AppendUserMessage(id MessageID, text string, now time.Time) (Message, error)
@@ -198,7 +204,7 @@ func (s *Settings) PullEvents() []Event
 - `UpdateDefaultModel` валидирует `ModelProfile` (включая `GenerationParams.Validate` и непустой `LLMProfile`).
 - `SelectSTTProfile`/`SelectTTSProfile` допускают пустой ID (движок выключен/не выбран); существование профиля проверяет прикладной слой по конфигурации (`engines`), а не агрегат.
 - События: `SettingsUpdated` (какое поле изменилось, `OccurredAt`).
-- Профили движков (`engines.Profile`) — конфигурационные данные, не часть агрегата `Settings` (см. [engines.md](engines.md)).
+- Профили движков (`engines.Profile`) — конфигурационные данные (koanf), не часть агрегата `Settings` (см. [engines.md](engines.md)). Агрегат `Settings` сохраняется JSON-файлом (`adapters/settings/file`).
 
 ## Контекст `voice` (core)
 
@@ -272,14 +278,20 @@ func (v *VoiceSession) PullEvents() []Event
 
 **Инварианты**
 - Все переходы строго по таблице выше; недопустимый переход возвращает `ErrInvalidStateTransition` с парой состояний. `Stop` из `idle` — no-op без события и без ошибки.
+- `Start` вызывается при включении микрофона кнопкой в UI (голосовой UX MVP), `Stop` — при выключении; громкость воспроизведения — настройка приложения/аудио-адаптера, в состояние `VoiceSession` не входит.
 - `SpeechEnded` принимает только валидный `SpeechSegment` и сохраняет его до `TranscriptReady`/`TranscriptionFailed`; `TranscriptReady` очищает сегмент.
 - `TranscriptReady` допустим только из `transcribing` и с валидным `Transcript`.
-- В MVP нет перехода `speaking → capturing` (barge-in): для future добавить метод `Interrupted(now)` и отмену контекстов в `voice/app`; текущая таблица его не содержит.
+- Режим по умолчанию — half-duplex: на время `speaking` захват приостановлен. В MVP нет перехода `speaking → capturing`: для future barge-in добавить метод `Interrupted(now)` (`speaking → capturing`) и отмену контекстов LLM/TTS/воспроизведения в `voice/app`; текущая таблица его не содержит. Wake-word — future-триггер `Start`/начала сессии, в MVP отсутствует (подробнее — [audio-pipeline.md](audio-pipeline.md)).
 - `Stop` из любого состояния (кроме `idle`) → `idle`, очищает сегмент и генерирует `VoiceSessionStopped`.
+- Аудио целиком не сохраняется: сегменты и клипы живут в ограниченных буферах памяти; временный спул в Temp-папке при нехватке памяти — опциональный future-механизм ([audio-pipeline.md](audio-pipeline.md)).
 
 ### Доменные события (`voice/domain`)
 
 `VoiceSessionStarted{SessionID, OccurredAt}`, `SpeechStarted{SessionID, OccurredAt}`, `SpeechSegmentCaptured{SessionID, Segment, OccurredAt}`, `TranscriptReady{SessionID, Transcript, OccurredAt}`, `SpeakingStarted{SessionID, OccurredAt}`, `SpeakingFinished{SessionID, OccurredAt}`, `VoiceSessionStopped{SessionID, OccurredAt}`.
+
+### Голосовой UX (границы)
+
+Референс — голосовой режим приложения OpenAI. MVP: кнопка вкл/выкл микрофона (`voice/app.Service.Start`/`Stop` → `VoiceSession.Start`/`Stop`), регулировка громкости воспроизведения, half-duplex по умолчанию. Целевые future-фичи: barge-in (голос пользователя во время `speaking` отменяет LLM/TTS/воспроизведение и переводит сессию `speaking → capturing` через `Interrupted`) и wake-word (альтернативный триггер начала сессии). Подробности конвейера и отмены — [audio-pipeline.md](audio-pipeline.md).
 
 ## Контекст `integrations` (supporting)
 
@@ -311,14 +323,17 @@ type ChannelBinding struct {
 }
 
 func NewChannelBinding(id BindingID, channel ChannelKind, externalRef string, convID convdomain.ConversationID, now time.Time) (*ChannelBinding, error)
+// RestoreChannelBinding восстанавливает привязку из персистенции без доменных событий.
+func RestoreChannelBinding(id BindingID, channel ChannelKind, externalRef string, convID convdomain.ConversationID, createdAt time.Time) (*ChannelBinding, error)
 func (b *ChannelBinding) ID() BindingID
 func (b *ChannelBinding) Channel() ChannelKind
 func (b *ChannelBinding) ExternalRef() string
 func (b *ChannelBinding) ConversationID() convdomain.ConversationID
+func (b *ChannelBinding) CreatedAt() time.Time
 func (b *ChannelBinding) PullEvents() []Event
 ```
 
-**Инварианты**: `channel` — одно из известных значений, `externalRef` не пустой после trim, `conversationID` не пустой. Пара `(channel, externalRef)` уникальна в рамках репозитория; привязка неизменяема (перепривязка = новая привязка). События: `ChannelBound`, `ChannelUnbound`.
+**Инварианты**: `channel` — одно из известных значений, `externalRef` не пустой после trim, `conversationID` не пустой. Пара `(channel, externalRef)` уникальна в рамках репозитория; привязка неизменяема (перепривязка = новая привязка). События: `ChannelBound`, `ChannelUnbound`. Хранение — SQLite через `ChannelBindingRepository` (`adapters/persistence/sqlite`, [persistence.md](persistence.md)).
 
 ## Сводка инвариантов и границ транзакций
 

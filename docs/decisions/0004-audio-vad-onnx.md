@@ -1,6 +1,6 @@
 # ADR-0004: Локальный VAD — Silero VAD в ONNX Runtime
 
-Статус: Предложено
+Статус: Принято (2026-12-23)
 Дата: 2026-12-23
 
 ## Контекст
@@ -16,7 +16,7 @@
 ## Последствия
 
 - Проще: один самодостаточный адаптер, быстрый CPU-инференс (<1 мс на кадр по данным Silero), сегментация тестируется таблично без модели.
-- Сложнее: платформенные ONNX Runtime библиотеки (Windows/Linux/macOS), cgo-сборка, необходимость версионного соответствия `onnxruntime_go` ↔ ONNX Runtime 1.31.x; server-сборка без cgo остаётся без локального VAD (голосовой ввод в headless не в MVP).
+- Сложнее: платформенные ONNX Runtime библиотеки (Windows-first: `onnxruntime.dll`, MinGW; Linux позже; macOS не приоритет), cgo-сборка, необходимость версионного соответствия `onnxruntime_go` ↔ ONNX Runtime 1.31.x; server-сборка без cgo остаётся без локального VAD (голосовой ввод с локального микрофона в headless не в MVP). Имена выходов модели (`output`/`stateN`) сверить с метаданными ONNX-файла при интеграции.
 - Точность зависит от калибровки порогов; значения по умолчанию взяты из референса Silero и вынесены в конфиг сегментатора.
 
-См. [ports.md](../architecture/ports.md), [libraries.md](../standards/libraries.md), [testing.md](../standards/testing.md).
+См. [ports.md](../architecture/ports.md), [libraries.md](../standards/libraries.md), [testing.md](../standards/testing.md), [product-decisions.md](../product-decisions.md).

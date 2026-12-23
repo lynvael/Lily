@@ -11,9 +11,17 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# There are no Go packages yet: every Go step below is gated on
+# hashFiles('**/*.go') and starts running once the first *.go file lands.
+#
+# Windows is the current target platform. When cgo dependencies appear
+# (ONNX Runtime, malgo, libdave, Wails), the Windows job will need a
+# MinGW-w64 toolchain and native libraries provisioned on the runner.
+# Lint and race tests stay on Linux for now.
+
 jobs:
-  ci:
-    name: Lint, build & test
+  linux:
+    name: Lint, build & test (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -28,8 +36,6 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # The repository currently has no Go packages. These steps are skipped
-      # until the first *.go file lands and then run automatically.
       - name: Lint
         if: hashFiles('**/*.go') != ''
         uses: golangci/golangci-lint-action@v10
@@ -43,3 +49,29 @@ jobs:
       - name: Test
         if: hashFiles('**/*.go') != ''
         run: go test -race -timeout 10m ./...
+
+  windows:
+    name: Build & test (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build
+        if: hashFiles('**/*.go') != ''
+        run: go build ./...
+
+      # No -race on Windows: the race detector needs cgo and a GCC
+      # toolchain, which windows-latest does not ship out of the box.
+      - name: Test
+        if: hashFiles('**/*.go') != ''
+        run: go test -timeout 10m ./...

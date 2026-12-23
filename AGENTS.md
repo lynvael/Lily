@@ -3,13 +3,15 @@
 Lily — приложение для общения с ИИ: текстовый и голосовой диалог с подключаемыми LLM, STT и TTS,
 локальный Silero VAD (ONNX Runtime), десктоп на Wails v3 и headless/server-режим.
 
-Сейчас этап архитектуры: кода приложения нет, в репозитории документация (`docs/`) и scaffold
-(`go.mod`, CI, конфиги инструментов).
+Статус: архитектура согласована 2026-12-23, кода приложения пока нет. В репозитории документация
+(`docs/`), scaffold (`go.mod`, CI, конфиги инструментов) и `.env.example`.
 
 ## Стек
 
-- Go 1.27.5, модуль `github.com/lynvael/Lily`, зависимостей пока нет.
-- Desktop: Wails v3; server-сборка — `go build -tags server` (план).
+- Go 1.27.5, модуль `github.com/lynvael/Lily`.
+- Desktop: Wails v3 + фронтенд TypeScript/React; server-сборка — `go build -tags server` (план).
+- Хранение: SQLite (sqlx + modernc.org/sqlite + goose); настройки — JSON; секреты — `.env`/env.
+- Целевая ОС: Windows-first, Linux позже.
 - Язык документации — русский; код и идентификаторы — английские.
 
 ## Правила
@@ -29,14 +31,16 @@ Lily — приложение для общения с ИИ: текстовый 
 - Архитектура: [overview](docs/architecture/overview.md), [contexts](docs/architecture/contexts.md),
   [domain-model](docs/architecture/domain-model.md), [ports](docs/architecture/ports.md),
   [engines](docs/architecture/engines.md), [audio-pipeline](docs/architecture/audio-pipeline.md),
-  [project-structure](docs/architecture/project-structure.md)
+  [persistence](docs/architecture/persistence.md), [project-structure](docs/architecture/project-structure.md)
+- Фичи: [vision](docs/features/vision.md) (future, не MVP)
 - Интеграции: [opencode](docs/integrations/opencode.md), [discord](docs/integrations/discord.md)
-- Стандарты: [libraries](docs/standards/libraries.md), [testing](docs/standards/testing.md)
-- Решения: [ADR-0001 Wails v3](docs/decisions/0001-wails-v3.md) (Принято),
+- Стандарты: [libraries](docs/standards/libraries.md), [testing](docs/standards/testing.md),
+  [frontend](docs/standards/frontend.md)
+- Решения: [ADR-0001 Wails v3](docs/decisions/0001-wails-v3.md),
   [ADR-0002 модульный монолит](docs/decisions/0002-modular-monolith-ddd.md),
   [ADR-0003 реестр движков](docs/decisions/0003-engine-registry.md),
-  [ADR-0004 Silero VAD](docs/decisions/0004-audio-vad-onnx.md) (Предложены)
-- Открытые вопросы: [open-questions](docs/open-questions.md)
+  [ADR-0004 Silero VAD](docs/decisions/0004-audio-vad-onnx.md) — все Принято
+- Продуктовые решения: [product-decisions](docs/product-decisions.md) — 10 решений владельца
 
 Полный индекс с описаниями и статусами: [docs/README.md](docs/README.md).
 
@@ -49,5 +53,5 @@ go test -race ./...   # тесты с детектором гонок
 golangci-lint run     # линтеры (конфиг: .golangci.yml)
 ```
 
-CI: [.github/workflows/ci.yml](.github/workflows/ci.yml) — lint, build, `go test -race`;
-шаги пропускаются, пока в репозитории нет `*.go` файлов.
+CI: [.github/workflows/ci.yml](.github/workflows/ci.yml) — Linux: lint, build, `go test -race`;
+Windows: build, `go test`. Шаги пропускаются, пока в репозитории нет `*.go` файлов.
