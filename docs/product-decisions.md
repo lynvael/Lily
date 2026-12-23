@@ -40,6 +40,5 @@ There are no open blocking questions: the owner agreed on the architecture and a
 
 - The authentication scheme of an **external** OpenCode server (Bearer pairing token vs Basic `opencode:<password>`, behavior on 401) — verify against a live server; for self-launch the scheme is confirmed by the claudian reference ([opencode.md](integrations/opencode.md)).
 - PCM sample rate of `omnivoice` responses (not needed in the first slice — only `wav` is supported; `pcm` returns `ErrUnsupportedCapability` until verified).
-- Speed and quality of the `internal/audio` resampler (48↔16 kHz, 16↔48 kHz) — verify with tests on tonal fixtures ([audio-pipeline.md](architecture/audio-pipeline.md)).
 
-Resolved earlier: Silero VAD ONNX inputs/outputs verified (`input [1,576]`, `state [2,1,128]`, `sr` int64 scalar 16000; `output [1,1]`, `stateN [2,1,128]`) and the model checksum is pinned (item 11, [ADR-0005](decisions/0005-cgo-audio-build.md)); `omnivoice` request fields are verified against its README (item 6).
+Resolved earlier: Silero VAD ONNX inputs/outputs verified (`input [1,576]`, `state [2,1,128]`, `sr` int64 scalar 16000; `output [1,1]`, `stateN [2,1,128]`) and the model checksum is pinned (item 11, [ADR-0005](decisions/0005-cgo-audio-build.md)); `omnivoice` request fields are verified against its README (item 6); the `internal/audio` resampler is implemented and covered by tonal/chunked tests (measured alias attenuation, latency, supported 8000..384000 Hz range — [audio-pipeline.md](architecture/audio-pipeline.md)).

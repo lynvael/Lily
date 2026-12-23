@@ -277,7 +277,7 @@ type Transcript struct {
 func NewTranscript(text, language string) (Transcript, error)
 ```
 
-`NewSpeechSegment` rejects an empty buffer and `sampleRate != 16000` (`ErrInvalidSegment`); audio is copied. `NewTranscript` rejects empty text after trim (`ErrEmptyTranscript`).
+`NewSpeechSegment` rejects an empty buffer and `sampleRate != 16000` (`ErrInvalidSegment`); audio is copied. `NewTranscript` trims both `text` and `language` (`strings.TrimSpace`) and rejects empty text after trim (`ErrEmptyTranscript`); `language` may be empty.
 
 ### Aggregate `VoiceSession`
 
@@ -296,6 +296,8 @@ const (
     VoiceSpeaking     VoiceState = "speaking"
 )
 
+func (s VoiceState) Validate() error // ErrInvalidVoiceState for an unknown/empty state
+
 type InterruptionDecision string
 
 const (
@@ -304,18 +306,27 @@ const (
     InterruptionRetort   InterruptionDecision = "retort"
 )
 
+func (d InterruptionDecision) Validate() error // ErrInvalidDecision for an unknown/empty decision
+
+type Option func(*VoiceSession)
+
+// WithArbiter tells the session whether an interruption arbiter is configured:
+// true → a barge-in transcript moves to arbitrating; false (default) → immediate yield.
+func WithArbiter(enabled bool) Option
+
 type VoiceSession struct {
     id           VoiceSessionID
     state        VoiceState
     micEnabled   bool // microphone on/off: only capture/transcription/sending speech; never cancels a reply/playback
     interrupting bool // barge-in capture/arbitration started from speaking; the current reply may still be active
+    hasArbiter   bool // set by WithArbiter; default false = immediate yield without an arbiter
     startedAt    time.Time
     segment      *SpeechSegment // current segment during the transcribing/thinking stages
     transcript   string         // last recognized text
     events       []Event
 }
 
-func NewVoiceSession(id VoiceSessionID, now time.Time) (*VoiceSession, error) // state idle, micEnabled=false
+func NewVoiceSession(id VoiceSessionID, now time.Time, opts ...Option) (*VoiceSession, error) // state idle, micEnabled=false; emits VoiceSessionStarted
 func (v *VoiceSession) ID() VoiceSessionID
 func (v *VoiceSession) State() VoiceState
 func (v *VoiceSession) MicEnabled() bool
@@ -340,17 +351,19 @@ func (v *VoiceSession) PullEvents() []Event
 
 **Invariants**
 - All transitions strictly follow the table above; an invalid transition returns `ErrInvalidStateTransition` with the pair of states. `Stop` from `idle` is a no-op with no event and no error; `Stop`/`VoiceSessionStopped` is a terminal teardown (app shutdown), not the microphone button.
+- `DisableMic` emits only `MicDisabled` — even when it discards an unsent segment or transcription (`SpeechDiscarded`/`TranscriptionFailed` are not emitted for it); every successful method emits its own event (constructor: `VoiceSessionStarted`); `TranscriptReady` on a barge-in capture without an arbiter also emits `InterruptionDecided{Decision: yield}`.
 - **Microphone semantics**: `EnableMic`/`DisableMic` control only capture/VAD/transcription/sending speech to chat. Mic on opens capture (shared mode) and makes speech processing active; mic off closes capture and makes barge-in impossible. `DisableMic` never cancels the current LLM reply, TTS or playback: from `thinking`/`speaking` the state is unchanged with `micEnabled=false` and the session moves to `idle` when the reply/playback finishes; from `listening` it goes to `idle`; from `capturing`/`transcribing` with `interrupting=false` (a normal phrase not yet sent to chat) it discards the segment/hypothesis and goes to `idle`; from `capturing`/`transcribing`/`arbitrating` with `interrupting=true` it cancels the barge-in capture/arbitration, clears `interrupting` and returns to `speaking` (the current reply/playback continues; the phrase is discarded). The pending utterance queue lives in `voice/app` and is cleared on `DisableMic`. `EnableMic` is allowed from `idle` (`→ listening`), from `thinking`/`speaking` (state unchanged, micEnabled=true; capture active for barge-in when the setting allows) and is idempotent while mic is already on; `DisableMic` while already off is a no-op. At the domain level `EnableMic` only sets the flag/state; the `conversationID` target is held by `voice/app`: calling it again with the same `conversationID` is an idempotent no-op, while a different `conversationID` switches the target (the in-flight reply stays in the origin conversation, the pending queue is cleared, VAD/segmenter are `Reset`, `voice.state` is emitted with the new `conversationId`).
 - `StartPendingTurn` (`listening → thinking`) starts the queued `continue`/`retort` utterance with the arbiter directive and emits `PendingTurnStarted`.
 - `SpeechEnded` accepts only a valid `SpeechSegment` and keeps it until `TranscriptReady`/`TranscriptionFailed`; `TranscriptReady` clears the segment. Aborting a barge-in capture (`SpeechDiscarded`/`TranscriptionFailed` while `interrupting=true`) clears `interrupting` and returns to `speaking` without cancelling the current reply/playback; otherwise `SpeechDiscarded`/`TranscriptionFailed` returns to `listening` (or `idle` if mic is off).
-- `TranscriptReady` is allowed only from `transcribing` and with a valid `Transcript`. For a normal capture it goes `transcribing → thinking`. For a barge-in capture (`interrupting=true`): without an arbiter it performs immediate `yield` (`transcribing → thinking`, emits `InterruptionDecided{Decision: yield}`); with an arbiter it goes `transcribing → arbitrating`.
+- `TranscriptReady` is allowed only from `transcribing` and with a valid `Transcript`. For a normal capture it goes `transcribing → thinking`. For a barge-in capture (`interrupting=true`): with `hasArbiter=false` (the default; `WithArbiter(false)` or no option) it performs immediate `yield` (`transcribing → thinking`, emits `InterruptionDecided{Decision: yield}`); with `WithArbiter(true)` it goes `transcribing → arbitrating`. The active option is set at construction via `NewVoiceSession(..., WithArbiter(enabled))`.
 - `Interrupted` is allowed only from `speaking` when `micEnabled=true` and the `bargeIn` setting is enabled (`voice/app` checks the setting via `voice/ports.AudioPreferences`; the domain only requires `micEnabled`). It sets `interrupting=true`, emits `BargeInDetected`; playback/TTS are not cancelled until the decision.
-- `InterruptionDecided` is allowed only from `arbitrating`: `yield` → `thinking` (cancel playback/TTS and current LLM generation, process the user phrase as the next message); `continue` → `speaking` (keep generation and playback; the phrase is queued in `voice/app` with the arbiter's `emotion`/`style` directive); `retort` → `speaking` (cancel playback/TTS and generation, record the short arbiter retort via `conversation/app.RecordAssistantMessage`/`AppendAssistantMessage` — after draining the old generation — and play it, queue the phrase for the next turn). `interrupting` is cleared. An arbiter error/timeout/invalid result is handled as `yield`.
+- `InterruptionDecided` validates the decision with `d.Validate()` (`ErrInvalidDecision`) and is allowed only from `arbitrating`: `yield` → `thinking` (cancel playback/TTS and current LLM generation, process the user phrase as the next message); `continue` → `speaking` (keep generation and playback; the phrase is queued in `voice/app` with the arbiter's `emotion`/`style` directive); `retort` → `speaking` (cancel playback/TTS and generation, record the short arbiter retort via `conversation/app.RecordAssistantMessage`/`AppendAssistantMessage` — after draining the old generation — and play it, queue the phrase for the next turn). `interrupting` is cleared. An arbiter error/timeout/invalid result is handled as `yield`.
 - An empty LLM reply (no phrases to voice) is `ReplyFailed` from `thinking` → `listening` (or `idle` if mic off) with the `ReplyFailed` event; `SpeakingStarted` is never entered for it.
 - `SpeakingFailed` is the failure of TTS/synthesis during `speaking`: `speaking → listening` (or `idle` if mic off) with the `SpeakingFailed` event; the error is reported to the UI and the turn is abandoned. `SpeakingFinished` is the normal end of playback; with `micEnabled=false` it goes to `idle`.
 - After `continue`/`retort`, when playback finishes (`SpeakingFinished` → `listening` if mic on) `voice/app` starts the queued utterance via `StartPendingTurn` (`listening → thinking`) with the directive passed as `SendMessageCommand.Directive`; if mic was turned off, the queue is cleared.
 - `bargeIn=false` (default) is the half-duplex fallback: frames during `speaking` are dropped while the capture stream stays open for the enabled mic. `bargeIn=true` enables `speaking → capturing` barge-in (`Interrupted`); AEC is not implemented (headphones-first, [ADR-0007](../decisions/0007-barge-in-arbiter.md)). Wake-word remains a future trigger for enabling a session and is absent in the MVP.
 - Audio is not stored at all: segments and clips live in bounded in-memory buffers; a temporary spool in the Temp folder when memory is short is an optional future mechanism ([audio-pipeline.md](audio-pipeline.md)).
+- Domain errors (`voice/domain`): `ErrInvalidStateTransition`, `ErrInvalidVoiceState`, `ErrInvalidDecision`, `ErrInvalidSegment`, `ErrEmptyTranscript`; `VoiceState.Validate()` returns `ErrInvalidVoiceState` and `InterruptionDecision.Validate()` returns `ErrInvalidDecision`.
 
 ### Domain events (`voice/domain`)
 
