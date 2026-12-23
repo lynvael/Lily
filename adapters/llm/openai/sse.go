@@ -8,23 +8,32 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"unicode/utf8"
 
 	"github.com/lynvael/Lily/internal/conversation/ports"
 )
 
-const maxLineBytes = 1 << 20
+const (
+	sseInitialBufferBytes = 64 << 10
+	maxErrorDetailBytes   = 4096
+)
 
 // sseStream parses an OpenAI SSE response body into chat chunks.
 type sseStream struct {
-	resp   *http.Response
-	reader *bufio.Reader
-	done   bool
+	resp      *http.Response
+	reader    *bufio.Reader
+	done      atomic.Bool
+	closed    atomic.Bool
+	closeOnce sync.Once
+	closeErr  error
 }
 
 func newSSEStream(resp *http.Response) *sseStream {
 	return &sseStream{
 		resp:   resp,
-		reader: bufio.NewReaderSize(resp.Body, maxLineBytes),
+		reader: bufio.NewReaderSize(resp.Body, sseInitialBufferBytes),
 	}
 }
 
@@ -50,22 +59,25 @@ type completionDTO struct {
 		CompletionTokens int `json:"completion_tokens"`
 		TotalTokens      int `json:"total_tokens"`
 	} `json:"usage"`
+	Error json.RawMessage `json:"error"`
 }
 
 // Recv reads the next chunk. It returns io.EOF after the terminating chunk
-// or the [DONE] sentinel.
+// or the [DONE] sentinel. Close may be called from another goroutine.
 func (s *sseStream) Recv() (ports.ChatChunk, error) {
-	if s.done {
-		return ports.ChatChunk{}, io.EOF
-	}
 	for {
+		if s.done.Load() || s.closed.Load() {
+			return ports.ChatChunk{}, io.EOF
+		}
 		line, err := s.reader.ReadString('\n')
+		if s.closed.Load() {
+			return ports.ChatChunk{}, io.EOF
+		}
 		if err != nil {
+			s.done.Store(true)
 			if errors.Is(err, io.EOF) {
-				s.done = true
 				return ports.ChatChunk{}, io.EOF
 			}
-			s.done = true
 			return ports.ChatChunk{}, fmt.Errorf("openai: read stream: %w", err)
 		}
 		line = strings.TrimRight(line, "\r\n")
@@ -77,31 +89,42 @@ func (s *sseStream) Recv() (ports.ChatChunk, error) {
 			continue
 		}
 		if payload == "[DONE]" {
-			s.done = true
+			s.done.Store(true)
 			return ports.ChatChunk{}, io.EOF
 		}
 		chunk, done, err := parseChunk(payload)
 		if err != nil {
-			s.done = true
+			s.done.Store(true)
 			return ports.ChatChunk{}, err
 		}
 		if done {
-			s.done = true
+			s.done.Store(true)
 		}
 		return chunk, nil
 	}
 }
 
-// Close releases the response body.
+// Close releases the response body. It is idempotent and safe to call
+// concurrently with Recv or other Close calls.
 func (s *sseStream) Close() error {
-	s.done = true
-	return s.resp.Body.Close()
+	s.closed.Store(true)
+	s.done.Store(true)
+	s.closeOnce.Do(func() {
+		if s.resp == nil || s.resp.Body == nil {
+			return
+		}
+		s.closeErr = s.resp.Body.Close()
+	})
+	return s.closeErr
 }
 
 func parseChunk(payload string) (ports.ChatChunk, bool, error) {
 	var dto completionDTO
 	if err := json.Unmarshal([]byte(payload), &dto); err != nil {
 		return ports.ChatChunk{}, false, fmt.Errorf("openai: parse chunk: %w", err)
+	}
+	if err := parseStreamError(dto.Error); err != nil {
+		return ports.ChatChunk{}, false, err
 	}
 	chunk := ports.ChatChunk{}
 	if dto.Usage != nil {
@@ -131,6 +154,87 @@ func parseChunk(payload string) (ports.ChatChunk, bool, error) {
 		}
 	}
 	return chunk, false, nil
+}
+
+func parseStreamError(raw json.RawMessage) error {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	var body struct {
+		Message string          `json:"message"`
+		Type    string          `json:"type"`
+		Code    json.RawMessage `json:"code"`
+	}
+	if err := json.Unmarshal(raw, &body); err == nil {
+		return newStreamError(body.Message, body.Type, scalarString(body.Code))
+	}
+	var message string
+	if err := json.Unmarshal(raw, &message); err == nil {
+		return newStreamError(message, "", "")
+	}
+	return newStreamError(trimmed, "", "")
+}
+
+func scalarString(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err == nil {
+		return text
+	}
+	return trimmed
+}
+
+func newStreamError(message, errorType, code string) error {
+	sentinel := streamErrorSentinel(errorType, code)
+	detail := streamErrorDetail(message, errorType, code)
+	if detail == "" {
+		return fmt.Errorf("%w: openai: stream error", sentinel)
+	}
+	return fmt.Errorf("%w: openai: stream error: %s", sentinel, detail)
+}
+
+func streamErrorSentinel(errorType, code string) error {
+	signal := strings.ToLower(errorType + " " + code)
+	switch {
+	case strings.Contains(signal, "context_length") || strings.Contains(signal, "context length"):
+		return ports.ErrContextLengthExceeded
+	case strings.Contains(signal, "rate_limit") || strings.Contains(signal, "rate limit") ||
+		strings.Contains(signal, "insufficient_quota"):
+		return ports.ErrRateLimited
+	case strings.Contains(signal, "authentication") || strings.Contains(signal, "unauthorized") ||
+		strings.Contains(signal, "permission") || strings.Contains(signal, "invalid_api_key"):
+		return ports.ErrProviderUnauthorized
+	case strings.Contains(signal, "invalid_request") || strings.Contains(signal, "invalid request"):
+		return ports.ErrInvalidRequest
+	default:
+		return ports.ErrProviderUnavailable
+	}
+}
+
+func streamErrorDetail(message, errorType, code string) string {
+	parts := make([]string, 0, 3)
+	if text := strings.TrimSpace(message); text != "" {
+		parts = append(parts, text)
+	}
+	if text := strings.TrimSpace(errorType); text != "" {
+		parts = append(parts, "type="+text)
+	}
+	if text := strings.TrimSpace(code); text != "" {
+		parts = append(parts, "code="+text)
+	}
+	detail := strings.Join(parts, "; ")
+	if len(detail) <= maxErrorDetailBytes {
+		return detail
+	}
+	end := maxErrorDetailBytes
+	for end > 0 && !utf8.RuneStart(detail[end]) {
+		end--
+	}
+	return detail[:end] + "..."
 }
 
 func mapFinishReason(reason string) ports.FinishReason {

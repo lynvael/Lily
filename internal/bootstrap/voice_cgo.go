@@ -100,8 +100,11 @@ func newVoiceBackend(ctx context.Context, deps voiceDependencies) (ui.VoiceBacke
 			var errs []error
 			if err := svc.Stop(closeCtx); err != nil {
 				errs = append(errs, fmt.Errorf("bootstrap: stop voice: %w", err))
-			}
-			if err := sileroonnx.CloseEnvironment(); err != nil {
+				logger.Warn(
+					"bootstrap: skip closing onnxruntime: voice stop did not complete",
+					"error", err,
+				)
+			} else if err := sileroonnx.CloseEnvironment(); err != nil {
 				errs = append(errs, fmt.Errorf("bootstrap: close onnxruntime: %w", err))
 			}
 			closeErr = errors.Join(errs...)

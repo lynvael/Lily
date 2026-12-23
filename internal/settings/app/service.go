@@ -72,14 +72,11 @@ func (s *Service) UpdateDefaultModel(ctx context.Context, p convdomain.ModelProf
 	if err := s.checkProfile(ctx, engines.EngineLLM, p.LLMProfile); err != nil {
 		return err
 	}
-	if err := settings.UpdateDefaultModel(p, time.Now()); err != nil {
+	updated := *settings
+	if err := updated.UpdateDefaultModel(p, time.Now()); err != nil {
 		return err
 	}
-	if err := s.store.Save(ctx, *settings); err != nil {
-		return fmt.Errorf("settings: save default model: %w", err)
-	}
-	s.drainEvents(settings)
-	return nil
+	return s.commit(ctx, "default model", updated)
 }
 
 func (s *Service) SelectSTTProfile(ctx context.Context, id engines.ProfileID) error {
@@ -101,21 +98,18 @@ func (s *Service) selectAudioProfile(ctx context.Context, kind engines.EngineTyp
 	if err := s.checkProfile(ctx, kind, id); err != nil {
 		return err
 	}
+	updated := *settings
 	switch kind {
 	case engines.EngineSTT:
-		if err := settings.SelectSTTProfile(id, time.Now()); err != nil {
+		if err := updated.SelectSTTProfile(id, time.Now()); err != nil {
 			return err
 		}
 	case engines.EngineTTS:
-		if err := settings.SelectTTSProfile(id, time.Now()); err != nil {
+		if err := updated.SelectTTSProfile(id, time.Now()); err != nil {
 			return err
 		}
 	}
-	if err := s.store.Save(ctx, *settings); err != nil {
-		return fmt.Errorf("settings: save %s profile: %w", kind, err)
-	}
-	s.drainEvents(settings)
-	return nil
+	return s.commit(ctx, fmt.Sprintf("%s profile", kind), updated)
 }
 
 // UpdatePlaybackVolume sets and persists the playback volume in [0,1].
@@ -151,13 +145,20 @@ func (s *Service) updateVoiceSetting(
 	if err != nil {
 		return err
 	}
-	if err := update(settings, time.Now()); err != nil {
+	updated := *settings
+	if err := update(&updated, time.Now()); err != nil {
 		return err
 	}
-	if err := s.store.Save(ctx, *settings); err != nil {
+	return s.commit(ctx, name, updated)
+}
+
+// commit persists a copy and only then publishes it as the service state.
+func (s *Service) commit(ctx context.Context, name string, updated domain.Settings) error {
+	if err := s.store.Save(ctx, updated); err != nil {
 		return fmt.Errorf("settings: save %s: %w", name, err)
 	}
-	s.drainEvents(settings)
+	*s.settings = updated
+	s.drainEvents(s.settings)
 	return nil
 }
 

@@ -4,6 +4,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -28,6 +29,8 @@ import (
 	"github.com/lynvael/Lily/internal/ui"
 )
 
+const shutdownTimeout = 5 * time.Second
+
 // Run builds the application graph, starts the Wails desktop app and blocks
 // until shutdown.
 func Run(ctx context.Context) error {
@@ -47,11 +50,43 @@ func Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("bootstrap: open database: %w", err)
 	}
+
+	var (
+		shutdownOnce sync.Once
+		shutdownErr  error
+		closeVoice   voiceCloser = noopVoiceCloser
+		chatSvc      *conversationapp.Service
+	)
+	shutdown := func() error {
+		shutdownOnce.Do(func() {
+			var errs []error
+			voiceCtx, cancelVoice := context.WithTimeout(context.Background(), shutdownTimeout)
+			if err := closeVoice(voiceCtx); err != nil {
+				errs = append(errs, fmt.Errorf("bootstrap: close voice: %w", err))
+			}
+			cancelVoice()
+			if chatSvc != nil {
+				convCtx, cancelConv := context.WithTimeout(context.Background(), shutdownTimeout)
+				if err := chatSvc.Shutdown(convCtx); err != nil {
+					errs = append(errs, fmt.Errorf("bootstrap: shutdown conversations: %w", err))
+				}
+				cancelConv()
+			}
+			if err := db.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("bootstrap: close database: %w", err))
+			}
+			shutdownErr = errors.Join(errs...)
+			if shutdownErr != nil {
+				logger.Warn("bootstrap: shutdown", "error", shutdownErr)
+			}
+		})
+		return shutdownErr
+	}
+	defer func() { _ = shutdown() }()
+
 	if err := db.Migrate(ctx); err != nil {
-		_ = db.Close()
 		return fmt.Errorf("bootstrap: migrate database: %w", err)
 	}
-	defer func() { _ = db.Close() }()
 
 	convRepo := sqliteadapter.NewConversationRepository(db)
 
@@ -80,7 +115,7 @@ func Run(ctx context.Context) error {
 		settingsapp.WithProfileLookup(profileLookup(cfg)),
 	)
 
-	chatSvc := conversationapp.NewService(
+	chatSvc = conversationapp.NewService(
 		convRepo,
 		chatFactory,
 		&settingsProfileProvider{settings: settingsSvc},
@@ -88,7 +123,7 @@ func Run(ctx context.Context) error {
 	)
 
 	emitter := &appEmitter{}
-	voiceBackend, closeVoice := newVoiceBackend(ctx, voiceDependencies{
+	voiceBackend, newCloser := newVoiceBackend(ctx, voiceDependencies{
 		cfg:           cfg,
 		logger:        logger,
 		buildDeps:     buildDeps,
@@ -97,13 +132,7 @@ func Run(ctx context.Context) error {
 		conversations: chatSvc,
 		emitter:       emitter,
 	})
-	defer func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := closeVoice(shutdownCtx); err != nil {
-			logger.Warn("bootstrap: close voice", "error", err)
-		}
-	}()
+	closeVoice = newCloser
 
 	chatService := ui.NewChatService(chatSvc, emitter)
 	settingsService := ui.NewSettingsService(
@@ -129,12 +158,7 @@ func Run(ctx context.Context) error {
 		},
 		Logger: logger,
 		OnShutdown: func() {
-			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if err := closeVoice(shutdownCtx); err != nil {
-				logger.Warn("bootstrap: close voice", "error", err)
-			}
-			_ = db.Close()
+			_ = shutdown()
 		},
 	})
 	emitter.setApp(wailsApp)

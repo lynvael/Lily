@@ -17,6 +17,12 @@ type VoiceTranscriptEvent struct {
 	Text           string `json:"text"`
 }
 
+// VoiceConversationCreatedEvent reports a conversation created by a voice turn tool call.
+type VoiceConversationCreatedEvent struct {
+	ConversationID string `json:"conversationId"`
+	Title          string `json:"title"`
+}
+
 // VoiceInterruptionEvent reports a barge-in decision.
 type VoiceInterruptionEvent struct {
 	SessionID      string                      `json:"sessionId"`
@@ -60,6 +66,7 @@ type VoiceReplyCancelledEvent struct {
 type EventSink interface {
 	VoiceState(event VoiceStateEvent)
 	VoiceTranscript(event VoiceTranscriptEvent)
+	VoiceConversationCreated(event VoiceConversationCreatedEvent)
 	VoiceInterruption(event VoiceInterruptionEvent)
 	VoiceReplyDelta(event VoiceReplyDeltaEvent)
 	VoiceReplyDone(event VoiceReplyDoneEvent)

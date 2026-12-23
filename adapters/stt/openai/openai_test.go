@@ -550,3 +550,61 @@ func (s staticSecrets) Resolve(_ context.Context, ref string) (string, error) {
 	}
 	return value, nil
 }
+
+func TestWithTimeoutPreservesHTTPClient(t *testing.T) {
+	t.Parallel()
+
+	headerSeen := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headerSeen <- r.Header.Get("X-Test-Transport")
+		_, _ = io.WriteString(w, `{"text":"ok"}`)
+	}))
+	t.Cleanup(server.Close)
+
+	base := server.Client()
+	base.Transport = &headerTransport{base: base.Transport}
+	base.CheckRedirect = func(*http.Request, []*http.Request) error { return nil }
+
+	tr, err := openai.New(
+		openai.Config{Endpoint: server.URL, Model: "whisper-1"},
+		openai.WithHTTPClient(base),
+		openai.WithTimeout(3*time.Second),
+	)
+	require.NoError(t, err)
+
+	got, err := tr.Transcribe(context.Background(), validTranscribeRequest())
+	require.NoError(t, err)
+	require.Equal(t, ports.Transcript{Text: "ok"}, got)
+	require.Equal(t, "preserved", <-headerSeen)
+	require.Zero(t, base.Timeout)
+}
+
+func TestWithTimeoutAndNilHTTPClient(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"text":"ok"}`)
+	}))
+	t.Cleanup(server.Close)
+
+	tr, err := openai.New(
+		openai.Config{Endpoint: server.URL, Model: "whisper-1"},
+		openai.WithHTTPClient(nil),
+		openai.WithTimeout(3*time.Second),
+	)
+	require.NoError(t, err)
+
+	got, err := tr.Transcribe(context.Background(), validTranscribeRequest())
+	require.NoError(t, err)
+	require.Equal(t, ports.Transcript{Text: "ok"}, got)
+}
+
+type headerTransport struct {
+	base http.RoundTripper
+}
+
+func (t *headerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	clone.Header.Set("X-Test-Transport", "preserved")
+	return t.base.RoundTrip(clone)
+}

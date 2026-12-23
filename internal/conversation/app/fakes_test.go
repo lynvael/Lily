@@ -12,8 +12,10 @@ import (
 )
 
 type fakeStore struct {
-	mu    sync.Mutex
-	convs map[domain.ConversationID]*domain.Conversation
+	mu      sync.Mutex
+	convs   map[domain.ConversationID]*domain.Conversation
+	saveErr error
+	saves   int
 }
 
 func newFakeStore() *fakeStore {
@@ -33,8 +35,28 @@ func (f *fakeStore) Get(_ context.Context, id domain.ConversationID) (*domain.Co
 func (f *fakeStore) Save(_ context.Context, c *domain.Conversation) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.convs[c.ID()] = c
+	f.saves++
+	if f.saveErr != nil {
+		return f.saveErr
+	}
+	stored, err := copyConversation(c)
+	if err != nil {
+		return err
+	}
+	f.convs[c.ID()] = stored
 	return nil
+}
+
+func (f *fakeStore) setSaveErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.saveErr = err
+}
+
+func (f *fakeStore) saveCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.saves
 }
 
 func (f *fakeStore) Delete(_ context.Context, id domain.ConversationID) error {

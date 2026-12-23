@@ -26,6 +26,9 @@ func validProfile() convdomain.ModelProfile {
 func TestNewSettingsDefaults(t *testing.T) {
 	s := settingsdomain.NewSettings(testNow)
 	require.Empty(t, s.DefaultModel().LLMProfile)
+	require.Empty(t, s.DefaultModel().SystemPrompt)
+	require.Equal(t, convdomain.DefaultGenerationParams(), s.DefaultModel().Params)
+	require.NoError(t, s.DefaultModel().Params.Validate())
 	require.Empty(t, s.STTProfile())
 	require.Empty(t, s.TTSProfile())
 	require.Equal(t, 1.0, s.PlaybackVolume())
@@ -53,7 +56,7 @@ func TestSettingsUpdateDefaultModel(t *testing.T) {
 		s := settingsdomain.NewSettings(testNow)
 		err := s.UpdateDefaultModel(convdomain.ModelProfile{}, testNow)
 		require.ErrorIs(t, err, convdomain.ErrInvalidModelProfile)
-		require.Equal(t, convdomain.ModelProfile{}, s.DefaultModel())
+		require.Equal(t, convdomain.ModelProfile{Params: convdomain.DefaultGenerationParams()}, s.DefaultModel())
 	})
 
 	t.Run("invalid params rejected", func(t *testing.T) {
@@ -193,33 +196,60 @@ func TestSettingsUpdateBargeIn(t *testing.T) {
 }
 
 func TestRestoreSettings(t *testing.T) {
+	customParams := convdomain.GenerationParams{
+		Temperature: 0.2,
+		TopP:        0.5,
+		MaxTokens:   64,
+	}
 	tests := []struct {
-		name           string
-		profile        convdomain.ModelProfile
-		volume         float64
-		voice          string
-		bargeIn        bool
-		wantVoice      string
-		wantErr        error
-		wantEmptyModel bool
+		name        string
+		profile     convdomain.ModelProfile
+		volume      float64
+		voice       string
+		bargeIn     bool
+		wantVoice   string
+		wantErr     error
+		wantProfile convdomain.ModelProfile
 	}{
 		{
-			name:    "valid restore",
-			profile: validProfile(),
-			volume:  0.35,
-			voice:   "  alloy  ",
-			bargeIn: true,
+			name:        "valid restore",
+			profile:     validProfile(),
+			volume:      0.35,
+			voice:       "  alloy  ",
+			bargeIn:     true,
+			wantProfile: validProfile(),
 		},
 		{
-			name:           "empty default model allowed",
-			profile:        convdomain.ModelProfile{},
-			volume:         1,
-			wantEmptyModel: true,
+			name:        "empty default model materializes default params",
+			profile:     convdomain.ModelProfile{},
+			volume:      1,
+			wantProfile: convdomain.ModelProfile{Params: convdomain.DefaultGenerationParams()},
 		},
 		{
-			name:    "zero volume allowed",
-			profile: validProfile(),
-			volume:  0,
+			name: "empty profile custom valid params kept",
+			profile: convdomain.ModelProfile{
+				SystemPrompt: "Be brief.",
+				Params:       customParams,
+			},
+			volume: 1,
+			wantProfile: convdomain.ModelProfile{
+				SystemPrompt: "Be brief.",
+				Params:       customParams,
+			},
+		},
+		{
+			name: "empty profile invalid params rejected",
+			profile: convdomain.ModelProfile{
+				Params: convdomain.GenerationParams{Temperature: 9, TopP: 1, MaxTokens: 10},
+			},
+			volume:  1,
+			wantErr: convdomain.ErrInvalidGenerationParams,
+		},
+		{
+			name:        "zero volume allowed",
+			profile:     validProfile(),
+			volume:      0,
+			wantProfile: validProfile(),
 		},
 		{
 			name: "invalid stored profile rejected",
@@ -269,11 +299,7 @@ func TestRestoreSettings(t *testing.T) {
 			require.Equal(t, tc.bargeIn, s.BargeIn())
 			require.True(t, s.UpdatedAt().Equal(testNow))
 			require.Empty(t, s.PullEvents())
-			if tc.wantEmptyModel {
-				require.Empty(t, s.DefaultModel().LLMProfile)
-				return
-			}
-			require.Equal(t, engines.ProfileID("openai-main"), s.DefaultModel().LLMProfile)
+			require.Equal(t, tc.wantProfile, s.DefaultModel())
 		})
 	}
 }

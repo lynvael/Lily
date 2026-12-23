@@ -76,6 +76,9 @@ func WithTools(registry ToolRegistry) Option {
 	return func(s *Service) { s.tools = registry }
 }
 
+// ErrStopped marks operations rejected after Shutdown began.
+var ErrStopped = errors.New("conversation: service stopped")
+
 type generation struct {
 	cancel context.CancelFunc
 }
@@ -89,20 +92,25 @@ type Service struct {
 	clock    func() time.Time
 	tools    ToolRegistry
 
-	mu    sync.Mutex
-	locks map[domain.ConversationID]*sync.Mutex
-	gens  map[domain.ConversationID]*generation
+	mu           sync.Mutex
+	locks        map[domain.ConversationID]*sync.Mutex
+	gens         map[domain.ConversationID]*generation
+	closed       bool
+	active       int
+	shutdownDone chan struct{}
+	drained      bool
 }
 
 func NewService(store ports.ConversationRepository, chat ports.ChatModelFactory, profiles ports.ProfileProvider, opts ...Option) *Service {
 	s := &Service{
-		store:    store,
-		chat:     chat,
-		profiles: profiles,
-		logger:   slog.Default(),
-		clock:    time.Now,
-		locks:    map[domain.ConversationID]*sync.Mutex{},
-		gens:     map[domain.ConversationID]*generation{},
+		store:        store,
+		chat:         chat,
+		profiles:     profiles,
+		logger:       slog.Default(),
+		clock:        time.Now,
+		locks:        map[domain.ConversationID]*sync.Mutex{},
+		gens:         map[domain.ConversationID]*generation{},
+		shutdownDone: make(chan struct{}),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -110,7 +118,68 @@ func NewService(store ports.ConversationRepository, chat ports.ChatModelFactory,
 	return s
 }
 
+// Shutdown stops accepting new operations, cancels active generations and
+// waits until in-flight work releases its locks and stops writing. It is
+// idempotent and respects ctx.
+func (s *Service) Shutdown(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.mu.Lock()
+	if !s.closed {
+		s.closed = true
+		for _, gen := range s.gens {
+			gen.cancel()
+		}
+		s.maybeCloseShutdownLocked()
+	}
+	done := s.shutdownDone
+	s.mu.Unlock()
+
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Service) begin() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	s.active++
+	return true
+}
+
+func (s *Service) end() {
+	s.mu.Lock()
+	s.active--
+	s.maybeCloseShutdownLocked()
+	s.mu.Unlock()
+}
+
+func (s *Service) maybeCloseShutdownLocked() {
+	if s.closed && s.active == 0 && !s.drained {
+		s.drained = true
+		close(s.shutdownDone)
+	}
+}
+
+func (s *Service) isStopped() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
 func (s *Service) CreateConversation(ctx context.Context, title string) (domain.Conversation, error) {
+	if !s.begin() {
+		return domain.Conversation{}, fmt.Errorf("conversation: create: %w", ErrStopped)
+	}
+	defer s.end()
+
 	normalized := strings.TrimSpace(title)
 	if normalized == "" {
 		normalized = defaultTitle
@@ -131,6 +200,11 @@ func (s *Service) CreateConversation(ctx context.Context, title string) (domain.
 }
 
 func (s *Service) GetConversation(ctx context.Context, id domain.ConversationID) (domain.Conversation, error) {
+	if !s.begin() {
+		return domain.Conversation{}, fmt.Errorf("conversation: get %s: %w", id, ErrStopped)
+	}
+	defer s.end()
+
 	conv, err := s.store.Get(ctx, id)
 	if err != nil {
 		return domain.Conversation{}, fmt.Errorf("conversation: get %s: %w", id, err)
@@ -139,6 +213,11 @@ func (s *Service) GetConversation(ctx context.Context, id domain.ConversationID)
 }
 
 func (s *Service) ListConversations(ctx context.Context) ([]ports.ConversationSummary, error) {
+	if !s.begin() {
+		return nil, fmt.Errorf("conversation: list: %w", ErrStopped)
+	}
+	defer s.end()
+
 	summaries, err := s.store.List(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("conversation: list: %w", err)
@@ -150,6 +229,11 @@ func (s *Service) ListConversations(ctx context.Context) ([]ports.ConversationSu
 // profile and returns a ReplyStream. The returned stream owns the chat model
 // and closes it after the terminal event or Close.
 func (s *Service) SendMessage(ctx context.Context, cmd SendMessageCommand) (ReplyStream, error) {
+	if !s.begin() {
+		return nil, fmt.Errorf("conversation: send %s: %w", cmd.ConversationID, ErrStopped)
+	}
+	defer s.end()
+
 	lock := s.convLock(cmd.ConversationID)
 	lock.Lock()
 	handedOff := false
@@ -158,21 +242,20 @@ func (s *Service) SendMessage(ctx context.Context, cmd SendMessageCommand) (Repl
 			lock.Unlock()
 		}
 	}()
+	if s.isStopped() {
+		return nil, fmt.Errorf("conversation: send %s: %w", cmd.ConversationID, ErrStopped)
+	}
+	if strings.TrimSpace(cmd.Text) == "" {
+		return nil, fmt.Errorf(
+			"conversation: send %s: %w: user message text is empty",
+			cmd.ConversationID,
+			domain.ErrEmptyMessage,
+		)
+	}
 
 	conv, err := s.store.Get(ctx, cmd.ConversationID)
 	if err != nil {
 		return nil, fmt.Errorf("conversation: load %s: %w", cmd.ConversationID, err)
-	}
-
-	userMsgID, err := domain.NewMessageID()
-	if err != nil {
-		return nil, fmt.Errorf("conversation: send %s: %w", cmd.ConversationID, err)
-	}
-	if _, err := conv.AppendUserMessage(userMsgID, cmd.Text, s.clock()); err != nil {
-		return nil, fmt.Errorf("conversation: send %s: %w", cmd.ConversationID, err)
-	}
-	if err := s.store.Save(ctx, conv); err != nil {
-		return nil, fmt.Errorf("conversation: send %s: %w", cmd.ConversationID, err)
 	}
 
 	profile, err := s.profiles.ActiveModelProfile(ctx)
@@ -187,6 +270,15 @@ func (s *Service) SendMessage(ctx context.Context, cmd SendMessageCommand) (Repl
 		return nil, fmt.Errorf("conversation: send %s: build chat model: %w", cmd.ConversationID, err)
 	}
 
+	userMsgID, err := domain.NewMessageID()
+	if err != nil {
+		_ = model.Close()
+		return nil, fmt.Errorf("conversation: send %s: %w", cmd.ConversationID, err)
+	}
+	if _, err := conv.AppendUserMessage(userMsgID, cmd.Text, s.clock()); err != nil {
+		_ = model.Close()
+		return nil, fmt.Errorf("conversation: send %s: %w", cmd.ConversationID, err)
+	}
 	replyID, err := domain.NewMessageID()
 	if err != nil {
 		_ = model.Close()
@@ -207,6 +299,10 @@ func (s *Service) SendMessage(ctx context.Context, cmd SendMessageCommand) (Repl
 
 	genCtx, cancel := context.WithCancel(context.Background())
 	s.mu.Lock()
+	if s.closed {
+		cancel()
+	}
+	s.active++
 	s.gens[cmd.ConversationID] = &generation{cancel: cancel}
 	s.mu.Unlock()
 
@@ -217,6 +313,11 @@ func (s *Service) SendMessage(ctx context.Context, cmd SendMessageCommand) (Repl
 }
 
 func (s *Service) CancelGeneration(ctx context.Context, id domain.ConversationID) error {
+	if !s.begin() {
+		return fmt.Errorf("conversation: cancel %s: %w", id, ErrStopped)
+	}
+	defer s.end()
+
 	s.mu.Lock()
 	gen, ok := s.gens[id]
 	s.mu.Unlock()
@@ -230,6 +331,11 @@ func (s *Service) CancelGeneration(ctx context.Context, id domain.ConversationID
 // DeleteConversation cancels an active generation (if any), waits for it to
 // settle and removes the conversation.
 func (s *Service) DeleteConversation(ctx context.Context, id domain.ConversationID) error {
+	if !s.begin() {
+		return fmt.Errorf("conversation: delete %s: %w", id, ErrStopped)
+	}
+	defer s.end()
+
 	s.mu.Lock()
 	gen, ok := s.gens[id]
 	s.mu.Unlock()
@@ -250,6 +356,11 @@ func (s *Service) DeleteConversation(ctx context.Context, id domain.Conversation
 // RecordAssistantMessage records a completed assistant message without a user
 // message or chat generation. It respects the single active generation rule.
 func (s *Service) RecordAssistantMessage(ctx context.Context, conversationID domain.ConversationID, text string) (domain.MessageID, error) {
+	if !s.begin() {
+		return "", fmt.Errorf("conversation: record assistant message %s: %w", conversationID, ErrStopped)
+	}
+	defer s.end()
+
 	lock := s.convLock(conversationID)
 	lock.Lock()
 	defer lock.Unlock()
@@ -290,6 +401,11 @@ type ExternalTurn interface {
 }
 
 func (s *Service) BeginExternalTurn(ctx context.Context, cmd BeginExternalTurnCommand) (ExternalTurn, error) {
+	if !s.begin() {
+		return nil, fmt.Errorf("conversation: external turn %s: %w", cmd.ConversationID, ErrStopped)
+	}
+	defer s.end()
+
 	conv, err := s.store.Get(ctx, cmd.ConversationID)
 	if err != nil {
 		return nil, fmt.Errorf("conversation: external turn %s: %w", cmd.ConversationID, err)
@@ -336,6 +452,10 @@ func (t *externalTurn) AppendDelta(delta string) error {
 	if t.finished {
 		return fmt.Errorf("%w: external turn %s already finished", domain.ErrInvalidMessageState, t.replyID)
 	}
+	if !t.service.begin() {
+		return fmt.Errorf("conversation: external turn %s: %w", t.replyID, ErrStopped)
+	}
+	defer t.service.end()
 	if delta == "" {
 		return nil
 	}
@@ -357,6 +477,10 @@ func (t *externalTurn) Complete(text string) error {
 	if t.finished {
 		return fmt.Errorf("%w: external turn %s already finished", domain.ErrInvalidMessageState, t.replyID)
 	}
+	if !t.service.begin() {
+		return fmt.Errorf("conversation: external turn %s: %w", t.replyID, ErrStopped)
+	}
+	defer t.service.end()
 	if err := t.ensureStreaming(); err != nil {
 		return err
 	}
@@ -382,6 +506,10 @@ func (t *externalTurn) Fail(reason string) error {
 	if t.finished {
 		return fmt.Errorf("%w: external turn %s already finished", domain.ErrInvalidMessageState, t.replyID)
 	}
+	if !t.service.begin() {
+		return fmt.Errorf("conversation: external turn %s: %w", t.replyID, ErrStopped)
+	}
+	defer t.service.end()
 	if err := t.ensureStreaming(); err != nil {
 		return err
 	}
@@ -401,6 +529,10 @@ func (t *externalTurn) Cancel() error {
 	if t.finished {
 		return fmt.Errorf("%w: external turn %s already finished", domain.ErrInvalidMessageState, t.replyID)
 	}
+	if !t.service.begin() {
+		return fmt.Errorf("conversation: external turn %s: %w", t.replyID, ErrStopped)
+	}
+	defer t.service.end()
 	if err := t.conv.CancelAssistantReply(t.replyID, t.service.clock()); err != nil {
 		return fmt.Errorf("conversation: external turn %s: %w", t.replyID, err)
 	}
@@ -441,6 +573,7 @@ func (s *Service) runGeneration(
 	profile domain.ModelProfile,
 	directive string,
 ) {
+	defer s.end()
 	defer stream.finish()
 	defer func() {
 		s.mu.Lock()

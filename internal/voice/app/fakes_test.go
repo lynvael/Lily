@@ -32,6 +32,7 @@ type recordingSink struct {
 	mu            sync.Mutex
 	states        []VoiceStateEvent
 	transcripts   []VoiceTranscriptEvent
+	createdConvs  []VoiceConversationCreatedEvent
 	interruptions []VoiceInterruptionEvent
 	replyDeltas   []VoiceReplyDeltaEvent
 	replyDones    []VoiceReplyDoneEvent
@@ -49,6 +50,12 @@ func (s *recordingSink) VoiceTranscript(event VoiceTranscriptEvent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.transcripts = append(s.transcripts, event)
+}
+
+func (s *recordingSink) VoiceConversationCreated(event VoiceConversationCreatedEvent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.createdConvs = append(s.createdConvs, event)
 }
 
 func (s *recordingSink) VoiceInterruption(event VoiceInterruptionEvent) {
@@ -126,6 +133,14 @@ func (s *recordingSink) transcriptsSnapshot() []VoiceTranscriptEvent {
 	defer s.mu.Unlock()
 	out := make([]VoiceTranscriptEvent, len(s.transcripts))
 	copy(out, s.transcripts)
+	return out
+}
+
+func (s *recordingSink) createdConvsSnapshot() []VoiceConversationCreatedEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]VoiceConversationCreatedEvent, len(s.createdConvs))
+	copy(out, s.createdConvs)
 	return out
 }
 

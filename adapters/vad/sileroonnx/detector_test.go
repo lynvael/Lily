@@ -70,6 +70,9 @@ func TestEnvironmentCloseIsIdempotent(t *testing.T) {
 }
 
 func TestResolveRuntimeLibraryErrors(t *testing.T) {
+	t.Setenv(EnvironmentPathEnv, "")
+	setExecutablePath(t, filepath.Join(t.TempDir(), "lily.exe"))
+
 	missing := filepath.Join(t.TempDir(), "missing.dll")
 	_, err := resolveLibraryPath(missing)
 	require.ErrorIs(t, err, ErrLibraryNotFound)
@@ -77,6 +80,66 @@ func TestResolveRuntimeLibraryErrors(t *testing.T) {
 	dir := t.TempDir()
 	_, err = resolveLibraryPath(dir)
 	require.ErrorIs(t, err, ErrLibraryNotFound)
+}
+
+func TestResolveRuntimeLibraryUsesArgumentAndEnvironment(t *testing.T) {
+	library := filepath.Join(t.TempDir(), "custom.dll")
+	require.NoError(t, os.WriteFile(library, []byte("stub"), 0o600))
+
+	t.Setenv(EnvironmentPathEnv, "")
+	got, err := resolveLibraryPath(library)
+	require.NoError(t, err)
+	require.Equal(t, library, got)
+
+	t.Setenv(EnvironmentPathEnv, library)
+	got, err = resolveLibraryPath("")
+	require.NoError(t, err)
+	require.Equal(t, library, got)
+	require.True(t, filepath.IsAbs(got))
+
+	other := filepath.Join(t.TempDir(), "other.dll")
+	require.NoError(t, os.WriteFile(other, []byte("stub"), 0o600))
+	got, err = resolveLibraryPath(other)
+	require.NoError(t, err)
+	require.Equal(t, other, got)
+
+	// A relative environment path resolves to an absolute path.
+	t.Chdir(filepath.Dir(library))
+	t.Setenv(EnvironmentPathEnv, filepath.Base(library))
+	got, err = resolveLibraryPath("")
+	require.NoError(t, err)
+	require.Equal(t, library, got)
+}
+
+func TestResolveRuntimeLibraryFromExecutableDirectory(t *testing.T) {
+	t.Setenv(EnvironmentPathEnv, "")
+	exeDir := t.TempDir()
+	library := filepath.Join(exeDir, defaultLibraryName())
+	require.NoError(t, os.WriteFile(library, []byte("stub"), 0o600))
+	setExecutablePath(t, filepath.Join(exeDir, "lily.exe"))
+
+	got, err := resolveLibraryPath("")
+	require.NoError(t, err)
+	require.Equal(t, library, got)
+	require.True(t, filepath.IsAbs(got))
+}
+
+func TestResolveRuntimeLibraryIgnoresWorkingDirectory(t *testing.T) {
+	t.Setenv(EnvironmentPathEnv, "")
+	workDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(workDir, defaultLibraryName()), []byte("stub"), 0o600))
+	t.Chdir(workDir)
+	setExecutablePath(t, filepath.Join(t.TempDir(), "lily.exe"))
+
+	_, err := resolveLibraryPath("")
+	require.ErrorIs(t, err, ErrLibraryNotFound)
+}
+
+func setExecutablePath(t *testing.T, path string) {
+	t.Helper()
+	previous := executablePath
+	executablePath = func() (string, error) { return path, nil }
+	t.Cleanup(func() { executablePath = previous })
 }
 
 func TestModelFileChecksum(t *testing.T) {
@@ -138,6 +201,60 @@ func TestMaterializeEmbeddedModelCacheWriteFailure(t *testing.T) {
 	_, err := materializeEmbeddedModel()
 	require.Error(t, err)
 	t.Logf("cache error: %v", err)
+}
+
+func TestMaterializeEmbeddedModelConcurrent(t *testing.T) {
+	tests := []struct {
+		name      string
+		seedCache bool
+	}{
+		{name: "missing cache"},
+		{name: "corrupt cache", seedCache: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cacheRoot := t.TempDir()
+			userCacheDir = func() (string, error) { return cacheRoot, nil }
+			t.Cleanup(func() { userCacheDir = os.UserCacheDir })
+
+			expected := filepath.Join(cacheRoot, modelCacheDirName, modelCacheFileName)
+			if tc.seedCache {
+				require.NoError(t, os.MkdirAll(filepath.Dir(expected), 0o700))
+				require.NoError(t, os.WriteFile(expected, []byte("corrupt"), 0o600))
+			}
+
+			const workers = 12
+			var wg sync.WaitGroup
+			paths := make(chan string, workers)
+			errs := make(chan error, workers)
+			for range workers {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					path, err := materializeEmbeddedModel()
+					if err != nil {
+						errs <- err
+						return
+					}
+					paths <- path
+				}()
+			}
+			wg.Wait()
+			close(paths)
+			close(errs)
+
+			for err := range errs {
+				require.NoError(t, err)
+			}
+			var count int
+			for path := range paths {
+				count++
+				require.Equal(t, expected, path)
+			}
+			require.Equal(t, workers, count)
+			require.NoError(t, verifyModel(expected))
+		})
+	}
 }
 
 func TestVerifyModelBytesRejectsMismatch(t *testing.T) {

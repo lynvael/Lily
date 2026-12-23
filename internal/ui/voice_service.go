@@ -91,6 +91,16 @@ func (s *VoiceEventSink) VoiceTranscript(event voiceapp.VoiceTranscriptEvent) {
 	})
 }
 
+func (s *VoiceEventSink) VoiceConversationCreated(event voiceapp.VoiceConversationCreatedEvent) {
+	if s.emitter == nil {
+		return
+	}
+	s.emitter.Emit(EventConversationCreated, ConversationCreatedPayload{
+		ConversationID: event.ConversationID,
+		Title:          event.Title,
+	})
+}
+
 func (s *VoiceEventSink) VoiceInterruption(event voiceapp.VoiceInterruptionEvent) {
 	if s.emitter == nil {
 		return

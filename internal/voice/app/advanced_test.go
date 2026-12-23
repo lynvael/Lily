@@ -104,6 +104,12 @@ func TestConversationCreatedSwitchesTarget(t *testing.T) {
 	})
 	require.Equal(t, []string{"user:hello", "assistant:Tool done."}, messageRolesTexts(env.messages(env.convID)))
 
+	created := env.sink.createdConvsSnapshot()
+	require.Equal(t, []VoiceConversationCreatedEvent{{
+		ConversationID: string(newConvID),
+		Title:          "Fresh topic",
+	}}, created)
+
 	foundSwitch := false
 	for _, ev := range env.statesAfter(mark) {
 		if ev.ConversationID == string(newConvID) {

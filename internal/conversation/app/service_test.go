@@ -313,40 +313,69 @@ func TestSendMessageRequestHistory(t *testing.T) {
 
 func TestSendMessageErrors(t *testing.T) {
 	tests := []struct {
-		name     string
-		text     string
-		profile  domain.ModelProfile
-		buildErr error
-		wantErr  error
+		name         string
+		text         string
+		profile      domain.ModelProfile
+		buildErr     error
+		saveErr      error
+		wantErr      error
+		wantContains string
+		wantSave     bool
 	}{
 		{name: "empty text", text: "   ", profile: testProfile(), wantErr: domain.ErrEmptyMessage},
-		{name: "no profile configured", text: "hi", profile: domain.ModelProfile{}, wantErr: nil},
+		{name: "no profile configured", text: "hi", profile: domain.ModelProfile{}, wantContains: "no model profile configured"},
 		{
-			name:     "build failure",
-			text:     "hi",
-			profile:  testProfile(),
-			buildErr: errors.New("bad config"),
-			wantErr:  nil,
+			name:         "build failure",
+			text:         "hi",
+			profile:      testProfile(),
+			buildErr:     errors.New("bad config"),
+			wantContains: "bad config",
+		},
+		{
+			name:         "save failure",
+			text:         "hi",
+			profile:      testProfile(),
+			saveErr:      errors.New("disk full"),
+			wantContains: "disk full",
+			wantSave:     true,
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			factory := &fakeChatFactory{buildErr: tc.buildErr}
+			store := newFakeStore()
+			model := &fakeChatModel{}
+			factory := &fakeChatFactory{model: model, buildErr: tc.buildErr}
 			svc := app.NewService(
-				newFakeStore(),
+				store,
 				factory,
 				staticProfileProvider{profile: tc.profile},
+				app.WithClock(fixedTestTime),
 			)
 			id := createConversation(t, svc)
+			savesBefore := store.saveCount()
+			store.setSaveErr(tc.saveErr)
+
 			_, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: tc.text})
-			if tc.name == "no profile configured" {
-				require.Error(t, err)
-				require.Contains(t, err.Error(), "no model profile configured")
-				return
-			}
+			require.Error(t, err)
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
 			}
+			if tc.wantContains != "" {
+				require.ErrorContains(t, err, tc.wantContains)
+			}
+			if tc.wantSave {
+				require.Equal(t, savesBefore+1, store.saveCount())
+				require.Equal(t, 1, model.closeCount())
+			} else {
+				require.Equal(t, savesBefore, store.saveCount())
+			}
+
+			conv, err := svc.GetConversation(context.Background(), id)
+			require.NoError(t, err)
+			require.Empty(t, conv.Messages())
+			stored, err := store.Get(context.Background(), id)
+			require.NoError(t, err)
+			require.Empty(t, stored.Messages())
 		})
 	}
 }
@@ -1276,6 +1305,123 @@ func TestSendMessageDirective(t *testing.T) {
 	}
 }
 
+func TestShutdownWaitsForActiveGeneration(t *testing.T) {
+	release := make(chan struct{})
+	stream := &releaseStream{release: release}
+	model := &fakeChatModel{streamFn: func(context.Context, ports.ChatRequest) (ports.ChatStream, error) {
+		return stream, nil
+	}}
+	svc, store, _ := setup(t, model)
+	id := createConversation(t, svc)
+
+	replyStream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+	require.NoError(t, err)
+	started, err := replyStream.Recv()
+	require.NoError(t, err)
+	require.Equal(t, app.ReplyStarted, started.Kind)
+
+	savesBefore := store.saveCount()
+	shutdownDone := make(chan error, 1)
+	go func() { shutdownDone <- svc.Shutdown(context.Background()) }()
+
+	select {
+	case err := <-shutdownDone:
+		t.Fatalf("Shutdown returned while generation was active: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	_, err = svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "late"})
+	require.ErrorIs(t, err, app.ErrStopped)
+	require.Equal(t, savesBefore, store.saveCount())
+
+	close(release)
+	select {
+	case err := <-shutdownDone:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Shutdown did not return after generation settled")
+	}
+
+	stored, err := store.Get(context.Background(), id)
+	require.NoError(t, err)
+	messages := stored.Messages()
+	require.Len(t, messages, 2)
+	require.Equal(t, domain.MessageCancelled, messages[1].Status())
+
+	saves := store.saveCount()
+	store.setSaveErr(errors.New("database is closed"))
+	_, err = svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "late"})
+	require.ErrorIs(t, err, app.ErrStopped)
+	_, err = svc.CreateConversation(context.Background(), "late")
+	require.ErrorIs(t, err, app.ErrStopped)
+	_, err = svc.RecordAssistantMessage(context.Background(), id, "late")
+	require.ErrorIs(t, err, app.ErrStopped)
+	_, err = svc.BeginExternalTurn(context.Background(), app.BeginExternalTurnCommand{
+		ConversationID: id,
+		UserText:       "late",
+	})
+	require.ErrorIs(t, err, app.ErrStopped)
+	require.Equal(t, saves, store.saveCount())
+}
+
+func TestShutdownRespectsContext(t *testing.T) {
+	release := make(chan struct{})
+	stream := &releaseStream{release: release}
+	model := &fakeChatModel{streamFn: func(context.Context, ports.ChatRequest) (ports.ChatStream, error) {
+		return stream, nil
+	}}
+	svc, store, _ := setup(t, model)
+	id := createConversation(t, svc)
+
+	replyStream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+	require.NoError(t, err)
+	started, err := replyStream.Recv()
+	require.NoError(t, err)
+	require.Equal(t, app.ReplyStarted, started.Kind)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	err = svc.Shutdown(ctx)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	close(release)
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer waitCancel()
+	require.NoError(t, svc.Shutdown(waitCtx))
+
+	stored, err := store.Get(context.Background(), id)
+	require.NoError(t, err)
+	require.Len(t, stored.Messages(), 2)
+	require.Equal(t, domain.MessageCancelled, stored.Messages()[1].Status())
+}
+
+func TestShutdownIdempotent(t *testing.T) {
+	svc, store, _ := setup(t, &fakeChatModel{})
+	id := createConversation(t, svc)
+
+	const callers = 8
+	errs := make(chan error, callers)
+	var wg sync.WaitGroup
+	for range callers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- svc.Shutdown(context.Background())
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	require.NoError(t, svc.Shutdown(context.Background()))
+
+	saves := store.saveCount()
+	_, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "late"})
+	require.ErrorIs(t, err, app.ErrStopped)
+	require.Equal(t, saves, store.saveCount())
+}
+
 func kinds(events []app.ReplyEvent) []app.ReplyEventKind {
 	out := make([]app.ReplyEventKind, 0, len(events))
 	for _, ev := range events {
@@ -1305,5 +1451,19 @@ func (s *blockingStream) Recv() (ports.ChatChunk, error) {
 }
 
 func (s *blockingStream) Close() error {
+	return nil
+}
+
+// releaseStream blocks Recv until release, ignoring context cancellation.
+type releaseStream struct {
+	release <-chan struct{}
+}
+
+func (s *releaseStream) Recv() (ports.ChatChunk, error) {
+	<-s.release
+	return ports.ChatChunk{}, errors.New("stream released")
+}
+
+func (s *releaseStream) Close() error {
 	return nil
 }

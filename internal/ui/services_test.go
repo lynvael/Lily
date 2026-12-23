@@ -228,6 +228,23 @@ func TestChatServiceSendMessageInvalidID(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestChatServiceSendMessageImmediateFailureWithoutError(t *testing.T) {
+	stream := &scriptedReplyStream{events: []conversationapp.ReplyEvent{
+		{Kind: conversationapp.ReplyFailed},
+	}}
+	backend := &fakeChatBackend{conversations: map[domain.ConversationID]domain.Conversation{}, stream: stream}
+	svc := ui.NewChatService(backend, &fakeEmitter{})
+
+	convID, err := domain.NewConversationID()
+	require.NoError(t, err)
+
+	_, err = svc.SendMessage(string(convID), "hello")
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "%!w")
+	require.Equal(t, "ui: send message: reply failed", err.Error())
+	require.True(t, stream.closed)
+}
+
 func TestChatServiceCancelGeneration(t *testing.T) {
 	backend := &fakeChatBackend{conversations: map[domain.ConversationID]domain.Conversation{}}
 	svc := ui.NewChatService(backend, &fakeEmitter{})
@@ -418,11 +435,14 @@ func TestSettingsServiceGetSettingsEmptyLists(t *testing.T) {
 	require.Equal(t, 1.0, settings.PlaybackVolume)
 	require.Empty(t, settings.TTSVoice)
 	require.False(t, settings.BargeIn)
+	require.Equal(t, 0.7, settings.DefaultModel.Params.Temperature)
+	require.Equal(t, 1.0, settings.DefaultModel.Params.TopP)
+	require.Equal(t, 2048, settings.DefaultModel.Params.MaxTokens)
 
 	payload, err := json.Marshal(settings)
 	require.NoError(t, err)
 	require.JSONEq(t, `{
-		"defaultModel":{"llmProfileId":"","systemPrompt":"","params":{"temperature":0,"topP":0,"topK":0,"maxTokens":0,"presencePenalty":0,"frequencyPenalty":0,"stop":null,"seed":null}},
+		"defaultModel":{"llmProfileId":"","systemPrompt":"","params":{"temperature":0.7,"topP":1,"topK":0,"maxTokens":2048,"presencePenalty":0,"frequencyPenalty":0,"stop":null,"seed":null}},
 		"sttProfile":"",
 		"ttsProfile":"",
 		"playbackVolume":1,

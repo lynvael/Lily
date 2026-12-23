@@ -750,6 +750,10 @@ func (s *panicOnceSink) VoiceTranscript(event VoiceTranscriptEvent) {
 	s.inner.VoiceTranscript(event)
 }
 
+func (s *panicOnceSink) VoiceConversationCreated(event VoiceConversationCreatedEvent) {
+	s.inner.VoiceConversationCreated(event)
+}
+
 func (s *panicOnceSink) VoiceInterruption(event VoiceInterruptionEvent) {
 	s.inner.VoiceInterruption(event)
 }
@@ -854,13 +858,14 @@ func (s *blockingSink) block() {
 	s.mu.Unlock()
 }
 
-func (s *blockingSink) VoiceState(VoiceStateEvent)                   { s.block() }
-func (s *blockingSink) VoiceTranscript(VoiceTranscriptEvent)         {}
-func (s *blockingSink) VoiceInterruption(VoiceInterruptionEvent)     {}
-func (s *blockingSink) VoiceReplyDelta(VoiceReplyDeltaEvent)         {}
-func (s *blockingSink) VoiceReplyDone(VoiceReplyDoneEvent)           {}
-func (s *blockingSink) VoiceReplyFailed(VoiceReplyFailedEvent)       {}
-func (s *blockingSink) VoiceReplyCancelled(VoiceReplyCancelledEvent) {}
+func (s *blockingSink) VoiceState(VoiceStateEvent)                             { s.block() }
+func (s *blockingSink) VoiceTranscript(VoiceTranscriptEvent)                   {}
+func (s *blockingSink) VoiceConversationCreated(VoiceConversationCreatedEvent) {}
+func (s *blockingSink) VoiceInterruption(VoiceInterruptionEvent)               {}
+func (s *blockingSink) VoiceReplyDelta(VoiceReplyDeltaEvent)                   {}
+func (s *blockingSink) VoiceReplyDone(VoiceReplyDoneEvent)                     {}
+func (s *blockingSink) VoiceReplyFailed(VoiceReplyFailedEvent)                 {}
+func (s *blockingSink) VoiceReplyCancelled(VoiceReplyCancelledEvent)           {}
 
 func TestEventQueueIsBoundedAndDoesNotBlockCommandLoop(t *testing.T) {
 	env := newTestEnv(t)

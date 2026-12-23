@@ -54,12 +54,19 @@ type Settings struct {
 }
 
 // NewSettings creates empty settings: no model profile, no audio profiles,
-// full playback volume, default voice and barge-in disabled.
+// default generation params, full playback volume, default voice and
+// barge-in disabled.
 func NewSettings(now time.Time) Settings {
-	return Settings{playbackVolume: defaultVolume, updatedAt: now}
+	return Settings{
+		defaultModel:   convdomain.ModelProfile{Params: convdomain.DefaultGenerationParams()},
+		playbackVolume: defaultVolume,
+		updatedAt:      now,
+	}
 }
 
 // RestoreSettings rebuilds settings from persistence without producing events.
+// An empty LLM profile with zero params (older files) gets default generation
+// params; non-zero params and non-empty profiles are validated.
 func RestoreSettings(
 	defaultModel convdomain.ModelProfile,
 	stt, tts engines.ProfileID,
@@ -72,6 +79,10 @@ func RestoreSettings(
 		if err := defaultModel.Validate(); err != nil {
 			return Settings{}, err
 		}
+	} else if isZeroParams(defaultModel.Params) {
+		defaultModel.Params = convdomain.DefaultGenerationParams()
+	} else if err := defaultModel.Params.Validate(); err != nil {
+		return Settings{}, err
 	}
 	if err := validatePlaybackVolume(playbackVolume); err != nil {
 		return Settings{}, fmt.Errorf("settings: restore: %w", err)
@@ -165,6 +176,17 @@ func (s *Settings) PullEvents() []Event {
 func (s *Settings) touch(field string, now time.Time) {
 	s.updatedAt = now
 	s.events = append(s.events, SettingsUpdated{Field: field, OccurredAt: now})
+}
+
+func isZeroParams(p convdomain.GenerationParams) bool {
+	return p.Temperature == 0 &&
+		p.TopP == 0 &&
+		p.TopK == 0 &&
+		p.MaxTokens == 0 &&
+		p.PresencePenalty == 0 &&
+		p.FrequencyPenalty == 0 &&
+		len(p.Stop) == 0 &&
+		p.Seed == nil
 }
 
 func validatePlaybackVolume(volume float64) error {

@@ -396,6 +396,10 @@ func (s *Service) handleReplyEvent(turn *turnState, ev convapp.ReplyEvent, ack c
 	case convapp.ReplyConversationCreated:
 		if ev.ConversationID != "" {
 			s.conversationID = string(ev.ConversationID)
+			s.enqueueEvent(VoiceConversationCreatedEvent{
+				ConversationID: string(ev.ConversationID),
+				Title:          ev.Title,
+			})
 			s.emitState("")
 		}
 		closeAck()

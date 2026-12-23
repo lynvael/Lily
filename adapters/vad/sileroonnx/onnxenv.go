@@ -27,13 +27,18 @@ var (
 	ErrLibraryNotFound = errors.New("silero vad: onnxruntime library not found")
 )
 
-var envMu sync.Mutex
+var (
+	envMu sync.Mutex
+
+	// executablePath is a seam for tests; it mirrors os.Executable.
+	executablePath = os.Executable
+)
 
 // Initialize loads the ONNX Runtime shared library and initializes the
 // process-wide environment. libraryPath may be empty, in which case
 // LILY_ONNXRUNTIME_PATH is used, falling back to onnxruntime.dll next to the
-// executable. Calling it when the environment is already initialized is a
-// no-op.
+// executable. The working directory is never searched. Calling it when the
+// environment is already initialized is a no-op.
 func Initialize(libraryPath string) error {
 	envMu.Lock()
 	defer envMu.Unlock()
@@ -68,24 +73,27 @@ func CloseEnvironment() error {
 }
 
 func resolveLibraryPath(libraryPath string) (string, error) {
-	if path := strings.TrimSpace(libraryPath); path != "" {
-		return existingFile(path, ErrLibraryNotFound)
+	for _, candidate := range []string{
+		strings.TrimSpace(libraryPath),
+		strings.TrimSpace(os.Getenv(EnvironmentPathEnv)),
+	} {
+		if candidate == "" {
+			continue
+		}
+		return existingFile(candidate, ErrLibraryNotFound)
 	}
-	if path := strings.TrimSpace(os.Getenv(EnvironmentPathEnv)); path != "" {
-		return existingFile(path, ErrLibraryNotFound)
-	}
+
 	defaultName := defaultLibraryName()
-	if exe, err := os.Executable(); err == nil {
-		candidate := filepath.Join(filepath.Dir(exe), defaultName)
-		if info, statErr := os.Stat(candidate); statErr == nil && !info.IsDir() {
-			return candidate, nil
+	if exe, err := executablePath(); err == nil {
+		if absoluteExe, absErr := filepath.Abs(exe); absErr == nil {
+			candidate := filepath.Join(filepath.Dir(absoluteExe), defaultName)
+			if info, statErr := os.Stat(candidate); statErr == nil && !info.IsDir() {
+				return candidate, nil
+			}
 		}
 	}
-	if info, err := os.Stat(defaultName); err == nil && !info.IsDir() {
-		return defaultName, nil
-	}
 	return "", fmt.Errorf(
-		"%w: set %s to the %s file or place it next to the executable",
+		"%w: set %s to an absolute path to the %s file or place it next to the executable",
 		ErrLibraryNotFound,
 		EnvironmentPathEnv,
 		defaultName,
@@ -93,17 +101,21 @@ func resolveLibraryPath(libraryPath string) (string, error) {
 }
 
 func existingFile(path string, sentinel error) (string, error) {
-	info, err := os.Stat(path)
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("silero vad: resolve %s: %w", path, err)
+	}
+	info, err := os.Stat(absolute)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return "", fmt.Errorf("%w: %s", sentinel, path)
+			return "", fmt.Errorf("%w: %s", sentinel, absolute)
 		}
-		return "", fmt.Errorf("silero vad: stat %s: %w", path, err)
+		return "", fmt.Errorf("silero vad: stat %s: %w", absolute, err)
 	}
 	if info.IsDir() {
-		return "", fmt.Errorf("%w: %s is a directory", sentinel, path)
+		return "", fmt.Errorf("%w: %s is a directory", sentinel, absolute)
 	}
-	return path, nil
+	return absolute, nil
 }
 
 func defaultLibraryName() string {

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -643,4 +644,256 @@ func TestStreamInvalidParams(t *testing.T) {
 	req.Params.Temperature = 9
 	_, err = model.Stream(context.Background(), req)
 	require.ErrorIs(t, err, domain.ErrInvalidGenerationParams)
+}
+
+func TestStreamSSELargeLine(t *testing.T) {
+	content := strings.Repeat("a", 256<<10)
+	payload, err := json.Marshal(map[string]any{
+		"choices": []any{map[string]any{"delta": map[string]any{"content": content}}},
+	})
+	require.NoError(t, err)
+
+	server := httptest.NewServer(sseHandler(t, []string{
+		"data: " + string(payload) + "\n\n",
+		"data: [DONE]\n\n",
+	}))
+	t.Cleanup(server.Close)
+
+	model, err := openai.New(testConfig(server.URL))
+	require.NoError(t, err)
+
+	stream, err := model.Stream(context.Background(), sampleRequest())
+	require.NoError(t, err)
+
+	chunk, err := stream.Recv()
+	require.NoError(t, err)
+	require.Equal(t, content, chunk.TextDelta)
+
+	_, err = stream.Recv()
+	require.ErrorIs(t, err, io.EOF)
+	require.NoError(t, stream.Close())
+}
+
+func TestStreamProviderErrorChunk(t *testing.T) {
+	tests := []struct {
+		name         string
+		events       []string
+		wantText     string
+		wantErr      error
+		wantContains string
+	}{
+		{
+			name: "error mid-stream terminates stream",
+			events: []string{
+				"data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+				"data: {\"error\":{\"message\":\"upstream overloaded\",\"type\":\"server_error\",\"code\":\"server_error\"}}\n\n",
+				"data: {\"choices\":[{\"delta\":{\"content\":\"never\"}}]}\n\n",
+			},
+			wantText:     "partial",
+			wantErr:      ports.ErrProviderUnavailable,
+			wantContains: "upstream overloaded",
+		},
+		{
+			name: "error at end without done",
+			events: []string{
+				"data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+				"data: {\"error\":{\"message\":\"connection lost\"}}\n\n",
+			},
+			wantText:     "partial",
+			wantErr:      ports.ErrProviderUnavailable,
+			wantContains: "connection lost",
+		},
+		{
+			name: "error before any content",
+			events: []string{
+				"data: {\"error\":{\"message\":\"model failed\"}}\n\n",
+			},
+			wantErr:      ports.ErrProviderUnavailable,
+			wantContains: "model failed",
+		},
+		{
+			name: "rate limit error maps to sentinel",
+			events: []string{
+				"data: {\"error\":{\"message\":\"slow down\",\"type\":\"rate_limit_error\",\"code\":\"rate_limit_exceeded\"}}\n\n",
+			},
+			wantErr:      ports.ErrRateLimited,
+			wantContains: "slow down",
+		},
+		{
+			name: "context length error maps to sentinel",
+			events: []string{
+				"data: {\"error\":{\"message\":\"too long\",\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\"}}\n\n",
+			},
+			wantErr:      ports.ErrContextLengthExceeded,
+			wantContains: "too long",
+		},
+		{
+			name: "string error",
+			events: []string{
+				"data: {\"error\":\"plain failure\"}\n\n",
+			},
+			wantErr:      ports.ErrProviderUnavailable,
+			wantContains: "plain failure",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(sseHandler(t, tc.events))
+			t.Cleanup(server.Close)
+
+			model, err := openai.New(testConfig(server.URL))
+			require.NoError(t, err)
+
+			stream, err := model.Stream(context.Background(), sampleRequest())
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = stream.Close() })
+
+			if tc.wantText != "" {
+				chunk, err := stream.Recv()
+				require.NoError(t, err)
+				require.Equal(t, tc.wantText, chunk.TextDelta)
+			}
+			_, err = stream.Recv()
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Contains(t, err.Error(), tc.wantContains)
+
+			_, err = stream.Recv()
+			require.ErrorIs(t, err, io.EOF)
+		})
+	}
+}
+
+func TestStreamErrorAfterDoneIgnored(t *testing.T) {
+	server := httptest.NewServer(sseHandler(t, []string{
+		"data: [DONE]\n\n",
+		"data: {\"error\":{\"message\":\"too late\"}}\n\n",
+	}))
+	t.Cleanup(server.Close)
+
+	model, err := openai.New(testConfig(server.URL))
+	require.NoError(t, err)
+
+	stream, err := model.Stream(context.Background(), sampleRequest())
+	require.NoError(t, err)
+
+	_, err = stream.Recv()
+	require.ErrorIs(t, err, io.EOF)
+	require.NoError(t, stream.Close())
+}
+
+func TestStreamConcurrentCloseAndRecv(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"chunk\"}}]}\n\n")
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		close(started)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+
+	model, err := openai.New(testConfig(server.URL))
+	require.NoError(t, err)
+
+	stream, err := model.Stream(context.Background(), sampleRequest())
+	require.NoError(t, err)
+
+	chunk, err := stream.Recv()
+	require.NoError(t, err)
+	require.Equal(t, "chunk", chunk.TextDelta)
+	<-started
+
+	recvDone := make(chan error, 1)
+	go func() {
+		for {
+			_, err := stream.Recv()
+			if err != nil {
+				recvDone <- err
+				return
+			}
+		}
+	}()
+
+	closeErrs := make(chan error, 4)
+	for range 4 {
+		go func() { closeErrs <- stream.Close() }()
+	}
+	for range 4 {
+		require.NoError(t, <-closeErrs)
+	}
+
+	select {
+	case err := <-recvDone:
+		require.Error(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Recv did not return after Close")
+	}
+	_, err = stream.Recv()
+	require.ErrorIs(t, err, io.EOF)
+}
+
+func TestWithTimeoutPreservesHTTPClient(t *testing.T) {
+	headerSeen := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headerSeen <- r.Header.Get("X-Test-Transport")
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(server.Close)
+
+	base := server.Client()
+	base.Transport = &headerTransport{base: base.Transport}
+	base.CheckRedirect = func(*http.Request, []*http.Request) error { return nil }
+
+	model, err := openai.New(
+		testConfig(server.URL),
+		openai.WithHTTPClient(base),
+		openai.WithTimeout(3*time.Second),
+	)
+	require.NoError(t, err)
+
+	stream, err := model.Stream(context.Background(), sampleRequest())
+	require.NoError(t, err)
+	_, err = stream.Recv()
+	require.ErrorIs(t, err, io.EOF)
+	require.NoError(t, stream.Close())
+
+	require.Equal(t, "preserved", <-headerSeen)
+	require.Zero(t, base.Timeout)
+}
+
+func TestWithTimeoutAndNilHTTPClient(t *testing.T) {
+	server := httptest.NewServer(sseHandler(t, []string{"data: [DONE]\n\n"}))
+	t.Cleanup(server.Close)
+
+	model, err := openai.New(
+		testConfig(server.URL),
+		openai.WithHTTPClient(nil),
+		openai.WithTimeout(3*time.Second),
+	)
+	require.NoError(t, err)
+
+	stream, err := model.Stream(context.Background(), sampleRequest())
+	require.NoError(t, err)
+	_, err = stream.Recv()
+	require.ErrorIs(t, err, io.EOF)
+	require.NoError(t, stream.Close())
+}
+
+type headerTransport struct {
+	base http.RoundTripper
+}
+
+func (t *headerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	clone.Header.Set("X-Test-Transport", "preserved")
+	return t.base.RoundTrip(clone)
 }

@@ -76,10 +76,23 @@ func New(cfg Config, opts ...Option) (*OpenAI, error) {
 	for _, opt := range opts {
 		opt(&c)
 	}
-	if c.timeout > 0 {
-		c.httpClient = &http.Client{Timeout: c.timeout}
+	if c.httpClient == nil {
+		c.httpClient = &http.Client{}
 	}
+	c.httpClient = withTimeout(c.httpClient, c.timeout)
 	return &OpenAI{cfg: cfg, client: c.httpClient, logger: c.logger}, nil
+}
+
+// withTimeout returns a copy of client with Timeout set, preserving its
+// Transport, CheckRedirect, Jar and other fields without mutating the caller's
+// client.
+func withTimeout(client *http.Client, timeout time.Duration) *http.Client {
+	if timeout <= 0 {
+		return client
+	}
+	clone := *client
+	clone.Timeout = timeout
+	return &clone
 }
 
 // Stream opens a chat completion request and returns an SSE-backed stream.

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	lily "github.com/lynvael/Lily"
 )
@@ -40,6 +41,8 @@ var (
 
 	// userCacheDir is a seam for tests; it mirrors os.UserCacheDir.
 	userCacheDir = os.UserCacheDir
+
+	modelMaterializeMu sync.Mutex
 )
 
 // resolveModelPath follows the documented order: explicit override, environment
@@ -143,8 +146,12 @@ func verifyModelBytes(data []byte) error {
 // materializeEmbeddedModel writes the embedded model to a per-user cache file
 // and returns its path. An existing cache file with the pinned checksum is
 // reused; otherwise the file is written via a temp file and rename and then
-// verified before use.
+// verified before use. Calls are serialized so concurrent callers cannot
+// remove or race each other's cache file.
 func materializeEmbeddedModel() (string, error) {
+	modelMaterializeMu.Lock()
+	defer modelMaterializeMu.Unlock()
+
 	if err := verifyModelBytes(lily.VADModel); err != nil {
 		return "", fmt.Errorf("silero vad: embedded model: %w", err)
 	}
@@ -176,27 +183,38 @@ func materializeEmbeddedModel() (string, error) {
 		return "", fmt.Errorf("silero vad: close embedded model temp file %s: %w", tmpName, err)
 	}
 
-	renameErr := os.Rename(tmpName, path)
-	if renameErr != nil {
-		// Windows cannot rename over an existing file; drop a stale cache file
-		// and retry once. A concurrent writer may have created a valid file.
-		if removeErr := os.Remove(path); removeErr == nil || errors.Is(removeErr, fs.ErrNotExist) {
-			if err := os.Rename(tmpName, path); err == nil {
-				renameErr = nil
-			}
-		}
-	}
-	if renameErr != nil {
-		_ = os.Remove(tmpName)
-		if err := verifyModel(path); err == nil {
-			return path, nil
-		}
-		return "", fmt.Errorf("silero vad: write embedded model to %s: %w", path, renameErr)
+	replaceErr := replaceModelFile(tmpName, path)
+	_ = os.Remove(tmpName)
+	if replaceErr != nil {
+		return "", replaceErr
 	}
 	if err := verifyModel(path); err != nil {
 		return "", fmt.Errorf("silero vad: verify materialized model %s: %w", path, err)
 	}
 	return path, nil
+}
+
+// replaceModelFile moves tmpName to path, reusing a valid cache file if one
+// appeared concurrently. Windows cannot rename over an existing file, so a
+// stale invalid file is removed and the rename is retried once.
+func replaceModelFile(tmpName, path string) error {
+	renameErr := os.Rename(tmpName, path)
+	if renameErr == nil {
+		return nil
+	}
+	if err := verifyModel(path); err == nil {
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("silero vad: replace model cache %s: %w", path, err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		if verifyErr := verifyModel(path); verifyErr == nil {
+			return nil
+		}
+		return fmt.Errorf("silero vad: write embedded model to %s: %w", path, err)
+	}
+	return nil
 }
 
 func cacheModelDir() string {

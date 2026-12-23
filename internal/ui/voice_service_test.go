@@ -239,6 +239,23 @@ func TestVoiceEventSinkEvents(t *testing.T) {
 			json: `{"conversationId":"conv_1","text":"hello"}`,
 		},
 		{
+			name: "voice conversation created",
+			emit: func(sink *ui.VoiceEventSink) {
+				sink.VoiceConversationCreated(voiceapp.VoiceConversationCreatedEvent{
+					ConversationID: "conv_2",
+					Title:          "Fresh topic",
+				})
+			},
+			event: ui.EventConversationCreated,
+			check: func(t *testing.T, data any) {
+				payload, ok := data.(ui.ConversationCreatedPayload)
+				require.True(t, ok)
+				require.Equal(t, "conv_2", payload.ConversationID)
+				require.Equal(t, "Fresh topic", payload.Title)
+			},
+			json: `{"conversationId":"conv_2","title":"Fresh topic"}`,
+		},
+		{
 			name: "voice interruption yield",
 			emit: func(sink *ui.VoiceEventSink) {
 				sink.VoiceInterruption(voiceapp.VoiceInterruptionEvent{
@@ -382,6 +399,7 @@ func TestVoiceEventSinkNilEmitter(t *testing.T) {
 	require.NotPanics(t, func() {
 		sink.VoiceState(voiceapp.VoiceStateEvent{State: domain.VoiceIdle})
 		sink.VoiceTranscript(voiceapp.VoiceTranscriptEvent{Text: "hi"})
+		sink.VoiceConversationCreated(voiceapp.VoiceConversationCreatedEvent{ConversationID: "conv_1"})
 		sink.VoiceInterruption(voiceapp.VoiceInterruptionEvent{Decision: domain.InterruptionYield})
 		sink.VoiceReplyDelta(voiceapp.VoiceReplyDeltaEvent{ConversationID: "conv_1"})
 		sink.VoiceReplyDone(voiceapp.VoiceReplyDoneEvent{ConversationID: "conv_1"})

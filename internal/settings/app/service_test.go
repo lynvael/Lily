@@ -14,7 +14,6 @@ import (
 	"github.com/lynvael/Lily/internal/engines"
 	settingsapp "github.com/lynvael/Lily/internal/settings/app"
 	settingsdomain "github.com/lynvael/Lily/internal/settings/domain"
-	"github.com/lynvael/Lily/internal/settings/ports"
 )
 
 type fakeStore struct {
@@ -62,10 +61,11 @@ func TestServiceGetLoadsOnce(t *testing.T) {
 }
 
 func TestServiceGetPropagatesLoadError(t *testing.T) {
-	store := &fakeStore{loadErr: ports.ErrSettingsNotFound}
+	notFound := errors.New("settings not found")
+	store := &fakeStore{loadErr: notFound}
 	svc := settingsapp.New(store)
 	_, err := svc.Get(context.Background())
-	require.ErrorIs(t, err, ports.ErrSettingsNotFound)
+	require.ErrorIs(t, err, notFound)
 }
 
 func TestServiceUpdateDefaultModel(t *testing.T) {
@@ -290,4 +290,84 @@ func TestServiceSaveError(t *testing.T) {
 	err := svc.UpdateDefaultModel(context.Background(), validProfile())
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "disk full")
+}
+
+func TestServiceSaveErrorPreservesState(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	base := settingsdomain.NewSettings(now)
+	require.NoError(t, base.UpdateBargeIn(false, now))
+
+	tests := []struct {
+		name  string
+		apply func(svc *settingsapp.Service) error
+	}{
+		{
+			name: "update default model",
+			apply: func(svc *settingsapp.Service) error {
+				return svc.UpdateDefaultModel(context.Background(), validProfile())
+			},
+		},
+		{
+			name: "select stt profile",
+			apply: func(svc *settingsapp.Service) error {
+				return svc.SelectSTTProfile(context.Background(), "stt-1")
+			},
+		},
+		{
+			name: "select tts profile",
+			apply: func(svc *settingsapp.Service) error {
+				return svc.SelectTTSProfile(context.Background(), "tts-1")
+			},
+		},
+		{
+			name: "update playback volume",
+			apply: func(svc *settingsapp.Service) error {
+				return svc.UpdatePlaybackVolume(context.Background(), 0.4)
+			},
+		},
+		{
+			name: "update tts voice",
+			apply: func(svc *settingsapp.Service) error {
+				return svc.UpdateTTSVoice(context.Background(), "alloy")
+			},
+		},
+		{
+			name: "update barge in",
+			apply: func(svc *settingsapp.Service) error {
+				return svc.UpdateBargeIn(context.Background(), true)
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &fakeStore{settings: base, saveErr: errors.New("disk full")}
+			svc := settingsapp.New(store)
+
+			err := tc.apply(svc)
+			require.ErrorContains(t, err, "settings: save")
+			require.ErrorContains(t, err, "disk full")
+			require.Equal(t, 1, store.saved)
+
+			got, err := svc.Get(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, base.DefaultModel(), got.DefaultModel())
+			require.Equal(t, base.STTProfile(), got.STTProfile())
+			require.Equal(t, base.TTSProfile(), got.TTSProfile())
+			require.Equal(t, base.PlaybackVolume(), got.PlaybackVolume())
+			require.Equal(t, base.TTSVoice(), got.TTSVoice())
+			require.Equal(t, base.BargeIn(), got.BargeIn())
+			require.True(t, got.UpdatedAt().Equal(now))
+
+			events := got.PullEvents()
+			require.Len(t, events, 1)
+			updated, ok := events[0].(settingsdomain.SettingsUpdated)
+			require.True(t, ok)
+			require.Equal(t, settingsdomain.FieldBargeIn, updated.Field)
+			require.True(t, updated.OccurredAt.Equal(now))
+
+			require.Equal(t, base.DefaultModel(), store.settings.DefaultModel())
+			require.Equal(t, base.PlaybackVolume(), store.settings.PlaybackVolume())
+			require.True(t, store.settings.UpdatedAt().Equal(now))
+		})
+	}
 }

@@ -101,7 +101,10 @@ func (s *ChatService) SendMessage(conversationID string, text string) (string, e
 	}
 	if started.Kind == conversationapp.ReplyFailed {
 		_ = stream.Close()
-		return "", fmt.Errorf("ui: send message: %w", started.Err)
+		if started.Err != nil {
+			return "", fmt.Errorf("ui: send message: %w", started.Err)
+		}
+		return "", fmt.Errorf("ui: send message: %w", errors.New("reply failed"))
 	}
 
 	go s.pump(stream, convID)
@@ -167,7 +170,7 @@ func (s *ChatService) pump(stream conversationapp.ReplyStream, conversationID do
 
 func errorText(err error) string {
 	if err == nil {
-		return ""
+		return "reply failed"
 	}
 	return err.Error()
 }

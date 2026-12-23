@@ -1084,6 +1084,8 @@ func (s *Service) deliverEvent(event any) {
 		s.sink.VoiceState(ev)
 	case VoiceTranscriptEvent:
 		s.sink.VoiceTranscript(ev)
+	case VoiceConversationCreatedEvent:
+		s.sink.VoiceConversationCreated(ev)
 	case VoiceInterruptionEvent:
 		s.sink.VoiceInterruption(ev)
 	case VoiceReplyDeltaEvent:

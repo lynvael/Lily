@@ -54,6 +54,8 @@ func TestStoreLoadMissingFile(t *testing.T) {
 	settings, err := store.Load(context.Background())
 	require.NoError(t, err)
 	require.Empty(t, settings.DefaultModel().LLMProfile)
+	require.Equal(t, convdomain.DefaultGenerationParams(), settings.DefaultModel().Params)
+	require.NoError(t, settings.DefaultModel().Params.Validate())
 	require.Equal(t, 1.0, settings.PlaybackVolume())
 	require.Empty(t, settings.TTSVoice())
 	require.False(t, settings.BargeIn())
@@ -152,7 +154,34 @@ func TestStoreLoadLegacyFileZeroVolumeKept(t *testing.T) {
 	loaded, err := store.Load(context.Background())
 	require.NoError(t, err)
 	require.Empty(t, loaded.DefaultModel().LLMProfile)
+	require.Equal(t, convdomain.DefaultGenerationParams(), loaded.DefaultModel().Params)
+	require.NoError(t, loaded.DefaultModel().Params.Validate())
 	require.Equal(t, 0.0, loaded.PlaybackVolume())
+}
+
+func TestStoreLoadLegacyFileZeroParamsMaterializesDefaults(t *testing.T) {
+	store, path := testStore(t)
+	legacy := map[string]any{
+		"defaultModel": map[string]any{
+			"llmProfile": "",
+			"params": map[string]any{
+				"temperature": 0,
+				"topP":        0,
+				"maxTokens":   0,
+			},
+		},
+		"playbackVolume": 0.5,
+	}
+	data, err := json.Marshal(legacy)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+
+	loaded, err := store.Load(context.Background())
+	require.NoError(t, err)
+	require.Empty(t, loaded.DefaultModel().LLMProfile)
+	require.Equal(t, convdomain.DefaultGenerationParams(), loaded.DefaultModel().Params)
+	require.NoError(t, loaded.DefaultModel().Params.Validate())
+	require.Equal(t, 0.5, loaded.PlaybackVolume())
 }
 
 func TestStoreSaveOverwrites(t *testing.T) {
