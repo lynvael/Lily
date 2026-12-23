@@ -3,6 +3,7 @@ module github.com/lynvael/Lily
 go 1.27.5
 
 require (
+	github.com/gen2brain/malgo v0.11.28
 	github.com/google/uuid v1.6.0
 	github.com/jmoiron/sqlx v1.4.0
 	github.com/knadh/koanf/parsers/dotenv v1.1.3
@@ -13,6 +14,7 @@ require (
 	github.com/pressly/goose/v3 v3.30.2
 	github.com/stretchr/testify v1.12.1
 	github.com/wailsapp/wails/v3 v3.1.0
+	github.com/yalue/onnxruntime_go v1.38.0
 	modernc.org/sqlite v1.64.0
 )
 

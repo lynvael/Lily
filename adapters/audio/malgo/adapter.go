@@ -1,0 +1,413 @@
+//go:build cgo
+
+// Package malgo implements the voice audio ports (AudioInput/AudioOutput) on
+// gen2brain/malgo (miniaudio) using shared-mode float32 interleaved devices.
+package malgo
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"math"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	ma "github.com/gen2brain/malgo"
+
+	"github.com/lynvael/Lily/internal/voice/ports"
+)
+
+const (
+	defaultCaptureSampleRate = 16000
+	defaultCaptureChannels   = 1
+	devicePeriodMilliseconds = 20
+	frameBufferCapacity      = 8
+	playbackBufferSeconds    = 2
+	// maxPlaybackBufferBytes caps the playback queue at 16 MiB (~4.2M float32
+	// samples). The requested 2 seconds are clamped to this ceiling so extreme
+	// formats (e.g. 384 kHz x 64 channels) do not allocate hundreds of MiB.
+	maxPlaybackBufferBytes = 16 << 20
+	// playbackDrainTail covers the device period that remains after the last
+	// samples leave the queue and before miniaudio finishes playing them.
+	playbackDrainTail = 50 * time.Millisecond
+	minSampleRate     = 8000
+	maxSampleRate     = 384000
+	maxChannels       = 64
+)
+
+// playbackQueueCapacity returns the sample capacity for the playback ring
+// buffer: two seconds of audio, clamped to maxPlaybackBufferBytes.
+func playbackQueueCapacity(rate, channels int) int {
+	maxSamples := maxPlaybackBufferBytes / 4
+	samples := rate * channels * playbackBufferSeconds
+	return max(min(samples, maxSamples), 1)
+}
+
+// Adapter opens malgo capture and playback streams. It implements both
+// ports.AudioInput and ports.AudioOutput.
+type Adapter struct{}
+
+var (
+	_ ports.AudioInput  = (*Adapter)(nil)
+	_ ports.AudioOutput = (*Adapter)(nil)
+)
+
+// New returns a stateless adapter; each stream owns its own miniaudio context
+// and device.
+func New() *Adapter { return &Adapter{} }
+
+func resolveCaptureRequest(req ports.CaptureRequest) (rate, channels int, err error) {
+	rate = req.SampleRate
+	if rate == 0 {
+		rate = defaultCaptureSampleRate
+	}
+	channels = req.Channels
+	if channels == 0 {
+		channels = defaultCaptureChannels
+	}
+	if err := validateDeviceFormat(rate, channels); err != nil {
+		return 0, 0, err
+	}
+	return rate, channels, nil
+}
+
+func resolvePlaybackRequest(req ports.PlaybackRequest) (rate, channels int, err error) {
+	if err := validateDeviceFormat(req.SampleRate, req.Channels); err != nil {
+		return 0, 0, err
+	}
+	return req.SampleRate, req.Channels, nil
+}
+
+func validateDeviceFormat(rate, channels int) error {
+	if rate < minSampleRate || rate > maxSampleRate {
+		return fmt.Errorf(
+			"%w: malgo: sample rate %d out of [%d,%d]",
+			ports.ErrInvalidRequest,
+			rate,
+			minSampleRate,
+			maxSampleRate,
+		)
+	}
+	if channels < 1 || channels > maxChannels {
+		return fmt.Errorf(
+			"%w: malgo: channel count %d out of [1,%d]",
+			ports.ErrInvalidRequest,
+			channels,
+			maxChannels,
+		)
+	}
+	return nil
+}
+
+func deviceConfig(deviceType ma.DeviceType, rate, channels int) ma.DeviceConfig {
+	cfg := ma.DefaultDeviceConfig(deviceType)
+	cfg.SampleRate = uint32(rate)
+	cfg.PeriodSizeInMilliseconds = devicePeriodMilliseconds
+	sub := &cfg.Capture
+	if deviceType == ma.Playback {
+		sub = &cfg.Playback
+	}
+	sub.Format = ma.FormatF32
+	sub.Channels = uint32(channels)
+	// Always shared: exclusive mode is never requested so other applications
+	// keep access to the device.
+	sub.ShareMode = ma.Shared
+	return cfg
+}
+
+// OpenCapture opens the default capture device in shared mode at the requested
+// (or native) format. Frames are delivered in AudioFrame.Samples as
+// interleaved float32.
+func (a *Adapter) OpenCapture(ctx context.Context, req ports.CaptureRequest) (ports.CaptureStream, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	rate, channels, err := resolveCaptureRequest(req)
+	if err != nil {
+		return nil, err
+	}
+
+	mctx, err := ma.InitContext(nil, ma.ContextConfig{}, nil)
+	if err != nil {
+		return nil, fmt.Errorf("malgo: init context: %w", err)
+	}
+
+	queue := newFrameQueue(frameBufferCapacity)
+	formatRate := &atomic.Int64{}
+	formatChannels := &atomic.Int64{}
+	formatRate.Store(int64(rate))
+	formatChannels.Store(int64(channels))
+	dataProc := captureDataProc(queue, formatRate, formatChannels)
+
+	dev, err := ma.InitDevice(
+		mctx.Context,
+		deviceConfig(ma.Capture, rate, channels),
+		ma.DeviceCallbacks{Data: dataProc},
+	)
+	if err != nil {
+		_ = mctx.Uninit()
+		mctx.Free()
+		return nil, fmt.Errorf("malgo: init capture device: %w", err)
+	}
+
+	info := ports.CaptureInfo{
+		SampleRate: int(dev.SampleRate()),
+		Channels:   int(dev.CaptureChannels()),
+	}
+	if info.SampleRate <= 0 {
+		info.SampleRate = rate
+	}
+	if info.Channels <= 0 {
+		info.Channels = channels
+	}
+	// Tag callback frames with the negotiated format reported by Info().
+	formatRate.Store(int64(info.SampleRate))
+	formatChannels.Store(int64(info.Channels))
+
+	stream := &captureStream{
+		info:  info,
+		queue: queue,
+		ctx:   mctx,
+		dev:   dev,
+		done:  make(chan struct{}),
+	}
+
+	if err := dev.Start(); err != nil {
+		dev.Uninit()
+		_ = mctx.Uninit()
+		mctx.Free()
+		return nil, fmt.Errorf("malgo: start capture device: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		_ = stream.Close()
+		return nil, err
+	}
+	return stream, nil
+}
+
+func captureDataProc(queue *frameQueue, rate, channels *atomic.Int64) ma.DataProc {
+	return func(_, input []byte, _ uint32) {
+		if len(input) < 4 {
+			return
+		}
+		sampleCount := len(input) / 4
+		samples := make([]float32, sampleCount)
+		for i := range samples {
+			samples[i] = math.Float32frombits(binary.NativeEndian.Uint32(input[i*4:]))
+		}
+		queue.push(ports.AudioFrame{
+			Samples:    samples,
+			SampleRate: int(rate.Load()),
+			Channels:   int(channels.Load()),
+		})
+	}
+}
+
+type captureStream struct {
+	mu     sync.Mutex
+	closed bool
+
+	info  ports.CaptureInfo
+	queue *frameQueue
+	ctx   *ma.AllocatedContext
+	dev   *ma.Device
+	done  chan struct{}
+}
+
+var _ ports.CaptureStream = (*captureStream)(nil)
+
+func (s *captureStream) Info() ports.CaptureInfo { return s.info }
+
+func (s *captureStream) Read(ctx context.Context) (ports.AudioFrame, error) {
+	if err := ctx.Err(); err != nil {
+		return ports.AudioFrame{}, err
+	}
+	select {
+	case <-s.done:
+		return ports.AudioFrame{}, ErrClosed
+	default:
+	}
+	select {
+	case frame := <-s.queue.frames:
+		// Close wins over a concurrently available buffered frame.
+		select {
+		case <-s.done:
+			return ports.AudioFrame{}, ErrClosed
+		default:
+			return frame, nil
+		}
+	case <-s.done:
+		return ports.AudioFrame{}, ErrClosed
+	case <-ctx.Done():
+		return ports.AudioFrame{}, ctx.Err()
+	}
+}
+
+func (s *captureStream) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	s.closed = true
+	close(s.done)
+	if s.queue != nil {
+		s.queue.reset()
+	}
+
+	var errs []error
+	if s.dev != nil {
+		s.dev.Uninit()
+		s.dev = nil
+	}
+	if s.ctx != nil {
+		if err := s.ctx.Uninit(); err != nil {
+			errs = append(errs, fmt.Errorf("malgo: uninit context: %w", err))
+		}
+		s.ctx.Free()
+		s.ctx = nil
+	}
+	return errors.Join(errs...)
+}
+
+// OpenPlayback opens the default playback device in shared mode. Samples are
+// interleaved float32 at the requested format.
+func (a *Adapter) OpenPlayback(ctx context.Context, req ports.PlaybackRequest) (ports.PlaybackStream, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	rate, channels, err := resolvePlaybackRequest(req)
+	if err != nil {
+		return nil, err
+	}
+
+	mctx, err := ma.InitContext(nil, ma.ContextConfig{}, nil)
+	if err != nil {
+		return nil, fmt.Errorf("malgo: init context: %w", err)
+	}
+
+	queue := newSampleQueue(playbackQueueCapacity(rate, channels))
+	var scratch []float32
+
+	callbacks := ma.DeviceCallbacks{
+		Data: func(output, _ []byte, _ uint32) {
+			if len(output) < 4 {
+				return
+			}
+			sampleCount := len(output) / 4
+			if cap(scratch) < sampleCount {
+				scratch = make([]float32, sampleCount)
+			}
+			dst := scratch[:sampleCount]
+			queue.read(dst)
+			for i, sample := range dst {
+				binary.NativeEndian.PutUint32(output[i*4:], math.Float32bits(sample))
+			}
+		},
+	}
+
+	dev, err := ma.InitDevice(mctx.Context, deviceConfig(ma.Playback, rate, channels), callbacks)
+	if err != nil {
+		_ = mctx.Uninit()
+		mctx.Free()
+		return nil, fmt.Errorf("malgo: init playback device: %w", err)
+	}
+
+	stream := &playbackStream{
+		queue: queue,
+		ctx:   mctx,
+		dev:   dev,
+		done:  make(chan struct{}),
+		tail:  playbackDrainTail,
+	}
+
+	if err := dev.Start(); err != nil {
+		dev.Uninit()
+		_ = mctx.Uninit()
+		mctx.Free()
+		return nil, fmt.Errorf("malgo: start playback device: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		_ = stream.Close()
+		return nil, err
+	}
+	return stream, nil
+}
+
+type playbackStream struct {
+	mu     sync.Mutex
+	closed bool
+
+	queue *sampleQueue
+	ctx   *ma.AllocatedContext
+	dev   *ma.Device
+	done  chan struct{}
+	tail  time.Duration
+}
+
+var _ ports.PlaybackStream = (*playbackStream)(nil)
+
+func (s *playbackStream) Write(ctx context.Context, samples []float32) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.queue.write(ctx, samples)
+}
+
+func (s *playbackStream) SetVolume(volume float64) error {
+	if math.IsNaN(volume) || volume < 0 || volume > 1 {
+		return fmt.Errorf("%w: malgo: volume %v out of [0,1]", ports.ErrInvalidRequest, volume)
+	}
+	return s.queue.setVolume(volume)
+}
+
+func (s *playbackStream) Drain(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := s.queue.waitEmpty(ctx); err != nil {
+		return err
+	}
+	if s.tail <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(s.tail)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.done:
+		return ErrClosed
+	}
+}
+
+func (s *playbackStream) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	s.closed = true
+	close(s.done)
+	if s.queue != nil {
+		s.queue.close()
+	}
+
+	var errs []error
+	if s.dev != nil {
+		s.dev.Uninit()
+		s.dev = nil
+	}
+	if s.ctx != nil {
+		if err := s.ctx.Uninit(); err != nil {
+			errs = append(errs, fmt.Errorf("malgo: uninit context: %w", err))
+		}
+		s.ctx.Free()
+		s.ctx = nil
+	}
+	return errors.Join(errs...)
+}
