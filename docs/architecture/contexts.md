@@ -1,47 +1,47 @@
-# Bounded contexts и карта зависимостей
+# Bounded contexts and dependency map
 
-Статус: актуально (согласовано 2026-12-23)
-Дата: 2026-12-23
+Status: up to date (agreed 2026-12-23)
+Date: 2026-12-23
 
-## Контексты
+## Contexts
 
-| Контекст | Пакет | Тип | Ответственность |
+| Context | Package | Type | Responsibility |
 |---|---|---|---|
-| Conversation | `internal/conversation` | Core | Диалоги, сообщения, активная генерация ответа, стрим ответа |
-| Voice | `internal/voice` | Core | Голосовая сессия, сегментация речи, оркестрация STT/диалог/TTS/воспроизведение |
-| Settings | `internal/settings` | Supporting | Профиль модели (системный промпт, sampling), выбор активных профилей движков, сохранение настроек |
-| Integrations | `internal/integrations` | Supporting | Привязки внешних каналов (Discord, OpenCode) к диалогам, маппинг входящих/исходящих сообщений |
-| Engine Registry | `internal/engines` | Generic | Реестр и фабрики движков LLM/STT/TTS, дескрипторы, capabilities, профили движков |
-| Platform | `internal/platform` | Generic | Конфиг (koanf: JSON + `.env`/env), секреты (`SecretResolver`), логирование; не домен |
-| Vision (future) | `internal/vision` | Supporting | Захват экрана/веб-камеры и описание кадра vision-моделью; в MVP отсутствует, см. [features/vision.md](../features/vision.md) |
+| Conversation | `internal/conversation` | Core | Dialogues, messages, active reply generation, reply stream |
+| Voice | `internal/voice` | Core | Voice session, speech segmentation, orchestration of STT/dialogue/TTS/playback |
+| Settings | `internal/settings` | Supporting | Model profile (system prompt, sampling), selection of active engine profiles, saving settings |
+| Integrations | `internal/integrations` | Supporting | Binding external channels (Discord, OpenCode) to dialogues, mapping incoming/outgoing messages |
+| Engine Registry | `internal/engines` | Generic | Registry and factories of LLM/STT/TTS engines, descriptors, capabilities, engine profiles |
+| Platform | `internal/platform` | Generic | Config (koanf: JSON + `.env`/env), secrets (`SecretResolver`), logging; not domain |
+| Vision (future) | `internal/vision` | Supporting | Screen/webcam capture and frame description by a vision model; absent in the MVP, see [features/vision.md](../features/vision.md) |
 
-Драйверы (Wails UI, Discord gateway/voice, OpenCode event subscriber) и исходящие адаптеры (HTTP-провайдеры, ONNX, аудио, SQLite, JSON-файлы) находятся вне контекстов: `internal/ui`, `adapters/...`. Их структура — в [project-structure.md](project-structure.md), схема хранения — в [persistence.md](persistence.md).
+Drivers (Wails UI, Discord gateway/voice, OpenCode event subscriber) and outbound adapters (HTTP providers, ONNX, audio, SQLite, JSON files) live outside the contexts: `internal/ui`, `adapters/...`. Their structure is in [project-structure.md](project-structure.md), the storage schema is in [persistence.md](persistence.md).
 
 ## Ubiquitous language
 
-Термины используются в коде и документах без синонимов.
+Terms are used in code and documents without synonyms.
 
-| Термин | Значение |
+| Term | Meaning |
 |---|---|
-| `Conversation` | Диалог пользователя с ИИ: заголовок, упорядоченная история сообщений, не более одной активной генерации |
-| `Message` | Сообщение диалога с ролью (`user`/`assistant`/`system`), статусом и текстом |
-| `ModelProfile` | Профиль основной модели: ссылка на профиль LLM-движка, системный промпт, `GenerationParams` |
-| `GenerationParams` | Sampling-параметры: temperature, top-p, top-k, max tokens, penalties, stop, seed |
-| `Engine` | Реализация порта (`ChatModel`/`Transcriber`/`Synthesizer`), зарегистрированная под `EngineID` |
-| `EngineProfile` | Сконфигурированный экземпляр движка: `ProfileID`, движок, endpoint, model, secret ref, engine-specific params |
-| `Capabilities` | Заявленные возможности движка (стриминг, языки, голоса, частоты, форматы) |
-| `SpeechSegment` | Фрагмент речи 16 кГц моно, выделенный VAD-сегментатором |
-| `Transcript` | Распознанный текст сегмента |
-| `VoiceSession` | Сессия голосового цикла с состоянием (`idle`/`listening`/`capturing`/`transcribing`/`thinking`/`speaking`) |
-| `ChannelBinding` | Связь внешнего канала (`discord`, `opencode`) с диалогом Lily: `externalRef` — канал/голосовой канал Discord или session ID OpenCode |
+| `Conversation` | A dialogue of the user with AI: title, ordered message history, at most one active generation |
+| `Message` | A dialogue message with a role (`user`/`assistant`/`system`), status, and text |
+| `ModelProfile` | Main model profile: reference to an LLM engine profile, system prompt, `GenerationParams` |
+| `GenerationParams` | Sampling parameters: temperature, top-p, top-k, max tokens, penalties, stop, seed |
+| `Engine` | Implementation of a port (`ChatModel`/`Transcriber`/`Synthesizer`) registered under an `EngineID` |
+| `EngineProfile` | Configured engine instance: `ProfileID`, engine, endpoint, model, secret ref, engine-specific params |
+| `Capabilities` | Declared engine capabilities (streaming, languages, voices, sample rates, formats) |
+| `SpeechSegment` | A speech fragment of 16 kHz mono selected by the VAD segmenter |
+| `Transcript` | Recognized text of a segment |
+| `VoiceSession` | A voice loop session with state (`idle`/`listening`/`capturing`/`transcribing`/`thinking`/`speaking`) |
+| `ChannelBinding` | Link of an external channel (`discord`, `opencode`) to a Lily dialogue: `externalRef` — Discord channel/voice channel or OpenCode session ID |
 
-## Классификация
+## Classification
 
-- **Core**: `conversation`, `voice` — здесь продуктовая ценность и изменчивые правила (генерация, голосовой цикл).
-- **Supporting**: `settings`, `integrations` — нужны продукту, но не являются его отличием; зависят от core-языка. `vision` — future supporting-контекст (в MVP не создаётся).
-- **Generic**: `engines` (механика плагинов/фабрик), `platform` (конфиг/секреты/логи). Реализации конкретных провайдеров, VAD/аудио и хранение — адаптеры, не контексты.
+- **Core**: `conversation`, `voice` — product value and volatile rules live here (generation, voice loop).
+- **Supporting**: `settings`, `integrations` — needed by the product but not its differentiator; they depend on the core language. `vision` — a future supporting context (not created in the MVP).
+- **Generic**: `engines` (plugin/factory mechanics), `platform` (config/secrets/logs). Implementations of specific providers, VAD/audio, and storage are adapters, not contexts.
 
-## Карта зависимостей
+## Dependency map
 
 ```
                  ┌──────────────┐
@@ -57,34 +57,34 @@
 
   integrations ──app API──► conversation
        │
-       └─► engines (ID/типы, через адаптеры)
+       └─► engines (IDs/types, via adapters)
 
-  conversation/voice/settings/integrations ──► engines (только value types: EngineID, ProfileID, EngineType)
-  adapters/* ──► ports потребителя + domain потребителя
-  bootstrap  ──► все контексты, адаптеры, engines, ui (единственная точка склейки)
+  conversation/voice/settings/integrations ──► engines (value types only: EngineID, ProfileID, EngineType)
+  adapters/* ──► consumer ports + consumer domain
+  bootstrap  ──► all contexts, adapters, engines, ui (the single wiring point)
 ```
 
-### Правила импортов
+### Import rules
 
-1. **Domain не знает инфраструктуры.** Пакеты `*/domain` импортируют только stdlib, `internal/engines` (идентификаторы/типы движков) и — для supporting-доменов — core-домены в объёме правила 5 (`settings/domain`, `integrations/domain` → `conversation/domain`). Запрещены `adapters/...`, `platform/...`, `net/http`, БД, Wails, `ui`, любые внешние SDK; core-домены (`conversation/domain`, `voice/domain`) не импортируют supporting-домены и domain других core-контекстов.
-2. **App зависит от своего domain и своих портов.** `*/app` импортирует `*/domain`, `*/ports` (если выделены) и stdlib. Внешние пакеты — только через порты, объявленные потребителем.
-3. **Порты объявляет потребитель.** `conversation/ports` содержит `ChatModel`, `ChatModelFactory`, `ConversationRepository`, `ProfileProvider`; `voice/ports` — `Transcriber`, `TranscriberFactory`, `Synthesizer`, `SynthesizerFactory`, `ActiveAudioProfiles`, `VoiceActivityDetector`, `AudioInput`, `AudioOutput`; `settings/ports` — `SettingsStore`; `integrations/ports` — `ChannelBindingRepository`. Адаптеры импортируют порт и реализуют его: `ConversationRepository` и `ChannelBindingRepository` — SQLite (`adapters/persistence/sqlite`), `SettingsStore` — JSON-файл (`adapters/settings/file`).
-4. **Кросс-контекстные вызовы — только через публичный app API провайдера.** Разрешено: `voice/app` → `conversation/app` (создать диалог, отправить текст, читать `ReplyStream`); `integrations/app` → `conversation/app`; `adapters/*` и `ui` → публичные app-сервисы. Запрещено вызывать чужой repository или манипулировать чужими агрегатами.
-5. **Supporting может ссылаться на core-язык.** `settings/domain` использует `conversation/domain.ModelProfile` и `GenerationParams`; `integrations/domain` использует `conversation/domain.ConversationID`. Обратное (core → supporting) запрещено: `conversation` и `voice` не импортируют `settings` и `integrations`; нужные данные core получает через собственные порты (например, `ProfileProvider`), реализуемые адаптером в composition root.
-6. **Core-контексты не импортируют domain друг друга.** `voice` не импортирует `conversation/domain`; связь идёт через `conversation/app` и ID/стримы, которые он возвращает.
-7. **`engines` — общий язык движков.** Содержит только value types и generic-registry без зависимостей на контексты (см. [engines.md](engines.md)); не импортирует `conversation`, `voice`, адаптеры.
-8. **`bootstrap` — единственное место, где разрешено знать всех.** Только composition root импортирует одновременно контексты, адаптеры, `engines` и `ui`; `init()` для регистрации движков запрещён.
-9. **`ui` и драйверы не содержат бизнес-правил.** Bound-сервисы валидируют форму входа, вызывают app-сервисы и транслируют события UI; адаптеры — только транспорт и маппинг.
-10. **Циклы импортов запрещены.** Если появляется цикл, контракт переносится в порт потребителя, а не в общий пакет.
+1. **Domain knows nothing about infrastructure.** Packages `*/domain` import only the stdlib, `internal/engines` (engine identifiers/types) and — for supporting domains — core domains within the scope of rule 5 (`settings/domain`, `integrations/domain` → `conversation/domain`). Forbidden: `adapters/...`, `platform/...`, `net/http`, DB, Wails, `ui`, any external SDKs; core domains (`conversation/domain`, `voice/domain`) do not import supporting domains or the domains of other core contexts.
+2. **App depends on its own domain and its own ports.** `*/app` imports `*/domain`, `*/ports` (where separated) and the stdlib. External packages only through ports declared by the consumer.
+3. **Ports are declared by the consumer.** `conversation/ports` contains `ChatModel`, `ChatModelFactory`, `ConversationRepository`, `ProfileProvider`; `voice/ports` — `Transcriber`, `TranscriberFactory`, `Synthesizer`, `SynthesizerFactory`, `ActiveAudioProfiles`, `VoiceActivityDetector`, `AudioInput`, `AudioOutput`; `settings/ports` — `SettingsStore`; `integrations/ports` — `ChannelBindingRepository`. Adapters import a port and implement it: `ConversationRepository` and `ChannelBindingRepository` — SQLite (`adapters/persistence/sqlite`), `SettingsStore` — a JSON file (`adapters/settings/file`).
+4. **Cross-context calls go only through the provider's public app API.** Allowed: `voice/app` → `conversation/app` (create a dialogue, send text, read `ReplyStream`); `integrations/app` → `conversation/app`; `adapters/*` and `ui` → public app services. Forbidden: calling another context's repository or manipulating its aggregates.
+5. **Supporting may reference the core language.** `settings/domain` uses `conversation/domain.ModelProfile` and `GenerationParams`; `integrations/domain` uses `conversation/domain.ConversationID`. The reverse (core → supporting) is forbidden: `conversation` and `voice` do not import `settings` and `integrations`; the core gets the data it needs through its own ports (for example, `ProfileProvider`), implemented by an adapter in the composition root.
+6. **Core contexts do not import each other's domain.** `voice` does not import `conversation/domain`; the interaction goes through `conversation/app` and the IDs/streams it returns.
+7. **`engines` is the shared engine language.** It contains only value types and a generic registry with no dependencies on contexts (see [engines.md](engines.md)); it does not import `conversation`, `voice`, or adapters.
+8. **`bootstrap` is the only place allowed to know everyone.** Only the composition root imports contexts, adapters, `engines`, and `ui` at the same time; `init()` for engine registration is forbidden.
+9. **`ui` and drivers contain no business rules.** Bound services validate the input shape, call app services, and translate UI events; adapters are only transport and mapping.
+10. **Import cycles are forbidden.** If a cycle appears, the contract moves into a consumer port, not into a shared package.
 
-## Что где хранится (владение данными)
+## What is stored where (data ownership)
 
-| Данные | Владелец | Комментарий |
+| Data | Owner | Comment |
 |---|---|---|
-| `Conversation`, `Message` | `conversation` | Доступ только через `conversation/app` и `ConversationRepository`; хранение — SQLite ([persistence.md](persistence.md)) |
-| `Settings`, `ModelProfile`, `GenerationParams` | `settings` | `ModelProfile` — VO домена `conversation`, хранится агрегатом `Settings`; персист — JSON-файл (`adapters/settings/file`) |
-| `VoiceSession`, `SpeechSegment`, `Transcript` | `voice` | Аудио не персистится; MVP — ограниченные буферы в памяти, опциональный future-спул в Temp — [audio-pipeline.md](audio-pipeline.md) |
-| `ChannelBinding` | `integrations` | Привязка внешнего канала к `ConversationID`; хранение — SQLite ([persistence.md](persistence.md)) |
-| `EngineProfile` | `engines` (конфиг) | Конфигурационные данные (koanf), не агрегат; валидируется при сборке движка |
+| `Conversation`, `Message` | `conversation` | Access only through `conversation/app` and `ConversationRepository`; storage — SQLite ([persistence.md](persistence.md)) |
+| `Settings`, `ModelProfile`, `GenerationParams` | `settings` | `ModelProfile` is a VO of the `conversation` domain, persisted by the `Settings` aggregate; persistence — a JSON file (`adapters/settings/file`) |
+| `VoiceSession`, `SpeechSegment`, `Transcript` | `voice` | Audio is not persisted; the MVP uses bounded in-memory buffers, an optional future spool in Temp — [audio-pipeline.md](audio-pipeline.md) |
+| `ChannelBinding` | `integrations` | Binding of an external channel to a `ConversationID`; storage — SQLite ([persistence.md](persistence.md)) |
+| `EngineProfile` | `engines` (config) | Configuration data (koanf), not an aggregate; validated when the engine is built |
 
-См. [domain-model.md](domain-model.md), [ports.md](ports.md) и решение [0002](../decisions/0002-modular-monolith-ddd.md).
+See [domain-model.md](domain-model.md), [ports.md](ports.md) and decision [0002](../decisions/0002-modular-monolith-ddd.md).

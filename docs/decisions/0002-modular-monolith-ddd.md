@@ -1,23 +1,23 @@
-# ADR-0002: Модульный монолит с DDD-границами
+# ADR-0002: Modular Monolith with DDD Boundaries
 
-Статус: Принято (2026-12-23)
-Дата: 2026-12-23
+Status: Accepted (2026-12-23)
+Date: 2026-12-23
 
-## Контекст
+## Context
 
-Небольшая команда, один продукт, несколько источников/потребителей (UI, голос, OpenCode, Discord) и сменные движки STT/TTS/LLM. Нужны границы, которые переживут рост, но без операционной цены микросервисов, брокеров и распределённых транзакций. Домен пока умещается в один процесс; инварианты диалога и голосовой сессии локальны.
+A small team, one product, several sources/consumers (UI, voice, OpenCode, Discord) and swappable STT/TTS/LLM engines. Boundaries are needed that will survive growth, but without the operational cost of microservices, brokers and distributed transactions. The domain currently fits in one process; dialogue and voice session invariants are local.
 
-## Решение
+## Decision
 
-Модульный монолит: bounded contexts `conversation` (core), `voice` (core), `settings` (supporting), `integrations` (supporting) + generic `engines`/`platform`. Внутри контекста — слои `domain` / `app` / `ports`; адаптеры и драйверы вынесены в `adapters/`, `internal/ui`. Зависимости направлены внутрь: domain не знает инфраструктуры, порты объявляет потребитель, кросс-контекстные вызовы — только через app API провайдера. Правила импортов и карта зависимостей — в [contexts.md](../architecture/contexts.md).
+Modular monolith: bounded contexts `conversation` (core), `voice` (core), `settings` (supporting), `integrations` (supporting) + generic `engines`/`platform`. Inside a context — layers `domain` / `app` / `ports`; adapters and drivers are moved out to `adapters/`, `internal/ui`. Dependencies point inward: the domain knows nothing about infrastructure, the consumer declares ports, cross-context calls go only through the provider's app API. Import rules and the dependency map — in [contexts.md](../architecture/contexts.md).
 
-Альтернативы: слоёный CRUD/транзакционные скрипты (проще, но хуже держит инварианты голосового цикла и смену движков); микросервисы (нет необходимости в независимом деплое/масштабировании, высокая цена для команды); событийная шина (избыточна для MVP — события агрегатов обрабатываются в процессе).
+Alternatives: layered CRUD/transaction scripts (simpler, but holds voice loop invariants and engine swapping worse); microservices (no need for independent deployment/scaling, high cost for the team); event bus (excessive for the MVP — aggregate events are processed in-process).
 
-## Последствия
+## Consequences
 
-- Проще: один бинарник/deploy, локальные тесты, явные границы, возможность позже вынести контекст в отдельный процесс за портом.
-- Сложнее: дисциплина импортов (проверяется линтером/ревью), маппинг DTO на границах контекстов, риск «протечки» типов при невнимательности.
-- Доменные события в MVP — in-process факты агрегатов, без брокера и outbox; персистенция — за портами репозиториев: история и привязки сразу в SQLite (`adapters/persistence/sqlite`, миграции goose; [persistence.md](../architecture/persistence.md)), настройки — JSON-файл (`adapters/settings/file`); аудио не персистится.
-- Голос и интеграции не должны превращаться в core-зависимости: core общается с внешним миром через порты.
+- Simpler: one binary/deploy, local tests, explicit boundaries, the ability to later move a context to a separate process behind a port.
+- More complex: import discipline (enforced by linter/review), DTO mapping at context boundaries, the risk of type "leaks" when careless.
+- Domain events in the MVP are in-process aggregate facts, without a broker and outbox; persistence is behind repository ports: history and bindings directly in SQLite (`adapters/persistence/sqlite`, goose migrations; [persistence.md](../architecture/persistence.md)), settings — a JSON file (`adapters/settings/file`); audio is not persisted.
+- Voice and integrations must not become core dependencies: core communicates with the outside world through ports.
 
-См. [domain-model.md](../architecture/domain-model.md), [ports.md](../architecture/ports.md).
+See [domain-model.md](../architecture/domain-model.md), [ports.md](../architecture/ports.md).

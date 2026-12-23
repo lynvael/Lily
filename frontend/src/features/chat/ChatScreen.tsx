@@ -20,7 +20,7 @@ function StreamingIndicator() {
             />
           ))}
         </span>
-        Lily печатает…
+        Lily is typing…
       </span>
       <Button
         variant="outline"
@@ -28,7 +28,7 @@ function StreamingIndicator() {
         onClick={() => void cancelGeneration()}
         disabled={cancelling}
       >
-        {cancelling ? "Останавливаю…" : "Остановить"}
+        {cancelling ? "Stopping…" : "Stop"}
       </Button>
     </div>
   );
@@ -45,7 +45,7 @@ export function ChatScreen() {
     <div className="flex h-full flex-col">
       <header className="flex items-center justify-between gap-4 border-b px-6 py-3">
         <h1 className="truncate text-base font-semibold">
-          {activeTitle ?? "Чат"}
+          {activeTitle ?? "Chat"}
         </h1>
         {streaming && <StreamingIndicator />}
       </header>

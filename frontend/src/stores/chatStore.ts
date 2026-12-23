@@ -10,13 +10,13 @@ import { errorMessage } from "../lib/utils";
 interface ChatState {
   conversations: ConversationSummary[];
   activeConversationId: string | null;
-  /** Сообщения активного диалога (system-сообщения в ленту не попадают). */
+  /** Messages of the active conversation (system messages are not shown). */
   messages: Message[];
   loadingList: boolean;
   loadingMessages: boolean;
   sending: boolean;
   cancelling: boolean;
-  /** ID ассистент-сообщения, которое сейчас стримится (null — стрима нет). */
+  /** ID of the assistant message currently streaming (null — no stream). */
   streamingMessageId: string | null;
   error: string | null;
 
@@ -63,7 +63,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     set({ activeConversationId: id, loadingMessages: true, streamingMessageId: null, error: null });
     try {
       const conversation = await getBackend().getConversation(id);
-      // Пользователь мог переключиться, пока шёл запрос.
+      // The user could have switched while the request was in flight.
       if (get().activeConversationId !== id) {
         return;
       }
@@ -81,7 +81,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
 
   createConversation: async () => {
     try {
-      const conversation = await getBackend().createConversation("Новый диалог");
+      const conversation = await getBackend().createConversation("New conversation");
       set((state) => ({
         conversations: [
           {
@@ -141,7 +141,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       set({ sending: false });
       void get().loadConversations();
     } catch (error) {
-      // Сообщение не сохранено на бэкенде — убираем оптимистичную копию.
+      // The message was not stored by the backend — drop the optimistic copy.
       set((state) => ({
         sending: false,
         messages: state.messages.filter((message) => message.id !== tempId),
@@ -157,7 +157,7 @@ export const useChatStore = create<ChatState>()((set, get) => ({
     }
     set({ cancelling: true });
     try {
-      // Терминальное состояние UI дождётся события reply.cancelled, не своего предположения.
+      // The terminal UI state waits for reply.cancelled instead of assuming it.
       await getBackend().cancelGeneration(activeConversationId);
     } catch (error) {
       set({ error: errorMessage(error) });
@@ -171,8 +171,8 @@ export const useChatStore = create<ChatState>()((set, get) => ({
       return;
     }
 
-    // При сбое стрима до первого события messageId может быть пустым —
-    // тогда показываем ошибку, не трогая ленту.
+    // If the stream fails before the first event, messageId may be empty —
+    // then show the error without touching the thread.
     if (!event.messageId) {
       set({
         streamingMessageId: null,

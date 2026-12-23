@@ -1,9 +1,9 @@
 import type { GenerationParams, UpdateParams } from "../../lib/backend";
 
 /**
- * Черновик формы параметров генерации: значения строками.
- * Пустая строка = «не задано» (в запросе — null, применяется дефолт бэкенда);
- * 0 — явное значение, показывается в поле.
+ * Generation params form draft: values are strings.
+ * An empty string means "not set" (sent as null, backend default applies);
+ * 0 is an explicit value and is shown in the field.
  */
 export interface ParamsDraft {
   temperature: string;
@@ -13,7 +13,7 @@ export interface ParamsDraft {
   presencePenalty: string;
   frequencyPenalty: string;
   seed: string;
-  /** Останов-последовательности через запятую. */
+  /** Stop sequences, comma-separated. */
   stop: string;
 }
 
@@ -23,36 +23,36 @@ interface FieldSpec {
   key: ParamsFieldKey;
   label: string;
   hint: string;
-  /** Включительно; значение должно быть ≥ min. */
+  /** Inclusive; the value must be ≥ min. */
   min?: number;
-  /** Включительно; значение должно быть ≤ max. */
+  /** Inclusive; the value must be ≤ max. */
   max?: number;
-  /** Строго больше: 0 недопустим (например, topP ∈ (0, 1]). */
+  /** Strictly greater: 0 is not allowed (e.g. topP ∈ (0, 1]). */
   exclusiveMin?: number;
   integer?: boolean;
 }
 
-// Диапазоны — из internal/conversation/domain/params.go (Validate()).
+// Ranges mirror internal/conversation/domain/params.go (Validate()).
 export const PARAM_FIELDS: FieldSpec[] = [
-  { key: "temperature", label: "Temperature", hint: "0 — точно, 2 — разнообразно", min: 0, max: 2 },
-  { key: "topP", label: "Top P", hint: "Вероятностная масса токенов", exclusiveMin: 0, max: 1 },
-  { key: "topK", label: "Top K", hint: "0 — не ограничивать", min: 0, integer: true },
-  { key: "maxTokens", label: "Max tokens", hint: "Лимит длины ответа", min: 1, integer: true },
+  { key: "temperature", label: "Temperature", hint: "0 — precise, 2 — creative", min: 0, max: 2 },
+  { key: "topP", label: "Top P", hint: "Probability mass of tokens", exclusiveMin: 0, max: 1 },
+  { key: "topK", label: "Top K", hint: "0 — no limit", min: 0, integer: true },
+  { key: "maxTokens", label: "Max tokens", hint: "Reply length limit", min: 1, integer: true },
   {
     key: "presencePenalty",
     label: "Presence penalty",
-    hint: "Штраф за уже затронутые темы",
+    hint: "Penalty for topics already mentioned",
     min: -2,
     max: 2,
   },
   {
     key: "frequencyPenalty",
     label: "Frequency penalty",
-    hint: "Штраф за частые повторения",
+    hint: "Penalty for frequent repetitions",
     min: -2,
     max: 2,
   },
-  { key: "seed", label: "Seed", hint: "Воспроизводимость ответа", integer: true },
+  { key: "seed", label: "Seed", hint: "Reproducible replies", integer: true },
 ];
 
 export function emptyParamsDraft(): ParamsDraft {
@@ -68,7 +68,7 @@ export function emptyParamsDraft(): ParamsDraft {
   };
 }
 
-/** Значения из GetSettings материализованы — показываем как есть (0 → «0»). */
+/** Values from GetSettings are materialized — show them as is (0 → "0"). */
 export function draftFromParams(params: GenerationParams): ParamsDraft {
   return {
     temperature: String(params.temperature),
@@ -82,37 +82,37 @@ export function draftFromParams(params: GenerationParams): ParamsDraft {
   };
 }
 
-/** Пустое поле → null (валидно); явный 0 для topP/maxTokens отклоняется. */
+/** Empty field → null (valid); an explicit 0 for topP/maxTokens is rejected. */
 export function validateParamsField(field: FieldSpec, raw: string): string | null {
   if (raw.trim() === "") {
     return null;
   }
   const value = Number(raw);
   if (!Number.isFinite(value)) {
-    return "Введите число";
+    return "Enter a number";
   }
   if (field.integer) {
     if (!Number.isInteger(value)) {
-      return "Нужно целое число";
+      return "Whole number required";
     }
-    // Go-домен хранит целые в int/int64; дальше 2^53−1 JS теряет точность.
+    // Go domain stores integers in int/int64; beyond 2^53−1 JS loses precision.
     if (!Number.isSafeInteger(value)) {
-      return "Слишком большое число";
+      return "Number is too large";
     }
   }
   if (field.exclusiveMin !== undefined && value <= field.exclusiveMin) {
-    return `Значение должно быть больше ${field.exclusiveMin}`;
+    return `Value must be greater than ${field.exclusiveMin}`;
   }
   if (field.min !== undefined && value < field.min) {
-    return `Минимум ${field.min}`;
+    return `Minimum ${field.min}`;
   }
   if (field.max !== undefined && value > field.max) {
-    return `Максимум ${field.max}`;
+    return `Maximum ${field.max}`;
   }
   return null;
 }
 
-/** domain.maxStopSequences — не более 4 строк. */
+/** domain.maxStopSequences — at most 4 strings. */
 export const MAX_STOP_SEQUENCES = 4;
 
 export function validateStop(raw: string): string | null {
@@ -121,7 +121,7 @@ export function validateStop(raw: string): string | null {
     .map((item) => item.trim())
     .filter((item) => item !== "");
   if (items.length > MAX_STOP_SEQUENCES) {
-    return `Не более ${MAX_STOP_SEQUENCES} последовательностей`;
+    return `At most ${MAX_STOP_SEQUENCES} sequences`;
   }
   return null;
 }

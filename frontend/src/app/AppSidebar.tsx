@@ -5,8 +5,8 @@ import { ThemeToggle } from "../components/common/ThemeToggle";
 import { cn } from "cn";
 
 const NAV_ITEMS: { screen: Screen; label: string; icon: typeof MessageSquareText }[] = [
-  { screen: "chat", label: "Чат", icon: MessageSquareText },
-  { screen: "settings", label: "Настройки", icon: Settings },
+  { screen: "chat", label: "Chat", icon: MessageSquareText },
+  { screen: "settings", label: "Settings", icon: Settings },
 ];
 
 export function AppSidebar() {
@@ -23,7 +23,7 @@ export function AppSidebar() {
         <ThemeToggle />
       </div>
 
-      <nav aria-label="Основная навигация" className="flex flex-col gap-1 px-3 py-2">
+      <nav aria-label="Main navigation" className="flex flex-col gap-1 px-3 py-2">
         {NAV_ITEMS.map(({ screen: target, label, icon: Icon }) => (
           <button
             key={target}

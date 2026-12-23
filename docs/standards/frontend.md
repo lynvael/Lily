@@ -1,179 +1,180 @@
-# Фронтенд
+# Frontend
 
-Статус: актуально (согласовано 2026-12-23)
-Дата: 2026-12-23
+Status: up to date (agreed 2026-12-23)
+Date: 2026-12-23
 
-Решение владельца: **TypeScript + React**; состояние — **Zustand**, компоненты — **shadcn/ui**,
-стили — **Tailwind CSS**. Фронтенд — представление и локальный UI-state; бизнес-логика, данные
-и секреты — на Go. Контракт с бэкендом: сгенерированные Wails bindings + события; физическая
-структура и точки сборки — [project-structure.md](../architecture/project-structure.md).
+Owner decision: **TypeScript + React**; state — **Zustand**, components — **shadcn/ui**,
+styles — **Tailwind CSS**. The frontend is presentation and local UI state; business logic, data
+and secrets live in Go. The contract with the backend: generated Wails bindings + events; the physical
+structure and build entry points — [project-structure.md](../architecture/project-structure.md).
 
-Версии проверены 2026-12-23: npm-пакеты — через `https://registry.npmjs.org/<pkg>/latest`,
-шаблон Wails — по исходникам тега `v3.1.0` (<https://github.com/wailsapp/wails/tree/v3.1.0>).
+Versions checked 2026-12-23: npm packages — via `https://registry.npmjs.org/<pkg>/latest`,
+the Wails template — from the sources of tag `v3.1.0` (<https://github.com/wailsapp/wails/tree/v3.1.0>).
 
-## Стек и версии
+## Stack and versions
 
-| Пакет | Версия | Примечание |
+| Package | Version | Note |
 |---|---|---|
-| Node.js | 26 (установлен) | покрывает engines всех пакетов ниже (vite `>=22.12`, eslint `>=24`, vitest `>=26`) |
-| npm | из поставки Node | менеджер пакетов: дефолт без доп. настройки, `PACKAGE_MANAGER` в Taskfile Wails уже `npm`; bun/pnpm без необходимости не вводим; `package-lock.json` коммитим |
-| React / react-dom | 19.3.1 (latest) | шаблон Wails пинит `^18.2.0` — поднимаем до 19 (решение): shadcn/ui и Zustand 5 поддерживают React 19; типы — `@types/react` 19.3.4 |
-| TypeScript | мажор 5.x (шаблон Wails: `^5.2.2`) | latest в registry — 7.1.2 (нативный компилятор); старт с мажора шаблона, точную версию зафиксировать при скаффолде; переход на 7.x — после проверки совместимости с тулчейном |
-| Vite, @vitejs/plugin-react | 8.4.5, 6.4.0 (latest) | шаблон: `vite ^8.2.4`, `plugin-react ^6.0.0` |
-| Tailwind CSS, @tailwindcss/vite | 4.3.5, 4.3.5 (latest) | v4: CSS-first (`@import "tailwindcss"`, `@theme`), `tailwind.config.*` не нужен; плагин Vite вместо PostCSS-цепочки |
-| shadcn (CLI) | 4.24.1 (latest) | `npx shadcn@latest init` / `add`; компоненты копируются в `src/components/ui` и коммитятся; совместим с Tailwind v4 |
-| Zustand | 5.1.1 (latest) | сторы по фичам, без провайдер-обёрток |
-| @wailsio/runtime | 3.1.0 | пинится генератором в lockstep с CLI Wails (v3.1.0 — [libraries.md](libraries.md)) |
+| Node.js | 26 (installed) | covers the engines of all packages below (vite `>=22.12`, eslint `>=24`, vitest `>=26`) |
+| npm | bundled with Node | package manager: the default, no extra setup, `PACKAGE_MANAGER` in the Wails Taskfile is already `npm`; we do not bring in bun/pnpm without a need; `package-lock.json` is committed |
+| React / react-dom | 19.3.1 (latest) | the Wails template pins `^18.2.0` — we bump to 19 (decision): shadcn/ui and Zustand 5 support React 19; types — `@types/react` 19.3.4 |
+| TypeScript | major 5.x (Wails template: `^5.2.2`) | latest in the registry — 7.1.2 (native compiler); start with the template's major, pin the exact version at scaffold time; moving to 7.x — after checking toolchain compatibility |
+| Vite, @vitejs/plugin-react | 8.4.5, 6.4.0 (latest) | template: `vite ^8.2.4`, `plugin-react ^6.0.0` |
+| Tailwind CSS, @tailwindcss/vite | 4.3.5, 4.3.5 (latest) | v4: CSS-first (`@import "tailwindcss"`, `@theme`), `tailwind.config.*` not needed; a Vite plugin instead of the PostCSS chain |
+| shadcn (CLI) | 4.24.1 (latest) | `npx shadcn@latest init` / `add`; components are copied into `src/components/ui` and committed; compatible with Tailwind v4 |
+| Zustand | 5.1.1 (latest) | per-feature stores, without provider wrappers |
+| @wailsio/runtime | 3.1.0 | pinned by the generator in lockstep with the Wails CLI (v3.1.0 — [libraries.md](libraries.md)) |
 | ESLint | 10.17.0 (latest) | flat config (`eslint.config.js`) |
-| Vitest | 5.1.2 (latest, опционально) | только чистая логика сторов/утилит |
+| Vitest | 5.1.2 (latest, optional) | pure store/util logic only |
 
-## Wails v3: шаблон и сборка
+## Wails v3: template and build
 
-- Скаффолд — `wails3 init -t react`: в v3.1.0 TypeScript-шаблон называется `react`
-  («React + Vite (TypeScript)»); `react-ts` принимается как легаси-суффикс, JS-вариант — `react-js`.
-- Шаблон создаёт `frontend/` (`index.html`, `src/`, `vite.config.ts`, `tsconfig.json`) и Taskfile
-  в корне; `vite.config.ts` подключает плагин `wails("./bindings")` из `@wailsio/runtime/plugins/vite`.
-- `wails3 dev` / `wails3 build` собирают фронтенд и генерируют bindings в
-  `frontend/bindings/github.com/lynvael/Lily/internal/ui/...`: JS-модули с JSDoc
-  (`chatservice.js`, `settingsservice.js`, `models.js`, `events/index.js`). Сгенерированное
-  не редактируем и не коммитим (`.gitignore`); в CI/сборке генерируется на месте.
-- `frontend/dist` (результат `vite build`) встраивается в бинарник через `embed.FS` в корневом
-  `assets.go` (`package lily`, `//go:embed all:frontend/dist`) либо раздаётся Wails server build
-  (server-режим). `frontend/dist/.gitkeep` — placeholder для embed на чистом клоне: `.gitignore`
-  игнорирует `frontend/dist/*`, кроме `.gitkeep`; Vite пересоздаёт `dist` при сборке.
-- Продакшн-сборка фронта: `tsc && vite build --mode production` (скрипты шаблона); dev-порт
-  задаёт Wails (`WAILS_VITE_PORT`, дефолт 9245, `strictPort`).
+- Scaffold — `wails3 init -t react`: in v3.1.0 the TypeScript template is called `react`
+  ("React + Vite (TypeScript)"); `react-ts` is accepted as a legacy suffix, the JS variant — `react-js`.
+- The template creates `frontend/` (`index.html`, `src/`, `vite.config.ts`, `tsconfig.json`) and a Taskfile
+  in the root; `vite.config.ts` wires the `wails("./bindings")` plugin from `@wailsio/runtime/plugins/vite`.
+- `wails3 dev` / `wails3 build` build the frontend and generate bindings into
+  `frontend/bindings/github.com/lynvael/Lily/internal/ui/...`: JS modules with JSDoc
+  (`chatservice.js`, `settingsservice.js`, `models.js`, `events/index.js`). We do not edit or commit
+  generated code (`.gitignore`); in CI/builds it is generated in place.
+- `frontend/dist` (the `vite build` output) is embedded into the binary via `embed.FS` in the root
+  `assets.go` (`package lily`, `//go:embed all:frontend/dist`) or served by the Wails server build
+  (server mode). `frontend/dist/.gitkeep` is a placeholder for embed on a clean clone: `.gitignore`
+  ignores `frontend/dist/*` except `.gitkeep`; Vite recreates `dist` on build.
+- Production frontend build: `tsc && vite build --mode production` (template scripts); the dev port
+  is set by Wails (`WAILS_VITE_PORT`, default 9245, `strictPort`).
 
-## Структура `frontend/`
+## `frontend/` structure
 
 ```
 frontend/
 ├── src/
-│   ├── app/                  # входная точка, компоновка/маршрутизация экранов
+│   ├── app/                  # entry point, screen composition/routing
 │   ├── components/
-│   │   ├── ui/               # примитивы shadcn/ui (копируются CLI, коммитятся)
-│   │   └── common/           # общие презентационные компоненты
+│   │   ├── ui/               # shadcn/ui primitives (copied by CLI, committed)
+│   │   └── common/           # shared presentational components
 │   ├── features/
-│   │   ├── chat/             # чат: сообщения, ввод, отмена генерации
-│   │   ├── voice/            # голос: кнопка микрофона, индикатор состояния
-│   │   ├── settings/         # профиль модели, sampling, промпт, устройства
-│   │   └── integrations/     # OpenCode/Discord: подключение, привязки, статус
+│   │   ├── chat/             # chat: messages, input, cancelling generation
+│   │   ├── voice/            # voice: microphone button, state indicator
+│   │   ├── settings/         # model profile, sampling, prompt, devices
+│   │   └── integrations/     # OpenCode/Discord: connection, bindings, status
 │   ├── stores/               # Zustand: chatStore, voiceStore, settingsStore, integrationStore
 │   ├── lib/
-│   │   └── wails/            # типизированные обёртки над bindings и событиями
-│   ├── hooks/                # общие хуки (подписки на события и т.п.)
-│   └── styles/               # точка входа Tailwind (globals.css), токены темы
-├── bindings/                 # генерируется wails3; не редактировать, не коммитить
-├── dist/                     # билд Vite; встраивается в бинарник
+│   │   └── wails/            # typed wrappers over bindings and events
+│   ├── hooks/                # shared hooks (event subscriptions, etc.)
+│   └── styles/               # Tailwind entry point (globals.css), theme tokens
+├── bindings/                 # generated by wails3; do not edit, do not commit
+├── dist/                     # Vite build; embedded into the binary
 ├── index.html
 ├── vite.config.ts
 └── tsconfig.json
 ```
 
-Фактически в первом срезе реализованы `features/chat`, `features/settings`, `stores/chatStore|settingsStore|uiStore`, `lib/backend.ts|wailsBackend.ts|mockBackend.ts`; `features/voice`, `features/integrations`, `stores/voiceStore` — план.
+In practice, the first slice implements `features/chat`, `features/settings`, `stores/chatStore|settingsStore|uiStore`, `lib/backend.ts|wailsBackend.ts|mockBackend.ts`; `features/voice`, `features/integrations`, `stores/voiceStore` are planned.
 
-Правила:
+Rules:
 
-- Направление импортов: `app` → `features` → `components` → `components/ui`; `stores` и `lib`
-  не зависят от `features`/`components`.
-- Bindings генерируются как JS-модули с JSDoc и не коммитятся, поэтому TS-типы DTO сейчас
-  зеркалятся вручную в `src/lib/backend.ts` (сверено с `internal/ui/dto.go`), а сервисные модули
-  подключаются динамически через `import.meta.glob` в `src/lib/wailsBackend.ts` по маскам
-  `../../bindings/**/chatservice.js` и `../../bindings/**/settingsservice.js` — без
-  сгенерированных bindings проект компилируется. События подписываются через `Events.On` из
+- Import direction: `app` → `features` → `components` → `components/ui`; `stores` and `lib`
+  do not depend on `features`/`components`.
+- Bindings are generated as JS modules with JSDoc and are not committed, so TS DTO types are currently
+  mirrored manually in `src/lib/backend.ts` (checked against `internal/ui/dto.go`), and service modules
+  are connected dynamically via `import.meta.glob` in `src/lib/wailsBackend.ts` using the masks
+  `../../bindings/**/chatservice.js` and `../../bindings/**/settingsservice.js` — without
+  generated bindings the project still compiles. Events are subscribed via `Events.On` from
   `@wailsio/runtime`.
-- Выбор бэкенда — `getBackend()` в `src/lib/backend.ts`: `VITE_BACKEND=mock` → in-memory мок
-  (`mockBackend.ts`, разработка в браузере без Go); `VITE_BACKEND=wails` без bindings → ошибка с
-  подсказкой `wails3 generate bindings`; иначе Wails-бэкенд при наличии bindings, иначе мок.
-- Стор — срез состояния фичи (селекторы, без бизнес-правил); настройки персистятся только
-  через Go (`SettingsService`), не в localStorage.
-- `components/ui` — только примитивы shadcn; кастомные компоненты — в `components/common`
-  или внутри фичи.
+- Backend selection — `getBackend()` in `src/lib/backend.ts`: `VITE_BACKEND=mock` → an in-memory mock
+  (`mockBackend.ts`, browser development without Go); `VITE_BACKEND=wails` without bindings → an error with
+  the hint `wails3 generate bindings`; otherwise the Wails backend if bindings are present, else the mock.
+- A store is a slice of feature state (selectors, no business rules); settings are persisted only
+  through Go (`SettingsService`), not in localStorage.
+- `components/ui` — shadcn primitives only; custom components go in `components/common`
+  or inside a feature.
 
-## Контракт с Go
+## Contract with Go
 
-Bound-сервисы в `internal/ui` (тонкий presentation-адаптер — [project-structure.md](../architecture/project-structure.md)):
+Bound services in `internal/ui` (a thin presentation adapter — [project-structure.md](../architecture/project-structure.md)):
 
-| Сервис | UI-сценарии |
+| Service | UI scenarios |
 |---|---|
-| `ChatService` (есть) | отправка сообщения, потоковый ответ, отмена генерации, история диалога |
-| `SettingsService` (есть) | профиль основной модели (системный промпт, sampling), профили STT/TTS, сохранение настроек |
-| `VoiceService` (план) | вкл/выкл микрофона, состояние голосовой сессии, устройства/громкость |
-| `IntegrationService` (план) | подключение OpenCode/Discord, привязки каналов, статус |
+| `ChatService` (exists) | sending a message, streamed reply, cancelling generation, conversation history |
+| `SettingsService` (exists) | main model profile (system prompt, sampling), STT/TTS profiles, saving settings |
+| `VoiceService` (planned) | microphone on/off, voice session state, devices/volume |
+| `IntegrationService` (planned) | OpenCode/Discord connection, channel bindings, status |
 
-- Методы принимают примитивы/DTO и возвращают DTO/ошибки; доменные типы наружу не выставляются
-  (контракты — [ports.md](../architecture/ports.md)).
-- Потоковые ответы — через Wails events: `reply.delta`, `reply.done`, `reply.failed`,
-  `reply.cancelled`. Payload-поля — camelCase из JSON-тегов `internal/ui/dto.go`:
-  `conversationId`, `messageId`, плюс `delta` / `text` / `error`; `SendMessage(conversationID, text)`
-  сразу возвращает `messageId` assistant-сообщения, дальнейшие чанки и терминальное состояние —
-  событиями. Состояние голосовой сессии — `voice.state` (план). В UI — обёртка `src/lib/wailsBackend.ts`
-  и `Events.On` из `@wailsio/runtime` с отпиской в `useEffect`.
-- `SettingsService`: `GetSettings()` возвращает `defaultModel { llmProfileId, systemPrompt, params }`,
-  `sttProfile`, `ttsProfile`, `llmProfiles [{ id, model, endpoint }]` (без секретов);
-  `UpdateDefaultModel(args)` возвращает `void` (`Promise<void>`) — UI перечитывает `GetSettings()`
-  после сохранения, потому что бэкенд нормализует/мёржит `params` (null/omitted поля → дефолты
-  бэкенда); пустой `sttProfile`/`ttsProfile` означает «профиль не выбран». Также есть
-  `SelectSTTProfile(id)` и `SelectTTSProfile(id)`.
-- Отмена — вызов bound-метода (`CancelGeneration`, `Stop`), не локальная эмуляция; UI
-  отражает терминальное событие, а не собственное предположение.
-- В server-режиме голос недоступен (нет аудио-адаптеров): голосовые контролы скрываются или
-  блокируются по состоянию бэкенда, а не по флагу сборки фронта.
+- Methods take primitives/DTOs and return DTOs/errors; domain types are not exposed outward
+  (contracts — [ports.md](../architecture/ports.md)).
+- Streamed replies — via Wails events: `reply.delta`, `reply.done`, `reply.failed`,
+  `reply.cancelled`. Payload fields — camelCase from the JSON tags of `internal/ui/dto.go`:
+  `conversationId`, `messageId`, plus `delta` / `text` / `error`; `SendMessage(conversationID, text)`
+  immediately returns the `messageId` of the assistant message, and further chunks and the terminal state come
+  as events. Voice session state — `voice.state` (planned). In the UI — the `src/lib/wailsBackend.ts` wrapper
+  and `Events.On` from `@wailsio/runtime` with unsubscribe in `useEffect`.
+- `SettingsService`: `GetSettings()` returns `defaultModel { llmProfileId, systemPrompt, params }`,
+  `sttProfile`, `ttsProfile`, `llmProfiles [{ id, model, endpoint }]` (no secrets);
+  `UpdateDefaultModel(args)` returns `void` (`Promise<void>`) — the UI re-reads `GetSettings()`
+  after saving, because the backend normalizes/merges `params` (null/omitted fields → backend
+  defaults); an empty `sttProfile`/`ttsProfile` means "profile not selected". There are also
+  `SelectSTTProfile(id)` and `SelectTTSProfile(id)`.
+- Cancellation — a bound method call (`CancelGeneration`, `Stop`), not a local emulation; the UI
+  reflects the terminal event, not its own assumption.
+- In server mode voice is unavailable (no audio adapters): voice controls are hidden or
+  disabled based on the backend state, not on a frontend build flag.
 
-## Голосовой UX
+## Voice UX
 
-Референс — голосовой режим OpenAI: одна кнопка микрофона + честный индикатор состояния.
-MVP — half-duplex (см. [audio-pipeline.md](../architecture/audio-pipeline.md)):
+The reference is OpenAI's voice mode: one microphone button + an honest state indicator.
+MVP — half-duplex (see [audio-pipeline.md](../architecture/audio-pipeline.md)):
 
-- Кнопка «микрофон вкл/выкл» — единственная точка активации; VAD-сегментация — внутри Go.
-- Индикатор состояния сессии: `listening → capturing → transcribing → thinking → speaking`;
-  источник истины — события `voice.state` от Go, таймеров и догадок в UI нет.
-- Регулировка громкости воспроизведения и выбор устройств (микрофон/динамики) — если бэкенд
-  их отдаёт; нет выбора на уровне ОС/движка — не показываем контрол.
-- UI не блокирует поток: дельты рендерятся инкрементально, голосовой статус — отдельный
-  индикатор, чат остаётся прокручиваемым.
-- Ошибки (нет активного профиля STT/TTS, сбой провайдера) показывает Go: UI отображает
-  сообщение, сессия возвращается в `listening`.
+- The "microphone on/off" button — the only activation point; VAD segmentation is inside Go.
+- Session state indicator: `listening → capturing → transcribing → thinking → speaking`;
+  the source of truth is `voice.state` events from Go, no timers or guesses in the UI.
+- Playback volume control and device selection (microphone/speakers) — if the backend
+  provides them; if there is no selection at the OS/engine level, we do not show the control.
+- The UI does not block the stream: deltas render incrementally, voice status is a separate
+  indicator, the chat stays scrollable.
+- Errors (no active STT/TTS profile, provider failure) are shown by Go: the UI displays the
+  message, the session returns to `listening`.
 
-Без лишних экранов: чат + настройки (+ голосовые контролы). Barge-in и wake-word — future.
+No extra screens: chat + settings (+ voice controls). Barge-in and wake-word are future.
 
-## Тесты и проверки
+## Tests and checks
 
-- Обязательно: `tsc --noEmit` (типы), `eslint` (линт), `vite build` (сборка).
-- Vitest (опционально) — только чистая логика: селекторы/редьюсеры сторов, утилиты `lib/`,
-  разбор событий. Компонентные и e2e-браузерные тесты в MVP не вводим — см. [testing.md](testing.md).
-- Правило табличных Go-тестов (testify/testcontainers) — к Go; фронт-тесты не раздуваем.
-- Node-шаги CI появятся при появлении `frontend/package.json` (см. `.github/workflows/ci.yml`;
-  сейчас workflow покрывает только Go).
+- Mandatory: `tsc --noEmit` (types), `eslint` (lint), `vite build` (build).
+- Vitest (optional) — pure logic only: store selectors/reducers, `lib/` utilities,
+  event parsing. We do not introduce component or browser e2e tests in the MVP — see [testing.md](testing.md).
+- The table-driven Go test rule (testify/testcontainers) applies to Go; we do not bloat frontend tests.
+- Node CI steps will appear once `frontend/package.json` exists (see `.github/workflows/ci.yml`;
+  currently the workflow covers Go only).
 
 ```bash
 npm run typecheck   # tsc --noEmit
 npm run lint        # eslint
 npm run build       # tsc && vite build --mode production
-npm run test        # vitest run (когда добавим)
+npm run test        # vitest run (when we add it)
 ```
 
-## Безопасность и UX-базы
+## Security and UX basics
 
-- Секреты (API-ключи) во фронте не хранятся: ни в localStorage, ни в бандле. UI знает только
-  факт наличия ключа (маскированный индикатор); значения идут через Go (`SecretResolver`,
-  env/.env) — см. [product-decisions.md](../product-decisions.md), [libraries.md](libraries.md).
-- Никаких прямых сетевых вызовов к провайдерам из браузера: весь I/O — через bindings/events.
-- Ошибки bound-методов и события `failed` показываем пользователю (тост/инлайн), без
-  незакрытых промисов; отмена — явное действие, не таймаут.
-- i18n не вводим: UI на русском; мультиязычность — future.
-- База доступности: клавиатурная навигация, видимый фокус, `aria`-состояния для индикатора
-  голоса и статусов отправки.
+- Secrets (API keys) are not stored in the frontend: neither in localStorage nor in the bundle. The UI knows only
+  the fact that a key is present (a masked indicator); values go through Go (`SecretResolver`,
+  env/.env) — see [product-decisions.md](../product-decisions.md), [libraries.md](libraries.md).
+- No direct network calls to providers from the browser: all I/O goes through bindings/events.
+- Errors of bound methods and `failed` events are shown to the user (toast/inline), without
+  unhandled promises; cancellation is an explicit action, not a timeout.
+- We do not introduce i18n yet: UI copy is English; Russian localization is future i18n.
+- Accessibility baseline: keyboard navigation, visible focus, `aria` states for the voice indicator
+  and send statuses.
 
 ## Future
 
-- Barge-in и wake-word, выбор голосов TTS; i18n; переход на TypeScript 7 (нативный компилятор)
-  после проверки тулчейна.
+- Barge-in and wake-word, TTS voice selection; i18n; moving to TypeScript 7 (native compiler)
+  after checking the toolchain.
 
-## Ссылки
+## Links
 
-- [project-structure.md](../architecture/project-structure.md) — `frontend/`, bindings, точки сборки
-- [audio-pipeline.md](../architecture/audio-pipeline.md) — голосовой цикл и состояния сессии
-- [ports.md](../architecture/ports.md) — контракты `ReplyStream`, голосовые порты, настройки
-- [libraries.md](libraries.md) — Go-зависимости и Wails v3.1.0
-- [testing.md](testing.md) — подход к тестированию
+- [project-structure.md](../architecture/project-structure.md) — `frontend/`, bindings, build entry points
+- [audio-pipeline.md](../architecture/audio-pipeline.md) — voice loop and session states
+- [ports.md](../architecture/ports.md) — `ReplyStream` contracts, voice ports, settings
+- [ui-ux.md](../design/ui-ux.md) — UI/UX design: principles, screens (chat, settings), states, interaction patterns
+- [libraries.md](libraries.md) — Go dependencies and Wails v3.1.0
+- [testing.md](testing.md) — testing approach

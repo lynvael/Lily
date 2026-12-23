@@ -1,62 +1,62 @@
 # AGENTS.md
 
-Lily — приложение для общения с ИИ: текстовый и голосовой диалог с подключаемыми LLM, STT и TTS,
-локальный Silero VAD (ONNX Runtime), десктоп на Wails v3 и headless/server-режим.
+Lily — an AI chat application: text and voice conversation with pluggable LLM, STT and TTS,
+local Silero VAD (ONNX Runtime), a desktop app on Wails v3 and a headless/server mode.
 
-Статус: архитектура согласована 2026-12-23, реализован первый вертикальный срез (текстовый чат +
-настройки). Код — `cmd/`, `internal/`, `adapters/`, `frontend/`; остальное — документация (`docs/`),
-`config.example.json`, `.env.example`, CI и конфиги инструментов.
+Status: architecture agreed 2026-12-23, the first vertical slice is implemented (text chat +
+settings). Code — `cmd/`, `internal/`, `adapters/`, `frontend/`; the rest — documentation (`docs/`),
+`config.example.json`, `.env.example`, CI and tool configs.
 
-## Стек
+## Stack
 
-- Go 1.27.5, модуль `github.com/lynvael/Lily`.
-- Desktop: Wails v3 + фронтенд TypeScript/React; server-сборка — `go build -tags server ./cmd/lily` (план).
-- Хранение: SQLite (sqlx + modernc.org/sqlite + goose); настройки — JSON; секреты — `.env`/env.
-- Целевая ОС: Windows-first, Linux позже.
-- Язык документации — русский; код и идентификаторы — английские.
+- Go 1.27.5, module `github.com/lynvael/Lily`.
+- Desktop: Wails v3 + TypeScript/React frontend; server build — `go build -tags server ./cmd/lily` (planned).
+- Storage: SQLite (sqlx + modernc.org/sqlite + goose); settings — JSON; secrets — `.env`/env.
+- Target OS: Windows-first, Linux later.
+- Documentation language — English; code and identifiers — English. UI copy is English; Russian localization is planned as future i18n.
 
-## Правила
+## Rules
 
-1. Используем DDD и ООП; функциональный стиль — по месту, где он убирает бойлерплейт.
-   Пример: Functional Options для конструкторов/конфигурации лучше, чем ООП-бойлерплейт.
-2. Комментарии НЕ пересказывают код. Комментарии короткие и только там, где код сложный или неочевидный.
-3. Go-тесты табличные, используем testify и testcontainers (интеграционные — под build tag
-   `integration`; подробности в [docs/standards/testing.md](docs/standards/testing.md)).
-4. Домен не зависит от инфраструктуры; правила импортов — [docs/architecture/contexts.md](docs/architecture/contexts.md).
-5. Новые зависимости — осознанно, через [docs/standards/libraries.md](docs/standards/libraries.md).
-6. Архитектурные решения с trade-offs фиксируются короткими ADR в [docs/decisions/](docs/decisions/).
-7. Изменение считается готовым после code review.
+1. We use DDD and OOP; functional style — where it removes boilerplate.
+   Example: Functional Options for constructors/configuration is better than OOP boilerplate.
+2. Comments do NOT retell the code. Comments are short and only where the code is complex or non-obvious.
+3. Go tests are table-driven, we use testify and testcontainers (integration — under the build tag
+   `integration`; details in [docs/standards/testing.md](docs/standards/testing.md)).
+4. The domain does not depend on infrastructure; import rules — [docs/architecture/contexts.md](docs/architecture/contexts.md).
+5. New dependencies — deliberately, via [docs/standards/libraries.md](docs/standards/libraries.md).
+6. Architectural decisions with trade-offs are recorded as short ADRs in [docs/decisions/](docs/decisions/).
+7. A change is considered done after code review.
 
-## Карта документов
+## Document map
 
-- Архитектура: [overview](docs/architecture/overview.md), [contexts](docs/architecture/contexts.md),
+- Architecture: [overview](docs/architecture/overview.md), [contexts](docs/architecture/contexts.md),
   [domain-model](docs/architecture/domain-model.md), [ports](docs/architecture/ports.md),
   [engines](docs/architecture/engines.md), [audio-pipeline](docs/architecture/audio-pipeline.md),
   [persistence](docs/architecture/persistence.md), [project-structure](docs/architecture/project-structure.md)
-- Фичи: [vision](docs/features/vision.md) (future, не MVP)
-- Интеграции: [opencode](docs/integrations/opencode.md), [discord](docs/integrations/discord.md)
-- Стандарты: [libraries](docs/standards/libraries.md), [testing](docs/standards/testing.md),
-  [frontend](docs/standards/frontend.md)
-- Решения: [ADR-0001 Wails v3](docs/decisions/0001-wails-v3.md),
-  [ADR-0002 модульный монолит](docs/decisions/0002-modular-monolith-ddd.md),
-  [ADR-0003 реестр движков](docs/decisions/0003-engine-registry.md),
-  [ADR-0004 Silero VAD](docs/decisions/0004-audio-vad-onnx.md) — все Принято
-- Продуктовые решения: [product-decisions](docs/product-decisions.md) — 10 решений владельца
+- Features: [vision](docs/features/vision.md) (future, not MVP)
+- Integrations: [opencode](docs/integrations/opencode.md), [discord](docs/integrations/discord.md)
+- Standards: [libraries](docs/standards/libraries.md), [testing](docs/standards/testing.md),
+  [frontend](docs/standards/frontend.md), [ui-ux](docs/design/ui-ux.md)
+- Decisions: [ADR-0001 Wails v3](docs/decisions/0001-wails-v3.md),
+  [ADR-0002 modular monolith](docs/decisions/0002-modular-monolith-ddd.md),
+  [ADR-0003 engine registry](docs/decisions/0003-engine-registry.md),
+  [ADR-0004 Silero VAD](docs/decisions/0004-audio-vad-onnx.md) — all Accepted
+- Product decisions: [product-decisions](docs/product-decisions.md) — 10 owner decisions
 
-Полный индекс с описаниями и статусами: [docs/README.md](docs/README.md).
+Full index with descriptions and statuses: [docs/README.md](docs/README.md).
 
-## Команды
+## Commands
 
 ```bash
-go build ./...        # сборка
-go test ./...         # тесты
-go test -race ./...   # тесты с детектором гонок
-golangci-lint run     # линтеры (конфиг: .golangci.yml)
+go build ./...        # build
+go test ./...         # tests
+go test -race ./...   # tests with race detector
+golangci-lint run     # linters (config: .golangci.yml)
 ```
 
-Bindings фронтенда генерируются `wails3 generate bindings ./...` (задача `generate:bindings` в Taskfile);
-перед первым запуском или сборкой UI нужен frontend build (`wails3 dev` или `wails3 build`), а Go-команды
-работают на чистом клоне — пустой `frontend/dist/.gitkeep` держит `embed`.
+Frontend bindings are generated with `wails3 generate bindings ./...` (the `generate:bindings` task in the Taskfile);
+before the first run or UI build a frontend build is needed (`wails3 dev` or `wails3 build`), while Go commands
+work on a clean clone — the empty `frontend/dist/.gitkeep` keeps `embed` happy.
 
 CI: [.github/workflows/ci.yml](.github/workflows/ci.yml) — Windows-only: lint (`golangci-lint`), build,
-`go test` (без `-race`). Linux-job с `go test -race` вернётся при переходе на Linux.
+`go test` (without `-race`). A Linux job with `go test -race` will return when we move to Linux.

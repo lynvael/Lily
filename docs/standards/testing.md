@@ -1,32 +1,32 @@
-# Тестирование
+# Testing
 
-Статус: актуально (согласовано 2026-12-23)
-Дата: 2026-12-23
+Status: up to date (agreed 2026-12-23)
+Date: 2026-12-23
 
-Инструменты: стандартный `testing`, табличные тесты, `github.com/stretchr/testify` (`require` для обязательных проверок, `assert` — для дополнительных), `net/http/httptest` для HTTP-адаптеров, SQLite-тесты на временном файле (без Docker), `testcontainers-go` v0.45.0 (Docker) только для внешних сервисов. Версии — [libraries.md](libraries.md).
+Tools: standard `testing`, table-driven tests, `github.com/stretchr/testify` (`require` for mandatory checks, `assert` for additional ones), `net/http/httptest` for HTTP adapters, SQLite tests on a temporary file (no Docker), `testcontainers-go` v0.45.0 (Docker) only for external services. Versions — [libraries.md](libraries.md).
 
-## Пирамида
+## Pyramid
 
-| Уровень | Что тестируем | Где | Зависимости |
+| Level | What we test | Where | Dependencies |
 |---|---|---|---|
-| Unit: domain | Инварианты и переходы `Conversation`, `VoiceSession`, `Settings`, `ChannelBinding`; VO и ошибки | `*/domain/*_test.go` | Нет; только stdlib/testify |
-| Unit: app | Use cases, `ReplyStream`, сегментатор VAD, `SentenceSplitter`, ресемплер | `*/app`, `internal/audio` | Фейковые порты; репозитории — фейки или SQLite на temp-файле |
-| Persistence (SQLite) | Репозитории `ConversationRepository`/`ChannelBindingRepository`, миграции goose, уникальность привязок, порядок `List` | `adapters/persistence/sqlite/*_test.go` | Временный файл (`t.TempDir()`), без Docker; миграции накатываются на старте теста |
-| Adapter contract | Маппинг запросов/ответов, стриминг, ошибки провайдеров, capabilities | `adapters/<kind>/<engine>/*_test.go` | `httptest.Server`, фикстуры; без сети |
-| Integration | Реальные внешние сервисы (OpenCode/моки) в контейнерах/процессах | `*_integration_test.go`, build tag `integration` | Docker (testcontainers-go), опционально OpenCode; ONNX Runtime (если установлен) — локальный smoke |
-| Manual / smoke | Реальный микрофон/динамики, Discord-бот и голос, живой OpenCode | вручную | Вне CI |
+| Unit: domain | Invariants and transitions of `Conversation`, `VoiceSession`, `Settings`, `ChannelBinding`; value objects and errors | `*/domain/*_test.go` | None; stdlib/testify only |
+| Unit: app | Use cases, `ReplyStream`, the VAD segmenter, `SentenceSplitter`, the resampler | `*/app`, `internal/audio` | Fake ports; repositories — fakes or SQLite on a temp file |
+| Persistence (SQLite) | `ConversationRepository`/`ChannelBindingRepository`, goose migrations, binding uniqueness, `List` order | `adapters/persistence/sqlite/*_test.go` | Temporary file (`t.TempDir()`), no Docker; migrations are applied at test start |
+| Adapter contract | Request/response mapping, streaming, provider errors, capabilities | `adapters/<kind>/<engine>/*_test.go` | `httptest.Server`, fixtures; no network |
+| Integration | Real external services (OpenCode/mocks) in containers/processes | `*_integration_test.go`, build tag `integration` | Docker (testcontainers-go), optionally OpenCode; ONNX Runtime (if installed) — local smoke |
+| Manual / smoke | A real microphone/speakers, the Discord bot and voice, a live OpenCode | manually | Outside CI |
 
-Правило: бизнес-логика (domain/app) не зависит от cgo, сети, Docker и Wails — все внешние зависимости подменяются через порты. Тесты адаптеров проверяют контракт порта, а не реализацию провайдера.
+Rule: business logic (domain/app) does not depend on cgo, the network, Docker or Wails — all external dependencies are substituted through ports. Adapter tests verify the port contract, not the provider implementation.
 
-## Табличные тесты и testify
+## Table-driven tests and testify
 
-- Каждый behavior-тест — таблица кейсов (`name`, вход, ожидание/ошибка) + `t.Run(tc.name, ...)`; `t.Parallel()` там, где нет общего состояния.
-- Ошибки проверяем через `require.ErrorIs(t, err, ErrX)`; сообщения — только если они часть контракта.
-- Домен: тесты на невалидные переходы и граничные значения `GenerationParams` (temperature 0/2/-0.1, top-p, max tokens, stop > 4), на одну активную генерацию, на идемпотентность/запрет повторных переходов.
-- Детерминированное время: `time.Time` передаётся аргументом в методы домена; в тестах — фиксированные значения, без `time.Now()` внутри домена.
-- `-race` обязателен для app-сервисов и адаптеров с горутинами (voice pipeline, SSE).
+- Every behavior test is a table of cases (`name`, input, expectation/error) + `t.Run(tc.name, ...)`; `t.Parallel()` where there is no shared state.
+- We check errors via `require.ErrorIs(t, err, ErrX)`; messages — only if they are part of the contract.
+- Domain: tests for invalid transitions and boundary values of `GenerationParams` (temperature 0/2/-0.1, top-p, max tokens, stop > 4), for a single active generation, for idempotency/rejection of repeated transitions.
+- Deterministic time: `time.Time` is passed as an argument to domain methods; in tests — fixed values, no `time.Now()` inside the domain.
+- `-race` is mandatory for app services and adapters with goroutines (voice pipeline, SSE).
 
-Пример стиля:
+Style example:
 
 ```go
 func TestGenerationParamsValidate(t *testing.T) {
@@ -51,61 +51,61 @@ func TestGenerationParamsValidate(t *testing.T) {
 }
 ```
 
-## Фейки и httptest
+## Fakes and httptest
 
-- Фейки портов — вручную написанные структуры в `_test.go` (или `internal/<context>/testutil`), без генерации моков; для `ChatModel`/`Transcriber`/`Synthesizer`/`VoiceActivityDetector`/`AudioInput`/`AudioOutput` — с управляемыми каналами и ошибками.
-- `ChatStream`-фейк выдаёт заданные чанки/ошибку/`io.EOF` и проверяет отмену контекста и вызов `Close`.
-- Аудио-конвейер тестируется с fake VAD (заданная последовательность вероятностей), fake input/output (WAV/буферы) и детерминированными часами; реальные микрофон/динамики не используются.
-- HTTP-адаптеры (OpenAI-compatible LLM/STT/TTS, OpenCode, `omnivoice` TTS): `httptest.NewServer`; проверяем метод/путь/заголовки (включая auth), тело запроса, разбор SSE (включая разбиение чанков посреди строки/события), ответы с аудио (WAV/PCM-фикстуры для `omnivoice`), ретраи/ошибки статусов (401/429/5xx), отмену контекста, закрытие тела. Фикстуры SSE/REST — в `testdata/`; для OpenCode снять golden-ответы с тестового сервера.
-- Discord: без реального gateway — фейковый транспорт/обработчики событий, табличные тесты маппинга, allowlist, разбиения текста, ошибок; REST-обёртки — `httptest`/инъецируемый клиент. Голос — fake `OpusFrameReceiver`/`OpusFrameProvider` и fake DAVE-слой, без реальных UDP-пакетов; отдельно — roundtrip `opus-go` encode/decode и ресемплинг 48↔16 кГц.
-- Секреты в тестах — фиктивные строки; тесты не должны логировать auth-заголовки.
+- Port fakes — hand-written structs in `_test.go` (or `internal/<context>/testutil`), without mock generation; for `ChatModel`/`Transcriber`/`Synthesizer`/`VoiceActivityDetector`/`AudioInput`/`AudioOutput` — with controllable channels and errors.
+- A `ChatStream` fake yields the given chunks/error/`io.EOF` and checks context cancellation and the `Close` call.
+- The audio pipeline is tested with a fake VAD (a given sequence of probabilities), fake input/output (WAV/buffers) and a deterministic clock; real microphones/speakers are not used.
+- HTTP adapters (OpenAI-compatible LLM/STT/TTS, OpenCode, `omnivoice` TTS): `httptest.NewServer`; we check the method/path/headers (including auth), the request body, SSE parsing (including chunk splits in the middle of a line/event), audio responses (WAV/PCM fixtures for `omnivoice`), retries/status errors (401/429/5xx), context cancellation, body closing. SSE/REST fixtures — in `testdata/`; for OpenCode, capture golden responses from the test server.
+- Discord: without a real gateway — a fake transport/event handlers, table-driven tests for mapping, the allowlist, text splitting, errors; REST wrappers — `httptest`/an injectable client. Voice — a fake `OpusFrameReceiver`/`OpusFrameProvider` and a fake DAVE layer, without real UDP packets; separately — an `opus-go` encode/decode roundtrip and 48↔16 kHz resampling.
+- Secrets in tests — dummy strings; tests must not log auth headers.
 
-## Контрактные тесты адаптеров
+## Adapter contract tests
 
-- Для каждого движка STT/TTS/LLM — один набор тестов на порт: пустой/валидный запрос, ошибки провайдера → sentinel-ошибки порта, отмена, закрытие, стриминг (`Recv` до `io.EOF`, ошибка посреди стрима), отсутствие утечек горутин.
-- `Descriptor()`/capabilities: проверяем, что заявленный `EngineID`/`Type` не пустые, значения capabilities соответствуют поведению адаптера (например, `Streaming=true` действительно отдаёт >1 чанк при стриме).
-- Для VAD-адаптера Silero: golden-тест на WAV-фикстурах (тишина/речь) с порогом по вероятности; если ONNX Runtime библиотека недоступна — `t.Skip("onnxruntime shared library not found")`; детерминированность на CPU.
-- Адаптер OpenCode: фикстуры REST/SSE + проверка переподключения и resync-логики; реальный сервер — только в integration/manual.
+- For every STT/TTS/LLM engine — one set of tests per port: an empty/valid request, provider errors → port sentinel errors, cancellation, closing, streaming (`Recv` until `io.EOF`, an error in the middle of a stream), no goroutine leaks.
+- `Descriptor()`/capabilities: we check that the declared `EngineID`/`Type` are not empty and that the capabilities values match the adapter's behavior (for example, `Streaming=true` really yields >1 chunk when streaming).
+- For the Silero VAD adapter: a golden test on WAV fixtures (silence/speech) with a probability threshold; if the ONNX Runtime library is unavailable — `t.Skip("onnxruntime shared library not found")`; determinism on CPU.
+- OpenCode adapter: REST/SSE fixtures + checking reconnect and resync logic; a real server — only in integration/manual.
 
-## SQLite: тесты без testcontainers
+## SQLite: tests without testcontainers
 
-SQLite (`modernc.org/sqlite`, чистый Go) тестируется локально, без Docker и testcontainers:
-- каждый тест открывает БД на временном файле в `t.TempDir()` (или `:memory:` только для юнит-проверок SQL без файловых прагм); соединение закрывается в `t.Cleanup`;
-- миграции goose накатываются на старте теста тем же embed-FS, что и в проде; проверяются upgrade с нуля и идемпотентность повторного запуска;
-- схема, индексы, прагмы и путь БД — [persistence.md](../architecture/persistence.md); тесты репозиториев проверяют маппинг агрегатов, уникальность `(channel, external_ref)`, порядок `List` и ошибки (`ErrNotFound`);
-- гонки/конкурентный доступ — `go test -race`; транзакции и откат при ошибке — табличными тестами;
-- testcontainers-go для SQLite **не используется**.
+SQLite (`modernc.org/sqlite`, pure Go) is tested locally, without Docker and testcontainers:
+- each test opens a DB on a temporary file in `t.TempDir()` (or `:memory:` only for unit checks of SQL without file pragmas); the connection is closed in `t.Cleanup`;
+- goose migrations are applied at test start with the same embed FS as in production; upgrade from scratch and idempotency of a repeated run are checked;
+- schema, indexes, pragmas and the DB path — [persistence.md](../architecture/persistence.md); repository tests check aggregate mapping, `(channel, external_ref)` uniqueness, `List` order and errors (`ErrNotFound`);
+- races/concurrent access — `go test -race`; transactions and rollback on error — with table-driven tests;
+- testcontainers-go is **not used** for SQLite.
 
 ## testcontainers-go
 
-Когда использовать: только если зависимость нельзя осмысленно проверить фейком/httptest — реальный внешний сервис, например OpenCode-сервер (при наличии воспроизводимого образа) или контейнеризованный мок провайдера для сквозного SSE. Для SQLite, файловых адаптеров и Discord-фейков контейнеры не нужны.
+When to use: only if the dependency cannot be meaningfully tested with a fake/httptest — a real external service, for example an OpenCode server (given a reproducible image) or a containerized provider mock for end-to-end SSE. Containers are not needed for SQLite, file adapters and Discord fakes.
 
-Правила:
-- Интеграционные тесты — отдельные файлы с `//go:build integration`; в обычном `go test ./...` не запускаются.
-- Требуют Docker; если Docker недоступен — тест должен явно падать с понятным сообщением (в CI Docker есть), локально допускается `testing.Short()`/пропуск по флагу.
-- Контейнеры поднимаются в `TestMain` или в тесте, очищаются через `testcontainers.CleanupContainer(t, c)` (или `defer Terminate`), образы фиксируются тегами (не `latest`).
-- Никаких секретов/токенов реальных сервисов в интеграционных тестах; только локальные/тестовые креды.
-- Тесты должны быть параллелизуемы или явно изолированы (уникальные имена/порты).
+Rules:
+- Integration tests — separate files with `//go:build integration`; they do not run in the normal `go test ./...`.
+- They require Docker; if Docker is unavailable, the test must fail explicitly with a clear message (CI has Docker), locally `testing.Short()`/skipping by a flag is allowed.
+- Containers are started in `TestMain` or in the test, cleaned up via `testcontainers.CleanupContainer(t, c)` (or `defer Terminate`), images are pinned by tags (not `latest`).
+- No secrets/tokens of real services in integration tests; only local/test credentials.
+- Tests must be parallelizable or explicitly isolated (unique names/ports).
 
-## Что не тестируем реальным железом в CI
+## What we do not test with real hardware in CI
 
-- Реальный микрофон и динамики, malgo-устройства, задержки звука — только ручной smoke на desktop; в CI — фейковые порты и WAV-фикстуры.
-- Реальный Discord gateway/голос и токены — только ручной smoke с тестовым ботом; в CI — фейковый gateway/транспорт, голос — fake `OpusFrameReceiver`/`OpusFrameProvider` без реального gateway/DAVE.
-- Реальные внешние API OpenAI/OpenCode/`omnivoice` — только ручная проверка/записанные фикстуры; ключи в CI не используются.
-- UI (Wails-окно) — в CI проверяется сборка (`wails3 build`/`go build`) и, при наличии, тесты чистых функций фронтенда; e2e-браузерных тестов в MVP нет (подробнее — [frontend.md](frontend.md)).
-- Кросс-платформенные cgo-сборки — отдельные job'ы CI: сейчас CI Windows-only (lint, build, `go test` без `-race`; Windows — MinGW, `onnxruntime.dll`, `libdave` для Discord voice); Linux-job с `go test -race` вернётся при переходе на Linux (GTK4/WebKitGTK, `libdave_install.sh`); macOS не приоритет. Тесты ONNX/audio/Discord voice запускаются на платформе, где библиотеки присутствуют, иначе skip.
+- A real microphone and speakers, malgo devices, audio latency — only manual smoke on desktop; in CI — fake ports and WAV fixtures.
+- A real Discord gateway/voice and tokens — only manual smoke with a test bot; in CI — a fake gateway/transport, voice — fake `OpusFrameReceiver`/`OpusFrameProvider` without a real gateway/DAVE.
+- Real external OpenAI/OpenCode/`omnivoice` APIs — only manual checks/recorded fixtures; keys are not used in CI.
+- UI (the Wails window) — in CI we check the build (`wails3 build`/`go build`) and, if present, tests of pure frontend functions; there are no browser e2e tests in the MVP (more — [frontend.md](frontend.md)).
+- Cross-platform cgo builds — separate CI jobs: currently CI is Windows-only (lint, build, `go test` without `-race`; Windows — MinGW, `onnxruntime.dll`, `libdave` for Discord voice); a Linux job with `go test -race` will return when we move to Linux (GTK4/WebKitGTK, `libdave_install.sh`); macOS is not a priority. ONNX/audio/Discord voice tests run on the platform where the libraries are present, otherwise skip.
 
-## Команды
+## Commands
 
 ```bash
-go test ./...                          # unit + adapter contract (без cgo-зависимых тестов при отсутствии lib)
-go test -race ./...                    # обязательный прогон для конкурентного кода
-go test -short ./...                   # быстрый локальный прогон
-go test -tags integration ./...        # интеграционные (Docker/testcontainers)
+go test ./...                          # unit + adapter contract (cgo-dependent tests skipped when lib is missing)
+go test -race ./...                    # mandatory run for concurrent code
+go test -short ./...                   # quick local run
+go test -tags integration ./...        # integration (Docker/testcontainers)
 go test -tags integration -run TestOpenCode -v ./adapters/integrations/opencode/...
 go test ./internal/voice/... -run TestSegmenter -v
-go build -tags server ./cmd/lily       # серверная сборка (без GUI)
-golangci-lint run                      # конфиг .golangci.yml
+go build -tags server ./cmd/lily       # server build (no GUI)
+golangci-lint run                      # config .golangci.yml
 ```
 
-CI-пайплайн (`.github/workflows/ci.yml`) в идеале: `go test -race ./...`, сборка desktop/server, линтер, интеграционные тесты — отдельной job с Docker. Конкретные шаги CI в этом документе не фиксируются.
+The CI pipeline (`.github/workflows/ci.yml`) ideally: `go test -race ./...`, desktop/server build, linter, integration tests — as a separate job with Docker. Concrete CI steps are not pinned in this document.

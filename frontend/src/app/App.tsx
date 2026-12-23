@@ -13,8 +13,8 @@ export default function App() {
     document.documentElement.classList.toggle("dark", theme === "dark");
   }, [theme]);
 
-  // Подписка на события стрима живёт на уровне App: генерация не должна
-  // теряться при переключении на экран настроек.
+  // Stream event subscription lives at App level: generation must not
+  // be lost when switching to the settings screen.
   useReplyEvents();
 
   useEffect(() => {

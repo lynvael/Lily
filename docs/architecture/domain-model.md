@@ -1,13 +1,13 @@
-# Доменная модель
+# Domain model
 
-Статус: актуально (согласовано 2026-12-23)
-Дата: 2026-12-23
+Status: up to date (agreed 2026-12-23)
+Date: 2026-12-23
 
-Модель — поведенческая: состояние агрегатов закрыто, изменения только через методы с проверкой инвариантов. Go-сниппеты ниже — ориентир для реализации, а не готовый код. Доменные события — факты прошлого; они накапливаются в агрегате и забираются приложением (`PullEvents`), брокер сообщений в MVP не вводится. Дельты стриминга — транспортное событие, а не доменное.
+The model is behavioral: aggregate state is closed, changes go only through methods that check invariants. The Go snippets below are a guide for implementation, not finished code. Domain events are facts of the past; they accumulate in the aggregate and are collected by the application (`PullEvents`); no message broker is introduced in the MVP. Streaming deltas are a transport event, not a domain one.
 
-Идентификаторы: `ConversationID`, `MessageID`, `VoiceSessionID`, `BindingID` — строковые VO с префиксами (`conv_`, `msg_`, `vs_`, `bind_`) и UUIDv7 внутри; генерация — `NewXxxID()` (в `conversation/domain` — `NewConversationID() (ConversationID, error)` и `NewMessageID() (MessageID, error)`), разбор/валидация — `ParseConversationID`/`ParseMessageID` и `Validate()`. VO валидируются в конструкторе.
+Identifiers: `ConversationID`, `MessageID`, `VoiceSessionID`, `BindingID` — string VOs with prefixes (`conv_`, `msg_`, `vs_`, `bind_`) and UUIDv7 inside; generation — `NewXxxID()` (in `conversation/domain` — `NewConversationID() (ConversationID, error)` and `NewMessageID() (MessageID, error)`), parsing/validation — `ParseConversationID`/`ParseMessageID` and `Validate()`. VOs are validated in the constructor.
 
-## Контекст `conversation` (core)
+## Context `conversation` (core)
 
 ### Value objects
 
@@ -28,31 +28,31 @@ const (
 type GenerationParams struct {
     Temperature      float64   // 0..2; default 0.7
     TopP             float64   // (0..1]; default 1
-    TopK             int       // >= 0; 0 = не задано
+    TopK             int       // >= 0; 0 = not set
     MaxTokens        int       // > 0
     PresencePenalty  float64   // -2..2
     FrequencyPenalty float64   // -2..2
-    Stop             []string  // до 4 строк
+    Stop             []string  // up to 4 strings
     Seed             *int64
 }
 
 func DefaultGenerationParams() GenerationParams
-func (p GenerationParams) Validate() error // ErrInvalidGenerationParams с причиной
+func (p GenerationParams) Validate() error // ErrInvalidGenerationParams with a reason
 
 type ModelProfile struct {
-    LLMProfile   engines.ProfileID // ссылка на EngineProfile вида llm
+    LLMProfile   engines.ProfileID // reference to an EngineProfile of kind llm
     SystemPrompt string
     Params       GenerationParams
 }
 
-func (p ModelProfile) Validate() error // ErrInvalidModelProfile (пустой LLMProfile) или ErrInvalidGenerationParams
+func (p ModelProfile) Validate() error // ErrInvalidModelProfile (empty LLMProfile) or ErrInvalidGenerationParams
 ```
 
-`ModelProfile` принадлежит языку core-домена (`conversation/domain`), но хранится и редактируется агрегатом `Settings` (см. ниже и [contexts.md](contexts.md)).
+`ModelProfile` belongs to the core domain language (`conversation/domain`), but is stored and edited by the `Settings` aggregate (see below and [contexts.md](contexts.md)).
 
-### Агрегат `Conversation`
+### Aggregate `Conversation`
 
-Корень агрегата. Хранит сообщения целиком; персистенция — SQLite через `ConversationRepository` (`adapters/persistence/sqlite`, схема и миграции — [persistence.md](persistence.md)), агрегат целиком загружается в память для операций и сохраняется приложением после каждого изменения.
+Root of the aggregate. Stores messages in full; persistence — SQLite via `ConversationRepository` (`adapters/persistence/sqlite`, schema and migrations — [persistence.md](persistence.md)); the whole aggregate is loaded into memory for operations and saved by the application after every change.
 
 ```go
 type MessageStatus string
@@ -91,21 +91,21 @@ type Conversation struct {
 }
 
 func NewConversation(id ConversationID, title string, now time.Time) (*Conversation, error)
-// RestoreConversation восстанавливает агрегат из персистенции: валидирует ID/заголовок,
-// роли/статусы и инвариант «≤1 активной генерации», событий не порождает (PullEvents пуст).
+// RestoreConversation restores the aggregate from persistence: validates ID/title,
+// roles/statuses, and the invariant "≤1 active generation"; emits no events (PullEvents is empty).
 func RestoreConversation(id ConversationID, title string, createdAt, updatedAt time.Time, messages []Message) (*Conversation, error)
 func RestoreMessage(id MessageID, role Role, content string, status MessageStatus, createdAt, updatedAt time.Time) (Message, error)
 func (c *Conversation) ID() ConversationID
 func (c *Conversation) Title() string
 func (c *Conversation) CreatedAt() time.Time
 func (c *Conversation) UpdatedAt() time.Time
-func (c *Conversation) Messages() []Message // копия среза
-// Message возвращает копию сообщения по ID; ok=false, если сообщение не найдено.
+func (c *Conversation) Messages() []Message // copy of the slice
+// Message returns a copy of the message by ID; ok=false if the message is not found.
 func (c *Conversation) Message(id MessageID) (Message, bool)
 
 func (c *Conversation) AppendUserMessage(id MessageID, text string, now time.Time) (Message, error)
 func (c *Conversation) BeginAssistantReply(id MessageID, now time.Time) (Message, error)
-// StartAssistantStreaming переводит pending → streaming; технический переход без события.
+// StartAssistantStreaming moves pending → streaming; a technical transition with no event.
 func (c *Conversation) StartAssistantStreaming(id MessageID, now time.Time) error
 func (c *Conversation) AppendAssistantDelta(id MessageID, delta string, now time.Time) error
 func (c *Conversation) CompleteAssistantReply(id MessageID, now time.Time) error
@@ -115,20 +115,20 @@ func (c *Conversation) Rename(title string, now time.Time) error
 func (c *Conversation) PullEvents() []Event
 ```
 
-**Инварианты и поведение**
-- Заголовок после `strings.TrimSpace` не пустой и не длиннее 200 символов; `NewConversation` и `Rename` отклоняют пустой/длинный заголовок с `ErrInvalidTitle`. Подстановку заголовка по умолчанию (например, `"New conversation"`) при необходимости выполняет приложение до вызова метода.
-- Пользовательский текст не пустой после trim; сообщение создаётся сразу в `MessageCompleted`.
-- В диалоге не более одной активной генерации: `BeginAssistantReply` возвращает `ErrGenerationInProgress`, если есть сообщение в `MessagePending` или `MessageStreaming`. Активной может быть только assistant-реплика (`RestoreMessage`/`RestoreConversation` также отклоняют pending/streaming у не-assistant и >1 активной генерации).
-- `BeginAssistantReply` создаёт assistant-сообщение в `MessagePending` и фиксирует `AssistantReplyStarted`; `StartAssistantStreaming` переводит `pending` → `streaming` без доменного события (технический переход, допустим только из `pending`, иначе `ErrInvalidMessageState`).
-- `AppendAssistantDelta` допустим только для сообщения в `MessageStreaming` и непустой дельты; пустая дельта игнорируется; текст накапливается.
-- `CompleteAssistantReply` переводит `streaming` → `completed` и фиксирует `AssistantReplyCompleted`; пустой итоговый текст допустим (модель вернула пустой ответ), но `CompleteAssistantReply`/`FailAssistantReply`/`CancelAssistantReply` из `completed` запрещены (`ErrInvalidMessageState`).
-- `FailAssistantReply` (`streaming` → `failed`) сохраняет причину в событии; `CancelAssistantReply` (`pending`/`streaming` → `cancelled`). Повторный вызов того же перехода запрещён ошибкой состояния.
-- Любое изменение обновляет `updatedAt`; история сообщений не переупорядочивается.
-- `Messages()` и `Message(id)` возвращают копии, чтобы внешний код не мог мутировать агрегат.
+**Invariants and behavior**
+- The title after `strings.TrimSpace` is non-empty and no longer than 200 characters; `NewConversation` and `Rename` reject an empty/overlong title with `ErrInvalidTitle`. Substitution of the default title (for example, `"New conversation"`) is done by the application before calling the method, if needed.
+- User text is non-empty after trim; the message is created immediately in `MessageCompleted`.
+- A dialogue has at most one active generation: `BeginAssistantReply` returns `ErrGenerationInProgress` if there is a message in `MessagePending` or `MessageStreaming`. Only an assistant reply may be active (`RestoreMessage`/`RestoreConversation` also reject pending/streaming on a non-assistant message and more than one active generation).
+- `BeginAssistantReply` creates an assistant message in `MessagePending` and records `AssistantReplyStarted`; `StartAssistantStreaming` moves `pending` → `streaming` with no domain event (a technical transition, allowed only from `pending`, otherwise `ErrInvalidMessageState`).
+- `AppendAssistantDelta` is allowed only for a message in `MessageStreaming` and a non-empty delta; an empty delta is ignored; text accumulates.
+- `CompleteAssistantReply` moves `streaming` → `completed` and records `AssistantReplyCompleted`; an empty final text is allowed (the model returned an empty reply), but `CompleteAssistantReply`/`FailAssistantReply`/`CancelAssistantReply` from `completed` are forbidden (`ErrInvalidMessageState`).
+- `FailAssistantReply` (`streaming` → `failed`) stores the reason in the event; `CancelAssistantReply` (`pending`/`streaming` → `cancelled`). Repeating the same transition is forbidden with a state error.
+- Any change updates `updatedAt`; the message history is not reordered.
+- `Messages()` and `Message(id)` return copies so that external code cannot mutate the aggregate.
 
-Переходы статусов assistant-сообщения:
+Assistant message status transitions:
 
-| Из | Метод | В | Событие |
+| From | Method | To | Event |
 |---|---|---|---|
 | — | `BeginAssistantReply` | `pending` | `AssistantReplyStarted` |
 | `pending` | `StartAssistantStreaming` | `streaming` | — |
@@ -137,9 +137,9 @@ func (c *Conversation) PullEvents() []Event
 | `streaming` | `FailAssistantReply` | `failed` | `AssistantReplyFailed` |
 | `pending`, `streaming` | `CancelAssistantReply` | `cancelled` | `AssistantReplyCancelled` |
 
-Пользовательское сообщение создаётся сразу в `completed`; `pending`/`streaming` — только у assistant. Сообщения в `failed`/`cancelled`/`completed` дальше не меняются.
+A user message is created immediately in `completed`; `pending`/`streaming` occur only on assistant messages. Messages in `failed`/`cancelled`/`completed` never change again.
 
-### Доменные события (`conversation/domain`)
+### Domain events (`conversation/domain`)
 
 ```go
 type Event interface{ isConversationEvent() }
@@ -184,11 +184,11 @@ type AssistantReplyCancelled struct {
 }
 ```
 
-### Ошибки домена
+### Domain errors
 
-`ErrInvalidTitle`, `ErrEmptyMessage`, `ErrGenerationInProgress`, `ErrMessageNotFound`, `ErrInvalidMessageState`, `ErrInvalidGenerationParams`, `ErrInvalidModelProfile` — sentinel-ошибки пакета `conversation/domain`; оборачиваются через `fmt.Errorf("%w: ...", err)`. Потребители проверяют `errors.Is`. `ModelProfile.Validate` возвращает `ErrInvalidModelProfile` при пустом `LLMProfile` и пробрасывает `ErrInvalidGenerationParams` из `GenerationParams.Validate`.
+`ErrInvalidTitle`, `ErrEmptyMessage`, `ErrGenerationInProgress`, `ErrMessageNotFound`, `ErrInvalidMessageState`, `ErrInvalidGenerationParams`, `ErrInvalidModelProfile` — sentinel errors of the `conversation/domain` package; wrapped via `fmt.Errorf("%w: ...", err)`. Consumers check with `errors.Is`. `ModelProfile.Validate` returns `ErrInvalidModelProfile` on an empty `LLMProfile` and passes through `ErrInvalidGenerationParams` from `GenerationParams.Validate`.
 
-## Контекст `settings` (supporting)
+## Context `settings` (supporting)
 
 ```go
 package domain
@@ -201,16 +201,16 @@ import (
 )
 
 type Settings struct {
-    defaultModel convdomain.ModelProfile // ModelProfile из core-домена conversation
-    sttProfile   engines.ProfileID       // активный профиль STT; "" = не выбран
-    ttsProfile   engines.ProfileID       // активный профиль TTS; "" = не выбран
+    defaultModel convdomain.ModelProfile // ModelProfile from the conversation core domain
+    sttProfile   engines.ProfileID       // active STT profile; "" = not selected
+    ttsProfile   engines.ProfileID       // active TTS profile; "" = not selected
     updatedAt    time.Time
     events       []Event
 }
 
 func NewSettings(now time.Time) Settings
-// RestoreSettings восстанавливает настройки из персистенции без событий;
-// пустой LLMProfile допустим (модель ещё не выбрана), непустой валидируется.
+// RestoreSettings restores settings from persistence without events;
+// an empty LLMProfile is allowed (no model selected yet), a non-empty one is validated.
 func RestoreSettings(defaultModel convdomain.ModelProfile, stt, tts engines.ProfileID, updatedAt time.Time) (Settings, error)
 func (s *Settings) DefaultModel() convdomain.ModelProfile
 func (s *Settings) STTProfile() engines.ProfileID
@@ -222,15 +222,15 @@ func (s *Settings) SelectTTSProfile(id engines.ProfileID, now time.Time) error
 func (s *Settings) PullEvents() []Event
 ```
 
-**Инварианты**
-- `NewSettings` создаёт пустые настройки (`defaultModel.LLMProfile == ""`, профили STT/TTS не выбраны).
-- `UpdateDefaultModel` валидирует `ModelProfile` (`ErrInvalidModelProfile` на пустой `LLMProfile`, `ErrInvalidGenerationParams` на невалидные sampling-параметры); существование профиля LLM проверяет прикладной слой (`settings/app` через `ProfileLookup`).
-- `SelectSTTProfile`/`SelectTTSProfile` допускают пустой ID (движок выключен/не выбран); существование непустого ID проверяет прикладной слой по конфигурации (`engines`), а не агрегат.
-- `RestoreSettings` не порождает событий (`PullEvents()` пуст); невалидный непустой `defaultModel` отклоняется.
-- События: `SettingsUpdated{Field, OccurredAt}`; значения `Field` — `FieldDefaultModel = "defaultModel"`, `FieldSTTProfile = "sttProfile"`, `FieldTTSProfile = "ttsProfile"`.
-- Профили движков (`engines.Profile`) — конфигурационные данные (koanf), не часть агрегата `Settings` (см. [engines.md](engines.md)). Агрегат `Settings` сохраняется JSON-файлом (`adapters/settings/file`, путь — [project-structure.md](project-structure.md#конфигурация-и-окружение)).
+**Invariants**
+- `NewSettings` creates empty settings (`defaultModel.LLMProfile == ""`, STT/TTS profiles not selected).
+- `UpdateDefaultModel` validates `ModelProfile` (`ErrInvalidModelProfile` on an empty `LLMProfile`, `ErrInvalidGenerationParams` on invalid sampling parameters); the existence of the LLM profile is checked by the application layer (`settings/app` via `ProfileLookup`).
+- `SelectSTTProfile`/`SelectTTSProfile` allow an empty ID (engine off/not selected); the existence of a non-empty ID is checked by the application layer against the configuration (`engines`), not by the aggregate.
+- `RestoreSettings` emits no events (`PullEvents()` is empty); an invalid non-empty `defaultModel` is rejected.
+- Events: `SettingsUpdated{Field, OccurredAt}`; `Field` values — `FieldDefaultModel = "defaultModel"`, `FieldSTTProfile = "sttProfile"`, `FieldTTSProfile = "ttsProfile"`.
+- Engine profiles (`engines.Profile`) are configuration data (koanf), not part of the `Settings` aggregate (see [engines.md](engines.md)). The `Settings` aggregate is saved as a JSON file (`adapters/settings/file`, path — [project-structure.md](project-structure.md#configuration-and-environment)).
 
-## Контекст `voice` (core)
+## Context `voice` (core)
 
 ### Value objects
 
@@ -240,27 +240,27 @@ package domain
 type VoiceSessionID string
 
 type SpeechSegment struct {
-    Samples    []float32 // PCM float32, mono, нормализовано [-1, 1]
-    SampleRate int       // обязателен 16000
-    StartedAt  time.Duration // смещение от старта сессии
+    Samples    []float32 // PCM float32, mono, normalized to [-1, 1]
+    SampleRate int       // must be 16000
+    StartedAt  time.Duration // offset from the start of the session
 }
 
 func NewSpeechSegment(samples []float32, sampleRate int, startedAt time.Duration) (SpeechSegment, error)
 func (s SpeechSegment) Duration() time.Duration
 
 type Transcript struct {
-    Text       string // trim, не пустой
-    Language   string // BCP-47 или ""
+    Text       string // trimmed, non-empty
+    Language   string // BCP-47 or ""
 }
 
 func NewTranscript(text, language string) (Transcript, error)
 ```
 
-`NewSpeechSegment` отклоняет пустой буфер и `sampleRate != 16000` (`ErrInvalidSegment`); аудио копируется. `NewTranscript` отклоняет пустой текст после trim (`ErrEmptyTranscript`).
+`NewSpeechSegment` rejects an empty buffer and `sampleRate != 16000` (`ErrInvalidSegment`); audio is copied. `NewTranscript` rejects empty text after trim (`ErrEmptyTranscript`).
 
-### Агрегат `VoiceSession`
+### Aggregate `VoiceSession`
 
-Состояние голосового цикла. Ссылка на диалог (`ConversationID`) в агрегате не хранится: соответствие `VoiceSessionID → ConversationID` ведёт приложение `voice/app`, чтобы domain не зависел от `conversation/domain`.
+State of the voice loop. The aggregate does not hold a reference to the dialogue (`ConversationID`): the `VoiceSessionID → ConversationID` mapping is kept by the `voice/app` application so that the domain does not depend on `conversation/domain`.
 
 ```go
 type VoiceState string
@@ -278,12 +278,12 @@ type VoiceSession struct {
     id          VoiceSessionID
     state       VoiceState
     startedAt   time.Time
-    segment     *SpeechSegment // текущий сегмент на этапах transcribing/thinking
-    transcript  string         // последний распознанный текст
+    segment     *SpeechSegment // current segment during the transcribing/thinking stages
+    transcript  string         // last recognized text
     events      []Event
 }
 
-func NewVoiceSession(id VoiceSessionID, now time.Time) (*VoiceSession, error) // состояние idle
+func NewVoiceSession(id VoiceSessionID, now time.Time) (*VoiceSession, error) // state idle
 func (v *VoiceSession) ID() VoiceSessionID
 func (v *VoiceSession) State() VoiceState
 
@@ -300,24 +300,24 @@ func (v *VoiceSession) Stop(now time.Time) error                         // any 
 func (v *VoiceSession) PullEvents() []Event
 ```
 
-**Инварианты**
-- Все переходы строго по таблице выше; недопустимый переход возвращает `ErrInvalidStateTransition` с парой состояний. `Stop` из `idle` — no-op без события и без ошибки.
-- `Start` вызывается при включении микрофона кнопкой в UI (голосовой UX MVP), `Stop` — при выключении; громкость воспроизведения — настройка приложения/аудио-адаптера, в состояние `VoiceSession` не входит.
-- `SpeechEnded` принимает только валидный `SpeechSegment` и сохраняет его до `TranscriptReady`/`TranscriptionFailed`; `TranscriptReady` очищает сегмент.
-- `TranscriptReady` допустим только из `transcribing` и с валидным `Transcript`.
-- Режим по умолчанию — half-duplex: на время `speaking` захват приостановлен. В MVP нет перехода `speaking → capturing`: для future barge-in добавить метод `Interrupted(now)` (`speaking → capturing`) и отмену контекстов LLM/TTS/воспроизведения в `voice/app`; текущая таблица его не содержит. Wake-word — future-триггер `Start`/начала сессии, в MVP отсутствует (подробнее — [audio-pipeline.md](audio-pipeline.md)).
-- `Stop` из любого состояния (кроме `idle`) → `idle`, очищает сегмент и генерирует `VoiceSessionStopped`.
-- Аудио целиком не сохраняется: сегменты и клипы живут в ограниченных буферах памяти; временный спул в Temp-папке при нехватке памяти — опциональный future-механизм ([audio-pipeline.md](audio-pipeline.md)).
+**Invariants**
+- All transitions strictly follow the table above; an invalid transition returns `ErrInvalidStateTransition` with the pair of states. `Stop` from `idle` is a no-op with no event and no error.
+- `Start` is called when the microphone is enabled by a button in the UI (MVP voice UX), `Stop` — when it is disabled; playback volume is a setting of the application/audio adapter and is not part of the `VoiceSession` state.
+- `SpeechEnded` accepts only a valid `SpeechSegment` and keeps it until `TranscriptReady`/`TranscriptionFailed`; `TranscriptReady` clears the segment.
+- `TranscriptReady` is allowed only from `transcribing` and with a valid `Transcript`.
+- The default mode is half-duplex: during `speaking` capture is paused. The MVP has no `speaking → capturing` transition: for future barge-in, add a method `Interrupted(now)` (`speaking → capturing`) and cancellation of the LLM/TTS/playback contexts in `voice/app`; the current table does not contain it. Wake-word is a future trigger for `Start`/session start and is absent in the MVP (more in [audio-pipeline.md](audio-pipeline.md)).
+- `Stop` from any state (except `idle`) → `idle`, clears the segment and emits `VoiceSessionStopped`.
+- Audio is not stored at all: segments and clips live in bounded in-memory buffers; a temporary spool in the Temp folder when memory is short is an optional future mechanism ([audio-pipeline.md](audio-pipeline.md)).
 
-### Доменные события (`voice/domain`)
+### Domain events (`voice/domain`)
 
 `VoiceSessionStarted{SessionID, OccurredAt}`, `SpeechStarted{SessionID, OccurredAt}`, `SpeechSegmentCaptured{SessionID, Segment, OccurredAt}`, `TranscriptReady{SessionID, Transcript, OccurredAt}`, `SpeakingStarted{SessionID, OccurredAt}`, `SpeakingFinished{SessionID, OccurredAt}`, `VoiceSessionStopped{SessionID, OccurredAt}`.
 
-### Голосовой UX (границы)
+### Voice UX (boundaries)
 
-Референс — голосовой режим приложения OpenAI. MVP: кнопка вкл/выкл микрофона (`voice/app.Service.Start`/`Stop` → `VoiceSession.Start`/`Stop`), регулировка громкости воспроизведения, half-duplex по умолчанию. Целевые future-фичи: barge-in (голос пользователя во время `speaking` отменяет LLM/TTS/воспроизведение и переводит сессию `speaking → capturing` через `Interrupted`) и wake-word (альтернативный триггер начала сессии). Подробности конвейера и отмены — [audio-pipeline.md](audio-pipeline.md).
+The reference is OpenAI's voice mode. MVP: mic on/off button (`voice/app.Service.Start`/`Stop` → `VoiceSession.Start`/`Stop`), playback volume control, half-duplex by default. Target future features: barge-in (the user's voice during `speaking` cancels the LLM/TTS/playback and moves the session `speaking → capturing` via `Interrupted`) and wake-word (an alternative trigger for starting a session). Pipeline and cancellation details — [audio-pipeline.md](audio-pipeline.md).
 
-## Контекст `integrations` (supporting)
+## Context `integrations` (supporting)
 
 ```go
 package domain
@@ -341,13 +341,13 @@ type ChannelBinding struct {
     id             BindingID
     channel        ChannelKind
     externalRef    string                   // Discord: channel/user key; OpenCode: session ID
-    conversationID convdomain.ConversationID // ID-тип core-домена conversation
+    conversationID convdomain.ConversationID // ID type of the conversation core domain
     createdAt      time.Time
     events         []Event
 }
 
 func NewChannelBinding(id BindingID, channel ChannelKind, externalRef string, convID convdomain.ConversationID, now time.Time) (*ChannelBinding, error)
-// RestoreChannelBinding восстанавливает привязку из персистенции без доменных событий.
+// RestoreChannelBinding restores a binding from persistence without domain events.
 func RestoreChannelBinding(id BindingID, channel ChannelKind, externalRef string, convID convdomain.ConversationID, createdAt time.Time) (*ChannelBinding, error)
 func (b *ChannelBinding) ID() BindingID
 func (b *ChannelBinding) Channel() ChannelKind
@@ -357,15 +357,15 @@ func (b *ChannelBinding) CreatedAt() time.Time
 func (b *ChannelBinding) PullEvents() []Event
 ```
 
-**Инварианты**: `channel` — одно из известных значений, `externalRef` не пустой после trim, `conversationID` не пустой. Пара `(channel, externalRef)` уникальна в рамках репозитория; привязка неизменяема (перепривязка = новая привязка). События: `ChannelBound`, `ChannelUnbound`. Хранение — SQLite через `ChannelBindingRepository` (`adapters/persistence/sqlite`, [persistence.md](persistence.md)).
+**Invariants**: `channel` is one of the known values, `externalRef` is non-empty after trim, `conversationID` is non-empty. The pair `(channel, externalRef)` is unique within the repository; a binding is immutable (rebinding = a new binding). Events: `ChannelBound`, `ChannelUnbound`. Storage — SQLite via `ChannelBindingRepository` (`adapters/persistence/sqlite`, [persistence.md](persistence.md)).
 
-## Сводка инвариантов и границ транзакций
+## Summary of invariants and transaction boundaries
 
-| Агрегат | Граница согласованности | Ключевой инвариант |
+| Aggregate | Consistency boundary | Key invariant |
 |---|---|---|
-| `Conversation` | один диалог | ≤ 1 активной генерации; валидные переходы статусов сообщений |
-| `VoiceSession` | одна голосовая сессия | строгая машина состояний; сегмент только 16 кГц моно |
-| `Settings` | настройки приложения | валидный `ModelProfile`; выбранные профили существуют (проверка в app) |
-| `ChannelBinding` | одна привязка | уникальность `(channel, externalRef)`, неизменяемость |
+| `Conversation` | one dialogue | ≤ 1 active generation; valid message status transitions |
+| `VoiceSession` | one voice session | strict state machine; segment only 16 kHz mono |
+| `Settings` | application settings | valid `ModelProfile`; selected profiles exist (checked in app) |
+| `ChannelBinding` | one binding | uniqueness of `(channel, externalRef)`, immutability |
 
-Репозитории и порты — в [ports.md](ports.md); регистрация движков — в [engines.md](engines.md).
+Repositories and ports — in [ports.md](ports.md); engine registration — in [engines.md](engines.md).

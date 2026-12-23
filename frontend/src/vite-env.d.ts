@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 
 interface ImportMetaEnv {
-  /** `mock` — принудительно мок-бэкенд; `wails` — требовать bindings; иначе — авто. */
+  /** `mock` — force the mock backend; `wails` — require bindings; otherwise — auto. */
   readonly VITE_BACKEND?: "mock" | "wails";
 }
 

@@ -1,24 +1,24 @@
-# ADR-0003: Factory/Registry для STT/TTS/LLM
+# ADR-0003: Factory/Registry for STT/TTS/LLM
 
-Статус: Принято (2026-12-23)
-Дата: 2026-12-23
+Status: Accepted (2026-12-23)
+Date: 2026-12-23
 
-## Контекст
+## Context
 
-Нужны сменные движки STT и TTS (OpenAI-совместимые и кастомный TTS-сервер `omnivoice.cpp` с собственным HTTP API и полями), а также LLM (OpenAI-совместимые и кастомные серверы). Набор движков будет расширяться; настройки задают, какой профиль движка активен. Нужна явная регистрация, тестируемость и отсутствие `init()`-магии, но без переусложнения и плагинной инфраструктуры (RPC, внешние процессы, динамическая загрузка).
+We need swappable STT and TTS engines (OpenAI-compatible ones and the custom TTS server `omnivoice.cpp` with its own HTTP API and fields), as well as LLM (OpenAI-compatible and custom servers). The set of engines will grow; settings define which engine profile is active. We need explicit registration, testability and no `init()` magic, but without overcomplication and plugin infrastructure (RPC, external processes, dynamic loading).
 
-## Решение
+## Decision
 
-Обобщённый `Registry[T]` + `Factory[T]` в `internal/engines`, параметризованный портом потребителя (`ChatModel`, `Transcriber`, `Synthesizer`). Регистрация — только явно в composition root (`internal/bootstrap`); профили движков (`Profile`: движок, endpoint, model, secret ref, engine-specific params) — конфигурация; capabilities статичны и задаются в `Descriptor`; секреты подставляются через `SecretResolver` во время сборки. Реестр не кэширует экземпляры; кэширование/закрытие при смене профиля — на слое приложения/композиции. Детали — [engines.md](../architecture/engines.md).
+Generic `Registry[T]` + `Factory[T]` in `internal/engines`, parameterized by the consumer's port (`ChatModel`, `Transcriber`, `Synthesizer`). Registration — only explicitly in the composition root (`internal/bootstrap`); engine profiles (`Profile`: engine, endpoint, model, secret ref, engine-specific params) are configuration; capabilities are static and set in `Descriptor`; secrets are substituted via `SecretResolver` during assembly. The registry does not cache instances; caching/closing on profile change is at the application/composition layer. Details — [engines.md](../architecture/engines.md).
 
-Альтернативы: `switch` по имени движка в приложении (проще, но разрастается и смешивает конфиг с логикой); регистрация через `init()` (неявный порядок, трудно тестировать); полноценные плагины/отдельные процессы (не нужны, `omnivoice.cpp` уже HTTP-сервер).
+Alternatives: `switch` by engine name in the application (simpler, but grows and mixes config with logic); registration via `init()` (implicit order, hard to test); full plugins/separate processes (not needed, `omnivoice.cpp` is already an HTTP server).
 
-## Последствия
+## Consequences
 
-- Проще: новый движок = адаптер + строка `Register`; профили позволяют несколько конфигураций одного движка; реестр тестируется фейками.
-- Сложнее: generic-типы в API реестра, необходимость явной валидации `params` в фабриках и маппинга ошибок провайдеров в sentinel-ошибки портов.
-- LLM проводится через тот же механизм, но остаётся простым: один порт, минимум адаптеров.
-- `omnivoice.cpp` — отдельный TTS-адаптер `adapters/tts/omnivoice` (`EngineID("omnivoice")`): контракт `POST /v1/audio/speech` зафиксирован по README `omnivoice-lora` (`input`, `language`, `instructions`, `seed`, `response_format`, `speed`, теги звуков); STT-сервера у `omnivoice` нет ([engines.md](../architecture/engines.md)).
-- Будущие движки (vision/VLLM) добавляются тем же механизмом отдельного реестра/адаптера ([features/vision.md](../features/vision.md)).
+- Simpler: a new engine = adapter + one `Register` line; profiles allow several configurations of one engine; the registry is testable with fakes.
+- More complex: generic types in the registry API, the need for explicit validation of `params` in factories and mapping of provider errors to port sentinel errors.
+- LLM goes through the same mechanism, but remains simple: one port, minimal adapters.
+- `omnivoice.cpp` — a separate TTS adapter `adapters/tts/omnivoice` (`EngineID("omnivoice")`): the `POST /v1/audio/speech` contract is fixed from the README of `omnivoice-lora` (`input`, `language`, `instructions`, `seed`, `response_format`, `speed`, sound tags); `omnivoice` has no STT server ([engines.md](../architecture/engines.md)).
+- Future engines (vision/VLLM) are added by the same mechanism of a separate registry/adapter ([features/vision.md](../features/vision.md)).
 
-Связано с [ports.md](../architecture/ports.md), [product-decisions.md](../product-decisions.md).
+Related to [ports.md](../architecture/ports.md), [product-decisions.md](../product-decisions.md).

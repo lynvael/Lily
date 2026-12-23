@@ -1,12 +1,12 @@
-// Контракт UI ↔ Go (Wails bindings + события).
+// Contract UI ↔ Go (Wails bindings + events).
 //
-// DTO-типы зеркалят сгенерированные модели из
-// frontend/bindings/github.com/lynvael/Lily/internal/ui/models.js (сверено
-// с internal/ui/dto.go). Bindings — JS с JSDoc и лежат в .gitignore, поэтому
-// типы держим здесь, а модули сервисов подхватываются динамически
-// (см. wailsBackend.ts): без сгенерированных bindings проект компилируется.
+// DTO types mirror generated models from
+// frontend/bindings/github.com/lynvael/Lily/internal/ui/models.js (checked
+// against internal/ui/dto.go). Bindings are JS with JSDoc and are gitignored, so
+// types live here and service modules are picked up dynamically
+// (see wailsBackend.ts): the project compiles without generated bindings.
 //
-// События стрима (эмитит Go): reply.delta, reply.done, reply.failed, reply.cancelled.
+// Stream events (emitted by Go): reply.delta, reply.done, reply.failed, reply.cancelled.
 
 import { createWailsBackend, wailsBindingsAvailable } from "./wailsBackend";
 import { mockBackend } from "./mockBackend";
@@ -38,7 +38,7 @@ export interface Conversation {
   messages: Message[];
 }
 
-/** Профиль LLM из конфига; секретов не содержит. */
+/** LLM profile from the config; contains no secrets. */
 export interface LLMProfile {
   id: string;
   model: string;
@@ -46,8 +46,8 @@ export interface LLMProfile {
 }
 
 /**
- * Параметры генерации в ответе GetSettings: материализованные значения
- * (дефолты бэкенда приходят числами, 0 — реальное значение).
+ * Generation params in the GetSettings response: materialized values
+ * (backend defaults arrive as numbers, 0 is a real value).
  */
 export interface GenerationParams {
   temperature: number;
@@ -61,8 +61,8 @@ export interface GenerationParams {
 }
 
 /**
- * Параметры генерации в запросе UpdateDefaultModel: null/отсутствует →
- * дефолт бэкенда; явное значение (включая 0) сохраняется.
+ * Generation params in the UpdateDefaultModel request: null/missing →
+ * backend default; an explicit value (including 0) is preserved.
  */
 export interface UpdateParams {
   temperature?: number | null;
@@ -83,7 +83,7 @@ export interface ModelProfile {
 
 export interface Settings {
   defaultModel: ModelProfile;
-  /** Пустая строка = профиль STT/TTS не выбран. */
+  /** Empty string = STT/TTS profile not selected. */
   sttProfile: string;
   ttsProfile: string;
   llmProfiles: LLMProfile[];
@@ -106,22 +106,22 @@ export interface Backend {
   createConversation(title: string): Promise<Conversation>;
   getConversation(id: string): Promise<Conversation>;
   deleteConversation(id: string): Promise<void>;
-  /** Запускает генерацию; возвращает ID assistant-сообщения, дельты — через onReplyEvent. */
+  /** Starts generation; returns the assistant message ID, deltas arrive via onReplyEvent. */
   sendMessage(conversationID: string, text: string): Promise<string>;
   cancelGeneration(conversationID: string): Promise<void>;
   getSettings(): Promise<Settings>;
   updateDefaultModel(args: UpdateDefaultModelArgs): Promise<void>;
-  /** Подписка на события стрима; возвращает функцию отписки. */
+  /** Subscribes to stream events; returns an unsubscribe function. */
   onReplyEvent(handler: (event: ReplyEventDTO) => void): () => void;
 }
 
 let instance: Backend | null = null;
 
 /**
- * Единственная точка выбора бэкенда.
+ * Single point of backend selection.
  *
- * - bindings сгенерированы и не задан VITE_BACKEND=mock → Wails-бэкенд;
- * - иначе → in-memory мок (разработка в браузере без Go).
+ * - bindings are generated and VITE_BACKEND is not mock → Wails backend;
+ * - otherwise → in-memory mock (browser development without Go).
  */
 export function getBackend(): Backend {
   instance ??= createBackend();
@@ -133,7 +133,7 @@ function createBackend(): Backend {
 
   if (forced === "wails" && !wailsBindingsAvailable()) {
     throw new Error(
-      "VITE_BACKEND=wails, но bindings не сгенерированы: выполните `wails3 generate bindings`",
+      "VITE_BACKEND=wails, but bindings are not generated: run `wails3 generate bindings`",
     );
   }
   if (forced !== "mock" && wailsBindingsAvailable()) {

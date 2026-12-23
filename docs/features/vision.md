@@ -1,73 +1,51 @@
-# Зрение: экран и веб-камера как «глаза» основной LLM
+# Vision: Screen and Webcam as the Primary LLM's "Eyes"
 
-Статус: future / backlog (не MVP, код и зависимости не выбраны)
-Дата: 2026-12-23
+Status: future / backlog (not MVP, code and dependencies not chosen)
+Date: 2026-12-23
 
-## Статус и цель
+## Status and goal
 
-Фича зафиксирована на будущее: в MVP её нет, реализация и выбор зависимостей не начинаются. Цель — дать
-текстовой основной модели (text-to-text) понимание экрана и веб-камеры: отдельная vision-language модель
-(VLLM) получает кадр и возвращает текст для контекста основной LLM. VLLM нужен только text-only модели; если
-основная модель сама vision-capable, внешний «зритель» не нужен (future-настройка, вне этой фичи).
-Целевые ОС: Windows desktop → Linux desktop; захват только в desktop-режиме (server/headless источники не
-регистрирует и возвращает «недоступно»). См. [overview.md](../architecture/overview.md); решение по VLLM — [product-decisions.md](../product-decisions.md) (п. 1).
+The feature is fixed for the future: it is not in the MVP, implementation and dependency selection do not start. The goal is to give the primary text-to-text model understanding of the screen and webcam: a separate vision-language model (VLLM) receives a frame and returns text for the primary LLM's context. VLLM is needed only for a text-only model; if the primary model is itself vision-capable, an external "viewer" is not needed (future setting, outside this feature). Target OS: Windows desktop → Linux desktop; capture only in desktop mode (server/headless does not register sources and returns "unavailable"). See [overview.md](../architecture/overview.md); the VLLM decision — [product-decisions.md](../product-decisions.md) (item 1).
 
-## Границы
+## Boundaries
 
-- В scope (future): разовый снимок монитора или веб-камеры по явному действию; периодический режим с видимым
-  индикатором; сжатие кадра; OpenAI-совместимый vision-endpoint; описание в `conversation/app`; настройки
-  устройств, лимитов и согласия.
-- Вне scope: видео/поток кадров, запись, скрытый захват, хранение кадров, биометрия, маскирование окон (future),
-  wake-word/голосовые триггеры (future), нативная мультимодальность основной модели, Linux-захват.
+- In scope (future): one-off snapshot of a monitor or webcam by explicit action; periodic mode with a visible indicator; frame compression; OpenAI-compatible vision endpoint; description in `conversation/app`; device, limit and consent settings.
+- Out of scope: video/frame stream, recording, hidden capture, frame storage, biometrics, window masking (future), wake-word/voice triggers (future), native multimodality of the primary model, Linux capture.
 
-## Пользовательские сценарии
+## User scenarios
 
-| Сценарий | Поведение |
+| Scenario | Behavior |
 |---|---|
-| «Что на экране?» | Явный триггер (кнопка/горячая клавиша; голосовая команда — future) → индикатор → снимок активного/выбранного монитора → описание → вопрос в диалог с контекстом |
-| Веб-камера | Пользователь выбирает камеру, видит индикатор/превью; снимок уходит в vision-модель, видео не пишется |
-| Периодические снимки | Только при явном включении: заданные интервал и лимит кадров, постоянный видимый индикатор, выключение одной кнопкой |
-| Настройки | Источник и устройство (монитор/камера), период, размер кадра, согласие, локальный/удалённый VLLM-endpoint, глобальный выключатель |
+| "What's on the screen?" | Explicit trigger (button/hotkey; voice command — future) → indicator → snapshot of the active/selected monitor → description → question in the dialogue with context |
+| Webcam | The user selects a camera, sees the indicator/preview; the snapshot goes to the vision model, video is not recorded |
+| Periodic snapshots | Only when explicitly enabled: configured interval and frame limit, a permanent visible indicator, one-button off |
+| Settings | Source and device (monitor/camera), period, frame size, consent, local/remote VLLM endpoint, global switch |
 
-Без явного действия/согласия захват не выполняется; индикатор обязателен и не скрывается настройками; захват можно отменить до отправки и увидеть описание до передачи в диалог.
+Without an explicit action/consent, capture is not performed; the indicator is mandatory and is not hidden by settings; capture can be cancelled before sending and the description can be seen before transfer to the dialogue.
 
-## Архитектура
+## Architecture
 
-Новый supporting-контекст `vision` (`internal/vision`: `domain`, `app`, `ports`): фича не ядро продукта и не
-должна попадать в `conversation/domain`/`voice`; `vision` не импортирует `conversation`/`settings`, зависит только
-от `engines` (ID/типы) и stdlib. Порты объявляет потребитель (`vision/app`) — `internal/vision/ports`; адаптеры —
-`adapters/vision/*`. Правила — [contexts.md](../architecture/contexts.md).
+A new supporting context `vision` (`internal/vision`: `domain`, `app`, `ports`): the feature is not a core part of the product and must not end up in `conversation/domain`/`voice`; `vision` does not import `conversation`/`settings`, it depends only on `engines` (ID/types) and stdlib. Ports are declared by the consumer (`vision/app`) — `internal/vision/ports`; adapters — `adapters/vision/*`. Rules — [contexts.md](../architecture/contexts.md).
 
 ```go
-type SnapshotRequest struct{ DeviceID string; MaxWidth, MaxHeight int } // DeviceID "" = по умолчанию; 0 = из настроек
+type SnapshotRequest struct{ DeviceID string; MaxWidth, MaxHeight int } // DeviceID "" = default; 0 = from settings
 type ScreenSource interface { Snapshot(ctx context.Context, req SnapshotRequest) (domain.ImageFrame, error) }
 type WebcamSource interface { Snapshot(ctx context.Context, req SnapshotRequest) (domain.ImageFrame, error) }
-// Одиночный запрос без стриминга; промпт описания задаётся профилем.
+// Single request without streaming; the description prompt is set by the profile.
 type VisionDescriber interface {
     Describe(ctx context.Context, frame domain.ImageFrame) (domain.Description, error)
     Close() error
 }
 type VisionDescriberFactory interface { Build(ctx context.Context, profileID engines.ProfileID) (VisionDescriber, error) }
-// Реализуется адаптером над settings/app в composition root.
+// Implemented by an adapter over settings/app in the composition root.
 type ActiveVisionProfile interface { ActiveVisionProfileID(ctx context.Context) (engines.ProfileID, error) }
 ```
 
-`vision/domain`: `ImageSource` (`screen`/`webcam`), `ImageFrame{Bytes, MIME, Width, Height, CapturedAt, Source}`
-(валидация: непустые bytes/MIME, размеры > 0, известный source), `Description{Text string}` (непустой после trim) и
-sentinel-ошибки. Через порты ходит только сжатый кадр (JPEG/WebP), не сырой RGBA. `vision/app.Service` по триггеру
-и согласию выбирает источник, получает кадр, берёт `ProfileID` через `ActiveVisionProfile`, собирает
-`VisionDescriber` фабрикой, вызывает `Describe`, закрывает движок, возвращает `Description`; кадр не сохраняется.
+`vision/domain`: `ImageSource` (`screen`/`webcam`), `ImageFrame{Bytes, MIME, Width, Height, CapturedAt, Source}` (validation: non-empty bytes/MIME, dimensions > 0, known source), `Description{Text string}` (non-empty after trim) and sentinel errors. Only the compressed frame (JPEG/WebP) passes through the ports, not raw RGBA. `vision/app.Service` based on the trigger and consent selects the source, gets the frame, obtains the `ProfileID` via `ActiveVisionProfile`, builds the `VisionDescriber` with the factory, calls `Describe`, closes the engine, returns `Description`; the frame is not stored.
 
-**Движок.** В `engines` добавляется `EngineType("vision")` и реестр `*engines.Registry[vision/ports.VisionDescriber]`
-(явная регистрация в `registerEngines`). Адаптер `adapters/vision/openai`, `EngineID("openai")`, `Type: "vision"`,
-профиль `EngineProfile` с `endpoint` (локальный VLLM или OpenAI-совместимый сервер), `model`, `secret_ref`, `params`
-(промпт, лимиты, таймаут). Запрос — `POST {endpoint}/chat/completions` с частью
-`{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,..."}}`. `ChatModel` не перегружаем (он текстовый,
-стриминговый, завязан на `conversation`); vision — отдельный одиночный порт. Для vision-capable основной модели
-адаптер не используется (future-настройка «выключено/нативно»); реестр — [engines.md](../architecture/engines.md).
+**Engine.** In `engines`, `EngineType("vision")` and a `*engines.Registry[vision/ports.VisionDescriber]` registry are added (explicit registration in `registerEngines`). Adapter `adapters/vision/openai`, `EngineID("openai")`, `Type: "vision"`, `EngineProfile` profile with `endpoint` (local VLLM or OpenAI-compatible server), `model`, `secret_ref`, `params` (prompt, limits, timeout). Request — `POST {endpoint}/chat/completions` with the part `{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,..."}}`. We do not overload `ChatModel` (it is text, streaming, tied to `conversation`); vision is a separate single-shot port. For a vision-capable primary model the adapter is not used (future setting "off/native"); registry — [engines.md](../architecture/engines.md).
 
-**Передача в основную LLM.** UI-bound сервис по триггеру вызывает `vision/app.CaptureAndDescribe`, затем
-`conversation/app.SendMessage` с эфемерным контекстом (future-расширение):
+**Transfer to the primary LLM.** The UI-bound service, on trigger, calls `vision/app.CaptureAndDescribe`, then `conversation/app.SendMessage` with an ephemeral context (future extension):
 
 ```go
 // conversation/app
@@ -75,64 +53,45 @@ type ContextNote struct{ Source, Text string } // Source: "vision:screen" | "vis
 // SendMessageCommand{ConversationID, Text, Context []ContextNote}
 ```
 
-`conversation/app` добавляет `Context` в `ChatRequest` текущего turn как system-блок (рядом с системным промптом); в `Conversation` и историю заметки не пишутся; голосовой триггер future использует ту же связку через app API.
+`conversation/app` adds `Context` to the current turn's `ChatRequest` as a system block (next to the system prompt); the notes are not written to `Conversation` or history; a future voice trigger uses the same chain through the app API.
 
-## Поток данных
+## Data flow
 
-1. Триггер → `vision/app`: проверка согласия/режима, лимитов частоты и размера; выбор устройства.
-2. `ScreenSource`/`WebcamSource.Snapshot` → downscale (ориентир ≤1280–1568 px по большей стороне) → encode JPEG
-   (stdlib `image/jpeg`; WebP — после проверки) с лимитом байт.
-3. `VisionDescriber.Describe`: `POST /chat/completions` на выбранный профиль; таймаут, отмена по `ctx`, ограниченные
-   повторы для транзиентных ошибок (без 4xx/отмены); кадр уходит только на этот endpoint.
-4. Валидация `Description` (не пустой, обрезка до лимита контекста) → возврат в `vision/app`.
-5. UI передаёт вопрос и `Description` в `conversation/app.SendMessage` → system-контекст в `ChatRequest` основной модели → `ReplyStream` → ответ.
+1. Trigger → `vision/app`: consent/mode, rate and size limit checks; device selection.
+2. `ScreenSource`/`WebcamSource.Snapshot` → downscale (reference ≤1280–1568 px on the longer side) → encode JPEG (stdlib `image/jpeg`; WebP — after verification) with a byte limit.
+3. `VisionDescriber.Describe`: `POST /chat/completions` to the selected profile; timeout, cancellation via `ctx`, limited retries for transient errors (not for 4xx/cancellation); the frame goes only to this endpoint.
+4. Validation of `Description` (not empty, trimming to the context limit) → return to `vision/app`.
+5. UI passes the question and `Description` to `conversation/app.SendMessage` → system context in the primary model's `ChatRequest` → `ReplyStream` → reply.
 
-## Конфиденциальность и безопасность
+## Privacy and security
 
-- Только явное согласие и триггер; индикатор захвата виден всегда, включая periodic; фонового захвата без индикатора нет. Глобальный выключатель, отмена до отправки, превью кадра/описания, где возможно.
-- Локальный VLLM (loopback) — по умолчанию. Удалённый endpoint — только после явной настройки и предупреждения;
-  удалённый URL только HTTPS (кроме loopback). Кадры не отправляются основной LLM отдельно.
-- Кадры не пишутся на диск (в памяти до ответа, затем освобождаются), временные файлы запрещены по умолчанию.
-  Логи — только метаданные (источник, размеры, байты, длительность, статус), без байтов/base64/текста описания.
-  Секреты — только через `secret_ref`/`SecretResolver`.
-- Лимиты: частота, размер и байты кадра, таймаут, не более одного кадра в работе; отмена контекста освобождает ресурсы.
-- Маскирование/исключение окон (пароли, банки), пауза при блокировке экрана, размытие — future; сейчас снижение
-  риска — осознанный запуск, превью/подтверждение и запрет хранения.
-- Захват только в desktop-сборке; server/headless источники не регистрирует (удалённого захвата нет).
+- Only explicit consent and a trigger; the capture indicator is always visible, including periodic; there is no background capture without an indicator. Global switch, cancellation before sending, frame/description preview where possible.
+- Local VLLM (loopback) — by default. Remote endpoint — only after explicit configuration and a warning; remote URL only HTTPS (except loopback). Frames are not sent to the primary LLM separately.
+- Frames are not written to disk (in memory until the reply, then freed), temporary files are prohibited by default. Logs — metadata only (source, dimensions, bytes, duration, status), without bytes/base64/description text. Secrets — only via `secret_ref`/`SecretResolver`.
+- Limits: rate, frame size and bytes, timeout, no more than one frame in flight; context cancellation frees resources.
+- Window masking/exclusion (passwords, banks), pause on screen lock, blurring — future; for now risk reduction is conscious start, preview/confirmation and no storage.
+- Capture only in the desktop build; server/headless does not register sources (there is no remote capture).
 
-## Ошибки и деградация
+## Errors and degradation
 
-- Sentinel-ошибки: `ErrNoActiveVisionProfile`, `ErrCaptureUnavailable`/`ErrPermissionDenied`, `ErrFrameTooLarge`,
-  `ErrUnsupportedFormat`, `ErrVisionUnavailable`, `ErrVisionTimeout`, `ErrRateLimited`, `ErrInvalidResponse`; адаптер
-  мапит HTTP-статусы/сеть в ошибки порта (`ErrProviderUnavailable`, `ErrProviderUnauthorized`, `ErrRateLimited`,
-  `ErrInvalidRequest` — как в [ports.md](../architecture/ports.md)).
-- VLLM недоступен/таймаут/невалидный ответ → понятная ошибка; выдуманное описание в основную LLM **не** уходит.
-  Можно повторить или спросить без зрения («не вижу экран, отвечу по тексту»); в periodic — пропуск цикла и backoff,
-  индикатор «зрение недоступно», без накопления очереди.
-- Отмена/закрытие окна → отмена `ctx` и `VisionDescriber.Close`; отказ захвата (нет прав камеры, защищённый
-  контент/чёрный кадр) не роняет приложение и не ретраится бесконечно.
+- Sentinel errors: `ErrNoActiveVisionProfile`, `ErrCaptureUnavailable`/`ErrPermissionDenied`, `ErrFrameTooLarge`, `ErrUnsupportedFormat`, `ErrVisionUnavailable`, `ErrVisionTimeout`, `ErrRateLimited`, `ErrInvalidResponse`; the adapter maps HTTP statuses/network into port errors (`ErrProviderUnavailable`, `ErrProviderUnauthorized`, `ErrRateLimited`, `ErrInvalidRequest` — as in [ports.md](../architecture/ports.md)).
+- VLLM unavailable/timeout/invalid response → clear error; a fabricated description does **not** go to the primary LLM. You can retry or ask without vision ("I can't see the screen, I'll answer from text"); in periodic mode — skip the cycle and backoff, "vision unavailable" indicator, without accumulating a queue.
+- Cancellation/window close → `ctx` cancellation and `VisionDescriber.Close`; a capture failure (no camera permission, protected content/black frame) does not crash the application and is not retried infinitely.
 
-## Тестируемость
+## Testability
 
-- `vision/app` — табличные тесты с fake `ScreenSource`/`WebcamSource`, fake `VisionDescriber`, fake `ActiveVisionProfile`:
-  лимиты, отмена, закрытие движка, ошибки, отсутствие вызова describer без согласия/триггера.
-- `adapters/vision/openai` — контрактные тесты на `httptest.NewServer`: JSON (data URL, MIME, base64), auth, ответ,
-  401/429/5xx/timeout, отмена, `Close`; сеть и реальный VLLM не нужны.
-- Downscale/encode/лимиты — чистые табличные тесты с golden-фикстурами JPEG в `testdata/`; реальный экран/камера в CI
-  не используются (ручной smoke, в CI — фейковые источники).
+- `vision/app` — table-driven tests with fake `ScreenSource`/`WebcamSource`, fake `VisionDescriber`, fake `ActiveVisionProfile`: limits, cancellation, engine closure, errors, absence of a describer call without consent/trigger.
+- `adapters/vision/openai` — contract tests on `httptest.NewServer`: JSON (data URL, MIME, base64), auth, response, 401/429/5xx/timeout, cancellation, `Close`; network and real VLLM are not needed.
+- Downscale/encode/limits — pure table-driven tests with golden JPEG fixtures in `testdata/`; real screen/camera are not used in CI (manual smoke, fakes in CI).
 
-## Технологии: проверить при старте реализации
+## Technologies: verify at implementation start
 
-- Windows screen capture: DXGI Desktop Duplication / Windows.Graphics.Capture / GDI BitBlt (syscall или библиотека);
-  multi-monitor, DPI scaling, HDR, DRM/защищённые окна. Linux later: PipeWire/portal/Wayland + V4L2.
-- Веб-камера: Media Foundation/DirectShow или библиотека; разрешения Windows, выбор устройства, отзыв доступа.
-- Кодирование: `image/jpeg` stdlib (WebP — отдельная зависимость, не выбирать без нужды); `internal/vision/frame`
-  (чистый Go) для downscale/encode и тестов.
-- VLLM endpoint: OpenAI-совместимый `/v1/chat/completions` с `image_url` (data URL), base64, лимиты контекста/выхода,
-  задержка; уточнить формат VLLM у владельца. См. [engines.md](../architecture/engines.md).
-- CGO/сборка: захват — desktop-only, build tags; не ломать `-tags server`; зависимости и версии — только после
-  прототипа и отдельного решения; в [libraries.md](../standards/libraries.md) пока ничего не добавляем.
+- Windows screen capture: DXGI Desktop Duplication / Windows.Graphics.Capture / GDI BitBlt (syscall or library); multi-monitor, DPI scaling, HDR, DRM/protected windows. Linux later: PipeWire/portal/Wayland + V4L2.
+- Webcam: Media Foundation/DirectShow or a library; Windows permissions, device selection, access revocation.
+- Encoding: `image/jpeg` stdlib (WebP — a separate dependency, do not add without need); `internal/vision/frame` (pure Go) for downscale/encode and tests.
+- VLLM endpoint: OpenAI-compatible `/v1/chat/completions` with `image_url` (data URL), base64, context/output limits, latency; clarify the VLLM format with the owner. See [engines.md](../architecture/engines.md).
+- CGO/build: capture — desktop-only, build tags; do not break `-tags server`; dependencies and versions — only after a prototype and a separate decision; we do not add anything to [libraries.md](../standards/libraries.md) yet.
 
 ## MVP vs future
 
-В MVP фичи нет: ни захвата, ни портов `vision`, ни vision-профиля, ни изменения `SendMessage`. Всё выше — backlog; старт требует отдельного решения владельца и проверки технологий.
+The feature is not in the MVP: no capture, no `vision` ports, no vision profile, no `SendMessage` change. Everything above is backlog; starting requires a separate owner decision and technology verification.

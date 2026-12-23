@@ -1,10 +1,10 @@
-// In-memory мок бэкенда для разработки в браузере без Go (VITE_BACKEND=mock
-// либо bindings не сгенерированы). Данные не персистятся.
-// Контракт зеркалит реальные bindings (см. lib/backend.ts).
+// In-memory mock backend for browser development without Go (VITE_BACKEND=mock
+// or when bindings are not generated). Data is not persisted.
+// Mirrors the real bindings contract (see lib/backend.ts).
 //
-// Демо-триггеры в тексте сообщения:
-//   "/fail ..." — ответ завершится ошибкой (проверка UI ошибок);
-//   "/slow ..." — медленный стрим (проверка индикатора и отмены).
+// Demo triggers in message text:
+//   "/fail ..." — the reply ends with an error (checks error UI);
+//   "/slow ..." — a slow stream (checks the indicator and cancellation).
 
 import type {
   Backend,
@@ -20,12 +20,12 @@ import type {
 const LATENCY_MS = 180;
 
 const CANNED_REPLIES = [
-  "Привет! Я Lily — текстовый и голосовой ассистент.\n\nСейчас фронтенд работает на мок-бэкенде: ответ сгенерирован локально, чтобы проверить интерфейс. Как только будут готовы bindings и Go-сервисы, подключение переключится автоматически.",
-  "Приняла сообщение. Это демо-ответ: настоящего вызова LLM здесь нет.\n\nСледующий этап — голосовые контролы и подключение реальных провайдеров через SettingsService.",
-  "Хороший вопрос! В мок-режиме я отвечаю заготовленным текстом, но стриминг, отмена генерации и статусы сообщений работают по-настоящему — события эмитит этот же мок.",
+  "Hi! I'm Lily — a text and voice assistant.\n\nThe frontend is currently running on the mock backend: replies are generated locally to test the interface. Once bindings and Go services are ready, the connection switches over automatically.",
+  "Got it. This is a demo reply: no real LLM call happens here.\n\nThe next step is voice controls and real providers via SettingsService.",
+  "Good question! On the mock backend I answer with canned text, but streaming, cancellation and message statuses work for real — the same mock emits the events.",
 ];
 
-/** Зеркалит conversation/domain.DefaultGenerationParams(). */
+/** Mirrors conversation/domain.DefaultGenerationParams(). */
 const DEFAULT_PARAMS: GenerationParams = {
   temperature: 0.7,
   topP: 1,
@@ -40,7 +40,7 @@ const DEFAULT_PARAMS: GenerationParams = {
 const DEFAULT_SETTINGS: Settings = {
   defaultModel: {
     llmProfileId: "llm-openai-gpt-4o-mini",
-    systemPrompt: "Ты — Lily, доброжелательный ассистент. Отвечай кратко и по делу.",
+    systemPrompt: "You are Lily, a friendly assistant. Keep answers short and to the point.",
     params: structuredClone(DEFAULT_PARAMS),
   },
   sttProfile: "",
@@ -84,14 +84,14 @@ class MockBackend implements Backend {
     const timestamp = now();
     const conversation: Conversation = {
       id: this.nextId("conv"),
-      title: "Первый диалог",
+      title: "First conversation",
       createdAt: timestamp,
       updatedAt: timestamp,
       messages: [
         {
           id: this.nextId("msg"),
           role: "user",
-          content: "Привет, Lily!",
+          content: "Hi, Lily!",
           status: "completed",
           createdAt: timestamp,
           updatedAt: timestamp,
@@ -100,7 +100,7 @@ class MockBackend implements Backend {
           id: this.nextId("msg"),
           role: "assistant",
           content:
-            "Здравствуй! Я Lily. Это демо-диалог на мок-бэкенде — можно писать сообщения, создавать и удалять диалоги, пробовать отмену генерации.",
+            "Hello! I'm Lily. This is a demo conversation on the mock backend — you can send messages, create and delete conversations and try cancelling a reply.",
           status: "completed",
           createdAt: timestamp,
           updatedAt: timestamp,
@@ -137,7 +137,7 @@ class MockBackend implements Backend {
     const timestamp = now();
     const conversation: Conversation = {
       id: this.nextId("conv"),
-      title: title.trim() || "Новый диалог",
+      title: title.trim() || "New conversation",
       createdAt: timestamp,
       updatedAt: timestamp,
       messages: [],
@@ -150,7 +150,7 @@ class MockBackend implements Backend {
     await delay(LATENCY_MS);
     const conversation = this.conversations.get(id);
     if (!conversation) {
-      throw new Error(`диалог не найден: ${id}`);
+      throw new Error(`conversation not found: ${id}`);
     }
     return structuredClone(conversation);
   }
@@ -165,10 +165,10 @@ class MockBackend implements Backend {
     await delay(LATENCY_MS);
     const conversation = this.conversations.get(conversationID);
     if (!conversation) {
-      throw new Error(`диалог не найден: ${conversationID}`);
+      throw new Error(`conversation not found: ${conversationID}`);
     }
     if (this.generations.has(conversationID)) {
-      throw new Error("в диалоге уже идёт генерация");
+      throw new Error("a reply is already streaming in this conversation");
     }
 
     const timestamp = now();
@@ -207,7 +207,7 @@ class MockBackend implements Backend {
 
   async updateDefaultModel(args: UpdateDefaultModelArgs): Promise<void> {
     await delay(LATENCY_MS * 2);
-    // null/отсутствует → дефолт бэкенда; явное значение (включая 0) сохраняется.
+    // null/missing → backend default; an explicit value (including 0) is preserved.
     const p = args.params;
     this.settings = {
       ...this.settings,
@@ -272,7 +272,7 @@ class MockBackend implements Backend {
 
     const reply = fails
       ? ""
-      : `Ты написал: «${body || "…"}».\n\n${CANNED_REPLIES[this.seq % CANNED_REPLIES.length]}`;
+      : `You wrote: "${body || "…"}".\n\n${CANNED_REPLIES[this.seq % CANNED_REPLIES.length]}`;
 
     const generation: Generation = { cancelled: false, timer: null };
     this.generations.set(conversation.id, generation);
@@ -300,7 +300,7 @@ class MockBackend implements Backend {
             kind: "failed",
             conversationId: conversation.id,
             messageId: messageID,
-            error: "Провайдер недоступен (демо-ошибка по триггеру /fail)",
+            error: "Provider unavailable (demo error from the /fail trigger)",
           });
         }, 400);
         return;

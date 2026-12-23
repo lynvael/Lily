@@ -88,7 +88,7 @@
     @apply bg-background text-foreground font-sans antialiased;
   }
 
-  /* Тонкий скроллбар: лента чата и списки. */
+  /* Thin scrollbar: chat thread and lists. */
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--border) transparent;

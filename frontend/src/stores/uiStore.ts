@@ -28,7 +28,7 @@ export const useUiStore = create<UiState>()((set) => ({
     try {
       localStorage.setItem(THEME_STORAGE_KEY, theme);
     } catch {
-      // Приватный режим и т.п.: тема не сохранится, но применится.
+      // Private mode etc.: the theme is applied but not persisted.
     }
     set({ theme });
   },

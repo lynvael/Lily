@@ -1,13 +1,13 @@
-# Движки: Factory / Registry и профили
+# Engines: Factory / Registry and profiles
 
-Статус: актуально (согласовано 2026-12-23)
-Дата: 2026-12-23
+Status: up to date (agreed 2026-12-23)
+Date: 2026-12-23
 
-Движки STT и TTS (и LLM) подключаются через обобщённый реестр фабрик. Новый провайдер = новый адаптер + одна строка регистрации в composition root; реестр и домен не меняются. Регистрация только явная, без `init()`-магии.
+STT, TTS (and LLM) engines are plugged in through a generic factory registry. A new provider = a new adapter + one registration line in the composition root; the registry and the domain do not change. Registration is explicit only, no `init()` magic.
 
-## Пакет `internal/engines`
+## Package `internal/engines`
 
-Пакет содержит только типы и generic-реестр, не импортирует контексты и адаптеры.
+The package contains only types and a generic registry; it does not import contexts or adapters.
 
 ```go
 package engines
@@ -20,17 +20,17 @@ const (
     EngineTTS EngineType = "tts"
 )
 
-type EngineID string    // реализация движка: "openai", "omnivoice"
-type ProfileID string   // сконфигурированный экземпляр: "openai-main", "omnivoice-local"
+type EngineID string    // engine implementation: "openai", "omnivoice"
+type ProfileID string   // configured instance: "openai-main", "omnivoice-local"
 
 type Capabilities struct {
-    Streaming        bool     // поддержка потокового вывода (LLM/TTS) или частичных гипотез (STT)
-    Languages        []string // BCP-47; пусто = не заявлено/любой
-    Voices           []string // TTS: идентификаторы голосов; пусто = не заявлено
-    SampleRates      []int    // поддерживаемые частоты аудио, Гц; пусто = не заявлено
-    Formats          []string // MIME/кодеки, которые принимает/отдаёт адаптер ("wav", "pcm_s16le", ...)
-    SoundTags        []string // TTS: инлайн-теги звуков, встраиваемые в текст (например, "[laughter]")
-    MaxContextTokens int      // LLM: окно контекста; 0 = неизвестно
+    Streaming        bool     // streaming output (LLM/TTS) or partial hypotheses (STT)
+    Languages        []string // BCP-47; empty = not declared/any
+    Voices           []string // TTS: voice identifiers; empty = not declared
+    SampleRates      []int    // supported audio sample rates, Hz; empty = not declared
+    Formats          []string // MIME/codecs the adapter accepts/returns ("wav", "pcm_s16le", ...)
+    SoundTags        []string // TTS: inline sound tags embedded in text (for example, "[laughter]")
+    MaxContextTokens int      // LLM: context window; 0 = unknown
 }
 
 type Descriptor struct {
@@ -42,68 +42,68 @@ type Descriptor struct {
 }
 
 type Profile struct {
-    ID        ProfileID       // уникален в рамках Type
-    Engine    EngineID        // ссылка на зарегистрированный движок
+    ID        ProfileID       // unique within Type
+    Engine    EngineID        // reference to a registered engine
     Type      EngineType
-    Endpoint  string          // базовый URL; для локальных движков может быть пустым, если не нужен
-    Model     string          // имя модели/голоса по умолчанию; конкретика — в Params
-    SecretRef string          // ссылка на секрет, не значение; пусто = без ключа
-    Params    json.RawMessage // engine-specific настройки; схему задаёт адаптер
+    Endpoint  string          // base URL; for local engines may be empty if not needed
+    Model     string          // default model/voice name; specifics go in Params
+    SecretRef string          // reference to a secret, not a value; empty = no key
+    Params    json.RawMessage // engine-specific settings; the schema is defined by the adapter
 }
 
 type SecretResolver interface {
     Resolve(ctx context.Context, ref string) (string, error)
 }
 
-// BuildConfig — всё, что фабрика получает от реестра/композиции.
+// BuildConfig — everything the factory receives from the registry/composition.
 type BuildConfig struct {
     Profile   Profile
-    Secret    string        // разрешённое значение секрета; пусто, если SecretRef пуст
-    HTTPClient *http.Client // общий клиент; адаптер вправе игнорировать
+    Secret    string        // resolved secret value; empty if SecretRef is empty
+    HTTPClient *http.Client // shared client; an adapter may ignore it
     Logger    *slog.Logger
 }
 
 type Factory[T any] func(ctx context.Context, cfg BuildConfig) (T, error)
 
-// Registry[T] — потокобезопасный реестр фабрик одного типа движков.
+// Registry[T] — thread-safe registry of factories for one engine type.
 type Registry[T any] struct { /* mu sync.RWMutex; kind EngineType; items map[EngineID]entry[T] */ }
 
 func NewRegistry[T any](kind EngineType) *Registry[T]
 func (r *Registry[T]) Register(desc Descriptor, factory Factory[T]) error
 func (r *Registry[T]) Lookup(id EngineID) (Descriptor, bool)
-func (r *Registry[T]) List() []Descriptor // копия, детерминированный порядок по EngineID
+func (r *Registry[T]) List() []Descriptor // copy, deterministic order by EngineID
 func (r *Registry[T]) Build(ctx context.Context, profile Profile, deps BuildDeps) (T, error)
 
 type BuildDeps struct {
     HTTPClient *http.Client
     Logger     *slog.Logger
-    Secrets    SecretResolver // Resolve(ctx, ref) (string, error); nil → секрет не разрешается
+    Secrets    SecretResolver // Resolve(ctx, ref) (string, error); nil → the secret is not resolved
 }
 ```
 
-Семантика:
-- `Register` проверяет: `desc.EngineID != ""`, `desc.Type == r.kind`, `factory != nil`, ID не занят; иначе `ErrInvalidDescriptor` / `ErrKindMismatch` / `ErrDuplicateEngine`.
-- `Build` проверяет `profile.Type == r.kind`, находит фабрику по `profile.Engine` (иначе `ErrUnknownEngine`), разрешает `SecretRef` через `BuildDeps.Secrets` (ошибка → `ErrSecretResolve`), вызывает фабрику вне блокировки. Ошибка фабрики оборачивается в `ErrEngineBuild` с `EngineID` и `ProfileID`.
-- `Build` создаёт новый экземпляр; реестр не кэширует и не закрывает движки. В MVP активный движок собирается на turn по актуальному `ProfileID` через фабрику приложения (`conversation/ports.ChatModelFactory`, `voice/ports.TranscriberFactory`/`SynthesizerFactory`), а старый экземпляр закрывается (`Close`) по завершении/отмене его последнего стрима. Источники активных профилей: `conversation/ports.ProfileProvider` (LLM `ModelProfile`) и `voice/ports.ActiveAudioProfiles` (STT/TTS `ProfileID`, реализуется адаптером над `settings/app`; не выбранный профиль → `ErrNoActiveProfile`). Смена профиля в настройках применяется к следующему turn; активные стримы продолжают работать на прежнем экземпляре. Кэш по `ProfileID` с учётом активных использований допустим позже для адаптеров с дорогой инициализацией. Движки обязаны быть безопасны для конкурентных вызовов после сборки.
-- Capabilities статичны для движка и задаются при регистрации. Динамические возможности провайдера (например, список моделей) в MVP не поддерживаются.
+Semantics:
+- `Register` checks: `desc.EngineID != ""`, `desc.Type == r.kind`, `factory != nil`, the ID is free; otherwise `ErrInvalidDescriptor` / `ErrKindMismatch` / `ErrDuplicateEngine`.
+- `Build` checks `profile.Type == r.kind`, finds the factory by `profile.Engine` (otherwise `ErrUnknownEngine`), resolves `SecretRef` via `BuildDeps.Secrets` (error → `ErrSecretResolve`), and calls the factory outside the lock. A factory error is wrapped into `ErrEngineBuild` with `EngineID` and `ProfileID`.
+- `Build` creates a new instance; the registry does not cache or close engines. In the MVP the active engine is built per turn from the current `ProfileID` through the application factory (`conversation/ports.ChatModelFactory`, `voice/ports.TranscriberFactory`/`SynthesizerFactory`), and the old instance is closed (`Close`) when its last stream completes or is cancelled. Sources of active profiles: `conversation/ports.ProfileProvider` (LLM `ModelProfile`) and `voice/ports.ActiveAudioProfiles` (STT/TTS `ProfileID`, implemented by an adapter over `settings/app`; a non-selected profile → `ErrNoActiveProfile`). A profile change in settings applies to the next turn; active streams keep running on the previous instance. Caching by `ProfileID` that accounts for active uses is acceptable later for adapters with expensive initialization. Engines must be safe for concurrent calls after being built.
+- Capabilities are static per engine and are provided at registration. Dynamic provider capabilities (for example, a model list) are not supported in the MVP.
 
-Ошибки пакета: `ErrInvalidDescriptor`, `ErrKindMismatch`, `ErrDuplicateEngine`, `ErrUnknownEngine`, `ErrSecretResolve`, `ErrEngineBuild`.
+Package errors: `ErrInvalidDescriptor`, `ErrKindMismatch`, `ErrDuplicateEngine`, `ErrUnknownEngine`, `ErrSecretResolve`, `ErrEngineBuild`.
 
-## Три реестра
+## Three registries
 
-Реестр параметризуется типом порта потребителя; экземпляры создаются в composition root:
+The registry is parameterized by the consumer's port type; instances are created in the composition root:
 
-| Реестр | Тип `T` | Порт |
+| Registry | Type `T` | Port |
 |---|---|---|
-| LLM | `*engines.Registry[conversation/ports.ChatModel]` | [ports.md](ports.md), раздел LLM |
-| STT | `*engines.Registry[voice/ports.Transcriber]` | [ports.md](ports.md), раздел STT |
-| TTS | `*engines.Registry[voice/ports.Synthesizer]` | [ports.md](ports.md), раздел TTS |
+| LLM | `*engines.Registry[conversation/ports.ChatModel]` | [ports.md](ports.md), LLM section |
+| STT | `*engines.Registry[voice/ports.Transcriber]` | [ports.md](ports.md), STT section |
+| TTS | `*engines.Registry[voice/ports.Synthesizer]` | [ports.md](ports.md), TTS section |
 
-LLM использует тот же механизм, но без лишних абстракций: один порт `ChatModel`, один-два адаптера. OpenAI-совместимые серверы (включая локальные) не требуют нового движка — только новый профиль с тем же `EngineID("openai")` и другим `Endpoint`/`Model`.
+LLM uses the same mechanism, but without extra abstractions: one port `ChatModel`, one or two adapters. OpenAI-compatible servers (including local ones) require no new engine — only a new profile with the same `EngineID("openai")` and a different `Endpoint`/`Model`.
 
-## Профили и конфигурация
+## Profiles and configuration
 
-Профили — данные конфигурации: загрузка/валидация — `internal/platform/config` через koanf (JSON-файл в пользовательской конфиг-директории + `.env`/переменные окружения). Агрегат `Settings` хранит только выбранные `ProfileID` и `ModelProfile` (см. [domain-model.md](domain-model.md)); JSON-файл настроек пишет `adapters/settings/file`. Значения секретов в профили не пишутся — только `secret_ref` (`SecretResolver` читает env/`.env`).
+Profiles are configuration data: loading/validation — `internal/platform/config` via koanf (a JSON file in the user config directory + `.env`/environment variables). The `Settings` aggregate stores only the selected `ProfileID`s and `ModelProfile` (see [domain-model.md](domain-model.md)); the JSON settings file is written by `adapters/settings/file`. Secret values are never written into profiles — only `secret_ref` (`SecretResolver` reads env/`.env`).
 
 ```json
 {
@@ -158,57 +158,57 @@ LLM использует тот же механизм, но без лишних 
 }
 ```
 
-Правила:
-- `id` уникален в пределах `type`; `engine` должен быть зарегистрирован к моменту сборки. Проверка при загрузке конфига — структура и уникальность; семантику `params` валидирует фабрика (для неё это `json.RawMessage`).
-- Значение секрета никогда не пишется в профиль; только `secret_ref`. Секреты в логах запрещены.
-- Плейсхолдеры `<...>` в примере — не реальные значения; конкретные модели/порты задаёт пользователь.
-- Профиль с `type`, не совпадающим с типом реестра, отклоняется при сборке (`ErrKindMismatch`).
-- `model` у `omnivoice` не передаётся в запросе: сервер `tts-server.exe` запускается с `--model`/`--codec` и фиксирует голос на своей стороне; поле остаётся для единообразия и подсказок UI.
+Rules:
+- `id` is unique within `type`; `engine` must be registered by the time of build. Validation at config load — structure and uniqueness; the semantics of `params` are validated by the factory (for it they are `json.RawMessage`).
+- A secret value is never written into a profile; only `secret_ref`. Secrets are forbidden in logs.
+- The `<...>` placeholders in the example are not real values; the user sets the actual models/ports.
+- A profile whose `type` does not match the registry type is rejected at build (`ErrKindMismatch`).
+- For `omnivoice`, `model` is not sent in the request: the `tts-server.exe` server is launched with `--model`/`--codec` and fixes the voice on its side; the field remains for uniformity and UI hints.
 
-## Адаптеры и capabilities
+## Adapters and capabilities
 
-| `EngineID` | Тип | Статус | Примечание |
+| `EngineID` | Type | Status | Note |
 |---|---|---|---|
-| `openai` | LLM | selected | OpenAI-compatible Chat Completions, SSE-стриминг; база URL настраивается профилем |
-| `openai` | STT | selected | OpenAI-compatible `/audio/transcriptions`, multipart WAV 16 кГц моно |
-| `openai` | TTS | selected | OpenAI-compatible `/audio/speech`; адаптер просит PCM/WAV и отдаёт `AudioClip` |
-| `omnivoice` | TTS | selected | `omnivoice.cpp` TTS-сервер, `POST /v1/audio/speech`; отдельный адаптер (свой набор полей и дефолтов) |
+| `openai` | LLM | selected | OpenAI-compatible Chat Completions, SSE streaming; the base URL is configurable per profile |
+| `openai` | STT | selected | OpenAI-compatible `/audio/transcriptions`, multipart WAV 16 kHz mono |
+| `openai` | TTS | selected | OpenAI-compatible `/audio/speech`; the adapter requests PCM/WAV and returns an `AudioClip` |
+| `omnivoice` | TTS | selected | `omnivoice.cpp` TTS server, `POST /v1/audio/speech`; a separate adapter (its own set of fields and defaults) |
 
-`omnivoice` — это **отдельный адаптер** `adapters/tts/omnivoice` (`EngineID("omnivoice")`), а не профиль `openai`: у него собственная схема запроса (`instructions`, `seed`, `response_format`, `num_step`, ...), свои дефолты (`instructions: "mita"`, `language: "ru"`) и инлайн-теги звуков. STT-сервера у `omnivoice.cpp` нет — движок регистрируется только в TTS-реестре.
+`omnivoice` is a **separate adapter** `adapters/tts/omnivoice` (`EngineID("omnivoice")`), not an `openai` profile: it has its own request schema (`instructions`, `seed`, `response_format`, `num_step`, ...), its own defaults (`instructions: "mita"`, `language: "ru"`) and inline sound tags. `omnivoice.cpp` has no STT server — the engine is registered only in the TTS registry.
 
-### Адаптер `omnivoice` (TTS)
+### Adapter `omnivoice` (TTS)
 
-Контракт зафиксирован по локальному репозиторию `omnivoice-lora` (README от 2026-12-23; GGUF-сервер `tts-server.exe` из `build/windows-x64/{vulkan,cuda}`), модель — `omnivoice-mita-base-Q8_0.gguf` + обязательный `omnivoice-mita-tokenizer-F32.gguf`.
+The contract is fixed against the local `omnivoice-lora` repository (README dated 2026-12-23; the GGUF server `tts-server.exe` from `build/windows-x64/{vulkan,cuda}`), the model — `omnivoice-mita-base-Q8_0.gguf` + the mandatory `omnivoice-mita-tokenizer-F32.gguf`.
 
-- **Запуск сервера** (вне Lily, вручную/скриптом):
+- **Starting the server** (outside Lily, manually/by script):
   `tts-server.exe --model models_gguf\omnivoice-mita-base-Q8_0.gguf --codec models_gguf\omnivoice-mita-tokenizer-F32.gguf --host 127.0.0.1 --port 8080`
-  (Vulkan-пакет по умолчанию; CUDA-пакету нужны драйвер NVIDIA и VC++ Redistributable x64; `--device CPU` при отсутствии GPU). Сервер локальный, авторизация не нужна (`secret_ref` пустой).
-- **Endpoint**: `POST {endpoint}/v1/audio/speech`, `Content-Type: application/json`; JSON-ответ не используется — тело ответа содержит аудио в выбранном `response_format` (`wav` или `pcm`). Адаптер просит `wav` по умолчанию (самоописывающий заголовок) или `pcm` (raw PCM); результат распаковывается в `AudioClip` (моно float32, частота — из WAV-заголовка/ответа). Ошибки HTTP/сети мапятся в sentinel-ошибки порта (`ErrProviderUnavailable`, `ErrInvalidRequest`, `ErrUnsupportedCapability`, ...).
-- **Поля запроса:**
+  (the Vulkan package by default; the CUDA package needs an NVIDIA driver and VC++ Redistributable x64; `--device CPU` if there is no GPU). The server is local, no authorization is needed (`secret_ref` is empty).
+- **Endpoint**: `POST {endpoint}/v1/audio/speech`, `Content-Type: application/json`; the JSON response is not used — the response body contains audio in the chosen `response_format` (`wav` or `pcm`). The adapter requests `wav` by default (self-describing header) or `pcm` (raw PCM); the result is unpacked into an `AudioClip` (mono float32, the rate comes from the WAV header/response). HTTP/network errors are mapped to port sentinel errors (`ErrProviderUnavailable`, `ErrInvalidRequest`, `ErrUnsupportedCapability`, ...).
+- **Request fields:**
 
-  | Поле | Обязательное | Смысл / дефолт Lily |
+  | Field | Required | Meaning / Lily default |
   |---|---|---|
-  | `input` | да | Текст для синтеза; можно встраивать инлайн-теги звуков (см. ниже) |
-  | `language` | нет | Язык; дефолт профиля `ru` |
-  | `instructions` | нет | Инструкция голоса; дефолт профиля `mita` (LoRA-адаптер Миты) |
-  | `voice` | нет | Имя голоса (если задано в профиле/запросе); иначе не передаётся |
-  | `seed` | нет | Семя генерации; по умолчанию не передаётся (недетерминированно) |
-  | `response_format` | нет | `wav` (дефолт Lily) или `pcm` |
-  | `speed` | нет | 0.25–4.0, >1 быстрее; 0/не задано = дефолт сервера; пробрасывается из `SynthesizeRequest.Speed` |
-  | `duration` | нет | Секунды, ≤ 300; точный однократный вывод, перебивает `speed` |
-  | `num_step` / `steps` | нет | Число шагов синтеза |
-  | `guidance_scale`, `t_shift`, температуры | нет | Сэмплер |
-  | `denoise`, `preprocess_prompt` | нет | Обработка промпта |
-  | `chunk_duration`, `chunk_threshold` | нет | Чанкинг длинного текста |
+  | `input` | yes | Text to synthesize; inline sound tags may be embedded (see below) |
+  | `language` | no | Language; profile default `ru` |
+  | `instructions` | no | Voice instruction; profile default `mita` (Mita's LoRA adapter) |
+  | `voice` | no | Voice name (if set in the profile/request); otherwise not sent |
+  | `seed` | no | Generation seed; by default not sent (non-deterministic) |
+  | `response_format` | no | `wav` (Lily default) or `pcm` |
+  | `speed` | no | 0.25–4.0, >1 faster; 0/not set = server default; forwarded from `SynthesizeRequest.Speed` |
+  | `duration` | no | Seconds, ≤ 300; exact one-shot output, overrides `speed` |
+  | `num_step` / `steps` | no | Number of synthesis steps |
+  | `guidance_scale`, `t_shift`, temperatures | no | Sampler |
+  | `denoise`, `preprocess_prompt` | no | Prompt processing |
+  | `chunk_duration`, `chunk_threshold` | no | Chunking of long text |
 
-  Неизвестные поля сервер игнорирует. Поля, не указанные в `SynthesizeRequest`, берутся из `Profile.Params` (json), затем из дефолтов адаптера; дефолты профиля: `instructions: "mita"`, `language: "ru"`, `response_format: "wav"`, `seed` и сэмплер — не заданы (дефолты сервера).
-- **Звуковые теги**: 13 инлайн-тегов невербальных звуков в квадратных скобках, точное строчное написание, работают на любом языке, ставятся в начале фразы или в месте звука; через `instructions` не передаются: `[laughter]`, `[sigh]`, `[confirmation-en]`, `[question-en]`, `[question-ah]`, `[question-oh]`, `[question-ei]`, `[question-yi]`, `[surprise-ah]`, `[surprise-oh]`, `[surprise-wa]`, `[surprise-yo]`, `[dissatisfaction-hnn]`. Теги добавляют вокальный звук, но не меняют эмоцию всей фразы; эмоций `[happy]`/`[angry]` нет. Адаптер передаёт текст как есть (теги — часть `input`), в `Capabilities.SoundTags` публикует этот список для UI/подсказок.
-- **Capabilities**: `Streaming: false`, `Languages: ["ru"]` (теги — на любом языке, но LoRA обучена на русском корпусе Миты), `Voices: ["mita"]` (соответствует `instructions: "mita"`; пустой список голосов не заявляем), `Formats: ["wav", "pcm"]`, `SoundTags` — 13 тегов выше. `SampleRates` не заявляются (адаптер определяет частоту из ответа WAV/контракта PCM и отдаёт `AudioClip.SampleRate`; ресемплинг — `internal/audio`).
-- **Границы адаптера**: DTO запроса/ответа, парсинг WAV/PCM, маппинг `SynthesizeRequest` (`Text`→`input`, `Language`, `Speed`, `Voice`) в поля API; `Close()` идемпотентен (HTTP-клиент без долгоживущих соединений); контрактные тесты — `httptest.NewServer` с записанными WAV/PCM-фикстурами.
+  Unknown fields are ignored by the server. Fields not set in `SynthesizeRequest` are taken from `Profile.Params` (json), then from the adapter defaults; the profile defaults: `instructions: "mita"`, `language: "ru"`, `response_format: "wav"`, `seed` and sampler — not set (server defaults).
+- **Sound tags**: 13 inline tags of nonverbal sounds in square brackets, exact lowercase spelling, work in any language, placed at the start of a phrase or at the place of the sound; they are not passed via `instructions`: `[laughter]`, `[sigh]`, `[confirmation-en]`, `[question-en]`, `[question-ah]`, `[question-oh]`, `[question-ei]`, `[question-yi]`, `[surprise-ah]`, `[surprise-oh]`, `[surprise-wa]`, `[surprise-yo]`, `[dissatisfaction-hnn]`. Tags add a vocal sound but do not change the emotion of the whole phrase; there are no `[happy]`/`[angry]` emotions. The adapter passes the text as is (the tags are part of `input`), and publishes this list in `Capabilities.SoundTags` for the UI/hints.
+- **Capabilities**: `Streaming: false`, `Languages: ["ru"]` (the tags work in any language, but the LoRA is trained on Mita's Russian corpus), `Voices: ["mita"]` (corresponds to `instructions: "mita"`; we do not declare an empty voice list), `Formats: ["wav", "pcm"]`, `SoundTags` — the 13 tags above. `SampleRates` are not declared (the adapter determines the rate from the WAV response/PCM contract and returns `AudioClip.SampleRate`; resampling — `internal/audio`).
+- **Adapter boundaries**: request/response DTOs, WAV/PCM parsing, mapping of `SynthesizeRequest` (`Text`→`input`, `Language`, `Speed`, `Voice`) to API fields; `Close()` is idempotent (HTTP client without long-lived connections); contract tests — `httptest.NewServer` with recorded WAV/PCM fixtures.
 
-## Регистрация в composition root
+## Registration in the composition root
 
-Регистрация выполняется явно в `internal/bootstrap` после загрузки конфига; порядок: создать реестры → зарегистрировать адаптеры → передать фабрики в app-сервисы (активные движки собираются на turn по профилям).
+Registration is done explicitly in `internal/bootstrap` after the config is loaded; order: create registries → register adapters → pass factories to app services (active engines are built per turn by profiles).
 
 ```go
 func registerEngines(llm *engines.Registry[conversationports.ChatModel],
@@ -231,15 +231,15 @@ func registerEngines(llm *engines.Registry[conversationports.ChatModel],
 }
 ```
 
-Descriptor и фабрика живут в пакете адаптера (`adapters/llm/openai`, `adapters/stt/openai`, `adapters/tts/openai`, `adapters/tts/omnivoice`); `engines` их не импортирует. Тестами реестр проверяется с фейковыми адаптерами без сети.
+Descriptor and factory live in the adapter package (`adapters/llm/openai`, `adapters/stt/openai`, `adapters/tts/openai`, `adapters/tts/omnivoice`); `engines` does not import them. The registry is tested with fake adapters without a network.
 
-## Чек-лист добавления движка
+## Engine addition checklist
 
-1. Реализовать порт потребителя (`ChatModel`/`Transcriber`/`Synthesizer`) в `adapters/<kind>/<engine>`.
-2. Добавить `Descriptor()` с честными capabilities и фабрику `func(ctx, engines.BuildConfig) (Port, error)` с Functional Options для необязательных зависимостей.
-3. Замапить ошибки провайдера в sentinel-ошибки порта ([ports.md](ports.md)).
-4. Зарегистрировать в `registerEngines` (composition root); добавить пример профиля в документацию/конфиг-схему.
-5. Контрактные тесты адаптера на httptest-сервере ([testing.md](../standards/testing.md)).
-6. Проверить, что `Close()` освобождает ресурсы и идемпотентен.
+1. Implement the consumer port (`ChatModel`/`Transcriber`/`Synthesizer`) in `adapters/<kind>/<engine>`.
+2. Add `Descriptor()` with honest capabilities and a factory `func(ctx, engines.BuildConfig) (Port, error)` with Functional Options for optional dependencies.
+3. Map provider errors to port sentinel errors ([ports.md](ports.md)).
+4. Register in `registerEngines` (composition root); add an example profile to the documentation/config schema.
+5. Contract tests of the adapter on an httptest server ([testing.md](../standards/testing.md)).
+6. Verify that `Close()` releases resources and is idempotent.
 
-Решение о паттерне — [ADR-0003](../decisions/0003-engine-registry.md); контракт `omnivoice` — [product-decisions.md](../product-decisions.md) (п. 6); будущий vision-движок — [features/vision.md](../features/vision.md).
+The pattern decision — [ADR-0003](../decisions/0003-engine-registry.md); the `omnivoice` contract — [product-decisions.md](../product-decisions.md) (item 6); the future vision engine — [features/vision.md](../features/vision.md).

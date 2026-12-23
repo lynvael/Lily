@@ -3,7 +3,7 @@ import { cn } from "cn";
 
 function TypingDots() {
   return (
-    <span className="inline-flex items-center gap-1" aria-label="Печатает">
+    <span className="inline-flex items-center gap-1" aria-label="Typing">
       {[0, 1, 2].map((index) => (
         <span
           key={index}
@@ -22,7 +22,7 @@ export function MessageBubble({ message }: { message: Message }) {
 
   return (
     <div className={cn("flex flex-col gap-1", isUser ? "items-end" : "items-start")}>
-      <span className="px-1 text-xs text-muted-foreground">{isUser ? "Вы" : "Lily"}</span>
+      <span className="px-1 text-xs text-muted-foreground">{isUser ? "You" : "Lily"}</span>
 
       <div
         className={cn(
@@ -49,11 +49,11 @@ export function MessageBubble({ message }: { message: Message }) {
 
       {message.status === "failed" && (
         <span className="px-1 text-xs text-destructive">
-          Генерация не удалась — попробуйте ещё раз.
+          Generation failed — please try again.
         </span>
       )}
       {message.status === "cancelled" && (
-        <span className="px-1 text-xs text-muted-foreground">Генерация остановлена.</span>
+        <span className="px-1 text-xs text-muted-foreground">Generation stopped.</span>
       )}
     </div>
   );

@@ -1,15 +1,15 @@
-// Реализация Backend через сгенерированные Wails bindings + события рантайма.
+// Backend implementation over generated Wails bindings + runtime events.
 //
-// Bindings (`wails3 generate bindings`) лежат в frontend/bindings/:
+// Bindings (`wails3 generate bindings`) live in frontend/bindings/:
 //   - github.com/lynvael/Lily/internal/ui/chatservice.js
 //   - github.com/lynvael/Lily/internal/ui/settingsservice.js
-//   - github.com/lynvael/Lily/internal/ui/models.js (JSDoc-типы DTO)
-//   - events/index.js (имена событий)
+//   - github.com/lynvael/Lily/internal/ui/models.js (JSDoc DTO types)
+//   - events/index.js (event names)
 //
-// Это JS-модули (не TS), поэтому типы объявлены здесь и зеркалят models.js.
-// import.meta.glob не падает, если bindings ещё нет (вернётся пустой объект),
-// поэтому файл компилируется и до генерации; после генерации модули
-// подхватываются автоматически, менять этот файл не нужно.
+// These are JS modules (not TS), so types are declared here and mirror models.js.
+// import.meta.glob does not fail when bindings are not generated yet (it returns
+// an empty object), so the file compiles before generation; afterwards modules
+// are picked up automatically without editing this file.
 
 import { Events } from "@wailsio/runtime";
 import type {
@@ -52,11 +52,11 @@ export function wailsBindingsAvailable(): boolean {
 let chatServicePromise: Promise<ChatServiceModule> | null = null;
 let settingsServicePromise: Promise<SettingsServiceModule> | null = null;
 
-// Загрузчик из import.meta.glob — уже динамический импорт сгенерированного модуля.
+// Loader from import.meta.glob — already a dynamic import of the generated module.
 function firstLoader<T>(modules: Record<string, () => Promise<T>>, name: string): () => Promise<T> {
   const loader = Object.values(modules)[0];
   if (!loader) {
-    throw new Error(`bindings для ${name} не найдены в frontend/bindings`);
+    throw new Error(`bindings for ${name} not found in frontend/bindings`);
   }
   return loader;
 }
@@ -71,8 +71,8 @@ function loadSettingsService(): Promise<SettingsServiceModule> {
   return settingsServicePromise;
 }
 
-// Полезные нагрузки событий (ReplyDeltaPayload и т.п. из models.js);
-// имена полей — JSON-теги из internal/ui/dto.go.
+// Event payloads (ReplyDeltaPayload etc. from models.js);
+// field names are JSON tags from internal/ui/dto.go.
 interface ReplyDeltaPayload {
   conversationId: string;
   messageId: string;

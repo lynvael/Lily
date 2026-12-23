@@ -11,7 +11,7 @@ interface SettingsState {
   loading: boolean;
   saving: boolean;
   error: string | null;
-  /** Момент последнего успешного сохранения (для статуса «Сохранено»). */
+  /** Timestamp of the last successful save (for the "Saved" status). */
   lastSavedAt: number | null;
 
   load: () => Promise<void>;
@@ -41,8 +41,8 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
   saveDefaultModel: async (args) => {
     set({ saving: true, error: null });
     try {
-      // UpdateDefaultModel ничего не возвращает — перечитываем настройки,
-      // чтобы отразить нормализованные бэкендом значения.
+      // UpdateDefaultModel returns nothing — re-read settings so normalized
+      // backend values are reflected.
       await getBackend().updateDefaultModel(args);
       const settings = await getBackend().getSettings();
       set({ settings, saving: false, lastSavedAt: Date.now() });

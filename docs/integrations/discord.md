@@ -1,113 +1,113 @@
-# Интеграция Discord
+# Discord Integration
 
-Статус: актуально (согласовано 2026-12-23)
-Дата: 2026-12-23
+Status: up to date (agreed 2026-12-23)
+Date: 2026-12-23
 
-Discord-интеграция включает **и текст, и голос**: без голоса интеграция не имеет смысла (решение владельца, [product-decisions.md](../product-decisions.md), п. 5). Текстовые сообщения мапятся на диалог Lily, ответ (LLM/OpenCode — в зависимости от привязки) отправляется обратно; в голосовом канале бот принимает речь пользователей (VAD → STT → диалог → TTS) и отвечает голосом. Голос Discord обязателен: с 1 марта 2026 E2EE (DAVE) обязателен для всех голосовых/видеозвонков, fallback на незашифрованные соединения удалён (анонс Discord от 18 мая 2026: <https://discord.com/blog/every-voice-and-video-call-on-discord-is-now-end-to-end-encrypted>, спецификация — <https://daveprotocol.com/>).
+The Discord integration includes **both text and voice**: without voice the integration makes no sense (owner decision, [product-decisions.md](../product-decisions.md), item 5). Text messages are mapped to a Lily dialogue, the reply (LLM/OpenCode — depending on the binding) is sent back; in a voice channel the bot receives users' speech (VAD → STT → dialogue → TTS) and replies by voice. Discord voice is mandatory: since March 1, 2026, E2EE (DAVE) is mandatory for all voice/video calls, fallback to unencrypted connections has been removed (Discord announcement of May 18, 2026: <https://discord.com/blog/every-voice-and-video-call-on-discord-is-now-end-to-end-encrypted>, specification — <https://daveprotocol.com/>).
 
-## Библиотеки
+## Libraries
 
-| Модуль | Версия | Роль |
+| Module | Version | Role |
 |---|---|---|
-| `github.com/disgoorg/disgo` | `v0.21.0` (2026-12-20) | REST + gateway + voice (connect/receive/send), DAVE-хук через `voice.WithDaveSessionCreateFunc(golibdave.NewSession)` |
-| `github.com/disgoorg/godave/golibdave` | `v0.3.0` | CGO-биндинг `libdave` (реализация DAVE E2EE для disgo voice) |
-| `github.com/kazzmir/opus-go` | `v1.7.1` | Opus encoder/decoder на чистом Go (транспилированный libopus, без cgo); PCM всегда 48 кГц |
-| `github.com/gorilla/websocket` | `v1.5.3` | Транзитивно через disgo (gateway/voice websocket); напрямую в коде интеграции не используется |
+| `github.com/disgoorg/disgo` | `v0.21.0` (2026-12-20) | REST + gateway + voice (connect/receive/send), DAVE hook via `voice.WithDaveSessionCreateFunc(golibdave.NewSession)` |
+| `github.com/disgoorg/godave/golibdave` | `v0.3.0` | CGO binding of `libdave` (the DAVE E2EE implementation for disgo voice) |
+| `github.com/kazzmir/opus-go` | `v1.7.1` | Opus encoder/decoder in pure Go (transpiled libopus, no cgo); PCM is always 48 kHz |
+| `github.com/gorilla/websocket` | `v1.5.3` | Transitively via disgo (gateway/voice websocket); not used directly in the integration code |
 
-Почему disgo: это выбранная библиотека с поддержкой DAVE и полным голосовым транспортом (REST+gateway+voice) в одном модуле; `libdave` — обязательный CGO-компонент (ставится скриптом из репозитория godave), Opus — чистый Go без отдельного ffmpeg. Версии и источники — [libraries.md](../standards/libraries.md).
+Why disgo: it is the chosen library with DAVE support and a complete voice transport (REST+gateway+voice) in one module; `libdave` is a mandatory CGO component (installed by a script from the godave repository), Opus is pure Go without a separate ffmpeg. Versions and sources — [libraries.md](../standards/libraries.md).
 
-## Где живёт бот
+## Where the bot lives
 
-Discord-бот работает в **server/headless** режиме (Wails server build: `go build -tags server`, см. [project-structure.md](../architecture/project-structure.md)): постоянный процесс с gateway-подключением и голосовым транспортом, без окна и без локальных аудиоустройств. Голосовая часть требует CGO и `libdave` (сборка server с CGO); без cgo доступна только текстовая часть. Desktop-режим может включать интеграцию опционально, но это не основной сценарий.
+The Discord bot runs in **server/headless** mode (Wails server build: `go build -tags server`, see [project-structure.md](../architecture/project-structure.md)): a persistent process with a gateway connection and voice transport, without a window and without local audio devices. The voice part requires CGO and `libdave` (server build with CGO); without cgo only the text part is available. Desktop mode can include the integration optionally, but this is not the main scenario.
 
-Конфигурация интеграции (профиль/настройки через koanf, не в домене):
+Integration configuration (profile/settings via koanf, not in the domain):
 - `enabled` (bool);
-- `token_ref` — ссылка на секрет (`DISCORD_BOT_TOKEN` в `.env`/env через `SecretResolver`); сам токен в конфиг-файл не пишется;
-- `allowed_channels` — список ID текстовых каналов/тредов, где бот отвечает; пустой список = бот не отвечает в тексте (fail-closed);
-- `voice_channels` — список пар `{guild_id, channel_id}` голосовых каналов, куда бот входит при старте и выходит при остановке; пустой список = голос выключен (fail-closed); каналы вне списка бот не посещает;
-- `reply_mode` — `final` (MVP) или `edit_stream` (future).
+- `token_ref` — secret reference (`DISCORD_BOT_TOKEN` in `.env`/env via `SecretResolver`); the token itself is not written to the config file;
+- `allowed_channels` — list of text channel/thread IDs where the bot replies; an empty list = the bot does not reply in text (fail-closed);
+- `voice_channels` — list of `{guild_id, channel_id}` pairs of voice channels the bot joins at startup and leaves on stop; an empty list = voice is off (fail-closed); the bot does not visit channels outside the list;
+- `reply_mode` — `final` (MVP) or `edit_stream` (future).
 
-Один процесс — одна gateway-сессия disgo; переподключение gateway — на стороне disgo. Sharding в MVP не нужен. Бот игнорирует собственные сообщения/аудио и сообщения других ботов.
+One process — one disgo gateway session; gateway reconnection is on the disgo side. Sharding is not needed in the MVP. The bot ignores its own messages/audio and messages from other bots.
 
-## Текстовый поток и маппинг
+## Text flow and mapping
 
-1. Gateway handler на `MessageCreate`; игнорировать сообщения ботов (включая себя), пустой текст, каналы вне `allowed_channels`.
-2. Ключ привязки: `externalRef = channelID` (канал, тред или DM-канал). `integrations/app` ищет `ChannelBinding{ChannelDiscord, externalRef}`; если нет — создаёт диалог через `conversation/app.CreateConversation` и сохраняет `ChannelBinding` (SQLite, [persistence.md](../architecture/persistence.md)). Итог: один Discord-канал ↔ один диалог Lily (история канала = история диалога).
-3. Текст сообщения → `conversation/app.SendMessage` (или OpenCode-bridge, если так настроена привязка); чтение `ReplyStream` до терминального события.
-4. MVP `reply_mode=final`: накопить полный текст и отправить после `ReplyDone`; длинные ответы резать на части ≤ 2000 символов (Discord-лимит), предпочтительно по переводу строки/пробелу; не отправлять пустые сообщения. `ReplyFailed` → короткое сообщение об ошибке (без внутренних деталей и секретов).
-5. `edit_stream` (future): периодически редактировать одно сообщение с дельтой, throttling под rate limit Discord; в MVP не делаем, чтобы не усложнять и не ловить 429.
+1. Gateway handler on `MessageCreate`; ignore bot messages (including itself), empty text, channels outside `allowed_channels`.
+2. Binding key: `externalRef = channelID` (channel, thread or DM channel). `integrations/app` looks up `ChannelBinding{ChannelDiscord, externalRef}`; if none — creates a dialogue via `conversation/app.CreateConversation` and saves `ChannelBinding` (SQLite, [persistence.md](../architecture/persistence.md)). Result: one Discord channel ↔ one Lily dialogue (channel history = dialogue history).
+3. Message text → `conversation/app.SendMessage` (or the OpenCode bridge, if the binding is configured that way); reading `ReplyStream` until the terminal event.
+4. MVP `reply_mode=final`: accumulate the full text and send after `ReplyDone`; split long replies into parts ≤ 2000 characters (Discord limit), preferably at a newline/space; do not send empty messages. `ReplyFailed` → a short error message (without internal details and secrets).
+5. `edit_stream` (future): periodically edit one message with the delta, throttling under the Discord rate limit; we do not do it in the MVP to avoid complexity and 429s.
 
-## Голосовой поток
+## Voice flow
 
-Голос — полноценный сценарий, не «later». Конвейер симметричен локальному ([audio-pipeline.md](../architecture/audio-pipeline.md)), но транспорт — голосовой канал Discord и 48 кГц стерео на границе Discord.
+Voice is a full-fledged scenario, not "later". The pipeline is symmetric to the local one ([audio-pipeline.md](../architecture/audio-pipeline.md)), but the transport is a Discord voice channel and 48 kHz stereo at the Discord boundary.
 
-**Подключение и DAVE:**
-- При создании клиента: `gateway.WithIntents(...)` (см. ниже) и `bot.WithVoiceManagerConfigOpts(voice.WithDaveSessionCreateFunc(golibdave.NewSession))` — DAVE-сессия создаётся на каждое голосовое соединение; MLS-обмен, ротация ключей и шифрование пакетов — на стороне disgo+libdave, свой криптокод не пишем.
-- Вход: `client.VoiceManager.CreateConn(guildID)` → `conn.Open(ctx, channelID, false, false)`; `conn.SetSpeaking(ctx, voice.SpeakingFlagMicrophone)` при передаче аудио. Выход: `conn.Close(ctx)`.
-- Приём и передача кадров: `conn.SetOpusFrameReceiver(handler)` — disgo отдаёт **уже расшифрованные DAVE** Opus-пакеты с `userID` (`ReceiveOpusFrame(userID, packet)`); `conn.SetOpusFrameProvider(provider)` — disgo берёт Opus-кадры для отправки и сам шифрует их DAVE (`ProvideOpusFrame() ([]byte, error)`). Формат пакета — Opus 48 кГц стерео, кадр 20 мс (960 сэмплов на канал).
+**Connection and DAVE:**
+- When creating the client: `gateway.WithIntents(...)` (see below) and `bot.WithVoiceManagerConfigOpts(voice.WithDaveSessionCreateFunc(golibdave.NewSession))` — a DAVE session is created for every voice connection; MLS exchange, key rotation and packet encryption are on the disgo+libdave side, we do not write our own crypto code.
+- Input: `client.VoiceManager.CreateConn(guildID)` → `conn.Open(ctx, channelID, false, false)`; `conn.SetSpeaking(ctx, voice.SpeakingFlagMicrophone)` when transmitting audio. Output: `conn.Close(ctx)`.
+- Receiving and transmitting frames: `conn.SetOpusFrameReceiver(handler)` — disgo gives **already DAVE-decrypted** Opus packets with `userID` (`ReceiveOpusFrame(userID, packet)`); `conn.SetOpusFrameProvider(provider)` — disgo takes Opus frames for sending and encrypts them with DAVE itself (`ProvideOpusFrame() ([]byte, error)`). Packet format — Opus 48 kHz stereo, 20 ms frame (960 samples per channel).
 
-**Приём (Discord → диалог):**
-1. `OpusFrameReceiver` фильтрует бота/ботов и пользователей вне разрешённых голосовых каналов; пакеты раскладываются по per-user буферам (SSRC/userID → пользователь).
-2. `opus-go` decoder: Opus 48 кГц стерео → PCM s16le, конвертация в float32.
-3. `internal/audio`: downmix в моно и ресемплинг 48→16 кГц; нарезка на кадры по 512 сэмплов (32 мс).
-4. Silero VAD (тот же адаптер, что и для локального голоса) и сегментатор; `SpeechSegment` 16 кГц моно → STT → `conversation/app` (привязка `externalRef = voiceChannelID`; один голосовой канал ↔ один диалог).
-5. Turn worker сериализует реплики (одна активная генерация на диалог); в half-duplex (по умолчанию) сегменты во время `speaking` отбрасываются, чтобы бот не отвечал сам себе и не перебивал сам себя. Несколько говорящих в канале обрабатываются по очереди; порядок — по времени окончания сегмента.
+**Receiving (Discord → dialogue):**
+1. `OpusFrameReceiver` filters out the bot/bots and users outside allowed voice channels; packets are spread across per-user buffers (SSRC/userID → user).
+2. `opus-go` decoder: Opus 48 kHz stereo → PCM s16le, conversion to float32.
+3. `internal/audio`: downmix to mono and resampling 48→16 kHz; slicing into 512-sample frames (32 ms).
+4. Silero VAD (the same adapter as for local voice) and the segmenter; `SpeechSegment` 16 kHz mono → STT → `conversation/app` (binding `externalRef = voiceChannelID`; one voice channel ↔ one dialogue).
+5. The turn worker serializes utterances (one active generation per dialogue); in half-duplex (default) segments during `speaking` are discarded so that the bot does not reply to itself and does not interrupt itself. Multiple speakers in a channel are processed in turn; the order is by segment end time.
 
-**Передача (диалог → Discord):**
-1. Ответ LLM → `SentenceSplitter` → TTS (`Synthesizer`, включая `omnivoice`/`openai` по активному профилю) → `AudioClip`.
-2. `internal/audio`: ресемплинг из частоты движка в 48 кГц стерео (дублирование моно в два канала), нарезка на 20-мс кадры (960 сэмплов на канал).
-3. `opus-go` encoder: PCM → Opus-пакет на кадр; ограниченная очередь кадров (backpressure; при пустой очереди провайдер отдаёт Opus-кадр тишины, чтобы поток не рвался) → `OpusFrameProvider` → DAVE encrypt (disgo) → отправка в канал.
-4. Порядок воспроизведения строго последовательный; `Stop`/ошибка отменяет TTS, очередь и закрывает соединение только по явному `Close`/остановке бота.
+**Transmitting (dialogue → Discord):**
+1. LLM reply → `SentenceSplitter` → TTS (`Synthesizer`, including `omnivoice`/`openai` by the active profile) → `AudioClip`.
+2. `internal/audio`: resampling from the engine rate to 48 kHz stereo (duplicating mono into two channels), slicing into 20-ms frames (960 samples per channel).
+3. `opus-go` encoder: PCM → Opus packet per frame; a bounded frame queue (backpressure; when the queue is empty, the provider returns a silence Opus frame so that the stream does not break) → `OpusFrameProvider` → DAVE encrypt (disgo) → send to the channel.
+4. Playback order is strictly sequential; `Stop`/an error cancels TTS and the queue and closes the connection only on an explicit `Close`/bot stop.
 
-**Lily не сохраняет аудио** (ограниченные буферы в памяти; временный спул в Temp — опциональный future-механизм, [audio-pipeline.md](../architecture/audio-pipeline.md)).
+**Lily does not store audio** (bounded buffers in memory; temporary spool to Temp — an optional future mechanism, [audio-pipeline.md](../architecture/audio-pipeline.md)).
 
-## Маппинг на домен
+## Mapping to the domain
 
-| Discord | Lily | Примечание |
+| Discord | Lily | Note |
 |---|---|---|
-| Текстовый канал/тред/DM (`channelID`) | `ChannelBinding{ChannelDiscord, ExternalRef: channelID}` | Уникальность `(channel, externalRef)` обеспечивает репозиторий |
-| Голосовой канал (`voiceChannelID`) | `ChannelBinding{ChannelDiscord, ExternalRef: voiceChannelID}` | Отдельная привязка; история голосового канала = история диалога |
-| `MessageCreate.Content` | пользовательское сообщение в `Conversation` | Через `conversation/app` |
-| Распознанная речь пользователя | пользовательское сообщение в `Conversation` | Через `conversation/app` после STT |
-| Ответ Lily (текст) | `ChannelMessageSend` | Разбивка по 2000 символов, MVP — одно финальное сообщение |
-| Ответ Lily (голос) | Opus-кадры через `OpusFrameProvider` | TTS → 48 кГц стерео → Opus 20 мс → DAVE |
-| Ошибка генерации/STT/TTS | короткое сообщение об ошибке в тексте/логе | Детали — в лог, не в Discord |
+| Text channel/thread/DM (`channelID`) | `ChannelBinding{ChannelDiscord, ExternalRef: channelID}` | Uniqueness of `(channel, externalRef)` is ensured by the repository |
+| Voice channel (`voiceChannelID`) | `ChannelBinding{ChannelDiscord, ExternalRef: voiceChannelID}` | A separate binding; voice channel history = dialogue history |
+| `MessageCreate.Content` | user message in `Conversation` | Via `conversation/app` |
+| Recognized user speech | user message in `Conversation` | Via `conversation/app` after STT |
+| Lily reply (text) | `ChannelMessageSend` | Split by 2000 characters, MVP — one final message |
+| Lily reply (voice) | Opus frames via `OpusFrameProvider` | TTS → 48 kHz stereo → Opus 20 ms → DAVE |
+| Generation/STT/TTS error | short error message in text/log | Details — in the log, not in Discord |
 
-Данные Discord (автор, guildID, messageID, SSRC) в домен не проникают; максимум — метаданные входящего события в `integrations/app`.
+Discord data (author, guildID, messageID, SSRC) does not leak into the domain; at most — incoming event metadata in `integrations/app`.
 
-## Intents и права
+## Intents and permissions
 
-- **Intents**: `gateway.IntentGuilds`, `gateway.IntentGuildMessages`, `gateway.IntentGuildVoiceStates` (обязателен для voice state/voice server updates), `gateway.IntentMessageContent` (privileged: включить в Discord Developer Portal → Bot → Privileged Gateway Intents; без него текст в гильдиях приходит пустым), `gateway.IntentDirectMessages` — только если DM включены осознанно.
-- **Минимальные права бота**: View Channels, Send Messages, Read Message History, Connect, Speak (в тред-каналах — те же права). Administrator не выдавать.
-- Бот работает только с allowlist текстовых и голосовых каналов; каналы/гильдии вне allowlist игнорируются (fail-closed). Вложение голоса в чужие каналы и смена канала без перезапуска/настройки не выполняются.
+- **Intents**: `gateway.IntentGuilds`, `gateway.IntentGuildMessages`, `gateway.IntentGuildVoiceStates` (mandatory for voice state/voice server updates), `gateway.IntentMessageContent` (privileged: enable in Discord Developer Portal → Bot → Privileged Gateway Intents; without it text in guilds arrives empty), `gateway.IntentDirectMessages` — only if DMs are consciously enabled.
+- **Minimal bot permissions**: View Channels, Send Messages, Read Message History, Connect, Speak (in thread channels — the same permissions). Do not grant Administrator.
+- The bot works only with the allowlist of text and voice channels; channels/guilds outside the allowlist are ignored (fail-closed). Joining voice in foreign channels and changing a channel without a restart/configuration are not performed.
 
-## Границы адаптера
+## Adapter boundaries
 
-- `adapters/integrations/discord`: обёртка над disgo (создание клиента, intents, voice state, handlers, allowlist-фильтры, отправка/разбиение текста), голосовой мост (Opus-кодеки `opus-go`, `golibdave`, ресемплинг через `internal/audio`, VAD/STT/TTS-вызовы через порты), маппинг событий в собственные DTO интеграции. Конфигурация через Functional Options (`WithClient`/`WithVoiceTransport`/`WithLogger`/...) для тестов. Импортирует disgo/golibdave/opus-go только этот пакет; `conversation`/`voice` про Discord не знают.
-- `integrations/app`: `ChannelService` — привязки, allowlist-политика, вызовы `conversation/app`, маршрутизация исходящих сообщений в `ChannelResponder`/адаптер.
-- Голосовой конвейер переиспользует `voice/ports` (`Transcriber`, `Synthesizer`, `VoiceActivityDetector`) и `internal/audio`; отдельная реализация STT/TTS для Discord не создаётся.
+- `adapters/integrations/discord`: wrapper over disgo (client creation, intents, voice state, handlers, allowlist filters, sending/splitting text), voice bridge (`opus-go` Opus codecs, `golibdave`, resampling via `internal/audio`, VAD/STT/TTS calls via ports), mapping events to the integration's own DTOs. Configuration via Functional Options (`WithClient`/`WithVoiceTransport`/`WithLogger`/...) for tests. Only this package imports disgo/golibdave/opus-go; `conversation`/`voice` know nothing about Discord.
+- `integrations/app`: `ChannelService` — bindings, allowlist policy, `conversation/app` calls, routing outgoing messages to `ChannelResponder`/the adapter.
+- The voice pipeline reuses `voice/ports` (`Transcriber`, `Synthesizer`, `VoiceActivityDetector`) and `internal/audio`; no separate STT/TTS implementation for Discord is created.
 
-## Платформенные ограничения (Windows-first)
+## Platform limitations (Windows-first)
 
-- `golibdave` требует **CGO** и динамически линкуется с `libdave`; на Windows нужен MinGW и установленная `libdave` (DLL должны находиться рядом с бинарником или в `PATH`).
-- Установка `libdave` на Windows (PowerShell, из каталога скриптов godave):
+- `golibdave` requires **CGO** and dynamically links with `libdave`; on Windows MinGW and installed `libdave` are needed (DLLs must be next to the binary or in `PATH`).
+- Installing `libdave` on Windows (PowerShell, from the godave scripts directory):
   `Set-ExecutionPolicy RemoteSigned -Scope Process; .\libdave_install.ps1 <version>`
-  Версию брать из `libdave/release.txt` тега `godave` v0.3.0 — **v1.1.0** (в README master примеры показывают v1.3.0; ориентироваться на `release.txt` установленной версии). При обновлении godave с изменением minor `libdave` может потребоваться переустановка.
-- `kazzmir/opus-go` — чистый Go (транспилированный libopus), без cgo и без ffmpeg; требует Go 1.27+ (в проекте 1.27.5).
-- Linux — позже: `libdave_install.sh` из godave; macOS не приоритет.
-- `libdave` и нативные библиотеки в репозиторий не коммитятся: установка/упаковка на этапе сборки (`.gitignore`).
+  Take the version from `libdave/release.txt` of the `godave` tag v0.3.0 — **v1.1.0** (in the README of master the examples show v1.3.0; rely on the `release.txt` of the installed version). When updating godave with a `libdave` minor change, a reinstall may be required.
+- `kazzmir/opus-go` — pure Go (transpiled libopus), without cgo and without ffmpeg; requires Go 1.27+ (1.27.5 in the project).
+- Linux — later: `libdave_install.sh` from godave; macOS is not a priority.
+- `libdave` and native libraries are not committed to the repository: installation/packaging at build time (`.gitignore`).
 
-## Тестирование
+## Testing
 
-- Без реального Discord в CI: голосовой конвейер тестируется через фейковый транспорт (fake `OpusFrameReceiver`/`OpusFrameProvider`, fake voice connection) и фейковый DAVE-слой; проверяются: маршрутизация по `userID`, игнор бота, декодирование/кодирование Opus (`opus-go` roundtrip на фикстурах), ресемплинг 48↔16 кГц, VAD-сегментация с fake VAD, ограниченная очередь и кадры тишины, отмена/остановка.
-- Gateway/REST-маппинг — табличные тесты на фейковых событиях и `httptest`/инъецируемом HTTP-клиенте; allowlist, разбиение текста >2000, обработка ошибок; `go test -race` для конкурентных handler'ов и voice-буферов.
-- `libdave`/CGO-часть в обычном `go test ./...` не требует реального голосового подключения; контрактный smoke — только вручную/в dev-окружении с тестовым ботом и тестовым сервером (токен через env, не в репозитории и не в логах).
-- Никаких реальных gateway-соединений и голосовых UDP-пакетов в CI. Детали подхода — [testing.md](../standards/testing.md).
+- Without real Discord in CI: the voice pipeline is tested via a fake transport (fake `OpusFrameReceiver`/`OpusFrameProvider`, fake voice connection) and a fake DAVE layer; verified: routing by `userID`, ignoring the bot, Opus decoding/encoding (`opus-go` roundtrip on fixtures), resampling 48↔16 kHz, VAD segmentation with fake VAD, bounded queue and silence frames, cancellation/stop.
+- Gateway/REST mapping — table-driven tests on fake events and `httptest`/an injected HTTP client; allowlist, splitting text >2000, error handling; `go test -race` for concurrent handlers and voice buffers.
+- The `libdave`/CGO part in a regular `go test ./...` does not require a real voice connection; contract smoke — only manually/in a dev environment with a test bot and a test server (token via env, not in the repository and not in logs).
+- No real gateway connections and voice UDP packets in CI. Approach details — [testing.md](../standards/testing.md).
 
-## Безопасность
+## Security
 
-- Токен — только из `SecretResolver` (env/`.env`; future — OS keyring), не логируется, не попадает в ошибки/UI; при утечке — ротация в Developer Portal.
-- Принцип наименьших прав и allowlist каналов (текст и голос); бот игнорирует свои сообщения/аудио и других ботов. DM по умолчанию выключены.
-- Тексты пользователей и транскрипты голоса не пишутся в логи целиком (только метаданные/размеры); message content не включается в метрики. Аудио не сохраняется (ограниченные буферы; временный спул в Temp — только future и с шифрованием/удалением, [audio-pipeline.md](../architecture/audio-pipeline.md)).
-- DAVE включён всегда (обязателен Discord); свои ключи/сессии не экспортируются и не логируются.
-- Не принимать вложения/команды в MVP; если включать — отдельно валидировать размеры/типы.
+- Token — only from `SecretResolver` (env/`.env`; future — OS keyring), not logged, not included in errors/UI; on leak — rotation in the Developer Portal.
+- Least-privilege principle and channel allowlist (text and voice); the bot ignores its own messages/audio and other bots. DMs are disabled by default.
+- User texts and voice transcripts are not written to logs in full (only metadata/sizes); message content is not included in metrics. Audio is not stored (bounded buffers; temporary spool to Temp — only future and with encryption/deletion, [audio-pipeline.md](../architecture/audio-pipeline.md)).
+- DAVE is always enabled (mandatory in Discord); its keys/sessions are not exported or logged.
+- Do not accept attachments/commands in the MVP; if enabled — separately validate sizes/types.

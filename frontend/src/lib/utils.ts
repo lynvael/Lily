@@ -1,4 +1,4 @@
-/** Текст ошибки из неизвестного исключения (bound-методы отклоняют RuntimeError). */
+/** Error text from an unknown exception (bound methods reject with RuntimeError). */
 export function errorMessage(error: unknown): string {
   if (error instanceof Error && error.message) {
     return error.message;
@@ -6,5 +6,5 @@ export function errorMessage(error: unknown): string {
   if (typeof error === "string" && error) {
     return error;
   }
-  return "Неизвестная ошибка";
+  return "Unknown error";
 }

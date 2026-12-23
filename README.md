@@ -1,35 +1,35 @@
 # Lily
 
-Lily — приложение для общения с ИИ: текстовый и голосовой диалог с подключаемыми движками LLM, STT и TTS.
+Lily — an AI chat application: text and voice conversation with pluggable LLM, STT and TTS engines.
 
-## Статус
+## Status
 
-Архитектура согласована 2026-12-23; реализован первый вертикальный срез (текстовый чат + настройки).
-В репозитории — код (`cmd/`, `internal/`, `adapters/`, `frontend/`), `docs/` (архитектура, интеграции, стандарты, ADR, продуктовые решения), `go.mod`, CI, `config.example.json` и конфиги инструментов.
+Architecture agreed 2026-12-23; the first vertical slice is implemented (text chat + settings).
+The repository contains code (`cmd/`, `internal/`, `adapters/`, `frontend/`), `docs/` (architecture, integrations, standards, ADRs, product decisions), `go.mod`, CI, `config.example.json` and tool configs.
 
-## Репозиторий
+## Repository
 
-| Путь                                                                                                                       | Что это                                                                                                |
+| Path                                                                                                                       | What it is                                                                                             |
 | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| [docs/](docs/README.md)                                                                                                    | документация: [индекс](docs/README.md), [продуктовые решения](docs/product-decisions.md)               |
-| [AGENTS.md](AGENTS.md)                                                                                                     | правила работы, стек, команды, карта документов                                                        |
-| [go.mod](go.mod)                                                                                                           | модуль `github.com/lynvael/Lily`, Go 1.27.5                                                            |
-| [.env.example](.env.example)                                                                                               | шаблон секретов и переменных окружения (`.env` gitignored)                                             |
-| [.github/workflows/ci.yml](.github/workflows/ci.yml)                                                                       | CI (Windows-only): lint, build, тесты без `-race`; Linux-job вернётся при переходе на Linux            |
-| [.golangci.yml](.golangci.yml), [.editorconfig](.editorconfig), [.gitattributes](.gitattributes), [.gitignore](.gitignore) | конфиги инструментов                                                                                   |
-| `cmd/`, `internal/`, `adapters/`, `frontend/`                                                                              | код первого среза (чат + настройки); целевая раскладка — [project-structure](docs/architecture/project-structure.md) |
+| [docs/](docs/README.md)                                                                                                    | documentation: [index](docs/README.md), [product decisions](docs/product-decisions.md)                |
+| [AGENTS.md](AGENTS.md)                                                                                                     | working rules, stack, commands, document map                                                           |
+| [go.mod](go.mod)                                                                                                           | module `github.com/lynvael/Lily`, Go 1.27.5                                                            |
+| [.env.example](.env.example)                                                                                               | template for secrets and environment variables (`.env` gitignored)                                     |
+| [.github/workflows/ci.yml](.github/workflows/ci.yml)                                                                       | CI (Windows-only): lint, build, tests without `-race`; a Linux job will return when we move to Linux   |
+| [.golangci.yml](.golangci.yml), [.editorconfig](.editorconfig), [.gitattributes](.gitattributes), [.gitignore](.gitignore) | tool configs                                                                                           |
+| `cmd/`, `internal/`, `adapters/`, `frontend/`                                                                              | code of the first slice (chat + settings); target layout — [project-structure](docs/architecture/project-structure.md) |
 
-## Требования
+## Requirements
 
-- Go 1.27.5 — для сборки и тестов.
-- Wails v3 CLI и Node 26 — для фронтенда и desktop-сборки.
-- SQLite — отдельно ставить не нужно: встроен через драйвер `modernc.org/sqlite` (pure Go).
-- Windows-first: MinGW-w64/CGO и нативные библиотеки (`onnxruntime`, `libdave`) — для голоса и интеграций; Linux — позже.
+- Go 1.27.5 — for building and tests.
+- Wails v3 CLI and Node 26 — for the frontend and the desktop build.
+- SQLite — no separate install needed: embedded via the `modernc.org/sqlite` driver (pure Go).
+- Windows-first: MinGW-w64/CGO and native libraries (`onnxruntime`, `libdave`) — for voice and integrations; Linux — later.
 
-Команды сборки и тестов — в [AGENTS.md](AGENTS.md).
+Build and test commands are in [AGENTS.md](AGENTS.md).
 
-## Документация
+## Documentation
 
-- [docs/README.md](docs/README.md) — индекс документации: описание, статусы, порядок чтения
-- [AGENTS.md](AGENTS.md) — правила, стек, команды
-- [docs/product-decisions.md](docs/product-decisions.md) — решения владельца и что осталось на будущее
+- [docs/README.md](docs/README.md) — documentation index: descriptions, statuses, reading order
+- [AGENTS.md](AGENTS.md) — rules, stack, commands
+- [docs/product-decisions.md](docs/product-decisions.md) — owner decisions and what is left for the future

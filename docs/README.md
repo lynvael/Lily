@@ -1,74 +1,80 @@
-# Документация Lily
+# Lily documentation
 
-Статус: актуально (архитектура согласована 2026-12-23)
-Дата: 2026-12-23
+Status: up to date (architecture agreed 2026-12-23)
+Date: 2026-12-23
 
-Язык документации — русский; код и идентификаторы — английские.
-Индекс по зонам ответственности; рекомендуемый порядок чтения — в конце.
-Правила работы с репозиторием — в [../AGENTS.md](../AGENTS.md).
-Решения владельца — в [product-decisions.md](product-decisions.md).
+Documentation language — English; code and identifiers — English. UI copy is English; Russian localization is planned as future i18n.
+An index by areas of responsibility; the recommended reading order is at the end.
+Working rules for the repository are in [../AGENTS.md](../AGENTS.md).
+Owner decisions are in [product-decisions.md](product-decisions.md).
 
-## Архитектура
+## Architecture
 
-| Документ | О чём | Статус |
+| Document | What it covers | Status |
 |---|---|---|
-| [overview.md](architecture/overview.md) | назначение, компоненты (C4 L1), потоки данных, ограничения | Актуально |
-| [contexts.md](architecture/contexts.md) | bounded contexts, ubiquitous language, карта зависимостей и правила импортов | Актуально |
-| [domain-model.md](architecture/domain-model.md) | агрегаты, value objects, доменные события, инварианты | Актуально |
-| [ports.md](architecture/ports.md) | контракты Go-портов: LLM, STT, TTS, VAD, аудио, репозитории | Актуально |
-| [engines.md](architecture/engines.md) | Factory/Registry движков, профили, capabilities, явная регистрация | Актуально |
-| [audio-pipeline.md](architecture/audio-pipeline.md) | голосовой цикл: захват → VAD → STT → LLM → TTS → воспроизведение | Актуально |
-| [persistence.md](architecture/persistence.md) | хранение SQLite: порты и адаптеры, схема, миграции goose, PRAGMA, тесты | Актуально |
-| [project-structure.md](architecture/project-structure.md) | целевое дерево пакетов, composition root, точки сборки (desktop/server) | Актуально |
+| [overview.md](architecture/overview.md) | purpose, components (C4 L1), data flows, constraints | Up to date |
+| [contexts.md](architecture/contexts.md) | bounded contexts, ubiquitous language, dependency map and import rules | Up to date |
+| [domain-model.md](architecture/domain-model.md) | aggregates, value objects, domain events, invariants | Up to date |
+| [ports.md](architecture/ports.md) | Go port contracts: LLM, STT, TTS, VAD, audio, repositories | Up to date |
+| [engines.md](architecture/engines.md) | engine Factory/Registry, profiles, capabilities, explicit registration | Up to date |
+| [audio-pipeline.md](architecture/audio-pipeline.md) | voice loop: capture → VAD → STT → LLM → TTS → playback | Up to date |
+| [persistence.md](architecture/persistence.md) | SQLite storage: ports and adapters, schema, goose migrations, PRAGMA, tests | Up to date |
+| [project-structure.md](architecture/project-structure.md) | target package tree, composition root, build entry points (desktop/server) | Up to date |
 
-## Фичи
+## Features
 
-| Документ | О чём | Статус |
+| Document | What it covers | Status |
 |---|---|---|
-| [vision.md](features/vision.md) | VLLM как «глаза» text-only основной LLM: экран и веб-камера; не MVP | Future / backlog |
+| [vision.md](features/vision.md) | VLLM as the "eyes" of the text-only main LLM: screen and webcam; not MVP | Future / backlog |
 
-## Интеграции
+## Integrations
 
-| Документ | О чём | Статус |
+| Document | What it covers | Status |
 |---|---|---|
-| [opencode.md](integrations/opencode.md) | Lily как клиент HTTP API OpenCode: сессии, поток событий, ограничения API | Актуально |
-| [discord.md](integrations/discord.md) | Discord-бот в server-режиме: текст и голос (disgo + golibdave/libdave + opus-go), allowlist, Windows-first | Актуально |
+| [opencode.md](integrations/opencode.md) | Lily as a client of the OpenCode HTTP API: sessions, event stream, API limitations | Up to date |
+| [discord.md](integrations/discord.md) | Discord bot in server mode: text and voice (disgo + golibdave/libdave + opus-go), allowlist, Windows-first | Up to date |
 
-## Стандарты
+## Standards
 
-| Документ | О чём | Статус |
+| Document | What it covers | Status |
 |---|---|---|
-| [libraries.md](standards/libraries.md) | выбранные зависимости и версии, принцип «минимум зависимостей» | Актуально |
-| [testing.md](standards/testing.md) | пирамида тестов, табличные тесты, testify, testcontainers под tag `integration` | Актуально |
-| [frontend.md](standards/frontend.md) | фронтенд TypeScript + React: Zustand, Tailwind, shadcn/ui, Wails bindings/события, голосовой UX | Актуально |
+| [libraries.md](standards/libraries.md) | chosen dependencies and versions, the "minimum dependencies" principle | Up to date |
+| [testing.md](standards/testing.md) | test pyramid, table-driven tests, testify, testcontainers under the `integration` tag | Up to date |
+| [frontend.md](standards/frontend.md) | TypeScript + React frontend: Zustand, Tailwind, shadcn/ui, Wails bindings/events, voice UX | Up to date |
 
-## Решения (ADR)
+## Design
 
-| ADR | Решение | Статус |
+| Document | What it covers | Status |
 |---|---|---|
-| [0001-wails-v3.md](decisions/0001-wails-v3.md) | Wails v3 как desktop- и server-оболочка | Принято |
-| [0002-modular-monolith-ddd.md](decisions/0002-modular-monolith-ddd.md) | модульный монолит с DDD-границами | Принято |
-| [0003-engine-registry.md](decisions/0003-engine-registry.md) | Factory/Registry для STT/TTS/LLM | Принято |
-| [0004-audio-vad-onnx.md](decisions/0004-audio-vad-onnx.md) | локальный VAD: Silero VAD в ONNX Runtime | Принято |
+| [ui-ux.md](design/ui-ux.md) | UI/UX design: principles, screens (chat, settings), states, interaction patterns; what is implemented in the first slice and the target UX | Up to date |
 
-## Продуктовые решения
+## Decisions (ADRs)
 
-| Документ | О чём | Статус |
+| ADR | Decision | Status |
 |---|---|---|
-| [product-decisions.md](product-decisions.md) | 10 решений владельца (2026-12-23) и что осталось на будущее | Актуально |
+| [0001-wails-v3.md](decisions/0001-wails-v3.md) | Wails v3 as the desktop and server shell | Accepted |
+| [0002-modular-monolith-ddd.md](decisions/0002-modular-monolith-ddd.md) | modular monolith with DDD boundaries | Accepted |
+| [0003-engine-registry.md](decisions/0003-engine-registry.md) | Factory/Registry for STT/TTS/LLM | Accepted |
+| [0004-audio-vad-onnx.md](decisions/0004-audio-vad-onnx.md) | local VAD: Silero VAD in ONNX Runtime | Accepted |
 
-## Порядок чтения
+## Product decisions
 
-1. [overview](architecture/overview.md) — контекст системы
-2. [contexts](architecture/contexts.md) — границы и зависимости
-3. [domain-model](architecture/domain-model.md) — агрегаты и инварианты
-4. [ports](architecture/ports.md) — контракты
-5. [engines](architecture/engines.md) — реестр движков
-6. [audio-pipeline](architecture/audio-pipeline.md) — голосовой цикл
-7. [persistence](architecture/persistence.md) — SQLite: схема и миграции
-8. [project-structure](architecture/project-structure.md) — дерево пакетов
-9. Стандарты: [libraries](standards/libraries.md), [testing](standards/testing.md), [frontend](standards/frontend.md)
-10. Интеграции: [opencode](integrations/opencode.md), [discord](integrations/discord.md)
-11. Решения: [ADR-0001](decisions/0001-wails-v3.md), [ADR-0002](decisions/0002-modular-monolith-ddd.md), [ADR-0003](decisions/0003-engine-registry.md), [ADR-0004](decisions/0004-audio-vad-onnx.md)
-12. [product-decisions](product-decisions.md) — решения владельца и future-пункты
-13. [vision](features/vision.md) — будущая фича «зрение» (не MVP)
+| Document | What it covers | Status |
+|---|---|---|
+| [product-decisions.md](product-decisions.md) | 10 owner decisions (2026-12-23) and what is left for the future | Up to date |
+
+## Reading order
+
+1. [overview](architecture/overview.md) — system context
+2. [contexts](architecture/contexts.md) — boundaries and dependencies
+3. [domain-model](architecture/domain-model.md) — aggregates and invariants
+4. [ports](architecture/ports.md) — contracts
+5. [engines](architecture/engines.md) — engine registry
+6. [audio-pipeline](architecture/audio-pipeline.md) — voice loop
+7. [persistence](architecture/persistence.md) — SQLite: schema and migrations
+8. [project-structure](architecture/project-structure.md) — package tree
+9. Standards: [libraries](standards/libraries.md), [testing](standards/testing.md), [frontend](standards/frontend.md), [ui-ux](design/ui-ux.md)
+10. Integrations: [opencode](integrations/opencode.md), [discord](integrations/discord.md)
+11. Decisions: [ADR-0001](decisions/0001-wails-v3.md), [ADR-0002](decisions/0002-modular-monolith-ddd.md), [ADR-0003](decisions/0003-engine-registry.md), [ADR-0004](decisions/0004-audio-vad-onnx.md)
+12. [product-decisions](product-decisions.md) — owner decisions and future items
+13. [vision](features/vision.md) — the future "vision" feature (not MVP)

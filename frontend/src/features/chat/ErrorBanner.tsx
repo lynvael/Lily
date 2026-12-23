@@ -17,7 +17,7 @@ export function ErrorBanner() {
       <span className="min-w-0 break-words">{error}</span>
       <button
         type="button"
-        aria-label="Закрыть ошибку"
+        aria-label="Close error"
         onClick={dismissError}
         className="shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >

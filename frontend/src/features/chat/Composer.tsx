@@ -41,10 +41,10 @@ export function Composer() {
 
   const disabled = !hasConversation || sending || streaming;
   const placeholder = !hasConversation
-    ? "Сначала выберите или создайте диалог"
+    ? "Select or create a conversation first"
     : streaming
-      ? "Lily печатает — дождитесь окончания или остановите генерацию"
-      : "Напишите сообщение… (Enter — отправить, Shift+Enter — новая строка)";
+      ? "Lily is typing — wait for the reply or stop generation"
+      : "Write a message… (Enter to send, Shift+Enter for a new line)";
 
   return (
     <div className="border-t px-6 py-4">
@@ -56,7 +56,7 @@ export function Composer() {
           onChange={(event) => setValue(event.target.value)}
           onKeyDown={onKeyDown}
           placeholder={placeholder}
-          aria-label="Сообщение"
+          aria-label="Message"
           disabled={disabled}
           rows={1}
           className="max-h-40 min-h-10 flex-1 resize-none"
@@ -65,7 +65,7 @@ export function Composer() {
           type="button"
           onClick={submit}
           disabled={disabled || value.trim().length === 0}
-          aria-label="Отправить сообщение"
+          aria-label="Send message"
           className="size-10 shrink-0 p-0"
         >
           <SendHorizontal className="size-4" aria-hidden />

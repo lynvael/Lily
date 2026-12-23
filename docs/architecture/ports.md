@@ -1,9 +1,9 @@
-# Порты и контракты
+# Ports and contracts
 
-Статус: актуально (согласовано 2026-12-23)
-Дата: 2026-12-23
+Status: up to date (agreed 2026-12-23)
+Date: 2026-12-23
 
-Принцип: интерфейс объявляет **потребитель** (в своём пакете портов), адаптер реализует его и импортирует порт. Все операции с I/O принимают `context.Context`; отмена контекста должна прерывать ожидание/стрим и возвращать `ctx.Err()` (или ошибку, оборачивающую его). Сигнатуры ниже — эталон для реализации. Доменные типы и инварианты — в [domain-model.md](domain-model.md), реестр движков — в [engines.md](engines.md).
+Principle: the interface is declared by the **consumer** (in its own ports package), the adapter implements it and imports the port. All I/O operations accept `context.Context`; context cancellation must interrupt waiting/streaming and return `ctx.Err()` (or an error wrapping it). The signatures below are the reference for implementation. Domain types and invariants are in [domain-model.md](domain-model.md), the engine registry is in [engines.md](engines.md).
 
 ## `conversation/ports` — LLM
 
@@ -27,7 +27,7 @@ type ChatMessage struct {
 
 type ChatRequest struct {
     SystemPrompt string
-    Messages     []ChatMessage // история диалога без system
+    Messages     []ChatMessage // conversation history without system
     Params       domain.GenerationParams
 }
 
@@ -48,36 +48,36 @@ type TokenUsage struct {
 }
 
 type ChatChunk struct {
-    TextDelta    string       // может быть пустым
-    FinishReason FinishReason // заполнен только в завершающем чанке
-    Usage        *TokenUsage  // если провайдер вернул usage
+    TextDelta    string       // may be empty
+    FinishReason FinishReason // set only in the final chunk
+    Usage        *TokenUsage  // if the provider returned usage
 }
 
-// ChatStream отдаёт чанки по мере поступления. По нормальному завершению
-// Recv возвращает io.EOF; после ошибки/отмены — соответствующую ошибку.
+// ChatStream yields chunks as they arrive. On normal completion
+// Recv returns io.EOF; after an error/cancellation — the corresponding error.
 type ChatStream interface {
     Recv() (ChatChunk, error)
     Close() error
 }
 
 type ChatModel interface {
-    // Stream открывает поток генерации. Реализация может отдавать один
-    // чанк с полным текстом, если провайдер не поддерживает стриминг.
+    // Stream opens a generation stream. An implementation may yield a single
+    // chunk with the full text if the provider does not support streaming.
     Stream(ctx context.Context, req ChatRequest) (ChatStream, error)
-    // Close освобождает ресурсы движка (пул соединений, локальные буферы).
+    // Close releases engine resources (connection pool, local buffers).
     Close() error
 }
 
-// ChatModelFactory собирает движок под профиль LLM. Владелец экземпляра —
-// вызывающий turn: он закрывает движок после завершения/отмены стрима.
+// ChatModelFactory assembles an engine for an LLM profile. The owner of the
+// instance is the calling turn: it closes the engine after the stream completes/is cancelled.
 type ChatModelFactory interface {
     Build(ctx context.Context, profileID engines.ProfileID) (ChatModel, error)
 }
 ```
 
-Ошибки порта (sentinel, `errors.Is`): `ErrProviderUnavailable`, `ErrProviderUnauthorized`, `ErrRateLimited`, `ErrContextLengthExceeded`, `ErrInvalidRequest`, `ErrUnsupportedCapability`. Адаптер обязан мапить HTTP-статусы/ошибки провайдера в эти значения.
+Port errors (sentinels, `errors.Is`): `ErrProviderUnavailable`, `ErrProviderUnauthorized`, `ErrRateLimited`, `ErrContextLengthExceeded`, `ErrInvalidRequest`, `ErrUnsupportedCapability`. The adapter must map provider HTTP statuses/errors to these values.
 
-## `conversation/ports` — профиль и хранилище
+## `conversation/ports` — profile and storage
 
 ```go
 type ProfileProvider interface {
@@ -100,9 +100,9 @@ type ConversationRepository interface {
 var ErrNotFound = errors.New("not found")
 ```
 
-`ProfileProvider` реализуется адаптером над `settings/app`; `ConversationRepository` — `adapters/persistence/sqlite` (SQLite + миграции goose, схема и индексы — [persistence.md](persistence.md)), альтернативы на будущее не вводятся. Сохранение — после каждого изменения агрегата в application-сервисе. `List` возвращает сводки, отсортированные по `UpdatedAt` (детали SQL — в persistence.md).
+`ProfileProvider` is implemented by an adapter over `settings/app`; `ConversationRepository` — by `adapters/persistence/sqlite` (SQLite + goose migrations, schema and indexes — [persistence.md](persistence.md)), no alternatives are introduced for the future. Saving happens after every aggregate change in the application service. `List` returns summaries sorted by `UpdatedAt` (SQL details — in persistence.md).
 
-## `voice/ports` — STT, TTS, VAD, аудио
+## `voice/ports` — STT, TTS, VAD, audio
 
 ### STT
 
@@ -117,11 +117,11 @@ import (
     "github.com/lynvael/Lily/internal/engines"
 )
 
-// AudioSegment — входной DTO STT-порта: PCM-буфер без привязки к сессии.
-// Доменный VO SpeechSegment (voice/domain) дополнительно хранит StartedAt
-// и создаётся в voice/app из AudioSegment и таймлайна сессии.
+// AudioSegment — input DTO of the STT port: a PCM buffer not tied to a session.
+// The domain VO SpeechSegment (voice/domain) additionally stores StartedAt
+// and is created in voice/app from AudioSegment and the session timeline.
 type AudioSegment struct {
-    Samples    []float32 // PCM float32 mono [-1,1], 16 кГц
+    Samples    []float32 // PCM float32 mono [-1,1], 16 kHz
     SampleRate int       // 16000
 }
 
@@ -129,13 +129,13 @@ func (s AudioSegment) Duration() time.Duration
 
 type TranscribeRequest struct {
     Audio    AudioSegment
-    Language string // подсказка BCP-47; "" = авто
-    Prompt   string // опциональная подсказка словаря; "" = нет
+    Language string // BCP-47 hint; "" = auto
+    Prompt   string // optional vocabulary hint; "" = none
 }
 
 type Transcript struct {
     Text     string
-    Language string // BCP-47 или ""
+    Language string // BCP-47 or ""
 }
 
 type Transcriber interface {
@@ -148,24 +148,24 @@ type TranscriberFactory interface {
 }
 ```
 
-`ports.Transcript` и `ports.AudioSegment` — DTO портов, а `domain.Transcript` и `domain.SpeechSegment` — VO агрегата; смешивать их нельзя. Единственное место маппинга — `voice/app`: `ports.AudioSegment` → `domain.SpeechSegment` (добавляет `StartedAt` из таймлайна сессии), `ports.Transcript` → `domain.Transcript` (валидация VO), обратные преобразования не требуются.
+`ports.Transcript` and `ports.AudioSegment` are port DTOs, while `domain.Transcript` and `domain.SpeechSegment` are aggregate VOs; they must not be mixed. The only place for mapping is `voice/app`: `ports.AudioSegment` → `domain.SpeechSegment` (adds `StartedAt` from the session timeline), `ports.Transcript` → `domain.Transcript` (VO validation); reverse conversions are not needed.
 
-MVP: один запрос на сегмент после VAD. Стриминговый STT (частичные гипотезы) — future: добавить отдельный интерфейс `StreamingTranscriber` с `OpenStream(ctx) (TranscriptStream, error)`, не меняя `Transcriber`.
+MVP: one request per segment after VAD. Streaming STT (partial hypotheses) is future: add a separate `StreamingTranscriber` interface with `OpenStream(ctx) (TranscriptStream, error)`, without changing `Transcriber`.
 
 ### TTS
 
 ```go
 type SynthesizeRequest struct {
     Text     string
-    Voice    string  // "" = голос по умолчанию из профиля
-    Language string  // BCP-47; "" = авто/не задано
-    Speed    float64 // 0 = по умолчанию; >0 — множитель (1.0 = обычная)
+    Voice    string  // "" = default voice from the profile
+    Language string  // BCP-47; "" = auto/not set
+    Speed    float64 // 0 = default; >0 — multiplier (1.0 = normal)
 }
 
 type AudioClip struct {
     Samples    []float32 // PCM float32 mono [-1,1]
-    SampleRate int       // фактическая частота движка
-    Channels   int       // всегда 1 в MVP
+    SampleRate int       // actual engine sample rate
+    Channels   int       // always 1 in MVP
 }
 
 type Synthesizer interface {
@@ -178,45 +178,45 @@ type SynthesizerFactory interface {
 }
 ```
 
-Адаптер обязан вернуть распакованный PCM (запрашивать у провайдера PCM/WAV, а не mp3); приведение частоты к устройству воспроизведения делает аудио-конвейер. Нулевые поля запроса означают «взять дефолт из конфигурации профиля» (engine-specific параметры — в `Profile.Params`); для `omnivoice` это `instructions`/`language`/`response_format` и др. (см. [engines.md](engines.md)). Один синтез — один `AudioClip`; ограничение размера и очередь фраз — в `voice/app`. Стриминговый TTS — future: отдельный интерфейс `StreamingSynthesizer` с `AudioClipStream` (`Recv() (AudioChunk, error)` / `Close() error`).
+The adapter must return unpacked PCM (request PCM/WAV from the provider, not mp3); resampling to the playback device is done by the audio pipeline. Zero-valued request fields mean "take the default from the profile configuration" (engine-specific parameters are in `Profile.Params`); for `omnivoice` these are `instructions`/`language`/`response_format` etc. (see [engines.md](engines.md)). One synthesis — one `AudioClip`; size limits and the phrase queue are in `voice/app`. Streaming TTS is future: a separate `StreamingSynthesizer` interface with `AudioClipStream` (`Recv() (AudioChunk, error)` / `Close() error`).
 
-### Активные профили STT/TTS
+### Active STT/TTS profiles
 
 ```go
 var ErrNoActiveProfile = errors.New("voice: no active audio profile")
 
-// ActiveAudioProfiles объявлен потребителем (voice); реализуется адаптером
-// над settings/app в composition root — voice не импортирует settings.
+// ActiveAudioProfiles is declared by the consumer (voice); implemented by an adapter
+// over settings/app in the composition root — voice does not import settings.
 type ActiveAudioProfiles interface {
     ActiveSTTProfile(ctx context.Context) (engines.ProfileID, error)
     ActiveTTSProfile(ctx context.Context) (engines.ProfileID, error)
 }
 ```
 
-Семантика: пустой `ProfileID` = движок не выбран → реализация возвращает `ErrNoActiveProfile` (не пустую строку с `nil`). Перед речевым turn'ом `voice/app` получает активные `ProfileID` через `ActiveAudioProfiles`, затем вызывает `TranscriberFactory.Build(ctx, profileID)` / `SynthesizerFactory.Build(ctx, profileID)`; фабрики собирают движок строго по переданному `ProfileID`. Смена профиля в настройках применяется к следующему turn; при `ErrNoActiveProfile` turn завершается ошибкой, а сессия возвращается в `listening`.
+Semantics: an empty `ProfileID` = no engine selected → the implementation returns `ErrNoActiveProfile` (not an empty string with `nil`). Before a voice turn, `voice/app` gets the active `ProfileID`s through `ActiveAudioProfiles`, then calls `TranscriberFactory.Build(ctx, profileID)` / `SynthesizerFactory.Build(ctx, profileID)`; the factories assemble the engine strictly by the passed `ProfileID`. A profile change in settings applies to the next turn; on `ErrNoActiveProfile` the turn fails and the session returns to `listening`.
 
 ### VAD
 
 ```go
 type VoiceActivityDetector interface {
-    // FrameSize — число сэмплов в одном кадре при 16 кГц (Silero: 512).
+    // FrameSize — number of samples in one frame at 16 kHz (Silero: 512).
     FrameSize() int
-    // ProcessFrame возвращает вероятность речи [0,1] для очередного кадра.
-    // Кадры подаются последовательно; внутреннее состояние (контекст/state) ведёт адаптер.
+    // ProcessFrame returns the speech probability [0,1] for the next frame.
+    // Frames are fed sequentially; the internal state (context/state) is kept by the adapter.
     ProcessFrame(ctx context.Context, frame []float32) (speechProb float64, err error)
     Reset() error
     Close() error
 }
 ```
 
-Порт намеренно отдаёт вероятность, а не решение «начало/конец речи»: пороги, минимальная длительность и склейка сегментов — правило домена/приложения, поэтому тестируются без ONNX. Детали Silero — [audio-pipeline.md](audio-pipeline.md).
+The port deliberately returns a probability rather than a "speech start/end" decision: thresholds, minimum duration and segment stitching are a domain/application rule, so they are tested without ONNX. Silero details — [audio-pipeline.md](audio-pipeline.md).
 
-### Аудио I/O
+### Audio I/O
 
 ```go
 type CaptureRequest struct {
-    SampleRate int // желаемая частота (например, нативная устройства); 0 = 16000
-    Channels   int // желаемое число каналов; 1 = моно
+    SampleRate int // desired rate (e.g. the device's native one); 0 = 16000
+    Channels   int // desired channel count; 1 = mono
 }
 
 type CaptureInfo struct {
@@ -225,14 +225,14 @@ type CaptureInfo struct {
 }
 
 type AudioFrame struct {
-    Samples    []float32 // interleaved при Channels > 1
+    Samples    []float32 // interleaved when Channels > 1
     SampleRate int
     Channels   int
 }
 
 type CaptureStream interface {
-    Info() CaptureInfo // фактическая конфигурация устройства
-    // Read блокируется до очередного кадра; закрытие Close разблокирует Read.
+    Info() CaptureInfo // actual device configuration
+    // Read blocks until the next frame; Close unblocks Read.
     Read(ctx context.Context) (AudioFrame, error)
     Close() error
 }
@@ -247,12 +247,12 @@ type PlaybackRequest struct {
 }
 
 type PlaybackStream interface {
-    // Write блокируется при переполнении буфера (backpressure), пока проигрывается очередь.
+    // Write blocks when the buffer overflows (backpressure) while the queue is playing.
     Write(ctx context.Context, samples []float32) error
-    // SetVolume задаёт громкость [0,1]; применяется к последующим и уже буферизованным сэмплам
-    // по усмотрению адаптера. Регулировка громкости — MVP голосового UX.
+    // SetVolume sets the volume [0,1]; applied to subsequent and already buffered samples
+    // at the adapter's discretion. Volume control is part of the MVP voice UX.
     SetVolume(volume float64) error
-    // Drain ждёт окончания воспроизведения записанного буфера.
+    // Drain waits until the written buffer has finished playing.
     Drain(ctx context.Context) error
     Close() error
 }
@@ -262,9 +262,9 @@ type AudioOutput interface {
 }
 ```
 
-Конвейер сам приводит частоту/каналы: захват отдаёт нативную частоту, ресемплинг в 16 кГц моно — в `internal/audio`; перед воспроизведением PCM приводится к `PlaybackRequest`. `voice/app.Service` даёт UI управление голосовым UX: включение/выключение микрофона (`Start`/`Stop` → `VoiceSession.Start`/`Stop`), громкость (`SetVolume`), а также поток состояний `VoiceSession` (детали — [audio-pipeline.md](audio-pipeline.md)). Задел на future: barge-in — отдельный контекст захвата во время `speaking` и метод `Interrupted`; wake-word — отдельный триггер поверх `AudioInput`; стриминговые `StreamingTranscriber`/`StreamingSynthesizer` — отдельные интерфейсы, не меняющие текущие порты.
+The pipeline converts rate/channels itself: capture yields the native rate, resampling to 16 kHz mono happens in `internal/audio`; before playback PCM is converted to `PlaybackRequest`. `voice/app.Service` gives the UI control of the voice UX: microphone on/off (`Start`/`Stop` → `VoiceSession.Start`/`Stop`), volume (`SetVolume`), and the `VoiceSession` state stream (details — [audio-pipeline.md](audio-pipeline.md)). Future groundwork: barge-in — a separate capture context during `speaking` and an `Interrupted` method; wake-word — a separate trigger on top of `AudioInput`; streaming `StreamingTranscriber`/`StreamingSynthesizer` — separate interfaces that do not change the current ports.
 
-## `settings/ports` — хранилище настроек
+## `settings/ports` — settings storage
 
 ```go
 package ports
@@ -281,12 +281,12 @@ type SettingsStore interface {
     Save(ctx context.Context, s domain.Settings) error
 }
 
-var ErrSettingsNotFound = errors.New("settings not found") // Load возвращает значения по умолчанию адаптером/приложением
+var ErrSettingsNotFound = errors.New("settings not found") // Load returns defaults provided by the adapter/application
 ```
 
-MVP-адаптер — `adapters/settings/file` (JSON в конфиг-директории, атомарная запись). Профили движков (`engines.Profile`) загружаются `platform/config` (koanf: JSON + `.env`/env) и передаются в `settings/app`/composition root.
+The MVP adapter is `adapters/settings/file` (JSON in the config directory, atomic write). Engine profiles (`engines.Profile`) are loaded by `platform/config` (koanf: JSON + `.env`/env) and passed to `settings/app`/the composition root.
 
-## `integrations/ports` — привязки каналов
+## `integrations/ports` — channel bindings
 
 ```go
 package ports
@@ -310,9 +310,9 @@ var (
 )
 ```
 
-Реализация — `adapters/persistence/sqlite` (та же БД, что и диалоги; уникальность `(channel, external_ref)` — [persistence.md](persistence.md)); выполнение SQL и порядок `ListByChannel` — там же. Исходящий транспорт канала (Discord, OpenCode) объявляется в `integrations/ports` по необходимости (например, `ChannelResponder`) и реализуется адаптером интеграции.
+The implementation is `adapters/persistence/sqlite` (the same DB as conversations; the `(channel, external_ref)` uniqueness — [persistence.md](persistence.md)); SQL execution and the `ListByChannel` order are described there as well. The channel's outgoing transport (Discord, OpenCode) is declared in `integrations/ports` as needed (for example, `ChannelResponder`) and implemented by the integration adapter.
 
-## Платформенные порты
+## Platform ports
 
 ```go
 package secrets
@@ -322,11 +322,11 @@ type SecretResolver interface {
 }
 ```
 
-`ref` — имя секрета (например, имя переменной окружения). В MVP — реализация из переменных окружения и `.env`-файла (gitignored; в репозитории только `.env.example`), загрузка через koanf parsers/dotenv + providers/env: `SecretResolver` читает `.env` и env, приоритет — у переменных окружения. Future: OS keyring (одна строка в контексте — тот же интерфейс, другой адаптер). Значения секретов не логируются и не попадают в профили на диске. Интерфейс структурно совпадает с `engines.SecretResolver` (объявлен потребителем в [engines.md](engines.md)); адаптер `platform/secrets` удовлетворяет обоим.
+`ref` is the secret name (for example, an environment variable name). In the MVP — an implementation over environment variables and the `.env` file (gitignored; the repository only contains `.env.example`), loaded via koanf parsers/dotenv + providers/env: `SecretResolver` reads `.env` and env, with environment variables taking priority. Future: OS keyring (one line in the context — same interface, different adapter). Secret values are not logged and do not end up in profiles on disk. The interface structurally matches `engines.SecretResolver` (declared by the consumer in [engines.md](engines.md)); the `platform/secrets` adapter satisfies both.
 
-## Межконтекстные контракты (app API)
+## Cross-context contracts (app API)
 
-Потребители (voice, integrations, UI) вызывают публичный API `conversation/app`; domain и репозитории наружу не выставляются.
+Consumers (voice, integrations, UI) call the public API of `conversation/app`; domain and repositories are not exposed outward.
 
 ```go
 package app
@@ -345,13 +345,13 @@ type ReplyEvent struct {
     Kind      ReplyEventKind
     MessageID domain.MessageID
     Delta     string
-    Text      string // заполнено в ReplyDone
-    Err       error  // заполнено в ReplyFailed
+    Text      string // set in ReplyDone
+    Err       error  // set in ReplyFailed
 }
 
 type ReplyStream interface {
-    Recv() (ReplyEvent, error) // io.EOF после терминального события
-    Close() error              // отменяет генерацию
+    Recv() (ReplyEvent, error) // io.EOF after the terminal event
+    Close() error              // cancels generation
 }
 
 type SendMessageCommand struct {
@@ -368,8 +368,8 @@ func (s *Service) GetConversation(ctx context.Context, id domain.ConversationID)
 func (s *Service) ListConversations(ctx context.Context) ([]ports.ConversationSummary, error)
 func (s *Service) CancelGeneration(ctx context.Context, id domain.ConversationID) error
 
-// Внешний turn — ответ генерирует не ChatModel, а внешняя система
-// (OpenCode bridge): app лишь проводит сообщения через инварианты агрегата.
+// External turn — the answer is generated not by ChatModel but by an external system
+// (OpenCode bridge): app only routes messages through the aggregate invariants.
 type BeginExternalTurnCommand struct {
     ConversationID domain.ConversationID
     UserText       string
@@ -386,13 +386,13 @@ type ExternalTurn interface {
 func (s *Service) BeginExternalTurn(ctx context.Context, cmd BeginExternalTurnCommand) (ExternalTurn, error)
 ```
 
-`SendMessage` создаёт «заготовку» ответа (assistant `pending`) и возвращает `ReplyStream`; при чтении стрима сервис транслирует `ChatChunk.TextDelta` в `ReplyDelta`, по завершении фиксирует `complete/fail/cancel` в агрегате и сохраняет его. `Close` стрима отменяет контекст генерации. UI-драйвер сам решает, как доставлять `ReplyEvent` фронтенду (Wails events). Аналогично `voice/app` и `integrations/app` предоставляют свои публичные сервисы по тем же правилам.
+`SendMessage` creates a reply "placeholder" (assistant `pending`) and returns a `ReplyStream`; while the stream is being read, the service translates `ChatChunk.TextDelta` into `ReplyDelta`, and on completion records `complete/fail/cancel` in the aggregate and saves it. `Close` on the stream cancels the generation context. The UI driver decides on its own how to deliver `ReplyEvent` to the frontend (Wails events). Similarly, `voice/app` and `integrations/app` provide their own public services by the same rules.
 
-Смена активного движка: `SendMessage` получает актуальный `ModelProfile` через `ProfileProvider`, собирает движок `chat.Build(ctx, profile.LLMProfile)` на этот turn и открывает `Stream`. `ReplyStream` владеет экземпляром: по терминальному событию, ошибке или `Close` он закрывает `ChatStream` и вызывает `ChatModel.Close()`. Поэтому активный turn продолжает работать на старом экземпляре, а смена профиля в настройках применяется к следующему turn; старый движок закрывается, когда завершается/отменяется его последний стрим. Тот же принцип — у `TranscriberFactory`/`SynthesizerFactory` в `voice/app`: `ProfileID` берётся из `voice/ports.ActiveAudioProfiles` на речевой turn (см. раздел «Активные профили STT/TTS»).
+Switching the active engine: `SendMessage` gets the current `ModelProfile` through `ProfileProvider`, builds the engine `chat.Build(ctx, profile.LLMProfile)` for that turn and opens `Stream`. The `ReplyStream` owns the instance: on a terminal event, error or `Close` it closes the `ChatStream` and calls `ChatModel.Close()`. Therefore the active turn keeps running on the old instance, while a profile change in settings applies to the next turn; the old engine is closed when its last stream finishes/is cancelled. The same principle applies to `TranscriberFactory`/`SynthesizerFactory` in `voice/app`: the `ProfileID` is taken from `voice/ports.ActiveAudioProfiles` on a voice turn (see the "Active STT/TTS profiles" section).
 
 ## Functional Options
 
-Используется для конструкторов адаптеров и сервисов, когда есть необязательные зависимости/настройки; доменные конструкторы и VO принимают обязательные аргументы явно.
+Used for adapter and service constructors when there are optional dependencies/settings; domain constructors and VOs take required arguments explicitly.
 
 ```go
 type Option func(*config)
@@ -412,14 +412,14 @@ func NewOpenAI(cfg OpenAIConfig, opts ...Option) (*OpenAI, error) {
     for _, opt := range opts {
         opt(&c)
     }
-    // валидация cfg, сборка клиента
+    // validate cfg, build the client
 }
 ```
 
-Правила: options применяются только в конструкторе; нулевые значения имеют безопасные дефолты; `Option` не возвращает ошибку (валидация — в конструкторе); для тестов достаточно `WithHTTPClient(server.Client())`.
+Rules: options are applied only in the constructor; zero values have safe defaults; `Option` does not return an error (validation happens in the constructor); `WithHTTPClient(server.Client())` is enough for tests.
 
-## Отмены, таймауты, ошибки
+## Cancellations, timeouts, errors
 
-- Каждый вызов с I/O принимает `ctx`; адаптеры пробрасывают его в `http.NewRequestWithContext`, ONNX-вызовы проверяют `ctx.Err()` до/после кадра, аудио-циклы завершаются по `Close`/`ctx.Done()`.
-- Ретраи — не внутри портов, а в адаптере только для идемпотентных GET/мелких сетевых сбоев; стриминг LLM и prompt в OpenCode не ретраятся автоматически (идемпотентность — через ID запросов, см. интеграции).
-- Ошибки оборачиваются с контекстом (`op`, `id`), не содержат секретов и полного текста пользователя в логах.
+- Every I/O call accepts `ctx`; adapters pass it through to `http.NewRequestWithContext`, ONNX calls check `ctx.Err()` before/after a frame, audio loops terminate on `Close`/`ctx.Done()`.
+- Retries are not inside ports but in the adapter, only for idempotent GETs/minor network failures; LLM streaming and the prompt in OpenCode are not retried automatically (idempotency is via request IDs, see integrations).
+- Errors are wrapped with context (`op`, `id`) and contain no secrets and no full user text in logs.

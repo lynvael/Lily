@@ -38,7 +38,7 @@ export function SettingsScreen() {
     void load();
   }, [load]);
 
-  // Форма синхронизируется с загруженными/сохранёнными настройками.
+  // The form syncs with loaded/saved settings.
   useEffect(() => {
     if (!settings) {
       return;
@@ -93,7 +93,7 @@ export function SettingsScreen() {
     return (
       <div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
         <Loader2 className="size-4 animate-spin" aria-hidden />
-        Загрузка настроек…
+        Loading settings…
       </div>
     );
   }
@@ -101,9 +101,9 @@ export function SettingsScreen() {
   if (!settings) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
-        <p className="text-sm text-destructive">{error ?? "Не удалось загрузить настройки."}</p>
+        <p className="text-sm text-destructive">{error ?? "Could not load settings."}</p>
         <Button variant="outline" size="sm" onClick={() => void load()}>
-          Повторить
+          Retry
         </Button>
       </div>
     );
@@ -113,26 +113,26 @@ export function SettingsScreen() {
     <div className="h-full overflow-y-auto">
       <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 p-6">
         <header>
-          <h1 className="text-xl font-semibold tracking-tight">Настройки</h1>
+          <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Параметры основной модели применяются к следующему сообщению.
+            Default model changes apply to the next message.
           </p>
         </header>
 
         <Card>
           <CardHeader>
-            <CardTitle>Основная модель</CardTitle>
+            <CardTitle>Default model</CardTitle>
             <CardDescription>
-              Профиль LLM, системный промпт и параметры генерации по умолчанию.
+              LLM profile, system prompt and default generation parameters.
             </CardDescription>
           </CardHeader>
 
           <CardContent className="flex flex-col gap-5">
             <div className="flex flex-col gap-2">
-              <Label htmlFor="llm-profile">LLM-профиль</Label>
+              <Label htmlFor="llm-profile">LLM profile</Label>
               <Select value={llmProfileId} onValueChange={setLlmProfileId}>
                 <SelectTrigger id="llm-profile" className="w-full">
-                  <SelectValue placeholder="Выберите профиль" />
+                  <SelectValue placeholder="Select a profile" />
                 </SelectTrigger>
                 <SelectContent>
                   {settings.llmProfiles.map((profile) => (
@@ -149,27 +149,27 @@ export function SettingsScreen() {
               </Select>
               {settings.llmProfiles.length === 0 && (
                 <p className="text-xs text-muted-foreground">
-                  Профили не настроены — добавьте их в конфиге Lily.
+                  No profiles configured — add them in the Lily config.
                 </p>
               )}
             </div>
 
             <div className="flex flex-col gap-2">
-              <Label htmlFor="system-prompt">Системный промпт</Label>
+              <Label htmlFor="system-prompt">System prompt</Label>
               <Textarea
                 id="system-prompt"
                 value={systemPrompt}
                 onChange={(event) => setSystemPrompt(event.target.value)}
-                placeholder="Задайте поведение Lily…"
+                placeholder="Define how Lily should behave…"
                 rows={4}
               />
             </div>
 
             <fieldset className="flex flex-col gap-3">
-              <legend className="mb-1 text-sm font-medium">Параметры генерации</legend>
+              <legend className="mb-1 text-sm font-medium">Generation parameters</legend>
               <p className="-mt-1 text-xs text-muted-foreground">
-                Пустое поле — параметр не задан (null), бэкенд применит значение по умолчанию; 0 —
-                явное значение.
+                Leave a field empty to keep the parameter unset (null) and use the backend default;
+                0 is an explicit value.
               </p>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 {PARAM_FIELDS.map((field) => {
@@ -207,14 +207,14 @@ export function SettingsScreen() {
                 })}
 
                 <div className="flex flex-col gap-1.5 sm:col-span-2">
-                  <Label htmlFor="params-stop">Stop-последовательности</Label>
+                  <Label htmlFor="params-stop">Stop sequences</Label>
                   <Input
                     id="params-stop"
                     value={params.stop}
                     onChange={(event) => setParams((draft) => ({ ...draft, stop: event.target.value }))}
                     aria-invalid={validationErrors.stop ? true : undefined}
                     aria-describedby={validationErrors.stop ? "params-stop-error" : "params-stop-hint"}
-                    placeholder="Например: STOP, END"
+                    placeholder="For example: STOP, END"
                   />
                   {validationErrors.stop ? (
                     <p id="params-stop-error" className="text-xs text-destructive">
@@ -222,7 +222,7 @@ export function SettingsScreen() {
                     </p>
                   ) : (
                     <p id="params-stop-hint" className="text-xs text-muted-foreground">
-                      Останов генерации по подстрокам, через запятую (не более {MAX_STOP_SEQUENCES}).
+                      Stops generation on substrings, comma-separated (up to {MAX_STOP_SEQUENCES}).
                     </p>
                   )}
                 </div>
@@ -235,7 +235,7 @@ export function SettingsScreen() {
               {saving ? (
                 <span className="flex items-center gap-2 text-muted-foreground">
                   <Loader2 className="size-4 animate-spin" aria-hidden />
-                  Сохранение…
+                  Saving…
                 </span>
               ) : error ? (
                 <button
@@ -249,17 +249,17 @@ export function SettingsScreen() {
               ) : lastSavedAt !== null && !isDirty ? (
                 <span className="flex items-center gap-1.5 text-muted-foreground">
                   <Check className="size-4 text-primary" aria-hidden />
-                  Сохранено
+                  Saved
                 </span>
               ) : (
                 <span className="text-muted-foreground">
-                  {isDirty ? "Есть несохранённые изменения" : ""}
+                  {isDirty ? "Unsaved changes" : ""}
                 </span>
               )}
             </div>
 
             <Button onClick={() => void onSave()} disabled={!isDirty || !isValid || saving}>
-              Сохранить
+              Save
             </Button>
           </CardFooter>
         </Card>

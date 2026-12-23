@@ -1,22 +1,22 @@
-# ADR-0004: Локальный VAD — Silero VAD в ONNX Runtime
+# ADR-0004: Local VAD — Silero VAD on ONNX Runtime
 
-Статус: Принято (2026-12-23)
-Дата: 2026-12-23
+Status: Accepted (2026-12-23)
+Date: 2026-12-23
 
-## Контекст
+## Context
 
-Нужна сегментация начала/конца речи локально, без сети, с малой задержкой и небольшим размером. Модель Silero VAD ~2 МБ, есть готовый ONNX-файл и эталонный контракт входов/выходов (16 кГц, кадр 512 сэмплов + контекст 64, состояние `[2,1,128]`). В проекте уже есть cgo-зависимости (Wails desktop, аудио). Нужно изолировать VAD от домена и не тянуть тяжёлый ML-стек.
+We need local speech start/end segmentation, without network, with low latency and small size. The Silero VAD model is ~2 MB, there is a ready ONNX file and a reference input/output contract (16 kHz, frame 512 samples + context 64, state `[2,1,128]`). The project already has cgo dependencies (Wails desktop, audio). We need to isolate VAD from the domain and not pull in a heavy ML stack.
 
-## Решение
+## Decision
 
-Использовать Silero VAD (`silero_vad.onnx`, тег v6.3, MIT) через адаптер `adapters/vad/sileroonnx` на `github.com/yalue/onnxruntime_go` v1.38.0 и ONNX Runtime 1.31.x shared libs. Порт `VoiceActivityDetector` отдаёт только вероятность речи по кадру 512 сэмплов; пороги и сегментация — в `voice/app` (правила, тестируемые без ONNX). Модель хранится в `assets/models/` с фиксированной версией/checksum; shared libraries ONNX Runtime не коммитятся. Адаптер собирается только с cgo; путь к библиотеке и инициализация окружения — в composition root, не в `init()`. Детали — [audio-pipeline.md](../architecture/audio-pipeline.md).
+Use Silero VAD (`silero_vad.onnx`, tag v6.3, MIT) via the adapter `adapters/vad/sileroonnx` on `github.com/yalue/onnxruntime_go` v1.38.0 and ONNX Runtime 1.31.x shared libs. The `VoiceActivityDetector` port returns only speech probability per 512-sample frame; thresholds and segmentation — in `voice/app` (rules testable without ONNX). The model is stored in `assets/models/` with a fixed version/checksum; ONNX Runtime shared libraries are not committed. The adapter is built only with cgo; the library path and environment initialization — in the composition root, not in `init()`. Details — [audio-pipeline.md](../architecture/audio-pipeline.md).
 
-Альтернативы: WebRTC VAD (проще/без ONNX, но слабее по качеству и требует cgo-обвязки/другой зависимости); внешний процесс VAD (лишняя сложность и IPC); энергетический порог (недостаточное качество на шуме). Отдельный Go-wrapper `silero-vad-go` не берём — прямой адаптер даёт контроль над версией модели и контрактом.
+Alternatives: WebRTC VAD (simpler/no ONNX, but weaker quality and requires cgo glue/another dependency); an external VAD process (extra complexity and IPC); an energy threshold (insufficient quality in noise). We do not take the separate Go wrapper `silero-vad-go` — a direct adapter gives control over the model version and contract.
 
-## Последствия
+## Consequences
 
-- Проще: один самодостаточный адаптер, быстрый CPU-инференс (<1 мс на кадр по данным Silero), сегментация тестируется таблично без модели.
-- Сложнее: платформенные ONNX Runtime библиотеки (Windows-first: `onnxruntime.dll`, MinGW; Linux позже; macOS не приоритет), cgo-сборка, необходимость версионного соответствия `onnxruntime_go` ↔ ONNX Runtime 1.31.x; server-сборка без cgo остаётся без локального VAD (голосовой ввод с локального микрофона в headless не в MVP). Имена выходов модели (`output`/`stateN`) сверить с метаданными ONNX-файла при интеграции.
-- Точность зависит от калибровки порогов; значения по умолчанию взяты из референса Silero и вынесены в конфиг сегментатора.
+- Simpler: one self-contained adapter, fast CPU inference (<1 ms per frame according to Silero data), segmentation is tested with tables without the model.
+- More complex: platform ONNX Runtime libraries (Windows-first: `onnxruntime.dll`, MinGW; Linux later; macOS not a priority), cgo build, the need for version matching `onnxruntime_go` ↔ ONNX Runtime 1.31.x; a server build without cgo remains without local VAD (voice input from a local microphone is not in the MVP in headless). The model's output names (`output`/`stateN`) must be verified against the ONNX file metadata during integration.
+- Accuracy depends on threshold calibration; default values are taken from the Silero reference and moved to the segmenter config.
 
-См. [ports.md](../architecture/ports.md), [libraries.md](../standards/libraries.md), [testing.md](../standards/testing.md), [product-decisions.md](../product-decisions.md).
+See [ports.md](../architecture/ports.md), [libraries.md](../standards/libraries.md), [testing.md](../standards/testing.md), [product-decisions.md](../product-decisions.md).

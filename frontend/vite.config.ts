@@ -5,13 +5,13 @@ import tailwindcss from "@tailwindcss/vite";
 import wails from "@wailsio/runtime/plugins/vite";
 import { defineConfig, type Plugin } from "vite";
 
-// Плагин wails требует сгенерированные bindings (frontend/bindings) и роняет
-// сборку без них; подключаем только после `wails3 generate bindings` / в `wails3 dev`.
+// The wails plugin requires generated bindings (frontend/bindings) and fails the
+// build without them; enable it only after `wails3 generate bindings` / in `wails3 dev`.
 const bindingsDir = fileURLToPath(new URL("./bindings", import.meta.url));
 
-// Vite очищает dist перед сборкой, а //go:embed all:frontend/dist (в корневом
-// assets.go) не компилируется без файлов в каталоге. .gitkeep пересоздаём после
-// каждой сборки, чтобы свежий клон собирался до запуска фронтенд-сборки.
+// Vite clears dist before building, and //go:embed all:frontend/dist (in the root
+// assets.go) does not compile without files in the directory. Recreate .gitkeep
+// after every build so a fresh clone builds before the first frontend build.
 function keepGitkeep(): Plugin {
   const gitkeepPath = fileURLToPath(new URL("./dist/.gitkeep", import.meta.url));
   return {
