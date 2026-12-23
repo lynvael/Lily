@@ -1,0 +1,91 @@
+// Package engines provides the generic engine registry: descriptors,
+// capabilities, profiles and typed factories for LLM/STT/TTS engines.
+// It holds value types only and must not import contexts or adapters.
+package engines
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+)
+
+// EngineType classifies an engine kind.
+type EngineType string
+
+const (
+	EngineLLM EngineType = "llm"
+	EngineSTT EngineType = "stt"
+	EngineTTS EngineType = "tts"
+)
+
+// EngineID identifies an engine implementation, e.g. "openai".
+type EngineID string
+
+// ProfileID identifies a configured engine instance, e.g. "openai-main".
+type ProfileID string
+
+// Capabilities declares static engine capabilities at registration time.
+type Capabilities struct {
+	Streaming        bool
+	Languages        []string
+	Voices           []string
+	SampleRates      []int
+	Formats          []string
+	SoundTags        []string
+	MaxContextTokens int
+}
+
+// Descriptor describes a registered engine.
+type Descriptor struct {
+	EngineID     EngineID
+	Type         EngineType
+	DisplayName  string
+	Description  string
+	Capabilities Capabilities
+}
+
+// Profile is a configured engine instance. SecretRef names a secret;
+// the secret value itself never lives in a profile.
+type Profile struct {
+	ID        ProfileID       `json:"id"`
+	Engine    EngineID        `json:"engine"`
+	Type      EngineType      `json:"type"`
+	Endpoint  string          `json:"endpoint"`
+	Model     string          `json:"model"`
+	SecretRef string          `json:"secret_ref"`
+	Params    json.RawMessage `json:"params,omitempty"`
+}
+
+// SecretResolver resolves a secret reference to its value.
+type SecretResolver interface {
+	Resolve(ctx context.Context, ref string) (string, error)
+}
+
+// BuildConfig carries everything a factory receives from the registry.
+type BuildConfig struct {
+	Profile    Profile
+	Secret     string
+	HTTPClient *http.Client
+	Logger     *slog.Logger
+}
+
+// Factory builds one engine instance for a profile.
+type Factory[T any] func(ctx context.Context, cfg BuildConfig) (T, error)
+
+// BuildDeps are the dependencies the registry resolves before calling a factory.
+type BuildDeps struct {
+	HTTPClient *http.Client
+	Logger     *slog.Logger
+	Secrets    SecretResolver
+}
+
+var (
+	ErrInvalidDescriptor = errors.New("engines: invalid descriptor")
+	ErrKindMismatch      = errors.New("engines: kind mismatch")
+	ErrDuplicateEngine   = errors.New("engines: duplicate engine")
+	ErrUnknownEngine     = errors.New("engines: unknown engine")
+	ErrSecretResolve     = errors.New("engines: secret resolve")
+	ErrEngineBuild       = errors.New("engines: engine build")
+)

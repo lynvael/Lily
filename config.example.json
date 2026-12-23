@@ -1,0 +1,19 @@
+{
+  "engines": {
+    "llm": [
+      {
+        "id": "openai-main",
+        "engine": "openai",
+        "type": "llm",
+        "endpoint": "https://api.openai.com/v1",
+        "model": "<model-name>",
+        "secret_ref": "OPENAI_API_KEY",
+        "params": {}
+      }
+    ],
+    "stt": [],
+    "tts": []
+  },
+  "dbPath": "",
+  "logLevel": "info"
+}

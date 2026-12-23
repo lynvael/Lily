@@ -3,8 +3,9 @@
 Lily — приложение для общения с ИИ: текстовый и голосовой диалог с подключаемыми LLM, STT и TTS,
 локальный Silero VAD (ONNX Runtime), десктоп на Wails v3 и headless/server-режим.
 
-Статус: архитектура согласована 2026-12-23, кода приложения пока нет. В репозитории документация
-(`docs/`), scaffold (`go.mod`, CI, конфиги инструментов) и `.env.example`.
+Статус: архитектура согласована 2026-12-23, реализован первый вертикальный срез (текстовый чат +
+настройки). Код — `cmd/`, `internal/`, `adapters/`, `frontend/`; остальное — документация (`docs/`),
+`config.example.json`, `.env.example`, CI и конфиги инструментов.
 
 ## Стек
 
@@ -53,5 +54,9 @@ go test -race ./...   # тесты с детектором гонок
 golangci-lint run     # линтеры (конфиг: .golangci.yml)
 ```
 
-CI: [.github/workflows/ci.yml](.github/workflows/ci.yml) — Linux: lint, build, `go test -race`;
-Windows: build, `go test`. Шаги пропускаются, пока в репозитории нет `*.go` файлов.
+Bindings фронтенда генерируются `wails3 generate bindings ./...` (задача `generate:bindings` в Taskfile);
+перед первым запуском или сборкой UI нужен frontend build (`wails3 dev` или `wails3 build`), а Go-команды
+работают на чистом клоне — пустой `frontend/dist/.gitkeep` держит `embed`.
+
+CI: [.github/workflows/ci.yml](.github/workflows/ci.yml) — Windows-only: lint (`golangci-lint`), build,
+`go test` (без `-race`). Linux-job с `go test -race` вернётся при переходе на Linux.

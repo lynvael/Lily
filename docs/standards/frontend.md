@@ -34,10 +34,13 @@
 - Шаблон создаёт `frontend/` (`index.html`, `src/`, `vite.config.ts`, `tsconfig.json`) и Taskfile
   в корне; `vite.config.ts` подключает плагин `wails("./bindings")` из `@wailsio/runtime/plugins/vite`.
 - `wails3 dev` / `wails3 build` собирают фронтенд и генерируют bindings в
-  `frontend/bindings/github.com/lynvael/Lily/internal/ui/...`. Сгенерированное не редактируем
-  и не коммитим (`.gitignore`); в CI/сборке генерируется на месте.
-- `frontend/dist` (результат `vite build`) встраивается в бинарник через `embed.FS` (desktop)
-  либо раздаётся Wails server build (server-режим).
+  `frontend/bindings/github.com/lynvael/Lily/internal/ui/...`: JS-модули с JSDoc
+  (`chatservice.js`, `settingsservice.js`, `models.js`, `events/index.js`). Сгенерированное
+  не редактируем и не коммитим (`.gitignore`); в CI/сборке генерируется на месте.
+- `frontend/dist` (результат `vite build`) встраивается в бинарник через `embed.FS` в корневом
+  `assets.go` (`package lily`, `//go:embed all:frontend/dist`) либо раздаётся Wails server build
+  (server-режим). `frontend/dist/.gitkeep` — placeholder для embed на чистом клоне: `.gitignore`
+  игнорирует `frontend/dist/*`, кроме `.gitkeep`; Vite пересоздаёт `dist` при сборке.
 - Продакшн-сборка фронта: `tsc && vite build --mode production` (скрипты шаблона); dev-порт
   задаёт Wails (`WAILS_VITE_PORT`, дефолт 9245, `strictPort`).
 
@@ -67,13 +70,21 @@ frontend/
 └── tsconfig.json
 ```
 
+Фактически в первом срезе реализованы `features/chat`, `features/settings`, `stores/chatStore|settingsStore|uiStore`, `lib/backend.ts|wailsBackend.ts|mockBackend.ts`; `features/voice`, `features/integrations`, `stores/voiceStore` — план.
+
 Правила:
 
 - Направление импортов: `app` → `features` → `components` → `components/ui`; `stores` и `lib`
   не зависят от `features`/`components`.
-- Типы DTO и сервисов **не дублировать вручную**: импорт из `bindings/...`; типы событий
-  подхватываются из сгенерированного `CustomEvents` — генератор bindings дополняет его в
-  `@wailsio/runtime`, поэтому имена/полезные нагрузки событий типизированы автоматически.
+- Bindings генерируются как JS-модули с JSDoc и не коммитятся, поэтому TS-типы DTO сейчас
+  зеркалятся вручную в `src/lib/backend.ts` (сверено с `internal/ui/dto.go`), а сервисные модули
+  подключаются динамически через `import.meta.glob` в `src/lib/wailsBackend.ts` по маскам
+  `../../bindings/**/chatservice.js` и `../../bindings/**/settingsservice.js` — без
+  сгенерированных bindings проект компилируется. События подписываются через `Events.On` из
+  `@wailsio/runtime`.
+- Выбор бэкенда — `getBackend()` в `src/lib/backend.ts`: `VITE_BACKEND=mock` → in-memory мок
+  (`mockBackend.ts`, разработка в браузере без Go); `VITE_BACKEND=wails` без bindings → ошибка с
+  подсказкой `wails3 generate bindings`; иначе Wails-бэкенд при наличии bindings, иначе мок.
 - Стор — срез состояния фичи (селекторы, без бизнес-правил); настройки персистятся только
   через Go (`SettingsService`), не в localStorage.
 - `components/ui` — только примитивы shadcn; кастомные компоненты — в `components/common`
@@ -85,17 +96,25 @@ Bound-сервисы в `internal/ui` (тонкий presentation-адаптер 
 
 | Сервис | UI-сценарии |
 |---|---|
-| `ChatService` | отправка сообщения, потоковый ответ, отмена генерации, история диалога |
-| `SettingsService` | профиль основной модели (системный промпт, sampling), профили STT/TTS, сохранение настроек |
-| `VoiceService` | вкл/выкл микрофона, состояние голосовой сессии, устройства/громкость |
-| `IntegrationService` | подключение OpenCode/Discord, привязки каналов, статус |
+| `ChatService` (есть) | отправка сообщения, потоковый ответ, отмена генерации, история диалога |
+| `SettingsService` (есть) | профиль основной модели (системный промпт, sampling), профили STT/TTS, сохранение настроек |
+| `VoiceService` (план) | вкл/выкл микрофона, состояние голосовой сессии, устройства/громкость |
+| `IntegrationService` (план) | подключение OpenCode/Discord, привязки каналов, статус |
 
 - Методы принимают примитивы/DTO и возвращают DTO/ошибки; доменные типы наружу не выставляются
   (контракты — [ports.md](../architecture/ports.md)).
-- Потоковые ответы — через Wails events: дельты `reply.delta`, терминальные события
-  (`done`/`failed`/`cancelled`), состояние голосовой сессии — `voice.state`. Точные имена и
-  формат фиксирует `internal/ui`; в UI — только типизированные обёртки `lib/wails`
-  (`Events.On/Once/Off` из `@wailsio/runtime`; отписка в `useEffect`).
+- Потоковые ответы — через Wails events: `reply.delta`, `reply.done`, `reply.failed`,
+  `reply.cancelled`. Payload-поля — camelCase из JSON-тегов `internal/ui/dto.go`:
+  `conversationId`, `messageId`, плюс `delta` / `text` / `error`; `SendMessage(conversationID, text)`
+  сразу возвращает `messageId` assistant-сообщения, дальнейшие чанки и терминальное состояние —
+  событиями. Состояние голосовой сессии — `voice.state` (план). В UI — обёртка `src/lib/wailsBackend.ts`
+  и `Events.On` из `@wailsio/runtime` с отпиской в `useEffect`.
+- `SettingsService`: `GetSettings()` возвращает `defaultModel { llmProfileId, systemPrompt, params }`,
+  `sttProfile`, `ttsProfile`, `llmProfiles [{ id, model, endpoint }]` (без секретов);
+  `UpdateDefaultModel(args)` возвращает `void` (`Promise<void>`) — UI перечитывает `GetSettings()`
+  после сохранения, потому что бэкенд нормализует/мёржит `params` (null/omitted поля → дефолты
+  бэкенда); пустой `sttProfile`/`ttsProfile` означает «профиль не выбран». Также есть
+  `SelectSTTProfile(id)` и `SelectTTSProfile(id)`.
 - Отмена — вызов bound-метода (`CancelGeneration`, `Stop`), не локальная эмуляция; UI
   отражает терминальное событие, а не собственное предположение.
 - В server-режиме голос недоступен (нет аудио-адаптеров): голосовые контролы скрываются или

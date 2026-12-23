@@ -93,7 +93,7 @@ SQLite (`modernc.org/sqlite`, чистый Go) тестируется локал
 - Реальный Discord gateway/голос и токены — только ручной smoke с тестовым ботом; в CI — фейковый gateway/транспорт, голос — fake `OpusFrameReceiver`/`OpusFrameProvider` без реального gateway/DAVE.
 - Реальные внешние API OpenAI/OpenCode/`omnivoice` — только ручная проверка/записанные фикстуры; ключи в CI не используются.
 - UI (Wails-окно) — в CI проверяется сборка (`wails3 build`/`go build`) и, при наличии, тесты чистых функций фронтенда; e2e-браузерных тестов в MVP нет (подробнее — [frontend.md](frontend.md)).
-- Кросс-платформенные cgo-сборки — отдельные job'ы CI: сейчас приоритет Windows (MinGW; `onnxruntime.dll`, `libdave` для Discord voice); Linux — позже (GTK4/WebKitGTK, `libdave_install.sh`); macOS не приоритет. Тесты ONNX/audio/Discord voice запускаются на платформе, где библиотеки присутствуют, иначе skip.
+- Кросс-платформенные cgo-сборки — отдельные job'ы CI: сейчас CI Windows-only (lint, build, `go test` без `-race`; Windows — MinGW, `onnxruntime.dll`, `libdave` для Discord voice); Linux-job с `go test -race` вернётся при переходе на Linux (GTK4/WebKitGTK, `libdave_install.sh`); macOS не приоритет. Тесты ONNX/audio/Discord voice запускаются на платформе, где библиотеки присутствуют, иначе skip.
 
 ## Команды
 

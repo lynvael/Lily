@@ -5,7 +5,7 @@
 
 Модель — поведенческая: состояние агрегатов закрыто, изменения только через методы с проверкой инвариантов. Go-сниппеты ниже — ориентир для реализации, а не готовый код. Доменные события — факты прошлого; они накапливаются в агрегате и забираются приложением (`PullEvents`), брокер сообщений в MVP не вводится. Дельты стриминга — транспортное событие, а не доменное.
 
-Идентификаторы: `ConversationID`, `MessageID`, `VoiceSessionID`, `BindingID` — строковые VO с префиксами (`conv_`, `msg_`, `vs_`, `bind_`) и UUIDv7 внутри; генерация — `NewXxxID()`. VO валидируются в конструкторе.
+Идентификаторы: `ConversationID`, `MessageID`, `VoiceSessionID`, `BindingID` — строковые VO с префиксами (`conv_`, `msg_`, `vs_`, `bind_`) и UUIDv7 внутри; генерация — `NewXxxID()` (в `conversation/domain` — `NewConversationID() (ConversationID, error)` и `NewMessageID() (MessageID, error)`), разбор/валидация — `ParseConversationID`/`ParseMessageID` и `Validate()`. VO валидируются в конструкторе.
 
 ## Контекст `conversation` (core)
 
@@ -45,7 +45,7 @@ type ModelProfile struct {
     Params       GenerationParams
 }
 
-func (p ModelProfile) Validate() error
+func (p ModelProfile) Validate() error // ErrInvalidModelProfile (пустой LLMProfile) или ErrInvalidGenerationParams
 ```
 
 `ModelProfile` принадлежит языку core-домена (`conversation/domain`), но хранится и редактируется агрегатом `Settings` (см. ниже и [contexts.md](contexts.md)).
@@ -100,9 +100,13 @@ func (c *Conversation) Title() string
 func (c *Conversation) CreatedAt() time.Time
 func (c *Conversation) UpdatedAt() time.Time
 func (c *Conversation) Messages() []Message // копия среза
+// Message возвращает копию сообщения по ID; ok=false, если сообщение не найдено.
+func (c *Conversation) Message(id MessageID) (Message, bool)
 
 func (c *Conversation) AppendUserMessage(id MessageID, text string, now time.Time) (Message, error)
 func (c *Conversation) BeginAssistantReply(id MessageID, now time.Time) (Message, error)
+// StartAssistantStreaming переводит pending → streaming; технический переход без события.
+func (c *Conversation) StartAssistantStreaming(id MessageID, now time.Time) error
 func (c *Conversation) AppendAssistantDelta(id MessageID, delta string, now time.Time) error
 func (c *Conversation) CompleteAssistantReply(id MessageID, now time.Time) error
 func (c *Conversation) FailAssistantReply(id MessageID, reason string, now time.Time) error
@@ -114,12 +118,26 @@ func (c *Conversation) PullEvents() []Event
 **Инварианты и поведение**
 - Заголовок после `strings.TrimSpace` не пустой и не длиннее 200 символов; `NewConversation` и `Rename` отклоняют пустой/длинный заголовок с `ErrInvalidTitle`. Подстановку заголовка по умолчанию (например, `"New conversation"`) при необходимости выполняет приложение до вызова метода.
 - Пользовательский текст не пустой после trim; сообщение создаётся сразу в `MessageCompleted`.
-- В диалоге не более одной активной генерации: `BeginAssistantReply` возвращает `ErrGenerationInProgress`, если есть сообщение в `MessagePending` или `MessageStreaming`. Активной может быть только assistant-реплика.
+- В диалоге не более одной активной генерации: `BeginAssistantReply` возвращает `ErrGenerationInProgress`, если есть сообщение в `MessagePending` или `MessageStreaming`. Активной может быть только assistant-реплика (`RestoreMessage`/`RestoreConversation` также отклоняют pending/streaming у не-assistant и >1 активной генерации).
+- `BeginAssistantReply` создаёт assistant-сообщение в `MessagePending` и фиксирует `AssistantReplyStarted`; `StartAssistantStreaming` переводит `pending` → `streaming` без доменного события (технический переход, допустим только из `pending`, иначе `ErrInvalidMessageState`).
 - `AppendAssistantDelta` допустим только для сообщения в `MessageStreaming` и непустой дельты; пустая дельта игнорируется; текст накапливается.
-- `CompleteAssistantReply` переводит `streaming` → `completed` и фиксирует `AssistantReplyCompleted`; пустой итоговый текст допустим (модель вернула пустой ответ), но `FailAssistantReply`/`CancelAssistantReply` из `completed` запрещены (`ErrInvalidMessageState`).
-- `FailAssistantReply` (`streaming` → `failed`) сохраняет причину в событии; `CancelAssistantReply` (`pending`/`streaming` → `cancelled`). Повторный вызов того же перехода идемпотентно запрещён ошибкой состояния.
+- `CompleteAssistantReply` переводит `streaming` → `completed` и фиксирует `AssistantReplyCompleted`; пустой итоговый текст допустим (модель вернула пустой ответ), но `CompleteAssistantReply`/`FailAssistantReply`/`CancelAssistantReply` из `completed` запрещены (`ErrInvalidMessageState`).
+- `FailAssistantReply` (`streaming` → `failed`) сохраняет причину в событии; `CancelAssistantReply` (`pending`/`streaming` → `cancelled`). Повторный вызов того же перехода запрещён ошибкой состояния.
 - Любое изменение обновляет `updatedAt`; история сообщений не переупорядочивается.
-- `Messages()` возвращает копию, чтобы внешний код не мог мутировать агрегат.
+- `Messages()` и `Message(id)` возвращают копии, чтобы внешний код не мог мутировать агрегат.
+
+Переходы статусов assistant-сообщения:
+
+| Из | Метод | В | Событие |
+|---|---|---|---|
+| — | `BeginAssistantReply` | `pending` | `AssistantReplyStarted` |
+| `pending` | `StartAssistantStreaming` | `streaming` | — |
+| `streaming` | `AppendAssistantDelta` | `streaming` | — |
+| `streaming` | `CompleteAssistantReply` | `completed` | `AssistantReplyCompleted` |
+| `streaming` | `FailAssistantReply` | `failed` | `AssistantReplyFailed` |
+| `pending`, `streaming` | `CancelAssistantReply` | `cancelled` | `AssistantReplyCancelled` |
+
+Пользовательское сообщение создаётся сразу в `completed`; `pending`/`streaming` — только у assistant. Сообщения в `failed`/`cancelled`/`completed` дальше не меняются.
 
 ### Доменные события (`conversation/domain`)
 
@@ -168,7 +186,7 @@ type AssistantReplyCancelled struct {
 
 ### Ошибки домена
 
-`ErrInvalidTitle`, `ErrEmptyMessage`, `ErrGenerationInProgress`, `ErrMessageNotFound`, `ErrInvalidMessageState`, `ErrInvalidGenerationParams` — sentinel-ошибки пакета `conversation/domain`; оборачиваются через `fmt.Errorf("%w: ...", err)`. Потребители проверяют `errors.Is`.
+`ErrInvalidTitle`, `ErrEmptyMessage`, `ErrGenerationInProgress`, `ErrMessageNotFound`, `ErrInvalidMessageState`, `ErrInvalidGenerationParams`, `ErrInvalidModelProfile` — sentinel-ошибки пакета `conversation/domain`; оборачиваются через `fmt.Errorf("%w: ...", err)`. Потребители проверяют `errors.Is`. `ModelProfile.Validate` возвращает `ErrInvalidModelProfile` при пустом `LLMProfile` и пробрасывает `ErrInvalidGenerationParams` из `GenerationParams.Validate`.
 
 ## Контекст `settings` (supporting)
 
@@ -191,9 +209,13 @@ type Settings struct {
 }
 
 func NewSettings(now time.Time) Settings
+// RestoreSettings восстанавливает настройки из персистенции без событий;
+// пустой LLMProfile допустим (модель ещё не выбрана), непустой валидируется.
+func RestoreSettings(defaultModel convdomain.ModelProfile, stt, tts engines.ProfileID, updatedAt time.Time) (Settings, error)
 func (s *Settings) DefaultModel() convdomain.ModelProfile
 func (s *Settings) STTProfile() engines.ProfileID
 func (s *Settings) TTSProfile() engines.ProfileID
+func (s *Settings) UpdatedAt() time.Time
 func (s *Settings) UpdateDefaultModel(p convdomain.ModelProfile, now time.Time) error
 func (s *Settings) SelectSTTProfile(id engines.ProfileID, now time.Time) error
 func (s *Settings) SelectTTSProfile(id engines.ProfileID, now time.Time) error
@@ -201,10 +223,12 @@ func (s *Settings) PullEvents() []Event
 ```
 
 **Инварианты**
-- `UpdateDefaultModel` валидирует `ModelProfile` (включая `GenerationParams.Validate` и непустой `LLMProfile`).
-- `SelectSTTProfile`/`SelectTTSProfile` допускают пустой ID (движок выключен/не выбран); существование профиля проверяет прикладной слой по конфигурации (`engines`), а не агрегат.
-- События: `SettingsUpdated` (какое поле изменилось, `OccurredAt`).
-- Профили движков (`engines.Profile`) — конфигурационные данные (koanf), не часть агрегата `Settings` (см. [engines.md](engines.md)). Агрегат `Settings` сохраняется JSON-файлом (`adapters/settings/file`).
+- `NewSettings` создаёт пустые настройки (`defaultModel.LLMProfile == ""`, профили STT/TTS не выбраны).
+- `UpdateDefaultModel` валидирует `ModelProfile` (`ErrInvalidModelProfile` на пустой `LLMProfile`, `ErrInvalidGenerationParams` на невалидные sampling-параметры); существование профиля LLM проверяет прикладной слой (`settings/app` через `ProfileLookup`).
+- `SelectSTTProfile`/`SelectTTSProfile` допускают пустой ID (движок выключен/не выбран); существование непустого ID проверяет прикладной слой по конфигурации (`engines`), а не агрегат.
+- `RestoreSettings` не порождает событий (`PullEvents()` пуст); невалидный непустой `defaultModel` отклоняется.
+- События: `SettingsUpdated{Field, OccurredAt}`; значения `Field` — `FieldDefaultModel = "defaultModel"`, `FieldSTTProfile = "sttProfile"`, `FieldTTSProfile = "ttsProfile"`.
+- Профили движков (`engines.Profile`) — конфигурационные данные (koanf), не часть агрегата `Settings` (см. [engines.md](engines.md)). Агрегат `Settings` сохраняется JSON-файлом (`adapters/settings/file`, путь — [project-structure.md](project-structure.md#конфигурация-и-окружение)).
 
 ## Контекст `voice` (core)
 

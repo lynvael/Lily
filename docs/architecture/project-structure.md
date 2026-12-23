@@ -7,97 +7,118 @@
 
 ```
 Lily/
+├── assets.go                       # package lily; //go:embed all:frontend/dist (embed только из корня репо)
 ├── cmd/
 │   └── lily/
-│       └── main.go                 # единственная точка входа: флаги/режим, вызов bootstrap
+│       └── main.go                 # точка входа: signal ctx → bootstrap.Run
 ├── internal/
-│   ├── bootstrap/                  # composition root: конфиг, секреты, реестры, адаптеры, сервисы, UI
-│   │   ├── app.go
-│   │   ├── desktop.go              # Wails desktop (CGO)
-│   │   ├── server.go               # headless/server (build -tags server)
-│   │   ├── engines.go              # регистрация движков (без init())
-│   │   └── audio_cgo.go / audio_nocgo.go  # build tags cgo / !cgo
+│   ├── bootstrap/
+│   │   └── app.go                  # composition root (desktop-срез; server-режим — план)
 │   ├── conversation/
 │   │   ├── domain/                 # Conversation, Message, VO, события, ошибки
 │   │   ├── app/                    # use cases, ReplyStream, публичный API
 │   │   └── ports/                  # ChatModel, ChatModelFactory, ConversationRepository, ProfileProvider
-│   ├── voice/
-│   │   ├── domain/                 # VoiceSession, SpeechSegment, Transcript, события
-│   │   ├── app/                    # VoiceService, segmenter, turn worker, sentence splitter, голосовой UX
-│   │   └── ports/                  # Transcriber/TranscriberFactory, Synthesizer/SynthesizerFactory, ActiveAudioProfiles, VoiceActivityDetector, AudioInput/Output
 │   ├── settings/
-│   │   ├── domain/                 # Settings, ModelProfile (из conversation/domain), события
-│   │   ├── app/                    # загрузка/сохранение настроек, валидация, use cases Settings
+│   │   ├── domain/                 # Settings, события; ModelProfile — из conversation/domain
+│   │   ├── app/                    # загрузка/сохранение настроек, валидация, use cases
 │   │   └── ports/                  # SettingsStore
-│   ├── integrations/
-│   │   ├── domain/                 # ChannelBinding
-│   │   ├── app/                    # ChannelService: привязки, приём/отправка сообщений канала
-│   │   └── ports/                  # ChannelBindingRepository, ChannelResponder/исходящие шлюзы
 │   ├── engines/                    # generic Registry[T], Descriptor, Capabilities, Profile, ошибки
-│   ├── audio/                      # чистый Go: downmix, resample, кадрирование, ring buffer
 │   ├── platform/
-│   │   ├── config/                 # koanf: JSON-конфиг + .env + env-оверрайды, валидация профилей
+│   │   ├── config/                 # koanf: JSON-конфиг + .env + env (см. «Конфигурация и окружение»)
 │   │   ├── secrets/                # SecretResolver: env/.env (future — OS keyring)
 │   │   └── logging/                # log/slog настройка
-│   └── ui/                         # Wails-bound сервисы (тонкий presentation-адаптер)
-│       ├── chat_service.go
-│       ├── settings_service.go
-│       ├── voice_service.go        # вкл/выкл микрофона, состояние сессии, громкость
-│       └── integration_service.go
+│   ├── ui/                         # chat_service.go, settings_service.go, dto.go (тонкий presentation)
+│   ├── voice/                      # план: domain/, app/, ports/ (голосовой цикл)
+│   ├── integrations/               # план: domain/, app/, ports/ (OpenCode, Discord)
+│   └── audio/                      # план: чистый Go downmix/resample/кадрирование/ring buffer
 ├── adapters/
 │   ├── llm/openai/                 # ChatModel: OpenAI-compatible Chat Completions (SSE)
-│   ├── stt/openai/                 # Transcriber: /audio/transcriptions, WAV 16k mono
-│   ├── tts/openai/                 # Synthesizer: /audio/speech, PCM/WAV
-│   ├── tts/omnivoice/              # Synthesizer: POST /v1/audio/speech (wav/pcm), instructions/language/seed/теги
-│   ├── vad/sileroonnx/             # VoiceActivityDetector на onnxruntime_go (cgo)
-│   ├── audio/malgo/                # AudioInput/AudioOutput на gen2brain/malgo (cgo)
-│   ├── integrations/opencode/      # HTTP-клиент + SSE-подписка (OpenCode 2.x HttpApi)
-│   ├── integrations/discord/       # disgo: gateway/REST + voice (golibdave/libdave, opus-go)
+│   ├── persistence/sqlite/         # ConversationRepository; db.go, migrations.go, migrations/00001_init.sql
 │   ├── settings/file/              # SettingsStore: JSON-файл, атомарная запись
-│   └── persistence/sqlite/         # ConversationRepository, ChannelBindingRepository; goose-миграции (embed)
+│   ├── stt/openai/                 # план: Transcriber (/audio/transcriptions, WAV 16k mono)
+│   ├── tts/openai/                 # план: Synthesizer (/audio/speech, PCM/WAV)
+│   ├── tts/omnivoice/              # план: Synthesizer (POST /v1/audio/speech)
+│   ├── vad/sileroonnx/             # план: VoiceActivityDetector на onnxruntime_go (cgo)
+│   ├── audio/malgo/                # план: AudioInput/AudioOutput на gen2brain/malgo (cgo)
+│   └── integrations/               # план: opencode/ (HTTP+SSE), discord/ (disgo voice/DAVE)
 ├── frontend/
-│   ├── src/                        # TypeScript + React, Zustand, shadcn/ui, Tailwind (см. standards/frontend.md)
-│   ├── bindings/                   # сгенерировано wails3 generate bindings; не редактировать руками
-│   └── dist/                       # собранные ассеты, встраиваются в бинарник
-├── assets/
-│   └── models/
-│       └── silero_vad.onnx         # модель Silero VAD v6.3 (~2,2 МБ) + зафиксированный checksum в docs/CI
+│   ├── src/
+│   │   ├── app/                    # App.tsx, AppSidebar.tsx, main.tsx
+│   │   ├── features/chat/          # чат, стрим-ответы, отмена генерации
+│   │   ├── features/settings/      # профиль модели, sampling, промпт
+│   │   ├── components/             # common/, ui/ (shadcn)
+│   │   ├── stores/                 # Zustand: chatStore, settingsStore, uiStore
+│   │   ├── lib/                    # backend.ts, wailsBackend.ts, mockBackend.ts, utils.ts
+│   │   └── styles/                 # Tailwind (globals.css)
+│   ├── bindings/                   # сгенерировано wails3; .gitignore; не редактировать руками
+│   ├── dist/                       # vite build; .gitkeep — placeholder для embed (dist/* игнорируется)
+│   ├── index.html
+│   ├── package.json / package-lock.json / vite.config.ts / tsconfig.json / components.json
+│   └── public/                     # статика Vite
+├── build/                          # Wails scaffold (Taskfile, иконки, упаковка); build/ios/app_options_default.go удалён
+├── assets/models/                  # план: silero_vad.onnx (v6.3, ~2,2 МБ) + checksum в docs/CI
+├── config.example.json             # пример конфига: engines.{llm,stt,tts}, dbPath, logLevel
+├── .env.example                    # шаблон секретов/переменных окружения (реальный .env gitignored)
 ├── docs/                           # этот пакет документов
-├── .env.example                    # шаблон секретов/переменных окружения (сам .env gitignored)
 ├── go.mod / go.sum                 # модуль github.com/lynvael/Lily
-├── .github/workflows/ci.yml        # CI: тесты, линтер, сборки
-├── .golangci.yml                   # конфигурация линтера
-├── .gitignore                      # правила игнорирования
+├── .github/workflows/ci.yml        # CI: Windows-only lint/build/test; шаги пропускаются без *.go
+├── .golangci.yml                   # линтер; исключает ^build/ (vendored Wails scaffold)
+├── .gitignore                      # правила игнорирования (.env, dist/*, bindings/, /build/bin/ и т.п.)
 ├── .gitattributes                  # атрибуты git
 └── .editorconfig                   # настройки редактора
 ```
 
-Файлы root scaffold (`go.mod`, CI, линтер, git-атрибуты) здесь не описываются. `docs/README.md` — индекс документации.
+Фактический первый срез: Go — `conversation` (domain/app/ports), `settings`, реестр `engines`, `platform` (config/secrets/logging), `ui` (`ChatService`, `SettingsService`), адаптеры `llm/openai`, `persistence/sqlite`, `settings/file`; фронтенд — чат и настройки (React/TS). Пакеты `voice`, `integrations`, `audio`, адаптеры STT/TTS/VAD/Discord/OpenCode, голосовые/интеграционные UI-экраны и server-режим в дереве помечены «план» (целевая архитектура сохранена). `docs/README.md` — индекс документации.
+
+Корневые элементы первого среза:
+- `assets.go` — `package lily` с `//go:embed all:frontend/dist`; директива обязана находиться в корне репозитория, так как Go не позволяет `embed` из родительских каталогов. В `bootstrap` встраиваемый `lily.Assets` передаётся в `application.AssetFileServerFS`.
+- `config.example.json` — пример конфигурации (схема и переменные — в разделе «Конфигурация и окружение»); `.env.example` — шаблон секретов/переменных, реальный `.env` игнорируется git.
+- `frontend/dist/.gitkeep` — placeholder для Go embed: `.gitignore` игнорирует `frontend/dist/*`, кроме `.gitkeep`, поэтому чистый клон собирается; `vite build` пересоздаёт `dist` (placeholder не мешает).
+- `build/` — vendored Wails scaffold; `build/ios/app_options_default.go` удалён (неиспользуемый файл ломал `go build ./...`), `.golangci.yml` исключает путь `^build/` из линтинга и форматирования.
 
 ## Composition root
 
 Единственное место, где сходятся все слои, — `internal/bootstrap` + `cmd/lily/main.go`. Порядок инициализации:
 
-1. `main.go` разбирает флаги/режим (`desktop` по умолчанию; `server` — при сборке с `-tags server`) и вызывает `bootstrap.Run(ctx, mode)`.
-2. `platform/config` (koanf) читает JSON-конфиг (профили движков, выбор режимов, пути к ONNX Runtime/модели, настройки интеграций, путь к БД), затем `.env` и переменные окружения как оверрайды (env имеет приоритет); `platform/secrets` создаёт `SecretResolver` поверх env/`.env` (future — OS keyring).
-3. Создаются реестры `engines.NewRegistry[T]` для LLM/STT/TTS и вызывается `registerEngines(...)` — только явные `Register`, без `init()`.
-4. Создаются фабрики движков поверх реестров (реестры + профили + `SecretResolver`), без сборки экземпляров на старте; открывается SQLite (`adapters/persistence/sqlite`, миграции goose накатываются при старте; схема — [persistence.md](persistence.md)); адаптер `settings/file`; при `cgo` — `vad/sileroonnx`, `audio/malgo` и голосовая часть `integrations/discord`; при включённых интеграциях — `integrations/opencode` и/или `integrations/discord`.
-5. Собираются app-сервисы: `settings/app` — источник настроек; адаптеры `ProfileProvider` и `ActiveAudioProfiles` реализуют соответствующие порты поверх `settings/app` в composition root (bootstrap/adapters) и передаются в `conversation/app` и `voice/app`; далее собираются `integrations/app` и остальные сервисы. Фабрики движков передаются в `conversation/app` и `voice/app`. Внешние зависимости передаются через порты; для тестов здесь же возможна подмена на фейки (в т.ч. хранилище).
+1. `main.go` создаёт signal-context (SIGINT/SIGTERM) и вызывает `bootstrap.Run(ctx)`; разбор флагов и явный выбор режима — план (server-режим — план).
+2. `platform/config.Load()` читает JSON-конфиг и env-оверрайды, затем `platform/secrets.New(config.EnvFilePath())` создаёт `SecretResolver` поверх env/`.env` (см. «Конфигурация и окружение»).
+3. Создаётся реестр LLM (`engines.NewRegistry[ports.ChatModel](EngineLLM)`), регистрируется адаптер `openai` — только явный `Register`, без `init()`. Реестры и адаптеры STT/TTS — план.
+4. Создаются фабрики движков поверх реестров (реестры + профили + `SecretResolver`), без сборки экземпляров на старте; открывается SQLite (`adapters/persistence/sqlite.Open` → `Migrate` → `NewConversationRepository`; схема — [persistence.md](persistence.md)); создаётся `adapters/settings/file` (`settings.json` в конфиг-директории). При `cgo` — `vad/sileroonnx`, `audio/malgo` и голосовая часть `integrations/discord`; интеграции OpenCode/Discord — план.
+5. Собираются app-сервисы: `settings/app` — источник настроек (с `ProfileLookup` по конфигу); `conversation/app` получает `ChatModelFactory` (`registryChatFactory` в bootstrap поверх реестра и профилей) и `ProfileProvider` (`settingsProfileProvider` — адаптер над `settings/app`, реализованный в bootstrap). Адаптеры `ActiveAudioProfiles` для `voice/app` и `integrations/app` — план. Внешние зависимости передаются через порты; для тестов здесь же возможна подмена на фейки (в т.ч. хранилище).
 6. Режим:
-   - **desktop**: создаётся Wails-приложение (`application.New(application.Options{Services: ..., Assets: ...})`), bound-сервисы из `internal/ui` оборачивают app-сервисы; окно создаётся в коде bootstrap.
-   - **server**: `internal/ui` не регистрируется как Wails-окно; Wails server build (`go build -tags server`) либо headless-раннер запускает интеграции и (при необходимости) HTTP-раздачу. Локальные аудио-адаптеры не регистрируются (build tag `!cgo`/`server`), голосовой ввод с микрофона недоступен; голос Discord работает через сетевой транспорт интеграции (нужен `cgo` + `libdave`).
-7. `defer close()` в обратном порядке: UI → app-сервисы → движки → адаптеры → закрытие БД → `ort.DestroyEnvironment` (если инициализировали).
+   - **desktop** (реализовано): создаётся Wails-приложение (`application.New(application.Options{Services: ..., Assets: ...})`), bound-сервисы из `internal/ui` (`ChatService`, `SettingsService`) оборачивают app-сервисы, регистрируются типы событий `reply.*`, окно создаётся в bootstrap.
+   - **server** (план): Wails server build (`go build -tags server`) либо headless-раннер; локальные аудио-адаптеры не регистрируются (build tag `!cgo`/`server`), голосовой ввод с микрофона недоступен; голос Discord работает через сетевой транспорт интеграции (нужен `cgo` + `libdave`).
+7. Закрытие в обратном порядке: UI/app-сервисы → адаптеры → `db.Close()` (в `OnShutdown` и по завершении `Run`) → `ort.DestroyEnvironment` (когда появится ONNX).
 
-`internal/ui` не содержит бизнес-логики: методы bound-сервисов принимают примитивы/DTO, вызывают `app.Service` и транслируют `ReplyStream`/события во фронтенд через Wails events. Пример (ориентир):
+`internal/ui` не содержит бизнес-логики: методы bound-сервисов принимают примитивы/DTO, вызывают app-сервисы и транслируют `ReplyStream`/события во фронтенд через Wails events. Фактическая форма (ориентир):
 
 ```go
+type ChatBackend interface { /* методы conversation/app */ }
+
 type ChatService struct {
-    chat *conversationapp.Service
-    app  *application.App
+    chat    ChatBackend
+    emitter EventEmitter
 }
 
 func (s *ChatService) SendMessage(conversationID string, text string) (string, error) { /* ... */ }
 ```
+
+## Конфигурация и окружение
+
+Данные конфигурации ищутся так (`internal/platform/config`, `internal/platform/secrets`, `internal/bootstrap`):
+
+| Переменная | Назначение | Значение по умолчанию |
+|---|---|---|
+| `LILY_CONFIG` | путь к JSON-конфигу | Windows: `%APPDATA%\Lily\config.json` (`os.UserConfigDir()/Lily/config.json`); Linux позже |
+| `LILY_ENV_FILE` | путь к `.env` | `<configDir>/.env`, если существует, иначе `./.env`; отсутствие файла допустимо |
+| `LILY_DB_PATH` | путь к SQLite | `<configDir>/lily.db` (`%APPDATA%\Lily\lily.db` на Windows) |
+| `LILY_LOG_LEVEL` | уровень `log/slog`: `debug`/`info`/`warn`/`error` (неизвестное значение → `info`) | `info` |
+
+- **Приоритет**: JSON-конфиг < `.env` < переменные окружения процесса. `config.Load()` подключает `.env` (путь из `EnvFilePath`) между JSON и env; из `.env`/env для конфига используются `LILY_DB_PATH` и `LILY_LOG_LEVEL`, остальные переменные `.env` доступны как секреты. `LILY_CONFIG` и `LILY_ENV_FILE` читаются напрямую из окружения процесса. `SecretResolver` читает `.env` (тот же `EnvFilePath`) и отдаёт приоритет переменным окружения процесса над файлом; неизвестный/пустой `secret_ref` — ошибка.
+- **`config.example.json`**: `engines.llm` / `engines.stt` / `engines.tts` — массивы профилей (`id`, `engine`, `type`, `endpoint`, `model`, `secret_ref`, `params`); `dbPath` и `logLevel` — скалярные поля. Пустой `dbPath` → путь по умолчанию. При загрузке проверяются: непустые `id` и `engine`, совпадение `type` с секцией, уникальность `id` внутри секции; отсутствующий файл конфига — не ошибка (пустые профили, пути по умолчанию). В примере — один LLM-профиль `openai-main` (`engine: "openai"`, `secret_ref: "OPENAI_API_KEY"`), пустые `stt`/`tts`.
+- **`.env.example`** (репозиторий; реальный `.env` в `.gitignore`): примеры имён секретов `OPENAI_API_KEY`, `OPENCODE_PASSWORD`, `DISCORD_BOT_TOKEN`; в профилях хранится только имя (`secret_ref`), не значение. Теми же переменными можно задавать `LILY_DB_PATH`/`LILY_LOG_LEVEL` (см. приоритет выше).
+- **`settings.json`**: настройки приложения (`Settings` — профиль модели, выбранные STT/TTS-профили) пишутся `adapters/settings/file` в `configDir` (`%APPDATA%\Lily\settings.json`) отдельно от `config.json`; при отсутствии файла возвращаются значения по умолчанию.
+- **SQLite**: файл `lily.db` открывается в bootstrap до сборки app-сервисов; миграции goose накатываются при старте; путь и PRAGMA — [persistence.md](persistence.md).
 
 ## Wails bindings и фронтенд
 

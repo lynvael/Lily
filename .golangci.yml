@@ -19,12 +19,18 @@ linters:
       - common-false-positives
       - legacy
       - std-error-handling
+    # Wails template scripts under build/ (e.g. build/*/scripts/deps) are
+    # vendored scaffold, not application code; keep them out of lint.
+    paths:
+      - ^build/
 
 formatters:
   enable:
     - gofmt
   exclusions:
     generated: lax
+    paths:
+      - ^build/
 
 issues:
   # Report every issue instead of truncating at the defaults (50 per linter / 3 same).
