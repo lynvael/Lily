@@ -355,7 +355,9 @@ func TestAECLifecycle(t *testing.T) {
 		resetsBefore := env.vadFactory.resetCount()
 		env.prefs.setBargeIn(true)
 		env.feedSilenceVADFrames48k(1)
-		require.Greater(t, env.vadFactory.resetCount(), resetsBefore)
+		env.waitFor("vad reset after barge-in toggle", func() bool {
+			return env.vadFactory.resetCount() > resetsBefore
+		})
 		snap := factory.firstCanceller().snapshot()
 		require.Zero(t, snap.resets)
 		require.Zero(t, snap.closes)

@@ -337,7 +337,9 @@ func TestDiscardShortSpeech(t *testing.T) {
 	require.Empty(t, env.sttFactory.requestsSnapshot())
 	require.Empty(t, env.dialogue.requestSnapshot())
 	require.Empty(t, env.sink.transcriptsSnapshot())
-	require.Greater(t, env.vadFactory.resetCount(), resetsBefore)
+	env.waitFor("vad reset after discarded speech", func() bool {
+		return env.vadFactory.resetCount() > resetsBefore
+	})
 }
 
 func TestTranscriptionFailures(t *testing.T) {
