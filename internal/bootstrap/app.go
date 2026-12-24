@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"path/filepath"
 	"sync"
@@ -44,8 +45,26 @@ func Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("bootstrap: config: %w", err)
 	}
-	logger := logging.New(cfg.LogLevel)
+	stderrLogger := logging.New(cfg.LogLevel)
+	logger := stderrLogger
+	var logCloser io.Closer
+	if logPath, err := config.LogFilePath(); err != nil {
+		stderrLogger.Warn("bootstrap: resolve log file path", "error", err)
+	} else if fileLogger, closer, err := logging.NewWithFile(cfg.LogLevel, logPath); err != nil {
+		stderrLogger.Warn("bootstrap: open log file, using stderr only", "path", logPath, "error", err)
+	} else {
+		logger = fileLogger
+		logCloser = closer
+	}
 	slog.SetDefault(logger)
+	if logCloser != nil {
+		defer func() {
+			if err := logCloser.Close(); err != nil {
+				stderrLogger.Warn("bootstrap: close log file", "error", err)
+			}
+			slog.SetDefault(stderrLogger)
+		}()
+	}
 
 	secretStore, err := newSecretStore()
 	if err != nil {

@@ -19,6 +19,7 @@ import (
 const (
 	envPrefix      = "LILY_"
 	configFileName = "config.json"
+	logFileName    = "lily.log"
 	appDirName     = "Lily"
 )
 
@@ -54,6 +55,15 @@ func ConfigFilePath() (string, error) {
 		return "", err
 	}
 	return filepath.Join(dir, configFileName), nil
+}
+
+// LogFilePath returns the application log file path: <configDir>/lily.log.
+func LogFilePath() (string, error) {
+	dir, err := DefaultConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, logFileName), nil
 }
 
 // EnvFilePath returns the .env file path: LILY_ENV_FILE override, then

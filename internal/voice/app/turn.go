@@ -7,6 +7,8 @@ import (
 	"io"
 	"math"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/lynvael/Lily/internal/audio"
 	"github.com/lynvael/Lily/internal/voice/domain"
@@ -20,6 +22,10 @@ type captureAttempt struct {
 	hasArbiter    bool
 	ctx           context.Context
 	cancel        context.CancelFunc
+	audioDuration time.Duration
+	rms           float64
+	peak          float64
+	elapsed       time.Duration
 }
 
 type turnFailureKind int
@@ -165,19 +171,45 @@ func (s *Service) startSTT(seg domain.SpeechSegment, interrupting bool, arbiterC
 	ctx, cancel := context.WithCancel(s.ctx)
 	hasArbiter := interrupting &&
 		strings.TrimSpace(string(arbiterConfig.DecisionProfileID)) != ""
+	rms, peak := segmentLevel(seg.Samples)
 	attempt := &captureAttempt{
 		interrupting:  interrupting,
 		arbiterConfig: arbiterConfig,
 		hasArbiter:    hasArbiter,
 		ctx:           ctx,
 		cancel:        cancel,
+		audioDuration: samplesDuration(int64(len(seg.Samples))),
+		rms:           rms,
+		peak:          peak,
 	}
 	s.attempt = attempt
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		defer cancel()
+		start := time.Now()
 		result := s.transcribe(ctx, seg)
+		attempt.elapsed = time.Since(start)
+		attrs := []any{
+			"interrupting", attempt.interrupting,
+			"audio_duration_ms", attempt.audioDuration.Milliseconds(),
+			"rms", attempt.rms,
+			"peak", attempt.peak,
+			"elapsed_ms", attempt.elapsed.Milliseconds(),
+			"ok", result.err == nil,
+		}
+		if result.err != nil {
+			attrs = append(attrs,
+				"error", result.err,
+				"empty", errors.Is(result.err, domain.ErrEmptyTranscript),
+			)
+		} else {
+			attrs = append(attrs,
+				"text_len", utf8.RuneCountInString(result.transcript.Text),
+				"has_arbiter", attempt.hasArbiter,
+			)
+		}
+		s.logger.Debug("voice: stt result", attrs...)
 		if !s.post(s.ctx, func() { s.completeSTT(attempt, result) }) {
 			return
 		}
@@ -234,7 +266,13 @@ func (s *Service) completeSTT(attempt *captureAttempt, result sttResult) {
 		}
 		if errors.Is(result.err, domain.ErrEmptyTranscript) {
 			// No speech recognized is an expected outcome, not a failure.
-			s.logger.Info("voice: empty transcript, no speech")
+			s.logger.Info("voice: empty transcript, no speech",
+				"duration_ms", attempt.audioDuration.Milliseconds(),
+				"rms", attempt.rms,
+				"peak", attempt.peak,
+				"interrupting", attempt.interrupting,
+				"elapsed_ms", attempt.elapsed.Milliseconds(),
+			)
 			if err := s.session.NoSpeechDetected(s.clock()); err != nil {
 				s.logger.Warn("voice: mark no speech detected", "error", err)
 				return
@@ -245,7 +283,14 @@ func (s *Service) completeSTT(attempt *captureAttempt, result sttResult) {
 			s.settleSpeakingAfterBargeIn()
 			return
 		}
-		s.logger.Warn("voice: transcription failed", "error", result.err)
+		s.logger.Warn("voice: transcription failed",
+			"error", result.err,
+			"duration_ms", attempt.audioDuration.Milliseconds(),
+			"rms", attempt.rms,
+			"peak", attempt.peak,
+			"interrupting", attempt.interrupting,
+			"elapsed_ms", attempt.elapsed.Milliseconds(),
+		)
 		if err := s.session.TranscriptionFailed(s.clock()); err != nil {
 			s.logger.Warn("voice: mark transcription failed", "error", err)
 			return

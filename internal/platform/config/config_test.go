@@ -95,6 +95,16 @@ func TestLoadEnvOnly(t *testing.T) {
 	require.Equal(t, "env-only.db", cfg.DBPath)
 }
 
+func TestLogFilePath(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	path, err := LogFilePath()
+	require.NoError(t, err)
+	dir, err := DefaultConfigDir()
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(dir, "lily.log"), path)
+}
+
 func TestDefaultDBPath(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
 	cfg, err := load(filepath.Join(t.TempDir(), "absent.json"), "", nil)

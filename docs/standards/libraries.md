@@ -41,7 +41,7 @@ Frontend (TypeScript + React, Zustand, shadcn/ui, Tailwind, Vite, etc.) — a se
 | Task | Solution | Why |
 |---|---|---|
 | HTTP client/server, OpenCode SSE parsing | `net/http` + `bufio`/`encoding/json` | OpenAI-compatible and OpenCode are plain HTTP/SSE; no SDK needed |
-| Logging | `log/slog` | Structured logs in the stdlib |
+| Logging | `log/slog` | Structured logs in the stdlib; the rotating file sink (`lily.log`, 5 MiB, `.1` backup) is our own `internal/platform/logging`, no logging library |
 | WAV encoding/decoding for STT and `omnivoice` | `encoding/binary` (a minimal RIFF/WAV writer/reader in `internal/audio`) | A small amount of code, no extra dependency |
 | Resampling/audio slicing | our own package `internal/audio` (pure Go) | 48↔16 kHz and 16↔48 kHz rates for speech; no cgo libsamplerate dependency |
 | Secrets | resolved by `platform/secrets.Store` (`process env > OS keyring > .env`) under engine-profile derived names (`LILY_<TYPE>_<ID>`, e.g. `LILY_LLM_OPENAI_MAIN`; old generic names are not migrated); keyring adapter uses `golang.org/x/sys/windows` directly (`advapi32` Credential Manager calls); `.env` parsing via koanf | No keyring library (`go-keyring`) is pulled in — three Win32 calls behind `secrets.Keyring`; only `.env.example` is in the repository; non-Windows stub reports unavailable ([ADR-0009](../decisions/0009-profiles-and-secrets.md)) |

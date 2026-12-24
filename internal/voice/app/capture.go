@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -249,17 +250,35 @@ type capturePipeline struct {
 	closed bool
 }
 
-func (p *capturePipeline) processFrame(ctx context.Context, frame *audio.Frame) (ProcessResult, error) {
+func (p *capturePipeline) processFrame(ctx context.Context, frame *audio.Frame) (ProcessResult, float64, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
-		return ProcessResult{}, context.Canceled
+		return ProcessResult{}, 0, context.Canceled
 	}
 	prob, err := p.detector.ProcessFrame(ctx, frame[:])
 	if err != nil {
-		return ProcessResult{}, err
+		return ProcessResult{}, 0, err
 	}
-	return p.segmenter.Process(frame[:], prob), nil
+	return p.segmenter.Process(frame[:], prob), prob, nil
+}
+
+func segmentLevel(samples []float32) (rms, peak float64) {
+	if len(samples) == 0 {
+		return 0, 0
+	}
+	var sum float64
+	for _, v := range samples {
+		f := float64(v)
+		if f < 0 {
+			f = -f
+		}
+		if f > peak {
+			peak = f
+		}
+		sum += f * f
+	}
+	return math.Sqrt(sum / float64(len(samples))), peak
 }
 
 func (p *capturePipeline) resetVAD() error {
@@ -378,7 +397,7 @@ func (s *Service) runCaptureProcessor(p *capturePipeline) {
 		if !process {
 			continue
 		}
-		res, err := p.processFrame(p.ctx, &frame)
+		res, prob, err := p.processFrame(p.ctx, &frame)
 		if err != nil {
 			if p.ctx.Err() != nil {
 				return
@@ -387,18 +406,37 @@ func (s *Service) runCaptureProcessor(p *capturePipeline) {
 			continue
 		}
 		if res.SpeechStarted {
+			s.logger.Debug("voice: vad speech started",
+				"vad_prob", prob,
+				"state", string(state),
+				"barge_in", bargeIn,
+			)
 			allowedBargeIn := bargeIn
 			if !s.postWait(p.ctx, func() { s.handleSpeechStarted(p, allowedBargeIn) }) && p.ctx.Err() != nil {
 				return
 			}
 		}
 		if res.Discarded {
+			s.logger.Debug("voice: vad speech discarded",
+				"vad_prob", prob,
+				"state", string(state),
+			)
 			if !s.postWait(p.ctx, func() { s.handleSpeechDiscarded(p) }) && p.ctx.Err() != nil {
 				return
 			}
 		}
 		for _, seg := range res.Segments {
 			seg := seg
+			rms, peak := segmentLevel(seg.Samples)
+			s.logger.Debug("voice: vad segment",
+				"vad_prob", prob,
+				"duration_ms", samplesDuration(int64(len(seg.Samples))).Milliseconds(),
+				"rms", rms,
+				"peak", peak,
+				"started_at_ms", seg.StartedAt.Milliseconds(),
+				"state", string(state),
+				"barge_in", bargeIn,
+			)
 			if !s.postWait(p.ctx, func() { s.handleSpeechSegment(p, seg) }) && p.ctx.Err() != nil {
 				return
 			}
@@ -420,11 +458,13 @@ func (s *Service) handleSpeechStarted(p *capturePipeline, allowBargeIn bool) {
 		s.bargeInConfig = ports.ArbiterConfig{}
 	case domain.VoiceSpeaking:
 		if !allowBargeIn {
+			s.logger.Debug("voice: barge-in speech ignored", "reason", "barge-in disabled")
 			return
 		}
 		if s.turn == nil || s.turn.playback == nil {
 			// No active turn/playback (for example the gap between a retort
 			// decision and its playback): do not enter a barge-in capture.
+			s.logger.Debug("voice: barge-in speech ignored", "reason", "no active playback")
 			return
 		}
 		if err := s.session.Interrupted(s.clock()); err != nil {

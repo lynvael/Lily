@@ -1,6 +1,6 @@
 # Bounded contexts and dependency map
 
-Status: up to date (agreed 2026-12-23; updated 2026-12-24 for streaming TTS, decision context budget, derived secret references, import-rule enforcement, echo cancellation and user-facing noise suppression toggle/dB level)
+Status: up to date (agreed 2026-12-23; updated 2026-12-24 for streaming TTS, decision context budget, derived secret references, import-rule enforcement, echo cancellation, user-facing noise suppression toggle/dB level, rotating file logging and voice diagnostics)
 Date: 2026-12-24
 
 ## Contexts
@@ -8,11 +8,11 @@ Date: 2026-12-24
 | Context | Package | Type | Responsibility |
 |---|---|---|---|
 | Conversation | `internal/conversation` | Core | Dialogues, messages, active reply generation, reply stream |
-| Voice | `internal/voice` | Core | Voice session, speech segmentation, orchestration of STT/dialogue/TTS/playback |
+| Voice | `internal/voice` | Core | Voice session, speech segmentation, orchestration of STT/dialogue/TTS/playback; numeric-only Debug diagnostics for AEC, VAD and STT |
 | Settings | `internal/settings` | Supporting | Model profile (system prompt, sampling), engine profile catalog (`ProfileCatalog`), selection of active LLM/STT/TTS/arbiter profiles, arbiter prompts, secret status/keyring operations, saving settings; domain defaults and partial patch merge live in `settings/app` |
 | Integrations (planned) | `internal/integrations` (not created) | Supporting | Planned: binding external channels (Discord, future OpenCode tool) to dialogues; no code yet, only `channel_bindings` in the migration |
 | Engine Registry | `internal/engines` | Generic | Registry and factories of LLM/STT/TTS/decision engines, descriptors, parameter schemas, capabilities, engine profiles |
-| Platform | `internal/platform` | Generic | Scalar config (koanf: JSON + `.env`/env), secrets (`Keyring`/`Store`: env/.env/keyring + availability probe), logging, shared HTTP provider helper (`httpx`: safe snippets, client/logger defaults, request-error mapping); not domain, no context/engine imports |
+| Platform | `internal/platform` | Generic | Scalar config (koanf: JSON + `.env`/env), secrets (`Keyring`/`Store`: env/.env/keyring + availability probe), logging (`slog` stderr logger + rotating `<configDir>/lily.log` debug sink), shared HTTP provider helper (`httpx`: safe snippets, client/logger defaults, request-error mapping); not domain, no context/engine imports |
 | Vision (future) | `internal/vision` | Supporting | Screen/webcam capture and frame description by a vision model; absent in the MVP, see [features/vision.md](../features/vision.md) |
 
 Drivers (Wails UI; Discord gateway/voice and the future OpenCode tool are planned) and outbound adapters (HTTP providers, ONNX, audio, SQLite, JSON files) live outside the contexts: `internal/ui`, `adapters/...`. Their structure is in [project-structure.md](project-structure.md), the storage schema is in [persistence.md](persistence.md).

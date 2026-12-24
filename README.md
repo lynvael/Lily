@@ -36,6 +36,12 @@ and is rejected (exit 2); `--skip-ort-fetch` skips downloading a missing ONNX Ru
 continues with a warning; voice is unavailable at runtime unless the DLL is provided). Build and test
 commands are in [AGENTS.md](AGENTS.md).
 
+## Logs
+
+Logs go to stderr at the configured `logLevel` (`config.json` / `LILY_LOG_LEVEL`) and always at
+Debug to `%APPDATA%\Lily\lily.log` (5 MiB cap, one `lily.log.1` backup). Voice diagnostics are
+numeric/boolean only — no transcript text, secrets or raw audio.
+
 ## Documentation
 
 - [docs/README.md](docs/README.md) — documentation index: descriptions, statuses, reading order

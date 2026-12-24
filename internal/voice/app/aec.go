@@ -88,6 +88,7 @@ func (c *captureFramer) write(mono []float32) {
 // (~100 ms at 10 ms frames) on the capture reader goroutine.
 const (
 	suppressionPollFrames     = 10
+	aecStatsIntervalFrames    = 100
 	defaultNoiseSuppressionDb = 15
 )
 
@@ -181,6 +182,12 @@ func (s *Service) newEchoStage(p *capturePipeline, sink *captureFramer, bypassRe
 		}
 	}
 	sink.setResampler(resampler48)
+	s.logger.Debug("voice: aec enabled",
+		"capture_rate", p.info.SampleRate,
+		"capture_channels", p.info.Channels,
+		"suppression_enabled", suppression.Enabled,
+		"suppression_db", suppression.Db,
+	)
 	return stage
 }
 
@@ -259,11 +266,25 @@ func (st *captureEchoStage) processEchoFrame() {
 		st.refreshSuppression()
 	}
 	st.statsFrames++
-	if st.statsFrames < 100 {
+	if st.statsFrames < aecStatsIntervalFrames {
 		return
 	}
 	st.statsFrames = 0
 	stats := st.canceller.Stats()
+	rawRMS, _ := segmentLevel(st.orig[:])
+	cleanRMS, _ := segmentLevel(st.frameBuf[:])
+	refRMS, _ := segmentLevel(st.ref[:])
+	st.s.logger.Debug("voice: aec levels",
+		"raw_rms", rawRMS,
+		"clean_rms", cleanRMS,
+		"ref_rms", refRMS,
+		"calibrated", stats.Calibrated,
+		"lag_ms", stats.Lag.Milliseconds(),
+		"correlation", stats.Correlation,
+		"realignments", stats.Realignments,
+		"suppression_enabled", st.suppression.Enabled,
+		"suppression_db", st.suppression.Db,
+	)
 	if stats.Calibrated == st.lastCalibrated && stats.Realignments == st.lastRealignments {
 		return
 	}
