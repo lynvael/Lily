@@ -7,13 +7,16 @@
 //   "/fail ..." — the reply ends with an error (checks error UI);
 //   "/slow ..." — a slow stream (checks the indicator and cancellation);
 //   "/new [title]" — creates a conversation and emits conversation.created
-//                    (the origin reply keeps streaming in its conversation).
+//                    (the origin reply keeps streaming in its conversation);
+//   "/tags ..." — streams a reply with TTS sound tags (including a tag split
+//                 across deltas and bracket text that must stay visible).
 //
 // Voice is simulated while the microphone is on: a timer-driven loop walks
 // listening → capturing → transcribing → thinking → speaking → listening and
 // emits voice.transcript; events and bound methods match VoiceService.
 
 import type {
+  AudioDevices,
   Backend,
   Conversation,
   ConversationCreatedEvent,
@@ -30,6 +33,7 @@ import type {
   Settings,
   UpdateDefaultModelArgs,
   VoiceInterruptionEvent,
+  VoiceMicLevelEvent,
   VoiceState,
   VoiceStateEvent,
   VoiceStatus,
@@ -56,6 +60,23 @@ const CANNED_REPLIES = [
   "Got it. This is a demo reply: no real LLM call happens here.\n\nThe next step is voice controls and real providers via SettingsService.",
   "Good question! On the mock backend I answer with canned text, but streaming, cancellation and message statuses work for real — the same mock emits the events.",
 ];
+
+const TAGS_DEMO_REPLY =
+  "[laughter] Sure — [surprise-oh] that worked. [note] Keep this bracket and [1] visible.";
+
+const MOCK_AUDIO_DEVICES: AudioDevices = {
+  available: true,
+  inputs: [
+    { id: "a1f3c9d2", name: "Built-in Microphone", isDefault: true },
+    { id: "b7e4a1c8", name: "USB Headset Microphone", isDefault: false },
+  ],
+  outputs: [
+    { id: "c3d9f2a6", name: "Built-in Speakers", isDefault: true },
+    { id: "d8b1e5f4", name: "USB Headset", isDefault: false },
+  ],
+};
+
+const MIC_MONITOR_INTERVAL_MS = 100;
 
 const DEMO_VOICE_PHRASES = [
   "Hello Lily, can you hear me?",
@@ -99,6 +120,8 @@ const DEFAULT_SETTINGS: Settings = {
   bargeIn: false,
   noiseSuppression: true,
   noiseSuppressionDb: 15,
+  audioInputDevice: "",
+  audioOutputDevice: "",
 };
 
 const DEFAULT_ENGINES: EngineDescriptor[] = [
@@ -116,7 +139,19 @@ const DEFAULT_ENGINES: EngineDescriptor[] = [
       soundTags: [],
       maxContextTokens: 0,
     },
-    params: [],
+    params: [
+      {
+        key: "context_window",
+        label: "Context window",
+        help: "Model context window in tokens; conversation history is trimmed to fit (default 16384).",
+        kind: "integer",
+        required: false,
+        default: 16384,
+        min: 1024,
+        max: 1048576,
+        step: 1024,
+      },
+    ],
   },
   {
     id: "openai",
@@ -498,6 +533,7 @@ class MockBackend implements Backend {
   private voiceStateListeners = new Set<(event: VoiceStateEvent) => void>();
   private voiceTranscriptListeners = new Set<(event: VoiceTranscriptEvent) => void>();
   private voiceInterruptionListeners = new Set<(event: VoiceInterruptionEvent) => void>();
+  private micLevelListeners = new Set<(event: VoiceMicLevelEvent) => void>();
   private generations = new Map<string, Generation>();
   private settings: Settings = structuredClone(DEFAULT_SETTINGS);
   private profiles: StoredProfile[] = structuredClone(DEFAULT_PROFILES);
@@ -512,6 +548,9 @@ class MockBackend implements Backend {
   private voiceSessionId: string | null = null;
   private voiceVolume = DEFAULT_SETTINGS.playbackVolume;
   private voiceCycle = 0;
+  private micMonitorTimer: ReturnType<typeof setInterval> | null = null;
+  private micMonitorPhase = 0;
+  private micMonitorGeneration = 0;
 
   constructor() {
     this.seed();
@@ -590,6 +629,12 @@ class MockBackend implements Backend {
 
   private emitVoiceInterruption(event: VoiceInterruptionEvent): void {
     for (const listener of this.voiceInterruptionListeners) {
+      listener(event);
+    }
+  }
+
+  private emitMicLevel(event: VoiceMicLevelEvent): void {
+    for (const listener of this.micLevelListeners) {
       listener(event);
     }
   }
@@ -794,6 +839,22 @@ class MockBackend implements Backend {
       throw new Error("Noise suppression level must be an integer between 0 and 40 dB");
     }
     this.settings = { ...this.settings, noiseSuppressionDb: db };
+  }
+
+  async selectAudioInputDevice(id: string): Promise<void> {
+    await delay(LATENCY_MS);
+    if (id !== "" && !MOCK_AUDIO_DEVICES.inputs.some((device) => device.id === id)) {
+      throw new Error(`audio input device not found: ${id}`);
+    }
+    this.settings = { ...this.settings, audioInputDevice: id };
+  }
+
+  async selectAudioOutputDevice(id: string): Promise<void> {
+    await delay(LATENCY_MS);
+    if (id !== "" && !MOCK_AUDIO_DEVICES.outputs.some((device) => device.id === id)) {
+      throw new Error(`audio output device not found: ${id}`);
+    }
+    this.settings = { ...this.settings, audioOutputDevice: id };
   }
 
   async getProfiles(): Promise<ProfilesSnapshot> {
@@ -1074,6 +1135,43 @@ class MockBackend implements Backend {
     this.voiceVolume = volume;
   }
 
+  async getAudioDevices(): Promise<AudioDevices> {
+    await delay(VOICE_LATENCY_MS);
+    return structuredClone(MOCK_AUDIO_DEVICES);
+  }
+
+  async startMicMonitor(deviceId: string): Promise<void> {
+    const generation = ++this.micMonitorGeneration;
+    await delay(VOICE_LATENCY_MS);
+    if (generation !== this.micMonitorGeneration) {
+      return;
+    }
+    if (deviceId !== "" && !MOCK_AUDIO_DEVICES.inputs.some((device) => device.id === deviceId)) {
+      throw new Error(`audio input device not found: ${deviceId}`);
+    }
+    this.clearMicMonitor();
+    this.micMonitorPhase = 0;
+    this.micMonitorTimer = setInterval(() => {
+      this.micMonitorPhase += 1;
+      const level = 0.1 + 0.35 * Math.abs(Math.sin(this.micMonitorPhase / 4));
+      this.emitMicLevel({ level });
+    }, MIC_MONITOR_INTERVAL_MS);
+  }
+
+  async stopMicMonitor(): Promise<void> {
+    this.micMonitorGeneration += 1;
+    await delay(0);
+    this.clearMicMonitor();
+    this.emitMicLevel({ level: 0 });
+  }
+
+  private clearMicMonitor(): void {
+    if (this.micMonitorTimer !== null) {
+      clearInterval(this.micMonitorTimer);
+      this.micMonitorTimer = null;
+    }
+  }
+
   onReplyEvent(handler: (event: ReplyEventDTO) => void): () => void {
     this.replyListeners.add(handler);
     return () => {
@@ -1106,6 +1204,13 @@ class MockBackend implements Backend {
     this.voiceInterruptionListeners.add(handler);
     return () => {
       this.voiceInterruptionListeners.delete(handler);
+    };
+  }
+
+  onVoiceMicLevel(handler: (event: VoiceMicLevelEvent) => void): () => void {
+    this.micLevelListeners.add(handler);
+    return () => {
+      this.micLevelListeners.delete(handler);
     };
   }
 
@@ -1234,13 +1339,16 @@ class MockBackend implements Backend {
     const fails = trimmed.startsWith("/fail");
     const slow = trimmed.startsWith("/slow");
     const createsConversation = trimmed.startsWith("/new");
-    const body = trimmed.replace(/^\/(fail|slow|new)\s*/, "");
+    const tagsDemo = trimmed.startsWith("/tags");
+    const body = trimmed.replace(/^\/(fail|slow|new|tags)\s*/, "");
 
     const reply = fails
       ? ""
-      : createsConversation
-        ? `Started a new conversation: "${body || "New conversation"}".\n\n${CANNED_REPLIES[this.seq % CANNED_REPLIES.length]}`
-        : `You wrote: "${body || "…"}".\n\n${CANNED_REPLIES[this.seq % CANNED_REPLIES.length]}`;
+      : tagsDemo
+        ? TAGS_DEMO_REPLY
+        : createsConversation
+          ? `Started a new conversation: "${body || "New conversation"}".\n\n${CANNED_REPLIES[this.seq % CANNED_REPLIES.length]}`
+          : `You wrote: "${body || "…"}".\n\n${CANNED_REPLIES[this.seq % CANNED_REPLIES.length]}`;
 
     const generation: Generation = { cancelled: false, timer: null };
     this.generations.set(conversation.id, generation);

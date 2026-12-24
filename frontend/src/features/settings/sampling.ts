@@ -114,6 +114,7 @@ export function validateParamsField(field: FieldSpec, raw: string): string | nul
 
 export function validateParamsDraft(
   draft: ParamsDraft,
+  contextWindow = 0,
 ): Partial<Record<keyof ParamsDraft, string>> {
   const errors: Partial<Record<keyof ParamsDraft, string>> = {};
   for (const field of PARAM_FIELDS) {
@@ -126,11 +127,24 @@ export function validateParamsDraft(
   if (stopMessage) {
     errors.stop = stopMessage;
   }
+  // Backend clamps maxTokens to a quarter of context_window as well, and
+  // materializes DEFAULT_MAX_TOKENS when the field is empty.
+  if (contextWindow > 0 && !errors.maxTokens) {
+    const limit = Math.floor(contextWindow / 4);
+    const effective =
+      draft.maxTokens.trim() === "" ? DEFAULT_MAX_TOKENS : Number(draft.maxTokens);
+    if (effective > limit) {
+      errors.maxTokens = `At most ${limit} (a quarter of the ${contextWindow}-token context window)`;
+    }
+  }
   return errors;
 }
 
 /** domain.maxStopSequences — at most 4 strings. */
 export const MAX_STOP_SEQUENCES = 4;
+
+/** Backend default materialized for an empty maxTokens field. */
+export const DEFAULT_MAX_TOKENS = 2048;
 
 export function validateStop(raw: string): string | null {
   const items = raw

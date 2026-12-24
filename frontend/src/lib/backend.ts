@@ -9,7 +9,7 @@
 // Events (emitted by Go):
 //   reply.delta, reply.done, reply.failed, reply.cancelled;
 //   conversation.created;
-//   voice.state, voice.transcript, voice.interruption.
+//   voice.state, voice.transcript, voice.interruption, voice.micLevel.
 
 import { createWailsBackend, wailsBindingsAvailable } from "./wailsBackend";
 
@@ -101,6 +101,10 @@ export interface Settings {
   noiseSuppression: boolean;
   /** Noise suppression level in dB (integer 0–40, default 15); higher = stronger. */
   noiseSuppressionDb: number;
+  /** Audio input device ID; empty = system default. */
+  audioInputDevice: string;
+  /** Audio output device ID; empty = system default. */
+  audioOutputDevice: string;
 }
 
 export type EngineType = "llm" | "stt" | "tts" | "decision";
@@ -247,6 +251,23 @@ export interface VoiceInterruptionEvent {
   transcript: string;
 }
 
+export interface AudioDevice {
+  id: string;
+  name: string;
+  isDefault: boolean;
+}
+
+export interface AudioDevices {
+  available: boolean;
+  inputs: AudioDevice[];
+  outputs: AudioDevice[];
+}
+
+export interface VoiceMicLevelEvent {
+  level: number;
+  error?: string;
+}
+
 export interface Backend {
   listConversations(): Promise<ConversationSummary[]>;
   createConversation(title: string): Promise<Conversation>;
@@ -270,6 +291,10 @@ export interface Backend {
   updateBargeIn(enabled: boolean): Promise<void>;
   updateNoiseSuppression(enabled: boolean): Promise<void>;
   updateNoiseSuppressionDb(db: number): Promise<void>;
+  /** Empty string selects the system default input device. */
+  selectAudioInputDevice(id: string): Promise<void>;
+  /** Empty string selects the system default output device. */
+  selectAudioOutputDevice(id: string): Promise<void>;
   getProfiles(): Promise<ProfilesSnapshot>;
   createProfile(input: ProfileInput): Promise<EngineProfile>;
   updateProfile(input: ProfileInput): Promise<EngineProfile>;
@@ -283,12 +308,18 @@ export interface Backend {
   getVoiceStatus(): Promise<VoiceStatus>;
   /** Live playback volume [0, 1] (applied immediately). */
   setVoiceVolume(volume: number): Promise<void>;
+  /** Lists audio devices; available=false when audio is unavailable in this build. */
+  getAudioDevices(): Promise<AudioDevices>;
+  /** Starts tapping the given input device (empty string = system default) for mic level events. */
+  startMicMonitor(deviceId: string): Promise<void>;
+  stopMicMonitor(): Promise<void>;
   /** Subscribes to stream events; returns an unsubscribe function. */
   onReplyEvent(handler: (event: ReplyEventDTO) => void): () => void;
   onConversationCreated(handler: (event: ConversationCreatedEvent) => void): () => void;
   onVoiceState(handler: (event: VoiceStateEvent) => void): () => void;
   onVoiceTranscript(handler: (event: VoiceTranscriptEvent) => void): () => void;
   onVoiceInterruption(handler: (event: VoiceInterruptionEvent) => void): () => void;
+  onVoiceMicLevel(handler: (event: VoiceMicLevelEvent) => void): () => void;
 }
 
 let instance: Backend | null = null;

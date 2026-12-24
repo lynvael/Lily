@@ -1,5 +1,8 @@
+import { useMemo } from "react";
 import type { Message } from "../../lib/backend";
 import { cn } from "cn";
+import { useProfilesStore } from "../../stores/profilesStore";
+import { collectSoundTags, hideSoundTags } from "./soundTags";
 
 function TypingDots() {
   return (
@@ -17,8 +20,25 @@ function TypingDots() {
 
 export function MessageBubble({ message }: { message: Message }) {
   const isUser = message.role === "user";
+  const isAssistant = message.role === "assistant";
   const isStreaming = message.status === "streaming" || message.status === "pending";
-  const isEmpty = message.content.length === 0;
+  const streaming = message.status === "streaming";
+  const profilesSnapshot = useProfilesStore((state) => state.snapshot);
+  const soundTags = useMemo(() => collectSoundTags(profilesSnapshot), [profilesSnapshot]);
+
+  // Sound tags stay in stored content and history; they are hidden only here.
+  const displayContent = useMemo(() => {
+    if (!isAssistant) {
+      return message.content;
+    }
+    const filtered = hideSoundTags(message.content, { tags: soundTags, streaming });
+    if (!streaming && filtered.trim() === "" && message.content.trim() !== "") {
+      return message.content;
+    }
+    return filtered;
+  }, [isAssistant, message.content, streaming, soundTags]);
+
+  const isEmpty = displayContent.length === 0;
 
   return (
     <div className={cn("flex flex-col gap-1", isUser ? "items-end" : "items-start")}>
@@ -37,7 +57,7 @@ export function MessageBubble({ message }: { message: Message }) {
           <TypingDots />
         ) : (
           <>
-            {message.content}
+            {displayContent}
             {isStreaming && !isEmpty && (
               <span className="ml-1 inline-block align-baseline">
                 <TypingDots />

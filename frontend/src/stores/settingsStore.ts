@@ -21,6 +21,8 @@ interface PendingUpdates {
   noiseSuppression?: boolean;
   noiseSuppressionDb?: number;
   playbackVolume?: number;
+  audioInputDevice?: string;
+  audioOutputDevice?: string;
 }
 
 function hasUpdates(updates: PendingUpdates | null): updates is PendingUpdates {
@@ -50,6 +52,8 @@ interface SettingsState {
   updateNoiseSuppression: (enabled: boolean) => void;
   updateNoiseSuppressionDb: (db: number) => void;
   updatePlaybackVolume: (volume: number) => void;
+  updateAudioInputDevice: (id: string) => void;
+  updateAudioOutputDevice: (id: string) => void;
   retrySave: () => void;
   flushPending: () => Promise<void>;
   dismissError: () => void;
@@ -161,6 +165,14 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
         const volume = batch.playbackVolume;
         await attempt(() => backend.updatePlaybackVolume(volume));
       }
+      if (batch.audioInputDevice !== undefined) {
+        const id = batch.audioInputDevice;
+        await attempt(() => backend.selectAudioInputDevice(id));
+      }
+      if (batch.audioOutputDevice !== undefined) {
+        const id = batch.audioOutputDevice;
+        await attempt(() => backend.selectAudioOutputDevice(id));
+      }
 
       if (anySucceeded) {
         try {
@@ -231,6 +243,8 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
     updateNoiseSuppression: (enabled) => queue({ noiseSuppression: enabled }),
     updateNoiseSuppressionDb: (db) => queue({ noiseSuppressionDb: db }),
     updatePlaybackVolume: (volume) => queue({ playbackVolume: volume }),
+    updateAudioInputDevice: (id) => queue({ audioInputDevice: id }),
+    updateAudioOutputDevice: (id) => queue({ audioOutputDevice: id }),
 
     retrySave: () => {
       if (flushing || (!failed && !hasUpdates(pending))) {

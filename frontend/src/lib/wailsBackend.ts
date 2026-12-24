@@ -15,6 +15,8 @@
 
 import { Events } from "@wailsio/runtime";
 import type {
+  AudioDevice,
+  AudioDevices,
   Backend,
   Conversation,
   ConversationSummary,
@@ -30,6 +32,7 @@ import type {
   Settings,
   UpdateDefaultModelArgs,
   VoiceInterruptionEvent,
+  VoiceMicLevelEvent,
   VoiceState,
   VoiceStateEvent,
   VoiceStatus,
@@ -58,6 +61,8 @@ interface SettingsServiceModule {
   UpdateBargeIn(enabled: boolean): Promise<void>;
   UpdateNoiseSuppression(enabled: boolean): Promise<void>;
   UpdateNoiseSuppressionDb(db: number): Promise<void>;
+  SelectAudioInputDevice(id: string): Promise<void>;
+  SelectAudioOutputDevice(id: string): Promise<void>;
 }
 
 interface ProfilesServiceModule {
@@ -74,6 +79,9 @@ interface VoiceServiceModule {
   DisableMic(): Promise<void>;
   GetVoiceStatus(): Promise<VoiceStatus>;
   SetVolume(volume: number): Promise<void>;
+  GetAudioDevices(): Promise<AudioDevices>;
+  StartMicMonitor(deviceID: string): Promise<void>;
+  StopMicMonitor(): Promise<void>;
 }
 
 const chatServiceModules = import.meta.glob<ChatServiceModule>(
@@ -166,6 +174,27 @@ const UNAVAILABLE_VOICE_STATUS: VoiceStatus = {
 const MISSING_VOICE_BINDINGS =
   "VoiceService bindings not found in frontend/bindings: run `wails3 generate bindings`";
 
+const UNAVAILABLE_AUDIO_DEVICES: AudioDevices = { available: false, inputs: [], outputs: [] };
+
+function normalizeAudioDevice(raw: Partial<AudioDevice> | null | undefined): AudioDevice {
+  return {
+    id: raw?.id ?? "",
+    name: raw?.name ?? "",
+    isDefault: raw?.isDefault ?? false,
+  };
+}
+
+async function voiceCall(method: keyof VoiceServiceModule, ...args: unknown[]): Promise<void> {
+  const service = await loadVoiceService();
+  const fn = (service as unknown as Record<string, unknown>)[method as string];
+  if (typeof fn !== "function") {
+    throw new Error(
+      `VoiceService.${String(method)} is missing from generated bindings: run \`wails3 generate bindings\``,
+    );
+  }
+  await (fn as (...callArgs: unknown[]) => Promise<void>)(...args);
+}
+
 // New SettingsService methods may be absent in stale bindings generated before
 // the voice increment; fail with a clear hint instead of a TypeError.
 async function settingsCall(method: keyof SettingsServiceModule, ...args: unknown[]): Promise<void> {
@@ -195,6 +224,8 @@ function normalizeSettings(raw: Settings): Settings {
     noiseSuppression: partial.noiseSuppression ?? true,
     noiseSuppressionDb:
       typeof partial.noiseSuppressionDb === "number" ? partial.noiseSuppressionDb : 15,
+    audioInputDevice: partial.audioInputDevice ?? "",
+    audioOutputDevice: partial.audioOutputDevice ?? "",
   };
 }
 
@@ -315,6 +346,10 @@ interface VoiceInterruptionPayload {
   decision: InterruptionDecision;
   transcript: string;
 }
+interface VoiceMicLevelPayload {
+  level: number;
+  error?: string;
+}
 
 export function createWailsBackend(): Backend {
   return {
@@ -376,6 +411,14 @@ export function createWailsBackend(): Backend {
 
     async updateNoiseSuppressionDb(db) {
       await settingsCall("UpdateNoiseSuppressionDb", db);
+    },
+
+    async selectAudioInputDevice(id) {
+      await settingsCall("SelectAudioInputDevice", id);
+    },
+
+    async selectAudioOutputDevice(id) {
+      await settingsCall("SelectAudioOutputDevice", id);
     },
 
     async selectArbiterProfile(id) {
@@ -447,6 +490,42 @@ export function createWailsBackend(): Backend {
         return;
       }
       await (await loadVoiceService()).SetVolume(volume);
+    },
+
+    async getAudioDevices() {
+      if (!voiceBindingsAvailable()) {
+        return { ...UNAVAILABLE_AUDIO_DEVICES };
+      }
+      const service = await loadVoiceService();
+      const fn = (service as unknown as Record<string, unknown>).GetAudioDevices;
+      if (typeof fn !== "function") {
+        return { ...UNAVAILABLE_AUDIO_DEVICES };
+      }
+      const devices = await (fn as () => Promise<Partial<AudioDevices>>).call(service);
+      return {
+        available: devices.available ?? false,
+        inputs: (devices.inputs ?? []).map(normalizeAudioDevice),
+        outputs: (devices.outputs ?? []).map(normalizeAudioDevice),
+      };
+    },
+
+    async startMicMonitor(deviceId) {
+      if (!voiceBindingsAvailable()) {
+        return;
+      }
+      await voiceCall("StartMicMonitor", deviceId);
+    },
+
+    async stopMicMonitor() {
+      if (!voiceBindingsAvailable()) {
+        return;
+      }
+      const service = await loadVoiceService();
+      const fn = (service as unknown as Record<string, unknown>).StopMicMonitor;
+      if (typeof fn !== "function") {
+        return;
+      }
+      await (fn as () => Promise<void>).call(service);
     },
 
     onReplyEvent(handler) {
@@ -538,6 +617,17 @@ export function createWailsBackend(): Backend {
           conversationId: data.conversationId,
           decision: data.decision,
           transcript: data.transcript,
+        };
+        handler(event);
+      });
+    },
+
+    onVoiceMicLevel(handler) {
+      return Events.On("voice.micLevel", (ev) => {
+        const data = ev.data as VoiceMicLevelPayload;
+        const event: VoiceMicLevelEvent = {
+          level: typeof data.level === "number" && Number.isFinite(data.level) ? data.level : 0,
+          ...(data.error ? { error: data.error } : {}),
         };
         handler(event);
       });

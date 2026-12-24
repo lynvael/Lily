@@ -4,6 +4,7 @@ import { ChatScreen, useReplyEvents } from "../features/chat";
 import { SettingsScreen } from "../features/settings";
 import { useVoiceEvents } from "../features/voice";
 import { useChatStore } from "../stores/chatStore";
+import { useProfilesStore } from "../stores/profilesStore";
 import { useUiStore } from "../stores/uiStore";
 import { useVoiceStore } from "../stores/voiceStore";
 
@@ -30,6 +31,7 @@ export default function App() {
     void Promise.all([
       useChatStore.getState().loadConversations(),
       useVoiceStore.getState().loadStatus(),
+      useProfilesStore.getState().load(),
     ]).finally(() => {
       if (!cancelled) {
         setInitialized(true);

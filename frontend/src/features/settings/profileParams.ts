@@ -71,6 +71,15 @@ function draftValue(spec: ParamSpec, value: unknown): ParamDraftValue {
   }
 }
 
+// Existing profiles never materialize defaults for numeric params: an absent
+// value means "unset" (e.g. context_window absent = no trimming).
+function absentDraftValue(spec: ParamSpec): ParamDraftValue {
+  if (spec.kind === "number" || spec.kind === "integer") {
+    return "";
+  }
+  return defaultValue(spec);
+}
+
 export function defaultsDraft(specs: ParamSpec[]): ProfileParamsDraft {
   const draft: ProfileParamsDraft = {};
   for (const spec of specs) {
@@ -91,7 +100,7 @@ export function draftFromProfileParams(
       Object.prototype.hasOwnProperty.call(params, spec.key) &&
       params[spec.key] !== undefined &&
       params[spec.key] !== null;
-    draft[spec.key] = hasParam ? draftValue(spec, params[spec.key]) : defaultValue(spec);
+    draft[spec.key] = hasParam ? draftValue(spec, params[spec.key]) : absentDraftValue(spec);
   }
   return draft;
 }
@@ -175,10 +184,9 @@ export function buildProfileParams(
       case "number":
       case "integer": {
         const raw = typeof value === "string" ? value.trim() : "";
+        // Empty number/integer params are omitted so the engine/default applies
+        // (e.g. context_window absent = no history trimming).
         if (raw === "") {
-          if (spec.default !== undefined && spec.default !== null) {
-            params[spec.key] = spec.default;
-          }
           break;
         }
         params[spec.key] = Number(raw);
