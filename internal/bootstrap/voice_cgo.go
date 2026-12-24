@@ -66,6 +66,7 @@ func newVoiceBackend(ctx context.Context, deps voiceDependencies) (ui.VoiceBacke
 		VAD:           vadFactory,
 		AudioInput:    audio,
 		AudioOutput:   audio,
+		AudioDevices:  audio,
 		Echo:          aecspeexdsp.NewFactory(),
 		Spool:         deps.spool,
 	}, opts...)

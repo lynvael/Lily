@@ -92,10 +92,16 @@ func (o *openedCapture) close() {
 }
 
 func (s *Service) openCapture(ctx context.Context) (*openedCapture, error) {
+	deviceID, err := s.deps.Preferences.AudioInputDevice(ctx)
+	if err != nil {
+		s.logger.Warn("voice: read audio input device preference, using default", "error", err)
+		deviceID = ""
+	}
 	// AEC captures at 48 kHz mono; without it zero values request the
 	// adapter's default (16 kHz mono). The actual rate and channels are always
-	// read from CaptureStream.Info().
-	request := ports.CaptureRequest{}
+	// read from CaptureStream.Info(). No fallback: an open error propagates so
+	// the app never silently records from another microphone.
+	request := ports.CaptureRequest{DeviceID: deviceID}
 	if s.deps.Echo != nil {
 		request.SampleRate = ports.EchoSampleRate
 		request.Channels = 1
@@ -188,18 +194,28 @@ func (s *Service) completeEnable(token uint64, conversationID string, opened *op
 		s.referenceRing.Store(ring)
 	}
 	s.capture = pipeline
+	// Reset the tapped level so a new session's monitor does not show the
+	// previous session's last value for one tick.
+	s.captureLevelBits.Store(0)
 	s.captureBargeIn = false
 	s.bargeInConfig = ports.ArbiterConfig{}
 	pipeline.readerDone = make(chan struct{})
 	s.wg.Add(2)
 	go s.runCaptureReader(pipeline, opened.resampler)
 	go s.runCaptureProcessor(pipeline)
+	s.onMicEnabled()
 	s.discardDomainEvents()
 	s.emitState("")
 	result <- nil
 }
 
 func (s *Service) handleDisableMic() {
+	s.disableMic("")
+}
+
+// disableMic closes microphone capture, optionally reporting errMsg through
+// the final voice.state event, and hands the monitor back to its own stream.
+func (s *Service) disableMic(errMsg string) {
 	if s.enable.pending {
 		s.enable.token++
 		if s.enable.cancel != nil {
@@ -215,6 +231,7 @@ func (s *Service) handleDisableMic() {
 		pipeline := s.capture
 		s.capture = nil
 		pipeline.close()
+		s.captureLevelBits.Store(0)
 		if !pipeline.waitReader(2 * time.Second) {
 			s.logger.Warn("voice: capture reader did not stop in time")
 		}
@@ -230,8 +247,9 @@ func (s *Service) handleDisableMic() {
 	s.captureBargeIn = false
 	s.bargeInConfig = ports.ArbiterConfig{}
 	s.discardDomainEvents()
-	s.emitState("")
+	s.emitState(errMsg)
 	s.settleSpeakingAfterBargeIn()
+	s.onMicDisabled()
 }
 
 type capturePipeline struct {
@@ -328,6 +346,7 @@ func (s *Service) runCaptureReader(p *capturePipeline, bypassResampler *audio.Re
 		if err != nil {
 			if p.ctx.Err() == nil {
 				s.logger.Warn("voice: capture read failed", "error", err)
+				_ = s.post(s.ctx, func() { s.handleCaptureReadError(p, err) })
 			}
 			return
 		}
@@ -351,6 +370,9 @@ func (s *Service) runCaptureReader(p *capturePipeline, bypassResampler *audio.Re
 			s.logger.Warn("voice: downmix capture frame", "error", err)
 			continue
 		}
+		// Measured after downmix and before AEC so the level monitor shows the
+		// raw device signal even while echo cancellation suppresses it.
+		s.captureLevelBits.Store(math.Float64bits(micLevelFromSamples(mono)))
 		if stage != nil {
 			if stage.processDeviceFrame(mono) {
 				stage = nil
@@ -359,6 +381,20 @@ func (s *Service) runCaptureReader(p *capturePipeline, bypassResampler *audio.Re
 		}
 		sink.write(mono)
 	}
+}
+
+// handleCaptureReadError turns off the microphone after a capture read failure
+// (for example a device unplugged) so the UI does not stay in a dead listening
+// state, and reports the failure in the voice.state error.
+func (s *Service) handleCaptureReadError(p *capturePipeline, err error) {
+	if s.stopping || s.capture != p {
+		return
+	}
+	s.disableMic(microphoneUnavailable(err))
+}
+
+func microphoneUnavailable(err error) string {
+	return "microphone is unavailable: " + err.Error()
 }
 
 func (s *Service) runCaptureProcessor(p *capturePipeline) {

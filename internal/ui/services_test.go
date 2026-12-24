@@ -295,6 +295,8 @@ type fakeSettingsBackend struct {
 	bargeIns            []bool
 	noiseSuppressions   []bool
 	noiseSuppressionDbs []int
+	audioInputs         []string
+	audioOutputs        []string
 	err                 error
 	updateErr           error
 }
@@ -394,6 +396,22 @@ func (f *fakeSettingsBackend) UpdateNoiseSuppressionDb(_ context.Context, db int
 	return nil
 }
 
+func (f *fakeSettingsBackend) UpdateAudioInputDevice(_ context.Context, id string) error {
+	if f.updateErr != nil {
+		return f.updateErr
+	}
+	f.audioInputs = append(f.audioInputs, id)
+	return nil
+}
+
+func (f *fakeSettingsBackend) UpdateAudioOutputDevice(_ context.Context, id string) error {
+	if f.updateErr != nil {
+		return f.updateErr
+	}
+	f.audioOutputs = append(f.audioOutputs, id)
+	return nil
+}
+
 func TestSettingsServiceGetSettings(t *testing.T) {
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 	stored, err := settingsdomain.RestoreSettings(
@@ -412,6 +430,8 @@ func TestSettingsServiceGetSettings(t *testing.T) {
 		true,
 		false,
 		25,
+		"mic-1",
+		"spk-2",
 		now,
 	)
 	require.NoError(t, err)
@@ -439,6 +459,8 @@ func TestSettingsServiceGetSettings(t *testing.T) {
 	require.True(t, settings.BargeIn)
 	require.False(t, settings.NoiseSuppression)
 	require.Equal(t, 25, settings.NoiseSuppressionDb)
+	require.Equal(t, "mic-1", settings.AudioInputDevice)
+	require.Equal(t, "spk-2", settings.AudioOutputDevice)
 
 	payload, err := json.Marshal(settings)
 	require.NoError(t, err)
@@ -455,7 +477,9 @@ func TestSettingsServiceGetSettings(t *testing.T) {
 		"ttsVoice":"alloy",
 		"bargeIn":true,
 		"noiseSuppression":false,
-		"noiseSuppressionDb":25
+		"noiseSuppressionDb":25,
+		"audioInputDevice":"mic-1",
+		"audioOutputDevice":"spk-2"
 	}`, string(payload))
 	require.NotContains(t, string(payload), "secret")
 }
@@ -471,6 +495,8 @@ func TestSettingsServiceGetSettingsDefaults(t *testing.T) {
 	require.False(t, settings.BargeIn)
 	require.True(t, settings.NoiseSuppression)
 	require.Equal(t, 15, settings.NoiseSuppressionDb)
+	require.Empty(t, settings.AudioInputDevice)
+	require.Empty(t, settings.AudioOutputDevice)
 	require.Empty(t, settings.ArbiterProfileID)
 	require.Empty(t, settings.ArbiterSystemPrompt)
 	require.Empty(t, settings.ArbiterDefaultPrompt)
@@ -495,7 +521,9 @@ func TestSettingsServiceGetSettingsDefaults(t *testing.T) {
 		"ttsVoice":"",
 		"bargeIn":false,
 		"noiseSuppression":true,
-		"noiseSuppressionDb":15
+		"noiseSuppressionDb":15,
+		"audioInputDevice":"",
+		"audioOutputDevice":""
 	}`, string(payload))
 }
 
@@ -553,6 +581,20 @@ func TestSettingsServiceUpdateVoiceSettings(t *testing.T) {
 			},
 		},
 		{
+			name: "audio input device",
+			call: func(svc *ui.SettingsService) error { return svc.SelectAudioInputDevice("mic-1") },
+			check: func(t *testing.T, backend *fakeSettingsBackend) {
+				require.Equal(t, []string{"mic-1"}, backend.audioInputs)
+			},
+		},
+		{
+			name: "audio output device",
+			call: func(svc *ui.SettingsService) error { return svc.SelectAudioOutputDevice("") },
+			check: func(t *testing.T, backend *fakeSettingsBackend) {
+				require.Equal(t, []string{""}, backend.audioOutputs)
+			},
+		},
+		{
 			name:      "playback volume error",
 			updateErr: boom,
 			call:      func(svc *ui.SettingsService) error { return svc.UpdatePlaybackVolume(0.5) },
@@ -581,6 +623,18 @@ func TestSettingsServiceUpdateVoiceSettings(t *testing.T) {
 			updateErr: boom,
 			call:      func(svc *ui.SettingsService) error { return svc.UpdateNoiseSuppressionDb(30) },
 			wantErr:   "ui: update noise suppression db: save failed",
+		},
+		{
+			name:      "audio input device error",
+			updateErr: boom,
+			call:      func(svc *ui.SettingsService) error { return svc.SelectAudioInputDevice("mic-1") },
+			wantErr:   "ui: select audio input device: save failed",
+		},
+		{
+			name:      "audio output device error",
+			updateErr: boom,
+			call:      func(svc *ui.SettingsService) error { return svc.SelectAudioOutputDevice("spk-2") },
+			wantErr:   "ui: select audio output device: save failed",
 		},
 	}
 	for _, tc := range tests {

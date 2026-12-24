@@ -185,6 +185,15 @@ func TestUnavailableVoiceBackend(t *testing.T) {
 			err := backend.EnableMic(context.Background(), "conv_1")
 			require.ErrorIs(t, err, voiceapp.ErrUnavailable)
 			require.NoError(t, backend.DisableMic(context.Background()))
+
+			devices, err := backend.ListAudioDevices(context.Background())
+			require.NoError(t, err)
+			require.NotNil(t, devices.Inputs)
+			require.NotNil(t, devices.Outputs)
+			require.Empty(t, devices.Inputs)
+			require.Empty(t, devices.Outputs)
+			require.ErrorIs(t, backend.StartMicMonitor(context.Background(), "mic-1"), voiceapp.ErrUnavailable)
+			require.NoError(t, backend.StopMicMonitor(context.Background()))
 		})
 	}
 }
@@ -205,6 +214,8 @@ func TestSettingsAudioProfiles(t *testing.T) {
 		true,
 		false,
 		25,
+		"mic-1",
+		"spk-2",
 		time.Now(),
 	)
 	require.NoError(t, err)
@@ -244,6 +255,14 @@ func TestSettingsAudioProfiles(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, voiceports.NoiseSuppression{Enabled: false, Db: 25}, noise)
 
+				inputDevice, err := profiles.AudioInputDevice(ctx)
+				require.NoError(t, err)
+				require.Equal(t, "mic-1", inputDevice)
+
+				outputDevice, err := profiles.AudioOutputDevice(ctx)
+				require.NoError(t, err)
+				require.Equal(t, "spk-2", outputDevice)
+
 				arbiterCfg, err := profiles.ArbiterConfig(ctx)
 				require.NoError(t, err)
 				require.Equal(t, voiceports.ArbiterConfig{
@@ -282,6 +301,14 @@ func TestSettingsAudioProfiles(t *testing.T) {
 				noise, err := profiles.NoiseSuppression(context.Background())
 				require.NoError(t, err)
 				require.Equal(t, voiceports.NoiseSuppression{Enabled: true, Db: 15}, noise)
+
+				inputDevice, err := profiles.AudioInputDevice(context.Background())
+				require.NoError(t, err)
+				require.Empty(t, inputDevice)
+
+				outputDevice, err := profiles.AudioOutputDevice(context.Background())
+				require.NoError(t, err)
+				require.Empty(t, outputDevice)
 			},
 		},
 		{
@@ -307,6 +334,12 @@ func TestSettingsAudioProfiles(t *testing.T) {
 
 				_, err = profiles.NoiseSuppression(ctx)
 				require.ErrorContains(t, err, "bootstrap: noise suppression preference")
+
+				_, err = profiles.AudioInputDevice(ctx)
+				require.ErrorContains(t, err, "bootstrap: audio input device preference")
+
+				_, err = profiles.AudioOutputDevice(ctx)
+				require.ErrorContains(t, err, "bootstrap: audio output device preference")
 
 				_, err = profiles.ArbiterConfig(ctx)
 				require.ErrorContains(t, err, "bootstrap: arbiter config")

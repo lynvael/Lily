@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"math"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -121,7 +122,7 @@ func TestDeviceConfigIsSharedF32(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := deviceConfig(tc.deviceType, 48000, 2)
+			cfg := deviceConfig(tc.deviceType, 48000, 2, nil)
 			require.Equal(t, uint32(48000), cfg.SampleRate)
 			require.Equal(t, uint32(devicePeriodMilliseconds), cfg.PeriodSizeInMilliseconds)
 			sub := cfg.Capture
@@ -808,6 +809,106 @@ func newTestCaptureStream(info ports.CaptureInfo) *captureStream {
 		queue: newFrameQueue(captureFrameSlots(frameSamples), frameSamples),
 		done:  make(chan struct{}),
 	}
+}
+
+func TestParseDeviceID(t *testing.T) {
+	tests := []struct {
+		name         string
+		raw          string
+		wantExplicit bool
+		wantErr      error
+	}{
+		{name: "empty is default device", raw: "", wantExplicit: false},
+		{name: "valid hex", raw: "0a1b2c", wantExplicit: true},
+		{name: "single byte", raw: "ff", wantExplicit: true},
+		{name: "odd length invalid", raw: "abc", wantErr: ports.ErrInvalidDevice},
+		{name: "non hex invalid", raw: "zzzz", wantErr: ports.ErrInvalidDevice},
+		{
+			name:    "too long invalid",
+			raw:     strings.Repeat("ab", len(ma.DeviceID{})+1),
+			wantErr: ports.ErrInvalidDevice,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			id, explicit, err := parseDeviceID(tc.raw)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				require.False(t, explicit)
+				require.Contains(t, err.Error(), tc.raw)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.wantExplicit, explicit)
+			if tc.wantExplicit {
+				require.Equal(t, tc.raw, id.String(), "device id hex must round-trip")
+			}
+		})
+	}
+}
+
+func TestDeviceInfoToPort(t *testing.T) {
+	id := ma.DeviceID{0x0a, 0x1b, 0x2c}
+	// DeviceInfo.name is unexported, so only the ID/default mapping is
+	// asserted here; the name is passed through by deviceInfoToPort.
+	info := ma.DeviceInfo{ID: id, IsDefault: 1}
+
+	got := deviceInfoToPort(&info)
+	require.Equal(t, ports.AudioDevice{
+		ID:        id.String(),
+		Name:      "",
+		IsDefault: true,
+	}, got)
+
+	info.IsDefault = 0
+	require.False(t, deviceInfoToPort(&info).IsDefault)
+}
+
+func TestDeviceConfigExplicitDevice(t *testing.T) {
+	id := ma.DeviceID{0x01, 0x02}
+	tests := []struct {
+		name         string
+		deviceType   ma.DeviceType
+		deviceID     *ma.DeviceID
+		wantCapture  bool
+		wantPlayback bool
+	}{
+		{name: "capture default device", deviceType: ma.Capture, wantCapture: false, wantPlayback: false},
+		{name: "playback default device", deviceType: ma.Playback, wantCapture: false, wantPlayback: false},
+		{name: "capture explicit device", deviceType: ma.Capture, deviceID: &id, wantCapture: true, wantPlayback: false},
+		{name: "playback explicit device", deviceType: ma.Playback, deviceID: &id, wantCapture: false, wantPlayback: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := deviceConfig(tc.deviceType, 48000, 1, tc.deviceID)
+			require.Equal(t, tc.wantCapture, cfg.Capture.DeviceID != nil)
+			require.Equal(t, tc.wantPlayback, cfg.Playback.DeviceID != nil)
+			sub := cfg.Capture
+			if tc.deviceType == ma.Playback {
+				sub = cfg.Playback
+			}
+			require.Equal(t, ma.FormatF32, sub.Format)
+			require.Equal(t, ma.Shared, sub.ShareMode)
+			require.Equal(t, uint32(1), sub.Channels)
+		})
+	}
+}
+
+func TestDeviceKindName(t *testing.T) {
+	require.Equal(t, "capture", deviceKindName(ma.Capture))
+	require.Equal(t, "playback", deviceKindName(ma.Playback))
+	require.Equal(t, "audio", deviceKindName(ma.DeviceType(99)))
+}
+
+func TestOpenRejectsInvalidDeviceID(t *testing.T) {
+	ctx := context.Background()
+	adapter := New()
+
+	_, err := adapter.OpenCapture(ctx, ports.CaptureRequest{DeviceID: "not-hex"})
+	require.ErrorIs(t, err, ports.ErrInvalidDevice)
+
+	_, err = adapter.OpenPlayback(ctx, ports.PlaybackRequest{SampleRate: 48000, Channels: 2, DeviceID: "abc"})
+	require.ErrorIs(t, err, ports.ErrInvalidDevice)
 }
 
 func TestDeviceSmoke(t *testing.T) {

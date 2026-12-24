@@ -24,6 +24,8 @@ type SettingsBackend interface {
 	UpdateBargeIn(ctx context.Context, enabled bool) error
 	UpdateNoiseSuppression(ctx context.Context, enabled bool) error
 	UpdateNoiseSuppressionDb(ctx context.Context, db int) error
+	UpdateAudioInputDevice(ctx context.Context, id string) error
+	UpdateAudioOutputDevice(ctx context.Context, id string) error
 }
 
 // SettingsOption configures optional SettingsService dependencies.
@@ -80,6 +82,8 @@ func (s *SettingsService) GetSettings() (Settings, error) {
 		BargeIn:                    current.BargeIn(),
 		NoiseSuppression:           current.NoiseSuppression(),
 		NoiseSuppressionDb:         current.NoiseSuppressionDb(),
+		AudioInputDevice:           current.AudioInputDevice(),
+		AudioOutputDevice:          current.AudioOutputDevice(),
 	}, nil
 }
 
@@ -170,6 +174,24 @@ func (s *SettingsService) UpdateNoiseSuppression(enabled bool) error {
 func (s *SettingsService) UpdateNoiseSuppressionDb(db int) error {
 	if err := s.settings.UpdateNoiseSuppressionDb(context.Background(), db); err != nil {
 		return fmt.Errorf("ui: update noise suppression db: %w", err)
+	}
+	return nil
+}
+
+// SelectAudioInputDevice selects the capture device ID; empty selects the
+// system default.
+func (s *SettingsService) SelectAudioInputDevice(id string) error {
+	if err := s.settings.UpdateAudioInputDevice(context.Background(), id); err != nil {
+		return fmt.Errorf("ui: select audio input device: %w", err)
+	}
+	return nil
+}
+
+// SelectAudioOutputDevice selects the playback device ID; empty selects the
+// system default.
+func (s *SettingsService) SelectAudioOutputDevice(id string) error {
+	if err := s.settings.UpdateAudioOutputDevice(context.Background(), id); err != nil {
+		return fmt.Errorf("ui: select audio output device: %w", err)
 	}
 	return nil
 }

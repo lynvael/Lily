@@ -106,6 +106,22 @@ func (a *settingsAudioProfiles) NoiseSuppression(ctx context.Context) (voiceport
 	}, nil
 }
 
+func (a *settingsAudioProfiles) AudioInputDevice(ctx context.Context) (string, error) {
+	current, err := a.settings.Get(ctx)
+	if err != nil {
+		return "", fmt.Errorf("bootstrap: audio input device preference: %w", err)
+	}
+	return current.AudioInputDevice(), nil
+}
+
+func (a *settingsAudioProfiles) AudioOutputDevice(ctx context.Context) (string, error) {
+	current, err := a.settings.Get(ctx)
+	if err != nil {
+		return "", fmt.Errorf("bootstrap: audio output device preference: %w", err)
+	}
+	return current.AudioOutputDevice(), nil
+}
+
 func (a *settingsAudioProfiles) ArbiterConfig(ctx context.Context) (voiceports.ArbiterConfig, error) {
 	current, err := a.settings.Get(ctx)
 	if err != nil {
@@ -140,6 +156,19 @@ func (b *unavailableVoiceBackend) EnableMic(context.Context, string) error {
 }
 
 func (b *unavailableVoiceBackend) DisableMic(context.Context) error { return nil }
+
+func (b *unavailableVoiceBackend) ListAudioDevices(context.Context) (voiceports.AudioDevices, error) {
+	return voiceports.AudioDevices{
+		Inputs:  []voiceports.AudioDevice{},
+		Outputs: []voiceports.AudioDevice{},
+	}, nil
+}
+
+func (b *unavailableVoiceBackend) StartMicMonitor(context.Context, string) error {
+	return fmt.Errorf("bootstrap: start mic monitor: %w", voiceapp.ErrUnavailable)
+}
+
+func (b *unavailableVoiceBackend) StopMicMonitor(context.Context) error { return nil }
 
 func (b *unavailableVoiceBackend) GetVoiceStatus() voiceapp.VoiceStatus {
 	return voiceapp.VoiceStatus{

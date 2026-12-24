@@ -37,6 +37,7 @@ type recordingSink struct {
 	replyDones    []VoiceReplyDoneEvent
 	replyFailures []VoiceReplyFailedEvent
 	replyCancels  []VoiceReplyCancelledEvent
+	micLevels     []VoiceMicLevelEvent
 }
 
 func (s *recordingSink) VoiceState(event VoiceStateEvent) {
@@ -85,6 +86,20 @@ func (s *recordingSink) VoiceReplyCancelled(event VoiceReplyCancelledEvent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.replyCancels = append(s.replyCancels, event)
+}
+
+func (s *recordingSink) VoiceMicLevel(event VoiceMicLevelEvent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.micLevels = append(s.micLevels, event)
+}
+
+func (s *recordingSink) micLevelsSnapshot() []VoiceMicLevelEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]VoiceMicLevelEvent, len(s.micLevels))
+	copy(out, s.micLevels)
+	return out
 }
 
 func (s *recordingSink) replyDeltasSnapshot() []VoiceReplyDeltaEvent {
@@ -641,6 +656,7 @@ type fakeCaptureStream struct {
 	info     ports.CaptureInfo
 	frames   chan ports.AudioFrame
 	closedCh chan struct{}
+	errCh    chan error
 	once     sync.Once
 	closed   atomic.Bool
 }
@@ -650,6 +666,7 @@ func newFakeCaptureStream(info ports.CaptureInfo) *fakeCaptureStream {
 		info:     info,
 		frames:   make(chan ports.AudioFrame, 512),
 		closedCh: make(chan struct{}),
+		errCh:    make(chan error, 1),
 	}
 }
 
@@ -657,12 +674,22 @@ func (s *fakeCaptureStream) Info() ports.CaptureInfo { return s.info }
 
 func (s *fakeCaptureStream) Read(ctx context.Context) (ports.AudioFrame, error) {
 	select {
+	case err := <-s.errCh:
+		return ports.AudioFrame{}, err
 	case <-s.closedCh:
 		return ports.AudioFrame{}, errors.New("test: capture closed")
 	case <-ctx.Done():
 		return ports.AudioFrame{}, ctx.Err()
 	case frame := <-s.frames:
 		return frame, nil
+	}
+}
+
+// fail makes the next non-closed Read return err, simulating a device failure.
+func (s *fakeCaptureStream) fail(err error) {
+	select {
+	case s.errCh <- err:
+	default:
 	}
 }
 
@@ -738,6 +765,15 @@ func (f *fakeAudioInput) currentStream() *fakeCaptureStream {
 		return nil
 	}
 	return f.streams[len(f.streams)-1]
+}
+
+func (f *fakeAudioInput) firstStream() *fakeCaptureStream {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.streams) == 0 {
+		return nil
+	}
+	return f.streams[0]
 }
 
 func (f *fakeAudioInput) openCount() int {
@@ -1292,6 +1328,7 @@ type fakeAudioOutput struct {
 	haveNegotiated bool
 	openErr        error
 	openErrAt      int
+	openErrByCall  map[int]error
 	openCalls      int
 	writeErr       error
 	drainErr       error
@@ -1329,11 +1366,23 @@ func (f *fakeAudioOutput) setOpenErrAt(call int, err error) {
 	f.openErr = err
 }
 
+func (f *fakeAudioOutput) setOpenErrByCall(call int, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.openErrByCall == nil {
+		f.openErrByCall = map[int]error{}
+	}
+	f.openErrByCall[call] = err
+}
+
 func (f *fakeAudioOutput) OpenPlayback(_ context.Context, req ports.PlaybackRequest) (ports.PlaybackStream, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reqs = append(f.reqs, req)
 	f.openCalls++
+	if err := f.openErrByCall[f.openCalls]; err != nil {
+		return nil, err
+	}
 	if f.openErr != nil && (f.openErrAt == 0 || f.openCalls == f.openErrAt) {
 		return nil, f.openErr
 	}
@@ -1388,6 +1437,23 @@ func (f *fakeAudioOutput) openCount() int {
 
 func (f *fakeAudioOutput) maxOpen() int { return int(f.maxActive.Load()) }
 
+// ---- audio devices ----
+
+type fakeAudioDevices struct {
+	mu      sync.Mutex
+	devices ports.AudioDevices
+	err     error
+}
+
+func (f *fakeAudioDevices) ListAudioDevices(_ context.Context) (ports.AudioDevices, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return ports.AudioDevices{}, f.err
+	}
+	return f.devices, nil
+}
+
 // ---- profiles, preferences, arbiter ----
 
 type fakeProfiles struct {
@@ -1439,6 +1505,10 @@ type fakePreferences struct {
 	arbiterCfgErr error
 	noise         ports.NoiseSuppression
 	noiseErr      error
+	inputDevice   string
+	inputDevErr   error
+	outputDevice  string
+	outputDevErr  error
 }
 
 func newFakePreferences() *fakePreferences {
@@ -1539,6 +1609,30 @@ func (p *fakePreferences) setNoiseSuppressionErr(err error) {
 	p.noiseErr = err
 }
 
+func (p *fakePreferences) AudioInputDevice(_ context.Context) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.inputDevice, p.inputDevErr
+}
+
+func (p *fakePreferences) AudioOutputDevice(_ context.Context) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.outputDevice, p.outputDevErr
+}
+
+func (p *fakePreferences) setAudioInputDevice(id string, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.inputDevice, p.inputDevErr = id, err
+}
+
+func (p *fakePreferences) setAudioOutputDevice(id string, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.outputDevice, p.outputDevErr = id, err
+}
+
 type fakeArbiter struct {
 	mu       sync.Mutex
 	decideFn func(ctx context.Context, cfg ports.ArbiterConfig, in ports.ArbiterInput) (ports.ArbiterResult, error)
@@ -1603,6 +1697,7 @@ type testEnv struct {
 	arbiter       *fakeArbiter
 	spool         *fakeEventSpool
 	echo          ports.EchoCancellerFactory
+	devices       *fakeAudioDevices
 }
 
 func newTestEnv(t *testing.T) *testEnv {
@@ -1660,6 +1755,9 @@ func (e *testEnv) start(opts ...Option) *testEnv {
 	}
 	if e.echo != nil {
 		deps.Echo = e.echo
+	}
+	if e.devices != nil {
+		deps.AudioDevices = e.devices
 	}
 	all := append([]Option{WithClock(fixedClock), WithEventSink(e.sink)}, opts...)
 	svc, err := NewService(context.Background(), deps, all...)

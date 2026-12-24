@@ -285,6 +285,7 @@ func registerEvents() {
 	application.RegisterEvent[ui.VoiceStatePayload](ui.EventVoiceState)
 	application.RegisterEvent[ui.VoiceTranscriptPayload](ui.EventVoiceTranscript)
 	application.RegisterEvent[ui.VoiceInterruptionPayload](ui.EventVoiceInterruption)
+	application.RegisterEvent[ui.VoiceMicLevelPayload](ui.EventVoiceMicLevel)
 }
 
 // settingsProfileProvider adapts settings/app to conversation/ports.ProfileProvider.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	voiceapp "github.com/lynvael/Lily/internal/voice/app"
+	voiceports "github.com/lynvael/Lily/internal/voice/ports"
 )
 
 // VoiceBackend is the voice app API consumed by VoiceService.
@@ -14,6 +15,9 @@ type VoiceBackend interface {
 	DisableMic(ctx context.Context) error
 	GetVoiceStatus() voiceapp.VoiceStatus
 	SetVolume(volume float64)
+	ListAudioDevices(ctx context.Context) (voiceports.AudioDevices, error)
+	StartMicMonitor(ctx context.Context, deviceID string) error
+	StopMicMonitor(ctx context.Context) error
 }
 
 // VoiceService binds voice controls to the frontend.
@@ -61,12 +65,70 @@ func (s *VoiceService) SetVolume(volume float64) {
 	s.voice.SetVolume(volume)
 }
 
+// GetAudioDevices lists the available input and output devices for the audio
+// device pickers. When voice is unavailable it reports Available=false with
+// empty lists and no error; a listing failure returns an error so the UI can
+// offer a retry.
+func (s *VoiceService) GetAudioDevices() (AudioDevices, error) {
+	empty := AudioDevices{Inputs: []AudioDevice{}, Outputs: []AudioDevice{}}
+	if !s.voice.GetVoiceStatus().Available {
+		return empty, nil
+	}
+	devices, err := s.voice.ListAudioDevices(context.Background())
+	if err != nil {
+		return empty, fmt.Errorf("ui: list audio devices: %w", err)
+	}
+	out := AudioDevices{
+		Available: true,
+		Inputs:    make([]AudioDevice, 0, len(devices.Inputs)),
+		Outputs:   make([]AudioDevice, 0, len(devices.Outputs)),
+	}
+	for _, device := range devices.Inputs {
+		out.Inputs = append(out.Inputs, AudioDevice{
+			ID:        device.ID,
+			Name:      device.Name,
+			IsDefault: device.IsDefault,
+		})
+	}
+	for _, device := range devices.Outputs {
+		out.Outputs = append(out.Outputs, AudioDevice{
+			ID:        device.ID,
+			Name:      device.Name,
+			IsDefault: device.IsDefault,
+		})
+	}
+	return out, nil
+}
+
+// StartMicMonitor starts the microphone level monitor on deviceID (empty =
+// system default).
+func (s *VoiceService) StartMicMonitor(deviceID string) error {
+	if err := s.voice.StartMicMonitor(context.Background(), deviceID); err != nil {
+		if errors.Is(err, voiceapp.ErrMonitorSuperseded) {
+			return nil
+		}
+		return fmt.Errorf("ui: start mic monitor: %w", err)
+	}
+	return nil
+}
+
+// StopMicMonitor stops the microphone level monitor.
+func (s *VoiceService) StopMicMonitor() error {
+	if err := s.voice.StopMicMonitor(context.Background()); err != nil {
+		return fmt.Errorf("ui: stop mic monitor: %w", err)
+	}
+	return nil
+}
+
 // VoiceEventSink translates voice app events into Wails UI events.
 type VoiceEventSink struct {
 	emitter EventEmitter
 }
 
-var _ voiceapp.EventSink = (*VoiceEventSink)(nil)
+var (
+	_ voiceapp.EventSink    = (*VoiceEventSink)(nil)
+	_ voiceapp.MicLevelSink = (*VoiceEventSink)(nil)
+)
 
 func NewVoiceEventSink(emitter EventEmitter) *VoiceEventSink {
 	return &VoiceEventSink{emitter: emitter}
@@ -157,5 +219,15 @@ func (s *VoiceEventSink) VoiceReplyCancelled(event voiceapp.VoiceReplyCancelledE
 	s.emitter.Emit(EventReplyCancelled, ReplyCancelledPayload{
 		ConversationID: event.ConversationID,
 		MessageID:      event.MessageID,
+	})
+}
+
+func (s *VoiceEventSink) VoiceMicLevel(event voiceapp.VoiceMicLevelEvent) {
+	if s.emitter == nil {
+		return
+	}
+	s.emitter.Emit(EventVoiceMicLevel, VoiceMicLevelPayload{
+		Level: event.Level,
+		Error: event.Error,
 	})
 }

@@ -10,9 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	ma "github.com/gen2brain/malgo"
 
@@ -72,13 +74,14 @@ func captureFrameSlots(frameSamples int) int {
 	return max(1, min(frameBufferCapacity, maxSamples/frameSamples))
 }
 
-// Adapter opens malgo capture and playback streams. It implements both
-// ports.AudioInput and ports.AudioOutput.
+// Adapter opens malgo capture and playback streams. It implements
+// ports.AudioInput, ports.AudioOutput and ports.AudioDeviceLister.
 type Adapter struct{}
 
 var (
-	_ ports.AudioInput  = (*Adapter)(nil)
-	_ ports.AudioOutput = (*Adapter)(nil)
+	_ ports.AudioInput        = (*Adapter)(nil)
+	_ ports.AudioOutput       = (*Adapter)(nil)
+	_ ports.AudioDeviceLister = (*Adapter)(nil)
 )
 
 // New returns a stateless adapter; each stream owns its own miniaudio context
@@ -144,7 +147,7 @@ func validateDeviceFormat(rate, channels int) error {
 	return nil
 }
 
-func deviceConfig(deviceType ma.DeviceType, rate, channels int) ma.DeviceConfig {
+func deviceConfig(deviceType ma.DeviceType, rate, channels int, deviceID *ma.DeviceID) ma.DeviceConfig {
 	cfg := ma.DefaultDeviceConfig(deviceType)
 	cfg.SampleRate = uint32(rate)
 	cfg.PeriodSizeInMilliseconds = devicePeriodMilliseconds
@@ -157,7 +160,94 @@ func deviceConfig(deviceType ma.DeviceType, rate, channels int) ma.DeviceConfig 
 	// Always shared: exclusive mode is never requested so other applications
 	// keep access to the device.
 	sub.ShareMode = ma.Shared
+	if deviceID != nil {
+		sub.DeviceID = unsafe.Pointer(deviceID)
+	}
 	return cfg
+}
+
+// parseDeviceID parses an adapter device ID; an empty ID selects the system
+// default device.
+func parseDeviceID(raw string) (id ma.DeviceID, explicit bool, err error) {
+	if raw == "" {
+		return ma.DeviceID{}, false, nil
+	}
+	id, err = ma.ParseDeviceID(raw)
+	if err != nil {
+		return ma.DeviceID{}, false, fmt.Errorf("%w: malgo: parse device id %q: %w", ports.ErrInvalidDevice, raw, err)
+	}
+	return id, true, nil
+}
+
+func explicitDevice(id ma.DeviceID, explicit bool) *ma.DeviceID {
+	if !explicit {
+		return nil
+	}
+	return &id
+}
+
+func deviceKindName(kind ma.DeviceType) string {
+	switch kind {
+	case ma.Capture:
+		return "capture"
+	case ma.Playback:
+		return "playback"
+	default:
+		return "audio"
+	}
+}
+
+// deviceInfoToPort maps a malgo device description onto the port DTO.
+func deviceInfoToPort(info *ma.DeviceInfo) ports.AudioDevice {
+	return ports.AudioDevice{
+		ID:        info.ID.String(),
+		Name:      info.Name(),
+		IsDefault: info.IsDefault != 0,
+	}
+}
+
+func listDevices(ctx ma.Context, kind ma.DeviceType) ([]ports.AudioDevice, error) {
+	infos, err := ctx.Devices(kind)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"%w: malgo: list %s devices: %w",
+			ports.ErrDeviceUnavailable,
+			deviceKindName(kind),
+			err,
+		)
+	}
+	out := make([]ports.AudioDevice, 0, len(infos))
+	for i := range infos {
+		out = append(out, deviceInfoToPort(&infos[i]))
+	}
+	return out, nil
+}
+
+// ListAudioDevices enumerates the active capture and playback devices.
+func (a *Adapter) ListAudioDevices(ctx context.Context) (ports.AudioDevices, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return ports.AudioDevices{}, err
+	}
+	mctx, err := ma.InitContext(nil, ma.ContextConfig{}, nil)
+	if err != nil {
+		return ports.AudioDevices{}, fmt.Errorf("%w: malgo: init context: %w", ports.ErrDeviceUnavailable, err)
+	}
+	defer func() {
+		_ = mctx.Uninit()
+		mctx.Free()
+	}()
+	inputs, err := listDevices(mctx.Context, ma.Capture)
+	if err != nil {
+		return ports.AudioDevices{}, err
+	}
+	outputs, err := listDevices(mctx.Context, ma.Playback)
+	if err != nil {
+		return ports.AudioDevices{}, err
+	}
+	return ports.AudioDevices{Inputs: inputs, Outputs: outputs}, nil
 }
 
 // OpenCapture opens the default capture device in shared mode at the requested
@@ -168,6 +258,10 @@ func (a *Adapter) OpenCapture(ctx context.Context, req ports.CaptureRequest) (po
 		return nil, err
 	}
 	rate, channels, err := resolveCaptureRequest(req)
+	if err != nil {
+		return nil, err
+	}
+	deviceID, explicit, err := parseDeviceID(req.DeviceID)
 	if err != nil {
 		return nil, err
 	}
@@ -184,14 +278,23 @@ func (a *Adapter) OpenCapture(ctx context.Context, req ports.CaptureRequest) (po
 	formatChannels.Store(int64(channels))
 	dataProc := captureDataProc(source, formatRate, formatChannels)
 
-	dev, err := ma.InitDevice(
-		mctx.Context,
-		deviceConfig(ma.Capture, rate, channels),
-		ma.DeviceCallbacks{Data: dataProc},
-	)
+	cfg := deviceConfig(ma.Capture, rate, channels, explicitDevice(deviceID, explicit))
+	dev, err := ma.InitDevice(mctx.Context, cfg, ma.DeviceCallbacks{Data: dataProc})
+	if explicit {
+		// InitDevice copies the device ID into the C config synchronously.
+		runtime.KeepAlive(deviceID)
+	}
 	if err != nil {
 		_ = mctx.Uninit()
 		mctx.Free()
+		if explicit {
+			return nil, fmt.Errorf(
+				"%w: malgo: init capture device %q: %w",
+				ports.ErrDeviceUnavailable,
+				req.DeviceID,
+				err,
+			)
+		}
 		return nil, fmt.Errorf("malgo: init capture device: %w", err)
 	}
 
@@ -349,6 +452,10 @@ func (a *Adapter) OpenPlayback(ctx context.Context, req ports.PlaybackRequest) (
 	if err != nil {
 		return nil, err
 	}
+	deviceID, explicit, err := parseDeviceID(req.DeviceID)
+	if err != nil {
+		return nil, err
+	}
 
 	mctx, err := ma.InitContext(nil, ma.ContextConfig{}, nil)
 	if err != nil {
@@ -365,10 +472,23 @@ func (a *Adapter) OpenPlayback(ctx context.Context, req ports.PlaybackRequest) (
 		},
 	}
 
-	dev, err := ma.InitDevice(mctx.Context, deviceConfig(ma.Playback, rate, channels), callbacks)
+	cfg := deviceConfig(ma.Playback, rate, channels, explicitDevice(deviceID, explicit))
+	dev, err := ma.InitDevice(mctx.Context, cfg, callbacks)
+	if explicit {
+		// InitDevice copies the device ID into the C config synchronously.
+		runtime.KeepAlive(deviceID)
+	}
 	if err != nil {
 		_ = mctx.Uninit()
 		mctx.Free()
+		if explicit {
+			return nil, fmt.Errorf(
+				"%w: malgo: init playback device %q: %w",
+				ports.ErrDeviceUnavailable,
+				req.DeviceID,
+				err,
+			)
+		}
 		return nil, fmt.Errorf("malgo: init playback device: %w", err)
 	}
 

@@ -1008,6 +1008,24 @@ func TestServiceUpdateVoiceSettings(t *testing.T) {
 				require.Equal(t, 30, got.NoiseSuppressionDb())
 			},
 		},
+		{
+			name: "audio input device",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdateAudioInputDevice(ctx, "  mic-1  ")
+			},
+			check: func(t *testing.T, got settingsdomain.Settings) {
+				require.Equal(t, "mic-1", got.AudioInputDevice())
+			},
+		},
+		{
+			name: "audio output device",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdateAudioOutputDevice(ctx, " spk-2 ")
+			},
+			check: func(t *testing.T, got settingsdomain.Settings) {
+				require.Equal(t, "spk-2", got.AudioOutputDevice())
+			},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1076,6 +1094,20 @@ func TestServiceUpdateVoiceSettingsValidation(t *testing.T) {
 			},
 			wantErr: settingsdomain.ErrInvalidNoiseSuppressionDb,
 		},
+		{
+			name: "audio input device too long",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdateAudioInputDevice(ctx, strings.Repeat("a", 257))
+			},
+			wantErr: settingsdomain.ErrInvalidAudioDevice,
+		},
+		{
+			name: "audio output device too long",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdateAudioOutputDevice(ctx, strings.Repeat("a", 257))
+			},
+			wantErr: settingsdomain.ErrInvalidAudioDevice,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1091,6 +1123,8 @@ func TestServiceUpdateVoiceSettingsValidation(t *testing.T) {
 			require.Empty(t, got.TTSVoice())
 			require.True(t, got.NoiseSuppression())
 			require.Equal(t, 15, got.NoiseSuppressionDb())
+			require.Empty(t, got.AudioInputDevice())
+			require.Empty(t, got.AudioOutputDevice())
 		})
 	}
 }
@@ -1128,6 +1162,18 @@ func TestServiceUpdateVoiceSettingsSaveError(t *testing.T) {
 			name: "noise suppression db",
 			apply: func(s *settingsapp.Service, ctx context.Context) error {
 				return s.UpdateNoiseSuppressionDb(ctx, 30)
+			},
+		},
+		{
+			name: "audio input device",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdateAudioInputDevice(ctx, "mic-1")
+			},
+		},
+		{
+			name: "audio output device",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdateAudioOutputDevice(ctx, "spk-2")
 			},
 		},
 	}
@@ -1199,6 +1245,18 @@ func TestServiceSaveErrorPreservesState(t *testing.T) {
 				return svc.UpdateNoiseSuppressionDb(context.Background(), 30)
 			},
 		},
+		{
+			name: "update audio input device",
+			apply: func(svc *settingsapp.Service) error {
+				return svc.UpdateAudioInputDevice(context.Background(), "mic-1")
+			},
+		},
+		{
+			name: "update audio output device",
+			apply: func(svc *settingsapp.Service) error {
+				return svc.UpdateAudioOutputDevice(context.Background(), "spk-2")
+			},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1222,6 +1280,8 @@ func TestServiceSaveErrorPreservesState(t *testing.T) {
 			require.Equal(t, base.BargeIn(), got.BargeIn())
 			require.Equal(t, base.NoiseSuppression(), got.NoiseSuppression())
 			require.Equal(t, base.NoiseSuppressionDb(), got.NoiseSuppressionDb())
+			require.Equal(t, base.AudioInputDevice(), got.AudioInputDevice())
+			require.Equal(t, base.AudioOutputDevice(), got.AudioOutputDevice())
 			require.True(t, got.UpdatedAt().Equal(now))
 		})
 	}

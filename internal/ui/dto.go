@@ -15,6 +15,7 @@ const (
 	EventVoiceState          = "voice.state"
 	EventVoiceTranscript     = "voice.transcript"
 	EventVoiceInterruption   = "voice.interruption"
+	EventVoiceMicLevel       = "voice.micLevel"
 )
 
 // EventEmitter publishes UI events; in production it is backed by
@@ -83,6 +84,8 @@ type Settings struct {
 	BargeIn                    bool         `json:"bargeIn"`
 	NoiseSuppression           bool         `json:"noiseSuppression"`
 	NoiseSuppressionDb         int          `json:"noiseSuppressionDb"`
+	AudioInputDevice           string       `json:"audioInputDevice"`
+	AudioOutputDevice          string       `json:"audioOutputDevice"`
 }
 
 // ProfilesSnapshot is the profile catalog plus all registered engines.
@@ -254,4 +257,27 @@ type VoiceInterruptionPayload struct {
 	ConversationID string `json:"conversationId"`
 	Decision       string `json:"decision"`
 	Transcript     string `json:"transcript"`
+}
+
+// AudioDevice DTO is one local audio endpoint. ID is opaque; empty selects the
+// system default.
+type AudioDevice struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	IsDefault bool   `json:"isDefault"`
+}
+
+// AudioDevices DTO returned by GetAudioDevices. Available reports whether the
+// voice pipeline is available; Inputs and Outputs are always non-nil.
+type AudioDevices struct {
+	Available bool          `json:"available"`
+	Inputs    []AudioDevice `json:"inputs"`
+	Outputs   []AudioDevice `json:"outputs"`
+}
+
+// VoiceMicLevelPayload is the voice.micLevel event payload: normalized level in
+// [0,1] and an optional error message.
+type VoiceMicLevelPayload struct {
+	Level float64 `json:"level"`
+	Error string  `json:"error,omitempty"`
 }

@@ -149,6 +149,9 @@ func (e2ePrefs) NoiseSuppression(context.Context) (voiceports.NoiseSuppression, 
 	return voiceports.NoiseSuppression{Enabled: true, Db: 15}, nil
 }
 
+func (e2ePrefs) AudioInputDevice(context.Context) (string, error)  { return "", nil }
+func (e2ePrefs) AudioOutputDevice(context.Context) (string, error) { return "", nil }
+
 type e2eSTTFactory struct {
 	mu    sync.Mutex
 	texts []string

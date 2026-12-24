@@ -39,6 +39,8 @@ func TestNewSettingsDefaults(t *testing.T) {
 	require.False(t, s.BargeIn())
 	require.True(t, s.NoiseSuppression())
 	require.Equal(t, 15, s.NoiseSuppressionDb())
+	require.Empty(t, s.AudioInputDevice())
+	require.Empty(t, s.AudioOutputDevice())
 	require.True(t, s.UpdatedAt().Equal(testNow))
 	require.Empty(t, s.PullEvents())
 }
@@ -384,6 +386,99 @@ func TestSettingsUpdateNoiseSuppressionDb(t *testing.T) {
 	}
 }
 
+func TestSettingsSelectAudioDevices(t *testing.T) {
+	later := testNow.Add(time.Hour)
+	tests := []struct {
+		name     string
+		selectFn func(s *settingsdomain.Settings, id string) error
+		field    string
+		getter   func(s *settingsdomain.Settings) string
+		id       string
+		want     string
+		wantErr  error
+	}{
+		{
+			name:     "input device trimmed",
+			selectFn: func(s *settingsdomain.Settings, id string) error { return s.SelectAudioInputDevice(id, later) },
+			field:    settingsdomain.FieldAudioInputDevice,
+			getter:   func(s *settingsdomain.Settings) string { return s.AudioInputDevice() },
+			id:       "  0a1b2c  ",
+			want:     "0a1b2c",
+		},
+		{
+			name:     "input device empty selects default",
+			selectFn: func(s *settingsdomain.Settings, id string) error { return s.SelectAudioInputDevice(id, later) },
+			field:    settingsdomain.FieldAudioInputDevice,
+			getter:   func(s *settingsdomain.Settings) string { return s.AudioInputDevice() },
+			id:       "   ",
+			want:     "",
+		},
+		{
+			name:     "input device at limit",
+			selectFn: func(s *settingsdomain.Settings, id string) error { return s.SelectAudioInputDevice(id, later) },
+			field:    settingsdomain.FieldAudioInputDevice,
+			getter:   func(s *settingsdomain.Settings) string { return s.AudioInputDevice() },
+			id:       strings.Repeat("a", 256),
+			want:     strings.Repeat("a", 256),
+		},
+		{
+			name:     "input device too long rejected",
+			selectFn: func(s *settingsdomain.Settings, id string) error { return s.SelectAudioInputDevice(id, later) },
+			field:    settingsdomain.FieldAudioInputDevice,
+			getter:   func(s *settingsdomain.Settings) string { return s.AudioInputDevice() },
+			id:       strings.Repeat("a", 257),
+			wantErr:  settingsdomain.ErrInvalidAudioDevice,
+		},
+		{
+			name:     "output device opaque id kept",
+			selectFn: func(s *settingsdomain.Settings, id string) error { return s.SelectAudioOutputDevice(id, later) },
+			field:    settingsdomain.FieldAudioOutputDevice,
+			getter:   func(s *settingsdomain.Settings) string { return s.AudioOutputDevice() },
+			id:       "speaker::usb",
+			want:     "speaker::usb",
+		},
+		{
+			name:     "output device empty selects default",
+			selectFn: func(s *settingsdomain.Settings, id string) error { return s.SelectAudioOutputDevice(id, later) },
+			field:    settingsdomain.FieldAudioOutputDevice,
+			getter:   func(s *settingsdomain.Settings) string { return s.AudioOutputDevice() },
+			id:       "",
+			want:     "",
+		},
+		{
+			name:     "output device too long rejected",
+			selectFn: func(s *settingsdomain.Settings, id string) error { return s.SelectAudioOutputDevice(id, later) },
+			field:    settingsdomain.FieldAudioOutputDevice,
+			getter:   func(s *settingsdomain.Settings) string { return s.AudioOutputDevice() },
+			id:       strings.Repeat("a", 257),
+			wantErr:  settingsdomain.ErrInvalidAudioDevice,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := settingsdomain.NewSettings(testNow)
+			err := tc.selectFn(&s, tc.id)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				require.Empty(t, tc.getter(&s))
+				require.True(t, s.UpdatedAt().Equal(testNow))
+				require.Empty(t, s.PullEvents())
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, tc.getter(&s))
+			require.True(t, s.UpdatedAt().Equal(later))
+
+			events := s.PullEvents()
+			require.Len(t, events, 1)
+			updated, ok := events[0].(settingsdomain.SettingsUpdated)
+			require.True(t, ok)
+			require.Equal(t, tc.field, updated.Field)
+			require.True(t, updated.OccurredAt.Equal(later))
+		})
+	}
+}
+
 func TestRestoreSettings(t *testing.T) {
 	customParams := convdomain.GenerationParams{
 		Temperature: 0.2,
@@ -405,6 +500,8 @@ func TestRestoreSettings(t *testing.T) {
 		bargeIn          bool
 		noise            *bool
 		noiseDb          *int
+		inputDevice      string
+		outputDevice     string
 		wantArbiter      engines.ProfileID
 		wantPrompt       string
 		wantRetortPrompt string
@@ -544,6 +641,28 @@ func TestRestoreSettings(t *testing.T) {
 			noiseDb: &aboveDb,
 			wantErr: settingsdomain.ErrInvalidNoiseSuppressionDb,
 		},
+		{
+			name:         "audio devices trimmed restored",
+			profile:      validProfile(),
+			volume:       1,
+			inputDevice:  "  mic-1  ",
+			outputDevice: " spk-2 ",
+			wantProfile:  validProfile(),
+		},
+		{
+			name:        "audio input device too long rejected",
+			profile:     validProfile(),
+			volume:      1,
+			inputDevice: strings.Repeat("a", 257),
+			wantErr:     settingsdomain.ErrInvalidAudioDevice,
+		},
+		{
+			name:         "audio output device too long rejected",
+			profile:      validProfile(),
+			volume:       1,
+			outputDevice: strings.Repeat("a", 257),
+			wantErr:      settingsdomain.ErrInvalidAudioDevice,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -567,6 +686,8 @@ func TestRestoreSettings(t *testing.T) {
 				tc.bargeIn,
 				noiseSuppression,
 				noiseSuppressionDb,
+				tc.inputDevice,
+				tc.outputDevice,
 				testNow,
 			)
 			if tc.wantErr != nil {
@@ -585,6 +706,8 @@ func TestRestoreSettings(t *testing.T) {
 			require.Equal(t, tc.bargeIn, s.BargeIn())
 			require.Equal(t, noiseSuppression, s.NoiseSuppression())
 			require.Equal(t, noiseSuppressionDb, s.NoiseSuppressionDb())
+			require.Equal(t, strings.TrimSpace(tc.inputDevice), s.AudioInputDevice())
+			require.Equal(t, strings.TrimSpace(tc.outputDevice), s.AudioOutputDevice())
 			require.True(t, s.UpdatedAt().Equal(testNow))
 			require.Empty(t, s.PullEvents())
 			require.Equal(t, tc.wantProfile, s.DefaultModel())

@@ -21,6 +21,7 @@ const (
 	defaultPlaybackChannels   = 2
 	defaultPhraseQueue        = 4
 	defaultCaptureBuffer      = 8
+	defaultMicLevelInterval   = 100 * time.Millisecond
 	maxPendingUtterances      = 4
 )
 
@@ -34,6 +35,9 @@ type Dependencies struct {
 	VAD           ports.VoiceActivityDetectorFactory
 	AudioInput    ports.AudioInput
 	AudioOutput   ports.AudioOutput
+	// AudioDevices enumerates local audio endpoints; nil makes
+	// ListAudioDevices fail with ports.ErrDeviceUnavailable.
+	AudioDevices ports.AudioDeviceLister
 	// Echo is the optional echo canceller factory; nil bypasses AEC and keeps
 	// the default capture format and frame path.
 	Echo ports.EchoCancellerFactory
@@ -64,6 +68,7 @@ type serviceOptions struct {
 	playbackChannels      int
 	phraseQueueCapacity   int
 	captureBufferCapacity int
+	micLevelInterval      time.Duration
 	initialVolume         float64
 	haveInitialVolume     bool
 }
@@ -132,6 +137,12 @@ func WithInitialVolume(volume float64) Option {
 	}
 }
 
+// WithMicLevelInterval sets the microphone monitor emit interval (100 ms by
+// default, i.e. at most 10 level events per second).
+func WithMicLevelInterval(interval time.Duration) Option {
+	return func(o *serviceOptions) { o.micLevelInterval = interval }
+}
+
 // Concurrency and ownership:
 //   - Immutable after construction: deps, available, cfg, logger, clock, arbiter.
 //   - Command loop (runLoop) owns session mutations and loop-local fields:
@@ -146,10 +157,13 @@ func WithInitialVolume(volume float64) Option {
 //     queue/spill accounting and wake/stop channels coordinate enqueue.
 //   - STT, arbiter, dialogue send/reply streams and playback workers own their
 //     local state and post outcomes back to the command loop.
-//   - statusMu guards status; cmdMu guards the command queue/gate; volumeBits
-//     and reference ring/format/generation are atomics; capture dropped is
-//     atomic. domain.VoiceSession is the state source of truth; other fields
-//     are loop-local control flow or cross-goroutine caches.
+//   - The microphone monitor is loop-owned (monitor state and transitions);
+//     its own-stream reader and level ticker goroutines only read their stream
+//     and publish levels through atomics.
+//   - statusMu guards status; cmdMu guards the command queue/gate; volumeBits,
+//     captureLevelBits and reference ring/format/generation are atomics;
+//     capture dropped is atomic. domain.VoiceSession is the state source of
+//     truth; other fields are loop-local control flow or cross-goroutine caches.
 //
 // Service owns the voice pipeline and delegates capture and event buffering.
 type Service struct {
@@ -159,6 +173,8 @@ type Service struct {
 	logger    *slog.Logger
 	clock     func() time.Time
 	arbiter   ports.InterruptionArbiter
+	// micSink receives ephemeral mic level samples; nil drops them.
+	micSink MicLevelSink
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -178,6 +194,9 @@ type Service struct {
 	status   VoiceStatus
 
 	volumeBits atomic.Uint64
+	// captureLevelBits is the raw normalized level of the latest downmixed
+	// capture frame, read by the monitor ticker while it taps the mic pipeline.
+	captureLevelBits atomic.Uint64
 
 	referenceRing   atomic.Pointer[audio.ReferenceRing]
 	referenceFormat atomic.Pointer[playbackReference]
@@ -197,6 +216,7 @@ type Service struct {
 	bargeInConfig  ports.ArbiterConfig
 	attempt        *captureAttempt
 	turn           *turnState
+	monitor        *micMonitorState
 	stopping       bool
 }
 
@@ -218,6 +238,7 @@ func NewService(ctx context.Context, deps Dependencies, opts ...Option) (*Servic
 		playbackChannels:      defaultPlaybackChannels,
 		phraseQueueCapacity:   defaultPhraseQueue,
 		captureBufferCapacity: defaultCaptureBuffer,
+		micLevelInterval:      defaultMicLevelInterval,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -244,6 +265,9 @@ func NewService(ctx context.Context, deps Dependencies, opts ...Option) (*Servic
 	}
 	if o.captureBufferCapacity <= 0 {
 		return nil, fmt.Errorf("%w: capture buffer capacity must be positive", ErrInvalidOption)
+	}
+	if o.micLevelInterval <= 0 {
+		return nil, fmt.Errorf("%w: mic level interval must be positive", ErrInvalidOption)
 	}
 
 	initialVolume := 1.0
@@ -289,6 +313,9 @@ func NewService(ctx context.Context, deps Dependencies, opts ...Option) (*Servic
 		loopDone:  make(chan struct{}),
 		events:    newEventBuffer(deps.Spool, o.logger, o.sink),
 		session:   session,
+	}
+	if sink, ok := o.sink.(MicLevelSink); ok {
+		s.micSink = sink
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.volumeBits.Store(math.Float64bits(initialVolume))
@@ -346,6 +373,34 @@ func (s *Service) DisableMic(ctx context.Context) error {
 		return nil
 	}
 	return nil
+}
+
+// ListAudioDevices enumerates the local input and output devices. It runs off
+// the command loop and does not require an active session.
+func (s *Service) ListAudioDevices(ctx context.Context) (ports.AudioDevices, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return ports.AudioDevices{}, err
+	}
+	if s.stopStarted.Load() {
+		return ports.AudioDevices{}, ErrStopped
+	}
+	if !s.available {
+		return ports.AudioDevices{}, ErrUnavailable
+	}
+	if s.deps.AudioDevices == nil {
+		return ports.AudioDevices{}, fmt.Errorf(
+			"voice: list audio devices: %w: no device lister",
+			ports.ErrDeviceUnavailable,
+		)
+	}
+	devices, err := s.deps.AudioDevices.ListAudioDevices(ctx)
+	if err != nil {
+		return ports.AudioDevices{}, fmt.Errorf("voice: list audio devices: %w", err)
+	}
+	return devices, nil
 }
 
 // GetVoiceStatus returns a snapshot of the voice state, availability, mic flag
@@ -589,6 +644,9 @@ func (s *Service) stopLoop() {
 	if s.capture != nil {
 		s.capture.close()
 		s.capture = nil
+	}
+	if s.monitor != nil {
+		s.stopMonitor(false)
 	}
 	if s.attempt != nil {
 		s.attempt.cancel()

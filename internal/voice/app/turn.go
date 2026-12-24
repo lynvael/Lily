@@ -927,6 +927,13 @@ func (s *Service) buildSynthesizer(ctx context.Context) (ports.Synthesizer, stri
 	return synth, voice, nil
 }
 
+// isDeviceError reports whether a failed open was caused by the selected device
+// (invalid ID or unavailable hardware) rather than by the requested format or
+// another failure that a default-device retry would not fix.
+func isDeviceError(err error) bool {
+	return errors.Is(err, ports.ErrInvalidDevice) || errors.Is(err, ports.ErrDeviceUnavailable)
+}
+
 func validatePlaybackInfo(info ports.PlaybackInfo) error {
 	if info.SampleRate < audio.MinSampleRate || info.SampleRate > audio.MaxSampleRate {
 		return fmt.Errorf("voice: playback sample rate %d: %w", info.SampleRate, audio.ErrInvalidSampleRate)
@@ -943,14 +950,27 @@ func (s *Service) openPlaybackStream(turn *turnState, pb *playbackRun) (ports.Pl
 	// previous Reference; AEC gets no reference until the next playback stream
 	// opens.
 	ring := s.referenceRing.Load()
+	deviceID, err := s.deps.Preferences.AudioOutputDevice(pb.ctx)
+	if err != nil {
+		s.logger.Warn("voice: read audio output device preference, using default", "error", err)
+		deviceID = ""
+	}
 	request := ports.PlaybackRequest{
 		SampleRate: s.cfg.playbackSampleRate,
 		Channels:   s.cfg.playbackChannels,
+		DeviceID:   deviceID,
 	}
 	if ring != nil {
 		request.Reference = ring
 	}
 	stream, err := s.deps.AudioOutput.OpenPlayback(pb.ctx, request)
+	if err != nil && deviceID != "" && isDeviceError(err) {
+		// A selected output device may vanish between listing and playback:
+		// fall back to the system default once instead of failing the turn.
+		s.logger.Warn("voice: playback device unavailable, falling back to default", "device", deviceID, "error", err)
+		request.DeviceID = ""
+		stream, err = s.deps.AudioOutput.OpenPlayback(pb.ctx, request)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("voice: open playback: %w", err)
 	}

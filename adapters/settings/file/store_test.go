@@ -48,6 +48,8 @@ func sampleSettings(t *testing.T, now time.Time) settingsdomain.Settings {
 		true,
 		true,
 		25,
+		"  mic-1  ",
+		"spk-2",
 		now,
 	)
 	require.NoError(t, err)
@@ -96,6 +98,8 @@ func TestStoreSaveLoadRoundTrip(t *testing.T) {
 	require.True(t, loaded.BargeIn())
 	require.True(t, loaded.NoiseSuppression())
 	require.Equal(t, 25, loaded.NoiseSuppressionDb())
+	require.Equal(t, "mic-1", loaded.AudioInputDevice())
+	require.Equal(t, "spk-2", loaded.AudioOutputDevice())
 	require.True(t, loaded.UpdatedAt().Equal(now))
 
 	// No temp files left behind.
@@ -119,6 +123,8 @@ func TestStoreSaveWritesVoiceFields(t *testing.T) {
 		true,
 		false,
 		0,
+		"",
+		"",
 		now,
 	)
 	require.NoError(t, err)
@@ -137,6 +143,8 @@ func TestStoreSaveWritesVoiceFields(t *testing.T) {
 		"arbiterProfileId",
 		"arbiterSystemPrompt",
 		"arbiterRetortPrompt",
+		"audioInputDevice",
+		"audioOutputDevice",
 	} {
 		_, ok := raw[key]
 		require.True(t, ok, "missing json field %q", key)
@@ -177,6 +185,8 @@ func TestStoreLoadLegacyFileDefaults(t *testing.T) {
 	require.False(t, loaded.BargeIn())
 	require.True(t, loaded.NoiseSuppression())
 	require.Equal(t, 15, loaded.NoiseSuppressionDb())
+	require.Empty(t, loaded.AudioInputDevice())
+	require.Empty(t, loaded.AudioOutputDevice())
 }
 
 func TestStoreLoadLegacyFileZeroVolumeKept(t *testing.T) {
@@ -249,6 +259,8 @@ func TestStoreSaveOverwrites(t *testing.T) {
 		false,
 		true,
 		15,
+		"",
+		"",
 		now.Add(time.Hour),
 	)
 	require.NoError(t, err)

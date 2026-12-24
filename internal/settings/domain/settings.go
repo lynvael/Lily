@@ -17,6 +17,7 @@ import (
 const (
 	maxTTSVoiceLength     = 100
 	maxArbiterPromptChars = 8000
+	maxAudioDeviceLength  = 256
 	defaultVolume         = 1.0
 	defaultNoiseSuppDb    = 15
 	minNoiseSuppDb        = 0
@@ -36,6 +37,8 @@ const (
 	FieldBargeIn             = "bargeIn"
 	FieldNoiseSuppression    = "noiseSuppression"
 	FieldNoiseSuppressionDb  = "noiseSuppressionDb"
+	FieldAudioInputDevice    = "audioInputDevice"
+	FieldAudioOutputDevice   = "audioOutputDevice"
 )
 
 // Event is a settings domain fact.
@@ -64,13 +67,16 @@ type Settings struct {
 	bargeIn             bool
 	noiseSuppression    bool
 	noiseSuppressionDb  int
+	audioInputDevice    string
+	audioOutputDevice   string
 	updatedAt           time.Time
 	events              []Event
 }
 
 // NewSettings creates empty settings: no model profile, no audio profiles,
 // default generation params, full playback volume, default voice, barge-in
-// disabled and noise suppression enabled at 15 dB.
+// disabled, noise suppression enabled at 15 dB and the system default audio
+// devices.
 func NewSettings(now time.Time) Settings {
 	return Settings{
 		defaultModel:       convdomain.ModelProfile{Params: convdomain.DefaultGenerationParams()},
@@ -94,6 +100,8 @@ func RestoreSettings(
 	bargeIn bool,
 	noiseSuppression bool,
 	noiseSuppressionDb int,
+	audioInputDevice string,
+	audioOutputDevice string,
 	updatedAt time.Time,
 ) (Settings, error) {
 	if defaultModel.LLMProfile != "" {
@@ -123,6 +131,14 @@ func RestoreSettings(
 	if err := validateNoiseSuppressionDb(noiseSuppressionDb); err != nil {
 		return Settings{}, fmt.Errorf("settings: restore: %w", err)
 	}
+	inputDevice, err := normalizeAudioDevice(audioInputDevice)
+	if err != nil {
+		return Settings{}, fmt.Errorf("settings: restore: %w", err)
+	}
+	outputDevice, err := normalizeAudioDevice(audioOutputDevice)
+	if err != nil {
+		return Settings{}, fmt.Errorf("settings: restore: %w", err)
+	}
 	return Settings{
 		defaultModel:        defaultModel,
 		sttProfile:          stt,
@@ -135,6 +151,8 @@ func RestoreSettings(
 		bargeIn:             bargeIn,
 		noiseSuppression:    noiseSuppression,
 		noiseSuppressionDb:  noiseSuppressionDb,
+		audioInputDevice:    inputDevice,
+		audioOutputDevice:   outputDevice,
 		updatedAt:           updatedAt,
 	}, nil
 }
@@ -150,6 +168,8 @@ func (s *Settings) TTSVoice() string                      { return s.ttsVoice }
 func (s *Settings) BargeIn() bool                         { return s.bargeIn }
 func (s *Settings) NoiseSuppression() bool                { return s.noiseSuppression }
 func (s *Settings) NoiseSuppressionDb() int               { return s.noiseSuppressionDb }
+func (s *Settings) AudioInputDevice() string              { return s.audioInputDevice }
+func (s *Settings) AudioOutputDevice() string             { return s.audioOutputDevice }
 func (s *Settings) UpdatedAt() time.Time                  { return s.updatedAt }
 
 // UpdateDefaultModel validates and replaces the default model profile.
@@ -255,6 +275,30 @@ func (s *Settings) UpdateNoiseSuppressionDb(db int, now time.Time) error {
 	return nil
 }
 
+// SelectAudioInputDevice stores the trimmed opaque capture device ID; empty
+// selects the system default.
+func (s *Settings) SelectAudioInputDevice(id string, now time.Time) error {
+	normalized, err := normalizeAudioDevice(id)
+	if err != nil {
+		return fmt.Errorf("settings: select audio input device: %w", err)
+	}
+	s.audioInputDevice = normalized
+	s.touch(FieldAudioInputDevice, now)
+	return nil
+}
+
+// SelectAudioOutputDevice stores the trimmed opaque playback device ID; empty
+// selects the system default.
+func (s *Settings) SelectAudioOutputDevice(id string, now time.Time) error {
+	normalized, err := normalizeAudioDevice(id)
+	if err != nil {
+		return fmt.Errorf("settings: select audio output device: %w", err)
+	}
+	s.audioOutputDevice = normalized
+	s.touch(FieldAudioOutputDevice, now)
+	return nil
+}
+
 // PullEvents returns accumulated events and clears them.
 func (s *Settings) PullEvents() []Event {
 	if len(s.events) == 0 {
@@ -311,6 +355,16 @@ func normalizeTTSVoice(voice string) (string, error) {
 	trimmed := strings.TrimSpace(voice)
 	if utf8.RuneCountInString(trimmed) > maxTTSVoiceLength {
 		return "", fmt.Errorf("%w: longer than %d characters", ErrInvalidTTSVoice, maxTTSVoiceLength)
+	}
+	return trimmed, nil
+}
+
+// normalizeAudioDevice trims an opaque device ID; the domain does not parse or
+// validate its format.
+func normalizeAudioDevice(id string) (string, error) {
+	trimmed := strings.TrimSpace(id)
+	if utf8.RuneCountInString(trimmed) > maxAudioDeviceLength {
+		return "", fmt.Errorf("%w: longer than %d characters", ErrInvalidAudioDevice, maxAudioDeviceLength)
 	}
 	return trimmed, nil
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/lynvael/Lily/internal/ui"
 	voiceapp "github.com/lynvael/Lily/internal/voice/app"
 	"github.com/lynvael/Lily/internal/voice/domain"
+	voiceports "github.com/lynvael/Lily/internal/voice/ports"
 )
 
 type fakeVoiceBackend struct {
@@ -21,6 +22,14 @@ type fakeVoiceBackend struct {
 	disableCalls int
 	volume       float64
 	volumeCalls  int
+	devices      voiceports.AudioDevices
+	devicesErr   error
+	devicesCalls int
+	monitorID    string
+	startErr     error
+	startCalls   int
+	stopErr      error
+	stopCalls    int
 }
 
 func (f *fakeVoiceBackend) EnableMic(_ context.Context, conversationID string) error {
@@ -41,6 +50,146 @@ func (f *fakeVoiceBackend) GetVoiceStatus() voiceapp.VoiceStatus {
 func (f *fakeVoiceBackend) SetVolume(volume float64) {
 	f.volumeCalls++
 	f.volume = volume
+}
+
+func (f *fakeVoiceBackend) ListAudioDevices(context.Context) (voiceports.AudioDevices, error) {
+	f.devicesCalls++
+	return f.devices, f.devicesErr
+}
+
+func (f *fakeVoiceBackend) StartMicMonitor(_ context.Context, deviceID string) error {
+	f.startCalls++
+	f.monitorID = deviceID
+	return f.startErr
+}
+
+func (f *fakeVoiceBackend) StopMicMonitor(context.Context) error {
+	f.stopCalls++
+	return f.stopErr
+}
+
+func TestVoiceServiceGetAudioDevices(t *testing.T) {
+	tests := []struct {
+		name     string
+		status   voiceapp.VoiceStatus
+		devices  voiceports.AudioDevices
+		listErr  error
+		want     ui.AudioDevices
+		wantErr  string
+		wantCall int
+	}{
+		{
+			name:     "unavailable returns empty lists without listing",
+			status:   voiceapp.VoiceStatus{Available: false},
+			want:     ui.AudioDevices{Available: false, Inputs: []ui.AudioDevice{}, Outputs: []ui.AudioDevice{}},
+			wantCall: 0,
+		},
+		{
+			name:   "available maps devices",
+			status: voiceapp.VoiceStatus{Available: true},
+			devices: voiceports.AudioDevices{
+				Inputs: []voiceports.AudioDevice{
+					{ID: "mic-1", Name: "USB Mic", IsDefault: true},
+					{ID: "mic-2", Name: "Headset"},
+				},
+				Outputs: []voiceports.AudioDevice{{ID: "spk-1", Name: "Speakers", IsDefault: true}},
+			},
+			want: ui.AudioDevices{
+				Available: true,
+				Inputs: []ui.AudioDevice{
+					{ID: "mic-1", Name: "USB Mic", IsDefault: true},
+					{ID: "mic-2", Name: "Headset", IsDefault: false},
+				},
+				Outputs: []ui.AudioDevice{{ID: "spk-1", Name: "Speakers", IsDefault: true}},
+			},
+			wantCall: 1,
+		},
+		{
+			name:     "available with no devices returns non-nil empty slices",
+			status:   voiceapp.VoiceStatus{Available: true},
+			want:     ui.AudioDevices{Available: true, Inputs: []ui.AudioDevice{}, Outputs: []ui.AudioDevice{}},
+			wantCall: 1,
+		},
+		{
+			name:     "listing error is reported",
+			status:   voiceapp.VoiceStatus{Available: true},
+			listErr:  voiceports.ErrDeviceUnavailable,
+			want:     ui.AudioDevices{Inputs: []ui.AudioDevice{}, Outputs: []ui.AudioDevice{}},
+			wantErr:  "ui: list audio devices: voice: audio device unavailable",
+			wantCall: 1,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &fakeVoiceBackend{status: tc.status, devices: tc.devices, devicesErr: tc.listErr}
+			svc := ui.NewVoiceService(backend)
+
+			got, err := svc.GetAudioDevices()
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.NotNil(t, got.Inputs)
+				require.NotNil(t, got.Outputs)
+				require.Equal(t, tc.wantCall, backend.devicesCalls)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+			require.Equal(t, tc.wantCall, backend.devicesCalls)
+			require.NotNil(t, got.Inputs)
+			require.NotNil(t, got.Outputs)
+
+			payload, jsonErr := json.Marshal(got)
+			require.NoError(t, jsonErr)
+			require.Contains(t, string(payload), `"inputs":`)
+			require.Contains(t, string(payload), `"outputs":`)
+		})
+	}
+}
+
+func TestVoiceServiceMicMonitor(t *testing.T) {
+	tests := []struct {
+		name      string
+		startErr  error
+		stopErr   error
+		wantStart string
+		wantStop  string
+	}{
+		{name: "start and stop"},
+		{name: "superseded start is ignored", startErr: voiceapp.ErrMonitorSuperseded},
+		{
+			name:      "start error",
+			startErr:  voiceapp.ErrUnavailable,
+			wantStart: "ui: start mic monitor: voice: audio pipeline unavailable",
+		},
+		{
+			name:     "stop error",
+			stopErr:  voiceapp.ErrStopped,
+			wantStop: "ui: stop mic monitor: voice: service stopped",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &fakeVoiceBackend{startErr: tc.startErr, stopErr: tc.stopErr}
+			svc := ui.NewVoiceService(backend)
+
+			err := svc.StartMicMonitor("mic-1")
+			if tc.wantStart != "" {
+				require.ErrorContains(t, err, tc.wantStart)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, 1, backend.startCalls)
+			require.Equal(t, "mic-1", backend.monitorID)
+
+			stopErr := svc.StopMicMonitor()
+			if tc.wantStop != "" {
+				require.ErrorContains(t, stopErr, tc.wantStop)
+			} else {
+				require.NoError(t, stopErr)
+			}
+			require.Equal(t, 1, backend.stopCalls)
+		})
+	}
 }
 
 func TestVoiceServiceEnableMic(t *testing.T) {
@@ -368,6 +517,34 @@ func TestVoiceEventSinkEvents(t *testing.T) {
 			},
 			json: `{"conversationId":"conv_1","messageId":"msg_1"}`,
 		},
+		{
+			name: "voice mic level",
+			emit: func(sink *ui.VoiceEventSink) {
+				sink.VoiceMicLevel(voiceapp.VoiceMicLevelEvent{Level: 0.42})
+			},
+			event: ui.EventVoiceMicLevel,
+			check: func(t *testing.T, data any) {
+				payload, ok := data.(ui.VoiceMicLevelPayload)
+				require.True(t, ok)
+				require.Equal(t, 0.42, payload.Level)
+				require.Empty(t, payload.Error)
+			},
+			json: `{"level":0.42}`,
+		},
+		{
+			name: "voice mic level error",
+			emit: func(sink *ui.VoiceEventSink) {
+				sink.VoiceMicLevel(voiceapp.VoiceMicLevelEvent{Error: "microphone is unavailable: unplugged"})
+			},
+			event: ui.EventVoiceMicLevel,
+			check: func(t *testing.T, data any) {
+				payload, ok := data.(ui.VoiceMicLevelPayload)
+				require.True(t, ok)
+				require.Zero(t, payload.Level)
+				require.Equal(t, "microphone is unavailable: unplugged", payload.Error)
+			},
+			json: `{"level":0,"error":"microphone is unavailable: unplugged"}`,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -398,5 +575,6 @@ func TestVoiceEventSinkNilEmitter(t *testing.T) {
 		sink.VoiceReplyDone(voiceapp.VoiceReplyDoneEvent{ConversationID: "conv_1"})
 		sink.VoiceReplyFailed(voiceapp.VoiceReplyFailedEvent{ConversationID: "conv_1"})
 		sink.VoiceReplyCancelled(voiceapp.VoiceReplyCancelledEvent{ConversationID: "conv_1"})
+		sink.VoiceMicLevel(voiceapp.VoiceMicLevelEvent{Level: 0.1})
 	})
 }

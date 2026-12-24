@@ -52,6 +52,8 @@ type settingsDTO struct {
 	BargeIn             bool            `json:"bargeIn"`
 	NoiseSuppression    *bool           `json:"noiseSuppression"`
 	NoiseSuppressionDb  *int            `json:"noiseSuppressionDb"`
+	AudioInputDevice    string          `json:"audioInputDevice"`
+	AudioOutputDevice   string          `json:"audioOutputDevice"`
 	UpdatedAt           int64           `json:"updatedAt"`
 }
 
@@ -116,6 +118,8 @@ func (s *Store) Load(_ context.Context) (settingsdomain.Settings, error) {
 		dto.BargeIn,
 		noiseSuppression,
 		noiseSuppressionDb,
+		dto.AudioInputDevice,
+		dto.AudioOutputDevice,
 		updatedAt,
 	)
 	if err != nil {
@@ -145,6 +149,8 @@ func (s *Store) Save(_ context.Context, settings settingsdomain.Settings) error 
 		BargeIn:             settings.BargeIn(),
 		NoiseSuppression:    &noiseSuppression,
 		NoiseSuppressionDb:  &noiseSuppressionDb,
+		AudioInputDevice:    settings.AudioInputDevice(),
+		AudioOutputDevice:   settings.AudioOutputDevice(),
 		UpdatedAt:           settings.UpdatedAt().UnixMilli(),
 	}
 	data, err := json.MarshalIndent(dto, "", "  ")

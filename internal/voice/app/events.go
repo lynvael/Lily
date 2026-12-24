@@ -58,6 +58,14 @@ type VoiceReplyCancelledEvent struct {
 	MessageID      string `json:"messageId"`
 }
 
+// VoiceMicLevelEvent is an ephemeral microphone level sample: normalized level
+// in [0,1] and an optional error message. Level events never enter the event
+// buffer, spool or replay queue.
+type VoiceMicLevelEvent struct {
+	Level float64 `json:"level"`
+	Error string  `json:"error,omitempty"`
+}
+
 // EventSink receives presentation events for the UI. Implementations must not
 // call back into Service synchronously.
 type EventSink interface {
@@ -69,4 +77,12 @@ type EventSink interface {
 	VoiceReplyDone(event VoiceReplyDoneEvent)
 	VoiceReplyFailed(event VoiceReplyFailedEvent)
 	VoiceReplyCancelled(event VoiceReplyCancelledEvent)
+}
+
+// MicLevelSink receives ephemeral microphone level samples out of band (at the
+// monitor tick rate, never buffered or spooled). Implementations may be called
+// concurrently from the monitor ticker and the command loop and must be safe
+// for concurrent calls; they must not call back into Service synchronously.
+type MicLevelSink interface {
+	VoiceMicLevel(event VoiceMicLevelEvent)
 }

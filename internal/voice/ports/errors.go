@@ -13,6 +13,8 @@ var (
 	ErrContextLengthExceeded = errors.New("voice: context length exceeded")
 	ErrNoActiveProfile       = errors.New("voice: no active audio profile")
 	ErrDialogueNotFound      = errors.New("voice: dialogue not found")
+	ErrInvalidDevice         = errors.New("voice: invalid audio device")
+	ErrDeviceUnavailable     = errors.New("voice: audio device unavailable")
 
 	ErrInvalidDecisionResponse = errors.New("voice: invalid decision response")
 	ErrDecisionRefused         = errors.New("voice: decision refused")

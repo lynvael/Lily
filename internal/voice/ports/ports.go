@@ -97,15 +97,37 @@ type ActiveAudioProfiles interface {
 	ActiveTTSProfile(ctx context.Context) (engines.ProfileID, error)
 }
 
+// AudioDevice is one local audio endpoint reported by AudioDeviceLister. ID is
+// an opaque adapter-defined identifier; empty means the system default.
+type AudioDevice struct {
+	ID        string
+	Name      string
+	IsDefault bool
+}
+
+// AudioDevices lists the available input (capture) and output (playback)
+// devices.
+type AudioDevices struct {
+	Inputs  []AudioDevice
+	Outputs []AudioDevice
+}
+
+// AudioDeviceLister enumerates local audio devices.
+type AudioDeviceLister interface {
+	ListAudioDevices(ctx context.Context) (AudioDevices, error)
+}
+
 // AudioPreferences exposes the voice-related settings without importing
-// settings: barge-in toggle, startup playback volume, TTS voice and the
-// arbiter snapshot read at barge-in start.
+// settings: barge-in toggle, startup playback volume, TTS voice, the selected
+// input/output devices and the arbiter snapshot read at barge-in start.
 type AudioPreferences interface {
 	BargeInEnabled(ctx context.Context) (bool, error)
 	PlaybackVolume(ctx context.Context) (float64, error)
 	TTSVoice(ctx context.Context) (string, error)
 	ArbiterConfig(ctx context.Context) (ArbiterConfig, error)
 	NoiseSuppression(ctx context.Context) (NoiseSuppression, error)
+	AudioInputDevice(ctx context.Context) (string, error)
+	AudioOutputDevice(ctx context.Context) (string, error)
 }
 
 type VoiceActivityDetector interface {
@@ -208,8 +230,9 @@ type InterruptionArbiter interface {
 }
 
 type CaptureRequest struct {
-	SampleRate int // desired rate (e.g. the device's native one); 0 = 16000
-	Channels   int // desired channel count; 1 = mono
+	SampleRate int    // desired rate (e.g. the device's native one); 0 = 16000
+	Channels   int    // desired channel count; 1 = mono
+	DeviceID   string // adapter device ID; "" = system default
 }
 
 type CaptureInfo struct {
@@ -249,6 +272,8 @@ type AudioInput interface {
 type PlaybackRequest struct {
 	SampleRate int
 	Channels   int
+	// DeviceID is the adapter device ID; "" = system default.
+	DeviceID string
 	// Reference, when non-nil, receives the post-volume interleaved samples
 	// actually sent to the device (echo reference tap).
 	Reference RenderReference

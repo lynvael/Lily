@@ -204,6 +204,8 @@ func cleanupMissingReferences(
 		current.BargeIn(),
 		current.NoiseSuppression(),
 		current.NoiseSuppressionDb(),
+		current.AudioInputDevice(),
+		current.AudioOutputDevice(),
 		current.UpdatedAt(),
 	)
 	if err != nil {
@@ -346,6 +348,22 @@ func (s *Service) UpdateNoiseSuppression(ctx context.Context, enabled bool) erro
 func (s *Service) UpdateNoiseSuppressionDb(ctx context.Context, db int) error {
 	return s.updateVoiceSetting(ctx, "noise suppression db", func(settings *domain.Settings, now time.Time) error {
 		return settings.UpdateNoiseSuppressionDb(db, now)
+	})
+}
+
+// UpdateAudioInputDevice sets and persists the capture device ID (empty =
+// system default).
+func (s *Service) UpdateAudioInputDevice(ctx context.Context, id string) error {
+	return s.updateVoiceSetting(ctx, "audio input device", func(settings *domain.Settings, now time.Time) error {
+		return settings.SelectAudioInputDevice(id, now)
+	})
+}
+
+// UpdateAudioOutputDevice sets and persists the playback device ID (empty =
+// system default).
+func (s *Service) UpdateAudioOutputDevice(ctx context.Context, id string) error {
+	return s.updateVoiceSetting(ctx, "audio output device", func(settings *domain.Settings, now time.Time) error {
+		return settings.SelectAudioOutputDevice(id, now)
 	})
 }
 
