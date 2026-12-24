@@ -18,19 +18,27 @@
 import type {
   AudioDevices,
   Backend,
+  ContextOccupancy,
   Conversation,
   ConversationCreatedEvent,
   ConversationSummary,
+  CostSummary,
+  DialogueUsage,
   EngineDescriptor,
   EngineProfile,
   GenerationParams,
   Message,
+  MessageStats,
+  ModelRef,
+  OverallUsage,
   ParamSpec,
   ProfileInput,
+  ProfileUsage,
   ProfilesSnapshot,
   ReplyEventDTO,
   SecretStatus,
   Settings,
+  TokenStats,
   UpdateDefaultModelArgs,
   VoiceInterruptionEvent,
   VoiceMicLevelEvent,
@@ -94,6 +102,530 @@ const VOICE_CAPTURE_MS = 1100;
 const VOICE_TRANSCRIBE_MS = 900;
 const VOICE_THINK_MS = 1100;
 const VOICE_SPEAK_MS = 1800;
+
+const MOCK_CONTEXT_WINDOW = 128000;
+const MOCK_MODEL = "gpt-4o-mini";
+const MOCK_LLM_PROFILE = "openai-main";
+
+function tokenStats(prompt: number, completion: number, extra?: Partial<TokenStats>): TokenStats {
+  return {
+    prompt,
+    completion,
+    total: prompt + completion,
+    cachedPrompt: 0,
+    cacheWrite: 0,
+    reasoning: 0,
+    ...extra,
+  };
+}
+
+function zeroTokenStats(): TokenStats {
+  return tokenStats(0, 0);
+}
+
+/** Normal canned reply: priced LLM usage, cache read, measured speed/time. */
+function mockNormalStats(): MessageStats {
+  const tokens = tokenStats(1200, 512, { cachedPrompt: 384 });
+  return {
+    model: MOCK_MODEL,
+    profileId: MOCK_LLM_PROFILE,
+    tokens,
+    costMicros: 4200,
+    costBreakdown: { inputMicros: 2700, outputMicros: 1200, cachedMicros: 300 },
+    ttftMs: 320,
+    modelMs: 12420,
+    toolMs: 0,
+    decodeMs: 12100,
+    wallMs: 13200,
+    decodeTokensPerSecond: 42.3,
+    contextWindow: MOCK_CONTEXT_WINDOW,
+    contextTokens: tokens.total,
+    steps: [{ kind: "model", durationMs: 12420, ttftMs: 320, tokens }],
+    toolCalls: [],
+  };
+}
+
+/** `/fail`: model call failed before reporting usage — partial time only. */
+function mockFailStats(): MessageStats {
+  return {
+    model: MOCK_MODEL,
+    profileId: MOCK_LLM_PROFILE,
+    modelMs: 400,
+    toolMs: 0,
+    decodeMs: 0,
+    wallMs: 400,
+    contextWindow: MOCK_CONTEXT_WINDOW,
+    steps: [{ kind: "model", failed: true, durationMs: 400 }],
+    toolCalls: [],
+  };
+}
+
+/** `/slow` (and `/new`): two model rounds with one failed tool step in between. */
+function mockToolStats(): MessageStats {
+  const firstTokens = tokenStats(1200, 180);
+  const secondTokens = tokenStats(1500, 460, { cachedPrompt: 512, reasoning: 128 });
+  return {
+    model: MOCK_MODEL,
+    profileId: MOCK_LLM_PROFILE,
+    tokens: tokenStats(2700, 640, {
+      cachedPrompt: 512,
+      reasoning: 128,
+    }),
+    costMicros: 7890,
+    costBreakdown: { inputMicros: 4100, cachedMicros: 640, outputMicros: 3150 },
+    ttftMs: 400,
+    modelMs: 15600,
+    toolMs: 120,
+    decodeMs: 14850,
+    wallMs: 16000,
+    decodeTokensPerSecond: 43.1,
+    contextWindow: MOCK_CONTEXT_WINDOW,
+    contextTokens: secondTokens.total,
+    steps: [
+      { kind: "model", durationMs: 8600, ttftMs: 400, tokens: firstTokens },
+      { kind: "tool", tool: "create_conversation", failed: true, durationMs: 120 },
+      { kind: "model", durationMs: 7000, ttftMs: 350, tokens: secondTokens },
+    ],
+    toolCalls: [{ name: "create_conversation", count: 1, failed: 1, totalMs: 120 }],
+  };
+}
+
+/** `/tags`: priced LLM usage with cache write and reasoning tokens. */
+function mockTagsStats(): MessageStats {
+  const tokens = tokenStats(3400, 820, {
+    cachedPrompt: 1024,
+    cacheWrite: 256,
+    reasoning: 192,
+  });
+  return {
+    model: MOCK_MODEL,
+    profileId: MOCK_LLM_PROFILE,
+    tokens,
+    costMicros: 8910,
+    costBreakdown: {
+      inputMicros: 3200,
+      outputMicros: 5050,
+      cachedMicros: 450,
+      cacheWriteMicros: 210,
+    },
+    ttftMs: 480,
+    modelMs: 20980,
+    toolMs: 0,
+    decodeMs: 20500,
+    wallMs: 22100,
+    decodeTokensPerSecond: 40.0,
+    contextWindow: MOCK_CONTEXT_WINDOW,
+    contextTokens: tokens.total,
+    steps: [{ kind: "model", durationMs: 20980, ttftMs: 480, tokens }],
+    toolCalls: [],
+  };
+}
+
+/** Cancelled mid-stream: measured time, no provider usage. */
+function mockCancelledStats(): MessageStats {
+  return {
+    model: MOCK_MODEL,
+    profileId: MOCK_LLM_PROFILE,
+    ttftMs: 250,
+    modelMs: 350,
+    toolMs: 0,
+    decodeMs: 0,
+    wallMs: 420,
+    contextWindow: MOCK_CONTEXT_WINDOW,
+    steps: [{ kind: "model", failed: true, durationMs: 350, ttftMs: 250 }],
+    toolCalls: [],
+  };
+}
+
+// In-memory metering ledger mirroring Go's usage aggregation. Records are
+// appended when mock replies finish and when simulated voice calls run.
+type MockUsageKind = "llm" | "tool" | "decision" | "stt" | "tts";
+type MockUsageOutcome = "ok" | "failed" | "cancelled";
+
+interface MockUsageRecord {
+  kind: MockUsageKind;
+  profileId: string;
+  model: string;
+  outcome: MockUsageOutcome;
+  durationMs: number;
+  ttftMs?: number;
+  tokens: TokenStats;
+  tokensKnown: boolean;
+  audioInMs: number;
+  charsIn: number;
+  audioOutMs: number;
+  costMicros?: number;
+}
+
+function addTokenStats(target: TokenStats, source: TokenStats): void {
+  target.prompt += source.prompt;
+  target.completion += source.completion;
+  target.cachedPrompt += source.cachedPrompt;
+  target.cacheWrite += source.cacheWrite;
+  target.reasoning += source.reasoning;
+}
+
+function compareModelRefs(left: ModelRef, right: ModelRef): number {
+  const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  return (
+    compare(left.kind, right.kind) ||
+    compare(left.profileId, right.profileId) ||
+    compare(left.model, right.model)
+  );
+}
+
+function usageRecordsFromMessageStats(
+  stats: MessageStats,
+  messageOutcome: MockUsageOutcome,
+): MockUsageRecord[] {
+  const records: MockUsageRecord[] = [];
+  const modelSteps = stats.steps.filter((step) => step.kind === "model");
+  modelSteps.forEach((step, index) => {
+    const outcome: MockUsageOutcome =
+      messageOutcome !== "ok" ? messageOutcome : step.failed ? "failed" : "ok";
+    records.push({
+      kind: "llm",
+      profileId: stats.profileId,
+      model: stats.model,
+      outcome,
+      durationMs: step.durationMs,
+      ...(step.ttftMs !== undefined ? { ttftMs: step.ttftMs } : {}),
+      tokens: step.tokens ? { ...step.tokens } : zeroTokenStats(),
+      tokensKnown: step.tokens !== undefined,
+      audioInMs: 0,
+      charsIn: 0,
+      audioOutMs: 0,
+      ...(stats.costMicros !== undefined
+        ? { costMicros: index === 0 ? stats.costMicros : 0 }
+        : {}),
+    });
+  });
+  for (const step of stats.steps) {
+    if (step.kind !== "tool") {
+      continue;
+    }
+    records.push({
+      kind: "tool",
+      profileId: "",
+      model: "",
+      outcome: step.failed ? "failed" : "ok",
+      durationMs: step.durationMs,
+      tokens: zeroTokenStats(),
+      tokensKnown: false,
+      audioInMs: 0,
+      charsIn: 0,
+      audioOutMs: 0,
+    });
+  }
+  return records;
+}
+
+function summarizeMockUsage(records: MockUsageRecord[]): DialogueUsage {
+  interface CostAccum {
+    priced: number;
+    unpriced: number;
+    total: number;
+  }
+  interface ProfileAccum {
+    ref: ModelRef;
+    calls: number;
+    failed: number;
+    cancelled: number;
+    tokens: TokenStats;
+    tokensKnown: boolean;
+    ttftSum: number;
+    ttftCount: number;
+    decodeTokens: number;
+    decodeMs: number;
+    timeMs: number;
+    audioInMs: number;
+    charsIn: number;
+    audioOutMs: number;
+    cost: CostAccum;
+  }
+
+  const addCost = (record: MockUsageRecord, target: CostAccum): void => {
+    if (record.kind === "tool") {
+      return;
+    }
+    if (record.costMicros !== undefined) {
+      target.priced += 1;
+      target.total += record.costMicros;
+    } else {
+      target.unpriced += 1;
+    }
+  };
+  const costSummary = (accum: CostAccum): CostSummary => ({
+    pricedCalls: accum.priced,
+    unpricedCalls: accum.unpriced,
+    ...(accum.priced > 0 ? { costMicros: accum.total } : {}),
+  });
+  const addDecode = (
+    accum: { tokens: number; decodeMs: number },
+    record: MockUsageRecord,
+  ): void => {
+    if (!record.tokensKnown || record.tokens.completion <= 0 || record.ttftMs === undefined) {
+      return;
+    }
+    const decodeMs = record.durationMs - record.ttftMs;
+    if (decodeMs <= 0) {
+      return;
+    }
+    accum.tokens += record.tokens.completion;
+    accum.decodeMs += decodeMs;
+  };
+  const rateOf = (accum: { tokens: number; decodeMs: number }): number | undefined =>
+    accum.tokens > 0 && accum.decodeMs > 0 ? (accum.tokens * 1000) / accum.decodeMs : undefined;
+  const avgOf = (sum: number, count: number): number | undefined =>
+    count > 0 ? sum / count : undefined;
+
+  const models = new Map<string, ModelRef>();
+  const profiles = new Map<string, ProfileAccum>();
+  const keyOf = (ref: ModelRef): string => JSON.stringify([ref.kind, ref.profileId, ref.model]);
+
+  const overallCost: CostAccum = { priced: 0, unpriced: 0, total: 0 };
+  const llmTokens = zeroTokenStats();
+  let llmTokensKnown = false;
+  let llmCalls = 0;
+  let llmMs = 0;
+  const decisionTokens = zeroTokenStats();
+  let decisionTokensKnown = false;
+  let decisionCalls = 0;
+  let decisionMs = 0;
+  let toolCalls = 0;
+  let toolFailed = 0;
+  let toolMs = 0;
+  let sttRequests = 0;
+  let sttFailed = 0;
+  let sttMs = 0;
+  let audioInMs = 0;
+  let ttsPhrases = 0;
+  let ttsFailed = 0;
+  let ttsMs = 0;
+  let charsIn = 0;
+  let audioOutMs = 0;
+  let failedCalls = 0;
+  let cancelledCalls = 0;
+  let llmTtftSum = 0;
+  let llmTtftCount = 0;
+  let ttsTtftSum = 0;
+  let ttsTtftCount = 0;
+  const llmDecode = { tokens: 0, decodeMs: 0 };
+
+  for (const record of records) {
+    if (record.outcome === "failed") {
+      failedCalls += 1;
+    }
+    if (record.outcome === "cancelled") {
+      cancelledCalls += 1;
+    }
+    addCost(record, overallCost);
+
+    const ref: ModelRef = {
+      kind: record.kind,
+      profileId: record.profileId,
+      model: record.model,
+    };
+    if (record.kind !== "tool") {
+      models.set(keyOf(ref), ref);
+    }
+
+    switch (record.kind) {
+      case "llm":
+        llmCalls += 1;
+        llmMs += record.durationMs;
+        if (record.tokensKnown) {
+          addTokenStats(llmTokens, record.tokens);
+          llmTokensKnown = true;
+        }
+        if (record.ttftMs !== undefined) {
+          llmTtftSum += record.ttftMs;
+          llmTtftCount += 1;
+        }
+        addDecode(llmDecode, record);
+        break;
+      case "decision":
+        decisionCalls += 1;
+        decisionMs += record.durationMs;
+        if (record.tokensKnown) {
+          addTokenStats(decisionTokens, record.tokens);
+          decisionTokensKnown = true;
+        }
+        break;
+      case "tool":
+        toolCalls += 1;
+        toolMs += record.durationMs;
+        if (record.outcome === "failed") {
+          toolFailed += 1;
+        }
+        break;
+      case "stt":
+        sttRequests += 1;
+        sttMs += record.durationMs;
+        audioInMs += record.audioInMs;
+        if (record.outcome === "failed") {
+          sttFailed += 1;
+        }
+        break;
+      case "tts":
+        ttsPhrases += 1;
+        charsIn += record.charsIn;
+        audioOutMs += record.audioOutMs;
+        if (record.ttftMs !== undefined) {
+          ttsMs += record.ttftMs;
+          ttsTtftSum += record.ttftMs;
+          ttsTtftCount += 1;
+        }
+        if (record.outcome === "failed") {
+          ttsFailed += 1;
+        }
+        break;
+    }
+
+    if (record.kind === "tool") {
+      continue;
+    }
+
+    const key = keyOf(ref);
+    let accum = profiles.get(key);
+    if (!accum) {
+      accum = {
+        ref,
+        calls: 0,
+        failed: 0,
+        cancelled: 0,
+        tokens: zeroTokenStats(),
+        tokensKnown: false,
+        ttftSum: 0,
+        ttftCount: 0,
+        decodeTokens: 0,
+        decodeMs: 0,
+        timeMs: 0,
+        audioInMs: 0,
+        charsIn: 0,
+        audioOutMs: 0,
+        cost: { priced: 0, unpriced: 0, total: 0 },
+      };
+      profiles.set(key, accum);
+    }
+    accum.calls += 1;
+    if (record.outcome === "failed") {
+      accum.failed += 1;
+    }
+    if (record.outcome === "cancelled") {
+      accum.cancelled += 1;
+    }
+    accum.timeMs += record.durationMs;
+    addCost(record, accum.cost);
+    if (record.tokensKnown) {
+      addTokenStats(accum.tokens, record.tokens);
+      accum.tokensKnown = true;
+    }
+    if (record.ttftMs !== undefined) {
+      accum.ttftSum += record.ttftMs;
+      accum.ttftCount += 1;
+    }
+    const decode = { tokens: accum.decodeTokens, decodeMs: accum.decodeMs };
+    addDecode(decode, record);
+    accum.decodeTokens = decode.tokens;
+    accum.decodeMs = decode.decodeMs;
+    if (record.kind === "stt") {
+      accum.audioInMs += record.audioInMs;
+    }
+    if (record.kind === "tts") {
+      accum.charsIn += record.charsIn;
+      accum.audioOutMs += record.audioOutMs;
+    }
+  }
+
+  llmTokens.total = llmTokens.prompt + llmTokens.completion;
+  decisionTokens.total = decisionTokens.prompt + decisionTokens.completion;
+
+  const decodeRate = rateOf(llmDecode);
+  const avgLlmTtft = avgOf(llmTtftSum, llmTtftCount);
+  const avgTtsTtft = avgOf(ttsTtftSum, ttsTtftCount);
+
+  const overall: OverallUsage = {
+    models: [...models.values()].sort(compareModelRefs),
+    llmTokens,
+    llmTokensKnown,
+    llmCalls,
+    ...(decodeRate !== undefined ? { decodeTokensPerSecond: decodeRate } : {}),
+    ...(avgLlmTtft !== undefined ? { avgTtftMs: avgLlmTtft } : {}),
+    llmMs,
+    decisionCalls,
+    decisionTokens,
+    decisionTokensKnown,
+    decisionMs,
+    toolCalls,
+    toolFailed,
+    toolMs,
+    sttRequests,
+    sttFailed,
+    sttMs,
+    audioInMs,
+    ttsPhrases,
+    ttsFailed,
+    ttsMs,
+    charsIn,
+    audioOutMs,
+    ...(avgTtsTtft !== undefined ? { ttftTtsMs: avgTtsTtft } : {}),
+    failedCalls,
+    cancelledCalls,
+    cost: costSummary(overallCost),
+  };
+
+  const profileUsage: ProfileUsage[] = [...profiles.values()]
+    .sort((left, right) => compareModelRefs(left.ref, right.ref))
+    .map((accum) => {
+      const tokens: TokenStats = {
+        ...accum.tokens,
+        total: accum.tokens.prompt + accum.tokens.completion,
+      };
+      const decode = { tokens: accum.decodeTokens, decodeMs: accum.decodeMs };
+      const decodeTokensPerSecond = rateOf(decode);
+      const avgTtftMs = avgOf(accum.ttftSum, accum.ttftCount);
+      return {
+        kind: accum.ref.kind,
+        profileId: accum.ref.profileId,
+        model: accum.ref.model,
+        calls: accum.calls,
+        failedCalls: accum.failed,
+        cancelledCalls: accum.cancelled,
+        tokens,
+        tokensKnown: accum.tokensKnown,
+        ...(decodeTokensPerSecond !== undefined
+          ? { decodeTokensPerSecond }
+          : {}),
+        ...(avgTtftMs !== undefined ? { avgTtftMs } : {}),
+        timeMs: accum.timeMs,
+        audioInMs: accum.audioInMs,
+        charsIn: accum.charsIn,
+        audioOutMs: accum.audioOutMs,
+        cost: costSummary(accum.cost),
+      };
+    });
+
+  return { overall, profiles: profileUsage };
+}
+
+/** Conversation.context mirrors Go: last assistant message with stats. */
+function contextFromMessages(messages: Message[]): ContextOccupancy | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role !== "assistant" || !message.stats) {
+      continue;
+    }
+    if (message.stats.contextTokens == null) {
+      return null;
+    }
+    return {
+      usedTokens: message.stats.contextTokens,
+      windowTokens: message.stats.contextWindow,
+    };
+  }
+  return null;
+}
 
 /** Mirrors conversation/domain.DefaultGenerationParams(). */
 const DEFAULT_PARAMS: GenerationParams = {
@@ -533,6 +1065,7 @@ function now(): string {
 
 class MockBackend implements Backend {
   private conversations = new Map<string, Conversation>();
+  private usageRecords = new Map<string, MockUsageRecord[]>();
   private replyListeners = new Set<(event: ReplyEventDTO) => void>();
   private createdListeners = new Set<(event: ConversationCreatedEvent) => void>();
   private voiceStateListeners = new Set<(event: VoiceStateEvent) => void>();
@@ -563,11 +1096,13 @@ class MockBackend implements Backend {
 
   private seed(): void {
     const timestamp = now();
+    const stats = mockNormalStats();
     const conversation: Conversation = {
       id: this.nextId("conv"),
       title: "First conversation",
       createdAt: timestamp,
       updatedAt: timestamp,
+      context: null,
       messages: [
         {
           id: this.nextId("msg"),
@@ -576,6 +1111,7 @@ class MockBackend implements Backend {
           status: "completed",
           createdAt: timestamp,
           updatedAt: timestamp,
+          stats: null,
         },
         {
           id: this.nextId("msg"),
@@ -585,15 +1121,76 @@ class MockBackend implements Backend {
           status: "completed",
           createdAt: timestamp,
           updatedAt: timestamp,
+          stats,
         },
       ],
     };
     this.conversations.set(conversation.id, conversation);
+    this.recordReplyUsage(conversation.id, stats, "ok");
+    // Demo voice fixture (including one unpriced decision call) so the panel
+    // shows STT/TTS/decision sections before any voice turn runs.
+    this.appendUsage(conversation.id, [
+      {
+        kind: "stt",
+        profileId: "openai-stt",
+        model: "whisper-1",
+        outcome: "ok",
+        durationMs: 1150,
+        tokens: zeroTokenStats(),
+        tokensKnown: false,
+        audioInMs: 6400,
+        charsIn: 0,
+        audioOutMs: 0,
+        costMicros: 640,
+      },
+      {
+        kind: "tts",
+        profileId: "omnivoice-local",
+        model: "",
+        outcome: "ok",
+        durationMs: 240,
+        ttftMs: 240,
+        tokens: zeroTokenStats(),
+        tokensKnown: false,
+        audioInMs: 0,
+        charsIn: 420,
+        audioOutMs: 18000,
+        costMicros: 0,
+      },
+      {
+        kind: "decision",
+        profileId: "jev-arbiter",
+        model: "typesafe/jev-1.14",
+        outcome: "ok",
+        durationMs: 410,
+        tokens: zeroTokenStats(),
+        tokensKnown: false,
+        audioInMs: 0,
+        charsIn: 0,
+        audioOutMs: 0,
+      },
+    ]);
   }
 
   private nextId(prefix: string): string {
     this.seq += 1;
     return `${prefix}_mock_${this.seq}`;
+  }
+
+  private appendUsage(conversationID: string, records: MockUsageRecord[]): void {
+    if (records.length === 0) {
+      return;
+    }
+    const existing = this.usageRecords.get(conversationID) ?? [];
+    this.usageRecords.set(conversationID, [...existing, ...records]);
+  }
+
+  private recordReplyUsage(
+    conversationID: string,
+    stats: MessageStats,
+    outcome: MockUsageOutcome,
+  ): void {
+    this.appendUsage(conversationID, usageRecordsFromMessageStats(stats, outcome));
   }
 
   private emit(event: ReplyEventDTO): void {
@@ -664,9 +1261,10 @@ class MockBackend implements Backend {
       createdAt: timestamp,
       updatedAt: timestamp,
       messages: [],
+      context: null,
     };
     this.conversations.set(conversation.id, conversation);
-    return structuredClone(conversation);
+    return this.dialogueView(conversation);
   }
 
   async getConversation(id: string): Promise<Conversation> {
@@ -675,13 +1273,30 @@ class MockBackend implements Backend {
     if (!conversation) {
       throw new Error(`conversation not found: ${id}`);
     }
-    return structuredClone(conversation);
+    return this.dialogueView(conversation);
+  }
+
+  private dialogueView(conversation: Conversation): Conversation {
+    return {
+      ...structuredClone(conversation),
+      context: contextFromMessages(conversation.messages),
+    };
+  }
+
+  async getDialogueUsage(conversationID: string): Promise<DialogueUsage> {
+    await delay(LATENCY_MS);
+    const conversation = this.conversations.get(conversationID);
+    if (!conversation) {
+      throw new Error(`conversation not found: ${conversationID}`);
+    }
+    return structuredClone(summarizeMockUsage(this.usageRecords.get(conversationID) ?? []));
   }
 
   async deleteConversation(id: string): Promise<void> {
     await delay(LATENCY_MS);
     this.cancel(id);
     this.conversations.delete(id);
+    this.usageRecords.delete(id);
   }
 
   async sendMessage(conversationID: string, text: string): Promise<string> {
@@ -702,6 +1317,7 @@ class MockBackend implements Backend {
       status: "completed",
       createdAt: timestamp,
       updatedAt: timestamp,
+      stats: null,
     };
     const assistantMessage: Message = {
       id: this.nextId("msg"),
@@ -710,6 +1326,7 @@ class MockBackend implements Backend {
       status: "pending",
       createdAt: timestamp,
       updatedAt: timestamp,
+      stats: null,
     };
     conversation.messages.push(userMessage, assistantMessage);
     conversation.updatedAt = timestamp;
@@ -724,6 +1341,7 @@ class MockBackend implements Backend {
         createdAt: timestamp,
         updatedAt: timestamp,
         messages: [],
+        context: null,
       };
       this.conversations.set(created.id, created);
       this.emitConversationCreated({ conversationId: created.id, title: created.title });
@@ -1247,12 +1865,46 @@ class MockBackend implements Backend {
       return;
     }
     this.updateVoiceState("speaking");
+    if (this.voiceConversationId) {
+      this.appendUsage(this.voiceConversationId, [
+        {
+          kind: "tts",
+          profileId: "omnivoice-local",
+          model: "",
+          outcome: "ok",
+          durationMs: 240,
+          ttftMs: 240,
+          tokens: zeroTokenStats(),
+          tokensKnown: false,
+          audioInMs: 0,
+          charsIn: 180,
+          audioOutMs: 3600,
+          costMicros: 0,
+        },
+      ]);
+    }
     if (this.settings.bargeIn && this.micEnabled) {
       // Hands-free barge-in demo (echo cancellation): arbitrating → continue decision.
       if (!(await stillRunning(600, false))) {
         return;
       }
       this.updateVoiceState("arbitrating");
+      if (this.voiceConversationId) {
+        this.appendUsage(this.voiceConversationId, [
+          {
+            kind: "decision",
+            profileId: "jev-arbiter",
+            model: "typesafe/jev-1.14",
+            outcome: "ok",
+            durationMs: 700,
+            tokens: zeroTokenStats(),
+            tokensKnown: false,
+            audioInMs: 0,
+            charsIn: 0,
+            audioOutMs: 0,
+          },
+        ]);
+      }
       if (!(await stillRunning(700, false))) {
         return;
       }
@@ -1286,6 +1938,21 @@ class MockBackend implements Backend {
       return;
     }
     const text = DEMO_VOICE_PHRASES[this.seq % DEMO_VOICE_PHRASES.length];
+    this.appendUsage(conversationID, [
+      {
+        kind: "stt",
+        profileId: "openai-stt",
+        model: "whisper-1",
+        outcome: "ok",
+        durationMs: VOICE_TRANSCRIBE_MS,
+        tokens: zeroTokenStats(),
+        tokensKnown: false,
+        audioInMs: 2400,
+        charsIn: 0,
+        audioOutMs: 0,
+        costMicros: 240,
+      },
+    ]);
     const timestamp = now();
     const userMessage: Message = {
       id: this.nextId("msg"),
@@ -1294,6 +1961,7 @@ class MockBackend implements Backend {
       status: "completed",
       createdAt: timestamp,
       updatedAt: timestamp,
+      stats: null,
     };
     const assistantMessage: Message = {
       id: this.nextId("msg"),
@@ -1302,6 +1970,7 @@ class MockBackend implements Backend {
       status: "pending",
       createdAt: timestamp,
       updatedAt: timestamp,
+      stats: null,
     };
     conversation.messages.push(userMessage, assistantMessage);
     conversation.updatedAt = timestamp;
@@ -1328,13 +1997,17 @@ class MockBackend implements Backend {
         (message.status === "pending" || message.status === "streaming"),
     );
     if (conversation && pending) {
+      const stats = mockCancelledStats();
+      this.recordReplyUsage(conversationID, stats, "cancelled");
       pending.status = "cancelled";
+      pending.stats = stats;
       pending.updatedAt = now();
       conversation.updatedAt = now();
       this.emit({
         kind: "cancelled",
         conversationId: conversationID,
         messageId: pending.id,
+        stats: structuredClone(stats),
       });
     }
   }
@@ -1366,6 +2039,14 @@ class MockBackend implements Backend {
 
     const chunks = reply.match(/[\s\S]{1,7}/g) ?? [];
     let index = 0;
+    const statsForReply = (): MessageStats =>
+      fails
+        ? mockFailStats()
+        : tagsDemo
+          ? mockTagsStats()
+          : slow || createsConversation
+            ? mockToolStats()
+            : mockNormalStats();
 
     const tick = (): void => {
       if (generation.cancelled) {
@@ -1374,7 +2055,10 @@ class MockBackend implements Backend {
       if (fails && index === 0) {
         generation.timer = setTimeout(() => {
           this.generations.delete(conversation.id);
+          const stats = statsForReply();
+          this.recordReplyUsage(conversation.id, stats, "failed");
           assistant.status = "failed";
+          assistant.stats = stats;
           assistant.updatedAt = now();
           conversation.updatedAt = now();
           this.emit({
@@ -1382,6 +2066,7 @@ class MockBackend implements Backend {
             conversationId: conversation.id,
             messageId: messageID,
             error: "Provider unavailable (demo error from the /fail trigger)",
+            stats: structuredClone(stats),
           });
         }, 400);
         return;
@@ -1389,7 +2074,10 @@ class MockBackend implements Backend {
       if (index >= chunks.length) {
         generation.timer = setTimeout(() => {
           this.generations.delete(conversation.id);
+          const stats = statsForReply();
+          this.recordReplyUsage(conversation.id, stats, "ok");
           assistant.status = "completed";
+          assistant.stats = stats;
           assistant.updatedAt = now();
           conversation.updatedAt = now();
           this.emit({
@@ -1397,6 +2085,7 @@ class MockBackend implements Backend {
             conversationId: conversation.id,
             messageId: messageID,
             text: reply,
+            stats: structuredClone(stats),
           });
         }, 120);
         return;

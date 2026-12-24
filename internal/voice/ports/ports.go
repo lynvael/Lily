@@ -166,12 +166,23 @@ type DecisionRequest struct {
 	Question DecisionQuestion
 }
 
+// DecisionTokenUsage reports token accounting of one decision model call.
+type DecisionTokenUsage struct {
+	PromptTokens       int
+	CompletionTokens   int
+	TotalTokens        int
+	CachedPromptTokens int // subset of prompt; 0 = not reported
+	CacheWriteTokens   int // 0 = not reported
+	ReasoningTokens    int // subset of completion; 0 = not reported
+}
+
 // DecisionResult is the model answer for the question.
 type DecisionResult struct {
 	Key           string
 	Choice        string
 	Confidence    float64
 	Probabilities map[string]float64
+	Usage         *DecisionTokenUsage // optional provider usage; nil = unknown
 }
 
 // DecisionModel answers one decision question per call. Implementations must
@@ -221,6 +232,59 @@ type ArbiterInput struct {
 
 type ArbiterResult struct {
 	Decision ArbiterDecision
+	Usage    *DecisionTokenUsage // optional provider usage; nil = unknown
+}
+
+// UsageKind classifies a metered voice-path call.
+type UsageKind string
+
+const (
+	UsageKindSTT      UsageKind = "stt"
+	UsageKindTTS      UsageKind = "tts"
+	UsageKindDecision UsageKind = "decision"
+)
+
+// UsageOutcome is the result of a metered call.
+type UsageOutcome string
+
+const (
+	UsageOutcomeOK        UsageOutcome = "ok"
+	UsageOutcomeFailed    UsageOutcome = "failed"
+	UsageOutcomeCancelled UsageOutcome = "cancelled"
+)
+
+// SpeechUsageEntry is one metered STT or TTS call.
+type SpeechUsageEntry struct {
+	Kind           UsageKind
+	ConversationID string
+	SessionID      string
+	ProfileID      engines.ProfileID
+	Outcome        UsageOutcome
+	Duration       time.Duration // one-shot TTS / STT wall time
+	TTFT           time.Duration // streaming TTS first audio / one-shot TTS duration
+	TTFTKnown      bool
+	AudioIn        time.Duration // STT input audio duration
+	CharsIn        int           // TTS input runes
+	AudioOut       time.Duration // TTS produced audio duration
+}
+
+// DecisionUsageEntry is one metered decision-model (arbiter) call.
+type DecisionUsageEntry struct {
+	Kind           UsageKind
+	ConversationID string
+	SessionID      string
+	ProfileID      engines.ProfileID
+	Outcome        UsageOutcome
+	Duration       time.Duration
+	Tokens         DecisionTokenUsage
+	TokensKnown    bool
+}
+
+// UsageRecorder appends voice-path engine usage to the metering ledger.
+// A nil recorder is a no-op.
+type UsageRecorder interface {
+	RecordSpeechUsage(ctx context.Context, entry SpeechUsageEntry) error
+	RecordDecisionUsage(ctx context.Context, entry DecisionUsageEntry) error
 }
 
 // InterruptionArbiter decides whether a barge-in phrase yields, continues or

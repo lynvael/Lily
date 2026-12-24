@@ -26,21 +26,89 @@ type EventEmitter interface {
 
 // Message DTO.
 type Message struct {
-	ID        string    `json:"id"`
-	Role      string    `json:"role"`
-	Content   string    `json:"content"`
-	Status    string    `json:"status"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	ID        string        `json:"id"`
+	Role      string        `json:"role"`
+	Content   string        `json:"content"`
+	Status    string        `json:"status"`
+	CreatedAt time.Time     `json:"createdAt"`
+	UpdatedAt time.Time     `json:"updatedAt"`
+	Stats     *MessageStats `json:"stats"`
 }
 
 // Conversation DTO.
 type Conversation struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
-	Messages  []Message `json:"messages"`
+	ID        string            `json:"id"`
+	Title     string            `json:"title"`
+	CreatedAt time.Time         `json:"createdAt"`
+	UpdatedAt time.Time         `json:"updatedAt"`
+	Messages  []Message         `json:"messages"`
+	Context   *ContextOccupancy `json:"context"`
+}
+
+// ContextOccupancy is the compact context-window occupancy of the latest
+// assistant reply: used tokens (prompt + completion of its last model step)
+// and the stored context window (0 = window unset).
+type ContextOccupancy struct {
+	UsedTokens   int `json:"usedTokens"`
+	WindowTokens int `json:"windowTokens"`
+}
+
+// TokenStats is provider-reported token accounting. CachedPrompt, CacheWrite
+// and Reasoning are subsets; 0 means not reported.
+type TokenStats struct {
+	Prompt       int `json:"prompt"`
+	Completion   int `json:"completion"`
+	Total        int `json:"total"`
+	CachedPrompt int `json:"cachedPrompt"`
+	CacheWrite   int `json:"cacheWrite"`
+	Reasoning    int `json:"reasoning"`
+}
+
+// ReplyStepStats is one metered model or tool step of an assistant reply.
+type ReplyStepStats struct {
+	Kind       string      `json:"kind"`
+	Tool       string      `json:"tool,omitempty"`
+	Failed     bool        `json:"failed,omitempty"`
+	DurationMs int64       `json:"durationMs"`
+	TTFTMs     *int64      `json:"ttftMs,omitempty"`
+	Tokens     *TokenStats `json:"tokens,omitempty"`
+}
+
+// ToolCallStats aggregates tool steps by tool name.
+type ToolCallStats struct {
+	Name    string `json:"name"`
+	Count   int    `json:"count"`
+	Failed  int    `json:"failed"`
+	TotalMs int64  `json:"totalMs"`
+}
+
+// CostBreakdown splits a priced message's estimated cost into micro-USD
+// components. Present whenever costMicros is present.
+type CostBreakdown struct {
+	InputMicros      *int64 `json:"inputMicros,omitempty"`
+	CachedMicros     *int64 `json:"cachedMicros,omitempty"`
+	CacheWriteMicros *int64 `json:"cacheWriteMicros,omitempty"`
+	OutputMicros     *int64 `json:"outputMicros,omitempty"`
+}
+
+// MessageStats is the per-reply statistics snapshot attached to assistant
+// messages and terminal reply events. Pointer fields omit unknown values.
+type MessageStats struct {
+	Model                 string           `json:"model"`
+	ProfileID             string           `json:"profileId"`
+	Tokens                *TokenStats      `json:"tokens,omitempty"`
+	CostMicros            *int64           `json:"costMicros,omitempty"`
+	CostBreakdown         *CostBreakdown   `json:"costBreakdown,omitempty"`
+	TTFTMs                *int64           `json:"ttftMs,omitempty"`
+	ModelMs               int64            `json:"modelMs"`
+	ToolMs                int64            `json:"toolMs"`
+	DecodeMs              int64            `json:"decodeMs"`
+	WallMs                int64            `json:"wallMs"`
+	DecodeTokensPerSecond *float64         `json:"decodeTokensPerSecond,omitempty"`
+	ContextWindow         int              `json:"contextWindow"`
+	ContextTokens         *int64           `json:"contextTokens,omitempty"`
+	Steps                 []ReplyStepStats `json:"steps"`
+	ToolCalls             []ToolCallStats  `json:"toolCalls"`
 }
 
 // ConversationSummary DTO.
@@ -204,22 +272,25 @@ type ReplyDeltaPayload struct {
 
 // ReplyDonePayload is the reply.done event payload.
 type ReplyDonePayload struct {
-	ConversationID string `json:"conversationId"`
-	MessageID      string `json:"messageId"`
-	Text           string `json:"text"`
+	ConversationID string        `json:"conversationId"`
+	MessageID      string        `json:"messageId"`
+	Text           string        `json:"text"`
+	Stats          *MessageStats `json:"stats,omitempty"`
 }
 
 // ReplyFailedPayload is the reply.failed event payload.
 type ReplyFailedPayload struct {
-	ConversationID string `json:"conversationId"`
-	MessageID      string `json:"messageId"`
-	Error          string `json:"error"`
+	ConversationID string        `json:"conversationId"`
+	MessageID      string        `json:"messageId"`
+	Error          string        `json:"error"`
+	Stats          *MessageStats `json:"stats,omitempty"`
 }
 
 // ReplyCancelledPayload is the reply.cancelled event payload.
 type ReplyCancelledPayload struct {
-	ConversationID string `json:"conversationId"`
-	MessageID      string `json:"messageId"`
+	ConversationID string        `json:"conversationId"`
+	MessageID      string        `json:"messageId"`
+	Stats          *MessageStats `json:"stats,omitempty"`
 }
 
 // ConversationCreatedPayload is the conversation.created event payload.
@@ -280,4 +351,76 @@ type AudioDevices struct {
 type VoiceMicLevelPayload struct {
 	Level float64 `json:"level"`
 	Error string  `json:"error,omitempty"`
+}
+
+// CostSummary aggregates estimated USD cost (micro-USD) over billable calls.
+type CostSummary struct {
+	CostMicros    *int64 `json:"costMicros,omitempty"`
+	PricedCalls   int    `json:"pricedCalls"`
+	UnpricedCalls int    `json:"unpricedCalls"`
+}
+
+// ModelRef identifies one metered model snapshot.
+type ModelRef struct {
+	Kind      string `json:"kind"`
+	ProfileID string `json:"profileId"`
+	Model     string `json:"model"`
+}
+
+// DialogueUsage is returned by GetDialogueUsage: Overall plus one entry per
+// metered (kind, profileId, model) snapshot present in the dialogue.
+type DialogueUsage struct {
+	Overall  OverallUsage   `json:"overall"`
+	Profiles []ProfileUsage `json:"profiles"`
+}
+
+// OverallUsage aggregates all records of a dialogue. Tokens, audio and
+// characters stay per kind; cost is the only universal sum.
+type OverallUsage struct {
+	Models                []ModelRef  `json:"models"`
+	LLMTokens             TokenStats  `json:"llmTokens"`
+	LLMTokensKnown        bool        `json:"llmTokensKnown"`
+	LLMCalls              int         `json:"llmCalls"`
+	DecodeTokensPerSecond *float64    `json:"decodeTokensPerSecond,omitempty"`
+	AvgTtftMs             *float64    `json:"avgTtftMs,omitempty"`
+	LLMMs                 int64       `json:"llmMs"`
+	DecisionCalls         int         `json:"decisionCalls"`
+	DecisionTokens        TokenStats  `json:"decisionTokens"`
+	DecisionTokensKnown   bool        `json:"decisionTokensKnown"`
+	DecisionMs            int64       `json:"decisionMs"`
+	ToolCalls             int         `json:"toolCalls"`
+	ToolFailed            int         `json:"toolFailed"`
+	ToolMs                int64       `json:"toolMs"`
+	STTRequests           int         `json:"sttRequests"`
+	STTFailed             int         `json:"sttFailed"`
+	STTMs                 int64       `json:"sttMs"`
+	AudioInMs             int64       `json:"audioInMs"`
+	TTSPhrases            int         `json:"ttsPhrases"`
+	TTSFailed             int         `json:"ttsFailed"`
+	TTSMs                 int64       `json:"ttsMs"`
+	CharsIn               int         `json:"charsIn"`
+	AudioOutMs            int64       `json:"audioOutMs"`
+	TTFTTtsMs             *float64    `json:"ttftTtsMs,omitempty"`
+	FailedCalls           int         `json:"failedCalls"`
+	CancelledCalls        int         `json:"cancelledCalls"`
+	Cost                  CostSummary `json:"cost"`
+}
+
+// ProfileUsage aggregates one (kind, profileId, model) snapshot of a dialogue.
+type ProfileUsage struct {
+	Kind                  string      `json:"kind"`
+	ProfileID             string      `json:"profileId"`
+	Model                 string      `json:"model"`
+	Calls                 int         `json:"calls"`
+	FailedCalls           int         `json:"failedCalls"`
+	CancelledCalls        int         `json:"cancelledCalls"`
+	Tokens                TokenStats  `json:"tokens"`
+	TokensKnown           bool        `json:"tokensKnown"`
+	DecodeTokensPerSecond *float64    `json:"decodeTokensPerSecond,omitempty"`
+	AvgTtftMs             *float64    `json:"avgTtftMs,omitempty"`
+	TimeMs                int64       `json:"timeMs"`
+	AudioInMs             int64       `json:"audioInMs"`
+	CharsIn               int         `json:"charsIn"`
+	AudioOutMs            int64       `json:"audioOutMs"`
+	Cost                  CostSummary `json:"cost"`
 }

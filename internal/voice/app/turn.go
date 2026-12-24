@@ -11,21 +11,23 @@ import (
 	"unicode/utf8"
 
 	"github.com/lynvael/Lily/internal/audio"
+	"github.com/lynvael/Lily/internal/engines"
 	"github.com/lynvael/Lily/internal/voice/domain"
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
 type captureAttempt struct {
-	interrupting  bool
-	transcript    string
-	arbiterConfig ports.ArbiterConfig
-	hasArbiter    bool
-	ctx           context.Context
-	cancel        context.CancelFunc
-	audioDuration time.Duration
-	rms           float64
-	peak          float64
-	elapsed       time.Duration
+	interrupting   bool
+	transcript     string
+	conversationID string
+	arbiterConfig  ports.ArbiterConfig
+	hasArbiter     bool
+	ctx            context.Context
+	cancel         context.CancelFunc
+	audioDuration  time.Duration
+	rms            float64
+	peak           float64
+	elapsed        time.Duration
 }
 
 type turnFailureKind int
@@ -173,16 +175,18 @@ func (s *Service) startSTT(seg domain.SpeechSegment, interrupting bool, arbiterC
 		strings.TrimSpace(string(arbiterConfig.DecisionProfileID)) != ""
 	rms, peak := segmentLevel(seg.Samples)
 	attempt := &captureAttempt{
-		interrupting:  interrupting,
-		arbiterConfig: arbiterConfig,
-		hasArbiter:    hasArbiter,
-		ctx:           ctx,
-		cancel:        cancel,
-		audioDuration: samplesDuration(int64(len(seg.Samples))),
-		rms:           rms,
-		peak:          peak,
+		interrupting:   interrupting,
+		conversationID: s.conversationID,
+		arbiterConfig:  arbiterConfig,
+		hasArbiter:     hasArbiter,
+		ctx:            ctx,
+		cancel:         cancel,
+		audioDuration:  samplesDuration(int64(len(seg.Samples))),
+		rms:            rms,
+		peak:           peak,
 	}
 	s.attempt = attempt
+	sessionID := string(s.session.ID())
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -210,6 +214,19 @@ func (s *Service) startSTT(seg domain.SpeechSegment, interrupting bool, arbiterC
 			)
 		}
 		s.logger.Debug("voice: stt result", attrs...)
+		sttOutcome := ports.UsageOutcomeOK
+		if result.err != nil && !errors.Is(result.err, domain.ErrEmptyTranscript) {
+			sttOutcome = ports.UsageOutcomeFailed
+		}
+		s.recordSpeechUsage(ports.SpeechUsageEntry{
+			Kind:           ports.UsageKindSTT,
+			ConversationID: attempt.conversationID,
+			SessionID:      sessionID,
+			ProfileID:      result.profileID,
+			Outcome:        sttOutcome,
+			Duration:       attempt.elapsed,
+			AudioIn:        attempt.audioDuration,
+		})
 		if !s.post(s.ctx, func() { s.completeSTT(attempt, result) }) {
 			return
 		}
@@ -218,6 +235,7 @@ func (s *Service) startSTT(seg domain.SpeechSegment, interrupting bool, arbiterC
 
 type sttResult struct {
 	transcript domain.Transcript
+	profileID  engines.ProfileID
 	err        error
 }
 
@@ -231,7 +249,7 @@ func (s *Service) transcribe(ctx context.Context, seg domain.SpeechSegment) sttR
 	}
 	transcriber, err := s.deps.Transcribers.Build(ctx, profileID)
 	if err != nil {
-		return sttResult{err: fmt.Errorf("voice: build transcriber: %w", err)}
+		return sttResult{profileID: profileID, err: fmt.Errorf("voice: build transcriber: %w", err)}
 	}
 	defer func() {
 		if cErr := transcriber.Close(); cErr != nil {
@@ -246,13 +264,13 @@ func (s *Service) transcribe(ctx context.Context, seg domain.SpeechSegment) sttR
 		Language: "",
 	})
 	if err != nil {
-		return sttResult{err: fmt.Errorf("voice: transcribe: %w", err)}
+		return sttResult{profileID: profileID, err: fmt.Errorf("voice: transcribe: %w", err)}
 	}
 	transcript, err := domain.NewTranscript(out.Text, out.Language)
 	if err != nil {
-		return sttResult{err: err}
+		return sttResult{profileID: profileID, err: err}
 	}
-	return sttResult{transcript: transcript}
+	return sttResult{transcript: transcript, profileID: profileID}
 }
 
 func (s *Service) completeSTT(attempt *captureAttempt, result sttResult) {
@@ -677,11 +695,13 @@ func (s *Service) startPlaybackWorker(turn *turnState, singlePhrase bool) *playb
 func (s *Service) runPlaybackWorker(turn *turnState, pb *playbackRun) {
 	defer s.wg.Done()
 	var (
-		synth  ports.Synthesizer
-		stream ports.PlaybackStream
-		voice  string
-		info   ports.PlaybackInfo
+		synth     ports.Synthesizer
+		stream    ports.PlaybackStream
+		voice     string
+		profileID engines.ProfileID
+		info      ports.PlaybackInfo
 	)
+	sessionID := string(s.session.ID())
 	cleanup := func() {
 		if stream != nil {
 			_ = stream.Close()
@@ -717,13 +737,22 @@ func (s *Service) runPlaybackWorker(turn *turnState, pb *playbackRun) {
 			s.postPlaybackDone(turn, pb)
 			return
 		}
+		chars := utf8.RuneCountInString(phrase)
 		if !s.postWait(pb.ctx, func() { s.handlePhraseConsumed(turn, pb) }) {
 			return
 		}
 		if synth == nil {
 			var err error
-			synth, voice, err = s.buildSynthesizer(pb.ctx)
+			synth, voice, profileID, err = s.buildSynthesizer(pb.ctx)
 			if err != nil {
+				s.recordSpeechUsage(ports.SpeechUsageEntry{
+					Kind:           ports.UsageKindTTS,
+					ConversationID: turn.conversationID,
+					SessionID:      sessionID,
+					ProfileID:      profileID,
+					Outcome:        speechOutcome(pb.ctx, err),
+					CharsIn:        chars,
+				})
 				cleanup()
 				s.postPlaybackError(turn, pb, err)
 				return
@@ -737,7 +766,16 @@ func (s *Service) runPlaybackWorker(turn *turnState, pb *playbackRun) {
 		}
 		if streamingSynth, ok := synth.(ports.StreamingSynthesizer); ok {
 			var err error
-			stream, info, err = s.playStreamingPhrase(pb.ctx, turn, pb, streamingSynth, req, stream, info)
+			stream, info, err = s.playStreamingPhrase(
+				pb.ctx,
+				turn,
+				pb,
+				streamingSynth,
+				req,
+				stream,
+				info,
+				profileID,
+			)
 			if err != nil {
 				cleanup()
 				s.postPlaybackError(turn, pb, err)
@@ -745,12 +783,35 @@ func (s *Service) runPlaybackWorker(turn *turnState, pb *playbackRun) {
 			}
 			continue
 		}
+		started := time.Now()
 		clip, err := synth.Synthesize(pb.ctx, req)
+		duration := time.Since(started)
 		if err != nil {
+			s.recordSpeechUsage(ports.SpeechUsageEntry{
+				Kind:           ports.UsageKindTTS,
+				ConversationID: turn.conversationID,
+				SessionID:      sessionID,
+				ProfileID:      profileID,
+				Outcome:        speechOutcome(pb.ctx, err),
+				Duration:       duration,
+				CharsIn:        chars,
+			})
 			cleanup()
 			s.postPlaybackError(turn, pb, err)
 			return
 		}
+		s.recordSpeechUsage(ports.SpeechUsageEntry{
+			Kind:           ports.UsageKindTTS,
+			ConversationID: turn.conversationID,
+			SessionID:      sessionID,
+			ProfileID:      profileID,
+			Outcome:        ports.UsageOutcomeOK,
+			Duration:       duration,
+			TTFT:           duration,
+			TTFTKnown:      true,
+			CharsIn:        chars,
+			AudioOut:       pcmDuration(len(clip.Samples), clip.SampleRate),
+		})
 		if clip.Channels != 0 && clip.Channels != 1 {
 			cleanup()
 			s.postPlaybackError(turn, pb, fmt.Errorf("voice: unexpected clip channels %d", clip.Channels))
@@ -804,7 +865,31 @@ func (s *Service) playStreamingPhrase(
 	req ports.SynthesizeRequest,
 	stream ports.PlaybackStream,
 	info ports.PlaybackInfo,
-) (ports.PlaybackStream, ports.PlaybackInfo, error) {
+	profileID engines.ProfileID,
+) (streamOut ports.PlaybackStream, infoOut ports.PlaybackInfo, errOut error) {
+	started := time.Now()
+	chars := utf8.RuneCountInString(req.Text)
+	sessionID := string(s.session.ID())
+	var (
+		ttft          time.Duration
+		ttftKnown     bool
+		audioOut      time.Duration
+		gotFirstAudio bool
+	)
+	defer func() {
+		s.recordSpeechUsage(ports.SpeechUsageEntry{
+			Kind:           ports.UsageKindTTS,
+			ConversationID: turn.conversationID,
+			SessionID:      sessionID,
+			ProfileID:      profileID,
+			Outcome:        speechOutcome(ctx, errOut),
+			TTFT:           ttft,
+			TTFTKnown:      ttftKnown,
+			CharsIn:        chars,
+			AudioOut:       audioOut,
+		})
+	}()
+
 	clipStream, err := synth.SynthesizeStream(ctx, req)
 	if err != nil {
 		if clipStream != nil {
@@ -847,6 +932,11 @@ func (s *Service) playStreamingPhrase(
 		if len(chunk.Samples) == 0 {
 			continue
 		}
+		if !gotFirstAudio {
+			gotFirstAudio = true
+			ttftKnown = true
+			ttft = time.Since(started)
+		}
 		if chunk.SampleRate < audio.MinSampleRate || chunk.SampleRate > audio.MaxSampleRate {
 			return stream, info, fmt.Errorf(
 				"voice: stream sample rate %d: %w",
@@ -854,6 +944,7 @@ func (s *Service) playStreamingPhrase(
 				audio.ErrInvalidSampleRate,
 			)
 		}
+		audioOut += pcmDuration(len(chunk.Samples), chunk.SampleRate)
 		if chunkRate == 0 {
 			chunkRate = chunk.SampleRate
 		} else if chunk.SampleRate != chunkRate {
@@ -907,24 +998,26 @@ func (s *Service) playStreamingPhrase(
 	return stream, info, nil
 }
 
-func (s *Service) buildSynthesizer(ctx context.Context) (ports.Synthesizer, string, error) {
+func (s *Service) buildSynthesizer(
+	ctx context.Context,
+) (ports.Synthesizer, string, engines.ProfileID, error) {
 	profileID, err := s.deps.Profiles.ActiveTTSProfile(ctx)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	if profileID == "" {
-		return nil, "", ports.ErrNoActiveProfile
+		return nil, "", "", ports.ErrNoActiveProfile
 	}
 	synth, err := s.deps.Synthesizers.Build(ctx, profileID)
 	if err != nil {
-		return nil, "", fmt.Errorf("voice: build synthesizer: %w", err)
+		return nil, "", profileID, fmt.Errorf("voice: build synthesizer: %w", err)
 	}
 	voice, err := s.deps.Preferences.TTSVoice(ctx)
 	if err != nil {
 		s.logger.Warn("voice: read tts voice preference, using default", "error", err)
 		voice = ""
 	}
-	return synth, voice, nil
+	return synth, voice, profileID, nil
 }
 
 // isDeviceError reports whether a failed open was caused by the selected device

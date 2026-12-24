@@ -11,4 +11,5 @@ var (
 	ErrInvalidGenerationParams = errors.New("domain: invalid generation params")
 	ErrInvalidModelProfile     = errors.New("domain: invalid model profile")
 	ErrContextBudgetExhausted  = errors.New("conversation: context budget exhausted")
+	ErrInvalidReplyStats       = errors.New("conversation: invalid reply stats")
 )

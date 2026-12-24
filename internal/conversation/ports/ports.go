@@ -65,9 +65,12 @@ const (
 
 // TokenUsage reports token accounting when the provider returns it.
 type TokenUsage struct {
-	PromptTokens     int
-	CompletionTokens int
-	TotalTokens      int
+	PromptTokens       int
+	CompletionTokens   int
+	TotalTokens        int
+	CachedPromptTokens int // subset of prompt; 0 = not reported
+	CacheWriteTokens   int // 0 = not reported
+	ReasoningTokens    int // subset of completion; 0 = not reported
 }
 
 // ChatChunk is one streamed chunk. TextDelta and ToolCalls may be empty;
@@ -97,6 +100,34 @@ type ChatModel interface {
 // model's input context window in tokens (0 = unknown/unset).
 type ContextWindowReporter interface {
 	ContextWindowTokens() int
+}
+
+// ModelReporter is an optional ChatModel extension exposing the display model
+// name recorded in reply statistics.
+type ModelReporter interface {
+	ModelName() string
+}
+
+// UsageEntry is one metered call of a reply (a model step or a tool step).
+type UsageEntry struct {
+	Kind        domain.UsageKind
+	Tool        string
+	Outcome     domain.UsageOutcome
+	Duration    time.Duration
+	TTFT        time.Duration // 0 when not measured
+	Tokens      TokenUsage
+	TokensKnown bool
+}
+
+// UsageRecorder appends a reply's engine/tool usage to the metering ledger.
+// A nil recorder is a no-op.
+type UsageRecorder interface {
+	RecordUsage(
+		ctx context.Context,
+		conversationID domain.ConversationID,
+		messageID domain.MessageID,
+		entries []UsageEntry,
+	) error
 }
 
 // ChatModelFactory builds an engine instance for an LLM profile. The caller

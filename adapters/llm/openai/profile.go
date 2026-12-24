@@ -13,7 +13,7 @@ import (
 const contextWindowKey = "context_window"
 
 func paramSpecs() []engines.ParamSpec {
-	return []engines.ParamSpec{
+	specs := []engines.ParamSpec{
 		{
 			Key:     contextWindowKey,
 			Label:   "Context window",
@@ -25,6 +25,9 @@ func paramSpecs() []engines.ParamSpec {
 			Step:    floatPtr(1024),
 		},
 	}
+	specs = append(specs, engines.TokenPriceSpecs()...)
+	specs = append(specs, engines.CachedTokenPriceSpecs()...)
+	return specs
 }
 
 type profileParams struct {

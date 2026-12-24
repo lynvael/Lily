@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import type { Message } from "../../lib/backend";
 import { cn } from "cn";
 import { useProfilesStore } from "../../stores/profilesStore";
+import { MessageStats } from "./MessageStats";
 import { collectSoundTags, hideSoundTags } from "./soundTags";
 
 function TypingDots() {
@@ -39,9 +40,22 @@ export function MessageBubble({ message }: { message: Message }) {
   }, [isAssistant, message.content, streaming, soundTags]);
 
   const isEmpty = displayContent.length === 0;
+  const stats = message.stats ?? null;
+  const showStats =
+    isAssistant &&
+    stats != null &&
+    (message.status === "completed" ||
+      message.status === "failed" ||
+      message.status === "cancelled");
 
   return (
-    <div className={cn("flex flex-col gap-1", isUser ? "items-end" : "items-start")}>
+    <div
+      className={cn(
+        "flex flex-col gap-1",
+        isUser ? "items-end" : "items-start",
+        isAssistant && "group/msg",
+      )}
+    >
       <span className="px-1 text-xs text-muted-foreground">{isUser ? "You" : "Lily"}</span>
 
       <div
@@ -75,6 +89,7 @@ export function MessageBubble({ message }: { message: Message }) {
       {message.status === "cancelled" && (
         <span className="px-1 text-xs text-muted-foreground">Generation stopped.</span>
       )}
+      {showStats && stats && <MessageStats stats={stats} />}
     </div>
   );
 }

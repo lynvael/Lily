@@ -15,6 +15,7 @@ import (
 
 	"github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/conversation/ports"
+	"github.com/lynvael/Lily/internal/engines"
 )
 
 const (
@@ -43,6 +44,7 @@ type ReplyEvent struct {
 	Err            error                 // set in ReplyFailed
 	ConversationID domain.ConversationID // set in ReplyConversationCreated
 	Title          string                // set in ReplyConversationCreated
+	Stats          *domain.ReplyStats    // set in terminal ReplyDone/ReplyFailed/ReplyCancelled
 }
 
 // ReplyStream delivers reply events to the caller. Recv returns io.EOF after
@@ -84,6 +86,12 @@ func WithTools(registry ToolRegistry) Option {
 	return func(s *Service) { s.customTools = registry }
 }
 
+// WithUsageRecorder appends reply engine/tool usage to the metering ledger;
+// nil disables recording.
+func WithUsageRecorder(recorder ports.UsageRecorder) Option {
+	return func(s *Service) { s.usage = recorder }
+}
+
 // ErrStopped marks operations rejected after Shutdown began.
 var ErrStopped = errors.New("conversation: service stopped")
 
@@ -104,6 +112,7 @@ type Service struct {
 	logger      *slog.Logger
 	clock       func() time.Time
 	customTools ToolRegistry
+	usage       ports.UsageRecorder
 	tools       ToolRegistry
 
 	mu           sync.Mutex
@@ -453,6 +462,10 @@ func (s *Service) runGeneration(
 
 	stream.emit(ReplyEvent{Kind: ReplyStarted, MessageID: replyID})
 
+	modelName := ""
+	if reporter, ok := model.(ports.ModelReporter); ok {
+		modelName = reporter.ModelName()
+	}
 	tools := s.tools
 	definitions := tools.Definitions()
 	systemPrompt := effectiveSystemPrompt(profile.SystemPrompt, directive)
@@ -465,14 +478,22 @@ func (s *Service) runGeneration(
 		s.logger,
 	)
 	if err != nil {
-		s.finalizeFailure(stream, conv, replyID, err)
+		s.finalizeFailure(stream, conv, replyID, err, nil, nil)
 		return
 	}
 
-	var transient []ports.ChatMessage
+	var (
+		transient []ports.ChatMessage
+		steps     []domain.ReplyStep
+		entries   []ports.UsageEntry
+	)
+	buildStats := func() *domain.ReplyStats {
+		return s.buildReplyStats(conv, modelName, profile.LLMProfile, budget.window, steps)
+	}
+
 	for toolRounds := 0; ; {
 		if err := budget.checkTransient(transient); err != nil {
-			s.finalizeFailure(stream, conv, replyID, err)
+			s.finalizeFailure(stream, conv, replyID, err, buildStats(), entries)
 			return
 		}
 		messages := budget.messages
@@ -481,18 +502,36 @@ func (s *Service) runGeneration(
 			messages = append(messages, budget.messages...)
 			messages = append(messages, transient...)
 		}
-		result, err := s.streamRound(stream, conv, replyID, model, ports.ChatRequest{
+		result, roundErr := s.streamRound(stream, conv, replyID, model, ports.ChatRequest{
 			SystemPrompt: systemPrompt,
 			Messages:     messages,
 			Params:       budget.params,
 			Tools:        budget.tools,
 		})
-		if err != nil {
+		failed := roundErr != nil
+		steps = append(steps, domain.ReplyStep{
+			Kind:         domain.StepModel,
+			Failed:       failed,
+			Duration:     result.duration,
+			FirstOutput:  result.firstOutput,
+			Usage:        usageFromPorts(result.usage),
+			UsageKnown:   result.usageKnown,
+			FinishReason: string(result.finishReason),
+		})
+		entries = append(entries, ports.UsageEntry{
+			Kind:        domain.UsageKindLLM,
+			Outcome:     modelStepOutcome(failed, stream.ctx),
+			Duration:    result.duration,
+			TTFT:        result.firstOutput,
+			Tokens:      result.usage,
+			TokensKnown: result.usageKnown,
+		})
+		if roundErr != nil {
 			if stream.ctx.Err() != nil {
-				s.finalizeCancel(stream, conv, replyID)
+				s.finalizeCancel(stream, conv, replyID, buildStats(), entries)
 				return
 			}
-			s.finalizeFailure(stream, conv, replyID, err)
+			s.finalizeFailure(stream, conv, replyID, roundErr, buildStats(), entries)
 			return
 		}
 
@@ -500,18 +539,39 @@ func (s *Service) runGeneration(
 			// Tool-call fragments without a tool_calls finish reason mean the
 			// stream ended mid-round; completing silently would drop the calls.
 			if len(result.toolCalls) > 0 {
-				s.finalizeFailure(stream, conv, replyID, errors.New("conversation: stream ended before tool call round completed"))
+				s.finalizeFailure(
+					stream,
+					conv,
+					replyID,
+					errors.New("conversation: stream ended before tool call round completed"),
+					buildStats(),
+					entries,
+				)
 				return
 			}
-			s.finalizeComplete(stream, conv, replyID)
+			s.finalizeComplete(stream, conv, replyID, buildStats(), entries)
 			return
 		}
 		if len(result.toolCalls) == 0 {
-			s.finalizeFailure(stream, conv, replyID, errors.New("conversation: model requested tool calls without returning any"))
+			s.finalizeFailure(
+				stream,
+				conv,
+				replyID,
+				errors.New("conversation: model requested tool calls without returning any"),
+				buildStats(),
+				entries,
+			)
 			return
 		}
 		if toolRounds >= maxToolRounds {
-			s.finalizeFailure(stream, conv, replyID, fmt.Errorf("conversation: tool loop exceeded %d rounds", maxToolRounds))
+			s.finalizeFailure(
+				stream,
+				conv,
+				replyID,
+				fmt.Errorf("conversation: tool loop exceeded %d rounds", maxToolRounds),
+				buildStats(),
+				entries,
+			)
 			return
 		}
 		toolRounds++
@@ -526,10 +586,22 @@ func (s *Service) runGeneration(
 		})
 		for _, call := range result.toolCalls {
 			if stream.ctx.Err() != nil {
-				s.finalizeCancel(stream, conv, replyID)
+				s.finalizeCancel(stream, conv, replyID, buildStats(), entries)
 				return
 			}
-			toolResult := s.executeTool(stream.ctx, tools, call)
+			toolResult, exec := s.executeTool(stream.ctx, tools, call)
+			steps = append(steps, domain.ReplyStep{
+				Kind:     domain.StepTool,
+				Tool:     call.Name,
+				Failed:   exec.failed,
+				Duration: exec.duration,
+			})
+			entries = append(entries, ports.UsageEntry{
+				Kind:     domain.UsageKindTool,
+				Tool:     call.Name,
+				Outcome:  toolStepOutcome(exec.failed, stream.ctx),
+				Duration: exec.duration,
+			})
 			for _, event := range toolResult.Events {
 				if isTerminalReplyEvent(event.Kind) {
 					s.logger.Warn(
@@ -542,7 +614,7 @@ func (s *Service) runGeneration(
 				stream.emit(event)
 			}
 			if stream.ctx.Err() != nil {
-				s.finalizeCancel(stream, conv, replyID)
+				s.finalizeCancel(stream, conv, replyID, buildStats(), entries)
 				return
 			}
 			transient = append(transient, ports.ChatMessage{
@@ -555,10 +627,63 @@ func (s *Service) runGeneration(
 	}
 }
 
+func (s *Service) buildReplyStats(
+	conv *domain.Conversation,
+	modelName string,
+	profileID engines.ProfileID,
+	window int,
+	steps []domain.ReplyStep,
+) *domain.ReplyStats {
+	if len(steps) == 0 {
+		return nil
+	}
+	stats, err := domain.NewReplyStats(modelName, string(profileID), window, steps)
+	if err != nil {
+		s.logger.Warn("conversation: invalid reply stats", "conversation", string(conv.ID()), "error", err)
+		return nil
+	}
+	return stats
+}
+
+func usageFromPorts(usage ports.TokenUsage) domain.Usage {
+	return domain.Usage{
+		PromptTokens:       usage.PromptTokens,
+		CompletionTokens:   usage.CompletionTokens,
+		TotalTokens:        usage.PromptTokens + usage.CompletionTokens,
+		CachedPromptTokens: usage.CachedPromptTokens,
+		CacheWriteTokens:   usage.CacheWriteTokens,
+		ReasoningTokens:    usage.ReasoningTokens,
+	}
+}
+
+func modelStepOutcome(failed bool, ctx context.Context) domain.UsageOutcome {
+	if !failed {
+		return domain.UsageOutcomeOK
+	}
+	if ctx.Err() != nil {
+		return domain.UsageOutcomeCancelled
+	}
+	return domain.UsageOutcomeFailed
+}
+
+func toolStepOutcome(failed bool, ctx context.Context) domain.UsageOutcome {
+	if ctx.Err() != nil {
+		return domain.UsageOutcomeCancelled
+	}
+	if failed {
+		return domain.UsageOutcomeFailed
+	}
+	return domain.UsageOutcomeOK
+}
+
 type roundResult struct {
 	text         string
 	toolCalls    []ports.ToolCall
 	finishReason ports.FinishReason
+	duration     time.Duration
+	firstOutput  time.Duration
+	usage        ports.TokenUsage
+	usageKnown   bool
 }
 
 func (s *Service) streamRound(
@@ -568,27 +693,48 @@ func (s *Service) streamRound(
 	model ports.ChatModel,
 	req ports.ChatRequest,
 ) (roundResult, error) {
+	start := s.clock()
+	var result roundResult
+	finish := func() roundResult {
+		result.duration = s.clock().Sub(start)
+		if result.duration < 0 {
+			result.duration = 0
+		}
+		return result
+	}
 	chatStream, err := model.Stream(stream.ctx, req)
 	if err != nil {
-		return roundResult{}, err
+		return finish(), err
 	}
 	defer func() { _ = chatStream.Close() }()
 
-	var result roundResult
 	var text strings.Builder
 	var calls toolCallAccumulator
+	firstSeen := false
 	for {
 		chunk, err := chatStream.Recv()
 		if err != nil {
+			result.text = text.String()
+			result.toolCalls = calls.result()
+			res := finish()
 			if errors.Is(err, io.EOF) {
-				result.text = text.String()
-				result.toolCalls = calls.result()
-				return result, nil
+				return res, nil
 			}
-			return roundResult{}, err
+			return res, err
 		}
 		if chunk.FinishReason != "" {
 			result.finishReason = chunk.FinishReason
+		}
+		if chunk.Usage != nil {
+			result.usage = *chunk.Usage
+			result.usageKnown = true
+		}
+		if !firstSeen && (chunk.TextDelta != "" || len(chunk.ToolCalls) > 0) {
+			firstSeen = true
+			result.firstOutput = s.clock().Sub(start)
+			if result.firstOutput < 0 {
+				result.firstOutput = 0
+			}
 		}
 		for _, delta := range chunk.ToolCalls {
 			calls.add(delta)
@@ -597,32 +743,52 @@ func (s *Service) streamRound(
 			continue
 		}
 		if aerr := conv.AppendAssistantDelta(replyID, chunk.TextDelta, s.clock()); aerr != nil {
-			return roundResult{}, aerr
+			result.text = text.String()
+			result.toolCalls = calls.result()
+			return finish(), aerr
 		}
 		if serr := s.store.Save(stream.ctx, conv); serr != nil {
-			return roundResult{}, serr
+			result.text = text.String()
+			result.toolCalls = calls.result()
+			return finish(), serr
 		}
 		stream.emit(ReplyEvent{Kind: ReplyDelta, MessageID: replyID, Delta: chunk.TextDelta})
 		text.WriteString(chunk.TextDelta)
 	}
 }
 
-func (s *Service) executeTool(ctx context.Context, tools ToolRegistry, call ports.ToolCall) ToolResult {
+type toolExec struct {
+	duration time.Duration
+	failed   bool
+}
+
+func (s *Service) executeTool(ctx context.Context, tools ToolRegistry, call ports.ToolCall) (ToolResult, toolExec) {
+	start := s.clock()
+	finish := func(result ToolResult, failed bool) (ToolResult, toolExec) {
+		duration := s.clock().Sub(start)
+		if duration < 0 {
+			duration = 0
+		}
+		return result, toolExec{duration: duration, failed: failed}
+	}
 	tool, ok := tools.Lookup(call.Name)
 	if !ok {
-		return errorToolResult(fmt.Sprintf("unknown tool %q", call.Name))
+		return finish(errorToolResult(fmt.Sprintf("unknown tool %q", call.Name)), true)
 	}
 	if !isJSONObject(call.Arguments) {
-		return errorToolResult(fmt.Sprintf("invalid arguments for tool %q: expected a JSON object", call.Name))
+		return finish(
+			errorToolResult(fmt.Sprintf("invalid arguments for tool %q: expected a JSON object", call.Name)),
+			true,
+		)
 	}
 	result, err := tool.Execute(ctx, call)
 	if err != nil {
-		return errorToolResult(fmt.Sprintf("tool %q failed: %v", call.Name, err))
+		return finish(errorToolResult(fmt.Sprintf("tool %q failed: %v", call.Name, err)), true)
 	}
 	if result.IsError && result.Content == "" {
 		result.Content = encodeToolError(fmt.Sprintf("tool %q failed", call.Name))
 	}
-	return result
+	return finish(result, result.IsError)
 }
 
 type toolCallAccumulator struct {
@@ -675,38 +841,82 @@ func (a *toolCallAccumulator) result() []ports.ToolCall {
 	return calls
 }
 
-func (s *Service) finalizeComplete(stream *replyStream, conv *domain.Conversation, replyID domain.MessageID) {
-	if err := conv.CompleteAssistantReply(replyID, s.clock()); err != nil {
-		s.finalizeFailure(stream, conv, replyID, err)
+func (s *Service) finalizeComplete(
+	stream *replyStream,
+	conv *domain.Conversation,
+	replyID domain.MessageID,
+	stats *domain.ReplyStats,
+	entries []ports.UsageEntry,
+) {
+	if err := conv.CompleteAssistantReply(replyID, s.clock(), stats); err != nil {
+		s.finalizeFailure(stream, conv, replyID, err, nil, entries)
 		return
 	}
 	if err := s.store.Save(context.WithoutCancel(stream.ctx), conv); err != nil {
-		s.finalizeFailure(stream, conv, replyID, err)
+		s.finalizeFailure(stream, conv, replyID, err, nil, entries)
 		return
 	}
 	s.drainEvents(conv)
-	stream.emit(ReplyEvent{Kind: ReplyDone, MessageID: replyID, Text: messageText(conv, replyID)})
+	s.recordUsage(conv.ID(), replyID, entries)
+	stream.emit(ReplyEvent{Kind: ReplyDone, MessageID: replyID, Text: messageText(conv, replyID), Stats: stats})
 }
 
-func (s *Service) finalizeFailure(stream *replyStream, conv *domain.Conversation, replyID domain.MessageID, cause error) {
-	if err := conv.FailAssistantReply(replyID, cause.Error(), s.clock()); err != nil {
+func (s *Service) finalizeFailure(
+	stream *replyStream,
+	conv *domain.Conversation,
+	replyID domain.MessageID,
+	cause error,
+	stats *domain.ReplyStats,
+	entries []ports.UsageEntry,
+) {
+	if err := conv.FailAssistantReply(replyID, cause.Error(), s.clock(), stats); err != nil {
 		s.logger.Warn("conversation: mark reply failed", "conversation", string(conv.ID()), "error", err)
 	} else if err := s.store.Save(context.WithoutCancel(stream.ctx), conv); err != nil {
 		s.logger.Warn("conversation: save failed reply", "conversation", string(conv.ID()), "error", err)
 	}
-	stream.emit(ReplyEvent{Kind: ReplyFailed, MessageID: replyID, Err: cause})
+	s.recordUsage(conv.ID(), replyID, entries)
+	stream.emit(ReplyEvent{Kind: ReplyFailed, MessageID: replyID, Err: cause, Stats: stats})
 }
 
-func (s *Service) finalizeCancel(stream *replyStream, conv *domain.Conversation, replyID domain.MessageID) {
-	if err := conv.CancelAssistantReply(replyID, s.clock()); err != nil {
-		s.finalizeFailure(stream, conv, replyID, err)
+func (s *Service) finalizeCancel(
+	stream *replyStream,
+	conv *domain.Conversation,
+	replyID domain.MessageID,
+	stats *domain.ReplyStats,
+	entries []ports.UsageEntry,
+) {
+	if err := conv.CancelAssistantReply(replyID, s.clock(), stats); err != nil {
+		s.finalizeFailure(stream, conv, replyID, err, nil, entries)
 		return
 	}
 	if err := s.store.Save(context.WithoutCancel(stream.ctx), conv); err != nil {
 		s.logger.Warn("conversation: save cancelled reply", "conversation", string(conv.ID()), "error", err)
 	}
 	s.drainEvents(conv)
-	stream.emit(ReplyEvent{Kind: ReplyCancelled, MessageID: replyID})
+	s.recordUsage(conv.ID(), replyID, entries)
+	stream.emit(ReplyEvent{Kind: ReplyCancelled, MessageID: replyID, Stats: stats})
+}
+
+const usageRecordTimeout = 2 * time.Second
+
+func (s *Service) recordUsage(
+	conversationID domain.ConversationID,
+	messageID domain.MessageID,
+	entries []ports.UsageEntry,
+) {
+	if s.usage == nil || len(entries) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), usageRecordTimeout)
+	defer cancel()
+	if err := s.usage.RecordUsage(ctx, conversationID, messageID, entries); err != nil {
+		s.logger.Warn(
+			"usage: record reply",
+			"conversation", string(conversationID),
+			"message", string(messageID),
+			"error", err,
+		)
+	}
 }
 
 func (s *Service) lockConversation(id domain.ConversationID) *conversationLock {

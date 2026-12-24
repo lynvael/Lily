@@ -10,7 +10,7 @@ import (
 )
 
 func paramSpecs() []engines.ParamSpec {
-	return []engines.ParamSpec{
+	specs := []engines.ParamSpec{
 		{
 			Key:     "instructions",
 			Label:   "Instructions",
@@ -63,6 +63,7 @@ func paramSpecs() []engines.ParamSpec {
 		},
 		{Key: "duration", Label: "Duration", Kind: engines.ParamNumber},
 	}
+	return append(specs, engines.TextPriceSpecs()...)
 }
 
 func floatSpecPtr(v float64) *float64 { return &v }

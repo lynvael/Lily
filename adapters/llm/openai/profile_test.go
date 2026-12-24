@@ -23,7 +23,7 @@ func validLLMProfile() engines.Profile {
 
 func TestLLMDescriptorSchema(t *testing.T) {
 	desc := openai.LLMDescriptor()
-	require.Len(t, desc.Params, 1)
+	require.Len(t, desc.Params, 5)
 	spec := desc.Params[0]
 	require.Equal(t, "context_window", spec.Key)
 	require.Equal(t, "Context window", spec.Label)
@@ -41,6 +41,21 @@ func TestLLMDescriptorSchema(t *testing.T) {
 	require.Equal(t, 1048576.0, *spec.Max)
 	require.NotNil(t, spec.Step)
 	require.Equal(t, 1024.0, *spec.Step)
+	priceKeys := []string{
+		"price_input_per_mtok",
+		"price_output_per_mtok",
+		"price_cached_input_per_mtok",
+		"price_cache_write_per_mtok",
+	}
+	for i, key := range priceKeys {
+		price := desc.Params[i+1]
+		require.Equal(t, key, price.Key, "price spec %d", i)
+		require.Equal(t, engines.ParamNumber, price.Kind)
+		require.False(t, price.Required)
+		require.Nil(t, price.Default)
+		require.NotNil(t, price.Min)
+		require.Equal(t, 0.0, *price.Min)
+	}
 }
 
 func TestValidateLLMProfile(t *testing.T) {

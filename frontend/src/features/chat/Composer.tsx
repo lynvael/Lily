@@ -4,6 +4,7 @@ import { Button } from "../../components/ui/button";
 import { Textarea } from "../../components/ui/textarea";
 import { MicButton } from "../voice";
 import { useChatStore } from "../../stores/chatStore";
+import { ContextIndicator } from "./ContextIndicator";
 
 const MAX_TEXTAREA_HEIGHT = 160;
 
@@ -63,6 +64,7 @@ export function Composer() {
           rows={1}
           className="max-h-40 min-h-10 flex-1 resize-none"
         />
+        <ContextIndicator />
         <Button
           type="button"
           onClick={submit}

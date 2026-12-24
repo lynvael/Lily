@@ -24,6 +24,14 @@
   --border: oklch(0.9 0.008 285);
   --input: oklch(0.885 0.008 285);
   --ring: oklch(0.51 0.24 293);
+
+  /* Chart series (lavender primary, teal, amber, blue, rose, slate). */
+  --chart-1: oklch(0.55 0.21 293);
+  --chart-2: oklch(0.56 0.1 178);
+  --chart-3: oklch(0.66 0.14 72);
+  --chart-4: oklch(0.54 0.16 252);
+  --chart-5: oklch(0.58 0.18 16);
+  --chart-6: oklch(0.55 0.03 262);
 }
 
 .dark {
@@ -48,6 +56,13 @@
   --border: oklch(0.3 0.012 285);
   --input: oklch(0.32 0.012 285);
   --ring: oklch(0.68 0.19 293);
+
+  --chart-1: oklch(0.72 0.17 293);
+  --chart-2: oklch(0.72 0.11 178);
+  --chart-3: oklch(0.78 0.13 78);
+  --chart-4: oklch(0.7 0.14 252);
+  --chart-5: oklch(0.72 0.15 16);
+  --chart-6: oklch(0.7 0.03 262);
 }
 
 @theme inline {
@@ -77,6 +92,13 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-chart-6: var(--chart-6);
 }
 
 @layer base {

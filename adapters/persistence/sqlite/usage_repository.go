@@ -1,0 +1,256 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/jmoiron/sqlx"
+
+	usagedomain "github.com/lynvael/Lily/internal/usage/domain"
+	usageports "github.com/lynvael/Lily/internal/usage/ports"
+)
+
+var _ usageports.UsageRepository = (*UsageRepository)(nil)
+
+// UsageRepository persists append-only metering records.
+type UsageRepository struct {
+	db *DB
+}
+
+// NewUsageRepository creates a usage repository over the shared database.
+func NewUsageRepository(db *DB) *UsageRepository {
+	return &UsageRepository{db: db}
+}
+
+type usageInsertRow struct {
+	ID                 string         `db:"id"`
+	ConversationID     string         `db:"conversation_id"`
+	MessageID          string         `db:"message_id"`
+	SessionID          string         `db:"session_id"`
+	Kind               string         `db:"kind"`
+	ProfileID          string         `db:"profile_id"`
+	Model              string         `db:"model"`
+	Tool               string         `db:"tool"`
+	Outcome            string         `db:"outcome"`
+	OccurredAt         int64          `db:"occurred_at"`
+	DurationMs         int64          `db:"duration_ms"`
+	TTFTMs             sql.NullInt64  `db:"ttft_ms"`
+	TokensKnown        int64          `db:"tokens_known"`
+	PromptTokens       int64          `db:"prompt_tokens"`
+	CompletionTokens   int64          `db:"completion_tokens"`
+	TotalTokens        int64          `db:"total_tokens"`
+	CachedPromptTokens int64          `db:"cached_prompt_tokens"`
+	CacheWriteTokens   int64          `db:"cache_write_tokens"`
+	ReasoningTokens    int64          `db:"reasoning_tokens"`
+	AudioInMs          int64          `db:"audio_in_ms"`
+	CharsIn            int64          `db:"chars_in"`
+	AudioOutMs         int64          `db:"audio_out_ms"`
+	PricingJSON        sql.NullString `db:"pricing_json"`
+	CostMicros         sql.NullInt64  `db:"cost_micros"`
+}
+
+type usageRecordRow struct {
+	ID                 string         `db:"id"`
+	ConversationID     string         `db:"conversation_id"`
+	MessageID          string         `db:"message_id"`
+	SessionID          string         `db:"session_id"`
+	Kind               string         `db:"kind"`
+	ProfileID          string         `db:"profile_id"`
+	Model              string         `db:"model"`
+	Tool               string         `db:"tool"`
+	Outcome            string         `db:"outcome"`
+	OccurredAt         int64          `db:"occurred_at"`
+	DurationMs         int64          `db:"duration_ms"`
+	TTFTMs             sql.NullInt64  `db:"ttft_ms"`
+	TokensKnown        int64          `db:"tokens_known"`
+	PromptTokens       int64          `db:"prompt_tokens"`
+	CompletionTokens   int64          `db:"completion_tokens"`
+	TotalTokens        int64          `db:"total_tokens"`
+	CachedPromptTokens int64          `db:"cached_prompt_tokens"`
+	CacheWriteTokens   int64          `db:"cache_write_tokens"`
+	ReasoningTokens    int64          `db:"reasoning_tokens"`
+	AudioInMs          int64          `db:"audio_in_ms"`
+	CharsIn            int64          `db:"chars_in"`
+	AudioOutMs         int64          `db:"audio_out_ms"`
+	PricingJSON        sql.NullString `db:"pricing_json"`
+	CostMicros         sql.NullInt64  `db:"cost_micros"`
+}
+
+// Append inserts records in one immediate transaction.
+func (r *UsageRepository) Append(ctx context.Context, records []usagedomain.Record) error {
+	if len(records) == 0 {
+		return nil
+	}
+	tx, err := r.db.sql.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("sqlite: begin append usage: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows := make([]usageInsertRow, 0, len(records))
+	for _, rec := range records {
+		row, err := toUsageInsertRow(rec)
+		if err != nil {
+			return fmt.Errorf("sqlite: append usage: %w", err)
+		}
+		rows = append(rows, row)
+	}
+	if _, err := tx.NamedExecContext(ctx,
+		`INSERT INTO usage_records (
+		     id, conversation_id, message_id, session_id, kind, profile_id, model, tool,
+		     outcome, occurred_at, duration_ms, ttft_ms, tokens_known,
+		     prompt_tokens, completion_tokens, total_tokens,
+		     cached_prompt_tokens, cache_write_tokens, reasoning_tokens,
+		     audio_in_ms, chars_in, audio_out_ms, pricing_json, cost_micros
+		 ) VALUES (
+		     :id, :conversation_id, :message_id, :session_id, :kind, :profile_id, :model, :tool,
+		     :outcome, :occurred_at, :duration_ms, :ttft_ms, :tokens_known,
+		     :prompt_tokens, :completion_tokens, :total_tokens,
+		     :cached_prompt_tokens, :cache_write_tokens, :reasoning_tokens,
+		     :audio_in_ms, :chars_in, :audio_out_ms, :pricing_json, :cost_micros
+		 )`,
+		rows,
+	); err != nil {
+		return fmt.Errorf("sqlite: append usage: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("sqlite: commit append usage: %w", err)
+	}
+	return nil
+}
+
+func toUsageInsertRow(rec usagedomain.Record) (usageInsertRow, error) {
+	row := usageInsertRow{
+		ID:                 rec.ID,
+		ConversationID:     rec.ConversationID,
+		MessageID:          rec.MessageID,
+		SessionID:          rec.SessionID,
+		Kind:               string(rec.Kind),
+		ProfileID:          rec.ProfileID,
+		Model:              rec.Model,
+		Tool:               rec.Tool,
+		Outcome:            string(rec.Outcome),
+		OccurredAt:         rec.OccurredAt.UnixMilli(),
+		DurationMs:         rec.DurationMs,
+		TokensKnown:        boolToInt(rec.TokensKnown),
+		PromptTokens:       int64(rec.Tokens.PromptTokens),
+		CompletionTokens:   int64(rec.Tokens.CompletionTokens),
+		TotalTokens:        int64(rec.Tokens.TotalTokens),
+		CachedPromptTokens: int64(rec.Tokens.CachedPromptTokens),
+		CacheWriteTokens:   int64(rec.Tokens.CacheWriteTokens),
+		ReasoningTokens:    int64(rec.Tokens.ReasoningTokens),
+		AudioInMs:          rec.AudioInMs,
+		CharsIn:            int64(rec.CharsIn),
+		AudioOutMs:         rec.AudioOutMs,
+	}
+	if rec.TTFTMs != nil {
+		row.TTFTMs = sql.NullInt64{Int64: *rec.TTFTMs, Valid: true}
+	}
+	if rec.Pricing != nil {
+		raw, err := json.Marshal(rec.Pricing)
+		if err != nil {
+			return usageInsertRow{}, fmt.Errorf("encode pricing %s: %w", rec.ID, err)
+		}
+		row.PricingJSON = sql.NullString{String: string(raw), Valid: true}
+	}
+	if rec.CostMicros != nil {
+		row.CostMicros = sql.NullInt64{Int64: *rec.CostMicros, Valid: true}
+	}
+	return row, nil
+}
+
+// ListByConversation returns the dialogue's records ordered by occurrence
+// time and id. The result is always non-nil.
+func (r *UsageRepository) ListByConversation(
+	ctx context.Context,
+	conversationID string,
+) ([]usagedomain.Record, error) {
+	tx, err := r.db.sql.BeginTxx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: begin list usage %s: %w", conversationID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var rows []usageRecordRow
+	if err := sqlx.SelectContext(ctx, tx, &rows,
+		`SELECT id, conversation_id, message_id, session_id, kind, profile_id, model, tool,
+		        outcome, occurred_at, duration_ms, ttft_ms, tokens_known,
+		        prompt_tokens, completion_tokens, total_tokens,
+		        cached_prompt_tokens, cache_write_tokens, reasoning_tokens,
+		        audio_in_ms, chars_in, audio_out_ms, pricing_json, cost_micros
+		   FROM usage_records
+		  WHERE conversation_id = ?
+		  ORDER BY occurred_at, id`,
+		conversationID,
+	); err != nil {
+		return nil, fmt.Errorf("sqlite: list usage %s: %w", conversationID, err)
+	}
+	records := make([]usagedomain.Record, 0, len(rows))
+	for _, row := range rows {
+		rec, err := fromUsageRecordRow(row)
+		if err != nil {
+			return nil, fmt.Errorf("sqlite: list usage %s: %w: %w", conversationID, ErrCorruptData, err)
+		}
+		records = append(records, rec)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("sqlite: commit list usage %s: %w", conversationID, err)
+	}
+	return records, nil
+}
+
+func fromUsageRecordRow(row usageRecordRow) (usagedomain.Record, error) {
+	if row.TokensKnown != 0 && row.TokensKnown != 1 {
+		return usagedomain.Record{}, fmt.Errorf("tokens_known %d is invalid", row.TokensKnown)
+	}
+	rec := usagedomain.Record{
+		ID:             row.ID,
+		ConversationID: row.ConversationID,
+		MessageID:      row.MessageID,
+		SessionID:      row.SessionID,
+		Kind:           usagedomain.Kind(row.Kind),
+		ProfileID:      row.ProfileID,
+		Model:          row.Model,
+		Tool:           row.Tool,
+		Outcome:        usagedomain.Outcome(row.Outcome),
+		OccurredAt:     time.UnixMilli(row.OccurredAt).UTC(),
+		DurationMs:     row.DurationMs,
+		TokensKnown:    row.TokensKnown == 1,
+		Tokens: usagedomain.TokenUsage{
+			PromptTokens:       int(row.PromptTokens),
+			CompletionTokens:   int(row.CompletionTokens),
+			TotalTokens:        int(row.TotalTokens),
+			CachedPromptTokens: int(row.CachedPromptTokens),
+			CacheWriteTokens:   int(row.CacheWriteTokens),
+			ReasoningTokens:    int(row.ReasoningTokens),
+		},
+		AudioInMs:  row.AudioInMs,
+		CharsIn:    int(row.CharsIn),
+		AudioOutMs: row.AudioOutMs,
+	}
+	if rec.Tokens.TotalTokens != rec.Tokens.PromptTokens+rec.Tokens.CompletionTokens {
+		return usagedomain.Record{}, fmt.Errorf("total_tokens does not match prompt + completion")
+	}
+	if row.TTFTMs.Valid {
+		ttft := row.TTFTMs.Int64
+		rec.TTFTMs = &ttft
+	}
+	if row.PricingJSON.Valid {
+		var pricing usagedomain.Pricing
+		if err := json.Unmarshal([]byte(row.PricingJSON.String), &pricing); err != nil {
+			return usagedomain.Record{}, fmt.Errorf("decode pricing: %w", err)
+		}
+		rec.Pricing = &pricing
+	}
+	if row.CostMicros.Valid {
+		cost := row.CostMicros.Int64
+		rec.CostMicros = &cost
+	}
+	if err := usagedomain.ValidateRecord(rec); err != nil {
+		return usagedomain.Record{}, err
+	}
+	return rec, nil
+}

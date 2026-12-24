@@ -23,13 +23,15 @@ func validTTSProfile() engines.Profile {
 
 func TestTTSDescriptorSchema(t *testing.T) {
 	desc := openai.TTSDescriptor()
-	require.Len(t, desc.Params, 2)
+	require.Len(t, desc.Params, 3)
 	require.Equal(t, "voice", desc.Params[0].Key)
 	require.Equal(t, engines.ParamString, desc.Params[0].Kind)
 	require.Equal(t, "alloy", desc.Params[0].Default)
 	require.Equal(t, "instructions", desc.Params[1].Key)
 	require.Equal(t, engines.ParamString, desc.Params[1].Kind)
 	require.Equal(t, "", desc.Params[1].Default)
+	require.Equal(t, "price_per_mchar", desc.Params[2].Key)
+	require.Equal(t, engines.ParamNumber, desc.Params[2].Kind)
 }
 
 func TestValidateTTSProfile(t *testing.T) {

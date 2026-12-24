@@ -56,7 +56,7 @@ func (s *Service) recoverConversation(ctx context.Context, id domain.Conversatio
 		if m.Status() != domain.MessagePending && m.Status() != domain.MessageStreaming {
 			continue
 		}
-		if err := conv.FailAssistantReply(m.ID(), interruptedReplyReason, s.clock()); err != nil {
+		if err := conv.FailAssistantReply(m.ID(), interruptedReplyReason, s.clock(), nil); err != nil {
 			return err
 		}
 		changed = true

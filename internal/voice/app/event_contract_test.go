@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -116,13 +117,36 @@ func TestVoiceEventPayloadFieldsMatchUIPayloads(t *testing.T) {
 		{name: "reply failed", event: VoiceReplyFailedEvent{}, uiStruct: "ReplyFailedPayload"},
 		{name: "reply cancelled", event: VoiceReplyCancelledEvent{}, uiStruct: "ReplyCancelledPayload"},
 	}
+	// Conversation reply events (text turns) carry optional stats; voice
+	// reply events do not, so the three terminal UI payloads have the extra
+	// omitempty "stats" field.
+	uiOnlyOptional := map[string]string{
+		"ReplyDonePayload":      "stats",
+		"ReplyFailedPayload":    "stats",
+		"ReplyCancelledPayload": "stats",
+	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			uiFields, ok := uiStructs[tc.uiStruct]
 			require.True(t, ok, "ui struct %s not found", tc.uiStruct)
+			uiFields = slices.Clone(uiFields)
+			if optional, ok := uiOnlyOptional[tc.uiStruct]; ok {
+				uiFields = removeString(uiFields, optional)
+				require.Contains(t, uiStructs[tc.uiStruct], optional)
+			}
 			require.Equal(t, uiFields, jsonFieldsOf(reflect.TypeOf(tc.event)))
 		})
 	}
+}
+
+func removeString(values []string, target string) []string {
+	out := values[:0]
+	for _, v := range values {
+		if v != target {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // TestVoiceMicLevelEventMatchesUI covers the ephemeral voice.micLevel event

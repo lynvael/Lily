@@ -8,7 +8,7 @@ import (
 )
 
 func paramSpecs() []engines.ParamSpec {
-	return []engines.ParamSpec{
+	specs := []engines.ParamSpec{
 		{
 			Key:     "voice",
 			Label:   "Voice",
@@ -24,6 +24,7 @@ func paramSpecs() []engines.ParamSpec {
 			Default: "",
 		},
 	}
+	return append(specs, engines.TextPriceSpecs()...)
 }
 
 // ValidateTTSProfile checks the TTS profile fields and params without a network call.

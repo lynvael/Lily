@@ -160,17 +160,17 @@ func (a *Arbiter) Decide(
 		userPhrase,
 	)
 	if err != nil {
-		return voiceports.ArbiterResult{}, err
+		return voiceports.ArbiterResult{Usage: result.Usage}, err
 	}
 	switch choice := strings.TrimSpace(result.Choice); choice {
 	case voiceports.DecisionKeyYield:
-		return voiceports.ArbiterResult{Decision: voiceports.ArbiterYield}, nil
+		return voiceports.ArbiterResult{Decision: voiceports.ArbiterYield, Usage: result.Usage}, nil
 	case voiceports.DecisionKeyContinue:
-		return voiceports.ArbiterResult{Decision: voiceports.ArbiterContinue}, nil
+		return voiceports.ArbiterResult{Decision: voiceports.ArbiterContinue, Usage: result.Usage}, nil
 	case voiceports.DecisionKeyRetort:
-		return voiceports.ArbiterResult{Decision: voiceports.ArbiterRetort}, nil
+		return voiceports.ArbiterResult{Decision: voiceports.ArbiterRetort, Usage: result.Usage}, nil
 	default:
-		return voiceports.ArbiterResult{}, fmt.Errorf(
+		return voiceports.ArbiterResult{Usage: result.Usage}, fmt.Errorf(
 			"%w: unknown decision %q",
 			ErrInvalidResponse,
 			choice,
@@ -223,13 +223,13 @@ func (a *Arbiter) decideStage(
 	})
 	a.closeDecisionModel(model)
 	if decideErr != nil {
-		return voiceports.DecisionResult{}, withContextError(
+		return result, withContextError(
 			ctx,
 			fmt.Errorf("arbiter: decision model: %w", decideErr),
 		)
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return voiceports.DecisionResult{}, fmt.Errorf("arbiter: decide: %w", ctxErr)
+		return result, fmt.Errorf("arbiter: decide: %w", ctxErr)
 	}
 	return result, nil
 }

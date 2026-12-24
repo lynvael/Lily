@@ -17,6 +17,70 @@ export type MessageRole = "user" | "assistant" | "system";
 
 export type MessageStatus = "pending" | "streaming" | "completed" | "failed" | "cancelled";
 
+/** Provider-reported token usage of one reply (cached, cache write and reasoning are subsets). */
+export interface TokenStats {
+  prompt: number;
+  completion: number;
+  total: number;
+  cachedPrompt: number;
+  cacheWrite: number;
+  reasoning: number;
+}
+
+/** Estimated cost split of one reply (micro-USD); present only when costMicros is present. */
+export interface CostBreakdown {
+  inputMicros?: number;
+  cachedMicros?: number;
+  cacheWriteMicros?: number;
+  outputMicros?: number;
+}
+
+/** One executed step of an assistant reply (model call or tool call). */
+export interface ReplyStepStats {
+  kind: "model" | "tool" | string;
+  tool?: string;
+  failed?: boolean;
+  durationMs: number;
+  ttftMs?: number;
+  tokens?: TokenStats;
+}
+
+/** Tool calls of a reply aggregated by tool name. */
+export interface ToolCallStats {
+  name: string;
+  count: number;
+  failed: number;
+  totalMs: number;
+}
+
+/**
+ * Per-reply statistics snapshot (message_stats), mirroring the Go DTO.
+ * Pointer fields are omitted when unknown/unpriced.
+ */
+export interface MessageStats {
+  model: string;
+  profileId: string;
+  tokens?: TokenStats;
+  costMicros?: number;
+  costBreakdown?: CostBreakdown;
+  ttftMs?: number;
+  modelMs: number;
+  toolMs: number;
+  decodeMs: number;
+  wallMs: number;
+  decodeTokensPerSecond?: number;
+  contextWindow: number;
+  contextTokens?: number;
+  steps: ReplyStepStats[];
+  toolCalls: ToolCallStats[];
+}
+
+/** Context-window occupancy of the last assistant reply with stats; windowTokens 0 = unset. */
+export interface ContextOccupancy {
+  usedTokens: number;
+  windowTokens: number;
+}
+
 export interface Message {
   id: string;
   role: MessageRole;
@@ -24,6 +88,7 @@ export interface Message {
   status: MessageStatus;
   createdAt: string;
   updatedAt: string;
+  stats: MessageStats | null;
 }
 
 export interface ConversationSummary {
@@ -38,6 +103,8 @@ export interface Conversation {
   createdAt: string;
   updatedAt: string;
   messages: Message[];
+  /** Occupancy of the last assistant reply with stats; null when none. */
+  context: ContextOccupancy | null;
 }
 
 /**
@@ -201,9 +268,26 @@ export interface UpdateDefaultModelArgs {
 
 export type ReplyEventDTO =
   | { kind: "delta"; conversationId: string; messageId: string; delta: string }
-  | { kind: "done"; conversationId: string; messageId: string; text: string }
-  | { kind: "failed"; conversationId: string; messageId: string; error: string }
-  | { kind: "cancelled"; conversationId: string; messageId: string };
+  | {
+      kind: "done";
+      conversationId: string;
+      messageId: string;
+      text: string;
+      stats?: MessageStats;
+    }
+  | {
+      kind: "failed";
+      conversationId: string;
+      messageId: string;
+      error: string;
+      stats?: MessageStats;
+    }
+  | {
+      kind: "cancelled";
+      conversationId: string;
+      messageId: string;
+      stats?: MessageStats;
+    };
 
 /** Event emitted by the create_conversation app tool. */
 export interface ConversationCreatedEvent {
@@ -268,6 +352,75 @@ export interface VoiceMicLevelEvent {
   error?: string;
 }
 
+/** A distinct (kind, profileId, model) snapshot present in a dialogue's records. */
+export interface ModelRef {
+  kind: string;
+  profileId: string;
+  model: string;
+}
+
+/** Cost estimate summary; costMicros absent = nothing priced. */
+export interface CostSummary {
+  costMicros?: number;
+  pricedCalls: number;
+  unpricedCalls: number;
+}
+
+/** Dialogue-wide aggregates across all metered calls of the conversation. */
+export interface OverallUsage {
+  models: ModelRef[];
+  llmTokens: TokenStats;
+  llmTokensKnown: boolean;
+  llmCalls: number;
+  decodeTokensPerSecond?: number;
+  avgTtftMs?: number;
+  llmMs: number;
+  decisionCalls: number;
+  decisionTokens: TokenStats;
+  decisionTokensKnown: boolean;
+  decisionMs: number;
+  toolCalls: number;
+  toolFailed: number;
+  toolMs: number;
+  sttRequests: number;
+  sttFailed: number;
+  sttMs: number;
+  audioInMs: number;
+  ttsPhrases: number;
+  ttsFailed: number;
+  ttsMs: number;
+  charsIn: number;
+  audioOutMs: number;
+  ttftTtsMs?: number;
+  failedCalls: number;
+  cancelledCalls: number;
+  cost: CostSummary;
+}
+
+/** Aggregates for one (kind, profileId, model) entry; a profile has one engine type. */
+export interface ProfileUsage {
+  kind: string;
+  profileId: string;
+  model: string;
+  calls: number;
+  failedCalls: number;
+  cancelledCalls: number;
+  tokens: TokenStats;
+  tokensKnown: boolean;
+  decodeTokensPerSecond?: number;
+  avgTtftMs?: number;
+  timeMs: number;
+  audioInMs: number;
+  charsIn: number;
+  audioOutMs: number;
+  cost: CostSummary;
+}
+
+export interface DialogueUsage {
+  overall: OverallUsage;
+  profiles: ProfileUsage[];
+}
+
 export interface Backend {
   listConversations(): Promise<ConversationSummary[]>;
   createConversation(title: string): Promise<Conversation>;
@@ -313,6 +466,8 @@ export interface Backend {
   /** Starts tapping the given input device (empty string = system default) for mic level events. */
   startMicMonitor(deviceId: string): Promise<void>;
   stopMicMonitor(): Promise<void>;
+  /** Dialogue-wide usage summary (Overall + per-profile aggregates) for one conversation. */
+  getDialogueUsage(conversationId: string): Promise<DialogueUsage>;
   /** Subscribes to stream events; returns an unsubscribe function. */
   onReplyEvent(handler: (event: ReplyEventDTO) => void): () => void;
   onConversationCreated(handler: (event: ConversationCreatedEvent) => void): () => void;

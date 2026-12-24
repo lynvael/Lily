@@ -1,6 +1,6 @@
 # Ports and contracts
 
-Status: up to date (agreed 2026-12-23; updated 2026-12-24 for streaming TTS, decision context budget, derived secrets, audit-fix contracts, acoustic echo cancellation, provider timeout defaults, audio buffer ownership, the voice/app internal split, user-facing noise suppression toggle/dB level, the LLM context-window budget, audio device selection and the microphone level monitor)
+Status: up to date (agreed 2026-12-23; updated 2026-12-24 for streaming TTS, decision context budget, derived secrets, audit-fix contracts, acoustic echo cancellation, provider timeout defaults, audio buffer ownership, the voice/app internal split, user-facing noise suppression toggle/dB level, the LLM context-window budget, audio device selection and the microphone level monitor, reply statistics and the `usage` metering ports)
 Date: 2026-12-24
 
 Principle: the interface is declared by the **consumer** (in its own ports package), the adapter implements it and imports the port. All I/O operations accept `context.Context`; context cancellation must interrupt waiting/streaming and return `ctx.Err()` (or an error wrapping it). The signatures below are the reference for implementation. Domain types and invariants are in [domain-model.md](domain-model.md), the engine registry is in [engines.md](engines.md).
@@ -66,9 +66,12 @@ const (
 )
 
 type TokenUsage struct {
-    PromptTokens     int
-    CompletionTokens int
-    TotalTokens      int
+    PromptTokens       int
+    CompletionTokens   int
+    TotalTokens        int
+    CachedPromptTokens int // subset of prompt; 0 = not reported
+    CacheWriteTokens   int // 0 = not reported
+    ReasoningTokens    int // subset of completion; 0 = not reported
 }
 
 type ChatChunk struct {
@@ -99,6 +102,34 @@ type ContextWindowReporter interface {
     ContextWindowTokens() int
 }
 
+// ModelReporter is an optional ChatModel extension exposing the display model
+// name recorded in reply statistics.
+type ModelReporter interface {
+    ModelName() string
+}
+
+// UsageEntry is one metered call of a reply (a model step or a tool step).
+type UsageEntry struct {
+    Kind        domain.UsageKind // llm | tool
+    Tool        string
+    Outcome     domain.UsageOutcome // ok | failed | cancelled
+    Duration    time.Duration
+    TTFT        time.Duration // 0 when not measured
+    Tokens      TokenUsage
+    TokensKnown bool
+}
+
+// UsageRecorder appends a reply's engine/tool usage to the metering ledger.
+// A nil recorder is a no-op.
+type UsageRecorder interface {
+    RecordUsage(
+        ctx context.Context,
+        conversationID domain.ConversationID,
+        messageID domain.MessageID,
+        entries []UsageEntry,
+    ) error
+}
+
 // ChatModelFactory assembles an engine for an LLM profile. The owner of the
 // instance is the calling turn: it closes the engine after the stream completes/is cancelled.
 type ChatModelFactory interface {
@@ -106,7 +137,7 @@ type ChatModelFactory interface {
 }
 ```
 
-`ContextWindowReporter` is implemented by `adapters/llm/openai.OpenAI` (compile-time asserted; `Config.ContextWindow` → `ContextWindowTokens()`, `0` = unset). `conversation/app` type-asserts the built model: absent or `<= 0` means no trimming; otherwise `history_budget.go` trims the chat history to the window ([ADR-0014](../decisions/0014-llm-context-budget.md)).
+`ContextWindowReporter` is implemented by `adapters/llm/openai.OpenAI` (compile-time asserted; `Config.ContextWindow` → `ContextWindowTokens()`, `0` = unset). `conversation/app` type-asserts the built model: absent or `<= 0` means no trimming; otherwise `history_budget.go` trims the chat history to the window ([ADR-0014](../decisions/0014-llm-context-budget.md)). `ModelReporter` is implemented by the same adapter (`o.cfg.Model`); absent → empty model snapshot. `UsageRecorder` is declared by the consumer and implemented by the bootstrap `usageAdapter`; `WithUsageRecorder(rec)` sets it on `conversation/app.Service` (nil default). Note `UsageEntry` carries no profile id: the adapter resolves the active LLM profile at record time ([ADR-0016](../decisions/0016-dialogue-statistics.md) Implementation notes).
 
 Port errors (sentinels, `errors.Is`): `ErrProviderUnavailable`, `ErrProviderUnauthorized`, `ErrRateLimited`, `ErrContextLengthExceeded`, `ErrInvalidRequest`, `ErrUnsupportedCapability`. The adapter must map provider HTTP statuses/errors to these values.
 
@@ -318,11 +349,21 @@ type DecisionRequest struct {
     Question DecisionQuestion
 }
 
+type DecisionTokenUsage struct {
+    PromptTokens       int
+    CompletionTokens   int
+    TotalTokens        int
+    CachedPromptTokens int // subset of prompt; 0 = not reported
+    CacheWriteTokens   int // 0 = not reported
+    ReasoningTokens    int // subset of completion; 0 = not reported
+}
+
 type DecisionResult struct {
     Key           string
     Choice        string
     Confidence    float64
     Probabilities map[string]float64
+    Usage         *DecisionTokenUsage // optional provider usage; nil = unknown
 }
 
 // DecisionModel answers one decision question per call. Implementations must
@@ -345,7 +386,50 @@ type DecisionModelFactory interface {
 }
 ```
 
-The adapter is `adapters/decision/decisions` (engine id `decisions`, type `decision`): `POST {endpoint}/decisions` with `{"model", "state", "questions": [{"key", "type": "choice", "question", "options"}]}`; `Authorization: Bearer <secret>` only when the profile's secret is non-empty; response `{"answers": [{"key", "choice", "confidence", "probabilities"}], "refusal"}`; response body limited to 64 KiB; 401/403 → `ErrProviderUnauthorized`, 429 → `ErrRateLimited`, 5xx/network/context → `ErrProviderUnavailable`, other non-2xx → `ErrInvalidRequest` (error snippet capped at 400 runes from a 4096-byte read, secret redacted before and after truncation via `internal/platform/httpx`); refusal → `ErrDecisionRefused`; missing/invalid answer → `ErrInvalidDecisionResponse`; `confidence < confidence_threshold` → `ErrDecisionLowConfidence`. `DecisionModel` implements the explicit optional `ContextWindowReporter` (`ContextWindowTokens() int`, compile-time asserted) returning the configured `context_window` (default 16384) for the arbiter budget; the arbiter type-asserts the interface and falls back to 16384 if unavailable or `<= 0`. Profile params: `confidence_threshold` (number `0..1`, default `0.5`, step `0.05`), `context_window` (integer `1024..131072`, default `16384`, step `1024`, validated by `ParamSpec`); `endpoint` and `model` are required. Request validation requires a non-empty key/prompt, at least two distinct non-empty options and a JSON-object `state` ([ADR-0010](../decisions/0010-decision-model-arbiter.md), [ADR-0012](../decisions/0012-decision-context-budget.md)).
+The adapter is `adapters/decision/decisions` (engine id `decisions`, type `decision`): `POST {endpoint}/decisions` with `{"model", "state", "questions": [{"key", "type": "choice", "question", "options"}]}`; `Authorization: Bearer <secret>` only when the profile's secret is non-empty; response `{"answers": [{"key", "choice", "confidence", "probabilities"}], "refusal", "usage"?}` (`usage` is optional: parsed before semantic validation into `DecisionTokenUsage` — OpenAI/Anthropic/DeepSeek shapes normalized, `TotalTokens = prompt + completion`; returned in `DecisionResult.Usage` even alongside refusal/low-confidence/invalid-answer errors; missing, malformed, empty or all-null → `nil`); response body limited to 64 KiB; 401/403 → `ErrProviderUnauthorized`, 429 → `ErrRateLimited`, 5xx/network/context → `ErrProviderUnavailable`, other non-2xx → `ErrInvalidRequest` (error snippet capped at 400 runes from a 4096-byte read, secret redacted before and after truncation via `internal/platform/httpx`); refusal → `ErrDecisionRefused`; missing/invalid answer → `ErrInvalidDecisionResponse`; `confidence < confidence_threshold` → `ErrDecisionLowConfidence`. `DecisionModel` implements the explicit optional `ContextWindowReporter` (`ContextWindowTokens() int`, compile-time asserted) returning the configured `context_window` (default 16384) for the arbiter budget; the arbiter type-asserts the interface and falls back to 16384 if unavailable or `<= 0`. Profile params: `confidence_threshold` (number `0..1`, default `0.5`, step `0.05`), `context_window` (integer `1024..131072`, default `16384`, step `1024`, validated by `ParamSpec`); `endpoint` and `model` are required. Request validation requires a non-empty key/prompt, at least two distinct non-empty options and a JSON-object `state` ([ADR-0010](../decisions/0010-decision-model-arbiter.md), [ADR-0012](../decisions/0012-decision-context-budget.md)).
+
+### Usage reporting
+
+```go
+type UsageKind string // stt | tts | decision
+type UsageOutcome string // ok | failed | cancelled
+
+// SpeechUsageEntry is one metered STT or TTS call.
+type SpeechUsageEntry struct {
+    Kind           UsageKind
+    ConversationID string
+    SessionID      string
+    ProfileID      engines.ProfileID
+    Outcome        UsageOutcome
+    Duration       time.Duration // one-shot TTS / STT wall time
+    TTFT           time.Duration // streaming TTS first audio / one-shot TTS duration
+    TTFTKnown      bool
+    AudioIn        time.Duration // STT input audio duration
+    CharsIn        int           // TTS input runes
+    AudioOut       time.Duration // TTS produced audio duration
+}
+
+// DecisionUsageEntry is one metered decision-model (arbiter) call.
+type DecisionUsageEntry struct {
+    Kind           UsageKind
+    ConversationID string
+    SessionID      string
+    ProfileID      engines.ProfileID
+    Outcome        UsageOutcome
+    Duration       time.Duration
+    Tokens         DecisionTokenUsage
+    TokensKnown    bool
+}
+
+// UsageRecorder appends voice-path engine usage to the metering ledger.
+// A nil recorder is a no-op.
+type UsageRecorder interface {
+    RecordSpeechUsage(ctx context.Context, entry SpeechUsageEntry) error
+    RecordDecisionUsage(ctx context.Context, entry DecisionUsageEntry) error
+}
+```
+
+`voice/app.Dependencies.Usage` (or `WithUsageRecorder`) holds the recorder; nil disables recording. Calls are made off the loop in goroutines tracked by `Service.wg` with a detached 2 s context (warn-log on error; `Stop` waits for pending records). STT: one entry per transcription attempt including empty transcripts (`ok`) and failures; `ConversationID` is the session target captured at call start, `ProfileID` the resolved STT profile, `AudioIn` the segment duration. TTS: one entry per phrase; one-shot `Duration = TTFT` and `AudioOut` from the clip; streaming records `TTFT` = first non-empty audio chunk (playback-paced total duration is not stored as synthesis duration), `CharsIn` = phrase rune count, cancelled/failed outcomes keep observed data; `ConversationID` = `turn.conversationID` (origin reply's conversation). Decision: one entry per `arbiter.Decide` call with `DecisionProfileID`; tokens known only when the provider returned usage (parsed by `adapters/decision/decisions` before semantic validation and returned in `DecisionResult.Usage`/`ArbiterResult.Usage` even on refusal/low-confidence/invalid-response errors; an empty or all-null `usage` object counts as not reported). The bootstrap adapter maps entries to `usage/domain.Record`, resolving the profile model + price snapshot via `settings/app.GetProfile` + `engines.ParsePricing`; profile missing → unpriced ([ADR-0016](../decisions/0016-dialogue-statistics.md)).
 
 ### Active STT/TTS profiles
 
@@ -565,6 +649,7 @@ type ArbiterInput struct {
 
 type ArbiterResult struct {
     Decision ArbiterDecision
+    Usage    *DecisionTokenUsage // optional provider usage; nil = unknown; propagated with decision errors
 }
 
 // InterruptionArbiter is declared by the consumer (voice); implemented by
@@ -781,6 +866,21 @@ var (
 
 `Load` returns defaults when no settings file exists (the adapter creates `NewSettings`, which materializes `DefaultGenerationParams`; `RestoreSettings` materializes defaults for an empty `LLMProfile` with zero params and validates custom params/prompts, `playbackVolume`, `ttsVoice`, `noiseSuppressionDb` 0..40 and the opaque audio device IDs (trimmed, ≤256 runes; longer → `ErrInvalidAudioDevice`)). Legacy settings files missing `noiseSuppression`/`noiseSuppressionDb` load as `true`/15 (pointer DTO fields) and missing `audioInputDevice`/`audioOutputDevice` load as `""`, while explicit `false`/`0` are preserved; values outside 0..40 fail with `ErrInvalidNoiseSuppressionDb`. There is no `ErrSettingsNotFound` sentinel. `SettingsService` exposes `noiseSuppression`/`noiseSuppressionDb`, `audioInputDevice`/`audioOutputDevice` in the DTO and the immediate methods `UpdateNoiseSuppression(enabled)`, `UpdateNoiseSuppressionDb(db)`, `SelectAudioInputDevice(id)`, `SelectAudioOutputDevice(id)` alongside the other settings methods (no server-side debounce; the frontend debounces all settings edits by 300 ms). Engine profiles are **not** read by `platform/config` anymore: `config.json` is scalar only (`dbPath`, `logLevel`), legacy keys are ignored ([ADR-0009](../decisions/0009-profiles-and-secrets.md)). Partial default-model updates use `settings/app.DefaultModelPatch` / `GenerationParamsPatch` (`UpdateDefaultModelPatch`): the merge starts from `conversation/domain.DefaultGenerationParams()`, a nil field takes the default, an explicit zero is preserved, and an explicit empty `Stop: []string{}` overrides the default; `ui.SettingsService` only maps its DTO to that patch, the domain defaults and merge live in `settings/app`. Settings methods are immediate on the backend (no server-side debounce): the frontend debounces all settings edits by 300 ms before calling `SettingsService` (see [frontend.md](../standards/frontend.md)); volume is applied to playback immediately via `VoiceService.SetVolume` while `playbackVolume` is persisted through the same debounced settings update; noise suppression is applied live by the AEC capture-reader poll (~100 ms). Profiles are saved immediately by `ProfilesService` (no debounce).
 
+## `usage/ports` — metering ledger
+
+```go
+package ports
+
+import "github.com/lynvael/Lily/internal/usage/domain"
+
+type UsageRepository interface {
+    Append(ctx context.Context, records []domain.Record) error
+    ListByConversation(ctx context.Context, conversationID string) ([]domain.Record, error)
+}
+```
+
+Implemented by `adapters/persistence/sqlite.UsageRepository` (table `usage_records`; schema and semantics — [persistence.md](persistence.md)). `Append` inserts a batch in one immediate transaction (no-op for an empty slice; rows are never updated); `ListByConversation` runs in a read-only transaction and returns records ordered by `occurred_at, id` (always a non-nil slice). Invalid/unknown enum values, bad `tokens_known`, inconsistent `total_tokens`, bad pricing JSON or invalid records wrap `sqlite.ErrCorruptData`; context cancellation propagates `ctx.Err()`. The repository has no sentinel not-found (an empty result is valid). `usage/app.Service` (`Record(ctx, []domain.Record)` validates/costs records, assigning `use_<uuidv7>` IDs and `OccurredAt` when empty and calling `Append` in one batch; `DialogueSummary(ctx, conversationID)` → `Summarize`; `MessageCosts(ctx, conversationID)` → `MessageCosts`; `WithClock` option) is consumed by the bootstrap recorder adapter and by `ui.UsageService`/`ui.ChatService`.
+
 ## `integrations/ports` — channel bindings (planned)
 
 This port and its domain are planned, not implemented: `internal/integrations` and `adapters/integrations` do not exist yet, and `adapters/persistence/sqlite` has no `ChannelBindingRepository` (the `channel_bindings` table exists in migration `00001_init.sql` only).
@@ -868,6 +968,7 @@ type ReplyEvent struct {
     Delta        string
     Text         string // set in ReplyDone
     Err          error  // set in ReplyFailed
+    Stats        *domain.ReplyStats // set in ReplyDone / ReplyFailed / ReplyCancelled (nil when none)
     ConversationID domain.ConversationID // set in ReplyConversationCreated
     Title        string                  // set in ReplyConversationCreated
 }
@@ -892,6 +993,7 @@ type SendUserMessagesCommand struct {
 type Service struct { /* ... */ }
 
 func NewService(store ports.ConversationRepository, chat ports.ChatModelFactory, profiles ports.ProfileProvider, opts ...Option) *Service
+// Options include WithLogger, WithTools, WithClock and WithUsageRecorder(ports.UsageRecorder) (nil = no ledger writes).
 func (s *Service) CreateConversation(ctx context.Context, title string) (domain.Conversation, error)
 func (s *Service) SendMessage(ctx context.Context, cmd SendMessageCommand) (ReplyStream, error)
 func (s *Service) SendUserMessages(ctx context.Context, cmd SendUserMessagesCommand) (ReplyStream, error)
@@ -924,9 +1026,42 @@ type ToolRegistry interface {
 }
 ```
 
-`SendMessage` and `SendUserMessages` share the same use case: they validate the active profile and build the chat model **before** writing (a missing/empty `ModelProfile` or build failure returns an error without persisting anything). `SendUserMessages` first validates every text in `Texts` (empty batch or any blank text → `ErrEmptyMessage`, no mutation), then appends each text as a separate `AppendUserMessage` in order, begins the assistant reply placeholder (`pending` → `streaming`) and saves the aggregate **once** in one transaction, then returns a `ReplyStream`; `SendMessage` is the single-text form. While the stream is being read, the service translates `ChatChunk.TextDelta` into `ReplyDelta`, and on completion records `complete/fail/cancel` in the aggregate and saves it. `Close()` requests cancellation. The stream contract (rewritten with a mutex + event queue + broadcast): while the stream is open and its context is not cancelled, `emit` blocks when the queue (buffer 8) is full (backpressure) and preserves full event order; after `Close()` or context cancellation `emit` never blocks — non-terminal events are dropped when the queue is full, terminal events are preserved (replacing the oldest queued event if needed); `Recv()` drains the queue and then returns `io.EOF`. Therefore draining the old `ReplyStream` is no longer required to release the per-conversation lock; `voice/app` still drains to the terminal event/`io.EOF` to observe settlement and order terminal events before `SendMessages` for the next batch. `RecordAssistantMessage` is the direct-assistant-message API (no `ChatModel` generation, no user message): it validates non-empty text, respects the "≤1 active generation" invariant (`ErrGenerationInProgress` if a generation is still active) and records a completed assistant message; `voice/app` no longer uses it — a retort is an ordinary generated reply ([ADR-0010](../decisions/0010-decision-model-arbiter.md)). When the model returns `FinishToolCalls`, the service runs the tool loop: it accumulates `ChatChunk.ToolCalls` by index, executes the calls through the registry (unknown tool / invalid arguments / tool error → error tool result returned to the model), appends the transient assistant tool-call message and tool-result messages to the request, and calls `ChatModel.Stream` again (max 4 rounds; exceeding → `ReplyFailed`). When a tool succeeds its `ToolResult.Events` are emitted on the active stream; terminal kinds (`done`/`failed`/`cancelled`) in `ToolResult.Events` are filtered out and logged with a warning. Text streamed in a tool-call round stays a visible part of the same assistant message: deltas are emitted as `ReplyDelta` and saved as they arrive, the round's text is also carried in the transient assistant tool-call message's `Content` alongside `ToolCalls`, and the assistant message is completed once with all its streamed text (`ReplyDone` carries that concatenated text). Only the assistant tool-call message and the tool-result messages in the follow-up requests are transient — they are not persisted in the aggregate or SQLite. A stream that ends with accumulated tool-call fragments but without `FinishToolCalls`, or `FinishToolCalls` with no calls, moves the reply to `ReplyFailed` (the message becomes `failed`) instead of completing and silently dropping the calls. The built-in `create_conversation` tool creates a dialogue via the normal path and returns `ReplyConversationCreated` in `ToolResult.Events` (emitted on the active stream as soon as it is executed; UI event `conversation.created {conversationId, title}`). `Directive` is appended to the base system prompt for that turn only and is never stored in `Conversation`. `CancelGeneration` cancels the active generation (terminal event still delivered on the stream); the UI driver decides on its own how to deliver `ReplyEvent` to the frontend (Wails events). `Shutdown` stops accepting new operations, cancels active generations and waits for in-flight work; `RecoverInterruptedGenerations` runs once at startup after migrations: it lists conversations, moves `pending`/`streaming` assistant messages to `failed` with reason `"interrupted by restart"` and saves them; a list failure is fatal (returned), while errors on individual/corrupt conversations are logged and skipped. The `voice/app` dialogue adapter consumes `ReplyConversationCreated` to switch the voice session's `conversationId`.
+`SendMessage` and `SendUserMessages` share the same use case: they validate the active profile and build the chat model **before** writing (a missing/empty `ModelProfile` or build failure returns an error without persisting anything). `SendUserMessages` first validates every text in `Texts` (empty batch or any blank text → `ErrEmptyMessage`, no mutation), then appends each text as a separate `AppendUserMessage` in order, begins the assistant reply placeholder (`pending` → `streaming`) and saves the aggregate **once** in one transaction, then returns a `ReplyStream`; `SendMessage` is the single-text form. While the stream is being read, the service translates `ChatChunk.TextDelta` into `ReplyDelta`; each `streamRound` measures the model step (duration, TTFT to the first non-empty `TextDelta`/`ToolCalls`, usage from `ChatChunk.Usage`, finish reason, failed) and each `executeTool` measures the tool step; at the terminal transition it builds one `domain.ReplyStats` (model name from `ports.ModelReporter`, LLM profile id, captured context window, ordered steps; `nil` when the budget fails before any model call or on restart recovery) and passes it to `CompleteAssistantReply`/`FailAssistantReply`/`CancelAssistantReply` together with the reply's `[]ports.UsageEntry` (model step + per-tool steps) so `message_stats` saves in the same transaction; then it calls `UsageRecorder.RecordUsage` in a detached 2 s context (best-effort: a recorder error logs `usage: record reply` and does not fail the reply). Terminal `ReplyEvent`s carry the same `Stats` pointer; `ReplyStream.Close()` requests cancellation. The stream contract (rewritten with a mutex + event queue + broadcast): while the stream is open and its context is not cancelled, `emit` blocks when the queue (buffer 8) is full (backpressure) and preserves full event order; after `Close()` or context cancellation `emit` never blocks — non-terminal events are dropped when the queue is full, terminal events are preserved (replacing the oldest queued event if needed); `Recv()` drains the queue and then returns `io.EOF`. Therefore draining the old `ReplyStream` is no longer required to release the per-conversation lock; `voice/app` still drains to the terminal event/`io.EOF` to observe settlement and order terminal events before `SendMessages` for the next batch. `RecordAssistantMessage` is the direct-assistant-message API (no `ChatModel` generation, no user message): it validates non-empty text, respects the "≤1 active generation" invariant (`ErrGenerationInProgress` if a generation is still active) and records a completed assistant message; `voice/app` no longer uses it — a retort is an ordinary generated reply ([ADR-0010](../decisions/0010-decision-model-arbiter.md)). When the model returns `FinishToolCalls`, the service runs the tool loop: it accumulates `ChatChunk.ToolCalls` by index, executes the calls through the registry (unknown tool / invalid arguments / tool error → error tool result returned to the model), appends the transient assistant tool-call message and tool-result messages to the request, and calls `ChatModel.Stream` again (max 4 rounds; exceeding → `ReplyFailed`). When a tool succeeds its `ToolResult.Events` are emitted on the active stream; terminal kinds (`done`/`failed`/`cancelled`) in `ToolResult.Events` are filtered out and logged with a warning. Text streamed in a tool-call round stays a visible part of the same assistant message: deltas are emitted as `ReplyDelta` and saved as they arrive, the round's text is also carried in the transient assistant tool-call message's `Content` alongside `ToolCalls`, and the assistant message is completed once with all its streamed text (`ReplyDone` carries that concatenated text). Only the assistant tool-call message and the tool-result messages in the follow-up requests are transient — they are not persisted in the aggregate or SQLite. A stream that ends with accumulated tool-call fragments but without `FinishToolCalls`, or `FinishToolCalls` with no calls, moves the reply to `ReplyFailed` (the message becomes `failed`) instead of completing and silently dropping the calls. The built-in `create_conversation` tool creates a dialogue via the normal path and returns `ReplyConversationCreated` in `ToolResult.Events` (emitted on the active stream as soon as it is executed; UI event `conversation.created {conversationId, title}`). `Directive` is appended to the base system prompt for that turn only and is never stored in `Conversation`. `CancelGeneration` cancels the active generation (terminal event still delivered on the stream); the UI driver decides on its own how to deliver `ReplyEvent` to the frontend (Wails events). `Shutdown` stops accepting new operations, cancels active generations and waits for in-flight work; `RecoverInterruptedGenerations` runs once at startup after migrations: it lists conversations, moves `pending`/`streaming` assistant messages to `failed` with reason `"interrupted by restart"` and saves them; a list failure is fatal (returned), while errors on individual/corrupt conversations are logged and skipped. The `voice/app` dialogue adapter consumes `ReplyConversationCreated` to switch the voice session's `conversationId`.
 
 Switching the active engine: `SendMessage`/`SendUserMessages` get the current `ModelProfile` through `ProfileProvider`, and the composition-root `ChatModelFactory` resolves the profile from the profile catalog (`settings/app.GetProfile`) on every `Build` before building the engine and opening `Stream`. The `ReplyStream` owns the instance: on a terminal event, error or `Close` it closes the `ChatStream` and calls `ChatModel.Close()`. Therefore the active turn keeps running on the old instance, while a profile edit in the app applies to the next turn; the old engine is closed when its last stream finishes/is cancelled. The same principle applies to `TranscriberFactory`/`SynthesizerFactory` in `voice/app` (`ProfileID` from `voice/ports.ActiveAudioProfiles`) and to `DecisionModelFactory` in the arbiter; a profile change applies to the next build. The tool registry is created once in `conversation/app.NewService` (built-in `create_conversation` + `WithTools` overlay), not per turn and not in the composition root.
+
+## `ui` — chat statistics and usage service
+
+`internal/ui.ChatService` maps reply stats into the `MessageStats` DTO (on `Message` in `GetConversation` and on the three terminal reply payloads). `NewChatService(chat, emitter, opts...)` accepts `WithMessageCosts(MessageCostsBackend)` (`MessageCosts(ctx, conversationID) (map[string]usage/domain.MessageCost, error)`; bootstrap passes `usage/app.Service`): costs are read from the ledger per conversation and attached as `costMicros` + `costBreakdown`; a lookup failure logs a warning and leaves cost unset. `Conversation.context *ContextOccupancy{usedTokens, windowTokens}` is derived from the last assistant message with stats.
+
+```go
+type MessageStats struct {
+    Model, ProfileID string
+    Tokens           *TokenStats     // nil when no model step reported usage
+    CostMicros       *int64          // nil = unpriced
+    CostBreakdown    *CostBreakdown  // inputMicros/cachedMicros/cacheWriteMicros/outputMicros; all four non-nil with CostMicros
+    TTFTMs           *int64
+    ModelMs, ToolMs, DecodeMs, WallMs int64
+    DecodeTokensPerSecond *float64
+    ContextWindow    int
+    ContextTokens    *int64
+    Steps            []ReplyStepStats
+    ToolCalls        []ToolCallStats
+}
+type TokenStats struct { Prompt, Completion, Total, CachedPrompt, CacheWrite, Reasoning int }
+type ReplyStepStats struct { Kind, Tool string; Failed bool; DurationMs int64; TTFTMs *int64; Tokens *TokenStats }
+type ToolCallStats struct { Name string; Count, Failed int; TotalMs int64 }
+type CostBreakdown struct { InputMicros, CachedMicros, CacheWriteMicros, OutputMicros *int64 }
+
+type UsageBackend interface {
+    DialogueSummary(ctx context.Context, conversationID string) (usagedomain.DialogueSummary, error)
+}
+type UsageService struct { /* usage UsageBackend */ }
+func NewUsageService(usage UsageBackend) *UsageService
+func (s *UsageService) GetDialogueUsage(conversationID string) (DialogueUsage, error)
+```
+
+`GetDialogueUsage` parses the conversation id (`conversation/domain.ParseConversationID`; invalid id → wrapped `ui: get dialogue usage: …`), reads the summary from `usage/app`, and maps it to `DialogueUsage{overall OverallUsage, profiles []ProfileUsage}` (slices non-nil; unknown numbers pointer/`omitempty`; `CostSummary{costMicros *int64, pricedCalls, unpricedCalls}`; `OverallUsage` has separate LLM and decision token rows, per-kind counts/time/quantities, `models []ModelRef`, `cost`; `ProfileUsage` is single-kind with `calls/failedCalls/cancelledCalls`, tokens/known, decode rate, avg TTFT, time, audio in, chars/audio out, cost). Registered as a bound Wails service in bootstrap; the frontend mirror is `getDialogueUsage(conversationId)` with `usageservice.js` in the `import.meta.glob` masks (missing bindings throw an actionable error to run `wails3 generate bindings`).
 
 ## `ui` — profile service contract
 

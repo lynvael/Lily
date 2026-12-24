@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/lynvael/Lily/internal/voice/domain"
 	"github.com/lynvael/Lily/internal/voice/ports"
@@ -38,6 +39,7 @@ func (s *Service) startArbiter(sttAttempt *captureAttempt) {
 	}
 	s.attempt = attempt
 	arbiter := s.arbiter
+	sessionID := string(s.session.ID())
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -58,14 +60,39 @@ func (s *Service) startArbiter(sttAttempt *captureAttempt) {
 		if err := arbCtx.Err(); err != nil {
 			decErr = err
 		} else {
+			started := time.Now()
 			result, decErr = arbiter.Decide(arbCtx, cfg, ports.ArbiterInput{
 				Context:      contextText,
 				CurrentReply: currentReply,
 				UserPhrase:   transcriptText,
 			})
+			s.recordDecisionUsage(ports.DecisionUsageEntry{
+				Kind:           ports.UsageKindDecision,
+				ConversationID: convID,
+				SessionID:      sessionID,
+				ProfileID:      cfg.DecisionProfileID,
+				Outcome:        decisionOutcome(decErr),
+				Duration:       time.Since(started),
+				Tokens:         decisionTokens(result.Usage),
+				TokensKnown:    result.Usage != nil,
+			})
 		}
 		_ = s.post(s.ctx, func() { s.completeArbiter(attempt, result, decErr) })
 	}()
+}
+
+func decisionOutcome(err error) ports.UsageOutcome {
+	if err == nil {
+		return ports.UsageOutcomeOK
+	}
+	return ports.UsageOutcomeFailed
+}
+
+func decisionTokens(usage *ports.DecisionTokenUsage) ports.DecisionTokenUsage {
+	if usage == nil {
+		return ports.DecisionTokenUsage{}
+	}
+	return *usage
 }
 
 func (s *Service) fallbackYield(transcriptText string) {

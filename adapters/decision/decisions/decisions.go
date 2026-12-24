@@ -14,6 +14,29 @@ const EngineID = engines.EngineID("decisions")
 
 // DecisionDescriptor describes the engine for the registry.
 func DecisionDescriptor() engines.Descriptor {
+	specs := []engines.ParamSpec{
+		{
+			Key:     "confidence_threshold",
+			Label:   "Confidence threshold",
+			Help:    "Answers below this confidence fall back to yield (0..1); default 0.5.",
+			Kind:    engines.ParamNumber,
+			Default: 0.5,
+			Min:     floatPtr(0),
+			Max:     floatPtr(1),
+			Step:    floatPtr(0.05),
+		},
+		{
+			Key:     "context_window",
+			Label:   "Context window",
+			Help:    "Decision model context window in tokens; the arbiter trims its state to fit (default 16384).",
+			Kind:    engines.ParamInteger,
+			Default: 16384,
+			Min:     floatPtr(1024),
+			Max:     floatPtr(131072),
+			Step:    floatPtr(1024),
+		},
+	}
+	specs = append(specs, engines.TokenPriceSpecs()...)
 	return engines.Descriptor{
 		EngineID:    EngineID,
 		Type:        engines.EngineDecision,
@@ -22,28 +45,7 @@ func DecisionDescriptor() engines.Descriptor {
 		Capabilities: engines.Capabilities{
 			Streaming: false,
 		},
-		Params: []engines.ParamSpec{
-			{
-				Key:     "confidence_threshold",
-				Label:   "Confidence threshold",
-				Help:    "Answers below this confidence fall back to yield (0..1); default 0.5.",
-				Kind:    engines.ParamNumber,
-				Default: 0.5,
-				Min:     floatPtr(0),
-				Max:     floatPtr(1),
-				Step:    floatPtr(0.05),
-			},
-			{
-				Key:     "context_window",
-				Label:   "Context window",
-				Help:    "Decision model context window in tokens; the arbiter trims its state to fit (default 16384).",
-				Kind:    engines.ParamInteger,
-				Default: 16384,
-				Min:     floatPtr(1024),
-				Max:     floatPtr(131072),
-				Step:    floatPtr(1024),
-			},
-		},
+		Params: specs,
 	}
 }
 

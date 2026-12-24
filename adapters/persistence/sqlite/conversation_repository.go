@@ -98,25 +98,39 @@ func getConversation(ctx context.Context, q sqlx.QueryerContext, id convdomain.C
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: get conversation %s messages: %w", id, err)
 	}
-	defer rows.Close()
 
-	messages := make([]convdomain.Message, 0)
+	messageRows := make([]messageRow, 0)
 	for rows.Next() {
 		var m messageRow
 		if err := rows.Scan(&m.ID, &m.Position, &m.Role, &m.Content, &m.Status, &m.CreatedAt, &m.UpdatedAt); err != nil {
+			_ = rows.Close()
 			if ctx.Err() != nil {
 				return nil, fmt.Errorf("sqlite: get conversation %s messages: %w", id, ctx.Err())
 			}
 			return nil, fmt.Errorf("sqlite: get conversation %s: %w: scan message: %w", id, ErrCorruptData, err)
 		}
-		msg, err := restoreMessage(m)
+		messageRows = append(messageRows, m)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, fmt.Errorf("sqlite: get conversation %s messages: %w", id, err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("sqlite: get conversation %s messages: %w", id, err)
+	}
+
+	statsByMessage, err := loadMessageStats(ctx, q, id)
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: %w", err)
+	}
+
+	messages := make([]convdomain.Message, 0, len(messageRows))
+	for _, m := range messageRows {
+		msg, err := restoreMessage(m, statsByMessage[m.ID])
 		if err != nil {
 			return nil, fmt.Errorf("sqlite: get conversation %s: %w: message %s: %w", id, ErrCorruptData, m.ID, err)
 		}
 		messages = append(messages, msg)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("sqlite: get conversation %s messages: %w", id, err)
 	}
 
 	conv, err := convdomain.RestoreConversation(
@@ -132,7 +146,7 @@ func getConversation(ctx context.Context, q sqlx.QueryerContext, id convdomain.C
 	return conv, nil
 }
 
-func restoreMessage(m messageRow) (convdomain.Message, error) {
+func restoreMessage(m messageRow, stats *convdomain.ReplyStats) (convdomain.Message, error) {
 	role, err := parseRole(m.Role)
 	if err != nil {
 		return convdomain.Message{}, err
@@ -153,6 +167,7 @@ func restoreMessage(m messageRow) (convdomain.Message, error) {
 		status,
 		createdAt,
 		updatedAt,
+		stats,
 	)
 	if err != nil {
 		return convdomain.Message{}, err
@@ -200,6 +215,9 @@ func (r *ConversationRepository) Save(ctx context.Context, c *convdomain.Convers
 		return fmt.Errorf("sqlite: save conversation %s: %w", c.ID(), err)
 	}
 	if err := syncMessages(ctx, tx, c); err != nil {
+		return fmt.Errorf("sqlite: save conversation %s: %w", c.ID(), err)
+	}
+	if err := syncMessageStats(ctx, tx, c); err != nil {
 		return fmt.Errorf("sqlite: save conversation %s: %w", c.ID(), err)
 	}
 	if err := tx.Commit(); err != nil {

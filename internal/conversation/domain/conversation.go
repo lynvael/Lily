@@ -40,6 +40,7 @@ type Message struct {
 	status    MessageStatus
 	createdAt time.Time
 	updatedAt time.Time
+	stats     *ReplyStats
 }
 
 func (m Message) ID() MessageID         { return m.id }
@@ -48,6 +49,9 @@ func (m Message) Text() string          { return m.content }
 func (m Message) Status() MessageStatus { return m.status }
 func (m Message) CreatedAt() time.Time  { return m.createdAt }
 func (m Message) UpdatedAt() time.Time  { return m.updatedAt }
+
+// Stats returns a copy of the reply statistics snapshot (nil = unknown/legacy).
+func (m Message) Stats() *ReplyStats { return cloneReplyStats(m.stats) }
 
 // Conversation is the aggregate root: title plus an ordered, append-only
 // message history with at most one active generation.
@@ -106,7 +110,14 @@ func RestoreConversation(id ConversationID, title string, createdAt, updatedAt t
 }
 
 // RestoreMessage rebuilds a message from persistence without producing events.
-func RestoreMessage(id MessageID, role Role, content string, status MessageStatus, createdAt, updatedAt time.Time) (Message, error) {
+func RestoreMessage(
+	id MessageID,
+	role Role,
+	content string,
+	status MessageStatus,
+	createdAt, updatedAt time.Time,
+	stats *ReplyStats,
+) (Message, error) {
 	if err := id.Validate(); err != nil {
 		return Message{}, err
 	}
@@ -123,6 +134,17 @@ func RestoreMessage(id MessageID, role Role, content string, status MessageStatu
 	if (status == MessagePending || status == MessageStreaming) && role != RoleAssistant {
 		return Message{}, fmt.Errorf("domain: active generation requires assistant role, got %q", role)
 	}
+	if stats != nil {
+		if role != RoleAssistant {
+			return Message{}, fmt.Errorf("%w: stats are only allowed on assistant messages", ErrInvalidReplyStats)
+		}
+		if status != MessageCompleted && status != MessageFailed && status != MessageCancelled {
+			return Message{}, fmt.Errorf("%w: stats are only allowed on terminal messages", ErrInvalidReplyStats)
+		}
+		if err := stats.Validate(); err != nil {
+			return Message{}, err
+		}
+	}
 	return Message{
 		id:        id,
 		role:      role,
@@ -130,6 +152,7 @@ func RestoreMessage(id MessageID, role Role, content string, status MessageStatu
 		status:    status,
 		createdAt: createdAt,
 		updatedAt: updatedAt,
+		stats:     cloneReplyStats(stats),
 	}, nil
 }
 
@@ -273,7 +296,7 @@ func (c *Conversation) AppendAssistantDelta(id MessageID, delta string, now time
 	return nil
 }
 
-func (c *Conversation) CompleteAssistantReply(id MessageID, now time.Time) error {
+func (c *Conversation) CompleteAssistantReply(id MessageID, now time.Time, stats *ReplyStats) error {
 	msg, err := c.message(id)
 	if err != nil {
 		return err
@@ -281,8 +304,12 @@ func (c *Conversation) CompleteAssistantReply(id MessageID, now time.Time) error
 	if msg.status != MessageStreaming {
 		return fmt.Errorf("%w: message %s in state %q, expected streaming", ErrInvalidMessageState, id, msg.status)
 	}
+	if err := validateReplyStatsForMessage(msg.role, stats); err != nil {
+		return err
+	}
 	msg.status = MessageCompleted
 	msg.updatedAt = now
+	msg.stats = cloneReplyStats(stats)
 	c.touch(now)
 	c.events = append(c.events, AssistantReplyCompleted{
 		ConversationID: c.id,
@@ -295,7 +322,7 @@ func (c *Conversation) CompleteAssistantReply(id MessageID, now time.Time) error
 
 // FailAssistantReply fails an active reply (pending or streaming) and records
 // the reason in the event.
-func (c *Conversation) FailAssistantReply(id MessageID, reason string, now time.Time) error {
+func (c *Conversation) FailAssistantReply(id MessageID, reason string, now time.Time, stats *ReplyStats) error {
 	msg, err := c.message(id)
 	if err != nil {
 		return err
@@ -303,8 +330,12 @@ func (c *Conversation) FailAssistantReply(id MessageID, reason string, now time.
 	if msg.status != MessagePending && msg.status != MessageStreaming {
 		return fmt.Errorf("%w: message %s in state %q, expected pending or streaming", ErrInvalidMessageState, id, msg.status)
 	}
+	if err := validateReplyStatsForMessage(msg.role, stats); err != nil {
+		return err
+	}
 	msg.status = MessageFailed
 	msg.updatedAt = now
+	msg.stats = cloneReplyStats(stats)
 	c.touch(now)
 	c.events = append(c.events, AssistantReplyFailed{
 		ConversationID: c.id,
@@ -315,7 +346,7 @@ func (c *Conversation) FailAssistantReply(id MessageID, reason string, now time.
 	return nil
 }
 
-func (c *Conversation) CancelAssistantReply(id MessageID, now time.Time) error {
+func (c *Conversation) CancelAssistantReply(id MessageID, now time.Time, stats *ReplyStats) error {
 	msg, err := c.message(id)
 	if err != nil {
 		return err
@@ -323,8 +354,12 @@ func (c *Conversation) CancelAssistantReply(id MessageID, now time.Time) error {
 	if msg.status != MessagePending && msg.status != MessageStreaming {
 		return fmt.Errorf("%w: message %s in state %q, expected pending or streaming", ErrInvalidMessageState, id, msg.status)
 	}
+	if err := validateReplyStatsForMessage(msg.role, stats); err != nil {
+		return err
+	}
 	msg.status = MessageCancelled
 	msg.updatedAt = now
+	msg.stats = cloneReplyStats(stats)
 	c.touch(now)
 	c.events = append(c.events, AssistantReplyCancelled{
 		ConversationID: c.id,
@@ -332,6 +367,16 @@ func (c *Conversation) CancelAssistantReply(id MessageID, now time.Time) error {
 		OccurredAt:     now,
 	})
 	return nil
+}
+
+func validateReplyStatsForMessage(role Role, stats *ReplyStats) error {
+	if stats == nil {
+		return nil
+	}
+	if role != RoleAssistant {
+		return fmt.Errorf("%w: stats are only allowed on assistant messages", ErrInvalidReplyStats)
+	}
+	return stats.Validate()
 }
 
 func (c *Conversation) Rename(title string, now time.Time) error {

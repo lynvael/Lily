@@ -66,7 +66,7 @@ func seedConversation(t *testing.T, store *fakeStore, title, stage string) (doma
 	case "completed":
 		require.NoError(t, conv.StartAssistantStreaming(replyID, fixedTestTime()))
 		require.NoError(t, conv.AppendAssistantDelta(replyID, "full", fixedTestTime()))
-		require.NoError(t, conv.CompleteAssistantReply(replyID, fixedTestTime()))
+		require.NoError(t, conv.CompleteAssistantReply(replyID, fixedTestTime(), nil))
 	default:
 		t.Fatalf("unknown stage %q", stage)
 	}

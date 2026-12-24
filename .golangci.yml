@@ -79,6 +79,8 @@ linters:
               desc: "voice must not import platform; use ports (contexts.md rule 2)"
             - pkg: github.com/lynvael/Lily/internal/ui
               desc: "voice must not import ui (contexts.md rule 2)"
+            - pkg: github.com/lynvael/Lily/internal/usage
+              desc: "voice must not import usage; use voice/ports.UsageRecorder"
         conversation-boundaries:
           files:
             - "**/internal/conversation/**"
@@ -93,6 +95,26 @@ linters:
               desc: "conversation must not import platform; use ports (contexts.md rule 2)"
             - pkg: github.com/lynvael/Lily/internal/ui
               desc: "conversation must not import ui (contexts.md rule 2)"
+            - pkg: github.com/lynvael/Lily/internal/usage
+              desc: "conversation must not import usage; use conversation/ports.UsageRecorder"
+        usage-boundaries:
+          files:
+            - "**/internal/usage/**"
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/conversation
+              desc: "usage is a supporting context and must not import conversation (contexts.md rules 5, 7)"
+            - pkg: github.com/lynvael/Lily/internal/voice
+              desc: "usage must not import voice (contexts.md rules 5, 6)"
+            - pkg: github.com/lynvael/Lily/internal/settings
+              desc: "usage must not import settings; use its own ports/engines values (contexts.md rule 5)"
+            - pkg: github.com/lynvael/Lily/internal/platform
+              desc: "usage must not import platform (contexts.md rule 2)"
+            - pkg: github.com/lynvael/Lily/internal/ui
+              desc: "usage must not import ui (contexts.md rule 2)"
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "usage must not import bootstrap (contexts.md rule 8)"
+            - pkg: github.com/lynvael/Lily/adapters
+              desc: "usage must not import adapters (contexts.md rule 2)"
         settings-app-boundaries:
           files:
             - "**/internal/settings/app/**"

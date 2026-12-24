@@ -120,7 +120,7 @@ func TestConversationMessageFlow(t *testing.T) {
 		require.NoError(t, conv.AppendAssistantDelta(replyID, " world", testNow))
 		require.Equal(t, "Hello world", conv.Messages()[0].Text())
 
-		require.NoError(t, conv.CompleteAssistantReply(replyID, testNow))
+		require.NoError(t, conv.CompleteAssistantReply(replyID, testNow, nil))
 		require.Equal(t, domain.MessageCompleted, conv.Messages()[0].Status())
 
 		events := conv.PullEvents()
@@ -155,10 +155,10 @@ func TestConversationMessageFlow(t *testing.T) {
 		_, err := conv.BeginAssistantReply(replyID, testNow)
 		require.NoError(t, err)
 		require.NoError(t, conv.StartAssistantStreaming(replyID, testNow))
-		require.NoError(t, conv.CompleteAssistantReply(replyID, testNow))
+		require.NoError(t, conv.CompleteAssistantReply(replyID, testNow, nil))
 
-		require.ErrorIs(t, conv.FailAssistantReply(replyID, "boom", testNow), domain.ErrInvalidMessageState)
-		require.ErrorIs(t, conv.CancelAssistantReply(replyID, testNow), domain.ErrInvalidMessageState)
+		require.ErrorIs(t, conv.FailAssistantReply(replyID, "boom", testNow, nil), domain.ErrInvalidMessageState)
+		require.ErrorIs(t, conv.CancelAssistantReply(replyID, testNow, nil), domain.ErrInvalidMessageState)
 	})
 
 	t.Run("fail keeps reason in event", func(t *testing.T) {
@@ -167,7 +167,7 @@ func TestConversationMessageFlow(t *testing.T) {
 		_, err := conv.BeginAssistantReply(replyID, testNow)
 		require.NoError(t, err)
 		require.NoError(t, conv.StartAssistantStreaming(replyID, testNow))
-		require.NoError(t, conv.FailAssistantReply(replyID, "provider down", testNow))
+		require.NoError(t, conv.FailAssistantReply(replyID, "provider down", testNow, nil))
 		require.Equal(t, domain.MessageFailed, conv.Messages()[0].Status())
 
 		events := conv.PullEvents()
@@ -181,7 +181,7 @@ func TestConversationMessageFlow(t *testing.T) {
 		replyID := mustMessageID(t)
 		_, err := conv.BeginAssistantReply(replyID, testNow)
 		require.NoError(t, err)
-		require.NoError(t, conv.FailAssistantReply(replyID, "interrupted by restart", testNow))
+		require.NoError(t, conv.FailAssistantReply(replyID, "interrupted by restart", testNow, nil))
 		require.Equal(t, domain.MessageFailed, conv.Messages()[0].Status())
 
 		events := conv.PullEvents()
@@ -189,8 +189,8 @@ func TestConversationMessageFlow(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, "interrupted by restart", failed.Reason)
 
-		require.ErrorIs(t, conv.FailAssistantReply(replyID, "again", testNow), domain.ErrInvalidMessageState)
-		require.ErrorIs(t, conv.CancelAssistantReply(replyID, testNow), domain.ErrInvalidMessageState)
+		require.ErrorIs(t, conv.FailAssistantReply(replyID, "again", testNow, nil), domain.ErrInvalidMessageState)
+		require.ErrorIs(t, conv.CancelAssistantReply(replyID, testNow, nil), domain.ErrInvalidMessageState)
 		_, err = conv.BeginAssistantReply(mustMessageID(t), testNow)
 		require.NoError(t, err)
 	})
@@ -200,7 +200,7 @@ func TestConversationMessageFlow(t *testing.T) {
 		replyID := mustMessageID(t)
 		_, err := conv.BeginAssistantReply(replyID, testNow)
 		require.NoError(t, err)
-		require.NoError(t, conv.CancelAssistantReply(replyID, testNow))
+		require.NoError(t, conv.CancelAssistantReply(replyID, testNow, nil))
 		require.Equal(t, domain.MessageCancelled, conv.Messages()[0].Status())
 
 		// After cancel a new generation can start.
@@ -210,7 +210,7 @@ func TestConversationMessageFlow(t *testing.T) {
 
 	t.Run("unknown message id", func(t *testing.T) {
 		conv := newTestConversation(t)
-		err := conv.CompleteAssistantReply(mustMessageID(t), testNow)
+		err := conv.CompleteAssistantReply(mustMessageID(t), testNow, nil)
 		require.ErrorIs(t, err, domain.ErrMessageNotFound)
 	})
 
@@ -329,7 +329,7 @@ func TestConversationAppendAssistantMessage(t *testing.T) {
 		_, err := conv.BeginAssistantReply(replyID, testNow)
 		require.NoError(t, err)
 		require.NoError(t, conv.StartAssistantStreaming(replyID, testNow))
-		require.NoError(t, conv.CompleteAssistantReply(replyID, testNow))
+		require.NoError(t, conv.CompleteAssistantReply(replyID, testNow, nil))
 		conv.PullEvents()
 
 		msg, err := conv.AppendAssistantMessage(mustMessageID(t), "retort", testNow.Add(time.Minute))
@@ -342,7 +342,7 @@ func TestConversationAppendAssistantMessage(t *testing.T) {
 func TestRestoreConversation(t *testing.T) {
 	t.Run("restores without events", func(t *testing.T) {
 		msgID := mustMessageID(t)
-		msg, err := domain.RestoreMessage(msgID, domain.RoleUser, "hi", domain.MessageCompleted, testNow, testNow)
+		msg, err := domain.RestoreMessage(msgID, domain.RoleUser, "hi", domain.MessageCompleted, testNow, testNow, nil)
 		require.NoError(t, err)
 
 		conv, err := domain.RestoreConversation(mustConversationID(t), "Restored", testNow, testNow, []domain.Message{msg})
@@ -354,9 +354,9 @@ func TestRestoreConversation(t *testing.T) {
 
 	t.Run("two active generations rejected", func(t *testing.T) {
 		id := mustMessageID(t)
-		first, err := domain.RestoreMessage(id, domain.RoleAssistant, "", domain.MessagePending, testNow, testNow)
+		first, err := domain.RestoreMessage(id, domain.RoleAssistant, "", domain.MessagePending, testNow, testNow, nil)
 		require.NoError(t, err)
-		second, err := domain.RestoreMessage(mustMessageID(t), domain.RoleAssistant, "", domain.MessageStreaming, testNow, testNow)
+		second, err := domain.RestoreMessage(mustMessageID(t), domain.RoleAssistant, "", domain.MessageStreaming, testNow, testNow, nil)
 		require.NoError(t, err)
 
 		_, err = domain.RestoreConversation(mustConversationID(t), "x", testNow, testNow, []domain.Message{first, second})
@@ -383,7 +383,7 @@ func TestRestoreConversation(t *testing.T) {
 		}
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
-				_, err := domain.RestoreMessage(mustMessageID(t), tc.role, "", tc.status, testNow, testNow)
+				_, err := domain.RestoreMessage(mustMessageID(t), tc.role, "", tc.status, testNow, testNow, nil)
 				if tc.wantErr {
 					require.Error(t, err)
 					return

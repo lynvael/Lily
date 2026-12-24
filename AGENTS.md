@@ -9,6 +9,7 @@ and a tabbed IA — Model / Audio / Voice / Engine profiles — chat display hid
 and write-only OS-keyring secrets, an LLM context-window budget for chat history, voice pipeline with
 hands-free barge-in, vendored SpeexDSP echo cancellation and user-facing noise suppression toggle/dB level,
 audio device selection, microphone level monitor and output volume, a decision-model arbiter with a context-window budget and streaming PCM TTS,
+dialogue statistics with a `usage` metering ledger, per-reply stats, USD cost estimates and a chart-led lazy-loaded resizable statistics panel (shadcn Charts + `recharts@^3.11.3`),
 STT/TTS/VAD/audio adapters, graceful shutdown and shared provider HTTP helpers; build and CI contract is CGO-only). OpenCode/Discord
 integrations are planned; server/headless mode is out of scope (dropped 2026-12-24). Code — `cmd/`, `internal/`, `adapters/`, `frontend/`; the rest —
 documentation (`docs/`), `config.example.json`, `.env.example`, CI and tool configs.
@@ -58,8 +59,9 @@ documentation (`docs/`), `config.example.json`, `.env.example`, CI and tool conf
   [ADR-0012 decision context budget](docs/decisions/0012-decision-context-budget.md),
   [ADR-0013 echo cancellation](docs/decisions/0013-echo-cancellation.md),
   [ADR-0014 LLM context budget](docs/decisions/0014-llm-context-budget.md),
-  [ADR-0015 audio devices and mic monitor](docs/decisions/0015-audio-devices-and-mic-monitor.md) — all Accepted and implemented
-- Product decisions: [product-decisions](docs/product-decisions.md) — 28 owner decisions
+  [ADR-0015 audio devices and mic monitor](docs/decisions/0015-audio-devices-and-mic-monitor.md),
+  [ADR-0016 dialogue statistics](docs/decisions/0016-dialogue-statistics.md) — all Accepted and implemented
+- Product decisions: [product-decisions](docs/product-decisions.md) — 32 owner decisions
 
 Full index with descriptions and statuses: [docs/README.md](docs/README.md).
 

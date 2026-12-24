@@ -46,6 +46,9 @@ type Dependencies struct {
 	// nil Spool keeps the memory-only fallback: on overflow a VoiceStateEvent
 	// is evicted first, otherwise the oldest event is dropped.
 	Spool ports.EventSpool
+	// Usage records metered STT, TTS and decision calls; nil disables
+	// recording.
+	Usage ports.UsageRecorder
 }
 
 // VoiceStatus is the UI-visible snapshot of the voice service.
@@ -71,6 +74,7 @@ type serviceOptions struct {
 	micLevelInterval      time.Duration
 	initialVolume         float64
 	haveInitialVolume     bool
+	usage                 ports.UsageRecorder
 }
 
 // Option configures Service at construction.
@@ -141,6 +145,12 @@ func WithInitialVolume(volume float64) Option {
 // default, i.e. at most 10 level events per second).
 func WithMicLevelInterval(interval time.Duration) Option {
 	return func(o *serviceOptions) { o.micLevelInterval = interval }
+}
+
+// WithUsageRecorder overrides the dependency usage recorder for metered STT,
+// TTS and decision calls.
+func WithUsageRecorder(recorder ports.UsageRecorder) Option {
+	return func(o *serviceOptions) { o.usage = recorder }
 }
 
 // Concurrency and ownership:
@@ -268,6 +278,9 @@ func NewService(ctx context.Context, deps Dependencies, opts ...Option) (*Servic
 	}
 	if o.micLevelInterval <= 0 {
 		return nil, fmt.Errorf("%w: mic level interval must be positive", ErrInvalidOption)
+	}
+	if o.usage != nil {
+		deps.Usage = o.usage
 	}
 
 	initialVolume := 1.0

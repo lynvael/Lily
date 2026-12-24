@@ -27,6 +27,7 @@ import (
 	"github.com/lynvael/Lily/internal/platform/logging"
 	settingsapp "github.com/lynvael/Lily/internal/settings/app"
 	"github.com/lynvael/Lily/internal/ui"
+	usageapp "github.com/lynvael/Lily/internal/usage/app"
 	voiceports "github.com/lynvael/Lily/internal/voice/ports"
 )
 
@@ -117,6 +118,8 @@ func Run(ctx context.Context) error {
 	}
 
 	convRepo := sqliteadapter.NewConversationRepository(db)
+	usageRepo := sqliteadapter.NewUsageRepository(db)
+	usageSvc := usageapp.NewService(usageRepo)
 	voiceSpool := prepareVoiceEventSpool(ctx, db, logger)
 
 	llmRegistry, err := newLLMRegistry()
@@ -161,6 +164,7 @@ func Run(ctx context.Context) error {
 	if err := settingsSvc.Load(ctx); err != nil {
 		return fmt.Errorf("bootstrap: load settings: %w", err)
 	}
+	usageRecorder := newUsageAdapter(usageSvc, settingsSvc, logger)
 
 	chatFactory := &registryFactory[convports.ChatModel]{
 		registry: llmRegistry,
@@ -192,6 +196,7 @@ func Run(ctx context.Context) error {
 		chatFactory,
 		&settingsProfileProvider{settings: settingsSvc},
 		conversationapp.WithLogger(logger),
+		conversationapp.WithUsageRecorder(usageRecorder),
 	)
 	if err := chatSvc.RecoverInterruptedGenerations(ctx); err != nil {
 		return fmt.Errorf("bootstrap: recover interrupted replies: %w", err)
@@ -207,10 +212,11 @@ func Run(ctx context.Context) error {
 		conversations:  &dialogueAdapter{service: chatSvc},
 		emitter:        emitter,
 		spool:          voiceSpool,
+		usage:          usageRecorder,
 	})
 	closeVoice = newCloser
 
-	chatService := ui.NewChatService(chatSvc, emitter)
+	chatService := ui.NewChatService(chatSvc, emitter, ui.WithMessageCosts(usageSvc))
 	settingsService := ui.NewSettingsService(
 		settingsSvc,
 		ui.WithArbiterDefaultPrompt(arbiterdecision.DefaultSystemPrompt),
@@ -218,6 +224,7 @@ func Run(ctx context.Context) error {
 	)
 	profilesService := ui.NewProfilesService(settingsSvc)
 	voiceService := ui.NewVoiceService(voiceBackend)
+	usageService := ui.NewUsageService(usageSvc)
 
 	registerEvents()
 
@@ -236,6 +243,7 @@ func Run(ctx context.Context) error {
 			application.NewService(settingsService),
 			application.NewService(profilesService),
 			application.NewService(voiceService),
+			application.NewService(usageService),
 			application.NewService(watcher),
 		},
 		Assets: application.AssetOptions{

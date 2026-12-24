@@ -49,6 +49,28 @@ func newSSEStream(
 
 var _ ports.ChatStream = (*sseStream)(nil)
 
+type usageDetailsDTO struct {
+	CachedTokens *int `json:"cached_tokens"`
+}
+
+type completionDetailsDTO struct {
+	ReasoningTokens *int `json:"reasoning_tokens"`
+}
+
+type usageDTO struct {
+	PromptTokens             *int                  `json:"prompt_tokens"`
+	CompletionTokens         *int                  `json:"completion_tokens"`
+	TotalTokens              *int                  `json:"total_tokens"`
+	InputTokens              *int                  `json:"input_tokens"`
+	OutputTokens             *int                  `json:"output_tokens"`
+	PromptTokensDetails      *usageDetailsDTO      `json:"prompt_tokens_details"`
+	CompletionTokensDetails  *completionDetailsDTO `json:"completion_tokens_details"`
+	CacheReadInputTokens     *int                  `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens *int                  `json:"cache_creation_input_tokens"`
+	PromptCacheHitTokens     *int                  `json:"prompt_cache_hit_tokens"`
+	PromptCacheMissTokens    *int                  `json:"prompt_cache_miss_tokens"`
+}
+
 type completionDTO struct {
 	Choices []struct {
 		Delta struct {
@@ -64,11 +86,7 @@ type completionDTO struct {
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
-	Usage *struct {
-		PromptTokens     int `json:"prompt_tokens"`
-		CompletionTokens int `json:"completion_tokens"`
-		TotalTokens      int `json:"total_tokens"`
-	} `json:"usage"`
+	Usage *usageDTO       `json:"usage"`
 	Error json.RawMessage `json:"error"`
 }
 
@@ -107,13 +125,10 @@ func (s *sseStream) Recv() (ports.ChatChunk, error) {
 			s.done.Store(true)
 			return ports.ChatChunk{}, io.EOF
 		}
-		chunk, done, err := parseChunk(payload, s.secret)
+		chunk, err := parseChunk(payload, s.secret)
 		if err != nil {
 			s.done.Store(true)
 			return ports.ChatChunk{}, err
-		}
-		if done {
-			s.done.Store(true)
 		}
 		return chunk, nil
 	}
@@ -133,21 +148,17 @@ func (s *sseStream) Close() error {
 	return s.closeErr
 }
 
-func parseChunk(payload, secret string) (ports.ChatChunk, bool, error) {
+func parseChunk(payload, secret string) (ports.ChatChunk, error) {
 	var dto completionDTO
 	if err := json.Unmarshal([]byte(payload), &dto); err != nil {
-		return ports.ChatChunk{}, false, fmt.Errorf("openai: parse chunk: %w", err)
+		return ports.ChatChunk{}, fmt.Errorf("openai: parse chunk: %w", err)
 	}
 	if err := parseStreamError(dto.Error, secret); err != nil {
-		return ports.ChatChunk{}, false, err
+		return ports.ChatChunk{}, err
 	}
 	chunk := ports.ChatChunk{}
-	if dto.Usage != nil {
-		chunk.Usage = &ports.TokenUsage{
-			PromptTokens:     dto.Usage.PromptTokens,
-			CompletionTokens: dto.Usage.CompletionTokens,
-			TotalTokens:      dto.Usage.TotalTokens,
-		}
+	if usage := parseTokenUsage(dto.Usage); usage != nil {
+		chunk.Usage = usage
 	}
 	if len(dto.Choices) > 0 {
 		delta := dto.Choices[0].Delta
@@ -165,10 +176,95 @@ func parseChunk(payload, secret string) (ports.ChatChunk, bool, error) {
 		}
 		if reason := dto.Choices[0].FinishReason; reason != nil {
 			chunk.FinishReason = mapFinishReason(*reason)
-			return chunk, true, nil
 		}
 	}
-	return chunk, false, nil
+	return chunk, nil
+}
+
+// parseTokenUsage normalizes provider-specific usage shapes into the
+// provider-neutral port accounting. Total is derived from prompt + completion.
+func parseTokenUsage(u *usageDTO) *ports.TokenUsage {
+	if u == nil || !hasUsageFields(u) {
+		return nil
+	}
+	cacheRead := intValue(u.CacheReadInputTokens)
+	cacheWrite := intValue(u.CacheCreationInputTokens)
+	cacheHit := intValue(u.PromptCacheHitTokens)
+	prompt := 0
+	switch {
+	case u.PromptTokens != nil:
+		prompt = *u.PromptTokens
+	case u.InputTokens != nil:
+		prompt = *u.InputTokens + cacheRead + cacheWrite
+	case u.PromptCacheHitTokens != nil || u.PromptCacheMissTokens != nil:
+		prompt = cacheHit + intValue(u.PromptCacheMissTokens)
+	}
+	completion := 0
+	if u.CompletionTokens != nil {
+		completion = *u.CompletionTokens
+	} else if u.OutputTokens != nil {
+		completion = *u.OutputTokens
+	}
+	cached := 0
+	if u.PromptTokensDetails != nil && u.PromptTokensDetails.CachedTokens != nil {
+		cached = *u.PromptTokensDetails.CachedTokens
+	}
+	if cached == 0 {
+		cached = cacheRead
+	}
+	if cached == 0 {
+		cached = cacheHit
+	}
+	reasoning := 0
+	if u.CompletionTokensDetails != nil && u.CompletionTokensDetails.ReasoningTokens != nil {
+		reasoning = *u.CompletionTokensDetails.ReasoningTokens
+	}
+	if prompt < 0 {
+		prompt = 0
+	}
+	if completion < 0 {
+		completion = 0
+	}
+	if cached < 0 {
+		cached = 0
+	}
+	if cacheWrite < 0 {
+		cacheWrite = 0
+	}
+	if reasoning < 0 {
+		reasoning = 0
+	}
+	return &ports.TokenUsage{
+		PromptTokens:       prompt,
+		CompletionTokens:   completion,
+		TotalTokens:        prompt + completion,
+		CachedPromptTokens: cached,
+		CacheWriteTokens:   cacheWrite,
+		ReasoningTokens:    reasoning,
+	}
+}
+
+func hasUsageFields(u *usageDTO) bool {
+	if u.PromptTokens != nil || u.CompletionTokens != nil || u.TotalTokens != nil ||
+		u.InputTokens != nil || u.OutputTokens != nil ||
+		u.CacheReadInputTokens != nil || u.CacheCreationInputTokens != nil ||
+		u.PromptCacheHitTokens != nil || u.PromptCacheMissTokens != nil {
+		return true
+	}
+	if u.PromptTokensDetails != nil && u.PromptTokensDetails.CachedTokens != nil {
+		return true
+	}
+	if u.CompletionTokensDetails != nil && u.CompletionTokensDetails.ReasoningTokens != nil {
+		return true
+	}
+	return false
+}
+
+func intValue(v *int) int {
+	if v == nil {
+		return 0
+	}
+	return *v
 }
 
 func parseStreamError(raw json.RawMessage, secret string) error {

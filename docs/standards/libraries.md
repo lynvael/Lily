@@ -1,6 +1,6 @@
 # Libraries and dependencies
 
-Status: up to date (agreed 2026-12-23; refreshed 2026-12-24; addendum: vendor-speexdsp and preprocessor suppression controls 2026-12-24; no new dependencies for the LLM context budget, audio devices/mic monitor or the tabbed settings IA — `malgo` gained device listing, and the frontend reuses the already-present `radix-ui` package for `tabs`/`collapsible`)
+Status: up to date (agreed 2026-12-23; refreshed 2026-12-24; addendum: vendor-speexdsp and preprocessor suppression controls 2026-12-24; no new dependencies for the LLM context budget, audio devices/mic monitor or the tabbed settings IA — `malgo` gained device listing, and the frontend reuses the already-present `radix-ui` package for `tabs`/`collapsible`; stats-panel UI revamp addendum 2026-12-24: the frontend adds the owner-approved chart dependency `recharts` (`^3.11.3`, MIT) and the shadcn Charts component copied into the repo (MIT) — see "Frontend chart dependency" below)
 Date: 2026-12-24
 
 Checked via `proxy.golang.org` and GitHub on 2026-12-23; provider/API notes refreshed 2026-12-24. Principle: minimum dependencies; where the Go standard library is enough — we use the stdlib. Large binaries and native libraries are not committed to the repository (except the Silero VAD model, ~2.2 MB, with a pinned version/checksum, and the vendored SpeexDSP 1.2.1 C source, BSD-3-Clause, compiled statically via cgo). Frontend dependencies are not duplicated here — see [frontend.md](frontend.md).
@@ -34,7 +34,14 @@ Checked via `proxy.golang.org` and GitHub on 2026-12-23; provider/API notes refr
 | `golang.org/x/sys` | `v0.50.0` | Low-level Windows API bindings; Windows Credential Manager (`advapi32` `CredWriteW`/`CredReadW`/`CredDeleteW`/`CredFree`) for the keyring adapter | selected — **direct** in `go.mod` (was indirect); used by `adapters/secrets/keyring`; no `go-keyring` library added | <https://pkg.go.dev/golang.org/x/sys/windows> |
 | `github.com/golangci/golangci-lint` (CLI) | `v2.16.0` (2026-12-09) | Linter (config `.golangci.yml`) | selected (dev tool) | <https://github.com/golangci/golangci-lint> |
 
-Frontend (TypeScript + React, Zustand, shadcn/ui, Tailwind, Vite, etc.) — a separate document: [frontend.md](frontend.md).
+Frontend (TypeScript + React, Zustand, shadcn/ui, Tailwind, Vite, etc.) — a separate document: [frontend.md](frontend.md) (versions in `frontend/package.json` and `frontend/package-lock.json`). One frontend dependency was added deliberately on 2026-12-24 for the statistics-panel UI revamp (owner-approved):
+
+| Package | Version | Purpose | Status / note | Source |
+|---|---|---|---|---|
+| `recharts` | `^3.11.3` (lock: `3.11.3`, 2026) | SVG chart primitives for the dialogue-statistics panel: context radial ring, stacked share bars, per-reply activity histogram, context-growth area; React 19 peer, `react-is@19` resolves in the lock | selected (MIT); used only by the lazy-loaded `StatsPanel` chunk (`React.lazy` in `ChatScreen.tsx`; Recharts is absent from the main chunk); themed with `--chart-1..6` CSS variables | <https://github.com/recharts/recharts> |
+| shadcn Charts `chart.tsx` (copied component, not an npm package) | shadcn registry, new-york style, as of 2026-12-24 | `ChartContainer`/`ChartConfig`/`ChartTooltip`/`ChartTooltipContent`/`ChartLegend` wrappers over Recharts | selected (MIT); copied into `frontend/src/components/ui/chart.tsx` and committed/owned in the repo; no other chart wrapper library | <https://ui.shadcn.com/docs/components/chart> |
+
+Why Recharts via shadcn Charts: it is the shadcn Charts standard (the repository already uses shadcn/ui primitives copied into `components/ui`), renders SVG, accepts CSS-variable colors (`var(--chart-N)`) so light/dark tokens in `styles/globals.css` drive both themes, provides tooltip/legend primitives and a configurable `accessibilityLayer` (disabled in the stats charts in favor of `role="img"` + `aria-label` on the SVG and semantic text rows), and stays out of the main bundle because only the lazy statistics panel imports it. Decision record — [ADR-0016](../decisions/0016-dialogue-statistics.md) (Amendment 2026-12-24) and [product-decisions.md](../product-decisions.md) item 32.
 
 ## stdlib instead of libraries
 

@@ -32,6 +32,7 @@ type voiceDependencies struct {
 	conversations  voiceports.Dialogue
 	emitter        ui.EventEmitter
 	spool          voiceports.EventSpool
+	usage          voiceports.UsageRecorder
 }
 
 var (

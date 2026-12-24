@@ -41,8 +41,9 @@ type requestDTO struct {
 }
 
 type responseDTO struct {
-	Answers []answerDTO `json:"answers"`
-	Refusal string      `json:"refusal"`
+	Answers []answerDTO     `json:"answers"`
+	Refusal string          `json:"refusal"`
+	Usage   json.RawMessage `json:"usage"`
 }
 
 type answerDTO struct {
@@ -166,7 +167,7 @@ func (m *DecisionModel) Decide(ctx context.Context, req ports.DecisionRequest) (
 
 	result, err := m.parseResponse(raw, req.Question)
 	if err != nil {
-		return ports.DecisionResult{}, err
+		return result, err
 	}
 	m.logger.DebugContext(
 		ctx,
@@ -246,53 +247,161 @@ func (m *DecisionModel) parseResponse(raw []byte, question ports.DecisionQuestio
 	if err := json.Unmarshal(raw, &dto); err != nil {
 		return ports.DecisionResult{}, fmt.Errorf("%w: decisions: parse response: %w", ports.ErrInvalidDecisionResponse, err)
 	}
+	usage := parseDecisionUsage(dto.Usage)
+	partial := ports.DecisionResult{Usage: usage}
 	if strings.TrimSpace(dto.Refusal) != "" {
-		return ports.DecisionResult{}, fmt.Errorf("%w: decisions: request refused", ports.ErrDecisionRefused)
+		return partial, fmt.Errorf("%w: decisions: request refused", ports.ErrDecisionRefused)
 	}
 	answer, ok := findAnswer(dto.Answers, question.Key)
 	if !ok {
-		return ports.DecisionResult{}, fmt.Errorf(
+		return partial, fmt.Errorf(
 			"%w: decisions: no answer for question %q",
 			ports.ErrInvalidDecisionResponse,
 			question.Key,
 		)
 	}
 	if !containsOption(question.Options, answer.Choice) {
-		return ports.DecisionResult{}, fmt.Errorf(
+		return partial, fmt.Errorf(
 			"%w: decisions: choice %q is not an allowed option",
 			ports.ErrInvalidDecisionResponse,
 			answer.Choice,
 		)
 	}
 	if answer.Confidence == nil || *answer.Confidence < 0 || *answer.Confidence > 1 {
-		return ports.DecisionResult{}, fmt.Errorf(
+		return partial, fmt.Errorf(
 			"%w: decisions: confidence must be a number in [0,1]",
 			ports.ErrInvalidDecisionResponse,
 		)
 	}
 	for key, probability := range answer.Probabilities {
 		if probability < 0 || probability > 1 {
-			return ports.DecisionResult{}, fmt.Errorf(
+			return partial, fmt.Errorf(
 				"%w: decisions: probability %q must be in [0,1]",
 				ports.ErrInvalidDecisionResponse,
 				key,
 			)
 		}
 	}
+	result := ports.DecisionResult{
+		Key:           question.Key,
+		Choice:        answer.Choice,
+		Confidence:    *answer.Confidence,
+		Probabilities: answer.Probabilities,
+		Usage:         usage,
+	}
 	if *answer.Confidence < m.threshold {
-		return ports.DecisionResult{}, fmt.Errorf(
+		return result, fmt.Errorf(
 			"%w: decisions: confidence %.3f below threshold %.3f",
 			ports.ErrDecisionLowConfidence,
 			*answer.Confidence,
 			m.threshold,
 		)
 	}
-	return ports.DecisionResult{
-		Key:           question.Key,
-		Choice:        answer.Choice,
-		Confidence:    *answer.Confidence,
-		Probabilities: answer.Probabilities,
-	}, nil
+	return result, nil
+}
+
+type decisionUsageDTO struct {
+	PromptTokens        *int `json:"prompt_tokens"`
+	CompletionTokens    *int `json:"completion_tokens"`
+	TotalTokens         *int `json:"total_tokens"`
+	InputTokens         *int `json:"input_tokens"`
+	OutputTokens        *int `json:"output_tokens"`
+	PromptTokensDetails *struct {
+		CachedTokens *int `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
+	CompletionTokensDetails *struct {
+		ReasoningTokens *int `json:"reasoning_tokens"`
+	} `json:"completion_tokens_details"`
+	CacheReadInputTokens     *int `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens *int `json:"cache_creation_input_tokens"`
+	PromptCacheHitTokens     *int `json:"prompt_cache_hit_tokens"`
+	PromptCacheMissTokens    *int `json:"prompt_cache_miss_tokens"`
+}
+
+// parseDecisionUsage parses an optional provider usage object; a missing,
+// null or malformed usage leaves tokens unknown.
+func parseDecisionUsage(raw json.RawMessage) *ports.DecisionTokenUsage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || trimmed[0] != '{' {
+		return nil
+	}
+	var dto decisionUsageDTO
+	if err := json.Unmarshal(trimmed, &dto); err != nil {
+		return nil
+	}
+	if !hasDecisionUsageFields(&dto) {
+		return nil
+	}
+	cacheRead := derefInt(dto.CacheReadInputTokens)
+	cacheWrite := derefInt(dto.CacheCreationInputTokens)
+	cacheHit := derefInt(dto.PromptCacheHitTokens)
+	prompt := 0
+	switch {
+	case dto.PromptTokens != nil:
+		prompt = *dto.PromptTokens
+	case dto.InputTokens != nil:
+		prompt = *dto.InputTokens + cacheRead + cacheWrite
+	case dto.PromptCacheHitTokens != nil || dto.PromptCacheMissTokens != nil:
+		prompt = cacheHit + derefInt(dto.PromptCacheMissTokens)
+	}
+	completion := 0
+	if dto.CompletionTokens != nil {
+		completion = *dto.CompletionTokens
+	} else if dto.OutputTokens != nil {
+		completion = *dto.OutputTokens
+	}
+	cached := 0
+	if dto.PromptTokensDetails != nil && dto.PromptTokensDetails.CachedTokens != nil {
+		cached = *dto.PromptTokensDetails.CachedTokens
+	}
+	if cached == 0 {
+		cached = cacheRead
+	}
+	if cached == 0 {
+		cached = cacheHit
+	}
+	reasoning := 0
+	if dto.CompletionTokensDetails != nil && dto.CompletionTokensDetails.ReasoningTokens != nil {
+		reasoning = *dto.CompletionTokensDetails.ReasoningTokens
+	}
+	return &ports.DecisionTokenUsage{
+		PromptTokens:       maxInt(prompt, 0),
+		CompletionTokens:   maxInt(completion, 0),
+		TotalTokens:        maxInt(prompt, 0) + maxInt(completion, 0),
+		CachedPromptTokens: maxInt(cached, 0),
+		CacheWriteTokens:   maxInt(cacheWrite, 0),
+		ReasoningTokens:    maxInt(reasoning, 0),
+	}
+}
+
+func hasDecisionUsageFields(dto *decisionUsageDTO) bool {
+	if dto.PromptTokens != nil || dto.CompletionTokens != nil || dto.TotalTokens != nil ||
+		dto.InputTokens != nil || dto.OutputTokens != nil ||
+		dto.CacheReadInputTokens != nil || dto.CacheCreationInputTokens != nil ||
+		dto.PromptCacheHitTokens != nil || dto.PromptCacheMissTokens != nil {
+		return true
+	}
+	if dto.PromptTokensDetails != nil && dto.PromptTokensDetails.CachedTokens != nil {
+		return true
+	}
+	if dto.CompletionTokensDetails != nil && dto.CompletionTokensDetails.ReasoningTokens != nil {
+		return true
+	}
+	return false
+}
+
+func derefInt(v *int) int {
+	if v == nil {
+		return 0
+	}
+	return *v
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func findAnswer(answers []answerDTO, key string) (answerDTO, bool) {

@@ -1,9 +1,11 @@
 import { create } from "zustand";
 import {
   getBackend,
+  type ContextOccupancy,
   type ConversationCreatedEvent,
   type ConversationSummary,
   type Message,
+  type MessageStats,
   type ReplyEventDTO,
   type VoiceTranscriptEvent,
 } from "../lib/backend";
@@ -11,11 +13,26 @@ import { errorMessage } from "../lib/utils";
 
 const VOICE_TEMP_PREFIX = "temp_voice_";
 
+function contextAfterTerminal(
+  current: ContextOccupancy | null,
+  stats: MessageStats | null | undefined,
+): ContextOccupancy | null {
+  if (!stats) {
+    return current;
+  }
+  if (stats.contextTokens == null) {
+    return null;
+  }
+  return { usedTokens: stats.contextTokens, windowTokens: stats.contextWindow };
+}
+
 interface ChatState {
   conversations: ConversationSummary[];
   activeConversationId: string | null;
   /** Messages of the active conversation (system messages are not shown). */
   messages: Message[];
+  /** Context occupancy of the last assistant reply with stats; null when unknown. */
+  context: ContextOccupancy | null;
   loadingList: boolean;
   loadingMessages: boolean;
   sending: boolean;
@@ -50,6 +67,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
     conversations: [],
     activeConversationId: null,
     messages: [],
+    context: null,
     loadingList: false,
     loadingMessages: false,
     sending: false,
@@ -88,6 +106,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
       lastVoiceTranscriptKey = null;
       set({
         activeConversationId: id,
+        context: null,
         loadingMessages: true,
         streamingMessageId: null,
         voiceTurnConversationId: null,
@@ -101,6 +120,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         }
         set({
           messages: conversation.messages.filter((message) => message.role !== "system"),
+          context: conversation.context ?? null,
           loadingMessages: false,
         });
       } catch (error) {
@@ -150,6 +170,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         set({
           activeConversationId: null,
           messages: [],
+          context: null,
           streamingMessageId: null,
           voiceTurnConversationId: null,
         });
@@ -174,6 +195,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         status: "completed",
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
+        stats: null,
       };
       set((state) => ({ messages: [...state.messages, optimistic], sending: true, error: null }));
 
@@ -249,6 +271,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
                 status: "streaming",
                 createdAt: new Date().toISOString(),
                 updatedAt: new Date().toISOString(),
+                stats: null,
               },
             ];
 
@@ -273,9 +296,15 @@ export const useChatStore = create<ChatState>()((set, get) => {
           set((state) => ({
             messages: ensureMessage(state.messages).map((message) =>
               message.id === messageId
-                ? { ...message, content: event.text, status: "completed" }
+                ? {
+                    ...message,
+                    content: event.text,
+                    status: "completed",
+                    stats: event.stats ?? message.stats ?? null,
+                  }
                 : message,
             ),
+            context: contextAfterTerminal(state.context, event.stats),
             streamingMessageId: null,
           }));
           void get().loadConversations();
@@ -285,8 +314,15 @@ export const useChatStore = create<ChatState>()((set, get) => {
         case "failed":
           set((state) => ({
             messages: ensureMessage(state.messages).map((message) =>
-              message.id === messageId ? { ...message, status: "failed" } : message,
+              message.id === messageId
+                ? {
+                    ...message,
+                    status: "failed",
+                    stats: event.stats ?? message.stats ?? null,
+                  }
+                : message,
             ),
+            context: contextAfterTerminal(state.context, event.stats),
             streamingMessageId: null,
             error: event.error,
           }));
@@ -297,8 +333,15 @@ export const useChatStore = create<ChatState>()((set, get) => {
         case "cancelled":
           set((state) => ({
             messages: ensureMessage(state.messages).map((message) =>
-              message.id === messageId ? { ...message, status: "cancelled" } : message,
+              message.id === messageId
+                ? {
+                    ...message,
+                    status: "cancelled",
+                    stats: event.stats ?? message.stats ?? null,
+                  }
+                : message,
             ),
+            context: contextAfterTerminal(state.context, event.stats),
             streamingMessageId: null,
           }));
           void get().loadConversations();
@@ -333,6 +376,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         status: "completed",
         createdAt: timestamp,
         updatedAt: timestamp,
+        stats: null,
       };
       set((state) => ({
         messages: [...state.messages, optimistic],
@@ -357,6 +401,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         }
         set({
           messages: conversation.messages.filter((message) => message.role !== "system"),
+          context: conversation.context ?? null,
           loadingMessages: false,
         });
       } catch (error) {

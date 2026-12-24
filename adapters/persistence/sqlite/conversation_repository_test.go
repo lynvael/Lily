@@ -32,7 +32,7 @@ func mustMessage(
 	createdAt, updatedAt time.Time,
 ) convdomain.Message {
 	t.Helper()
-	m, err := convdomain.RestoreMessage(id, role, content, status, createdAt, updatedAt)
+	m, err := convdomain.RestoreMessage(id, role, content, status, createdAt, updatedAt, nil)
 	require.NoError(t, err)
 	return m
 }
@@ -227,7 +227,7 @@ func TestConversationRepositorySaveUpdatesDeltaAndStatus(t *testing.T) {
 			startText:   "Hel",
 			delta:       "lo",
 			transition: func(t *testing.T, c *convdomain.Conversation, id convdomain.MessageID, now time.Time) {
-				require.NoError(t, c.CompleteAssistantReply(id, now))
+				require.NoError(t, c.CompleteAssistantReply(id, now, nil))
 			},
 			wantStatus:    convdomain.MessageCompleted,
 			wantText:      "Hello",
@@ -239,7 +239,7 @@ func TestConversationRepositorySaveUpdatesDeltaAndStatus(t *testing.T) {
 			startText:   "Hel",
 			delta:       "lo",
 			transition: func(t *testing.T, c *convdomain.Conversation, id convdomain.MessageID, now time.Time) {
-				require.NoError(t, c.FailAssistantReply(id, "provider error", now))
+				require.NoError(t, c.FailAssistantReply(id, "provider error", now, nil))
 			},
 			wantStatus:    convdomain.MessageFailed,
 			wantText:      "Hello",
@@ -251,7 +251,7 @@ func TestConversationRepositorySaveUpdatesDeltaAndStatus(t *testing.T) {
 			startText:   "Hel",
 			delta:       "lo",
 			transition: func(t *testing.T, c *convdomain.Conversation, id convdomain.MessageID, now time.Time) {
-				require.NoError(t, c.CancelAssistantReply(id, now))
+				require.NoError(t, c.CancelAssistantReply(id, now, nil))
 			},
 			wantStatus:    convdomain.MessageCancelled,
 			wantText:      "Hello",
@@ -263,7 +263,7 @@ func TestConversationRepositorySaveUpdatesDeltaAndStatus(t *testing.T) {
 			startText:   "partial",
 			delta:       "",
 			transition: func(t *testing.T, c *convdomain.Conversation, id convdomain.MessageID, now time.Time) {
-				require.NoError(t, c.CancelAssistantReply(id, now))
+				require.NoError(t, c.CancelAssistantReply(id, now, nil))
 			},
 			wantStatus:    convdomain.MessageCancelled,
 			wantText:      "partial",

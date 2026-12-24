@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"time"
 
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
 	"github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/conversation/ports"
+	usagedomain "github.com/lynvael/Lily/internal/usage/domain"
 )
 
 // ChatBackend is the conversation app API consumed by ChatService.
@@ -22,14 +24,36 @@ type ChatBackend interface {
 	CancelGeneration(ctx context.Context, id domain.ConversationID) error
 }
 
+// MessageCostsBackend resolves per-message estimated cost and its breakdown
+// (micro-USD) from the metering ledger.
+type MessageCostsBackend interface {
+	MessageCosts(ctx context.Context, conversationID string) (map[string]usagedomain.MessageCost, error)
+}
+
+// ChatOption configures ChatService.
+type ChatOption func(*ChatService)
+
+// WithMessageCosts attaches the metering ledger lookup used to fill
+// MessageStats.CostMicros.
+func WithMessageCosts(backend MessageCostsBackend) ChatOption {
+	return func(s *ChatService) { s.costs = backend }
+}
+
 // ChatService binds conversation use cases to the frontend.
 type ChatService struct {
 	chat    ChatBackend
 	emitter EventEmitter
+	costs   MessageCostsBackend
 }
 
-func NewChatService(chat ChatBackend, emitter EventEmitter) *ChatService {
-	return &ChatService{chat: chat, emitter: emitter}
+func NewChatService(chat ChatBackend, emitter EventEmitter, opts ...ChatOption) *ChatService {
+	s := &ChatService{chat: chat, emitter: emitter}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
 }
 
 func (s *ChatService) ListConversations() ([]ConversationSummary, error) {
@@ -53,7 +77,7 @@ func (s *ChatService) CreateConversation(title string) (Conversation, error) {
 	if err != nil {
 		return Conversation{}, fmt.Errorf("ui: create conversation: %w", err)
 	}
-	return toConversationDTO(conv), nil
+	return toConversationDTO(conv, nil), nil
 }
 
 func (s *ChatService) GetConversation(id string) (Conversation, error) {
@@ -65,7 +89,7 @@ func (s *ChatService) GetConversation(id string) (Conversation, error) {
 	if err != nil {
 		return Conversation{}, fmt.Errorf("ui: get conversation %s: %w", id, err)
 	}
-	return toConversationDTO(conv), nil
+	return toConversationDTO(conv, s.messageCosts(convID)), nil
 }
 
 func (s *ChatService) DeleteConversation(id string) error {
@@ -165,17 +189,20 @@ func (s *ChatService) pump(stream conversationapp.ReplyStream, conversationID do
 				ConversationID: string(conversationID),
 				MessageID:      string(ev.MessageID),
 				Text:           ev.Text,
+				Stats:          s.eventMessageStats(conversationID, ev.MessageID, ev.Stats),
 			})
 		case conversationapp.ReplyFailed:
 			s.emit(EventReplyFailed, ReplyFailedPayload{
 				ConversationID: string(conversationID),
 				MessageID:      string(ev.MessageID),
 				Error:          errorText(ev.Err),
+				Stats:          s.eventMessageStats(conversationID, ev.MessageID, ev.Stats),
 			})
 		case conversationapp.ReplyCancelled:
 			s.emit(EventReplyCancelled, ReplyCancelledPayload{
 				ConversationID: string(conversationID),
 				MessageID:      string(ev.MessageID),
+				Stats:          s.eventMessageStats(conversationID, ev.MessageID, ev.Stats),
 			})
 		case conversationapp.ReplyConversationCreated:
 			s.emit(EventConversationCreated, ConversationCreatedPayload{
@@ -193,7 +220,7 @@ func errorText(err error) string {
 	return err.Error()
 }
 
-func toConversationDTO(conv domain.Conversation) Conversation {
+func toConversationDTO(conv domain.Conversation, costs map[string]usagedomain.MessageCost) Conversation {
 	messages := conv.Messages()
 	out := Conversation{
 		ID:        string(conv.ID()),
@@ -202,7 +229,24 @@ func toConversationDTO(conv domain.Conversation) Conversation {
 		UpdatedAt: conv.UpdatedAt(),
 		Messages:  make([]Message, 0, len(messages)),
 	}
+	var context *ContextOccupancy
 	for _, m := range messages {
+		stats := m.Stats()
+		var (
+			statsDTO *MessageStats
+			cost     *usagedomain.MessageCost
+		)
+		if stats != nil {
+			if costs != nil {
+				if found, ok := costs[string(m.ID())]; ok {
+					cost = &found
+				}
+			}
+			statsDTO = toMessageStats(stats, m.CreatedAt(), m.UpdatedAt(), cost)
+			if m.Role() == domain.RoleAssistant {
+				context = contextFromStats(stats)
+			}
+		}
 		out.Messages = append(out.Messages, Message{
 			ID:        string(m.ID()),
 			Role:      string(m.Role()),
@@ -210,7 +254,159 @@ func toConversationDTO(conv domain.Conversation) Conversation {
 			Status:    string(m.Status()),
 			CreatedAt: m.CreatedAt(),
 			UpdatedAt: m.UpdatedAt(),
+			Stats:     statsDTO,
 		})
 	}
+	out.Context = context
 	return out
 }
+
+func (s *ChatService) messageCosts(conversationID domain.ConversationID) map[string]usagedomain.MessageCost {
+	if s.costs == nil {
+		return nil
+	}
+	costs, err := s.costs.MessageCosts(context.Background(), string(conversationID))
+	if err != nil {
+		slog.Warn("ui: load message costs", "conversation", string(conversationID), "error", err)
+		return nil
+	}
+	return costs
+}
+
+func (s *ChatService) eventMessageStats(
+	conversationID domain.ConversationID,
+	messageID domain.MessageID,
+	stats *domain.ReplyStats,
+) *MessageStats {
+	if stats == nil {
+		return nil
+	}
+	var (
+		createdAt time.Time
+		updatedAt time.Time
+	)
+	conv, err := s.chat.GetConversation(context.Background(), conversationID)
+	if err != nil {
+		slog.Warn(
+			"ui: load conversation for reply stats",
+			"conversation", string(conversationID),
+			"error", err,
+		)
+	} else if msg, ok := conv.Message(messageID); ok {
+		createdAt = msg.CreatedAt()
+		updatedAt = msg.UpdatedAt()
+	}
+	var cost *usagedomain.MessageCost
+	if costs := s.messageCosts(conversationID); costs != nil {
+		if found, ok := costs[string(messageID)]; ok {
+			cost = &found
+		}
+	}
+	return toMessageStats(stats, createdAt, updatedAt, cost)
+}
+
+func toMessageStats(
+	stats *domain.ReplyStats,
+	createdAt, updatedAt time.Time,
+	cost *usagedomain.MessageCost,
+) *MessageStats {
+	if stats == nil {
+		return nil
+	}
+	dto := &MessageStats{
+		Model:         stats.Model,
+		ProfileID:     stats.Profile,
+		ModelMs:       stats.ModelTime().Milliseconds(),
+		ToolMs:        stats.ToolTime().Milliseconds(),
+		DecodeMs:      stats.DecodeTime().Milliseconds(),
+		WallMs:        wallMs(createdAt, updatedAt),
+		ContextWindow: stats.Window,
+		Steps:         make([]ReplyStepStats, 0, len(stats.Steps)),
+		ToolCalls:     make([]ToolCallStats, 0),
+	}
+	if cost != nil {
+		costMicros := cost.Micros
+		dto.CostMicros = &costMicros
+		dto.CostBreakdown = &CostBreakdown{
+			InputMicros:      int64Ptr(cost.Breakdown.InputMicros),
+			CachedMicros:     int64Ptr(cost.Breakdown.CachedMicros),
+			CacheWriteMicros: int64Ptr(cost.Breakdown.CacheWriteMicros),
+			OutputMicros:     int64Ptr(cost.Breakdown.OutputMicros),
+		}
+	}
+	if totals, ok := stats.Totals(); ok {
+		tokens := tokenStats(totals)
+		dto.Tokens = &tokens
+	}
+	if ttft, ok := stats.TTFT(); ok {
+		ms := ttft.Milliseconds()
+		dto.TTFTMs = &ms
+	}
+	if rate, ok := stats.DecodeTokensPerSec(); ok {
+		dto.DecodeTokensPerSecond = &rate
+	}
+	if prompt, completion, ok := stats.LastStepTokens(); ok {
+		used := int64(prompt + completion)
+		dto.ContextTokens = &used
+	}
+	for _, step := range stats.Steps {
+		stepDTO := ReplyStepStats{
+			Kind:       string(step.Kind),
+			Tool:       step.Tool,
+			Failed:     step.Failed,
+			DurationMs: step.Duration.Milliseconds(),
+		}
+		if step.Kind == domain.StepModel && step.FirstOutput > 0 {
+			ms := step.FirstOutput.Milliseconds()
+			stepDTO.TTFTMs = &ms
+		}
+		if step.UsageKnown {
+			tokens := tokenStats(step.Usage)
+			stepDTO.Tokens = &tokens
+		}
+		dto.Steps = append(dto.Steps, stepDTO)
+	}
+	for _, call := range stats.ToolCalls() {
+		dto.ToolCalls = append(dto.ToolCalls, ToolCallStats{
+			Name:    call.Name,
+			Count:   call.Count,
+			Failed:  call.Failed,
+			TotalMs: call.Total.Milliseconds(),
+		})
+	}
+	return dto
+}
+
+func tokenStats(usage domain.Usage) TokenStats {
+	return TokenStats{
+		Prompt:       usage.PromptTokens,
+		Completion:   usage.CompletionTokens,
+		Total:        usage.PromptTokens + usage.CompletionTokens,
+		CachedPrompt: usage.CachedPromptTokens,
+		CacheWrite:   usage.CacheWriteTokens,
+		Reasoning:    usage.ReasoningTokens,
+	}
+}
+
+func contextFromStats(stats *domain.ReplyStats) *ContextOccupancy {
+	if stats == nil {
+		return nil
+	}
+	prompt, completion, ok := stats.LastStepTokens()
+	if !ok {
+		return nil
+	}
+	return &ContextOccupancy{
+		UsedTokens:   prompt + completion,
+		WindowTokens: stats.Window,
+	}
+}
+
+func wallMs(createdAt, updatedAt time.Time) int64 {
+	if createdAt.IsZero() || updatedAt.Before(createdAt) {
+		return 0
+	}
+	return updatedAt.Sub(createdAt).Milliseconds()
+}
+
+func int64Ptr(v int64) *int64 { return &v }

@@ -8,7 +8,7 @@ import (
 )
 
 func paramSpecs() []engines.ParamSpec {
-	return []engines.ParamSpec{
+	specs := []engines.ParamSpec{
 		{
 			Key:     "language",
 			Label:   "Language",
@@ -17,6 +17,7 @@ func paramSpecs() []engines.ParamSpec {
 			Default: "",
 		},
 	}
+	return append(specs, engines.AudioPriceSpecs()...)
 }
 
 // ValidateSTTProfile checks the STT profile fields and params without a network call.

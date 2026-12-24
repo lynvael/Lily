@@ -66,7 +66,7 @@ func TestDecisionDescriptor(t *testing.T) {
 	require.Equal(t, "Decisions API", desc.DisplayName)
 	require.Equal(t, "Decision model over an OpenRouter-style /decisions choice API", desc.Description)
 	require.False(t, desc.Capabilities.Streaming)
-	require.Len(t, desc.Params, 2)
+	require.Len(t, desc.Params, 4)
 	spec := desc.Params[0]
 	require.Equal(t, "confidence_threshold", spec.Key)
 	require.Equal(t, engines.ParamNumber, spec.Kind)
@@ -91,6 +91,11 @@ func TestDecisionDescriptor(t *testing.T) {
 	require.Equal(t, 131072.0, *window.Max)
 	require.NotNil(t, window.Step)
 	require.Equal(t, 1024.0, *window.Step)
+
+	require.Equal(t, "price_input_per_mtok", desc.Params[2].Key)
+	require.Equal(t, engines.ParamNumber, desc.Params[2].Kind)
+	require.False(t, desc.Params[2].Required)
+	require.Equal(t, "price_output_per_mtok", desc.Params[3].Key)
 }
 
 func TestValidateDecisionProfile(t *testing.T) {

@@ -24,7 +24,7 @@ func validOmnivoiceProfile() engines.Profile {
 
 func TestOmnivoiceDescriptorSchema(t *testing.T) {
 	desc := omnivoice.TTSDescriptor()
-	require.Len(t, desc.Params, 14)
+	require.Len(t, desc.Params, 15)
 
 	byKey := map[string]engines.ParamSpec{}
 	for _, spec := range desc.Params {
@@ -74,6 +74,10 @@ func TestOmnivoiceDescriptorSchema(t *testing.T) {
 	require.Equal(t, 0.05, *speed.Step)
 	_, hasSteps := byKey["steps"]
 	require.False(t, hasSteps)
+	price, hasPrice := byKey["price_per_mchar"]
+	require.True(t, hasPrice)
+	require.Equal(t, engines.ParamNumber, price.Kind)
+	require.False(t, price.Required)
 }
 
 func TestValidateProfile(t *testing.T) {

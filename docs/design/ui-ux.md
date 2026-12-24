@@ -1,6 +1,6 @@
 # UI/UX Design
 
-Status: actual (MVP implemented: text chat with sound tags hidden in assistant bubbles only, settings with auto-save in a tabbed layout — Model / Audio / Voice / Engine profiles, engine profiles with write-only secrets, context-window row and `maxTokens` limit, audio device selects + microphone level meter + output volume, arbiter/retort prompts in a collapsed advanced section, voice controls, noise suppression toggle + 0–40 dB level slider, streaming TTS backend, startup error screen; integrations — planned; updated 2026-12-24: tabbed settings IA with `max-w-4xl` and sticky footer, context-window row, Audio tab with devices/meter/output volume, advanced prompts `Collapsible`, sound tags hidden in chat display only)
+Status: actual (MVP implemented: text chat with sound tags hidden in assistant bubbles only, per-reply statistics (hover/focus meta line + expanded detail), composer context-occupancy ring + token count, lazy-loaded resizable right dialogue-statistics panel (chart-led Overall + per-profile views via shadcn Charts/Recharts; default 360 px, min 320, max 640, max container−360; session-only width), settings with auto-save in a tabbed layout — Model / Audio / Voice / Engine profiles, engine profiles with write-only secrets and optional USD price params, context-window row and `maxTokens` limit, audio device selects + microphone level meter + output volume, arbiter/retort prompts in a collapsed advanced section, voice controls, noise suppression toggle + 0–40 dB level slider, streaming TTS backend, startup error screen; integrations — planned; updated 2026-12-24: dialogue statistics UI, tabbed settings IA with `max-w-4xl` and sticky footer, context-window row, Audio tab with devices/meter/output volume, advanced prompts `Collapsible`, sound tags hidden in chat display only, stats-panel UI revamp — shadcn Charts + `recharts@^3.11.3` in the lazy chunk, per-reply activity histogram, profile rows click-to-select, resize handle with keyboard/double-click reset, `--chart-1..6` tokens)
 Date: 2026-12-24
 
 This document describes the intended UI/UX of Lily: what is implemented in the MVP (text chat,
@@ -12,9 +12,10 @@ It gathers UX decisions previously spread across [frontend.md](../standards/fron
 future i18n, so UI strings are quoted verbatim as in the code. **implemented** = exists in the
 MVP; **planned** / **future** = agreed in docs, not built yet. Settings auto-save all edits
 (300 ms debounce, no Save button), the chat screen has the microphone button and voice state
-indicator, `conversation.created` is handled, and a startup failure shows the `Lily cannot start`
-screen; only integrations (and OpenCode as a future separate dialogue window), Vitest tests and
-the items listed in §8–§9 remain planned/future.
+indicator, `conversation.created` is handled, dialogue statistics (per-message stats, context
+indicator, right statistics panel) are implemented, and a startup failure shows the
+`Lily cannot start` screen; only integrations (and OpenCode as a future separate dialogue window),
+Vitest tests and the items listed in §9–§10 remain planned/future.
 
 ## 1. UX principles
 
@@ -52,7 +53,19 @@ the items listed in §8–§9 remain planned/future.
   "Switch to light theme" / "Switch to dark theme").
 - **Window**: 1200×800, title "Lily" (`internal/bootstrap/app.go`); no minimum size and no full
   responsive layout (fixed `w-72` sidebar, narrow layouts not designed); only local `sm:` utilities
-  collapse two-column settings grids (and a few flex rows) below the breakpoint.
+  collapse two-column settings grids (and a few flex rows) below the breakpoint. The chat screen
+  optionally adds a right statistics panel: **default 360 px** (`STATS_PANEL_DEFAULT_WIDTH`),
+  resizable from its left edge between **min 320 px** and **max 640 px**, further capped at
+  container width − 360 px (`STATS_PANEL_MIN_CHAT_WIDTH`) so the chat column stays usable in
+  normal mode; in narrower containers the layout resolves to **shrink** (available 200–319 px →
+  panel takes the available width, chat keeps 360 px) and then **overlay** (available < 200 px →
+  the panel is absolutely positioned over the chat body below the chat header — the header stays
+  visible and the chat body is `inert` — capped to the container);
+  with the `w-72` sidebar and the panel open at the default width the chat column is ≈ 530 px,
+  which is acceptable because the panel is still collapsed by default and collapsible. The width
+  is session-only (`uiStore.statsPanelWidth`, not persisted; only normal mode while the panel is
+  open tightens it). The panel lives inside `ChatScreen`, so it disappears on Settings; the panel component is
+  lazy-loaded on first open with a layout-matched fallback.
 - **Entry flow**: `main.tsx` awaits `initBackend()` before rendering `App`; if backend selection
   fails (for example a production build without generated Wails bindings), it renders the startup
   error screen `Lily cannot start` with the error text instead of the app. On mount `App` loads
@@ -75,7 +88,7 @@ the items listed in §8–§9 remain planned/future.
 
 | Area | Status | Notes |
 |---|---|---|
-| Chat | implemented | messages, composer with mic button, cancel, error banner, voice state indicator, sound tags hidden in assistant bubbles; `reply.*` and `conversation.created` events plus voice events incl. `voice.micLevel` — §3, §8 |
+| Chat | implemented | messages, composer with mic button + context-occupancy indicator, cancel, error banner, voice state indicator, sound tags hidden in assistant bubbles, per-reply stats meta/detail, collapsible right statistics panel; `reply.*` and `conversation.created` events plus voice events incl. `voice.micLevel` — §3, §8 |
 | Settings | implemented | tabbed screen (Model / Audio / Voice / Engine profiles), default LLM model card with context-window row, audio devices + mic meter + output volume, speech and interaction cards, collapsed advanced prompts, engine profiles card; auto-save debounce (no Save button) for settings, immediate save for profiles — §4 |
 | App tools | implemented | `conversation.created {conversationId, title}` from `create_conversation` refreshes the list and selects the new conversation — §9 |
 | Voice controls (chat) | implemented | mic button, state indicator, barge-in indicator; `EnableMic(conversationID)`/`DisableMic()`; device selection, mic level and volume live in Settings → Audio — §8 |
@@ -90,11 +103,29 @@ the items listed in §8–§9 remain planned/future.
 
 ## 3. Chat screen (implemented)
 
+- **Layout**: `ChatScreen` is `relative flex h-full min-h-0` — a `min-w-0 flex-1` chat column
+  (header / `ErrorBanner` / `MessageList` / `Composer`) and, when `uiStore.statsPanelOpen`, the
+  right `<aside id="stats-panel">` statistics panel: lazily loaded (`React.lazy`, `Suspense`
+  fallback `StatsPanelFallback` receiving the same `layout` and overlay top offset — spinner +
+  sr-only `Loading statistics…`). `ChatScreen` owns `useStatsPanelLayout(containerRef)` (initial
+  `useLayoutEffect` measurement so first paint already has the right mode, then `ResizeObserver`;
+  zero/hidden measurements ignored) and measures the header height for the overlay top; panel
+  width comes from that hook (`relative h-full shrink-0` in normal/shrink; overlay `absolute
+  right-0 bottom-0 z-30 shadow-xl` with inline `top: headerHeight`, header `relative z-40
+  bg-background`, chat body `inert`), with a 6 px left-edge resize handle (§3 "Chat statistics").
+  Layout modes by container width: **normal** when available (container − 360 px) ≥ 320 px →
+  panel 320…min(640, container−360); **shrink** when available is 200–319 px → panel = available
+  width, chat keeps 360 px; **overlay** when available < 200 px → right panel below the header,
+  capped to the container; stored width is tightened only in normal mode and only while the panel
+  is open (a closed panel never rewrites it when the window shrinks).
 - **Header**: `h1` = active conversation title (truncated) or "Chat" when none. On the right,
-  `VoiceIndicator` (§8) and, while streaming, `StreamingIndicator`: three animated `primary` dots
-  ("Lily is typing…"), `role="status" aria-live="polite"`, and outline `sm` button "Stop" →
-  "Stopping…" disabled while the cancel call is in flight. Cancel calls `CancelGeneration`;
-  terminal state is awaited via `reply.cancelled`, not assumed locally.
+  `VoiceIndicator` (§8), while streaming `StreamingIndicator`, and the statistics panel toggle
+  button: lucide `ChartColumn`, ghost icon button, `aria-label`/`title` "Toggle dialogue statistics",
+  `title` "Dialogue statistics", `aria-expanded={statsPanelOpen}`, `aria-controls="stats-panel"`.
+  `StreamingIndicator`: three animated `primary` dots ("Lily is typing…"),
+  `role="status" aria-live="polite"`, and outline `sm` button "Stop" → "Stopping…" disabled while
+  the cancel call is in flight. Cancel calls `CancelGeneration`; terminal state is awaited via
+  `reply.cancelled`, not assumed locally.
 - **Error banner** (`ErrorBanner.tsx`): `role="alert"` strip under the header, destructive tint,
   error text + close button (`X`, `aria-label="Close error"`) clearing `chatStore.error`.
 - **Message thread** (`MessageList.tsx`): scrollable `min-h-0 flex-1`; auto-scrolls to bottom on
@@ -120,15 +151,20 @@ the items listed in §8–§9 remain planned/future.
     concrete error is in the banner.
   - `cancelled` → muted caption "Generation stopped."; `completed` → plain bubble. No timestamps,
     avatars, copy or retry controls.
+  - **Per-message statistics** (implemented, §3 "Chat statistics"): assistant messages with
+    `stats != null` and status `completed`/`failed`/`cancelled` show a hover/focus meta trigger
+    below the bubble and any inline caption (never for user messages, legacy messages without stats
+    or while streaming); click expands the detail inline.
 - **Composer** (`Composer.tsx`): bottom bar with border-top; a 40×40 `MicButton` on the left (§8),
-  an auto-growing `Textarea` (rows=1, `min-h-10`, grows up to 160 px / `max-h-40`, then scrolls)
-  and a 40×40 primary icon button (`SendHorizontal`, `aria-label="Send message"`, textarea
-  `aria-label="Message"`). `Enter` sends, `Shift+Enter` inserts a newline; whitespace-only input
-  is not sent. The textarea and send button are disabled when there is no active conversation,
-  while sending or while streaming; the button is also disabled when trimmed input is empty. The
-  mic button stays usable while streaming (mic on/off never blocks text). Placeholders: no
-  conversation "Select or create a conversation first"; streaming "Lily is typing — wait for the
-  reply or stop generation"; idle "Write a message… (Enter to send, Shift+Enter for a new line)".
+  an auto-growing `Textarea` (rows=1, `min-h-10`, grows up to 160 px / `max-h-40`, then scrolls),
+  the `ContextIndicator` (compact ring + token count, see "Chat statistics"), and a 40×40 primary
+  icon button (`SendHorizontal`, `aria-label="Send message"`, textarea `aria-label="Message"`).
+  `Enter` sends, `Shift+Enter` inserts a newline; whitespace-only input is not sent. The textarea
+  and send button are disabled when there is no active conversation, while sending or while
+  streaming; the button is also disabled when trimmed input is empty. The mic button stays usable
+  while streaming (mic on/off never blocks text). Placeholders: no conversation "Select or create a
+  conversation first"; streaming "Lily is typing — wait for the reply or stop generation"; idle
+  "Write a message… (Enter to send, Shift+Enter for a new line)".
 - **Empty/loading states**: no conversation → "Select a conversation on the left or create a new
   one — then start chatting with Lily."; loading → "Loading messages…"; empty conversation → "This
   conversation is empty — write the first message.".
@@ -154,6 +190,218 @@ the items listed in §8–§9 remain planned/future.
   streaming in its conversation.
 - **Voice events**: `useVoiceEvents()` subscribes to `voice.state`, `voice.transcript`,
   `voice.interruption` and `voice.micLevel` at `App` level (§8).
+
+### Chat statistics (implemented)
+
+Per [ADR-0016](../decisions/0016-dialogue-statistics.md) (incl. its 2026-12-24 Amendment — charts and resizable panel); implementation in
+`features/chat/{MessageStats,ContextIndicator,StatsPanel,StatsPanelFallback,StatsCharts,StatsCommon,StatsBreakdownCards,StatsActivityCard,StatsListCards,StatsOverallView,StatsProfileView,StatsResizeHandle}.tsx`,
+`useStatsPanelLayout.ts`, `statsFormat.ts`, `statsSeries.ts`, `statsTheme.ts`, `components/ui/chart.tsx` (copied shadcn
+Charts over `recharts`), `stores/chatStore.ts`, `stores/uiStore.ts`,
+`lib/{backend,wailsBackend,mockBackend}.ts`, `styles/globals.css` (`--chart-1..6`). All copy is
+English; the only chart dependency is `recharts` (`^3.11.3`, MIT) through the copied MIT-licensed
+shadcn Charts component and it is loaded only with the lazy statistics panel; no modal, no separate
+screen; nothing is summed across incompatible units (cost in USD is the only universal sum);
+unknown values are hidden, shown as "—", or a muted "not reported" stub — never 0.
+
+- **Per-reply meta line — hover/focus trigger, click to expand** (`MessageStats.tsx` in
+  `MessageBubble.tsx`): rendered below an assistant bubble after any failed/cancelled caption
+  only when `stats != null` and status is `completed`/`failed`/`cancelled`; never for user
+  messages, legacy messages without stats, or while streaming. Trigger: ghost `<button>` in a
+  `group/msg` container,
+  `opacity-0 group-hover/msg:opacity-100 group-focus-within/msg:opacity-100
+  focus-visible:opacity-100 [@media(hover:none)]:opacity-100`, forced visible while expanded; stays
+  in the tab order (opacity, not display), `aria-expanded`, `aria-controls` (id from `useId`),
+  chevron `aria-hidden` rotating when expanded, `focus-visible` ring. Collapsed line shows known
+  segments joined by `·` in order: `~$0.0042` (only priced) · `1.2k in` · `512 out` · `42.3 tok/s` ·
+  `2.1 s` (wall) · `1 tool` (only when > 0). Expanded inline panel (`rounded-lg border
+  bg-background/60 p-2.5`, `<dl>` two-column grid, indented subset rows) with real `<h3>` section
+  titles:
+  - **Tokens**: Input; `of which cached` (+ hit %) only when cached > 0; Cache write only when > 0;
+    Output; `of which reasoning` only when > 0; Total. Unknown → "—" with the footer "Token usage
+    not reported by the provider." when no model step reported usage.
+  - **Cost**: `Estimated cost (USD)` → `~$…` (or "Not priced"); breakdown footer
+    `Input $… · Output $… · Cached $… · Cache write $…` (present fields only).
+  - **Speed**: `Time to first token`; `Decode speed`; `Decode time` ("—" unless tokens known and
+    decode time > 0); `Model calls`.
+  - **Time**: `Model`, `Tools`, `Other` (`max(0, wall − model − tool)`), `Total (wall)`.
+  - **Tools** (only when any): per tool name `N call(s) · <duration>` (+ `· N failed`).
+  - **Context**: `Occupancy` = `20.4k / 128k tokens (16%)` with a thin muted bar when the window is
+    set and tokens known; `—` when tokens unknown; "Window not set" when the stored window is 0.
+  - **Model** (only when recorded): `openai-main · gpt-4o-mini`.
+- **Context-occupancy indicator** (`ContextIndicator.tsx` in the composer between the textarea and
+  Send): value = last model step of the last assistant reply with stats (`prompt + completion`
+  provider-reported tokens vs the stored `context_window` captured at request time), from
+  `Conversation.context` and merged live on terminal `reply.*` events (`chatStore`). A 14 px SVG
+  ring (stroke `currentColor`, arc = `used/window`, neutral `text-muted-foreground`, `text-destructive`
+  at ≥ 90%) followed by the token count in thousands (`20k`, `3.4k`, below 1k `840`, ≥ 1M `1.2M`,
+  `tabular-nums`, `text-xs text-muted-foreground`) — a ghost `<button>` with `aria-label` and
+  `title` "Context: 20.4k of 128k tokens, 16%. Open statistics" (window unset: "Context: 20.4k
+  tokens (window not set). Open statistics"); click opens the statistics panel if closed and
+  selects **Overall** (`openStatsPanel("overall")`); hover accent + `focus-visible` ring.
+  States: no assistant reply with stats yet, unknown occupied tokens, or invalid value → hidden
+  (`null`); window unset (0) → token count text only, no ring, click still opens the panel;
+  streaming → shows the last completed reply dimmed (`opacity-70`) and appends "Updates when the
+  reply finishes." to the label; failed/cancelled reply with reported last-step tokens → shows
+  those values; a terminal event whose stats have no reported context tokens clears the value
+  (`contextAfterTerminal` → null); multi-model dialogue → last reply's model and its stored window.
+- **Right statistics panel — lazy-loaded, resizable, chat screen only** (`StatsPanel.tsx` in
+  `ChatScreen.tsx`): `ChatScreen` imports the panel with `React.lazy` and renders it inside
+  `Suspense` (fallback `StatsPanelFallback.tsx`) only while `statsPanelOpen`; both children
+  receive `layout` from `useStatsPanelLayout(containerRef)` in `ChatScreen` (`useLayoutEffect`
+  initial measurement + `ResizeObserver` on the chat container; ignores zero/hidden
+  measurements) and the measured header height as `overlayTop`. The fallback uses the same
+  panel classes (`relative h-full shrink-0`; overlay `absolute right-0 bottom-0 z-30 shadow-xl`
+  with inline `top`) and shows a spinner + sr-only `Loading statistics…`. The panel is
+  `<aside id="stats-panel" aria-label="Dialogue statistics">` with inline width (`flex min-h-0
+  min-w-0 flex-col border-l`; `bg-card/40` in normal/shrink, `bg-card` in overlay; normal/shrink
+  `relative h-full shrink-0`; overlay
+  `absolute right-0 bottom-0 z-30 shadow-xl` with inline `top: headerHeight`, so the panel
+  starts below the chat header; the header becomes `relative z-40 bg-background` and the chat
+  body gets `inert={overlay}` while overlaying), inner column `overflow-x-hidden
+  overflow-y-auto`, a sticky header ("Dialogue statistics" `h2` + close `X` "Close statistics" +
+  scope `Select`) and a scrolling body. The header toggle (next to
+  `VoiceIndicator`/`StreamingIndicator`, lucide `ChartColumn`, ghost icon button,
+  `aria-label`/`title` "Dialogue statistics"/"Toggle dialogue statistics", `aria-expanded`,
+  `aria-controls="stats-panel"`) opens/closes it.
+  Collapsed by default on every start; `statsPanelOpen`, `statsPanelSelection` and
+  `statsPanelWidth` live in `uiStore` for the session only (never in `localStorage`); the scope
+  resets to Overall on a conversation switch and the panel component is remounted per
+  conversation. Recharts and the chart components exist only in the lazy panel chunk (bundle
+  check: main ~159 kB gzip, stats chunk ~140.64 kB gzip).
+  - **Layout modes** (`useStatsPanelLayout.ts`, measured on the chat container; `available =
+    container − STATS_PANEL_MIN_CHAT_WIDTH (360)`): **normal** when unmeasured or `available ≥
+    320` (container ≥ 680 px) — width = `clamp(preferred, 1, min(640, floor(available)))`, min
+    320 (or capped max), and a stored width above the capped max is tightened in `uiStore` only
+    while the panel is open (closed panel never rewrites the user's width); **shrink** when
+    `available` is 200–319 (container 560–679 px) — width = `min(preferred, floor(available))`
+    so the chat keeps 360 px, stored preference untouched; **overlay** when `available < 200`
+    (container < 560 px) — panel is `absolute right-0 bottom-0 z-30 shadow-xl` with inline `top:
+    headerHeight` (below the chat header; header stays visible and interactive, chat body
+    `inert`), width = `min(preferred, min(640, containerWidth))`, min = min(320, max), stored
+    preference untouched.
+  - **Resize handle** (`StatsResizeHandle.tsx`): 6 px (`w-1.5`) strip on the panel's left edge
+    (`absolute inset-y-0 left-0 z-20`) — `role="separator"`, `aria-orientation="vertical"`,
+    `aria-label="Resize statistics panel"`, `aria-valuemin`/`aria-valuemax`/`aria-valuenow`
+    (mode-resolved bounds), `aria-valuetext="<width> pixels"`, `tabIndex={0}`,
+    `cursor-col-resize`, a thin indicator shown on hover/focus/drag,
+    `title="Drag to resize · double-click to reset"`. Pointer drag uses pointer capture (drag left
+    widens) and sets `user-select: none` + `col-resize` on `body` until release/cancel/lost
+    capture/unmount. Keyboard: ArrowLeft widens / ArrowRight narrows by 16 px (Shift: 32 px),
+    Home → min, End → max; double-click resets toward 360 within the mode bounds; callbacks fire
+    only when the clamped width changes. Preferred width is session-only; bounds — min 320 px
+    (`STATS_PANEL_MIN_WIDTH`), default 360 px (`STATS_PANEL_DEFAULT_WIDTH`), max 640 px
+    (`STATS_PANEL_MAX_WIDTH`), capped at `available` in normal mode and at the container in
+    overlay mode; only normal mode tightens the stored value.
+  - **Focus restoration**: profile selection is autofocus-gated (`autoFocusBack` prop on
+    `ProfileView` is set true only on user-initiated selection — scope selector changed to a
+    profile, or a profile row clicked — and false on back), so resolving a stored selection after
+    async load does not steal focus; the "All statistics" back button receives focus on that
+    user-initiated selection, going back to Overall moves focus to the scope selector trigger,
+    and closing the panel returns focus to the chat-header toggle; when overlay mode turns on
+    while focus is inside the chat body (or on `body`), focus moves to the header toggle so the
+    close/toggle affordance stays reachable while the chat body is `inert` (the header stays
+    interactive).
+  - **Scope selector** (`Select`, `aria-label="Statistics scope"`): **Overall** first, then one
+    entry per `ProfileUsage` snapshot labelled `LLM · openai-main · gpt-4o-mini` / `STT · …` /
+    `TTS · …` / `Decision · …` (deleted or renamed profiles still appear from their records; a
+    missing selected profile falls back to Overall).
+  - **Charts and palette**: Recharts through the copied shadcn Charts component `chart.tsx`
+    (`ChartContainer`/`ChartConfig`, `ChartTooltip`/`ChartTooltipContent`, `ChartLegend`): a 52 px
+    radial context ring, single-row stacked share bars (occupancy, cost by profile, token
+    composition, time split, outcomes, profile tokens), the per-reply activity histogram and the
+    context-growth area sparkline; CSS `MiniBar`s stay for list-row share affordances. Colors come
+    from the `--chart-1..6` tokens in `globals.css` (`:root` light, `.dark` overrides, mapped in
+    `@theme inline` as `--color-chart-N`) via `ChartConfig` (`var(--chart-N)`, plus `--muted` and
+    `--destructive`); kind mapping is fixed (LLM 1, STT 2, TTS 3, Decision 4, Tools 5). Chart
+    animations are off. `ShareSegment.displayValue` keeps clamped bars honest: the occupancy "Used"
+    segment bar is clamped to the window while its tooltip/`aria-label` show the actual used count
+    (over-100% case). **Chart accessibility**: each Recharts SVG carries `role="img"` + a
+    descriptive `aria-label` directly on the SVG (`RadialBarChart`/`AreaChart`/`BarChart`) with
+    `accessibilityLayer={false}` (no `role="application"`, no extra chart tab stop, no
+    `aria-hidden` wrapper around the SVG); the ring's center label span is `aria-hidden`; semantic
+    legend/stat rows and summary text carry the values; the sparkline label covers first/latest,
+    trend, window, plotted count and gaps (`connectNulls={false}`, gaps never bridged; when the
+    series has any gap, `dot` renders small 2 px dots (r 2) so isolated known points stay visible;
+    card caption "Plotted X of Y replies with context data; unreported replies are gaps, not
+    bridged." when some are unreported).
+  - **Overall view** (only tiles/cards with data render): *Context hero* when context is known
+    from `chatStore.context` or the last reply with reported context tokens — 52 px ring, `used /
+    window` tokens, `N% used` (or "Window not set"), `Cache hit xx.xx%`, caption "Last reply
+    context occupancy"/"Tokens used in the last reply", Used/Free occupancy bar (used bar clamped
+    to the window, tooltip/label report the real used tokens when over 100%; ring destructive
+    at ≥ 90%); **KPI tiles** (`grid-cols-[repeat(auto-fit,minmax(min(140px,100%),1fr))]` so tiles
+    never overflow a narrow shrink/overlay panel) — Estimated cost
+    (`~$…` or "Not priced" + unpriced note/"from engine profile prices"), LLM tokens (`in … · out
+    …`), Decode speed (`N.N tok/s`), Avg TTFT, LLM calls (+ model time); *Estimated cost* card —
+    priced total, stacked bar by priced profile, rows with share/USD, unpriced calls excluded and
+    noted, footnote "Estimated from prices in Engine profiles (USD). Subscriptions and local
+    endpoints may not bill per token."; *Tokens (LLM)* card — stacked composition Uncached input /
+    Cached input / Cache write / Output with shares and values, reasoning sub-row under Output,
+    cache hit in the header, "Reasoning tokens are included in output." (or "Token usage not
+    reported by the provider."/"No token usage recorded."); *Time split* card (non-zero kinds
+    only: LLM model, Tools, STT, TTS first audio, Decision); *Outcomes* card (only when
+    failed/cancelled > 0); *Activity* card (per-reply histogram of the last 48 replies with
+    stats — `Peak … · Last …`, metric availability, kind legend and context sparkline are computed
+    over that last-48 visible window; metric toggle Tokens/Cost/Speed shown only for metrics that
+    have data — `role="group"` + `aria-pressed`; "Per-reply <metric> · N replies with
+    stats"/"Last n of N replies with stats" (counts are stats-bearing replies) and "Peak … · Last
+    …"; SVG `aria-label` states metric, window, peak, last and
+    not-reported count; custom tooltip with `Reply #N` (true assistant-reply ordinal from the
+    id→index map over all assistant replies, stats-less ones included), non-completed status,
+    tokens, cost, decode speed, wall time, profile · model; unknown values render a muted
+    stub and add "<metric> not reported" to the legend; kind legend when several kinds; *Context
+    across replies* sparkline when ≥ 2 replies in the window reported context tokens, gaps
+    unbridged with dots on a gapped series, heading adds "(last 48)" when truncated, caption
+    "Plotted X of Y replies with context data; unreported replies are gaps, not bridged." when
+    some are unreported);
+    *Profiles* list — rows are clickable buttons (`aria-pressed`) that
+    select the profile view (active row highlighted; share mode cost → tokens → calls; value,
+    share bar and detail line; snapshot/deleted profiles still listed; falls back to a *Models*
+    list when `profiles` is empty); *Tools* card (per-tool from message stats: count, share bar,
+    time, failed; falls back to overall Calls/Failed/Time); *Speech to text* / *Text to speech*
+    cards (when present); *Decision model* card (Calls, Tokens or "—", Time; footer "Cost included
+    in the total.").
+  - **Profile view** (`StatsProfileView.tsx`): "All statistics" back button (`ArrowLeft`) to
+    Overall (receives focus when `autoFocusBack` is true — user-initiated profile selection only,
+    never on a stored selection resolved after async load); kind glyph + label and `profile ·
+    model` (or "—"); kind-appropriate KPI tiles (Calls/Requests/Phrases with outcome note, tokens
+    in/out, decode speed, Avg TTFT, Time; audio input/time; characters/audio produced/first-audio
+    latency; Estimated cost + unpriced note); *Tokens* composition card with cache hit and
+    reasoning footnote for `llm`/`decision`; unpriced/estimate footnotes.
+  - **Data lifecycle**: `getDialogueUsage(conversationId)` on open and when the active
+    conversation changes, with a 500 ms debounced refresh while open on terminal `reply.*` events
+    of the active conversation and on `voice.state` transitions to `listening`/`idle` (voice calls
+    finished); stale responses are ignored. States: loading `Loading statistics…` (`role="status"`,
+    spinner) → error text (`role="alert"`) + outline "Retry" → no conversation `No conversation
+    selected.` → empty `No usage recorded for this dialogue yet.` (legacy conversations) → Overall
+    / Profile views. No manual refresh button beyond Retry.
+- **Chart honesty**: charts are display-only over backend-reported values; tiles/cards without
+  data are omitted; unknown values are hidden, "—", or a muted "not reported" stub (never 0);
+  unpriced calls are excluded from cost and noted; every cost is labelled an estimate; tokens,
+  audio and characters are never summed across kinds; unknown-metric bars use a muted stub (never a
+  zero-height claimed value).
+- **Live while streaming**: only the existing `StreamingIndicator`; no live token counters or live
+  tok/s; the context indicator keeps the previous value (dimmed) and the panel shows the last
+  completed values. Per-step timeline is P2.
+- **Accessibility**: trigger, ring, header toggle, close, profile rows, back button and activity
+  metric toggle are real buttons with visible focus rings; `aria-expanded`/`aria-controls` on the
+  meta trigger and header toggle; profile rows expose `aria-pressed`; the ring has `aria-label` +
+  `title` and an `aria-hidden` SVG; charts put `role="img"` + descriptive `aria-label` directly
+  on the Recharts SVG (`RadialBarChart`/`AreaChart`/`BarChart`) with `accessibilityLayer={false}`
+  (no `role="application"`, no chart tab stop, no `aria-hidden` wrapper around the SVG); the ring
+  center label span is `aria-hidden`, semantic rows/summary/caption text carry the values, and
+  the sparkline label includes first/latest, trend, window, plotted count and gaps; the resize
+  handle is a focusable `role="separator"` with `aria-orientation="vertical"`,
+  `aria-valuemin/max/now` and `aria-valuetext="<width> pixels"`; focus restoration: profile
+  selection → "All statistics" back button, back → scope selector trigger, close → chat-header
+  toggle (autofocus gated to user-initiated selection via `autoFocusBack`); in overlay mode the
+  chat body is `inert` and the header stays above the panel (`z-40`), with focus moved to the
+  header toggle when overlay turns on while focus was in the body/`body`; section headings are real
+  `<h3>`/`<h2>`; loading is `role="status"`, errors `role="alert"`; numbers are not `aria-live`.
+- **Mock parity** (`VITE_BACKEND=mock`): deterministic per-reply stats (`/fail` partial time
+  without usage, `/slow` with a tool step, `/tags` priced LLM with cache write/reasoning, cancelled
+  replies with measured time) and per-conversation derived usage records (LLM + tool + STT + TTS +
+  decision, including an unpriced case) returned by `getDialogueUsage`; cost/aggregation mirrors Go.
 
 ## 4. Settings screen (implemented)
 
@@ -352,6 +600,11 @@ profile" button in the header. Content:
   with required `*`, help text, live validation (`Required`, `Enter a
   number`, `Whole number required`, `Number is too large`, `Minimum N`, `Maximum N`, `Unsupported
   value`); defaults are prefilled from the schema; the backend validates the final values.
+  Optional price params (USD; `price_input_per_mtok`/`price_output_per_mtok` for LLM/decision,
+  cached/cache-write for LLM, `price_per_minute` for STT, `price_per_mchar` for TTS) are ordinary
+  optional number fields (min 0, no default, prefilled empty) with their help "Leave empty if you
+  do not know the price; unpriced calls show no cost." / "Optional; empty = same as input price.";
+  empty stays omitted on save (unpriced), `0` is saved as free.
 - **API key (write-only)**: the profile's key name is derived from its type and id
   (`LILY_<TYPE>_<ID>`) and shown read-only; a password input (placeholder "New value for <ref>")
   with Set/Replace and Clear buttons and helper text "Write-only value, never shown again after
@@ -379,6 +632,15 @@ profile" button in the header. Content:
 | Chat | streaming / cancelling | header indicator + "Stop" / "Stopping…"; composer disabled; typing dots |
 | Chat | message `failed` / `cancelled` | inline caption + tint; banner for `failed` |
 | Chat | assistant message with sound tags | known TTS tags are hidden in the bubble only (case-insensitive; streaming partial tag hidden; spaces/tabs cleaned, newlines untouched); empty finished message falls back to raw text; typing dots/emptiness use display text |
+| Chat | finished reply with stats (completed/failed/cancelled) | hover/focus ghost meta line (also visible on touch and while expanded); click toggles inline detail; no trigger for legacy/nil stats, user messages or while streaming |
+| Chat | reply without reported usage / unpriced | token rows hidden in meta and "—" in detail with "Token usage not reported by the provider."; cost "Not priced"; time/tools/steps still shown |
+| Chat | context indicator | hidden without stats/known tokens; count only when window unset; ring + count when set (destructive ≥ 90%); dimmed with "Updates when the reply finishes." while streaming; click opens panel with Overall |
+| Chat / stats panel | closed / open | collapsed by default on every start (`statsPanelOpen` session-only); header toggle `aria-expanded` with a ref; close `X`; panel `<aside>` gets `layout` from `ChatScreen`'s `useStatsPanelLayout` (initial `useLayoutEffect` measure + `ResizeObserver`), overlay top = measured header height; lazily mounted with `StatsPanelFallback` (same `layout`/classes, spinner + sr-only "Loading statistics…") while the chunk loads; closing returns focus to the chat-header toggle |
+| Chat / stats panel | layout modes | normal (available ≥ 320): panel 320…min(640, container−360) and a stored width over the max is tightened only while the panel is open; shrink (available 200–319): panel = available width, chat keeps 360 px, stored width untouched; overlay (available < 200): `absolute right-0 bottom-0 z-30 shadow-xl` with `top: headerHeight` (below the chat header; header `relative z-40 bg-background`, chat body `inert`, focus inside the body/`body` moves to the header toggle when overlay turns on), panel capped to container width, stored width untouched; zero/hidden container measurements ignored |
+| Chat / stats panel | resize handle | left-edge `role="separator"` with `aria-valuemin/max/now` (mode bounds) and `aria-valuetext="<width> pixels"`; pointer drag, ArrowLeft/ArrowRight ±16 px (Shift ±32), Home/End, double-click resets toward 360; clamped live; callbacks only on change; width not persisted |
+| Chat / stats panel | loading / error / no conversation / empty | "Loading statistics…" (spinner / lazy fallback) / error alert + "Retry" / "No conversation selected." / "No usage recorded for this dialogue yet." |
+| Chat / stats panel | Overall / profile selected | chart-led Overall (context hero ring + occupancy bar with clamped used bar and true used-count tooltip, KPI tiles with data only in `minmax(min(140px,100%),1fr)` grid, cost stacked bar by profile with unpriced note, LLM token composition bar, time split, outcomes when > 0, activity histogram over the last-48 visible window with Tokens/Cost/Speed toggle when data exists, unknown stubs, `Reply #N` true assistant-reply ordinal, context sparkline with unbridged gaps, gap dots and "Plotted X of Y…" caption, profiles list rows click-to-select, tools, speech-to-text/text-to-speech, decision) or single-kind profile view with "All statistics" back (focus: user-initiated profile select → back button via `autoFocusBack`, back → scope trigger, close → header toggle); selector resets to Overall on conversation switch; refreshes debounced 500 ms while open on terminal reply/voice events |
+| Chat / stats panel | activity metric without data | metric toggle shows only metrics present; replies missing the metric render a muted stub and a "<metric> not reported" legend chip (never 0); sparkline gaps are not bridged (`connectNulls={false}`) |
 | Chat / voice | mic off and idle (voice available) | `VoiceIndicator` hidden; `MicButton` outline |
 | Chat / voice | mic on, listening/capturing/transcribing | `MicButton` active (`aria-pressed`, primary ring); indicator shows the state label and "Mic on"/"Mic off" from `voice.state` |
 | Chat / voice | thinking / speaking (mic off) | indicator keeps showing the reply; mic off never cancels it; playback continues |
@@ -417,7 +679,9 @@ profile" button in the header. Content:
   voice is unavailable, and an alert with "Retry" when the status request failed). Audio-tab
   errors are local to the tab: device-list errors show inline with "Retry"; microphone-monitor
   errors live in `voiceStore.monitorError` and render as a `role="alert"` line in the Audio card
-  with a "Retry" button that starts the monitor again. A backend
+  with a "Retry" button that starts the monitor again. Statistics-panel load errors stay local to
+  the panel: a destructive `role="alert"` text + outline "Retry" (no banner); statistics copy
+  states that costs are estimates and unpriced calls are not included in the total. A backend
   initialization failure happens before React mounts and replaces the app with the `Lily cannot
   start` screen (heading + error text, e.g. the `wails3 generate bindings` hint). No toasts, no
   modal error dialogs.
@@ -439,14 +703,19 @@ profile" button in the header. Content:
 - **Tokens** (`styles/globals.css`, Tailwind v4 CSS-first): OKLCH palette, light in `:root`, dark
   overrides in `.dark` (`color-scheme: dark`). `primary` purple (light `oklch(0.51 0.24 293)`, dark
   `oklch(0.68 0.19 293)`); `destructive` red; neutrals hue 285. Radius `--radius: 0.625rem` with
-  derived `sm/md/lg/xl`. Light background slightly warm, dark deep neutral.
+  derived `sm/md/lg/xl`. Light background slightly warm, dark deep neutral. Chart series palette:
+  `--chart-1..6` (lavender, teal, amber, blue, rose, slate; separate light `:root` and `.dark`
+  values), mapped in `@theme inline` as `--color-chart-N`; consumed by the statistics charts via
+  `var(--chart-N)` (`statsTheme.TONE_CSS` → `ChartConfig`).
 - **Typography**: sans stack starting with "Segoe UI", system fallbacks, emoji fonts; body
   `antialiased`; `text-sm` body, `text-xs` captions/hints, `text-base`/`text-xl` headers.
 - **Details**: thin scrollbars globally (`scrollbar-width: thin`, thumb `--border`); streaming dots
   use the `streaming-dot` class with the `pulse-dot` animation (opacity 0.25→1, −2 px translate,
   1.2 s); icons `lucide-react`; primitives are shadcn/ui-style components in `components/ui`
   (Button with cva variants, Card, Input, Label, Select on Radix, Slider, Switch, Textarea) with
-  `radix-ui` and `cn`.
+  `radix-ui` and `cn`; shadcn Charts `chart.tsx` (copied, MIT) wraps Recharts (`recharts@^3.11.3`,
+  MIT) for the statistics panel only (lazy chunk); chart animations off, stacked share bars and
+  the per-reply histogram use `--chart-1..6` tones, CSS `MiniBar`s remain for list rows.
 - **Accessibility**: visible focus (`focus-visible` ring-2 `ring-ring` on custom buttons, 3 px
   `ring-ring/50` in shadcn Button); `aria-current` on nav and active conversation; icon buttons
   have `aria-label`; decorative icons `aria-hidden`; `role="log"` on the thread,
@@ -459,7 +728,24 @@ profile" button in the header. Content:
   labelled by their `Label htmlFor`; keyboard: Enter/Shift+Enter in composer,
   native button/Select/Tabs/Collapsible focus order, delete reachable via keyboard (shown on
   `focus-within`/`focus-visible`). Contrast relies on OKLCH tokens; param labels use standard Latin names
-  (Temperature, Top P, …).
+  (Temperature, Top P, …). Chat statistics: the meta trigger, context ring, panel toggle, close,
+  profile rows, "All statistics" back button and activity metric toggle are real buttons with
+  `focus-visible:ring-2`, `aria-expanded`/`aria-controls` on the trigger and toggle,
+  `aria-pressed` on profile rows and metric toggle buttons, `aria-label` + `title` on the ring
+  (`Context: … Open statistics`) with an `aria-hidden` SVG, real `h3`/`h2` section headings,
+  `role="status"` for loading and `role="alert"` for panel errors, numbers not `aria-live`; chart
+  SVGs carry `role="img"` + descriptive `aria-label` directly on the Recharts SVG
+  (`RadialBarChart`/`AreaChart`/`BarChart`) with `accessibilityLayer={false}` (no
+  `role="application"`, no chart tab stop, no `aria-hidden` wrapper around the SVG), the ring
+  center label is `aria-hidden`, semantic rows/summary/captions carry the values, and the
+  sparkline label covers first/latest, trend, window, plotted count and gaps; the panel resize
+  handle is a focusable `role="separator"` with `aria-orientation="vertical"`,
+  `aria-valuemin/max/now` and `aria-valuetext="<width> pixels"` (keyboard Arrow/Home/End,
+  double-click reset); focus returns to the "All statistics" button on user-initiated profile
+  selection (`autoFocusBack` gating), to the scope trigger on back, and to the header toggle on
+  close; in overlay mode the chat body is `inert` while the header stays above (`z-40`) and focus
+  inside the body/`body` moves to the header toggle when overlay turns on; em
+  dashes (`—`) and muted "not reported" stubs mark unknown values.
 
 ## 8. Voice UX (implemented)
 
@@ -556,8 +842,9 @@ From [frontend.md](../standards/frontend.md), [audio-pipeline.md](../architectur
 
 Implemented and therefore no longer in this list: voice controls in chat, settings voice additions
 and auto-save, `conversation.created` handling, the startup error screen, the `voice.*`
-events/`VoiceService`, sound-tag hiding in chat bubbles, and the tabbed settings IA with the
-context-window row, audio devices, microphone meter and output volume (§2–§4, §6, §8).
+events/`VoiceService`, sound-tag hiding in chat bubbles, the tabbed settings IA with the
+context-window row, audio devices, microphone meter and output volume, and dialogue statistics
+(per-reply meta/detail, context-occupancy ring, right statistics panel; §2–§4, §6, §8).
 
 ## 10. Known limitations and UX backlog of the MVP
 
@@ -587,9 +874,26 @@ context-window row, audio devices, microphone meter and output volume (§2–§4
   the app runs on a lazily imported in-memory mock with canned replies and demo triggers `/fail`,
   `/slow`, `/new`, `/tags` (a reply with TTS sound tags, including a split tag); data is not
   persisted and the UI does not indicate demo mode. The mock also fakes audio devices and a
-  simulated ~100 ms microphone monitor stream. The mock is absent from
+  simulated ~100 ms microphone monitor stream, deterministic per-reply stats (priced LLM, partial
+  failure time, tool step, cancelled) and per-conversation usage records for `getDialogueUsage`
+  (including an unpriced case). The mock is absent from
   the production bundle: production without generated bindings shows `Lily cannot start` with the
-  `wails3 generate bindings` hint instead of falling back to the mock.
+  `wails3 generate bindings` hint instead of falling back to the mock. Without generated
+  `usageservice` bindings, `getDialogueUsage` throws an actionable error to run
+  `wails3 generate bindings` (shown in the panel's error state).
+- **Statistics limits (MVP)**: statistics are per dialogue only (no cross-session dashboard,
+  period totals or conversation-list totals — P2); per-step data is stored but there is no step
+  timeline view (P2); no live token counters or live tok/s while streaming; costs are USD-only
+  estimates from optional profile prices (no bundled price table, currency switch or conversion;
+  TTS audio-minute pricing is P2); the panel width is session-only (no persisted preference) and
+  the panel remains chat-screen-only; in normal/shrink modes the panel never takes the chat column
+  below 360 px, and in very narrow containers (< 560 px) it switches to an overlay below the
+  header capped to the container width (header still reachable; chat body `inert`; focus moves to
+  the header toggle when overlay turns on while it was in the body/`body`); there is no
+  full responsive redesign; with the header toggle closed and panel hidden no
+  statistics are visible except the composer context indicator and per-message hover meta;
+  `recharts` is loaded only with the lazy panel chunk; frontend statistics have no unit tests yet
+  (Vitest planned).
 - **Settings cover the tabbed Model / Audio / Voice / Engine profiles layout** (§4): default LLM
   model (LLM profile, system prompt, sampling params, read-only context-window row, `maxTokens`
   limit), Audio (device selects, microphone level meter, output volume), Voice (STT/TTS selects,

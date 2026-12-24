@@ -18,18 +18,30 @@ import type {
   AudioDevice,
   AudioDevices,
   Backend,
+  ContextOccupancy,
   Conversation,
   ConversationSummary,
   ConversationCreatedEvent,
+  CostBreakdown,
+  CostSummary,
+  DialogueUsage,
   EngineCapabilities,
   EngineDescriptor,
   EngineProfile,
   InterruptionDecision,
+  Message,
+  MessageStats,
+  ModelRef,
+  OverallUsage,
   ParamSpec,
   ProfileInput,
+  ProfileUsage,
   ProfilesSnapshot,
+  ReplyStepStats,
   SecretStatus,
   Settings,
+  TokenStats,
+  ToolCallStats,
   UpdateDefaultModelArgs,
   VoiceInterruptionEvent,
   VoiceMicLevelEvent,
@@ -85,6 +97,10 @@ interface VoiceServiceModule {
   StopMicMonitor(): Promise<void>;
 }
 
+interface UsageServiceModule {
+  GetDialogueUsage(conversationID: string): Promise<unknown>;
+}
+
 const chatServiceModules = import.meta.glob<ChatServiceModule>(
   "../../bindings/**/chatservice.js",
 );
@@ -96,6 +112,11 @@ const profilesServiceModules = import.meta.glob<ProfilesServiceModule>(
 );
 const voiceServiceModules = import.meta.glob<VoiceServiceModule>(
   "../../bindings/**/voiceservice.js",
+);
+// Optional: the statistics service may be absent from bindings generated
+// before the dialogue-statistics feature.
+const usageServiceModules = import.meta.glob<UsageServiceModule>(
+  "../../bindings/**/usageservice.js",
 );
 
 export function wailsBindingsAvailable(): boolean {
@@ -114,6 +135,7 @@ let chatServicePromise: Promise<ChatServiceModule> | null = null;
 let settingsServicePromise: Promise<SettingsServiceModule> | null = null;
 let profilesServicePromise: Promise<ProfilesServiceModule> | null = null;
 let voiceServicePromise: Promise<VoiceServiceModule> | null = null;
+let usageServicePromise: Promise<UsageServiceModule> | null = null;
 
 // Loader from import.meta.glob — already a dynamic import of the generated module.
 function firstLoader<T>(modules: Record<string, () => Promise<T>>, name: string): () => Promise<T> {
@@ -163,6 +185,21 @@ async function profilesCall<T>(
 function loadVoiceService(): Promise<VoiceServiceModule> {
   voiceServicePromise ??= firstLoader(voiceServiceModules, "VoiceService")();
   return voiceServicePromise;
+}
+
+function usageBindingsAvailable(): boolean {
+  return Object.keys(usageServiceModules).length > 0;
+}
+
+const MISSING_USAGE_BINDINGS =
+  "UsageService bindings not found in frontend/bindings: run `wails3 generate bindings`";
+
+function loadUsageService(): Promise<UsageServiceModule> {
+  if (!usageBindingsAvailable()) {
+    return Promise.reject(new Error(MISSING_USAGE_BINDINGS));
+  }
+  usageServicePromise ??= firstLoader(usageServiceModules, "UsageService")();
+  return usageServicePromise;
 }
 
 const UNAVAILABLE_VOICE_STATUS: VoiceStatus = {
@@ -328,15 +365,18 @@ interface ReplyDonePayload {
   conversationId: string;
   messageId: string;
   text: string;
+  stats?: unknown;
 }
 interface ReplyFailedPayload {
   conversationId: string;
   messageId: string;
   error: string;
+  stats?: unknown;
 }
 interface ReplyCancelledPayload {
   conversationId: string;
   messageId: string;
+  stats?: unknown;
 }
 interface ConversationCreatedPayload {
   conversationId: string;
@@ -364,6 +404,306 @@ interface VoiceMicLevelPayload {
   error?: string;
 }
 
+// ---------------------------------------------------------------------------
+// Dialogue statistics normalization mirroring internal/ui/dto.go. Missing or
+// null values from older/missing bindings become zero/false defaults, and
+// omitted pointer fields stay absent. Unknown state comes only from Go's
+// *Known booleans and optional pointer fields, never from non-zero values.
+
+type Loose = Record<string, unknown>;
+
+function isRecord(value: unknown): value is Loose {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function numberOr(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function optionalNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function stringOr(value: unknown, fallback = ""): string {
+  return typeof value === "string" ? value : fallback;
+}
+
+function booleanOr(value: unknown, fallback = false): boolean {
+  return typeof value === "boolean" ? value : fallback;
+}
+
+function recordsOf(value: unknown): Loose[] {
+  return Array.isArray(value) ? value.filter(isRecord) : [];
+}
+
+function normalizeTokenStats(raw: unknown): TokenStats {
+  const object = isRecord(raw) ? raw : {};
+  return {
+    prompt: numberOr(object.prompt, 0),
+    completion: numberOr(object.completion, 0),
+    total: numberOr(object.total, 0),
+    cachedPrompt: numberOr(object.cachedPrompt, 0),
+    cacheWrite: numberOr(object.cacheWrite, 0),
+    reasoning: numberOr(object.reasoning, 0),
+  };
+}
+
+function normalizeCostBreakdown(raw: unknown): CostBreakdown | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+  const breakdown: CostBreakdown = {};
+  const inputMicros = optionalNumber(raw.inputMicros);
+  if (inputMicros !== undefined) {
+    breakdown.inputMicros = inputMicros;
+  }
+  const cachedMicros = optionalNumber(raw.cachedMicros);
+  if (cachedMicros !== undefined) {
+    breakdown.cachedMicros = cachedMicros;
+  }
+  const cacheWriteMicros = optionalNumber(raw.cacheWriteMicros);
+  if (cacheWriteMicros !== undefined) {
+    breakdown.cacheWriteMicros = cacheWriteMicros;
+  }
+  const outputMicros = optionalNumber(raw.outputMicros);
+  if (outputMicros !== undefined) {
+    breakdown.outputMicros = outputMicros;
+  }
+  return breakdown;
+}
+
+function normalizeSteps(raw: unknown): ReplyStepStats[] {
+  return recordsOf(raw).map((item) => {
+    const step: ReplyStepStats = {
+      kind: stringOr(item.kind, "model"),
+      durationMs: numberOr(item.durationMs, 0),
+    };
+    if (typeof item.tool === "string" && item.tool !== "") {
+      step.tool = item.tool;
+    }
+    if (typeof item.failed === "boolean") {
+      step.failed = item.failed;
+    }
+    const ttftMs = optionalNumber(item.ttftMs);
+    if (ttftMs !== undefined) {
+      step.ttftMs = ttftMs;
+    }
+    if (isRecord(item.tokens)) {
+      step.tokens = normalizeTokenStats(item.tokens);
+    }
+    return step;
+  });
+}
+
+function normalizeToolCalls(raw: unknown): ToolCallStats[] {
+  return recordsOf(raw).map((item) => ({
+    name: stringOr(item.name),
+    count: numberOr(item.count, 0),
+    failed: numberOr(item.failed, 0),
+    totalMs: numberOr(item.totalMs, 0),
+  }));
+}
+
+function normalizeMessageStats(raw: unknown): MessageStats | null {
+  if (!isRecord(raw)) {
+    return null;
+  }
+  const stats: MessageStats = {
+    model: stringOr(raw.model),
+    profileId: stringOr(raw.profileId),
+    modelMs: numberOr(raw.modelMs, 0),
+    toolMs: numberOr(raw.toolMs, 0),
+    decodeMs: numberOr(raw.decodeMs, 0),
+    wallMs: numberOr(raw.wallMs, 0),
+    contextWindow: numberOr(raw.contextWindow, 0),
+    steps: normalizeSteps(raw.steps),
+    toolCalls: normalizeToolCalls(raw.toolCalls),
+  };
+  if (isRecord(raw.tokens)) {
+    stats.tokens = normalizeTokenStats(raw.tokens);
+  }
+  const costMicros = optionalNumber(raw.costMicros);
+  if (costMicros !== undefined) {
+    stats.costMicros = costMicros;
+  }
+  const costBreakdown = normalizeCostBreakdown(raw.costBreakdown);
+  if (costBreakdown !== undefined) {
+    stats.costBreakdown = costBreakdown;
+  }
+  const ttftMs = optionalNumber(raw.ttftMs);
+  if (ttftMs !== undefined) {
+    stats.ttftMs = ttftMs;
+  }
+  const decodeTokensPerSecond = optionalNumber(raw.decodeTokensPerSecond);
+  if (decodeTokensPerSecond !== undefined) {
+    stats.decodeTokensPerSecond = decodeTokensPerSecond;
+  }
+  const contextTokens = optionalNumber(raw.contextTokens);
+  if (contextTokens !== undefined) {
+    stats.contextTokens = contextTokens;
+  }
+  return stats;
+}
+
+function normalizeContext(raw: unknown): ContextOccupancy | null {
+  if (!isRecord(raw)) {
+    return null;
+  }
+  return {
+    usedTokens: numberOr(raw.usedTokens, 0),
+    windowTokens: numberOr(raw.windowTokens, 0),
+  };
+}
+
+function normalizeMessage(raw: Message): Message {
+  const partial = raw as Message & { stats?: unknown };
+  return {
+    ...raw,
+    stats: normalizeMessageStats(partial.stats),
+  };
+}
+
+function normalizeConversation(raw: Conversation): Conversation {
+  const partial = raw as Conversation & { context?: unknown };
+  return {
+    ...raw,
+    messages: (Array.isArray(raw.messages) ? raw.messages : []).map(normalizeMessage),
+    context: normalizeContext(partial.context),
+  };
+}
+
+function normalizeCostSummary(raw: unknown): CostSummary {
+  const object = isRecord(raw) ? raw : {};
+  const cost: CostSummary = {
+    pricedCalls: numberOr(object.pricedCalls, 0),
+    unpricedCalls: numberOr(object.unpricedCalls, 0),
+  };
+  const costMicros = optionalNumber(object.costMicros);
+  if (costMicros !== undefined) {
+    cost.costMicros = costMicros;
+  }
+  return cost;
+}
+
+function normalizeModelRefs(raw: unknown): ModelRef[] {
+  return recordsOf(raw).map((item) => ({
+    kind: stringOr(item.kind),
+    profileId: stringOr(item.profileId),
+    model: stringOr(item.model),
+  }));
+}
+
+function emptyOverallUsage(): OverallUsage {
+  return {
+    models: [],
+    llmTokens: normalizeTokenStats(null),
+    llmTokensKnown: false,
+    llmCalls: 0,
+    llmMs: 0,
+    decisionCalls: 0,
+    decisionTokens: normalizeTokenStats(null),
+    decisionTokensKnown: false,
+    decisionMs: 0,
+    toolCalls: 0,
+    toolFailed: 0,
+    toolMs: 0,
+    sttRequests: 0,
+    sttFailed: 0,
+    sttMs: 0,
+    audioInMs: 0,
+    ttsPhrases: 0,
+    ttsFailed: 0,
+    ttsMs: 0,
+    charsIn: 0,
+    audioOutMs: 0,
+    failedCalls: 0,
+    cancelledCalls: 0,
+    cost: normalizeCostSummary(null),
+  };
+}
+
+function normalizeOverallUsage(raw: unknown): OverallUsage {
+  if (!isRecord(raw)) {
+    return emptyOverallUsage();
+  }
+  const overall: OverallUsage = {
+    models: normalizeModelRefs(raw.models),
+    llmTokens: normalizeTokenStats(raw.llmTokens),
+    llmTokensKnown: booleanOr(raw.llmTokensKnown, false),
+    llmCalls: numberOr(raw.llmCalls, 0),
+    llmMs: numberOr(raw.llmMs, 0),
+    decisionCalls: numberOr(raw.decisionCalls, 0),
+    decisionTokens: normalizeTokenStats(raw.decisionTokens),
+    decisionTokensKnown: booleanOr(raw.decisionTokensKnown, false),
+    decisionMs: numberOr(raw.decisionMs, 0),
+    toolCalls: numberOr(raw.toolCalls, 0),
+    toolFailed: numberOr(raw.toolFailed, 0),
+    toolMs: numberOr(raw.toolMs, 0),
+    sttRequests: numberOr(raw.sttRequests, 0),
+    sttFailed: numberOr(raw.sttFailed, 0),
+    sttMs: numberOr(raw.sttMs, 0),
+    audioInMs: numberOr(raw.audioInMs, 0),
+    ttsPhrases: numberOr(raw.ttsPhrases, 0),
+    ttsFailed: numberOr(raw.ttsFailed, 0),
+    ttsMs: numberOr(raw.ttsMs, 0),
+    charsIn: numberOr(raw.charsIn, 0),
+    audioOutMs: numberOr(raw.audioOutMs, 0),
+    failedCalls: numberOr(raw.failedCalls, 0),
+    cancelledCalls: numberOr(raw.cancelledCalls, 0),
+    cost: normalizeCostSummary(raw.cost),
+  };
+  const decodeTokensPerSecond = optionalNumber(raw.decodeTokensPerSecond);
+  if (decodeTokensPerSecond !== undefined) {
+    overall.decodeTokensPerSecond = decodeTokensPerSecond;
+  }
+  const avgTtftMs = optionalNumber(raw.avgTtftMs);
+  if (avgTtftMs !== undefined) {
+    overall.avgTtftMs = avgTtftMs;
+  }
+  const ttftTtsMs = optionalNumber(raw.ttftTtsMs);
+  if (ttftTtsMs !== undefined) {
+    overall.ttftTtsMs = ttftTtsMs;
+  }
+  return overall;
+}
+
+function normalizeProfileUsage(raw: Loose): ProfileUsage {
+  const profile: ProfileUsage = {
+    kind: stringOr(raw.kind),
+    profileId: stringOr(raw.profileId),
+    model: stringOr(raw.model),
+    calls: numberOr(raw.calls, 0),
+    failedCalls: numberOr(raw.failedCalls, 0),
+    cancelledCalls: numberOr(raw.cancelledCalls, 0),
+    tokens: normalizeTokenStats(raw.tokens),
+    tokensKnown: booleanOr(raw.tokensKnown, false),
+    timeMs: numberOr(raw.timeMs, 0),
+    audioInMs: numberOr(raw.audioInMs, 0),
+    charsIn: numberOr(raw.charsIn, 0),
+    audioOutMs: numberOr(raw.audioOutMs, 0),
+    cost: normalizeCostSummary(raw.cost),
+  };
+  const decodeTokensPerSecond = optionalNumber(raw.decodeTokensPerSecond);
+  if (decodeTokensPerSecond !== undefined) {
+    profile.decodeTokensPerSecond = decodeTokensPerSecond;
+  }
+  const avgTtftMs = optionalNumber(raw.avgTtftMs);
+  if (avgTtftMs !== undefined) {
+    profile.avgTtftMs = avgTtftMs;
+  }
+  return profile;
+}
+
+function normalizeDialogueUsage(raw: unknown): DialogueUsage {
+  if (!isRecord(raw)) {
+    return { overall: emptyOverallUsage(), profiles: [] };
+  }
+  return {
+    overall: normalizeOverallUsage(raw.overall),
+    profiles: recordsOf(raw.profiles).map(normalizeProfileUsage),
+  };
+}
+
 export function createWailsBackend(): Backend {
   return {
     async listConversations() {
@@ -371,11 +711,11 @@ export function createWailsBackend(): Backend {
     },
 
     async createConversation(title) {
-      return (await loadChatService()).CreateConversation(title);
+      return normalizeConversation(await (await loadChatService()).CreateConversation(title));
     },
 
     async getConversation(id) {
-      return (await loadChatService()).GetConversation(id);
+      return normalizeConversation(await (await loadChatService()).GetConversation(id));
     },
 
     async deleteConversation(id) {
@@ -541,6 +881,18 @@ export function createWailsBackend(): Backend {
       await (fn as () => Promise<void>).call(service);
     },
 
+    async getDialogueUsage(conversationId) {
+      const service = await loadUsageService();
+      const fn = (service as unknown as Record<string, unknown>).GetDialogueUsage;
+      if (typeof fn !== "function") {
+        throw new Error(
+          "UsageService.GetDialogueUsage is missing from generated bindings: run `wails3 generate bindings`",
+        );
+      }
+      const raw = await (fn as (id: string) => Promise<unknown>).call(service, conversationId);
+      return normalizeDialogueUsage(raw);
+    },
+
     onReplyEvent(handler) {
       const offDelta = Events.On("reply.delta", (ev) => {
         const data = ev.data as ReplyDeltaPayload;
@@ -553,28 +905,34 @@ export function createWailsBackend(): Backend {
       });
       const offDone = Events.On("reply.done", (ev) => {
         const data = ev.data as ReplyDonePayload;
+        const stats = normalizeMessageStats(data.stats);
         handler({
           kind: "done",
           conversationId: data.conversationId,
           messageId: data.messageId,
           text: data.text,
+          ...(stats ? { stats } : {}),
         });
       });
       const offFailed = Events.On("reply.failed", (ev) => {
         const data = ev.data as ReplyFailedPayload;
+        const stats = normalizeMessageStats(data.stats);
         handler({
           kind: "failed",
           conversationId: data.conversationId,
           messageId: data.messageId,
           error: data.error,
+          ...(stats ? { stats } : {}),
         });
       });
       const offCancelled = Events.On("reply.cancelled", (ev) => {
         const data = ev.data as ReplyCancelledPayload;
+        const stats = normalizeMessageStats(data.stats);
         handler({
           kind: "cancelled",
           conversationId: data.conversationId,
           messageId: data.messageId,
+          ...(stats ? { stats } : {}),
         });
       });
 

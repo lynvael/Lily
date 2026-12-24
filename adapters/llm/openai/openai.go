@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lynvael/Lily/internal/conversation/domain"
@@ -66,11 +67,13 @@ type OpenAI struct {
 	client            *http.Client
 	streamIdleTimeout time.Duration
 	logger            *slog.Logger
+	usageUnsupported  atomic.Bool
 }
 
 var (
 	_ ports.ChatModel             = (*OpenAI)(nil)
 	_ ports.ContextWindowReporter = (*OpenAI)(nil)
+	_ ports.ModelReporter         = (*OpenAI)(nil)
 )
 
 func New(cfg Config, opts ...Option) (*OpenAI, error) {
@@ -98,30 +101,77 @@ func New(cfg Config, opts ...Option) (*OpenAI, error) {
 }
 
 // Stream opens a chat completion request and returns an SSE-backed stream.
+// It asks the provider to include token usage in the stream and falls back
+// once to a request without stream_options when the provider rejects it.
 func (o *OpenAI) Stream(ctx context.Context, req ports.ChatRequest) (ports.ChatStream, error) {
-	body, err := buildRequestBody(o.cfg.Model, req)
+	url := strings.TrimRight(o.cfg.Endpoint, "/") + "/chat/completions"
+	includeUsage := !o.usageUnsupported.Load()
+	resp, cancel, err := o.openStream(ctx, url, req, includeUsage)
 	if err != nil {
 		return nil, err
 	}
+	if resp.StatusCode != http.StatusOK {
+		snippet := httpx.ErrorSnippet(resp, o.cfg.Secret)
+		if resp.StatusCode == http.StatusBadRequest &&
+			includeUsage &&
+			rejectsStreamOptions(strings.ToLower(snippet)) {
+			o.usageUnsupported.Store(true)
+			o.logger.DebugContext(ctx, "openai: stream_options unsupported, retrying without usage",
+				"model", o.cfg.Model,
+			)
+			cancel()
+			resp, cancel, err = o.openStream(ctx, url, req, false)
+			if err != nil {
+				return nil, err
+			}
+			if resp.StatusCode != http.StatusOK {
+				snippet = httpx.ErrorSnippet(resp, o.cfg.Secret)
+			}
+		}
+		if resp.StatusCode != http.StatusOK {
+			o.logger.DebugContext(ctx, "openai: stream rejected",
+				"model", o.cfg.Model,
+				"status", resp.StatusCode,
+			)
+			statusErr := mapStatusError(resp.StatusCode, snippet)
+			cancel()
+			return nil, statusErr
+		}
+	}
+	o.logger.DebugContext(ctx, "openai: stream opened",
+		"model", o.cfg.Model,
+		"status", resp.StatusCode,
+	)
+	return newSSEStream(ctx, cancel, resp, o.streamIdleTimeout, o.cfg.Secret), nil
+}
 
+func (o *OpenAI) openStream(
+	ctx context.Context,
+	url string,
+	req ports.ChatRequest,
+	includeUsage bool,
+) (*http.Response, context.CancelFunc, error) {
+	body, err := buildRequestBody(o.cfg.Model, req, includeUsage)
+	if err != nil {
+		return nil, nil, err
+	}
 	streamCtx, cancel := context.WithCancel(ctx)
-	url := strings.TrimRight(o.cfg.Endpoint, "/") + "/chat/completions"
 	httpReq, err := http.NewRequestWithContext(streamCtx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		cancel()
-		return nil, fmt.Errorf("openai: new request: %w", err)
+		return nil, nil, fmt.Errorf("openai: new request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
 	if o.cfg.Secret != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+o.cfg.Secret)
 	}
-
 	started := time.Now()
 	o.logger.DebugContext(ctx, "openai: stream request",
 		"model", o.cfg.Model,
 		"messages", len(req.Messages),
 		"tools", len(req.Tools),
+		"include_usage", includeUsage,
 	)
 	resp, err := o.client.Do(httpReq)
 	latency := time.Since(started)
@@ -132,24 +182,9 @@ func (o *OpenAI) Stream(ctx context.Context, req ports.ChatRequest) (ports.ChatS
 			"latency_ms", latency.Milliseconds(),
 			"error", httpx.RedactSecret(err.Error(), o.cfg.Secret),
 		)
-		return nil, httpx.RequestError("openai: stream", ctx, ports.ErrProviderUnavailable, err)
+		return nil, nil, httpx.RequestError("openai: stream", ctx, ports.ErrProviderUnavailable, err)
 	}
-	if resp.StatusCode != http.StatusOK {
-		o.logger.DebugContext(ctx, "openai: stream rejected",
-			"model", o.cfg.Model,
-			"status", resp.StatusCode,
-			"latency_ms", latency.Milliseconds(),
-		)
-		statusErr := mapStatusError(resp, o.cfg.Secret)
-		cancel()
-		return nil, statusErr
-	}
-	o.logger.DebugContext(ctx, "openai: stream opened",
-		"model", o.cfg.Model,
-		"status", resp.StatusCode,
-		"latency_ms", latency.Milliseconds(),
-	)
-	return newSSEStream(ctx, cancel, resp, o.streamIdleTimeout, o.cfg.Secret), nil
+	return resp, cancel, nil
 }
 
 // Close is idempotent; the HTTP client holds no long-lived resources.
@@ -160,6 +195,11 @@ func (o *OpenAI) Close() error {
 // ContextWindowTokens returns the configured model context window (0 = unset).
 func (o *OpenAI) ContextWindowTokens() int {
 	return o.cfg.ContextWindow
+}
+
+// ModelName returns the configured display model name.
+func (o *OpenAI) ModelName() string {
+	return o.cfg.Model
 }
 
 // LLMDescriptor describes the engine for the registry.
@@ -227,23 +267,28 @@ type toolFunctionDTO struct {
 	Parameters  json.RawMessage `json:"parameters,omitempty"`
 }
 
-type requestDTO struct {
-	Model            string       `json:"model"`
-	Messages         []messageDTO `json:"messages"`
-	Stream           bool         `json:"stream"`
-	Temperature      float64      `json:"temperature"`
-	TopP             float64      `json:"top_p"`
-	MaxTokens        int          `json:"max_tokens"`
-	PresencePenalty  float64      `json:"presence_penalty"`
-	FrequencyPenalty float64      `json:"frequency_penalty"`
-	TopK             int          `json:"top_k,omitempty"`
-	Stop             []string     `json:"stop,omitempty"`
-	Seed             *int64       `json:"seed,omitempty"`
-	Tools            []toolDTO    `json:"tools,omitempty"`
-	ToolChoice       string       `json:"tool_choice,omitempty"`
+type streamOptionsDTO struct {
+	IncludeUsage bool `json:"include_usage"`
 }
 
-func buildRequestBody(model string, req ports.ChatRequest) ([]byte, error) {
+type requestDTO struct {
+	Model            string            `json:"model"`
+	Messages         []messageDTO      `json:"messages"`
+	Stream           bool              `json:"stream"`
+	StreamOptions    *streamOptionsDTO `json:"stream_options,omitempty"`
+	Temperature      float64           `json:"temperature"`
+	TopP             float64           `json:"top_p"`
+	MaxTokens        int               `json:"max_tokens"`
+	PresencePenalty  float64           `json:"presence_penalty"`
+	FrequencyPenalty float64           `json:"frequency_penalty"`
+	TopK             int               `json:"top_k,omitempty"`
+	Stop             []string          `json:"stop,omitempty"`
+	Seed             *int64            `json:"seed,omitempty"`
+	Tools            []toolDTO         `json:"tools,omitempty"`
+	ToolChoice       string            `json:"tool_choice,omitempty"`
+}
+
+func buildRequestBody(model string, req ports.ChatRequest, includeUsage bool) ([]byte, error) {
 	if err := req.Params.Validate(); err != nil {
 		return nil, fmt.Errorf("openai: invalid params: %w", err)
 	}
@@ -266,6 +311,9 @@ func buildRequestBody(model string, req ports.ChatRequest) ([]byte, error) {
 		TopK:             req.Params.TopK,
 		Stop:             req.Params.Stop,
 		Seed:             req.Params.Seed,
+	}
+	if includeUsage {
+		dto.StreamOptions = &streamOptionsDTO{IncludeUsage: true}
 	}
 	if len(req.Tools) > 0 {
 		dto.Tools = make([]toolDTO, 0, len(req.Tools))
@@ -319,19 +367,18 @@ func toToolDTO(tool ports.ToolDefinition) toolDTO {
 	}
 }
 
-func mapStatusError(resp *http.Response, secret string) error {
-	snippet := httpx.ErrorSnippet(resp, secret)
+func mapStatusError(status int, snippet string) error {
 	switch {
-	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return fmt.Errorf("%w: status %d: %s", ports.ErrProviderUnauthorized, resp.StatusCode, snippet)
-	case resp.StatusCode == http.StatusTooManyRequests:
-		return fmt.Errorf("%w: status %d: %s", ports.ErrRateLimited, resp.StatusCode, snippet)
-	case resp.StatusCode == http.StatusBadRequest:
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return fmt.Errorf("%w: status %d: %s", ports.ErrProviderUnauthorized, status, snippet)
+	case status == http.StatusTooManyRequests:
+		return fmt.Errorf("%w: status %d: %s", ports.ErrRateLimited, status, snippet)
+	case status == http.StatusBadRequest:
 		return mapBadRequestError(snippet)
-	case resp.StatusCode >= 500:
-		return fmt.Errorf("%w: status %d: %s", ports.ErrProviderUnavailable, resp.StatusCode, snippet)
+	case status >= 500:
+		return fmt.Errorf("%w: status %d: %s", ports.ErrProviderUnavailable, status, snippet)
 	default:
-		return fmt.Errorf("%w: status %d: %s", ports.ErrInvalidRequest, resp.StatusCode, snippet)
+		return fmt.Errorf("%w: status %d: %s", ports.ErrInvalidRequest, status, snippet)
 	}
 }
 
@@ -351,6 +398,19 @@ func rejectsTools(lowered string) bool {
 	if !mentionsFunctionCalling {
 		return false
 	}
+	return hasRejectionPhrase(lowered)
+}
+
+func rejectsStreamOptions(lowered string) bool {
+	mentionsStreamOptions := strings.Contains(lowered, "stream_options") ||
+		strings.Contains(lowered, "include_usage")
+	if !mentionsStreamOptions {
+		return false
+	}
+	return hasRejectionPhrase(lowered)
+}
+
+func hasRejectionPhrase(lowered string) bool {
 	for _, phrase := range []string{
 		"not support",
 		"unsupported",
