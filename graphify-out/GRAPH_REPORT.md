@@ -1,24 +1,24 @@
 # Graph Report - Lily  (2026-12-24)
 
 ## Corpus Check
-- 312 files · ~370,111 words
+- 312 files · ~370,128 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 6 file(s) not represented in the graph (top: (none) 4, .example 1, .onnx 1)
 
 ## Summary
-- 4690 nodes · 18940 edges · 167 communities (151 shown, 16 thin omitted)
-- Extraction: 79% EXTRACTED · 21% INFERRED · 0% AMBIGUOUS · INFERRED: 3922 edges (avg confidence: 0.83)
+- 4689 nodes · 19181 edges · 161 communities (142 shown, 19 thin omitted)
+- Extraction: 79% EXTRACTED · 21% INFERRED · 0% AMBIGUOUS · INFERRED: 4046 edges (avg confidence: 0.83)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `a0bab304`
+- Built from commit: `8f04dbbd`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
 ## Community Hubs (Navigation)
 - SettingsScreen.tsx
-- registry_test.go
-- db_test.go
+- encoding/json.RawMessage
+- turnState
 - ConversationID
 - ProfileID
 - conversation/app/service_test.go
@@ -26,45 +26,46 @@
 - llm/openai/openai_test.go
 - wailsBackend.ts
 - Settings
-- .Get
+- context.Context
 - Profile
-- fakeFactory
+- EngineType
 - VoiceBackend
 - MockBackend
 - fakeSTTFactory
-- go_pkg_fmt
+- adapter_test.go
 - Service
 - backend.ts
 - newTestEnv
 - .waitFor
-- bootstrap/secrets.go
+- Service
 - sileroonnx/model.go
 - ConversationID
-- Button
-- SecretStatus
+- captureLogHandler
+- NewProfilesService
 - go_pkg_context
 - package.json
 - fakeDecisionModel
+- parseUIDTO
 - Run
 - time.Time
 - ChatChunk
 - New
-- app.go
+- newVoiceBackend
 - Backend
 - speexdsp/config.go
-- ToPlayback
+- Resample
 - .disableMic
 - fakePlaybackStream
-- e2eSink
+- blockingSink
 - NewSegmenter
-- go_pkg_time
-- Store
+- NewClient
+- fakeDialogue
 - New
 - TestAECEndToEndWithRealAdapter
 - with
 - dto.go
 - newSampleQueue
-- Resample
+- fakePreferences
 - fakeCaptureStream
 - VoiceActivityDetector
 - NewConversationID
@@ -72,11 +73,11 @@
 - time.Duration
 - planRequestBudget
 - SynthesizeRequest
-- usage_repository_test.go
-- fakeSecretStore
+- setupWindowed
+- toEngineCapabilitiesDTO
 - align_test.go
 - newTestDB
-- arbiter.go
+- VoiceReplyCancelledEvent
 - load
 - detector_test.go
 - SpeechUsageEntry
@@ -96,14 +97,14 @@
 - EventSink
 - EventSink
 - compilerOptions
-- .Resolve
+- AudioDevices
 - ModelProfile
 - frameQueue
 - eventBuffer
-- SettingsService
+- NewSettingsService
 - chart.tsx
 - sentence.go
-- collect
+- NewService
 - statsFormat.ts
 - kinds
 - components.json
@@ -111,36 +112,35 @@
 - testEnv
 - align.go
 - fakeEchoCanceller
-- ChatRequest
-- VoiceConversationCreatedEvent
+- NewEngineProfile
+- VoiceServiceModule
 - ReplyEvent
 - updates
 - playbackStream
 - settings/app/service_test.go
-- Message
+- buildRequestBody
 - TestPhraseQueueBackpressure
 - sequenceSink
 - build.sh
-- EncodeWAVPCM16
+- capturePipeline
 - listDevices
 - speexdsp_cgo_test.go
-- TestVoiceEventSinkEvents
-- dependencies
+- e2eSink
+- resolveLibraryPath
 - vars
 - tasks
 - sync.Mutex
 - Pricing
-- DecisionModel
+- .decideStage
 - .golangci.yml
 - task
-- capturePipeline
+- rotatingWriter
 - newFixture
 - rules
 - exclusions
 - includes
 - Summarize
 - linters
-- fakeVADFactory
 - fetch:onnxruntime
 - vite-env.d.ts
 - conversation-boundaries
@@ -161,18 +161,13 @@
 - gatedSink
 - audio-purity
 - settings-app-boundaries
-- context.Context
-- usage/app/service.go
-- testing.T
+- fakeSettingsBackend
+- newUsageAdapterFixture
+- monitor_test.go
 - fakeArbiter
-- DialogueStream
 - fakeReplyStream
-- MessageBubble.tsx
 - DialogueSummary
-- DecisionDescriptor
-- usageAdapter
-- eventRecordingStore
-- lockedBuffer
+- .RecordUsage
 - Record
 - domain/usage_test.go
 - VoiceReplyDeltaEvent
@@ -193,216 +188,220 @@
 10. `Profile` - 58 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `validTranscribeRequest()` --references--> `TranscribeRequest`  [EXTRACTED]
-  adapters/stt/openai/openai_test.go → internal/voice/ports/ports.go
-- `mustUsageRecord()` --references--> `Record`  [EXTRACTED]
-  adapters/persistence/sqlite/usage_repository_test.go → internal/usage/domain/usage.go
-- `parseTokenUsage()` --references--> `TokenUsage`  [EXTRACTED]
-  adapters/llm/openai/sse.go → internal/conversation/ports/ports.go
-- `runCanceller()` --references--> `EchoStats`  [EXTRACTED]
-  adapters/aec/speexdsp/fixture_cgo_test.go → internal/voice/ports/echo.go
-- `DecisionDescriptor()` --references--> `Descriptor`  [EXTRACTED]
+- `newVoiceBackend()` --calls--> `WithLogger()`  [EXTRACTED]
+  internal/bootstrap/voice_cgo.go → adapters/arbiter/decision/arbiter.go
+- `newVoiceBackend()` --calls--> `New()`  [EXTRACTED]
+  internal/bootstrap/voice_cgo.go → adapters/arbiter/decision/arbiter.go
+- `contextWindow()` --references--> `DecisionModel`  [EXTRACTED]
+  adapters/arbiter/decision/arbiter.go → internal/voice/ports/ports.go
+- `DecisionDescriptor()` --calls--> `TokenPriceSpecs()`  [EXTRACTED]
+  adapters/decision/decisions/decisions.go → internal/engines/pricing.go
+- `ValidateDecisionProfile()` --references--> `Profile`  [EXTRACTED]
   adapters/decision/decisions/decisions.go → internal/engines/engines.go
 
 ## Import Cycles
-- 2-file cycle: `internal/conversation/app/service_test.go -> internal/conversation/app/stats_test.go -> internal/conversation/app/service_test.go`
-- 2-file cycle: `internal/conversation/app/service_test.go -> internal/conversation/app/stream_test.go -> internal/conversation/app/service_test.go`
-- 2-file cycle: `internal/conversation/app/service_test.go -> internal/conversation/app/tools_test.go -> internal/conversation/app/service_test.go`
-- 2-file cycle: `internal/conversation/app/fakes_test.go -> internal/conversation/app/service_test.go -> internal/conversation/app/fakes_test.go`
-- 2-file cycle: `internal/conversation/app/fakes_test.go -> internal/conversation/app/history_budget_service_test.go -> internal/conversation/app/fakes_test.go`
+- 2-file cycle: `internal/engines/engines_test.go -> internal/engines/params_test.go -> internal/engines/engines_test.go`
+- 2-file cycle: `internal/engines/engines_test.go -> internal/engines/registry_test.go -> internal/engines/engines_test.go`
+- 2-file cycle: `adapters/arbiter/decision/arbiter_test.go -> adapters/arbiter/decision/context_window_test.go -> adapters/arbiter/decision/arbiter_test.go`
+- 2-file cycle: `internal/platform/httpx/httpx_test.go -> internal/platform/httpx/idle_test.go -> internal/platform/httpx/httpx_test.go`
+- 2-file cycle: `internal/platform/httpx/httpx_test.go -> internal/platform/httpx/transport_test.go -> internal/platform/httpx/httpx_test.go`
+- 2-file cycle: `internal/platform/httpx/idle_test.go -> internal/platform/httpx/transport_test.go -> internal/platform/httpx/idle_test.go`
+- 2-file cycle: `internal/conversation/domain/conversation_test.go -> internal/conversation/domain/ids_test.go -> internal/conversation/domain/conversation_test.go`
+- 2-file cycle: `internal/conversation/domain/conversation_test.go -> internal/conversation/domain/params_test.go -> internal/conversation/domain/conversation_test.go`
+- 2-file cycle: `internal/conversation/domain/conversation_test.go -> internal/conversation/domain/stats_test.go -> internal/conversation/domain/conversation_test.go`
+- 2-file cycle: `internal/conversation/domain/ids_test.go -> internal/conversation/domain/stats_test.go -> internal/conversation/domain/ids_test.go`
+- 2-file cycle: `internal/conversation/domain/ids_test.go -> internal/conversation/domain/params_test.go -> internal/conversation/domain/ids_test.go`
+- 2-file cycle: `internal/conversation/domain/params_test.go -> internal/conversation/domain/stats_test.go -> internal/conversation/domain/params_test.go`
+- 2-file cycle: `adapters/llm/openai/openai_test.go -> adapters/llm/openai/profile_test.go -> adapters/llm/openai/openai_test.go`
+- 2-file cycle: `adapters/llm/openai/openai_test.go -> adapters/llm/openai/stats_test.go -> adapters/llm/openai/openai_test.go`
+- 2-file cycle: `adapters/llm/openai/profile_test.go -> adapters/llm/openai/stats_test.go -> adapters/llm/openai/profile_test.go`
+- 2-file cycle: `adapters/stt/openai/openai_test.go -> adapters/stt/openai/profile_test.go -> adapters/stt/openai/openai_test.go`
+- 2-file cycle: `adapters/tts/omnivoice/omnivoice_test.go -> adapters/tts/omnivoice/profile_test.go -> adapters/tts/omnivoice/omnivoice_test.go`
+- 2-file cycle: `adapters/tts/openai/openai_test.go -> adapters/tts/openai/profile_test.go -> adapters/tts/openai/openai_test.go`
+- 2-file cycle: `adapters/settings/file/profiles_test.go -> adapters/settings/file/store_test.go -> adapters/settings/file/profiles_test.go`
 - 2-file cycle: `internal/conversation/app/fakes_test.go -> internal/conversation/app/recovery_test.go -> internal/conversation/app/fakes_test.go`
-- 2-file cycle: `internal/conversation/app/fakes_test.go -> internal/conversation/app/stats_test.go -> internal/conversation/app/fakes_test.go`
-- 2-file cycle: `internal/conversation/app/fakes_test.go -> internal/conversation/app/stream_test.go -> internal/conversation/app/fakes_test.go`
-- 2-file cycle: `internal/conversation/app/fakes_test.go -> internal/conversation/app/tools_test.go -> internal/conversation/app/fakes_test.go`
-- 2-file cycle: `internal/conversation/app/history_budget_service_test.go -> internal/conversation/app/service_test.go -> internal/conversation/app/history_budget_service_test.go`
-- 2-file cycle: `internal/conversation/app/history_budget_service_test.go -> internal/conversation/app/recovery_test.go -> internal/conversation/app/history_budget_service_test.go`
-- 2-file cycle: `internal/conversation/app/history_budget_service_test.go -> internal/conversation/app/stats_test.go -> internal/conversation/app/history_budget_service_test.go`
-- 2-file cycle: `internal/conversation/app/history_budget_service_test.go -> internal/conversation/app/stream_test.go -> internal/conversation/app/history_budget_service_test.go`
-- 2-file cycle: `internal/conversation/app/history_budget_service_test.go -> internal/conversation/app/tools_test.go -> internal/conversation/app/history_budget_service_test.go`
-- 2-file cycle: `internal/conversation/app/recovery_test.go -> internal/conversation/app/service_test.go -> internal/conversation/app/recovery_test.go`
-- 2-file cycle: `internal/conversation/app/recovery_test.go -> internal/conversation/app/stats_test.go -> internal/conversation/app/recovery_test.go`
-- 2-file cycle: `internal/conversation/app/recovery_test.go -> internal/conversation/app/stream_test.go -> internal/conversation/app/recovery_test.go`
-- 2-file cycle: `internal/conversation/app/recovery_test.go -> internal/conversation/app/tools_test.go -> internal/conversation/app/recovery_test.go`
-- 2-file cycle: `internal/conversation/app/stats_test.go -> internal/conversation/app/stream_test.go -> internal/conversation/app/stats_test.go`
-- 2-file cycle: `internal/conversation/app/stats_test.go -> internal/conversation/app/tools_test.go -> internal/conversation/app/stats_test.go`
 
-## Communities (167 total, 16 thin omitted)
+## Communities (161 total, 19 thin omitted)
 
 ### Community 0 - "SettingsScreen.tsx"
-Cohesion: 0.04
-Nodes (104): Card(), CardAction(), CardContent(), CardDescription(), CardHeader(), CardTitle(), Collapsible(), CollapsibleContent() (+96 more)
+Cohesion: 0.03
+Nodes (110): App(), AppSidebar(), NAV_ITEMS, root, rootElement, ThemeToggle(), Button(), buttonVariants (+102 more)
 
-### Community 1 - "registry_test.go"
-Cohesion: 0.09
-Nodes (40): floatPtr(), paramSpecs(), paramsFromDomain(), paramSpecs(), floatSpecPtr(), paramSpecs(), TestValidateProfile(), validOmnivoiceProfile() (+32 more)
+### Community 1 - "encoding/json.RawMessage"
+Cohesion: 0.07
+Nodes (39): floatPtr(), paramSpecs(), parseContextWindow(), parseStreamError(), scalarString(), Params, parseParams(), paramSpecs() (+31 more)
 
-### Community 2 - "db_test.go"
-Cohesion: 0.17
-Nodes (20): dsn(), Open(), appliedRows(), appliedVersion(), indexCount(), queryCount(), rowCount(), tableCount() (+12 more)
+### Community 2 - "turnState"
+Cohesion: 0.20
+Nodes (6): turnFailure, turnState, drainReplyStream(), errorText(), replyFailureText(), DialogueStream
 
 ### Community 3 - "ConversationID"
-Cohesion: 0.06
-Nodes (23): memStore, SendMessageCommand, SendUserMessagesCommand, dialogueMemStore, AssistantReplyCancelled, AssistantReplyCompleted, AssistantReplyStarted, ConversationCreated (+15 more)
+Cohesion: 0.08
+Nodes (23): convIDFromString(), eventRecordingStore, memStore, SendUserMessagesCommand, dialogueMemStore, AssistantReplyCancelled, AssistantReplyCompleted, AssistantReplyFailed (+15 more)
 
 ### Community 4 - "ProfileID"
-Cohesion: 0.14
-Nodes (15): fakeChatFactory, fakeProfiles, memFactory, e2eTTSFactory, engineCatalog, fakeDecisionFactory, ProfileID, SecretRefFor() (+7 more)
+Cohesion: 0.16
+Nodes (12): fakeChatFactory, fakeProfiles, memFactory, e2eTTSFactory, engineCatalog, fakeDecisionFactory, ProfileID, newFakeProfiles() (+4 more)
 
 ### Community 5 - "conversation/app/service_test.go"
-Cohesion: 0.12
-Nodes (29): createConversation(), setup(), TestCancelGenerationUnknownConversation(), TestCancelGenerationViaClose(), TestCancelGenerationViaService(), TestConcurrentSendsAreSerialized(), TestDeleteConversation(), TestListConversations() (+21 more)
+Cohesion: 0.18
+Nodes (20): createConversation(), setup(), TestCancelGenerationUnknownConversation(), TestCancelGenerationViaClose(), TestCancelGenerationViaService(), TestConcurrentSendsAreSerialized(), TestDeleteConversation(), TestListConversations() (+12 more)
 
 ### Community 6 - "testEnv"
-Cohesion: 0.18
-Nodes (17): VoiceState, TestRepeatedCyclesNoGoroutineLeak(), TestCaptureReadErrorTurnsMicOff(), TestPlaybackDeviceFallback(), TestDisableMicStates(), TestReplyFailures(), TestTTSAndPlaybackFailures(), contains() (+9 more)
+Cohesion: 0.14
+Nodes (16): testEnv, VoiceState, TestCaptureBufferDropsFramesAndCountsLoss(), TestInitialVolumeAndLiveSetVolume(), TestRepeatedCyclesNoGoroutineLeak(), TestCaptureReadErrorTurnsMicOff(), TestPlaybackDeviceFallback(), TestDisableMicStates() (+8 more)
 
 ### Community 7 - "llm/openai/openai_test.go"
-Cohesion: 0.13
-Nodes (47): Config, Option, TestStreamTimeoutConfiguration(), New(), NewChatModel(), sampleRequest(), sseHandler(), TestCloseIdempotent() (+39 more)
+Cohesion: 0.06
+Nodes (62): buildRequestBody(), Config, Option, TestStreamTimeoutConfiguration(), New(), NewChatModel(), sampleRequest(), sseHandler() (+54 more)
 
 ### Community 8 - "wailsBackend.ts"
 Cohesion: 0.04
-Nodes (58): InterruptionDecision, booleanOr(), chatServiceModules, ConversationCreatedPayload, createWailsBackend(), emptyOverallUsage(), firstLoader(), isRecord() (+50 more)
+Nodes (62): CostBreakdown, EngineCapabilities, InterruptionDecision, ReplyStepStats, ToolCallStats, booleanOr(), chatServiceModules, ConversationCreatedPayload (+54 more)
 
 ### Community 9 - "Settings"
-Cohesion: 0.10
-Nodes (29): New(), sampleSettings(), TestStoreSaveCreatesDirectory(), TestStoreSaveOverwrites(), Settings, Store, cleanupMissingReferences(), fakeStore (+21 more)
+Cohesion: 0.12
+Nodes (31): New(), sampleSettings(), TestStoreSaveCreatesDirectory(), TestStoreSaveOverwrites(), Settings, SettingsUpdated, Store, cleanupMissingReferences() (+23 more)
 
-### Community 10 - ".Get"
-Cohesion: 0.14
-Nodes (10): New(), newBackend(), TestNonWindowsBackendUnavailable(), newBackend(), TestWindowsKeyringSmoke(), TestWindowsBackendValidatesBeforeWinAPI(), reachableKeyring, unavailableKeyring (+2 more)
+### Community 10 - "context.Context"
+Cohesion: 0.03
+Nodes (47): New(), newBackend(), TestNonWindowsBackendUnavailable(), newBackend(), TestWindowsKeyringSmoke(), TestWindowsBackendValidatesBeforeWinAPI(), staticSecrets, staticSecrets (+39 more)
 
 ### Community 11 - "Profile"
-Cohesion: 0.04
-Nodes (64): LLMDescriptor(), TestDescriptor(), TestLLMDescriptorSchema(), TestValidateLLMProfile(), validLLMProfile(), ValidateLLMProfile(), writeFileAtomic(), NewProfileStore() (+56 more)
+Cohesion: 0.06
+Nodes (43): TestValidateLLMProfile(), validLLMProfile(), ValidateLLMProfile(), writeFileAtomic(), NewProfileStore(), sampleCatalog(), testProfileStore(), TestProfileStoreLoadInvalidFiles() (+35 more)
 
-### Community 12 - "fakeFactory"
-Cohesion: 0.36
-Nodes (8): Factory, fakeEngine, TestRegistryValidateProfile(), fakeFactory(), llmDescriptor(), TestRegistryBuild(), TestRegistryList(), TestRegistryRegister()
+### Community 12 - "EngineType"
+Cohesion: 0.05
+Nodes (45): DecisionDescriptor(), floatPtr(), ValidateDecisionProfile(), TestDecisionDescriptor(), LLMDescriptor(), TestDescriptor(), TestLLMDescriptorSchema(), STTDescriptor() (+37 more)
 
 ### Community 13 - "VoiceBackend"
-Cohesion: 0.07
-Nodes (19): fakeAudioDevices, VoiceStatus, unavailableVoiceBackend, clampVolume(), newUnavailableVoiceBackend(), TestUnavailableVoiceBackend(), NewVoiceService(), boolText() (+11 more)
+Cohesion: 0.08
+Nodes (15): VoiceStatus, unavailableVoiceBackend, TestUnavailableVoiceBackend(), NewVoiceService(), boolText(), floatText(), TestVoiceServiceDisableMic(), TestVoiceServiceEnableMic() (+7 more)
 
 ### Community 14 - "MockBackend"
-Cohesion: 0.05
-Nodes (19): ProfileFormProps, Conversation, EngineProfile, ProfileInput, ProfilesSnapshot, SecretStatus, contextFromMessages(), delay() (+11 more)
+Cohesion: 0.03
+Nodes (67): ADR-0006, AudioDevices, ContextOccupancy, Conversation, ConversationCreatedEvent, ConversationSummary, CostSummary, DialogueUsage (+59 more)
 
 ### Community 15 - "fakeSTTFactory"
-Cohesion: 0.17
-Nodes (9): buildMultipart(), normalizeLanguage(), resolveLanguage(), fakeSTTFactory, fakeTranscriber, newFakeSTTFactory(), AudioSegment, TranscribeRequest (+1 more)
+Cohesion: 0.15
+Nodes (8): fakeSTTFactory, fakeTranscriber, e2eSTTFactory, e2eTranscriber, newFakeSTTFactory(), AudioSegment, TranscribeRequest, Transcript
 
-### Community 16 - "go_pkg_fmt"
-Cohesion: 0.20
-Nodes (22): Params, parseParams(), Clip, wavChunk, wavSpec, clampSample(), decodeFloat32(), decodePCM16() (+14 more)
+### Community 16 - "adapter_test.go"
+Cohesion: 0.17
+Nodes (16): captureFrameCapacity(), captureFrameSlots(), decodePlaybackF32(), newTestCaptureStream(), TestCaptureFrameSlotsClamped(), TestCaptureStreamCloseRecyclesBufferedFrames(), TestCaptureStreamFramePoolIsBoundedAndRecycles(), TestCaptureStreamQueueCapacityIsEight() (+8 more)
 
 ### Community 17 - "Service"
-Cohesion: 0.10
-Nodes (9): captureAttempt, ensurePlaybackResult, turnFailure, turnState, Service, drainReplyStream(), errorText(), replyFailureText() (+1 more)
+Cohesion: 0.12
+Nodes (4): captureAttempt, ensurePlaybackResult, sttResult, Service
 
 ### Community 18 - "backend.ts"
-Cohesion: 0.03
-Nodes (70): ADR-0006, zustand@^5.1.1, AudioDevice, AudioDevices, ContextOccupancy, ConversationCreatedEvent, ConversationSummary, CostBreakdown (+62 more)
+Cohesion: 0.06
+Nodes (64): Input(), Label(), Switch(), MessageBubble(), TypingDots(), collectSoundTags(), escapeRegExp(), hideSoundTags() (+56 more)
 
 ### Community 19 - "newTestEnv"
-Cohesion: 0.10
-Nodes (35): TestCaptureBufferDropsFramesAndCountsLoss(), TestCaptureResampleAndDownmix(), TestVolumeWhileUnavailableAndStopIdempotent(), TestBargeInFalseDropsFramesDuringSpeaking(), TestBargeInToggleResetsVADAndSegmenter(), TestDefaultArbiterTimeout(), TestEventQueueIsBoundedAndDoesNotBlockCommandLoop(), TestSinkPanicIsRecovered() (+27 more)
+Cohesion: 0.08
+Nodes (57): TestDefaultPrompts(), testStore(), TestStoreLoadExplicitNoiseSuppressionFalseZeroKept(), TestStoreLoadInvalidJSON(), TestStoreLoadInvalidSettings(), TestStoreLoadInvalidVoiceFields(), TestStoreLoadLegacyFileDefaults(), TestStoreLoadLegacyFileZeroParamsMaterializesDefaults() (+49 more)
 
 ### Community 20 - ".waitFor"
-Cohesion: 0.23
-Nodes (43): fakeMessage, TestConversationCreatedSwitchesTarget(), TestStopTearsDownActiveTurn(), TestSwitchConversationWhileReplyActive(), TestTTSVoiceMapping(), startSpeakingTurn(), TestBargeInNoSpeechKeepsReply(), TestBargeInTranscriptionFailedKeepsReply() (+35 more)
+Cohesion: 0.22
+Nodes (46): fakeMessage, transcriptScript, TestConversationCreatedSwitchesTarget(), TestStopTearsDownActiveTurn(), TestSwitchConversationWhileReplyActive(), TestTTSVoiceMapping(), startSpeakingTurn(), TestBargeInNoSpeechKeepsReply() (+38 more)
 
-### Community 21 - "bootstrap/secrets.go"
-Cohesion: 0.30
-Nodes (3): mapReadError(), TestMapReadError(), credentialW
+### Community 21 - "Service"
+Cohesion: 0.21
+Nodes (4): TestSettingsSelectArbiterProfileWithEngineCatalog(), Service, TestServiceProfileValidationForSettings(), TestServiceSelectAudioProfiles()
 
 ### Community 22 - "sileroonnx/model.go"
-Cohesion: 0.28
-Nodes (11): TestMaterializeEmbeddedModelCacheWriteFailure(), TestMaterializeEmbeddedModelConcurrent(), TestResolveModelPathFallsBackToEmbeddedCopy(), TestVerifyModelBytesRejectsMismatch(), cacheModelDir(), findModelUp(), materializeEmbeddedModel(), replaceModelFile() (+3 more)
+Cohesion: 0.16
+Nodes (17): callerFile(), findRepoFile(), findRuntimeLibrary(), findUpFrom(), TestMaterializeEmbeddedModelCacheWriteFailure(), TestMaterializeEmbeddedModelConcurrent(), TestModelFileChecksum(), TestResolveModelPath() (+9 more)
 
 ### Community 23 - "ConversationID"
+Cohesion: 0.10
+Nodes (30): parseStatus(), syncMessages(), assertConversationStored(), assertTimeMillis(), upsertConversation(), syncMessageStats(), Conversation, Message (+22 more)
+
+### Community 24 - "captureLogHandler"
+Cohesion: 0.18
+Nodes (3): capturedLogRecord, captureLogHandler, fanoutHandler
+
+### Community 25 - "NewProfilesService"
 Cohesion: 0.12
-Nodes (25): syncMessages(), upsertConversation(), syncMessageStats(), Conversation, cloneDialogueConversation(), copyConversation(), seedConversation(), buildHistory() (+17 more)
-
-### Community 24 - "Button"
-Cohesion: 0.09
-Nodes (41): App(), AppSidebar(), NAV_ITEMS, ThemeToggle(), Button(), buttonVariants, Textarea(), ChatScreen() (+33 more)
-
-### Community 25 - "SecretStatus"
-Cohesion: 0.06
-Nodes (32): fakeEngineCatalog, ProfileInUseError, ProfileUsage, fakeEngineCatalog, profileLookup, registryFactory, Descriptor, EngineType (+24 more)
+Nodes (22): SecretRefFor(), TestProfileJSONIgnoresLegacySecretRef(), TestSecretRefDerivation(), decodeProfileParams(), degradedSecretStatus(), NewProfilesService(), profileFromInput(), floatPtr() (+14 more)
 
 ### Community 26 - "go_pkg_context"
-Cohesion: 0.13
-Nodes (18): Dependencies, hookDialogue, MicLevelSink, voiceEventEnvelope, voiceDependencies, decodeEventData(), UsageRecorder, playbackSource (+10 more)
+Cohesion: 0.05
+Nodes (93): allocateRuneBudgets(), buildState(), estimateTokens(), fillBudget(), minInt(), trimStateToWindow(), truncateContextTail(), truncateHeadRunes() (+85 more)
 
 ### Community 27 - "package.json"
-Cohesion: 0.06
-Nodes (43): @wailsio/runtime@3.1.0, devDependencies, eslint@^10.17.0, @eslint/js@^10.0.1, eslint-plugin-react-hooks@^7.1.1, eslint-plugin-react-refresh@^0.5.8, globals@^17.15.1, tailwindcss@^4.3.5 (+35 more)
+Cohesion: 0.05
+Nodes (55): dependencies, class-variance-authority@^0.7.1, cn@^0.5.2, lucide-react@^1.96.0, radix-ui@^1.9.1, react@^19.3.1, react-dom@^19.3.1, recharts@^3.11.3 (+47 more)
 
 ### Community 28 - "fakeDecisionModel"
-Cohesion: 0.15
-Nodes (14): containsOption(), derefInt(), hasDecisionUsageFields(), maxInt(), parseDecisionUsage(), validateRequest(), fakeDecisionModel, windowDecisionModel (+6 more)
+Cohesion: 0.18
+Nodes (13): containsOption(), derefInt(), hasDecisionUsageFields(), maxInt(), parseDecisionUsage(), validateRequest(), fakeDecisionModel, decisionUsageDTO (+5 more)
+
+### Community 29 - "parseUIDTO"
+Cohesion: 0.17
+Nodes (13): decodeVoiceEvent(), encodeVoiceEvent(), voiceEventKind(), collectJSONStructFields(), collectStringConsts(), jsonFieldsOf(), parseUIDTO(), removeString() (+5 more)
 
 ### Community 30 - "Run"
-Cohesion: 0.16
-Nodes (14): main(), Config, scalarConfig, registerEvents(), Run(), newSecretStore(), TestRunWithCanceledContextReturnsCleanly(), ConfigFilePath() (+6 more)
+Cohesion: 0.13
+Nodes (15): main(), Config, scalarConfig, staticProvider, registerEvents(), Run(), newSecretStore(), TestRunWithCanceledContextReturnsCleanly() (+7 more)
 
 ### Community 31 - "time.Time"
 Cohesion: 0.05
-Nodes (71): testClock, BargeInDetected, InterruptionDecided, InterruptionDecision, MicDisabled, MicEnabled, NoSpeechDetected, PendingTurnStarted (+63 more)
+Nodes (70): BargeInDetected, InterruptionDecided, InterruptionDecision, MicDisabled, MicEnabled, NoSpeechDetected, PendingTurnStarted, ReplyFailed (+62 more)
 
 ### Community 32 - "ChatChunk"
 Cohesion: 0.06
-Nodes (16): mapFinishReason(), parseChunk(), blockingStream, cancelThenEOFStream, ignoreCancelStream, memStream, releaseStream, scriptedStream (+8 more)
+Nodes (17): mapFinishReason(), parseChunk(), blockingChatStream, blockingStream, cancelThenEOFStream, ignoreCancelStream, memStream, releaseStream (+9 more)
 
 ### Community 33 - "New"
-Cohesion: 0.08
-Nodes (58): acceptForFormat(), buildRequestBody(), TestTimeoutConfiguration(), New(), NewSynthesizer(), normalizeLanguage(), normalizeParams(), parseParams() (+50 more)
+Cohesion: 0.13
+Nodes (48): acceptForFormat(), TestTimeoutConfiguration(), New(), assertFixtureClip(), captureTTSRequest(), encodePCMSamples(), fixturePCM(), fixtureWAV() (+40 more)
 
-### Community 34 - "app.go"
-Cohesion: 0.43
-Nodes (8): contextAwareStream, createConversationResult, TestEventBufferSize(), ContextWindowReporter, TestChatServiceTerminalEventNilStatsOmitted(), conversationRow, messageUpsert, summaryRow
+### Community 34 - "newVoiceBackend"
+Cohesion: 0.22
+Nodes (12): TestEnvironmentCloseIsIdempotent(), TestMain(), CloseEnvironment(), Initialize(), voiceCloser, newVoiceBackend(), TestNewVoiceBackendFallsBackWithoutONNXRuntime(), clampVolume() (+4 more)
 
 ### Community 36 - "speexdsp/config.go"
-Cohesion: 0.18
-Nodes (22): defaultConfig(), NewFactory(), suppressionFor(), TestFactoryConfigValidation(), TestFactoryDefaults(), TestNewRequestValidation(), TestSuppressionMapping(), WithDenoise() (+14 more)
+Cohesion: 0.19
+Nodes (20): defaultConfig(), NewFactory(), TestFactoryConfigValidation(), TestFactoryDefaults(), TestNewRequestValidation(), WithDenoise(), WithEchoSuppress(), WithFilterMs() (+12 more)
 
-### Community 37 - "ToPlayback"
-Cohesion: 0.16
-Nodes (20): PlaybackConverter, Downmix(), downmix(), TestDownmix(), TestDownmixCopiesMono(), TestUpmix(), TestUpmixDownmixRoundTrip(), Upmix() (+12 more)
+### Community 37 - "Resample"
+Cohesion: 0.07
+Nodes (45): PlaybackConverter, Downmix(), downmix(), TestDownmix(), TestDownmixCopiesMono(), TestUpmix(), TestUpmixDownmixRoundTrip(), Upmix() (+37 more)
 
 ### Community 38 - ".disableMic"
-Cohesion: 0.21
-Nodes (19): fakeEchoFactory, newFakeEchoFactory(), TestAECInitialNoiseSuppressionPassedToFactory(), TestAECInitialNoiseSuppressionReadErrorUsesDefault(), TestAECLiveNoiseSuppressionAppliedOnChange(), TestAECNoiseSuppressionBypassedStageSafe(), TestAECNoiseSuppressionReadErrorKeepsPrevious(), constantSamples() (+11 more)
+Cohesion: 0.16
+Nodes (21): fakeEchoFactory, fakeVADFactory, newFakeEchoFactory(), TestAECInitialNoiseSuppressionPassedToFactory(), TestAECInitialNoiseSuppressionReadErrorUsesDefault(), TestAECLiveNoiseSuppressionAppliedOnChange(), TestAECNoiseSuppressionBypassedStageSafe(), TestAECNoiseSuppressionReadErrorKeepsPrevious() (+13 more)
 
 ### Community 39 - "fakePlaybackStream"
 Cohesion: 0.07
 Nodes (16): fakeAudioOutput, fakePlaybackStream, playbackReference, playbackRun, e2eAudioOutput, e2ePlaybackStream, newFakeAudioOutput(), newFakePlaybackStream() (+8 more)
 
-### Community 40 - "e2eSink"
-Cohesion: 0.12
-Nodes (7): blockingSink, panicOnceSink, VoiceInterruptionEvent, VoiceReplyFailedEvent, VoiceStateEvent, VoiceTranscriptEvent, e2eSink
+### Community 40 - "blockingSink"
+Cohesion: 0.17
+Nodes (3): blockingSink, panicOnceSink, VoiceReplyDoneEvent
 
 ### Community 41 - "NewSegmenter"
-Cohesion: 0.14
-Nodes (21): ProcessResult, Segment, Segmenter, SegmenterConfig, segmenterState, DefaultSegmenterConfig(), durationSamples(), finite() (+13 more)
+Cohesion: 0.15
+Nodes (20): ProcessResult, Segmenter, SegmenterConfig, segmenterState, DefaultSegmenterConfig(), durationSamples(), finite(), NewSegmenter() (+12 more)
 
-### Community 42 - "go_pkg_time"
-Cohesion: 0.07
-Nodes (47): findAnswer(), hasRejectionPhrase(), mapBadRequestError(), mapStatusError(), rejectsStreamOptions(), rejectsTools(), toMessageDTO(), toToolDTO() (+39 more)
+### Community 42 - "NewClient"
+Cohesion: 0.40
+Nodes (4): NewClient(), NewTransport(), TestNewClient(), TestNewTransport()
 
-### Community 43 - "Store"
-Cohesion: 0.17
-Nodes (14): engineSecretResolver, LoadDotEnv(), NewStore(), keyringOrNil(), newTestStore(), TestLoadDotEnv(), TestStoreDelete(), TestStoreKeyringAvailable() (+6 more)
+### Community 43 - "fakeDialogue"
+Cohesion: 0.20
+Nodes (6): dialogueRequest, fakeConversation, fakeDialogue, replyScript, newFakeDialogue(), newFakeReplyStream()
 
 ### Community 44 - "New"
-Cohesion: 0.11
-Nodes (31): Config, Option, TestRequestTimeoutConfiguration(), New(), NewTranscriber(), captureSTTRequest(), TestCloseIdempotent(), TestFactoryRegistryBuild() (+23 more)
+Cohesion: 0.15
+Nodes (29): buildMultipart(), Config, Option, TestRequestTimeoutConfiguration(), New(), normalizeLanguage(), resolveLanguage(), captureSTTRequest() (+21 more)
 
 ### Community 45 - "TestAECEndToEndWithRealAdapter"
-Cohesion: 0.36
-Nodes (5): e2eVADFactory, e2eSpeechLike(), e2eWhiteNoise(), newE2EVADFactory(), TestAECEndToEndWithRealAdapter()
+Cohesion: 0.15
+Nodes (8): fakeAudioInput, e2eAudioInput, e2eVADFactory, e2eSpeechLike(), e2eWhiteNoise(), newE2EVADFactory(), TestAECEndToEndWithRealAdapter(), CaptureRequest
 
 ### Community 46 - "with"
 Cohesion: 0.06
@@ -416,165 +415,149 @@ Nodes (39): AudioDevice, AudioDevices, ContextOccupancy, Conversation, Conversat
 Cohesion: 0.23
 Nodes (14): TestSampleQueueCloseUnblocksWriterAndDrain(), TestSampleQueueReadAppliesVolumeAndZeroPads(), TestSampleQueueSteadyStateNoAllocs(), TestSampleQueueWaitEmptyAndContext(), TestSampleQueueWaitEmptyBroadcastsToAllWaiters(), TestSampleQueueWrapsAround(), TestSampleQueueWriteBlocksAndResumes(), TestSampleQueueWriteHonoursContext() (+6 more)
 
-### Community 49 - "Resample"
-Cohesion: 0.15
-Nodes (20): captureFramer, Resampler, estimateFrequency(), sine(), toneAmplitude(), NewResampler(), Resample(), scaleEstimate() (+12 more)
-
 ### Community 50 - "fakeCaptureStream"
-Cohesion: 0.11
-Nodes (8): fakeAudioInput, fakeCaptureStream, e2eAudioInput, e2eCaptureStream, newFakeCaptureStream(), AudioFrame, CaptureInfo, CaptureRequest
+Cohesion: 0.16
+Nodes (6): fakeCaptureStream, e2eCaptureStream, newFakeCaptureStream(), captureStream, AudioFrame, CaptureInfo
+
+### Community 51 - "VoiceActivityDetector"
+Cohesion: 0.16
+Nodes (5): fakeVAD, e2eVAD, EchoCanceller, EchoOptions, VoiceActivityDetector
 
 ### Community 52 - "NewConversationID"
-Cohesion: 0.07
-Nodes (36): dialogueAdapter, CostBreakdown, MessageCost, mapDialogueError(), NewConversationID(), NewMessageID(), ParseConversationID(), TestNewIDs() (+28 more)
+Cohesion: 0.08
+Nodes (30): SendMessageCommand, dialogueAdapter, mapDialogueError(), NewConversationID(), NewMessageID(), ParseConversationID(), TestNewIDs(), errorText() (+22 more)
 
 ### Community 53 - "New"
-Cohesion: 0.12
-Nodes (28): Option, TestRequestTimeoutConfiguration(), New(), NewSynthesizer(), assertFixtureClip(), captureTTSRequest(), fixtureWAV(), TestCloseIdempotent() (+20 more)
+Cohesion: 0.13
+Nodes (28): buildRequestBody(), Config, Option, TestRequestTimeoutConfiguration(), New(), assertFixtureClip(), captureTTSRequest(), fixtureWAV() (+20 more)
 
 ### Community 54 - "time.Duration"
-Cohesion: 0.10
-Nodes (15): config, config, config, reportingModel, serviceOptions, windowedChatModel, config, DecisionModel (+7 more)
+Cohesion: 0.11
+Nodes (27): NewDecisionModel(), config, statsStepDuration(), config, NewTranscriber(), WithLogger(), NewSynthesizer(), WithLogger() (+19 more)
 
 ### Community 55 - "planRequestBudget"
 Cohesion: 0.05
-Nodes (58): AppTool, createConversationTool, fakeTool, memTool, overlayRegistry, pendingToolCall, requestBudget, toolCallAccumulator (+50 more)
+Nodes (58): AppTool, createConversationTool, fakeTool, lockedBuffer, memTool, overlayRegistry, pendingToolCall, requestBudget (+50 more)
 
 ### Community 56 - "SynthesizeRequest"
-Cohesion: 0.09
-Nodes (16): newClipStream(), buildRequestBody(), Config, validateSpeed(), fakeStreamingSynthesizer, fakeSynthesizer, fakeTTSFactory, e2eSynthesizer (+8 more)
-
-### Community 57 - "usage_repository_test.go"
-Cohesion: 0.30
-Nodes (13): NewUsageRepository(), convIDFromString(), floatPtr(), int64Ptr(), mustUsageRecord(), seedConversation(), splitSQL(), TestUsageRepositoryAppendAndListOrder() (+5 more)
-
-### Community 58 - "fakeSecretStore"
 Cohesion: 0.11
-Nodes (9): fakeProfileStore, fakeSecretStore, testService, fakeSecretStore, secretStoreAdapter, mapSecretStoreError(), TestSecretStoreAdapter(), SecretSource (+1 more)
+Nodes (10): newClipStream(), fakeStreamingSynthesizer, fakeSynthesizer, fakeTTSFactory, e2eSynthesizer, newFakeTTSFactory(), clipStream, AudioClip (+2 more)
+
+### Community 57 - "setupWindowed"
+Cohesion: 0.36
+Nodes (8): compactProfile(), setupWindowed(), TestSendMessageContextBudgetClampsMaxTokens(), TestSendMessageContextBudgetDropsOldUnits(), TestSendMessageContextBudgetFailsBeforeStream(), TestSendMessageContextBudgetSystemPromptTooLarge(), TestSendMessageContextBudgetToolLoopTransientTail(), TestSendUserMessagesBatchKeptAsNewestUnit()
+
+### Community 58 - "toEngineCapabilitiesDTO"
+Cohesion: 0.20
+Nodes (7): Capabilities, copyFloatPtr(), copyInts(), copyStrings(), toEngineCapabilitiesDTO(), toEngineDescriptorDTO(), toParamSpecDTO()
 
 ### Community 59 - "align_test.go"
-Cohesion: 0.34
-Nodes (21): defaultAlignConfig(), newAligner(), feedAligner(), testAlignConfig(), TestAlignerAccurateHintDoesNotRealign(), TestAlignerCalibratesAndRealignsOnLagChange(), TestAlignerCalibrationNoAllocs(), TestAlignerFirstCalibrationDeadband() (+13 more)
+Cohesion: 0.37
+Nodes (19): newAligner(), feedAligner(), testAlignConfig(), TestAlignerAccurateHintDoesNotRealign(), TestAlignerCalibratesAndRealignsOnLagChange(), TestAlignerCalibrationNoAllocs(), TestAlignerFirstCalibrationDeadband(), TestAlignerIgnoresUncorrelatedInput() (+11 more)
 
 ### Community 60 - "newTestDB"
-Cohesion: 0.24
-Nodes (33): NewConversationRepository(), assertConversationStored(), assertTimeMillis(), convID(), execSQL(), msgID(), mustConversation(), mustMessage() (+25 more)
-
-### Community 61 - "arbiter.go"
-Cohesion: 0.18
-Nodes (18): allocateRuneBudgets(), buildState(), estimateTokens(), fillBudget(), minInt(), trimStateToWindow(), truncateContextTail(), truncateHeadRunes() (+10 more)
+Cohesion: 0.12
+Nodes (58): NewConversationRepository(), convID(), execSQL(), msgID(), mustConversation(), mustMessage(), streamingFixture(), TestConversationRepositoryConcurrentAccess() (+50 more)
 
 ### Community 62 - "load"
-Cohesion: 0.22
-Nodes (15): staticProvider, load(), TestDefaultDBPath(), TestLoadBrokenJSON(), TestLoadEnvFileOverrides(), TestLoadEnvFileUnknownKeysIgnored(), TestLoadEnvOnly(), TestLoadEnvOverrides() (+7 more)
+Cohesion: 0.29
+Nodes (14): load(), TestDefaultDBPath(), TestLoadBrokenJSON(), TestLoadEnvFileOverrides(), TestLoadEnvFileUnknownKeysIgnored(), TestLoadEnvOnly(), TestLoadEnvOverrides(), TestLoadJSONBeatenByEnvFile() (+6 more)
 
 ### Community 63 - "detector_test.go"
-Cohesion: 0.09
-Nodes (39): NewFactory(), callerFile(), cancelledContext(), findRepoFile(), findRuntimeLibrary(), findUpFrom(), mustReadFile(), newDetector() (+31 more)
+Cohesion: 0.15
+Nodes (22): NewFactory(), cancelledContext(), mustReadFile(), newDetector(), noiseFrames(), requireORT(), runFrames(), speechFrames() (+14 more)
 
 ### Community 64 - "SpeechUsageEntry"
-Cohesion: 0.26
-Nodes (7): blockingUsageRecorder, recordingVoiceUsage, decisionOutcome(), DecisionUsageEntry, SpeechUsageEntry, UsageKind, UsageOutcome
+Cohesion: 0.23
+Nodes (8): blockingUsageRecorder, recordingVoiceUsage, usageOutcomeFromVoice(), decisionOutcome(), DecisionUsageEntry, SpeechUsageEntry, UsageKind, UsageOutcome
 
 ### Community 65 - "buildModel"
-Cohesion: 0.26
-Nodes (25): NewDecisionModel(), buildModel(), testConfig(), TestDecisionModelBadRequestSnippet(), TestDecisionModelBodyTooLarge(), TestDecisionModelCloseIdempotent(), TestDecisionModelContextAlreadyCanceled(), TestDecisionModelContextTimeout() (+17 more)
+Cohesion: 0.23
+Nodes (26): buildModel(), testConfig(), TestDecisionModelBadRequestSnippet(), TestDecisionModelBodyTooLarge(), TestDecisionModelCloseIdempotent(), TestDecisionModelContextAlreadyCanceled(), TestDecisionModelContextTimeout(), TestDecisionModelContextWindow() (+18 more)
 
 ### Community 66 - ".OpenCapture"
-Cohesion: 0.10
-Nodes (26): deviceConfig(), explicitDevice(), negotiatedPlaybackInfo(), New(), parseDeviceID(), playbackQueueCapacity(), resolveCaptureRequest(), resolvePlaybackRequest() (+18 more)
+Cohesion: 0.13
+Nodes (20): deviceConfig(), explicitDevice(), negotiatedPlaybackInfo(), New(), parseDeviceID(), playbackQueueCapacity(), resolveCaptureRequest(), resolvePlaybackRequest() (+12 more)
 
 ### Community 67 - "sync.Once"
-Cohesion: 0.11
-Nodes (15): newSSEStream(), newPCMStream(), blockingChatStream, blockingBody, IdleTimeoutReader, NewIdleTimeoutReader(), newBlockingBody(), TestIdleTimeoutReaderActiveReadsResetTimer() (+7 more)
+Cohesion: 0.13
+Nodes (14): newSSEStream(), newPCMStream(), blockingBody, IdleTimeoutReader, NewIdleTimeoutReader(), newBlockingBody(), TestIdleTimeoutReaderActiveReadsResetTimer(), TestIdleTimeoutReaderCloseStopsTimerAndUnblocksRead() (+6 more)
 
 ### Community 68 - "AudioChunk"
-Cohesion: 0.25
+Cohesion: 0.29
 Nodes (5): decodePCM16Mono(), pcmBytesToSamples(), fakeClipStream, streamRecvResult, AudioChunk
 
 ### Community 69 - "ReplyStats"
-Cohesion: 0.10
-Nodes (28): getConversation(), boolToInt(), buildMessageStatsRow(), decodeStatsSteps(), encodeStatsSteps(), loadMessageStats(), restoreMessageStats(), statsStepDuration() (+20 more)
+Cohesion: 0.09
+Nodes (33): getConversation(), parseRole(), restoreMessage(), boolToInt(), buildMessageStatsRow(), decodeStatsSteps(), encodeStatsSteps(), loadMessageStats() (+25 more)
 
 ### Community 70 - "net/http.Response"
-Cohesion: 0.15
-Nodes (12): headerTransport, mapStatusError(), headerTransport, mapStatusError(), mapStatusError(), headerTransport, errorReadLimit(), ErrorSnippet() (+4 more)
+Cohesion: 0.12
+Nodes (16): headerTransport, mapStatusError(), headerTransport, mapStatusError(), mapStatusError(), headerTransport, errorReadLimit(), ErrorSnippet() (+8 more)
 
 ### Community 72 - "Service"
 Cohesion: 0.10
-Nodes (23): conversationLock, generation, recordedUsageCall, recordingUsageRecorder, roundResult, MessageID, UsageOutcome, effectiveSystemPrompt() (+15 more)
-
-### Community 73 - "replyRun"
-Cohesion: 0.17
-Nodes (7): controlledDialogueReply, dialogueRequest, fakeConversation, fakeDialogue, replyRun, replyScript, newFakeDialogue()
+Nodes (20): conversationLock, generation, recordedUsageCall, recordingUsageRecorder, MessageID, UsageOutcome, effectiveSystemPrompt(), ReplyStream (+12 more)
 
 ### Community 74 - "ReferenceRing"
-Cohesion: 0.16
-Nodes (16): captureEchoStage, ReferenceReader, ReferenceRing, ReferenceRingStats, NewReferenceReader(), NewReferenceRing(), TestReferenceReaderResamplesAndDownmixes(), TestReferenceReaderSameRate() (+8 more)
+Cohesion: 0.21
+Nodes (15): ReferenceReader, ReferenceRing, ReferenceRingStats, NewReferenceReader(), NewReferenceRing(), TestReferenceReaderResamplesAndDownmixes(), TestReferenceReaderSameRate(), TestReferenceReaderUnderrunIsSilence() (+7 more)
 
 ### Community 75 - "logging_test.go"
-Cohesion: 0.10
-Nodes (26): capturedLogRecord, captureLogHandler, New(), NewWithFile(), openRotatingWriter(), parseLevel(), captureStderr(), logAllLevels() (+18 more)
+Cohesion: 0.22
+Nodes (20): New(), NewWithFile(), parseLevel(), captureStderr(), logAllLevels(), readLogFile(), TestNew(), TestNewStderrLevels() (+12 more)
 
 ### Community 76 - "setupWithOptions"
-Cohesion: 0.40
-Nodes (14): Option, setupWithOptions(), WithClock(), WithUsageRecorder(), newTestClock(), terminalEvent(), TestSendMessageBudgetFailureHasNoStatsOrEntries(), TestSendMessageCancelledMidStreamRecordsStats() (+6 more)
-
-### Community 77 - "errorMessage"
-Cohesion: 0.11
-Nodes (8): Settings, UpdateDefaultModelArgs, SettingsServiceModule, hasUpdates(), PendingUpdates, SETTINGS_SAVE_DEBOUNCE_MS, SettingsState, useSettingsStore
+Cohesion: 0.37
+Nodes (15): testClock, Option, setupWithOptions(), WithClock(), WithUsageRecorder(), newTestClock(), terminalEvent(), TestSendMessageBudgetFailureHasNoStatsOrEntries() (+7 more)
 
 ### Community 78 - "EventSink"
 Cohesion: 0.14
-Nodes (9): EventSink, fakeEventSpool, newEventBuffer(), deltaAt(), newQueueService(), TestEventQueueMemorySpillAndOverflow(), TestEventQueuePriorityEviction(), TestEventQueueSpoolErrors() (+1 more)
+Nodes (9): EventSink, fakeEventSpool, newEventBuffer(), deltaAt(), newQueueService(), TestEventQueueConcurrentEnqueueDrain(), TestEventQueueMemorySpillAndOverflow(), TestEventQueuePriorityEviction() (+1 more)
 
 ### Community 79 - "EventSink"
-Cohesion: 0.24
-Nodes (7): newTestEventSpool(), TestEventSpoolClear(), TestEventSpoolConcurrentAccess(), TestEventSpoolEvictOldestNonPriority(), TestEventSpoolFIFOAndLen(), EventRecord, EventSpool
+Cohesion: 0.25
+Nodes (11): NewEventSpool(), newTestEventSpool(), TestEventSpoolClear(), TestEventSpoolConcurrentAccess(), TestEventSpoolEvictOldestNonPriority(), TestEventSpoolFIFOAndLen(), TestEventSpoolPersistsAcrossReopen(), TestEventSpoolSchemaConstraints() (+3 more)
 
 ### Community 80 - "compilerOptions"
 Cohesion: 0.10
 Nodes (20): compilerOptions, allowImportingTsExtensions, baseUrl, isolatedModules, jsx, lib, module, moduleResolution (+12 more)
-
-### Community 81 - ".Resolve"
-Cohesion: 0.16
-Nodes (6): staticSecrets, staticSecrets, failingSecrets, recordingSecrets, SecretResolver, staticSecrets
 
 ### Community 82 - "ModelProfile"
 Cohesion: 0.22
 Nodes (6): memProfile, staticProfileProvider, dialogueProfiles, settingsProfileProvider, ModelProfile, ProfileProvider
 
 ### Community 83 - "frameQueue"
-Cohesion: 0.14
-Nodes (18): captureDataProc(), captureFrameCapacity(), captureFrameSlots(), newTestCaptureStream(), TestCaptureDataProcNoAllocs(), TestCaptureDataProcUsesNegotiatedFormat(), TestCaptureFrameSlotsClamped(), TestCaptureStreamCloseRecyclesBufferedFrames() (+10 more)
+Cohesion: 0.22
+Nodes (8): captureDataProc(), TestCaptureDataProcNoAllocs(), TestCaptureDataProcUsesNegotiatedFormat(), TestFrameQueueDropsOnOverflow(), newFrameQueue(), captureSource, frameQueue, playbackSource
 
 ### Community 84 - "eventBuffer"
-Cohesion: 0.26
-Nodes (3): eventBuffer, isPriorityEvent(), TestIsPriorityEvent()
+Cohesion: 0.19
+Nodes (5): eventBuffer, isPriorityEvent(), TestIsPriorityEvent(), EventRecord, EventSpool
 
-### Community 85 - "SettingsService"
-Cohesion: 0.12
-Nodes (12): TestSettingsServiceGetSettings(), TestSettingsServiceGetSettingsDefaults(), TestSettingsServiceGetSettingsError(), TestSettingsServiceSelectProfiles(), TestSettingsServiceUpdateDefaultModel(), TestSettingsServiceUpdateDefaultModelError(), TestSettingsServiceUpdateVoiceSettings(), NewSettingsService() (+4 more)
+### Community 85 - "NewSettingsService"
+Cohesion: 0.15
+Nodes (13): ptr(), TestSettingsServiceGetSettings(), TestSettingsServiceGetSettingsDefaults(), TestSettingsServiceGetSettingsError(), TestSettingsServiceUpdateDefaultModel(), TestSettingsServiceUpdateDefaultModelError(), TestSettingsServiceUpdateDefaultModelMapsParamsToPatch(), TestUpdateDefaultModelArgsJSONContract() (+5 more)
 
 ### Community 86 - "chart.tsx"
-Cohesion: 0.25
-Nodes (10): ChartContext, ChartContextProps, ChartLegendContent(), ChartStyle(), ChartTooltipContent(), getPayloadConfigFromPayload(), INITIAL_DIMENSION, THEMES (+2 more)
+Cohesion: 0.29
+Nodes (9): ChartContext, ChartContextProps, ChartLegendContent(), ChartTooltipContent(), getPayloadConfigFromPayload(), INITIAL_DIMENSION, THEMES, TooltipNameType (+1 more)
 
 ### Community 87 - "sentence.go"
-Cohesion: 0.22
-Nodes (15): SentenceSplitter, SentenceSplitterConfig, cloneRunes(), DefaultSentenceSplitterConfig(), firstBoundary(), isClosingRune(), isTerminator(), NewSentenceSplitter() (+7 more)
+Cohesion: 0.09
+Nodes (31): SentenceSplitter, SentenceSplitterConfig, Clip, wavChunk, wavSpec, clampSample(), decodeFloat32(), decodePCM16() (+23 more)
 
-### Community 88 - "collect"
-Cohesion: 0.23
-Nodes (19): newFakeStore(), testProfile(), compactProfile(), setupWindowed(), TestSendMessageContextBudgetClampsMaxTokens(), TestSendMessageContextBudgetDirectiveEstimated(), TestSendMessageContextBudgetDropsOldUnits(), TestSendMessageContextBudgetDropsTools() (+11 more)
+### Community 88 - "NewService"
+Cohesion: 0.28
+Nodes (9): newFakeStore(), testProfile(), TestRecoverInterruptedGenerations(), TestRecoverInterruptedGenerationsErrors(), NewService(), TestSendMessageDirective(), TestSendMessageErrors(), newMemStore() (+1 more)
 
 ### Community 89 - "statsFormat.ts"
 Cohesion: 0.07
-Nodes (94): ChartConfig, ChartContainer(), ContextIndicator(), MessageStats(), Row(), Section(), toolValue(), ActivityCard() (+86 more)
+Nodes (95): ChartConfig, ChartContainer(), ChartStyle(), ContextIndicator(), MessageStats(), Row(), Section(), toolValue() (+87 more)
 
 ### Community 90 - "kinds"
-Cohesion: 0.28
-Nodes (20): newRequestsRecorder(), scriptedToolCallChunk(), kinds(), TestSendMessageToolDefinitions(), TestSendMessageToolLoopAccumulatesMultipleCalls(), TestSendMessageToolLoopCancelBetweenRounds(), TestSendMessageToolLoopCancelDuringToolExecute(), TestSendMessageToolLoopEmptyFinalText() (+12 more)
+Cohesion: 0.23
+Nodes (27): newRequestsRecorder(), scriptedToolCallChunk(), TestSendMessageContextBudgetDirectiveEstimated(), TestSendMessageContextBudgetDropsTools(), collect(), kinds(), TestSendMessageStreamOpenFailure(), TestSendMessageToolDefinitions() (+19 more)
 
 ### Community 91 - "components.json"
 Cohesion: 0.11
@@ -582,27 +565,27 @@ Nodes (17): aliases, components, hooks, lib, ui, utils, iconLibrary, rsc (+9 mor
 
 ### Community 92 - "context.CancelFunc"
 Cohesion: 0.11
-Nodes (9): enableState, micMonitorMode, micMonitorRun, micMonitorState, openedCapture, microphoneUnavailable(), micLevelSmooth(), TestMicLevelSmooth() (+1 more)
+Nodes (8): enableState, micMonitorMode, micMonitorRun, micMonitorState, openedCapture, microphoneUnavailable(), micLevelSmooth(), CaptureStream
 
 ### Community 93 - "testEnv"
-Cohesion: 0.15
-Nodes (13): testEnv, turnFailureKind, TestPlaybackReferenceNilWithoutAEC(), newControlledReplyStream(), runDeferredFailureCase(), TestDeferredFailureDuringBargeIn(), TestEventsAfterReplyTerminalAreIgnored(), TestPlaybackFailureDuringBargeInDoesNotReopenPlayback() (+5 more)
+Cohesion: 0.22
+Nodes (9): turnFailureKind, newControlledReplyStream(), runDeferredFailureCase(), TestDeferredFailureDuringBargeIn(), TestPlaybackFailureDuringBargeInDoesNotReopenPlayback(), TestReplyEventsBargeInYieldCancelledThenNewTurn(), TestReplyEventsDeferredFailureDuringBargeIn(), TestReplyEventsEmptyAndFailed() (+1 more)
 
 ### Community 94 - "align.go"
-Cohesion: 0.20
-Nodes (12): absInt(), estimateLag(), frameRMS(), newEstimateScratch(), newSampleHistory(), samplesToDuration(), scratchBuffer(), TestSampleHistoryCopyLast() (+4 more)
+Cohesion: 0.18
+Nodes (14): absInt(), defaultAlignConfig(), estimateLag(), frameRMS(), newEstimateScratch(), newSampleHistory(), samplesToDuration(), scratchBuffer() (+6 more)
 
 ### Community 95 - "fakeEchoCanceller"
-Cohesion: 0.09
-Nodes (8): echoCancellerSnapshot, fakeEchoCanceller, EchoCanceller, EchoOptions, EchoStats, VoiceActivityDetector, Factory, Canceller
+Cohesion: 0.10
+Nodes (8): suppressionFor(), TestSuppressionMapping(), echoCancellerSnapshot, fakeEchoCanceller, EchoStats, NoiseSuppression, Canceller, suppressionSettings
 
-### Community 96 - "ChatRequest"
-Cohesion: 0.13
-Nodes (10): buildRequestBody(), budgetTestModel, fakeChatModel, memModel, plainBudgetModel, requestLog, dialogueChatFactory, dialogueChatModel (+2 more)
+### Community 96 - "NewEngineProfile"
+Cohesion: 0.36
+Nodes (9): EngineProfile, NewEngineProfile(), normalizeEngineProfile(), normalizeProfileParams(), TestNewEngineProfile(), TestProfileIDValidation(), TestValidateEngineProfile(), validEngineProfile() (+1 more)
 
 ### Community 98 - "ReplyEvent"
-Cohesion: 0.40
-Nodes (3): ReplyEvent, ReplyEventKind, scriptedReplyStream
+Cohesion: 0.15
+Nodes (12): ReplyEvent, ReplyEventKind, dialogueStream, mapDialogueEventKind(), TestMapDialogueEventKind(), sendAndCollectAsync(), TestReplyStreamCancelWhileEmitBlocked(), TestReplyStreamCloseDropsNonTerminalWhenFull() (+4 more)
 
 ### Community 99 - "updates"
 Cohesion: 0.13
@@ -613,40 +596,40 @@ Cohesion: 0.29
 Nodes (7): newTestPlaybackStream(), TestPlaybackStreamCloseIsIdempotent(), TestPlaybackStreamDrainContext(), TestPlaybackStreamInfo(), TestPlaybackStreamSetVolumeValidation(), TestPlaybackStreamWriteAndDrain(), playbackStream
 
 ### Community 101 - "settings/app/service_test.go"
-Cohesion: 0.08
-Nodes (49): newUsageAdapter(), newUsageAdapterFixture(), TestUsageAdapterMappingErrorsAndRepoFailure(), TestUsageAdapterRecordUsageMapsPricingAndTool(), TestUsageAdapterSpeechAndDecision(), discardLogger(), newTestSettingsService(), TestRegistryFactoryResolvesProfile() (+41 more)
+Cohesion: 0.07
+Nodes (46): fakeSecretStore, testService, discardLogger(), newTestSettingsService(), TestRegistryFactoryResolvesProfile(), Option, New(), baseProfiles() (+38 more)
 
-### Community 102 - "Message"
-Cohesion: 0.17
-Nodes (11): parseRole(), parseStatus(), restoreMessage(), Message, MessageStatus, Role, RestoreMessage(), validateActiveGeneration() (+3 more)
+### Community 102 - "buildRequestBody"
+Cohesion: 0.29
+Nodes (8): buildRequestBody(), normalizeLanguage(), normalizeParams(), parseParams(), resolveFormat(), responseFormatOrDefault(), validateSpeed(), Params
 
 ### Community 103 - "TestPhraseQueueBackpressure"
-Cohesion: 0.13
-Nodes (21): voiceCloser, newVoiceBackend(), TestNewVoiceBackendFallsBackWithoutONNXRuntime(), TestNewVoiceBackendWithoutCgo(), containsFloat(), itoa(), newCountingDialogueStream(), TestInitialVolumeAndLiveSetVolume() (+13 more)
+Cohesion: 0.24
+Nodes (13): itoa(), newCountingDialogueStream(), TestPhraseQueueBackpressure(), Option, TestNewServiceValidation(), WithArbiterTimeout(), WithCaptureBufferCapacity(), WithClock() (+5 more)
 
 ### Community 105 - "build.sh"
 Cohesion: 0.33
 Nodes (11): CGO_ENABLED, die(), find_wails3(), is_windows(), log(), require_command(), build.sh script, to_native_path() (+3 more)
 
-### Community 106 - "EncodeWAVPCM16"
-Cohesion: 0.17
-Nodes (16): Frame, Framer, NewFramer(), TestFramerAppendsToDestination(), TestFramerFlush(), TestFramerReset(), TestFramerWrite(), testSignal() (+8 more)
+### Community 106 - "capturePipeline"
+Cohesion: 0.13
+Nodes (16): captureEchoStage, captureFramer, capturePipeline, Frame, Framer, Resampler, NewFramer(), TestFramerAppendsToDestination() (+8 more)
 
 ### Community 107 - "listDevices"
 Cohesion: 0.28
 Nodes (6): deviceInfoToPort(), deviceKindName(), listDevices(), TestDeviceInfoToPort(), TestDeviceKindName(), AudioDevice
 
 ### Community 108 - "speexdsp_cgo_test.go"
-Cohesion: 0.32
-Nodes (14): benchmarkSignal(), erleDB(), rms(), rmsDB(), runCanceller(), echoOptions(), TestCalibrationStall(), TestCancellerEchoSuppression() (+6 more)
-
-### Community 109 - "TestVoiceEventSinkEvents"
 Cohesion: 0.33
-Nodes (6): VoiceMicLevelEvent, NewVoiceEventSink(), TestVoiceEventSinkEvents(), TestVoiceEventSinkNilEmitter(), EventEmitter, VoiceEventSink
+Nodes (13): benchmarkSignal(), erleDB(), rms(), rmsDB(), runCanceller(), echoOptions(), TestCalibrationStall(), TestCancellerEchoSuppression() (+5 more)
 
-### Community 110 - "dependencies"
-Cohesion: 0.14
-Nodes (12): dependencies, class-variance-authority@^0.7.1, cn@^0.5.2, lucide-react@^1.96.0, radix-ui@^1.9.1, react@^19.3.1, react-dom@^19.3.1, recharts@^3.11.3 (+4 more)
+### Community 109 - "e2eSink"
+Cohesion: 0.13
+Nodes (11): VoiceConversationCreatedEvent, VoiceInterruptionEvent, VoiceMicLevelEvent, VoiceStateEvent, VoiceTranscriptEvent, e2eSink, NewVoiceEventSink(), TestVoiceEventSinkEvents() (+3 more)
+
+### Community 110 - "resolveLibraryPath"
+Cohesion: 0.39
+Nodes (8): setExecutablePath(), TestResolveRuntimeLibraryErrors(), TestResolveRuntimeLibraryFromExecutableDirectory(), TestResolveRuntimeLibraryIgnoresWorkingDirectory(), TestResolveRuntimeLibraryUsesArgumentAndEnvironment(), defaultLibraryName(), existingFile(), resolveLibraryPath()
 
 ### Community 111 - "vars"
 Cohesion: 0.22
@@ -657,16 +640,12 @@ Cohesion: 0.22
 Nodes (9): summary, cmds, summary, cmds, summary, tasks, build, dev (+1 more)
 
 ### Community 113 - "sync.Mutex"
-Cohesion: 0.15
-Nodes (4): trackingReplyStream, transcriptScript, e2eSTTFactory, e2eTranscriber
+Cohesion: 0.24
+Nodes (4): trackingReplyStream, fakeEmitter, panicOnceEmitter, recordedEvent
 
 ### Community 114 - "Pricing"
 Cohesion: 0.28
 Nodes (7): Pricing, cloneFloat(), ParsePricing(), ptr(), TestParsePricing(), TestPricingIsEmptyAndClone(), validatePricing()
-
-### Community 115 - "DecisionModel"
-Cohesion: 0.22
-Nodes (10): contextWindow(), New(), TestNewValidation(), withContextError(), WithDecisionTimeout(), WithLogger(), Arbiter, Option (+2 more)
 
 ### Community 116 - ".golangci.yml"
 Cohesion: 0.20
@@ -676,13 +655,9 @@ Nodes (9): formatters, enable, issues, max-issues-per-linter, max-same-issues, r
 Cohesion: 0.25
 Nodes (8): cmds, cmds, summary, task, cmds, summary, build:docker, install:msix:tools
 
-### Community 118 - "capturePipeline"
-Cohesion: 0.21
-Nodes (5): capturePipeline, sttResult, segmentLevel(), TestSegmentLevel(), micLevelFromSamples()
-
 ### Community 119 - "newFixture"
-Cohesion: 0.21
-Nodes (23): baseConfig(), baseInput(), decideChoice(), newFixture(), TestDecideCloseErrorDoesNotOverrideSuccess(), TestDecideCustomInstructions(), TestDecideErrors(), TestDecideInputValidation() (+15 more)
+Cohesion: 0.15
+Nodes (30): New(), baseConfig(), baseInput(), decideChoice(), newFixture(), TestDecideCloseErrorDoesNotOverrideSuccess(), TestDecideCustomInstructions(), TestDecideErrors() (+22 more)
 
 ### Community 120 - "rules"
 Cohesion: 0.20
@@ -737,8 +712,8 @@ Cohesion: 0.20
 Nodes (4): appEmitter, shutdownWatcher, TestWatchContext(), watchContext()
 
 ### Community 135 - ".Get"
-Cohesion: 0.29
-Nodes (7): targetName(), TestTargetName(), TestValidateRef(), TestValidateValue(), validateRef(), validateValue(), windowsKeyring
+Cohesion: 0.23
+Nodes (9): mapReadError(), targetName(), TestMapReadError(), TestTargetName(), TestValidateRef(), TestValidateValue(), validateRef(), validateValue() (+1 more)
 
 ### Community 137 - "build:server"
 Cohesion: 0.67
@@ -761,8 +736,8 @@ Cohesion: 0.67
 Nodes (3): cmds, summary, setup:docker
 
 ### Community 143 - "gatedSink"
-Cohesion: 0.13
-Nodes (6): countingSink, gatedSink, VoiceReplyDoneEvent, newGatedSink(), TestEventQueueConcurrentEnqueueDrain(), TestRunEventsFinalDrainIncludesSpill()
+Cohesion: 0.27
+Nodes (3): gatedSink, newGatedSink(), TestRunEventsFinalDrainIncludesSpill()
 
 ### Community 144 - "audio-purity"
 Cohesion: 0.67
@@ -772,57 +747,41 @@ Nodes (3): deny, files, audio-purity
 Cohesion: 0.67
 Nodes (3): settings-app-boundaries, deny, files
 
-### Community 146 - "context.Context"
-Cohesion: 0.05
-Nodes (21): DefaultModelPatch, fakePreferences, GenerationParamsPatch, e2ePrefs, settingsAudioProfiles, newVoiceBackend(), noopVoiceCloser(), readPlaybackVolume() (+13 more)
+### Community 146 - "fakeSettingsBackend"
+Cohesion: 0.07
+Nodes (7): DefaultModelPatch, GenerationParamsPatch, TestSettingsServiceSelectProfiles(), TestSettingsServiceUpdateVoiceSettings(), fakeSettingsBackend, SettingsBackend, SettingsService
 
-### Community 147 - "usage/app/service.go"
-Cohesion: 0.33
-Nodes (8): Option, Service, NewService(), floatPtr(), TestServiceRecord(), TestServiceSummaries(), WithClock(), UsageRepository
+### Community 147 - "newUsageAdapterFixture"
+Cohesion: 0.15
+Nodes (17): usageAdapter, Kind, newUsageAdapter(), newUsageAdapterFixture(), TestUsageAdapterMappingErrorsAndRepoFailure(), TestUsageAdapterRecordUsageMapsPricingAndTool(), TestUsageAdapterSpeechAndDecision(), Option (+9 more)
 
-### Community 148 - "testing.T"
-Cohesion: 0.05
-Nodes (63): TestDefaultPrompts(), testProfileStore(), TestProfileStoreLoadInvalidFiles(), TestProfileStoreLoadMissingFile(), TestProfileStoreLoadNormalizesParams(), TestProfileStoreLoadNullProfiles(), TestProfileStoreLoadsLegacySecretRefAndDropsItOnSave(), TestProfileStoreRoundTrip() (+55 more)
+### Community 148 - "monitor_test.go"
+Cohesion: 0.21
+Nodes (18): TestNewServiceRejectsNonPositiveMicLevelInterval(), monitorSamples(), startMonitorEnv(), TestCaptureReadErrorWithActiveTapMonitor(), TestMicLevelFromSamples(), TestMicLevelsBypassEventBufferAndSpool(), TestMicLevelSmooth(), TestMicMonitorEnableDisableTransitions() (+10 more)
 
 ### Community 149 - "fakeArbiter"
-Cohesion: 0.47
-Nodes (3): fakeArbiter, ArbiterInput, ArbiterResult
-
-### Community 150 - "DialogueStream"
-Cohesion: 0.24
-Nodes (3): e2eDialogue, formatConversationContext(), DialogueMessage
-
-### Community 152 - "MessageBubble.tsx"
-Cohesion: 0.46
-Nodes (6): MessageBubble(), TypingDots(), collectSoundTags(), escapeRegExp(), hideSoundTags(), HideSoundTagsOptions
+Cohesion: 0.26
+Nodes (7): fakeArbiter, sequenceDecisions(), ArbiterConfig, ArbiterDecision, ArbiterInput, ArbiterResult, InterruptionArbiter
 
 ### Community 153 - "DialogueSummary"
 Cohesion: 0.17
 Nodes (11): DialogueSummary, TestUsageServiceEmptySummaryAndErrors(), TestUsageServiceGetDialogueUsage(), costSummaryDTO(), NewUsageService(), toDialogueUsageDTO(), toOverallUsageDTO(), usageTokenStats() (+3 more)
 
-### Community 154 - "DecisionDescriptor"
-Cohesion: 0.29
-Nodes (7): DecisionDescriptor(), floatPtr(), ValidateDecisionProfile(), TestDecisionDescriptor(), testProfile(), TestValidateDecisionProfile(), newDecisionRegistry()
-
-### Community 155 - "usageAdapter"
-Cohesion: 0.17
-Nodes (11): usageAdapter, Kind, Outcome, UsageKind, clonePricing(), usageKindFromConversation(), usageOutcomeFromConversation(), usageOutcomeFromVoice() (+3 more)
-
-### Community 156 - "eventRecordingStore"
-Cohesion: 0.40
-Nodes (3): eventRecordingStore, AssistantReplyFailed, resetFailedEvents()
+### Community 155 - ".RecordUsage"
+Cohesion: 0.24
+Nodes (5): Outcome, UsageKind, clonePricing(), usageKindFromConversation(), usageOutcomeFromConversation()
 
 ### Community 158 - "Record"
-Cohesion: 0.22
-Nodes (8): fromUsageRecordRow(), toUsageInsertRow(), fakeRepo, recordingUsageRepo, Record, ValidateRecord(), usageInsertRow, usageRecordRow
+Cohesion: 0.13
+Nodes (15): fromUsageRecordRow(), toUsageInsertRow(), fakeRepo, recordingUsageRepo, CostBreakdown, MessageCost, Record, allocateCostBreakdown() (+7 more)
 
 ### Community 160 - "domain/usage_test.go"
-Cohesion: 0.34
+Cohesion: 0.27
 Nodes (13): estimateCost(), NewRecord(), roundedMicros(), baseRecord(), floatPtr(), int64Ptr(), TestMessageCosts(), TestMessageCostsRoundingKeepsComponentsSummingToTotal() (+5 more)
 
 ### Community 164 - "DialogueEvent"
-Cohesion: 0.12
-Nodes (10): controlledReplyStream, countingDialogueStream, replyOrErr, sequenceReplyStream, dialogueStream, e2eDialogueStream, mapDialogueEventKind(), TestMapDialogueEventKind() (+2 more)
+Cohesion: 0.17
+Nodes (6): controlledReplyStream, countingDialogueStream, replyOrErr, sequenceReplyStream, e2eDialogueStream, DialogueEvent
 
 ### Community 168 - "usage-boundaries"
 Cohesion: 0.67
@@ -833,24 +792,24 @@ Cohesion: 0.67
 Nodes (3): voice-boundaries, deny, files
 
 ## Knowledge Gaps
-- **3 isolated node(s):** `CGO_ENABLED`, `github.com/lynvael/Lily`, `ADR-0006`
-  These have ≤1 connection - possible missing edges. (Counts symbols only; 519 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **16 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **3 isolated node(s):** `ADR-0006`, `CGO_ENABLED`, `github.com/lynvael/Lily`
+  These have ≤1 connection - possible missing edges. (Counts symbols only; 521 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **19 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Service` connect `Service` to `ProfileID`, `Profile`, `VoiceBackend`, `go_pkg_fmt`, `go_pkg_context`, `time.Time`, `fakePlaybackStream`, `Resample`, `time.Duration`, `arbiter.go`, `sync.Once`, `ReferenceRing`, `frameQueue`, `eventBuffer`, `context.CancelFunc`, `TestPhraseQueueBackpressure`, `sync.Mutex`, `capturePipeline`, `gatedSink`, `context.Context`?**
-  _High betweenness centrality (0.022) - this node is a cross-community bridge._
-- **What connects `CGO_ENABLED`, `github.com/lynvael/Lily`, `ADR-0006` to the rest of the system?**
+- **Why does `Service` connect `Service` to `turnState`, `ProfileID`, `context.Context`, `EngineType`, `VoiceBackend`, `go_pkg_context`, `time.Time`, `fakePlaybackStream`, `time.Duration`, `SynthesizeRequest`, `ReferenceRing`, `AudioDevices`, `frameQueue`, `eventBuffer`, `context.CancelFunc`, `capturePipeline`, `sync.Mutex`, `gatedSink`, `fakeArbiter`?**
+  _High betweenness centrality (0.026) - this node is a cross-community bridge._
+- **What connects `ADR-0006`, `CGO_ENABLED`, `github.com/lynvael/Lily` to the rest of the system?**
   _3 weakly-connected nodes found - possible missing edges._
 - **Should `SettingsScreen.tsx` be split into smaller, more focused modules?**
-  _Cohesion score 0.03817016317016317 - nodes in this community are weakly interconnected._
-- **Why does `eventBuffer` connect `eventBuffer` to `Service`, `go_pkg_context`, `time.Duration`, `EventSink`, `context.CancelFunc`, `sync.Mutex`?**
-  _High betweenness centrality (0.011) - this node is a cross-community bridge._
-- **Should `registry_test.go` be split into smaller, more focused modules?**
-  _Cohesion score 0.09235209235209235 - nodes in this community are weakly interconnected._
-- **Why does `ConversationID` connect `ConversationID` to `registry_test.go`, `conversation/app/service_test.go`, `ConversationID`, `NewConversationID`, `usage_repository_test.go`, `newTestDB`, `ReplyStats`, `Service`, `ReplyEvent`, `settings/app/service_test.go`, `usageAdapter`, `eventRecordingStore`?**
-  _High betweenness centrality (0.011) - this node is a cross-community bridge._
+  _Cohesion score 0.03451676528599606 - nodes in this community are weakly interconnected._
+- **Why does `fakePreferences` connect `fakePreferences` to `testEnv`, `context.Context`, `go_pkg_context`, `fakeEchoCanceller`, `sync.Mutex`, `fakeArbiter`?**
+  _High betweenness centrality (0.019) - this node is a cross-community bridge._
+- **Should `encoding/json.RawMessage` be split into smaller, more focused modules?**
+  _Cohesion score 0.06968641114982578 - nodes in this community are weakly interconnected._
+- **Why does `EchoCanceller` connect `VoiceActivityDetector` to `go_pkg_context`, `speexdsp/config.go`, `fakeEchoCanceller`, `capturePipeline`?**
+  _High betweenness centrality (0.014) - this node is a cross-community bridge._
 - **Should `ConversationID` be split into smaller, more focused modules?**
-  _Cohesion score 0.06359189378057302 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.07575757575757576 - nodes in this community are weakly interconnected._
