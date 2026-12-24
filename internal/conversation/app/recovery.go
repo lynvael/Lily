@@ -44,9 +44,8 @@ func (s *Service) RecoverInterruptedGenerations(ctx context.Context) error {
 }
 
 func (s *Service) recoverConversation(ctx context.Context, id domain.ConversationID) error {
-	lock := s.convLock(id)
-	lock.Lock()
-	defer lock.Unlock()
+	lock := s.lockConversation(id)
+	defer s.unlockConversation(id, lock)
 
 	conv, err := s.store.Get(ctx, id)
 	if err != nil {

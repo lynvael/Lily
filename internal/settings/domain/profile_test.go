@@ -260,6 +260,57 @@ func TestValidateEngineProfile(t *testing.T) {
 	}
 }
 
+func TestProfileCatalogClone(t *testing.T) {
+	catalog := settingsdomain.NewProfileCatalog()
+	_, err := catalog.Add(engines.Profile{
+		ID:       "openai-main",
+		Engine:   "openai",
+		Type:     engines.EngineLLM,
+		Endpoint: "https://old.example/v1",
+		Params:   json.RawMessage(`{"temperature":0.5}`),
+	})
+	require.NoError(t, err)
+	_, err = catalog.Add(engines.Profile{
+		ID:       "openai-stt",
+		Engine:   "openai",
+		Type:     engines.EngineSTT,
+		Endpoint: "https://stt.example/v1",
+	})
+	require.NoError(t, err)
+
+	clone := catalog.Clone()
+	require.Equal(t, catalog.Profiles(), clone.Profiles())
+
+	_, err = catalog.Update(engines.Profile{
+		ID:       "openai-main",
+		Engine:   "openai",
+		Type:     engines.EngineLLM,
+		Endpoint: "https://new.example/v1",
+		Params:   json.RawMessage(`{"temperature":0.9}`),
+	})
+	require.NoError(t, err)
+	clonedMain, ok := clone.Get(engines.EngineLLM, "openai-main")
+	require.True(t, ok)
+	require.Equal(t, "https://old.example/v1", clonedMain.Endpoint)
+	require.JSONEq(t, `{"temperature":0.5}`, string(clonedMain.Params))
+
+	_, err = clone.Delete(engines.EngineSTT, "openai-stt")
+	require.NoError(t, err)
+	_, ok = catalog.Get(engines.EngineSTT, "openai-stt")
+	require.True(t, ok)
+
+	_, err = clone.Add(engines.Profile{ID: "extra", Engine: "openai", Type: engines.EngineLLM})
+	require.NoError(t, err)
+	_, ok = catalog.Get(engines.EngineLLM, "extra")
+	require.False(t, ok)
+
+	var zero settingsdomain.ProfileCatalog
+	clonedZero := zero.Clone()
+	_, err = clonedZero.Add(engines.Profile{ID: "fresh", Engine: "openai", Type: engines.EngineLLM})
+	require.NoError(t, err)
+	require.Empty(t, zero.Profiles())
+}
+
 func TestProfileCatalog(t *testing.T) {
 	sttProfile := engines.Profile{
 		ID:       "openai-stt",

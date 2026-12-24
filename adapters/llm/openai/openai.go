@@ -7,16 +7,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/engines"
+	"github.com/lynvael/Lily/internal/platform/httpx"
 )
 
 // EngineID is the registration id of this adapter.
@@ -54,20 +53,19 @@ func WithTimeout(d time.Duration) Option {
 
 // OpenAI is a ChatModel over an OpenAI-compatible endpoint.
 type OpenAI struct {
-	cfg       Config
-	client    *http.Client
-	logger    *slog.Logger
-	closeOnce sync.Once
+	cfg    Config
+	client *http.Client
+	logger *slog.Logger
 }
 
 var _ ports.ChatModel = (*OpenAI)(nil)
 
 func New(cfg Config, opts ...Option) (*OpenAI, error) {
 	if strings.TrimSpace(cfg.Endpoint) == "" {
-		return nil, fmt.Errorf("openai: empty endpoint")
+		return nil, fmt.Errorf("%w: openai: empty endpoint", ports.ErrInvalidRequest)
 	}
 	if strings.TrimSpace(cfg.Model) == "" {
-		return nil, fmt.Errorf("openai: empty model")
+		return nil, fmt.Errorf("%w: openai: empty model", ports.ErrInvalidRequest)
 	}
 	c := config{
 		httpClient: &http.Client{},
@@ -76,23 +74,8 @@ func New(cfg Config, opts ...Option) (*OpenAI, error) {
 	for _, opt := range opts {
 		opt(&c)
 	}
-	if c.httpClient == nil {
-		c.httpClient = &http.Client{}
-	}
-	c.httpClient = withTimeout(c.httpClient, c.timeout)
+	c.httpClient = httpx.ClientWithTimeout(c.httpClient, c.timeout)
 	return &OpenAI{cfg: cfg, client: c.httpClient, logger: c.logger}, nil
-}
-
-// withTimeout returns a copy of client with Timeout set, preserving its
-// Transport, CheckRedirect, Jar and other fields without mutating the caller's
-// client.
-func withTimeout(client *http.Client, timeout time.Duration) *http.Client {
-	if timeout <= 0 {
-		return client
-	}
-	clone := *client
-	clone.Timeout = timeout
-	return &clone
 }
 
 // Stream opens a chat completion request and returns an SSE-backed stream.
@@ -115,20 +98,16 @@ func (o *OpenAI) Stream(ctx context.Context, req ports.ChatRequest) (ports.ChatS
 
 	resp, err := o.client.Do(httpReq)
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, fmt.Errorf("openai: stream: %w", ctxErr)
-		}
-		return nil, fmt.Errorf("openai: stream: %w: %w", ports.ErrProviderUnavailable, err)
+		return nil, httpx.RequestError("openai: stream", ctx, ports.ErrProviderUnavailable, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, mapStatusError(resp)
+		return nil, mapStatusError(resp, o.cfg.Secret)
 	}
 	return newSSEStream(resp), nil
 }
 
 // Close is idempotent; the HTTP client holds no long-lived resources.
 func (o *OpenAI) Close() error {
-	o.closeOnce.Do(func() {})
 	return nil
 }
 
@@ -154,27 +133,13 @@ func NewChatModel(ctx context.Context, cfg engines.BuildConfig) (ports.ChatModel
 			Model:    cfg.Profile.Model,
 			Secret:   cfg.Secret,
 		},
-		WithHTTPClient(orDefault(cfg.HTTPClient)),
-		WithLogger(orDefaultLogger(cfg.Logger)),
+		WithHTTPClient(httpx.OrDefaultClient(cfg.HTTPClient)),
+		WithLogger(httpx.OrDefaultLogger(cfg.Logger)),
 	)
 	if err != nil {
 		return nil, err
 	}
 	return model, nil
-}
-
-func orDefault(client *http.Client) *http.Client {
-	if client == nil {
-		return &http.Client{}
-	}
-	return client
-}
-
-func orDefaultLogger(logger *slog.Logger) *slog.Logger {
-	if logger == nil {
-		return slog.Default()
-	}
-	return logger
 }
 
 type messageDTO struct {
@@ -298,11 +263,8 @@ func toToolDTO(tool ports.ToolDefinition) toolDTO {
 	}
 }
 
-func mapStatusError(resp *http.Response) error {
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	_ = resp.Body.Close()
-
-	snippet := strings.TrimSpace(string(body))
+func mapStatusError(resp *http.Response, secret string) error {
+	snippet := httpx.ErrorSnippet(resp, secret)
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return fmt.Errorf("%w: status %d: %s", ports.ErrProviderUnauthorized, resp.StatusCode, snippet)

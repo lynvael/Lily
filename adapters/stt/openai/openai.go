@@ -17,6 +17,7 @@ import (
 
 	"github.com/lynvael/Lily/internal/audio"
 	"github.com/lynvael/Lily/internal/engines"
+	"github.com/lynvael/Lily/internal/platform/httpx"
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
@@ -28,7 +29,6 @@ const (
 	responseFormat     = "json"
 	audioFilename      = "audio.wav"
 	maxResponseBytes   = 1 << 20
-	maxErrorSnippet    = 4096
 )
 
 // Config carries profile-derived settings for one STT instance.
@@ -89,23 +89,8 @@ func New(cfg Config, opts ...Option) (*Transcriber, error) {
 	for _, opt := range opts {
 		opt(&c)
 	}
-	if c.httpClient == nil {
-		c.httpClient = &http.Client{}
-	}
-	c.httpClient = withTimeout(c.httpClient, c.timeout)
+	c.httpClient = httpx.ClientWithTimeout(c.httpClient, c.timeout)
 	return &Transcriber{cfg: cfg, client: c.httpClient, logger: c.logger}, nil
-}
-
-// withTimeout returns a copy of client with Timeout set, preserving its
-// Transport, CheckRedirect, Jar and other fields without mutating the caller's
-// client.
-func withTimeout(client *http.Client, timeout time.Duration) *http.Client {
-	if timeout <= 0 {
-		return client
-	}
-	clone := *client
-	clone.Timeout = timeout
-	return &clone
 }
 
 // Transcribe posts the audio segment as a 16 kHz mono WAV multipart file.
@@ -140,16 +125,23 @@ func (t *Transcriber) Transcribe(ctx context.Context, req ports.TranscribeReques
 
 	resp, err := t.client.Do(httpReq)
 	if err != nil {
-		return ports.Transcript{}, requestError("openai stt: transcribe", ctx, err)
+		return ports.Transcript{}, httpx.RequestError("openai stt: transcribe", ctx, ports.ErrProviderUnavailable, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return ports.Transcript{}, mapStatusError(resp)
+		return ports.Transcript{}, mapStatusError(resp, t.cfg.Secret)
 	}
 	defer resp.Body.Close()
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return ports.Transcript{}, requestError("openai stt: read response", ctx, err)
+		return ports.Transcript{}, httpx.RequestError("openai stt: read response", ctx, ports.ErrProviderUnavailable, err)
+	}
+	if len(data) > maxResponseBytes {
+		return ports.Transcript{}, fmt.Errorf(
+			"%w: openai stt: response exceeds %d bytes",
+			ports.ErrProviderUnavailable,
+			maxResponseBytes,
+		)
 	}
 	var dto transcriptionDTO
 	if err := json.Unmarshal(data, &dto); err != nil {
@@ -194,8 +186,8 @@ func NewTranscriber(_ context.Context, cfg engines.BuildConfig) (ports.Transcrib
 			Secret:   cfg.Secret,
 			Params:   params,
 		},
-		WithHTTPClient(orDefault(cfg.HTTPClient)),
-		WithLogger(orDefaultLogger(cfg.Logger)),
+		WithHTTPClient(httpx.OrDefaultClient(cfg.HTTPClient)),
+		WithLogger(httpx.OrDefaultLogger(cfg.Logger)),
 	)
 	if err != nil {
 		return nil, err
@@ -283,18 +275,8 @@ func parseParams(raw json.RawMessage) (Params, error) {
 	return params, nil
 }
 
-func requestError(op string, ctx context.Context, err error) error {
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return fmt.Errorf("%s: %w", op, ctxErr)
-	}
-	return fmt.Errorf("%s: %w: %w", op, ports.ErrProviderUnavailable, err)
-}
-
-func mapStatusError(resp *http.Response) error {
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorSnippet))
-	_ = resp.Body.Close()
-	snippet := strings.TrimSpace(string(body))
-
+func mapStatusError(resp *http.Response, secret string) error {
+	snippet := httpx.ErrorSnippet(resp, secret)
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return fmt.Errorf("%w: status %d: %s", ports.ErrProviderUnauthorized, resp.StatusCode, snippet)
@@ -305,18 +287,4 @@ func mapStatusError(resp *http.Response) error {
 	default:
 		return fmt.Errorf("%w: status %d: %s", ports.ErrInvalidRequest, resp.StatusCode, snippet)
 	}
-}
-
-func orDefault(client *http.Client) *http.Client {
-	if client == nil {
-		return &http.Client{}
-	}
-	return client
-}
-
-func orDefaultLogger(logger *slog.Logger) *slog.Logger {
-	if logger == nil {
-		return slog.Default()
-	}
-	return logger
 }

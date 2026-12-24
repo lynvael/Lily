@@ -78,7 +78,7 @@ func (s *Service) fallbackYield(transcriptText string) {
 	}
 	s.discardDomainEvents()
 	s.emitState("")
-	s.emitInterruption(domain.InterruptionYield, transcriptText, "", "", "")
+	s.emitInterruption(domain.InterruptionYield, transcriptText)
 	s.flushPendingAndSend([]string{transcriptText}, "")
 }
 
@@ -95,7 +95,7 @@ func (s *Service) completeArbiter(attempt *captureAttempt, result ports.ArbiterR
 	if err != nil {
 		s.logger.Warn("voice: arbiter failed, yielding", "error", err)
 	}
-	s.emitInterruption(decision, attempt.transcript, "", "", "")
+	s.emitInterruption(decision, attempt.transcript)
 	if dErr := s.session.InterruptionDecided(decision, s.clock()); dErr != nil {
 		s.logger.Warn("voice: interruption decided", "error", dErr)
 		return

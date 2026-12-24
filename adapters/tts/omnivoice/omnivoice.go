@@ -22,6 +22,7 @@ import (
 
 	"github.com/lynvael/Lily/internal/audio"
 	"github.com/lynvael/Lily/internal/engines"
+	"github.com/lynvael/Lily/internal/platform/httpx"
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
@@ -31,7 +32,6 @@ const EngineID = engines.EngineID("omnivoice")
 const (
 	defaultInstructions = "mita"
 	defaultLanguage     = "ru"
-	defaultVoice        = "mita"
 	defaultFormat       = "pcm"
 	formatPCM           = "pcm"
 	formatWAV           = "wav"
@@ -40,7 +40,6 @@ const (
 	maxSpeed            = 4.0
 	maxDurationSeconds  = 300
 	maxResponseBytes    = 64 << 20
-	maxErrorSnippet     = 4096
 	streamReadBuffer    = 8 << 10
 )
 
@@ -69,7 +68,6 @@ type Config struct {
 }
 
 // Params are the engine-specific settings from engines.Profile.Params.
-// Pointer fields distinguish "not set" (server default) from explicit values.
 type Params struct {
 	Instructions     string   `json:"instructions,omitempty"`
 	Language         string   `json:"language,omitempty"`
@@ -80,8 +78,8 @@ type Params struct {
 	Steps            *int     `json:"steps,omitempty"` // alias for num_step
 	GuidanceScale    *float64 `json:"guidance_scale,omitempty"`
 	TShift           *float64 `json:"t_shift,omitempty"`
-	Denoise          *bool    `json:"denoise,omitempty"`
-	PreprocessPrompt *bool    `json:"preprocess_prompt,omitempty"`
+	Denoise          bool     `json:"denoise"`
+	PreprocessPrompt bool     `json:"preprocess_prompt"`
 	ChunkDuration    *float64 `json:"chunk_duration,omitempty"`
 	ChunkThreshold   *float64 `json:"chunk_threshold,omitempty"`
 	Speed            *float64 `json:"speed,omitempty"`
@@ -140,23 +138,8 @@ func New(cfg Config, opts ...Option) (*Synthesizer, error) {
 	for _, opt := range opts {
 		opt(&c)
 	}
-	if c.httpClient == nil {
-		c.httpClient = &http.Client{}
-	}
-	c.httpClient = withTimeout(c.httpClient, c.timeout)
+	c.httpClient = httpx.ClientWithTimeout(c.httpClient, c.timeout)
 	return &Synthesizer{cfg: cfg, client: c.httpClient, logger: c.logger}, nil
-}
-
-// withTimeout returns a copy of client with Timeout set, preserving its
-// Transport, CheckRedirect, Jar and other fields without mutating the caller's
-// client.
-func withTimeout(client *http.Client, timeout time.Duration) *http.Client {
-	if timeout <= 0 {
-		return client
-	}
-	clone := *client
-	clone.Timeout = timeout
-	return &clone
 }
 
 // Synthesize requests one-shot synthesis: PCM s16le 24 kHz mono is decoded
@@ -191,16 +174,26 @@ func (s *Synthesizer) Synthesize(ctx context.Context, req ports.SynthesizeReques
 
 	resp, err := s.client.Do(httpReq)
 	if err != nil {
-		return ports.AudioClip{}, requestError("omnivoice: synthesize", ctx, err)
+		return ports.AudioClip{}, httpx.RequestError(
+			"omnivoice: synthesize",
+			ctx,
+			ports.ErrProviderUnavailable,
+			err,
+		)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return ports.AudioClip{}, mapStatusError(resp)
+		return ports.AudioClip{}, mapStatusError(resp, s.cfg.Secret)
 	}
 	defer resp.Body.Close()
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return ports.AudioClip{}, requestError("omnivoice: read response", ctx, err)
+		return ports.AudioClip{}, httpx.RequestError(
+			"omnivoice: read response",
+			ctx,
+			ports.ErrProviderUnavailable,
+			err,
+		)
 	}
 	if len(data) > maxResponseBytes {
 		return ports.AudioClip{}, fmt.Errorf(
@@ -281,10 +274,15 @@ func (s *Synthesizer) synthesizePCMStream(
 	resp, err := s.client.Do(httpReq)
 	if err != nil {
 		cancel()
-		return nil, requestError("omnivoice: synthesize stream", ctx, err)
+		return nil, httpx.RequestError(
+			"omnivoice: synthesize stream",
+			ctx,
+			ports.ErrProviderUnavailable,
+			err,
+		)
 	}
 	if resp.StatusCode != http.StatusOK {
-		statusErr := mapStatusError(resp)
+		statusErr := mapStatusError(resp, s.cfg.Secret)
 		cancel()
 		return nil, statusErr
 	}
@@ -327,8 +325,8 @@ func NewSynthesizer(_ context.Context, cfg engines.BuildConfig) (ports.Synthesiz
 			Secret:   cfg.Secret,
 			Params:   params,
 		},
-		WithHTTPClient(orDefault(cfg.HTTPClient)),
-		WithLogger(orDefaultLogger(cfg.Logger)),
+		WithHTTPClient(httpx.OrDefaultClient(cfg.HTTPClient)),
+		WithLogger(httpx.OrDefaultLogger(cfg.Logger)),
 	)
 	if err != nil {
 		return nil, err
@@ -348,8 +346,8 @@ type speechRequest struct {
 	NumStep          *int     `json:"num_step,omitempty"`
 	GuidanceScale    *float64 `json:"guidance_scale,omitempty"`
 	TShift           *float64 `json:"t_shift,omitempty"`
-	Denoise          *bool    `json:"denoise,omitempty"`
-	PreprocessPrompt *bool    `json:"preprocess_prompt,omitempty"`
+	Denoise          bool     `json:"denoise"`
+	PreprocessPrompt bool     `json:"preprocess_prompt"`
 	ChunkDuration    *float64 `json:"chunk_duration,omitempty"`
 	ChunkThreshold   *float64 `json:"chunk_threshold,omitempty"`
 }
@@ -627,9 +625,6 @@ func normalizeParams(params Params) (Params, error) {
 	params.ResponseFormat = format
 
 	params.Voice = strings.TrimSpace(params.Voice)
-	if params.Voice == "" {
-		params.Voice = defaultVoice
-	}
 
 	if params.NumStep == nil && params.Steps != nil {
 		params.NumStep = params.Steps
@@ -666,18 +661,8 @@ func normalizeParams(params Params) (Params, error) {
 	return params, nil
 }
 
-func requestError(op string, ctx context.Context, err error) error {
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return fmt.Errorf("%s: %w", op, ctxErr)
-	}
-	return fmt.Errorf("%s: %w: %w", op, ports.ErrProviderUnavailable, err)
-}
-
-func mapStatusError(resp *http.Response) error {
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorSnippet))
-	_ = resp.Body.Close()
-	snippet := strings.TrimSpace(string(body))
-
+func mapStatusError(resp *http.Response, secret string) error {
+	snippet := httpx.ErrorSnippet(resp, secret)
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return fmt.Errorf("%w: status %d: %s", ports.ErrProviderUnauthorized, resp.StatusCode, snippet)
@@ -688,18 +673,4 @@ func mapStatusError(resp *http.Response) error {
 	default:
 		return fmt.Errorf("%w: status %d: %s", ports.ErrInvalidRequest, resp.StatusCode, snippet)
 	}
-}
-
-func orDefault(client *http.Client) *http.Client {
-	if client == nil {
-		return &http.Client{}
-	}
-	return client
-}
-
-func orDefaultLogger(logger *slog.Logger) *slog.Logger {
-	if logger == nil {
-		return slog.Default()
-	}
-	return logger
 }

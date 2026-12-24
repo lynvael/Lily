@@ -13,6 +13,142 @@ linters:
   default: standard
   enable:
     - gocritic
+    - depguard
+  settings:
+    # Import architecture from docs/architecture/contexts.md ("Import rules").
+    # Each rule targets files by path glob and denies whole package prefixes.
+    depguard:
+      rules:
+        domain-purity:
+          files:
+            - "**/internal/*/domain/**"
+          deny:
+            - pkg: github.com/lynvael/Lily/adapters
+              desc: "domain packages must not import adapters (contexts.md rule 1)"
+            - pkg: github.com/lynvael/Lily/internal/platform
+              desc: "domain packages must not import platform (contexts.md rule 1)"
+            - pkg: github.com/lynvael/Lily/internal/ui
+              desc: "domain packages must not import ui (contexts.md rule 1)"
+            - pkg: github.com/wailsapp
+              desc: "domain packages must not import Wails (contexts.md rule 1)"
+            - pkg: net/http
+              desc: "domain packages must not import net/http (contexts.md rule 1)"
+            - pkg: database/sql
+              desc: "domain packages must not import database/sql (contexts.md rule 1)"
+            - pkg: github.com/jmoiron/sqlx
+              desc: "domain packages must not import sqlx (contexts.md rule 1)"
+            - pkg: modernc.org/sqlite
+              desc: "domain packages must not import sqlite (contexts.md rule 1)"
+        conversation-domain-isolation:
+          files:
+            - "**/internal/conversation/domain/**"
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/voice
+              desc: "core domains must not import the other core context (contexts.md rule 1)"
+            - pkg: github.com/lynvael/Lily/internal/settings
+              desc: "core domains must not import supporting contexts (contexts.md rules 1, 5)"
+        voice-domain-isolation:
+          files:
+            - "**/internal/voice/domain/**"
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/conversation
+              desc: "core domains must not import the other core context (contexts.md rule 1)"
+            - pkg: github.com/lynvael/Lily/internal/settings
+              desc: "core domains must not import supporting contexts (contexts.md rules 1, 5)"
+        settings-domain-isolation:
+          files:
+            - "**/internal/settings/domain/**"
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/voice
+              desc: "settings/domain must not import voice (contexts.md rule 5)"
+            - pkg: github.com/lynvael/Lily/internal/conversation/app
+              desc: "settings/domain may use conversation/domain only (contexts.md rule 5)"
+            - pkg: github.com/lynvael/Lily/internal/conversation/ports
+              desc: "settings/domain may use conversation/domain only (contexts.md rule 5)"
+        voice-boundaries:
+          files:
+            - "**/internal/voice/**"
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/conversation
+              desc: "voice must not import conversation; use voice/ports.Dialogue (contexts.md rules 4, 6)"
+            - pkg: github.com/lynvael/Lily/internal/settings
+              desc: "voice must not import settings; use voice ports (contexts.md rule 5)"
+            - pkg: github.com/lynvael/Lily/adapters
+              desc: "voice must not import adapters (contexts.md rule 2)"
+            - pkg: github.com/lynvael/Lily/internal/platform
+              desc: "voice must not import platform; use ports (contexts.md rule 2)"
+            - pkg: github.com/lynvael/Lily/internal/ui
+              desc: "voice must not import ui (contexts.md rule 2)"
+        conversation-boundaries:
+          files:
+            - "**/internal/conversation/**"
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/voice
+              desc: "conversation must not import voice (contexts.md rules 5, 6)"
+            - pkg: github.com/lynvael/Lily/internal/settings
+              desc: "conversation must not import settings; use conversation/ports.ProfileProvider (contexts.md rule 5)"
+            - pkg: github.com/lynvael/Lily/adapters
+              desc: "conversation must not import adapters (contexts.md rule 2)"
+            - pkg: github.com/lynvael/Lily/internal/platform
+              desc: "conversation must not import platform; use ports (contexts.md rule 2)"
+            - pkg: github.com/lynvael/Lily/internal/ui
+              desc: "conversation must not import ui (contexts.md rule 2)"
+        settings-app-boundaries:
+          files:
+            - "**/internal/settings/app/**"
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/voice
+              desc: "settings/app must not import voice (contexts.md rule 5)"
+            - pkg: github.com/lynvael/Lily/internal/conversation/app
+              desc: "settings/app may use conversation/domain, not conversation/app (contexts.md rule 4)"
+            - pkg: github.com/lynvael/Lily/internal/conversation/ports
+              desc: "settings/app may use conversation/domain, not conversation/ports (contexts.md rule 4)"
+            - pkg: github.com/lynvael/Lily/adapters
+              desc: "settings/app must not import adapters (contexts.md rule 2)"
+            - pkg: github.com/lynvael/Lily/internal/platform
+              desc: "settings/app must not import platform; use settings/ports (contexts.md rule 2)"
+            - pkg: github.com/lynvael/Lily/internal/ui
+              desc: "settings/app must not import ui (contexts.md rule 2)"
+        adapters-boundaries:
+          files:
+            - "**/adapters/**"
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/ui
+              desc: "adapters must not import ui (contexts.md rules 8, 9)"
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "only bootstrap wires adapters; adapters must not import bootstrap (contexts.md rule 8)"
+        engines-purity:
+          files:
+            - "**/internal/engines/**"
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/conversation
+              desc: "engines must not import contexts (contexts.md rule 7)"
+            - pkg: github.com/lynvael/Lily/internal/voice
+              desc: "engines must not import contexts (contexts.md rule 7)"
+            - pkg: github.com/lynvael/Lily/internal/settings
+              desc: "engines must not import contexts (contexts.md rule 7)"
+            - pkg: github.com/lynvael/Lily/internal/platform
+              desc: "engines must not import platform (contexts.md rule 7)"
+            - pkg: github.com/lynvael/Lily/internal/ui
+              desc: "engines must not import ui (contexts.md rule 7)"
+            - pkg: github.com/lynvael/Lily/adapters
+              desc: "engines must not import adapters (contexts.md rule 7)"
+        platform-purity:
+          files:
+            - "**/internal/platform/**"
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/engines
+              desc: "platform must not depend on engines; bootstrap wires the resolver (contexts.md rules 3, 7)"
+            - pkg: github.com/lynvael/Lily/internal/conversation
+              desc: "platform must not import contexts (contexts.md rule 1: platform is generic)"
+            - pkg: github.com/lynvael/Lily/internal/voice
+              desc: "platform must not import contexts (contexts.md rule 1: platform is generic)"
+            - pkg: github.com/lynvael/Lily/internal/settings
+              desc: "platform must not import contexts (contexts.md rule 1: platform is generic)"
+            - pkg: github.com/lynvael/Lily/internal/ui
+              desc: "platform must not import ui (contexts.md rule 1: platform is generic)"
+            - pkg: github.com/lynvael/Lily/adapters
+              desc: "platform must not import adapters (contexts.md rule 1: platform is generic)"
   exclusions:
     generated: lax
     presets:

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"sync"
 
+	aecspeexdsp "github.com/lynvael/Lily/adapters/aec/speexdsp"
 	arbiterdecision "github.com/lynvael/Lily/adapters/arbiter/decision"
 	"github.com/lynvael/Lily/adapters/audio/malgo"
 	"github.com/lynvael/Lily/adapters/vad/sileroonnx"
@@ -65,6 +66,7 @@ func newVoiceBackend(ctx context.Context, deps voiceDependencies) (ui.VoiceBacke
 		VAD:           vadFactory,
 		AudioInput:    audio,
 		AudioOutput:   audio,
+		Echo:          aecspeexdsp.NewFactory(),
 		Spool:         deps.spool,
 	}, opts...)
 	if err != nil {

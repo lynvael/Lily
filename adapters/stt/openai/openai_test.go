@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/lynvael/Lily/adapters/stt/openai"
 	"github.com/lynvael/Lily/internal/audio"
 	"github.com/lynvael/Lily/internal/engines"
+	"github.com/lynvael/Lily/internal/platform/httpx"
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
@@ -328,6 +330,47 @@ func TestTranscribeStatusErrors(t *testing.T) {
 	}
 }
 
+func TestTranscribeStatusErrorRedactsSecretAndCapsSnippet(t *testing.T) {
+	t.Parallel()
+
+	const secret = "sk-stt-secret"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(
+			w,
+			"rejected auth="+r.Header.Get("Authorization")+" "+strings.Repeat("x", 5000),
+		)
+	}))
+	t.Cleanup(server.Close)
+
+	tr, err := openai.New(openai.Config{Endpoint: server.URL, Model: "whisper-1", Secret: secret})
+	require.NoError(t, err)
+
+	_, err = tr.Transcribe(context.Background(), validTranscribeRequest())
+	require.ErrorIs(t, err, ports.ErrProviderUnavailable)
+	require.NotContains(t, err.Error(), secret)
+	require.Contains(t, err.Error(), "[redacted]")
+	require.LessOrEqual(t, strings.Count(err.Error(), "x"), httpx.MaxSnippetRunes)
+}
+
+func TestTranscribeResponseTooLarge(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"text":"`)
+		_, _ = io.WriteString(w, strings.Repeat("a", 1<<20))
+		_, _ = io.WriteString(w, `"}`)
+	}))
+	t.Cleanup(server.Close)
+
+	tr, err := openai.New(openai.Config{Endpoint: server.URL, Model: "whisper-1"})
+	require.NoError(t, err)
+
+	_, err = tr.Transcribe(context.Background(), validTranscribeRequest())
+	require.ErrorIs(t, err, ports.ErrProviderUnavailable)
+	require.Contains(t, err.Error(), "response exceeds")
+}
+
 func TestTranscribeInvalidJSON(t *testing.T) {
 	t.Parallel()
 
@@ -454,9 +497,9 @@ func TestFactoryRegistryBuild(t *testing.T) {
 		registry := engines.NewRegistry[ports.Transcriber](engines.EngineSTT)
 		require.NoError(t, registry.Register(openai.STTDescriptor(), openai.NewTranscriber))
 
-		desc, ok := registry.Lookup(openai.EngineID)
-		require.True(t, ok)
-		require.Equal(t, openai.STTDescriptor(), desc)
+		listed := registry.List()
+		require.Len(t, listed, 1)
+		require.Equal(t, openai.STTDescriptor(), listed[0])
 
 		profile := engines.Profile{
 			ID:       "openai-stt",

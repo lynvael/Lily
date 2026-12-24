@@ -89,14 +89,6 @@ func (r *Registry[T]) ValidateProfile(p Profile) error {
 	return nil
 }
 
-// Lookup returns the descriptor registered under id.
-func (r *Registry[T]) Lookup(id EngineID) (Descriptor, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	e, ok := r.items[id]
-	return e.desc, ok
-}
-
 // List returns copies of all descriptors sorted by EngineID.
 func (r *Registry[T]) List() []Descriptor {
 	r.mu.RLock()

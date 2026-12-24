@@ -435,6 +435,14 @@ func TestVoiceSessionTransitionMatrix(t *testing.T) {
 			},
 		},
 		{
+			name: "NoSpeechDetected",
+			run:  func(v *domain.VoiceSession) error { return v.NoSpeechDetected(testNow) },
+			allowed: map[string]outcome{
+				fxTranscribing:        {state: domain.VoiceListening, mic: true, events: []string{"NoSpeechDetected"}},
+				fxBargeInTranscribing: {state: domain.VoiceSpeaking, mic: true, events: []string{"NoSpeechDetected"}},
+			},
+		},
+		{
 			name: "Interrupted",
 			run:  func(v *domain.VoiceSession) error { return v.Interrupted(testNow) },
 			allowed: map[string]outcome{
@@ -774,6 +782,15 @@ func TestVoiceSessionBargeInAbortClearsInterrupting(t *testing.T) {
 			abort:       func(v *domain.VoiceSession) error { return v.TranscriptionFailed(testNow) },
 			abortEvents: []string{"TranscriptionFailed"},
 		},
+		{
+			name: "no speech detected",
+			build: func(t *testing.T) *domain.VoiceSession {
+				t.Helper()
+				return bargeInTranscribingSession(t)
+			},
+			abort:       func(v *domain.VoiceSession) error { return v.NoSpeechDetected(testNow) },
+			abortEvents: []string{"NoSpeechDetected"},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -795,6 +812,65 @@ func TestVoiceSessionBargeInAbortClearsInterrupting(t *testing.T) {
 			require.Equal(t, domain.VoiceThinking, v.State())
 		})
 	}
+}
+
+func TestVoiceSessionNoSpeechDetected(t *testing.T) {
+	tests := []struct {
+		name      string
+		build     func(t *testing.T) *domain.VoiceSession
+		wantState domain.VoiceState
+		wantErr   bool
+	}{
+		{
+			name:      "normal capture returns to listening",
+			build:     transcribingSession,
+			wantState: domain.VoiceListening,
+		},
+		{
+			name:      "barge-in capture returns to speaking",
+			build:     bargeInTranscribingSession,
+			wantState: domain.VoiceSpeaking,
+		},
+		{
+			name:    "invalid from idle",
+			build:   func(t *testing.T) *domain.VoiceSession { t.Helper(); return newSession(t) },
+			wantErr: true,
+		},
+		{
+			name:    "invalid from capturing",
+			build:   capturingSession,
+			wantErr: true,
+		},
+		{
+			name:    "invalid from listening",
+			build:   listeningSession,
+			wantErr: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			v := tc.build(t)
+			v.PullEvents()
+
+			err := v.NoSpeechDetected(testNow)
+			if tc.wantErr {
+				require.ErrorIs(t, err, domain.ErrInvalidStateTransition)
+				require.Equal(t, tc.build(t).State(), v.State())
+				require.Empty(t, v.PullEvents())
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.wantState, v.State())
+			require.Equal(t, []string{"NoSpeechDetected"}, eventNames(v.PullEvents()))
+		})
+	}
+
+	t.Run("invalid transition target in message", func(t *testing.T) {
+		v := listeningSession(t)
+		err := v.NoSpeechDetected(testNow)
+		require.ErrorIs(t, err, domain.ErrInvalidStateTransition)
+		require.Contains(t, err.Error(), "listening -> listening")
+	})
 }
 
 func TestVoiceSessionDisableMicDuringBargeIn(t *testing.T) {

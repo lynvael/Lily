@@ -90,6 +90,19 @@ func NewProfileCatalog() ProfileCatalog {
 	}
 }
 
+// Clone returns a deep copy of the catalog.
+func (c ProfileCatalog) Clone() ProfileCatalog {
+	cloned := NewProfileCatalog()
+	for kind, group := range c.byType {
+		profiles := make(map[engines.ProfileID]engines.Profile, len(group))
+		for id, profile := range group {
+			profiles[id] = cloneProfile(profile)
+		}
+		cloned.byType[kind] = profiles
+	}
+	return cloned
+}
+
 // RestoreProfileCatalog rebuilds and validates a catalog from persisted profiles.
 func RestoreProfileCatalog(profiles []engines.Profile) (ProfileCatalog, error) {
 	catalog := NewProfileCatalog()

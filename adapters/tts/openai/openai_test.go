@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/lynvael/Lily/adapters/tts/openai"
 	"github.com/lynvael/Lily/internal/audio"
 	"github.com/lynvael/Lily/internal/engines"
+	"github.com/lynvael/Lily/internal/platform/httpx"
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
@@ -383,6 +385,54 @@ func TestSynthesizeStatusErrors(t *testing.T) {
 	}
 }
 
+func TestSynthesizeStatusErrorRedactsSecretAndCapsSnippet(t *testing.T) {
+	t.Parallel()
+
+	const secret = "sk-tts-secret"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(
+			w,
+			"rejected auth="+r.Header.Get("Authorization")+" "+strings.Repeat("x", 5000),
+		)
+	}))
+	t.Cleanup(server.Close)
+
+	synth, err := openai.New(openai.Config{Endpoint: server.URL, Model: "tts-1", Secret: secret})
+	require.NoError(t, err)
+
+	_, err = synth.Synthesize(context.Background(), ports.SynthesizeRequest{Text: "Hello"})
+	require.ErrorIs(t, err, ports.ErrProviderUnavailable)
+	require.NotContains(t, err.Error(), secret)
+	require.Contains(t, err.Error(), "[redacted]")
+	require.LessOrEqual(t, strings.Count(err.Error(), "x"), httpx.MaxSnippetRunes)
+}
+
+func TestSynthesizeResponseTooLarge(t *testing.T) {
+	t.Parallel()
+
+	const maxResponseBytes = 64 << 20
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "audio/wav")
+		_, _ = io.CopyN(w, zeroReader{}, maxResponseBytes+1)
+	}))
+	t.Cleanup(server.Close)
+
+	synth, err := openai.New(openai.Config{Endpoint: server.URL, Model: "tts-1"})
+	require.NoError(t, err)
+
+	_, err = synth.Synthesize(context.Background(), ports.SynthesizeRequest{Text: "Hello"})
+	require.ErrorIs(t, err, ports.ErrProviderUnavailable)
+	require.Contains(t, err.Error(), "response exceeds")
+}
+
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
 func TestSynthesizeNetworkError(t *testing.T) {
 	t.Parallel()
 
@@ -495,9 +545,9 @@ func TestFactoryRegistryBuild(t *testing.T) {
 		registry := engines.NewRegistry[ports.Synthesizer](engines.EngineTTS)
 		require.NoError(t, registry.Register(openai.TTSDescriptor(), openai.NewSynthesizer))
 
-		desc, ok := registry.Lookup(openai.EngineID)
-		require.True(t, ok)
-		require.Equal(t, openai.TTSDescriptor(), desc)
+		listed := registry.List()
+		require.Len(t, listed, 1)
+		require.Equal(t, openai.TTSDescriptor(), listed[0])
 
 		profile := engines.Profile{
 			ID:       "openai-tts",

@@ -110,9 +110,6 @@ func (s *VoiceEventSink) VoiceInterruption(event voiceapp.VoiceInterruptionEvent
 		ConversationID: event.ConversationID,
 		Decision:       string(event.Decision),
 		Transcript:     event.Transcript,
-		Emotion:        event.Emotion,
-		Style:          event.Style,
-		Retort:         event.Retort,
 	})
 }
 

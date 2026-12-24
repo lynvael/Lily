@@ -74,9 +74,6 @@ func TestBargeInContinueQueuesPendingTurn(t *testing.T) {
 	ev := interruptions[0]
 	require.Equal(t, domain.InterruptionContinue, ev.Decision)
 	require.Equal(t, "queued phrase", ev.Transcript)
-	require.Empty(t, ev.Emotion)
-	require.Empty(t, ev.Style)
-	require.Empty(t, ev.Retort)
 	require.NotEmpty(t, ev.SessionID)
 	require.Equal(t, string(env.convID), ev.ConversationID)
 
@@ -156,9 +153,6 @@ func TestBargeInRetortFlushesBatchWithRetortPrompt(t *testing.T) {
 	ev := interruptions[0]
 	require.Equal(t, domain.InterruptionRetort, ev.Decision)
 	require.Equal(t, "wait", ev.Transcript)
-	require.Empty(t, ev.Emotion)
-	require.Empty(t, ev.Style)
-	require.Empty(t, ev.Retort)
 
 	env.waitTurnDone(mark, 4, 2)
 
@@ -219,9 +213,6 @@ func TestBargeInWithoutArbiterImmediateYield(t *testing.T) {
 	ev := interruptions[0]
 	require.Equal(t, domain.InterruptionYield, ev.Decision)
 	require.Equal(t, "interrupt", ev.Transcript)
-	require.Empty(t, ev.Emotion)
-	require.Empty(t, ev.Style)
-	require.Empty(t, ev.Retort)
 
 	env.waitTurnDone(mark, 4, 2)
 	states := env.stateNamesAfter(mark)
@@ -240,7 +231,6 @@ func TestBargeInWithoutArbiterImmediateYield(t *testing.T) {
 
 	reqs := env.dialogue.requestSnapshot()
 	require.Len(t, reqs, 2)
-	require.NotContains(t, reqs[1].Directive, "Emotion:")
 	require.Equal(t, 2, len(env.sink.transcriptsSnapshot()))
 }
 
@@ -267,7 +257,7 @@ func TestArbiterFallbacksYield(t *testing.T) {
 		{
 			name: "invalid decision",
 			decide: func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
-				return ports.ArbiterResult{Decision: "dance", Emotion: "x"}, nil
+				return ports.ArbiterResult{Decision: "dance"}, nil
 			},
 		},
 		{
@@ -304,16 +294,12 @@ func TestArbiterFallbacksYield(t *testing.T) {
 			ev := interruptions[0]
 			require.Equal(t, domain.InterruptionYield, ev.Decision)
 			require.Equal(t, "next", ev.Transcript)
-			require.Empty(t, ev.Emotion)
-			require.Empty(t, ev.Style)
-			require.Empty(t, ev.Retort)
 
 			env.waitTurnDone(mark, 4, 2)
 			states := env.stateNamesAfter(mark)
 			require.True(t, containsState(states, domain.VoiceArbitrating), states)
 			reqs := env.dialogue.requestSnapshot()
 			require.Len(t, reqs, 2)
-			require.NotContains(t, reqs[1].Directive, "Emotion:")
 		})
 	}
 }

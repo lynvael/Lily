@@ -186,6 +186,43 @@ func TestBargeInTranscriptionFailedKeepsReply(t *testing.T) {
 	require.True(t, containsState(states, domain.VoiceSpeaking), states)
 }
 
+func TestBargeInNoSpeechKeepsReply(t *testing.T) {
+	env := newTestEnv(t)
+	env.prefs.setBargeIn(true)
+	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "   ").fn)
+	release := make(chan struct{})
+	env.start(WithArbiter(env.arbiter))
+	startSpeakingTurn(t, env, release, "First.")
+	mark := env.stateMark()
+	env.feedSegment(8)
+	env.waitStateAfter(mark, domain.VoiceTranscribing, "")
+	env.waitFor("speaking after no speech", func() bool {
+		ev, ok := env.sink.lastState()
+		return ok && ev.State == domain.VoiceSpeaking && ev.Error == ""
+	})
+	require.Empty(t, env.sink.interruptionsSnapshot())
+	require.Len(t, env.dialogue.requestSnapshot(), 1)
+	require.Equal(t, 2, env.sttFactory.closeCount())
+	for _, ev := range env.statesAfter(mark) {
+		require.Equal(t, "", ev.Error)
+	}
+
+	close(release)
+	env.waitFor("reply finished", func() bool {
+		ev, ok := env.sink.lastState()
+		return ok && ev.State == domain.VoiceListening && ev.Error == "" && len(env.sink.transcriptsSnapshot()) == 1
+	})
+	messages := env.messages(env.convID)
+	require.Len(t, messages, 2)
+	require.Equal(t, statusCompleted, messages[1].Status)
+	require.Len(t, env.dialogue.requestSnapshot(), 1)
+	require.Empty(t, env.sink.interruptionsSnapshot())
+	states := env.stateNamesAfter(mark)
+	require.True(t, containsState(states, domain.VoiceCapturing), states)
+	require.True(t, containsState(states, domain.VoiceTranscribing), states)
+	require.True(t, containsState(states, domain.VoiceSpeaking), states)
+}
+
 func TestBargeInFalseDropsFramesDuringSpeaking(t *testing.T) {
 	env := newTestEnv(t)
 	release := make(chan struct{})

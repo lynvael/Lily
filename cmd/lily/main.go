@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"os"
 	"os/signal"
@@ -17,7 +18,7 @@ func main() {
 
 	err := bootstrap.Run(ctx)
 	stop()
-	if err != nil {
+	if err != nil && !errors.Is(err, context.Canceled) {
 		log.Printf("lily: %v", err)
 		os.Exit(1)
 	}

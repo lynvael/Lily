@@ -77,16 +77,29 @@ func (f *fakeEngineCatalog) ValidateProfile(context.Context, engines.Profile) er
 }
 
 type fakeSecretStore struct {
-	err error
+	err              error
+	keyringAvailable bool
 }
 
 func (f *fakeSecretStore) Status(context.Context, string) (settingsports.SecretStatus, error) {
 	return settingsports.SecretStatus{Source: settingsports.SecretSourceNone}, f.err
 }
 
+func (f *fakeSecretStore) KeyringAvailable(context.Context) bool { return f.keyringAvailable }
+
 func (f *fakeSecretStore) Set(context.Context, string, string) error { return f.err }
 
 func (f *fakeSecretStore) Delete(context.Context, string) error { return f.err }
+
+type reachableKeyring struct{}
+
+func (reachableKeyring) Get(context.Context, string) (string, error) {
+	return "", secrets.ErrNotFound
+}
+
+func (reachableKeyring) Set(context.Context, string, string) error { return nil }
+
+func (reachableKeyring) Delete(context.Context, string) error { return nil }
 
 func baseBootstrapCatalog(t *testing.T) settingsdomain.ProfileCatalog {
 	t.Helper()
@@ -582,11 +595,18 @@ func TestSecretStoreAdapter(t *testing.T) {
 	err = adapter.Delete(ctx, "KEY")
 	require.ErrorIs(t, err, settingsports.ErrSecretStoreUnavailable)
 
+	require.False(t, adapter.KeyringAvailable(ctx))
+
 	nilAdapter := &secretStoreAdapter{}
 	_, err = nilAdapter.Status(ctx, "KEY")
 	require.ErrorIs(t, err, settingsports.ErrSecretStoreUnavailable)
 	require.ErrorIs(t, nilAdapter.Set(ctx, "KEY", "value"), settingsports.ErrSecretStoreUnavailable)
 	require.ErrorIs(t, nilAdapter.Delete(ctx, "KEY"), settingsports.ErrSecretStoreUnavailable)
+	require.False(t, nilAdapter.KeyringAvailable(ctx))
+
+	reachableStore, err := secrets.NewStore("", reachableKeyring{}, nil)
+	require.NoError(t, err)
+	require.True(t, (&secretStoreAdapter{store: reachableStore}).KeyringAvailable(ctx))
 
 	var resolver engines.SecretResolver = &engineSecretResolver{store: store}
 	value, err := resolver.Resolve(ctx, "KEY")

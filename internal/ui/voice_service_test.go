@@ -271,23 +271,17 @@ func TestVoiceEventSinkEvents(t *testing.T) {
 				require.True(t, ok)
 				require.Equal(t, "yield", payload.Decision)
 				require.Equal(t, "stop", payload.Transcript)
-				require.Empty(t, payload.Emotion)
-				require.Empty(t, payload.Style)
-				require.Empty(t, payload.Retort)
 			},
 			json: `{"sessionId":"vs_1","conversationId":"conv_1","decision":"yield","transcript":"stop"}`,
 		},
 		{
-			name: "voice interruption retort with fields",
+			name: "voice interruption retort",
 			emit: func(sink *ui.VoiceEventSink) {
 				sink.VoiceInterruption(voiceapp.VoiceInterruptionEvent{
 					SessionID:      "vs_1",
 					ConversationID: "conv_1",
 					Decision:       domain.InterruptionRetort,
 					Transcript:     "tease",
-					Emotion:        "amused",
-					Style:          "dry",
-					Retort:         "Very funny.",
 				})
 			},
 			event: ui.EventVoiceInterruption,
@@ -295,11 +289,9 @@ func TestVoiceEventSinkEvents(t *testing.T) {
 				payload, ok := data.(ui.VoiceInterruptionPayload)
 				require.True(t, ok)
 				require.Equal(t, "retort", payload.Decision)
-				require.Equal(t, "amused", payload.Emotion)
-				require.Equal(t, "dry", payload.Style)
-				require.Equal(t, "Very funny.", payload.Retort)
+				require.Equal(t, "tease", payload.Transcript)
 			},
-			json: `{"sessionId":"vs_1","conversationId":"conv_1","decision":"retort","transcript":"tease","emotion":"amused","style":"dry","retort":"Very funny."}`,
+			json: `{"sessionId":"vs_1","conversationId":"conv_1","decision":"retort","transcript":"tease"}`,
 		},
 		{
 			name: "voice reply delta",

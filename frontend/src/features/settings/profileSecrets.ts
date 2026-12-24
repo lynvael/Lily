@@ -32,9 +32,14 @@ export function resolveSecretStatus(
 ): SecretStatus {
   const trimmed = ref.trim();
   const profiles = snapshot?.profiles ?? [];
-  const keyringAvailable = profiles
-    .filter((profile) => profile.secretRef.trim() !== "")
-    .every((profile) => profile.keyringAvailable);
+  // Snapshot-level probe is authoritative; without it, aggregate over profiles.
+  const snapshotKeyring =
+    typeof snapshot?.keyringAvailable === "boolean" ? snapshot.keyringAvailable : null;
+  const keyringAvailable =
+    snapshotKeyring ??
+    profiles
+      .filter((profile) => profile.secretRef.trim() !== "")
+      .every((profile) => profile.keyringAvailable);
   if (!trimmed) {
     return {
       ref: "",
@@ -51,12 +56,16 @@ export function resolveSecretStatus(
       hasSecret: owner.hasSecret,
       source: owner.secretSource,
       keyringStored: owner.keyringStored,
-      keyringAvailable: owner.keyringAvailable,
+      keyringAvailable: snapshotKeyring ?? owner.keyringAvailable,
     };
   }
   const known = secretStatuses[trimmed];
   if (known) {
-    return { ...known, ref: trimmed };
+    return {
+      ...known,
+      ref: trimmed,
+      keyringAvailable: snapshotKeyring ?? known.keyringAvailable,
+    };
   }
   return {
     ref: trimmed,

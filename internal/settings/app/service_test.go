@@ -134,18 +134,25 @@ func (f *fakeEngineCatalog) validatedProfiles() []engines.Profile {
 }
 
 type fakeSecretStore struct {
-	mu          sync.Mutex
-	statuses    map[string]settingsports.SecretStatus
-	statusErr   error
-	setErr      error
-	deleteErr   error
-	statusCalls int
-	sets        []string
-	deletes     []string
+	mu               sync.Mutex
+	statuses         map[string]settingsports.SecretStatus
+	statusErr        error
+	setErr           error
+	deleteErr        error
+	statusCalls      int
+	keyringAvailable bool
+	sets             []string
+	deletes          []string
 }
 
 func newFakeSecretStore() *fakeSecretStore {
 	return &fakeSecretStore{statuses: map[string]settingsports.SecretStatus{}}
+}
+
+func (f *fakeSecretStore) KeyringAvailable(_ context.Context) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.keyringAvailable
 }
 
 func (f *fakeSecretStore) Status(_ context.Context, ref string) (settingsports.SecretStatus, error) {
@@ -190,6 +197,14 @@ func (f *fakeSecretStore) Delete(_ context.Context, ref string) error {
 	}
 	delete(f.statuses, ref)
 	return nil
+}
+
+func (f *fakeSecretStore) deleteSnapshot() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, len(f.deletes))
+	copy(out, f.deletes)
+	return out
 }
 
 func baseProfiles(t *testing.T) []engines.Profile {
@@ -1152,6 +1167,37 @@ func TestServiceSaveErrorPreservesState(t *testing.T) {
 	}
 }
 
+func TestServiceUsesInjectedClock(t *testing.T) {
+	fixed := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	ts := newTestService(t, settingsapp.WithClock(func() time.Time { return fixed }))
+	ctx := context.Background()
+
+	require.NoError(t, ts.svc.UpdateDefaultModel(ctx, validProfile()))
+	got, err := ts.svc.Get(ctx)
+	require.NoError(t, err)
+	require.True(t, got.UpdatedAt().Equal(fixed))
+
+	require.NoError(t, ts.svc.SelectSTTProfile(ctx, "stt-1"))
+	got, err = ts.svc.Get(ctx)
+	require.NoError(t, err)
+	require.True(t, got.UpdatedAt().Equal(fixed))
+
+	require.NoError(t, ts.svc.SelectTTSProfile(ctx, "tts-1"))
+	got, err = ts.svc.Get(ctx)
+	require.NoError(t, err)
+	require.True(t, got.UpdatedAt().Equal(fixed))
+
+	require.NoError(t, ts.svc.SelectArbiterProfile(ctx, "decision-1"))
+	got, err = ts.svc.Get(ctx)
+	require.NoError(t, err)
+	require.True(t, got.UpdatedAt().Equal(fixed))
+
+	require.NoError(t, ts.svc.UpdateBargeIn(ctx, true))
+	got, err = ts.svc.Get(ctx)
+	require.NoError(t, err)
+	require.True(t, got.UpdatedAt().Equal(fixed))
+}
+
 func TestServiceProfileCRUD(t *testing.T) {
 	ctx := context.Background()
 	ts := newTestService(t)
@@ -1208,6 +1254,7 @@ func TestServiceProfileCRUD(t *testing.T) {
 	require.ErrorIs(t, err, settingsdomain.ErrProfileNotFound)
 	_, saved = ts.profiles.snapshot()
 	require.Equal(t, 3, saved)
+	require.Equal(t, []string{"LILY_LLM_NEW_LLM"}, ts.secrets.deleteSnapshot())
 }
 
 func TestServiceProfileCreateValidation(t *testing.T) {
@@ -1435,6 +1482,7 @@ func TestServiceDeleteProfileInUse(t *testing.T) {
 			require.Equal(t, []settingsapp.ProfileUsage{tc.usage}, inUse.UsedBy)
 			_, saved := ts.profiles.snapshot()
 			require.Equal(t, 0, saved)
+			require.Empty(t, ts.secrets.deleteSnapshot())
 			_, getErr := ts.svc.GetProfile(context.Background(), tc.kind, tc.id)
 			require.NoError(t, getErr)
 		})
@@ -1461,6 +1509,7 @@ func TestServiceDeleteProfileInUse(t *testing.T) {
 		require.ErrorIs(t, err, settingsdomain.ErrProfileNotFound)
 		_, err = ts.svc.GetProfile(context.Background(), engines.EngineLLM, "openai-main")
 		require.NoError(t, err)
+		require.Equal(t, []string{"LILY_STT_OPENAI_MAIN"}, ts.secrets.deleteSnapshot())
 	})
 }
 
@@ -1469,6 +1518,7 @@ func TestServiceDeleteProfileErrors(t *testing.T) {
 		ts := newTestService(t)
 		err := ts.svc.DeleteProfile(context.Background(), engines.EngineLLM, "missing")
 		require.ErrorIs(t, err, settingsdomain.ErrProfileNotFound)
+		require.Empty(t, ts.secrets.deleteSnapshot())
 	})
 
 	t.Run("save error preserves profile", func(t *testing.T) {
@@ -1478,6 +1528,44 @@ func TestServiceDeleteProfileErrors(t *testing.T) {
 		require.ErrorContains(t, err, "settings: save delete profile")
 		_, err = ts.svc.GetProfile(context.Background(), engines.EngineLLM, "openai-main")
 		require.NoError(t, err)
+		require.Empty(t, ts.secrets.deleteSnapshot())
+	})
+}
+
+func TestServiceDeleteProfileSecretCleanup(t *testing.T) {
+	t.Run("deletes derived secret after catalog save", func(t *testing.T) {
+		ts := newTestService(t)
+		require.NoError(t, ts.svc.DeleteProfile(
+			context.Background(),
+			engines.EngineDecision,
+			"decision-1",
+		))
+		require.Equal(t, []string{"LILY_DECISION_DECISION_1"}, ts.secrets.deleteSnapshot())
+		_, err := ts.svc.GetProfile(context.Background(), engines.EngineDecision, "decision-1")
+		require.ErrorIs(t, err, settingsdomain.ErrProfileNotFound)
+	})
+
+	t.Run("delete failure warns and keeps profile deletion", func(t *testing.T) {
+		var logs bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logs, nil))
+		ts := newTestService(t, settingsapp.WithLogger(logger))
+		ts.secrets.deleteErr = errors.New("keyring unavailable")
+
+		require.NoError(t, ts.svc.DeleteProfile(context.Background(), engines.EngineSTT, "stt-1"))
+		_, err := ts.svc.GetProfile(context.Background(), engines.EngineSTT, "stt-1")
+		require.ErrorIs(t, err, settingsdomain.ErrProfileNotFound)
+		require.Equal(t, []string{"LILY_STT_STT_1"}, ts.secrets.deleteSnapshot())
+		require.Contains(t, logs.String(), "delete profile secret")
+		require.Contains(t, logs.String(), "LILY_STT_STT_1")
+		require.Contains(t, logs.String(), "keyring unavailable")
+	})
+
+	t.Run("nil secret store skips cleanup", func(t *testing.T) {
+		ts := newTestService(t)
+		svc := settingsapp.New(ts.store, ts.profiles, ts.engines, nil)
+		require.NoError(t, svc.DeleteProfile(context.Background(), engines.EngineTTS, "tts-1"))
+		_, err := svc.GetProfile(context.Background(), engines.EngineTTS, "tts-1")
+		require.ErrorIs(t, err, settingsdomain.ErrProfileNotFound)
 	})
 }
 
@@ -1522,6 +1610,19 @@ func TestServiceSecrets(t *testing.T) {
 		ts.secrets.statusErr = settingsports.ErrSecretStoreUnavailable
 		_, err := ts.svc.SecretStatus(ctx, "KEY")
 		require.ErrorIs(t, err, settingsports.ErrSecretStoreUnavailable)
+	})
+
+	t.Run("keyring availability delegates", func(t *testing.T) {
+		ts := newTestService(t)
+		require.False(t, ts.svc.KeyringAvailable(ctx))
+		ts.secrets.keyringAvailable = true
+		require.True(t, ts.svc.KeyringAvailable(ctx))
+	})
+
+	t.Run("nil secret store keyring unavailable", func(t *testing.T) {
+		ts := newTestService(t)
+		svc := settingsapp.New(ts.store, ts.profiles, ts.engines, nil)
+		require.False(t, svc.KeyringAvailable(ctx))
 	})
 
 	t.Run("set stores and returns fresh status", func(t *testing.T) {

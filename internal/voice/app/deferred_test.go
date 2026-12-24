@@ -178,12 +178,7 @@ func runDeferredFailureCase(
 		case <-ctx.Done():
 			return ports.ArbiterResult{}, ctx.Err()
 		}
-		return ports.ArbiterResult{
-			Decision: decision,
-			Emotion:  "calm",
-			Style:    "short",
-			Retort:   "Retort.",
-		}, nil
+		return ports.ArbiterResult{Decision: decision}, nil
 	})
 
 	if playbackFailure {
@@ -596,7 +591,7 @@ func TestConversationSwitchDuringBargeInArbitrating(t *testing.T) {
 		case <-ctx.Done():
 			return ports.ArbiterResult{}, ctx.Err()
 		}
-		return ports.ArbiterResult{Decision: ports.ArbiterContinue, Emotion: "calm", Style: "short"}, nil
+		return ports.ArbiterResult{Decision: ports.ArbiterContinue}, nil
 	})
 	release := make(chan struct{})
 	env.start(WithArbiter(env.arbiter))

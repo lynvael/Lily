@@ -1,6 +1,6 @@
 // Package engines provides the generic engine registry: descriptors,
-// capabilities, profiles and typed factories for LLM/STT/TTS engines.
-// It holds value types only and must not import contexts or adapters.
+// capabilities, profiles and typed factories for LLM, STT, TTS and decision
+// engines. It holds value types only and must not import contexts or adapters.
 package engines
 
 import (

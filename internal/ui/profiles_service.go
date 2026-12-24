@@ -7,10 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/lynvael/Lily/internal/engines"
 	"github.com/lynvael/Lily/internal/settings/ports"
 )
+
+const keyringProbeTimeout = 2 * time.Second
 
 // ErrInvalidProfileKey reports an empty profile kind or id.
 var ErrInvalidProfileKey = errors.New("ui: invalid profile key")
@@ -30,6 +33,7 @@ type ProfilesBackend interface {
 	CreateProfile(ctx context.Context, p engines.Profile) (engines.Profile, error)
 	UpdateProfile(ctx context.Context, p engines.Profile) (engines.Profile, error)
 	DeleteProfile(ctx context.Context, kind engines.EngineType, id engines.ProfileID) error
+	KeyringAvailable(ctx context.Context) bool
 	SecretStatus(ctx context.Context, ref string) (ports.SecretStatus, error)
 	SetSecret(ctx context.Context, ref, value string) (ports.SecretStatus, error)
 	ClearSecret(ctx context.Context, ref string) (ports.SecretStatus, error)
@@ -46,6 +50,8 @@ func NewProfilesService(backend ProfilesBackend) *ProfilesService {
 }
 
 // GetProfiles returns all profiles with secret status and all engine schemas.
+// A secret status failure only degrades that profile's secret metadata; the
+// snapshot itself still succeeds.
 func (s *ProfilesService) GetProfiles() (ProfilesSnapshot, error) {
 	ctx := context.Background()
 	profiles, err := s.backend.ListProfiles(ctx)
@@ -67,7 +73,7 @@ func (s *ProfilesService) GetProfiles() (ProfilesSnapshot, error) {
 	for _, profile := range profiles {
 		status, statusErr := s.secretStatusCached(ctx, profile.SecretRef(), statusCache)
 		if statusErr != nil {
-			return ProfilesSnapshot{}, statusErr
+			status = degradedSecretStatus(profile.SecretRef())
 		}
 		dto, dtoErr := toEngineProfileDTO(profile, status)
 		if dtoErr != nil {
@@ -75,7 +81,21 @@ func (s *ProfilesService) GetProfiles() (ProfilesSnapshot, error) {
 		}
 		profileDTOs = append(profileDTOs, dto)
 	}
-	return ProfilesSnapshot{Profiles: profileDTOs, Engines: descriptors}, nil
+	return ProfilesSnapshot{
+		Profiles:         profileDTOs,
+		Engines:          descriptors,
+		KeyringAvailable: s.keyringAvailable(ctx),
+	}, nil
+}
+
+func (s *ProfilesService) keyringAvailable(ctx context.Context) bool {
+	probeCtx, cancel := context.WithTimeout(ctx, keyringProbeTimeout)
+	defer cancel()
+	return s.backend.KeyringAvailable(probeCtx)
+}
+
+func degradedSecretStatus(ref string) ports.SecretStatus {
+	return ports.SecretStatus{Ref: ref, Source: ports.SecretSourceNone}
 }
 
 // CreateProfile validates and stores a new profile, returning it with its
@@ -147,7 +167,7 @@ func (s *ProfilesService) profileWithStatus(
 ) (EngineProfile, error) {
 	status, err := s.secretStatusCached(ctx, profile.SecretRef(), map[string]ports.SecretStatus{})
 	if err != nil {
-		return EngineProfile{}, err
+		status = degradedSecretStatus(profile.SecretRef())
 	}
 	return toEngineProfileDTO(profile, status)
 }
@@ -232,12 +252,37 @@ func toEngineDescriptorDTO(descriptor engines.Descriptor) EngineDescriptor {
 		paramSpecs = append(paramSpecs, toParamSpecDTO(spec))
 	}
 	return EngineDescriptor{
-		ID:          string(descriptor.EngineID),
-		Type:        string(descriptor.Type),
-		DisplayName: descriptor.DisplayName,
-		Description: descriptor.Description,
-		Params:      paramSpecs,
+		ID:           string(descriptor.EngineID),
+		Type:         string(descriptor.Type),
+		DisplayName:  descriptor.DisplayName,
+		Description:  descriptor.Description,
+		Capabilities: toEngineCapabilitiesDTO(descriptor.Capabilities),
+		Params:       paramSpecs,
 	}
+}
+
+func toEngineCapabilitiesDTO(capabilities engines.Capabilities) EngineCapabilities {
+	return EngineCapabilities{
+		Streaming:        capabilities.Streaming,
+		Languages:        copyStrings(capabilities.Languages),
+		Voices:           copyStrings(capabilities.Voices),
+		SampleRates:      copyInts(capabilities.SampleRates),
+		Formats:          copyStrings(capabilities.Formats),
+		SoundTags:        copyStrings(capabilities.SoundTags),
+		MaxContextTokens: capabilities.MaxContextTokens,
+	}
+}
+
+func copyStrings(values []string) []string {
+	copied := make([]string, len(values))
+	copy(copied, values)
+	return copied
+}
+
+func copyInts(values []int) []int {
+	copied := make([]int, len(values))
+	copy(copied, values)
+	return copied
 }
 
 func toParamSpecDTO(spec engines.ParamSpec) ParamSpec {

@@ -17,73 +17,13 @@ concurrency:
 #
 # Order matters: the root Go package embeds frontend/dist (assets.go), and the
 # frontend build type-checks generated Wails bindings. So bindings are generated
-# first, then the frontend is built, and only then build/test/lint run.
+# first, then the frontend is built and linted, and only then build/test/lint run.
 #
-# Two jobs (ADR-0005):
-# - windows-nocgo: the clean-clone/server contract: no C compiler, no ONNX
-#   Runtime, CGO_ENABLED=0, no -race.
-# - windows-cgo: the cgo contract: MinGW-w64 GCC, ONNX Runtime DLL provisioned
-#   with a version-keyed cache, CGO_ENABLED=1, -race.
+# One job (ADR-0005): builds and tests are CGO-only. windows-cgo provisions the
+# MinGW-w64 GCC toolchain and the ONNX Runtime DLL (version-keyed cache), sets
+# CGO_ENABLED=1 and runs `go test -race`. There is no CGO_ENABLED=0 contract.
 
 jobs:
-  windows-nocgo:
-    name: Build & test (Windows, no cgo)
-    runs-on: windows-latest
-    timeout-minutes: 20
-    env:
-      CGO_ENABLED: "0"
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Set up Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Install Wails CLI
-        run: |
-          go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
-          "$(go env GOPATH)\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
-      - name: Generate Wails bindings
-        run: wails3 generate bindings ./...
-
-      - name: Set up Node
-        uses: actions/setup-node@v7
-        with:
-          node-version: "26"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Install frontend dependencies
-        working-directory: frontend
-        run: npm ci
-
-      - name: Build frontend
-        working-directory: frontend
-        run: npm run build
-
-      # Frontend lint is platform-independent and runs once here; the cgo job
-      # covers the cgo contract only.
-      - name: Lint frontend
-        working-directory: frontend
-        run: npm run lint
-
-      - name: Lint
-        uses: golangci/golangci-lint-action@v10.0.0
-        with:
-          version: v2.16.0
-
-      - name: Build
-        run: go build ./...
-
-      - name: Test
-        run: go test -timeout 10m ./...
-
   windows-cgo:
     name: Build & test (Windows, cgo)
     runs-on: windows-latest
@@ -152,6 +92,10 @@ jobs:
       - name: Build frontend
         working-directory: frontend
         run: npm run build
+
+      - name: Lint frontend
+        working-directory: frontend
+        run: npm run lint
 
       # fetch-onnxruntime.ps1 caches the release zip under -CacheDir and
       # verifies its pinned SHA-256 on every run (including cache hits).

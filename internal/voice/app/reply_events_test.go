@@ -186,12 +186,7 @@ func TestReplyEventsRetortAndQueuedTurn(t *testing.T) {
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "wait").fn)
 	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
-		return ports.ArbiterResult{
-			Decision: ports.ArbiterRetort,
-			Emotion:  "annoyed",
-			Style:    "dry",
-			Retort:   "Hold on!",
-		}, nil
+		return ports.ArbiterResult{Decision: ports.ArbiterRetort}, nil
 	})
 	release := make(chan struct{})
 	defer close(release)
@@ -246,7 +241,7 @@ func TestReplyEventsContinueQueuedTurn(t *testing.T) {
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "queued").fn)
 	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
-		return ports.ArbiterResult{Decision: ports.ArbiterContinue, Emotion: "calm", Style: "short"}, nil
+		return ports.ArbiterResult{Decision: ports.ArbiterContinue}, nil
 	})
 	release := make(chan struct{})
 	env.dialogue.addBlockingReply(release, "Long answer.")

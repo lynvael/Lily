@@ -16,6 +16,7 @@ import (
 
 	"github.com/lynvael/Lily/internal/audio"
 	"github.com/lynvael/Lily/internal/engines"
+	"github.com/lynvael/Lily/internal/platform/httpx"
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
@@ -28,7 +29,6 @@ const (
 	minSpeed         = 0.25
 	maxSpeed         = 4.0
 	maxResponseBytes = 64 << 20
-	maxErrorSnippet  = 4096
 )
 
 // Config carries profile-derived settings for one TTS instance.
@@ -96,23 +96,8 @@ func New(cfg Config, opts ...Option) (*Synthesizer, error) {
 	for _, opt := range opts {
 		opt(&c)
 	}
-	if c.httpClient == nil {
-		c.httpClient = &http.Client{}
-	}
-	c.httpClient = withTimeout(c.httpClient, c.timeout)
+	c.httpClient = httpx.ClientWithTimeout(c.httpClient, c.timeout)
 	return &Synthesizer{cfg: cfg, client: c.httpClient, logger: c.logger}, nil
-}
-
-// withTimeout returns a copy of client with Timeout set, preserving its
-// Transport, CheckRedirect, Jar and other fields without mutating the caller's
-// client.
-func withTimeout(client *http.Client, timeout time.Duration) *http.Client {
-	if timeout <= 0 {
-		return client
-	}
-	clone := *client
-	clone.Timeout = timeout
-	return &clone
 }
 
 // Synthesize requests a WAV synthesis and decodes it into mono PCM.
@@ -142,16 +127,33 @@ func (s *Synthesizer) Synthesize(ctx context.Context, req ports.SynthesizeReques
 
 	resp, err := s.client.Do(httpReq)
 	if err != nil {
-		return ports.AudioClip{}, requestError("openai tts: synthesize", ctx, err)
+		return ports.AudioClip{}, httpx.RequestError(
+			"openai tts: synthesize",
+			ctx,
+			ports.ErrProviderUnavailable,
+			err,
+		)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return ports.AudioClip{}, mapStatusError(resp)
+		return ports.AudioClip{}, mapStatusError(resp, s.cfg.Secret)
 	}
 	defer resp.Body.Close()
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return ports.AudioClip{}, requestError("openai tts: read response", ctx, err)
+		return ports.AudioClip{}, httpx.RequestError(
+			"openai tts: read response",
+			ctx,
+			ports.ErrProviderUnavailable,
+			err,
+		)
+	}
+	if len(data) > maxResponseBytes {
+		return ports.AudioClip{}, fmt.Errorf(
+			"%w: openai tts: response exceeds %d bytes",
+			ports.ErrProviderUnavailable,
+			maxResponseBytes,
+		)
 	}
 	clip, err := audio.DecodeWAV(data)
 	if err != nil {
@@ -196,8 +198,8 @@ func NewSynthesizer(_ context.Context, cfg engines.BuildConfig) (ports.Synthesiz
 			Secret:   cfg.Secret,
 			Params:   params,
 		},
-		WithHTTPClient(orDefault(cfg.HTTPClient)),
-		WithLogger(orDefaultLogger(cfg.Logger)),
+		WithHTTPClient(httpx.OrDefaultClient(cfg.HTTPClient)),
+		WithLogger(httpx.OrDefaultLogger(cfg.Logger)),
 	)
 	if err != nil {
 		return nil, err
@@ -261,18 +263,8 @@ func parseParams(raw json.RawMessage) (Params, error) {
 	return params, nil
 }
 
-func requestError(op string, ctx context.Context, err error) error {
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return fmt.Errorf("%s: %w", op, ctxErr)
-	}
-	return fmt.Errorf("%s: %w: %w", op, ports.ErrProviderUnavailable, err)
-}
-
-func mapStatusError(resp *http.Response) error {
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorSnippet))
-	_ = resp.Body.Close()
-	snippet := strings.TrimSpace(string(body))
-
+func mapStatusError(resp *http.Response, secret string) error {
+	snippet := httpx.ErrorSnippet(resp, secret)
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return fmt.Errorf("%w: status %d: %s", ports.ErrProviderUnauthorized, resp.StatusCode, snippet)
@@ -283,18 +275,4 @@ func mapStatusError(resp *http.Response) error {
 	default:
 		return fmt.Errorf("%w: status %d: %s", ports.ErrInvalidRequest, resp.StatusCode, snippet)
 	}
-}
-
-func orDefault(client *http.Client) *http.Client {
-	if client == nil {
-		return &http.Client{}
-	}
-	return client
-}
-
-func orDefaultLogger(logger *slog.Logger) *slog.Logger {
-	if logger == nil {
-		return slog.Default()
-	}
-	return logger
 }

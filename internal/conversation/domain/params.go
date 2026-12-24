@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/lynvael/Lily/internal/engines"
 )
@@ -34,10 +35,10 @@ func DefaultGenerationParams() GenerationParams {
 }
 
 func (p GenerationParams) Validate() error {
-	if p.Temperature < 0 || p.Temperature > 2 {
+	if !isFinite(p.Temperature) || p.Temperature < 0 || p.Temperature > 2 {
 		return fmt.Errorf("%w: temperature %v out of [0, 2]", ErrInvalidGenerationParams, p.Temperature)
 	}
-	if p.TopP <= 0 || p.TopP > 1 {
+	if !isFinite(p.TopP) || p.TopP <= 0 || p.TopP > 1 {
 		return fmt.Errorf("%w: top_p %v out of (0, 1]", ErrInvalidGenerationParams, p.TopP)
 	}
 	if p.TopK < 0 {
@@ -46,16 +47,20 @@ func (p GenerationParams) Validate() error {
 	if p.MaxTokens <= 0 {
 		return fmt.Errorf("%w: max_tokens %d must be > 0", ErrInvalidGenerationParams, p.MaxTokens)
 	}
-	if p.PresencePenalty < -2 || p.PresencePenalty > 2 {
+	if !isFinite(p.PresencePenalty) || p.PresencePenalty < -2 || p.PresencePenalty > 2 {
 		return fmt.Errorf("%w: presence_penalty %v out of [-2, 2]", ErrInvalidGenerationParams, p.PresencePenalty)
 	}
-	if p.FrequencyPenalty < -2 || p.FrequencyPenalty > 2 {
+	if !isFinite(p.FrequencyPenalty) || p.FrequencyPenalty < -2 || p.FrequencyPenalty > 2 {
 		return fmt.Errorf("%w: frequency_penalty %v out of [-2, 2]", ErrInvalidGenerationParams, p.FrequencyPenalty)
 	}
 	if len(p.Stop) > maxStopSequences {
 		return fmt.Errorf("%w: stop has %d entries, max %d", ErrInvalidGenerationParams, len(p.Stop), maxStopSequences)
 	}
 	return nil
+}
+
+func isFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
 // ModelProfile links an LLM engine profile with a system prompt and sampling params.

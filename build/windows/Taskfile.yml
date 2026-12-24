@@ -28,8 +28,8 @@ tasks:
           GARBLE_ARGS: '{{.GARBLE_ARGS}}'
           CGO_ENABLED: '{{.CGO_ENABLED}}'
     vars:
-      # Desktop builds include cgo adapters (native audio/VAD) by default;
-      # set CGO_ENABLED=0 for a pure-Go build (voice unavailable at runtime).
+      # Desktop builds always use cgo (CGO_ENABLED=1): native audio/VAD adapters
+      # are required; CGO_ENABLED=0 is not a supported build contract.
       CGO_ENABLED: '{{.CGO_ENABLED | default "1"}}'
 
   build:native:

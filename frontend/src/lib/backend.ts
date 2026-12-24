@@ -95,7 +95,7 @@ export interface Settings {
   playbackVolume: number;
   /** Free-text TTS voice; empty = engine/profile default. */
   ttsVoice: string;
-  /** Voice barge-in during speaking (headphones-first); default false. */
+  /** Voice barge-in during speaking (hands-free; echo cancellation); default false. */
   bargeIn: boolean;
 }
 
@@ -122,12 +122,24 @@ export interface ParamSpec {
   step?: number;
 }
 
+/** Static engine capabilities declared by the backend descriptor. */
+export interface EngineCapabilities {
+  streaming: boolean;
+  languages: string[];
+  voices: string[];
+  sampleRates: number[];
+  formats: string[];
+  soundTags: string[];
+  maxContextTokens: number;
+}
+
 /** Descriptor of a registered engine (no secrets). */
 export interface EngineDescriptor {
   id: string;
   type: EngineType | string;
   displayName: string;
   description: string;
+  capabilities: EngineCapabilities;
   params: ParamSpec[];
 }
 
@@ -160,6 +172,8 @@ export interface ProfileInput {
 export interface ProfilesSnapshot {
   profiles: EngineProfile[];
   engines: EngineDescriptor[];
+  /** OS keyring reachability, even when no profiles exist yet. */
+  keyringAvailable: boolean;
 }
 
 export interface SecretStatus {
@@ -227,9 +241,6 @@ export interface VoiceInterruptionEvent {
   conversationId: string;
   decision: InterruptionDecision;
   transcript: string;
-  emotion?: string;
-  style?: string;
-  retort?: string;
 }
 
 export interface Backend {

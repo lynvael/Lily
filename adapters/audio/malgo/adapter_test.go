@@ -535,6 +535,100 @@ func TestSampleQueueWriteRollbackKeepsOtherWritersSerialized(t *testing.T) {
 	require.Equal(t, []float32{1, 2}, out)
 }
 
+type recordingReference struct {
+	calls   int
+	samples []float32
+}
+
+func (r *recordingReference) PushRender(samples []float32) {
+	r.calls++
+	r.samples = append(r.samples[:0], samples...)
+}
+
+type countingReference struct {
+	calls   int
+	samples int
+}
+
+func (r *countingReference) PushRender(samples []float32) {
+	r.calls++
+	r.samples += len(samples)
+}
+
+func decodePlaybackF32(out []byte) []float32 {
+	samples := make([]float32, len(out)/4)
+	for i := range samples {
+		samples[i] = math.Float32frombits(binary.NativeEndian.Uint32(out[i*4:]))
+	}
+	return samples
+}
+
+func TestPlaybackSourceTapForwardsPostVolumeSamples(t *testing.T) {
+	queue := newSampleQueue(16)
+	require.NoError(t, queue.setVolume(0.5))
+	require.NoError(t, queue.write(context.Background(), []float32{1, 2, 3, 4}))
+	ref := &recordingReference{}
+	source := &playbackSource{reference: ref}
+	source.queue.Store(queue)
+
+	out := make([]byte, 16)
+	source.fill(out)
+	want := []float32{0.5, 1, 1.5, 2}
+	require.InDeltaSlice(t, want, decodePlaybackF32(out), 1e-6)
+	require.Equal(t, 1, ref.calls)
+	require.InDeltaSlice(t, want, ref.samples, 1e-6)
+
+	// An empty queue outputs and taps silence, keeping the reference timeline
+	// continuous with the device playback timeline.
+	source.fill(out)
+	require.Equal(t, 2, ref.calls)
+	require.InDeltaSlice(t, []float32{0, 0, 0, 0}, ref.samples, 1e-6)
+	require.InDeltaSlice(t, []float32{0, 0, 0, 0}, decodePlaybackF32(out), 1e-6)
+}
+
+func TestPlaybackSourceTapBeforeQueueAndNilReference(t *testing.T) {
+	out := make([]byte, 16)
+
+	t.Run("queue not published yet", func(t *testing.T) {
+		ref := &recordingReference{}
+		source := &playbackSource{reference: ref}
+		source.fill(out)
+		require.Zero(t, ref.calls)
+		require.InDeltaSlice(t, []float32{0, 0, 0, 0}, decodePlaybackF32(out), 1e-6)
+	})
+
+	t.Run("no reference configured", func(t *testing.T) {
+		queue := newSampleQueue(16)
+		require.NoError(t, queue.write(context.Background(), []float32{0.25, -0.5}))
+		source := &playbackSource{}
+		source.queue.Store(queue)
+		source.fill(out[:8])
+		require.InDeltaSlice(t, []float32{0.25, -0.5}, decodePlaybackF32(out[:8]), 1e-6)
+	})
+
+	t.Run("short output ignored", func(t *testing.T) {
+		ref := &recordingReference{}
+		source := &playbackSource{reference: ref}
+		source.fill([]byte{1, 2, 3})
+		require.Zero(t, ref.calls)
+	})
+}
+
+func TestPlaybackSourceFillNoAllocs(t *testing.T) {
+	queue := newSampleQueue(8)
+	ref := &countingReference{}
+	source := &playbackSource{reference: ref}
+	source.queue.Store(queue)
+	out := make([]byte, 16)
+	source.fill(out) // allocates scratch once
+
+	allocs := testing.AllocsPerRun(100, func() {
+		source.fill(out)
+	})
+	require.Zero(t, allocs)
+	require.Positive(t, ref.calls)
+}
+
 func newTestPlaybackStream() *playbackStream {
 	return &playbackStream{
 		info:  ports.PlaybackInfo{SampleRate: 44100, Channels: 1},

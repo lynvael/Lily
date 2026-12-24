@@ -227,6 +227,12 @@ export function ProfileForm({ mode, profile, onSaved, onCancel }: ProfileFormPro
   const idProblem = validateProfileId(id);
   const idError = idProblem !== null && (submitted || id.trim() !== "") ? idProblem : null;
   const engineError = submitted && engine === "" ? "Select an engine" : null;
+  const descriptorUnavailable = engine !== "" && descriptor === undefined;
+  const descriptorError = descriptorUnavailable
+    ? editing
+      ? `Engine descriptor unavailable for "${engine}"; existing parameters are preserved and saving is disabled.`
+      : `Engine descriptor unavailable for "${engine}"; select a registered engine.`
+    : null;
   const isDecision = type === "decision";
   const derivedKeyRef = idProblem === null ? deriveSecretRef(type, id) : "";
   const keyRef = editing?.secretRef.trim() || derivedKeyRef;
@@ -263,7 +269,7 @@ export function ProfileForm({ mode, profile, onSaved, onCancel }: ProfileFormPro
     setSubmitted(true);
     setSavedMessage(null);
     setSubmitError(null);
-    if (idProblem !== null || engine === "") {
+    if (idProblem !== null || engine === "" || descriptor === undefined) {
       return;
     }
     if (Object.keys(paramsErrors).length > 0) {
@@ -368,7 +374,7 @@ export function ProfileForm({ mode, profile, onSaved, onCancel }: ProfileFormPro
           <SelectTrigger
             id="profile-engine"
             className="w-full"
-            aria-invalid={engineError ? true : undefined}
+            aria-invalid={engineError || descriptorError ? true : undefined}
             aria-describedby="profile-engine-hint"
           >
             <SelectValue placeholder="Select engine" />
@@ -384,7 +390,11 @@ export function ProfileForm({ mode, profile, onSaved, onCancel }: ProfileFormPro
             )}
           </SelectContent>
         </Select>
-        {engineError ? (
+        {descriptorError ? (
+          <p id="profile-engine-hint" className="text-xs text-destructive">
+            {descriptorError}
+          </p>
+        ) : engineError ? (
           <p id="profile-engine-hint" className="text-xs text-destructive">
             {engineError}
           </p>
@@ -548,7 +558,11 @@ export function ProfileForm({ mode, profile, onSaved, onCancel }: ProfileFormPro
                       </SelectTrigger>
                       <SelectContent>
                         {!spec.required && (
-                          <SelectItem value={ENUM_UNSET_VALUE}>Not set</SelectItem>
+                          <SelectItem value={ENUM_UNSET_VALUE}>
+                            {spec.default !== undefined && spec.default !== null
+                              ? `Default (${String(spec.default)})`
+                              : "Not set"}
+                          </SelectItem>
                         )}
                         {(spec.enum ?? []).map((option) => (
                           <SelectItem key={option.value} value={option.value}>
@@ -614,7 +628,7 @@ export function ProfileForm({ mode, profile, onSaved, onCancel }: ProfileFormPro
         <Button type="button" variant="outline" size="sm" onClick={onCancel}>
           {mode === "create" ? "Cancel" : "Close"}
         </Button>
-        <Button type="submit" size="sm" disabled={saving}>
+        <Button type="submit" size="sm" disabled={saving || descriptorUnavailable}>
           {saving && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
           {mode === "create" ? "Create profile" : "Save profile"}
         </Button>

@@ -1,6 +1,6 @@
 # Ports and contracts
 
-Status: up to date (agreed 2026-12-23; updated 2026-12-24 for streaming TTS and decision context budget)
+Status: up to date (agreed 2026-12-23; updated 2026-12-24 for streaming TTS, decision context budget, derived secrets, audit-fix contracts and acoustic echo cancellation)
 Date: 2026-12-24
 
 Principle: the interface is declared by the **consumer** (in its own ports package), the adapter implements it and imports the port. All I/O operations accept `context.Context`; context cancellation must interrupt waiting/streaming and return `ctx.Err()` (or an error wrapping it). The signatures below are the reference for implementation. Domain types and invariants are in [domain-model.md](domain-model.md), the engine registry is in [engines.md](engines.md).
@@ -227,7 +227,7 @@ type TranscriberFactory interface {
 
 `ports.Transcript` and `ports.AudioSegment` are port DTOs, while `domain.Transcript` and `domain.SpeechSegment` are aggregate VOs; they must not be mixed. The only place for mapping is `voice/app`: `ports.AudioSegment` → `domain.SpeechSegment` (adds `StartedAt` from the session timeline), `ports.Transcript` → `domain.Transcript` (VO validation); reverse conversions are not needed.
 
-`openai` STT (`adapters/stt/openai`): `Profile.Model` and `Endpoint` are required (empty → `ErrInvalidRequest`); `POST {endpoint}/audio/transcriptions` with multipart `file` (`audio.wav`, WAV 16 kHz mono PCM16), `model`, `response_format=json`; `language` is resolved as request `Language` → `Profile.Params.language` → omitted (the tag is trimmed, reduced to its primary subtag before `-`/`_` and lowercased; empty = auto/detect, field not sent); `prompt` (request `Prompt`) is forwarded only when non-empty after trim; the response `text` is trimmed and returned as `Transcript.Text`, and `Transcript.Language` is always `""` (the provider response does not carry a language). `voice/app` sends `Language: ""` and `Prompt: ""`, so the profile's `language` applies. Details — [engines.md](engines.md).
+`openai` STT (`adapters/stt/openai`): `Profile.Model` and `Endpoint` are required (empty → `ErrInvalidRequest`); `POST {endpoint}/audio/transcriptions` with multipart `file` (`audio.wav`, WAV 16 kHz mono PCM16), `model`, `response_format=json`; `language` is resolved as request `Language` → `Profile.Params.language` → omitted (the tag is trimmed, reduced to its primary subtag before `-`/`_` and lowercased; empty = auto/detect, field not sent); `prompt` (request `Prompt`) is forwarded only when non-empty after trim; the response `text` is trimmed and returned as `Transcript.Text`, and `Transcript.Language` is always `""` (the provider response does not carry a language). An empty response text is passed through as an empty transcript; `voice/app` treats it as no speech (`NoSpeechDetected`), not a failure. `voice/app` sends `Language: ""` and `Prompt: ""`, so the profile's `language` applies. Details — [engines.md](engines.md).
 
 MVP: one request per segment after VAD. Streaming STT (partial hypotheses) is future: add a separate `StreamingTranscriber` interface with `OpenStream(ctx) (TranscriptStream, error)`, without changing `Transcriber`.
 
@@ -287,7 +287,7 @@ Port sentinel errors (`voice/ports`, checked with `errors.Is`): `ErrInvalidReque
 Adapter parameters in the MVP:
 
 - `openai` TTS (`adapters/tts/openai`): `Profile.Model` is required (empty → `ErrInvalidRequest`); `POST {endpoint}/audio/speech` with `model`, `input`, `response_format: "wav"`, `voice` = request `Voice` → `Profile.Params.voice` → default `alloy`, `instructions` from `Profile.Params.instructions` if set, `speed` forwarded if `Speed > 0`; `Speed` outside `[0.25, 4.0]` (when non-zero) → `ErrInvalidRequest` before any HTTP call. Response WAV → `AudioClip` (mono float32, rate from the WAV header).
-- `omnivoice` (`adapters/tts/omnivoice`): `Profile.Endpoint` is the base URL **without** `/v1`; the adapter calls `POST {endpoint}/v1/audio/speech`. `response_format` is `pcm` (default) or `wav`; other values → `ErrUnsupportedCapability`. `pcm` is chunked s16le 24 kHz mono streamed in real time; the adapter implements `StreamingSynthesizer` (`SynthesizeStream` streams PCM incrementally with odd-byte carry; `Close`/context cancel aborts the HTTP request and unblocks `Recv`; one-shot `Synthesize` also decodes `pcm` with a 64 MiB body limit and odd-length error). `wav` is one-shot RIFF decoded by `Synthesize` (rate from the header); `SynthesizeStream` wraps it as one chunk. Defaults: `instructions: "mita"`, `language: "ru"` (normalized to the lowercase primary subtag), `response_format: "pcm"`; `voice` is free-form text (request `Voice` → `Profile.Params.voice` → `"mita"`), and the provider exposes no voice list. Optional profile params: `speed` (number `0.25..4.0`, step `0.05`, no default = server default; request `SynthesizeRequest.Speed > 0` wins over the profile; `duration` overrides speed on the server), `seed`, `num_step` (`steps` is accepted as an alias; `num_step` takes precedence and `steps` is not sent), `guidance_scale`, `t_shift`, `denoise`, `preprocess_prompt`, `chunk_duration`, `chunk_threshold`, `duration` (seconds, must be in `(0, 300]`, otherwise `ErrInvalidRequest`). `speed` outside `[0.25, 4.0]` (when non-zero) → `ErrInvalidRequest` before any HTTP call. Capabilities: `Streaming: true`, `Formats: ["pcm", "wav"]`, `SampleRates: [24000]`. Contract — [engines.md](engines.md), [ADR-0011](../decisions/0011-streaming-tts.md).
+- `omnivoice` (`adapters/tts/omnivoice`): `Profile.Endpoint` is the base URL **without** `/v1`; the adapter calls `POST {endpoint}/v1/audio/speech`. `response_format` is `pcm` (default) or `wav`; other values → `ErrUnsupportedCapability`. `pcm` is chunked s16le 24 kHz mono streamed in real time; the adapter implements `StreamingSynthesizer` (`SynthesizeStream` streams PCM incrementally with odd-byte carry; `Close`/context cancel aborts the HTTP request and unblocks `Recv`; one-shot `Synthesize` also decodes `pcm` with a 64 MiB body limit and odd-length error). `wav` is one-shot RIFF decoded by `Synthesize` (rate from the header); `SynthesizeStream` wraps it as one chunk. Defaults: `instructions: "mita"`, `language: "ru"` (normalized to the lowercase primary subtag), `response_format: "pcm"`; `voice` is optional — empty by default and omitted from the request; when set it is a server-registered cloned voice name (request `Voice` → `Profile.Params.voice` → omitted; `instructions`, default `"mita"`, drives voice design/selection), and the provider exposes no voice list. Optional profile params: `speed` (number `0.25..4.0`, step `0.05`, no default = server default; request `SynthesizeRequest.Speed > 0` wins over the profile; `duration` overrides speed on the server), `seed`, `num_step` (`steps` is accepted as an alias; `num_step` takes precedence and `steps` is not sent), `guidance_scale`, `t_shift`, `denoise` (boolean, default `false`), `preprocess_prompt` (boolean, default `false`), `chunk_duration`, `chunk_threshold`, `duration` (seconds, must be in `(0, 300]`, otherwise `ErrInvalidRequest`). `denoise`/`preprocess_prompt` are plain two-state booleans (unset = `false`, no tri-state) and are always sent explicitly as `false`/`true` in the request. `speed` outside `[0.25, 4.0]` (when non-zero) → `ErrInvalidRequest` before any HTTP call. One-shot responses are capped at 64 MiB (`openai` TTS also 64 MiB; `openai` STT 1 MiB) with an explicit error naming the limit. Capabilities: `Streaming: true`, `Formats: ["pcm", "wav"]`, `SampleRates: [24000]`, `SoundTags` (the 13 tags; surfaced to the UI through `EngineDescriptor.capabilities.soundTags`). Contract — [engines.md](engines.md), [ADR-0011](../decisions/0011-streaming-tts.md).
 
 ### Decision model
 
@@ -324,6 +324,12 @@ type DecisionModel interface {
     Close() error
 }
 
+// ContextWindowReporter is an optional DecisionModel extension that reports
+// the model's input context window in tokens.
+type ContextWindowReporter interface {
+    ContextWindowTokens() int
+}
+
 // DecisionModelFactory builds a decision model for a decision profile. The
 // caller owns the instance and closes it after the call completes.
 type DecisionModelFactory interface {
@@ -331,7 +337,7 @@ type DecisionModelFactory interface {
 }
 ```
 
-The adapter is `adapters/decision/decisions` (engine id `decisions`, type `decision`): `POST {endpoint}/decisions` with `{"model", "state", "questions": [{"key", "type": "choice", "question", "options"}]}`; `Authorization: Bearer <secret>` only when the profile's secret is non-empty; response `{"answers": [{"key", "choice", "confidence", "probabilities"}], "refusal"}`; response body limited to 64 KiB; 401/403 → `ErrProviderUnauthorized`, 429 → `ErrRateLimited`, 5xx/network/context → `ErrProviderUnavailable`, other non-2xx → `ErrInvalidRequest` (redacted snippet); refusal → `ErrDecisionRefused`; missing/invalid answer → `ErrInvalidDecisionResponse`; `confidence < confidence_threshold` → `ErrDecisionLowConfidence`. The model also exposes `ContextWindowTokens() int` (the configured `context_window`, default 16384) for the arbiter budget. Profile params: `confidence_threshold` (number `0..1`, default `0.5`, step `0.05`), `context_window` (integer `1024..131072`, default `16384`, step `1024`, validated by `ParamSpec`); `endpoint` and `model` are required. Request validation requires a non-empty key/prompt, at least two distinct non-empty options and a JSON-object `state` ([ADR-0010](../decisions/0010-decision-model-arbiter.md), [ADR-0012](../decisions/0012-decision-context-budget.md)).
+The adapter is `adapters/decision/decisions` (engine id `decisions`, type `decision`): `POST {endpoint}/decisions` with `{"model", "state", "questions": [{"key", "type": "choice", "question", "options"}]}`; `Authorization: Bearer <secret>` only when the profile's secret is non-empty; response `{"answers": [{"key", "choice", "confidence", "probabilities"}], "refusal"}`; response body limited to 64 KiB; 401/403 → `ErrProviderUnauthorized`, 429 → `ErrRateLimited`, 5xx/network/context → `ErrProviderUnavailable`, other non-2xx → `ErrInvalidRequest` (error snippet capped at 400 runes from a 4096-byte read, secret redacted before and after truncation via `internal/platform/httpx`); refusal → `ErrDecisionRefused`; missing/invalid answer → `ErrInvalidDecisionResponse`; `confidence < confidence_threshold` → `ErrDecisionLowConfidence`. `DecisionModel` implements the explicit optional `ContextWindowReporter` (`ContextWindowTokens() int`, compile-time asserted) returning the configured `context_window` (default 16384) for the arbiter budget; the arbiter type-asserts the interface and falls back to 16384 if unavailable or `<= 0`. Profile params: `confidence_threshold` (number `0..1`, default `0.5`, step `0.05`), `context_window` (integer `1024..131072`, default `16384`, step `1024`, validated by `ParamSpec`); `endpoint` and `model` are required. Request validation requires a non-empty key/prompt, at least two distinct non-empty options and a JSON-object `state` ([ADR-0010](../decisions/0010-decision-model-arbiter.md), [ADR-0012](../decisions/0012-decision-context-budget.md)).
 
 ### Active STT/TTS profiles
 
@@ -361,7 +367,7 @@ type AudioPreferences interface {
 }
 ```
 
-`voice/app` reads `BargeInEnabled` before deciding whether frames during `speaking` are processed (barge-in) or dropped (half-duplex fallback); a change applies to the next frame/speech decision and resets VAD/segmenter when mic is on. Initial volume: bootstrap reads `Settings.PlaybackVolume` from `settings/app` and passes it to `voice/app.Service` at construction (`AudioPreferences.PlaybackVolume` exposes the same setting value); `VoiceStatus.Volume` reflects the live in-memory volume, initialized from that startup value. After startup the live `SetVolume` value is authoritative (the UI persists `playbackVolume` via the debounced settings update, so a mid-debounce settings read must not overwrite the live volume); enabling the mic/opening a playback stream applies the current in-memory volume. `TTSVoice` is read before building each `SynthesizeRequest`: the returned non-empty string is mapped to `SynthesizeRequest.Voice`; an empty value leaves `Voice` empty so the adapter uses the profile/engine default. `ArbiterConfig` is read once when a barge-in capture starts (`arbiterProfileId`, `arbiterSystemPrompt`, `defaultModel.systemPrompt` as `MainSystemPrompt`, and the effective retort prompt: custom `arbiterRetortPrompt` or `arbiterdecision.DefaultRetortPrompt`); a settings change applies from the next barge-in attempt. The pending queue lives in `voice/app` and is cleared on `DisableMic` ([ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0010](../decisions/0010-decision-model-arbiter.md)).
+`voice/app` reads `BargeInEnabled` before deciding whether frames during `speaking` are processed (barge-in) or dropped (half-duplex fallback); a change applies to the next frame/speech decision and resets VAD/segmenter when mic is on (it does not reset AEC). Initial volume: bootstrap reads `Settings.PlaybackVolume` from `settings/app` and passes it to `voice/app.Service` at construction (`AudioPreferences.PlaybackVolume` exposes the same setting value); `VoiceStatus.Volume` reflects the live in-memory volume, initialized from that startup value. After startup the live `SetVolume` value is authoritative (the UI persists `playbackVolume` via the debounced settings update, so a mid-debounce settings read must not overwrite the live volume); enabling the mic/opening a playback stream applies the current in-memory volume. `TTSVoice` is read once per turn when the synthesizer is built (not per `SynthesizeRequest`): the returned non-empty string is mapped to `SynthesizeRequest.Voice`; an empty value leaves `Voice` empty so the adapter uses the profile/engine default. `ArbiterConfig` is read once when a barge-in capture starts (`arbiterProfileId`, `arbiterSystemPrompt`, `defaultModel.systemPrompt` as `MainSystemPrompt`, and the effective retort prompt: custom `arbiterRetortPrompt` or `arbiterdecision.DefaultRetortPrompt`); a settings change applies from the next barge-in attempt. The pending queue lives in `voice/app` and is cleared on `DisableMic` ([ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0010](../decisions/0010-decision-model-arbiter.md)). One `voice/app.Service` instance owns one voice session by design; future integrations (for example Discord per voice channel) create one Service instance per channel/session rather than sharing a session.
 
 ### VAD
 
@@ -384,7 +390,71 @@ type VoiceActivityDetectorFactory interface {
 }
 ```
 
-The port deliberately returns a probability rather than a "speech start/end" decision: thresholds, minimum duration and segment stitching are a domain/application rule, so they are tested without ONNX. Each `VoiceSession` calls `New(ctx)` once and owns the returned detector (`Close` on session stop); there is no shared singleton detector. `ort.SetSharedLibraryPath`/`ort.InitializeEnvironment` are called once in the composition root; the detector's `AdvancedSession` and `input`/`state`/`sr`/`output`/`stateN` tensors are per instance. The adapter package is built with the `cgo` build tag; without cgo the factory is not registered and `VoiceService` reports `available=false` ([ADR-0005](../decisions/0005-cgo-audio-build.md)). Silero details — [audio-pipeline.md](audio-pipeline.md).
+The port deliberately returns a probability rather than a "speech start/end" decision: thresholds, minimum duration and segment stitching are a domain/application rule, so they are tested without ONNX. Each `VoiceSession` calls `New(ctx)` once and owns the returned detector (`Close` on session stop); there is no shared singleton detector. `ort.SetSharedLibraryPath`/`ort.InitializeEnvironment` are called once in the composition root; the detector's `AdvancedSession` and `input`/`state`/`sr`/`output`/`stateN` tensors are per instance. The adapter package is built with the `cgo` build tag; in `!cgo` stubs the factory is not registered and `VoiceService` reports `available=false` (the project build/CI contract is CGO-only; `!cgo` is for compilation/unit tests only) ([ADR-0005](../decisions/0005-cgo-audio-build.md)). Silero details — [audio-pipeline.md](audio-pipeline.md).
+
+### Echo cancellation
+
+```go
+// Echo cancellation works on mono 48 kHz audio in 10 ms frames.
+const (
+    EchoSampleRate = 48000
+    EchoFrameSize  = 480
+)
+
+// RenderReference receives the playback samples that are sent to the device:
+// post-volume, interleaved in the stream's negotiated PlaybackInfo format.
+// It is called from the playback device callback and must be non-blocking,
+// allocation-free and panic-free; the producer drops old samples rather than
+// waiting, so the callback never stalls on a slow consumer.
+type RenderReference interface {
+    PushRender(samples []float32)
+}
+
+// EchoOptions configures one EchoCanceller.
+type EchoOptions struct {
+    // LatencyHint is the expected reference-to-mic delay (playback device
+    // latency plus acoustic path) used as the starting alignment until
+    // calibration measures the real lag. 0 = unknown.
+    LatencyHint time.Duration
+}
+
+// EchoStats is the canceller's current alignment report for logging.
+type EchoStats struct {
+    Lag          time.Duration // reference-to-mic delay estimate (hint until calibrated)
+    Shift        time.Duration // delay applied to the reference before the adaptive filter
+    Correlation  float64       // normalized correlation of the last accepted calibration
+    Calibrated   bool          // Lag was measured by correlation, not the hint
+    Realignments int           // reference shifts applied by calibration
+}
+
+// EchoCanceller removes the far-end reference echo from microphone frames in
+// place. mic and ref are mono 48 kHz slices of EchoFrameSize samples; Process
+// writes the cleaned signal to mic. A returned error leaves the frame
+// unreliable: the caller may Reset and retry once, then bypass. Panics (frame
+// length mismatch, Process after Close) are programmer errors and are not
+// recovered by callers.
+//
+// One owner goroutine calls Process, Reset, Stats and Close; the type is not
+// safe for concurrent use.
+type EchoCanceller interface {
+    Process(mic, ref []float32) error
+    // Reset clears the adaptive filter and calibration history while keeping
+    // the current alignment as the starting point.
+    Reset()
+    Stats() EchoStats
+    // Close releases native resources; it is idempotent and Process panics
+    // after Close.
+    Close()
+}
+
+// EchoCancellerFactory creates one canceller per voice session; each has its
+// own adaptive filter and alignment state.
+type EchoCancellerFactory interface {
+    New(ctx context.Context, opts EchoOptions) (EchoCanceller, error)
+}
+```
+
+Semantics: `voice/app.Dependencies.Echo` is an optional `EchoCancellerFactory`; `nil` bypasses AEC and keeps the legacy capture path. Bootstrap `voice_cgo.go` passes `speexdsp.NewFactory()` (`adapters/aec/speexdsp`, See [ADR-0013](../decisions/0013-echo-cancellation.md)). One canceller is created per mic session on the capture-reader goroutine, which is the only caller of `Process`/`Reset`/`Stats`/`Close`; the playback callback reaches only `RenderReference.PushRender` on the reference ring. With AEC active `voice/app` requests 48 kHz mono capture and runs the echo stage before 16 kHz resampling/framing; the reference ring is created per mic session, attached to `PlaybackRequest.Reference` in `openPlaybackStream` (nil when bypassed/inactive), and the reader is rebuilt on every newly published negotiated `PlaybackInfo` generation. A `Process` error is handled by the caller: restore the frame, `Reset` once per failing-frame episode (cleared after a successful frame), retry the same frame, then close and bypass on a persistent error; a factory error warns once and bypasses. `LatencyHint` is always 0 today (malgo exposes no device latency). Details, alignment, tuning and limitations — [audio-pipeline.md](audio-pipeline.md).
 
 ### Interruption arbiter (optional)
 
@@ -417,9 +487,6 @@ type ArbiterInput struct {
 
 type ArbiterResult struct {
     Decision ArbiterDecision
-    Emotion  string // legacy optional field; no longer populated
-    Style    string // legacy optional field; no longer populated
-    Retort   string // legacy optional field; no longer populated
 }
 
 // InterruptionArbiter is declared by the consumer (voice); implemented by
@@ -430,7 +497,7 @@ type InterruptionArbiter interface {
 }
 ```
 
-Semantics: the arbiter is optional — `arbiterProfileId` in `settings.json` references a `decision` profile from the profile catalog ([ADR-0009](../decisions/0009-profiles-and-secrets.md)); empty means no arbiter (immediate yield). `voice/app` snapshots `ArbiterConfig` at barge-in start and calls `Decide` under the outer timeout `defaultArbiterTimeout = 3 s` (`WithArbiterTimeout`); the adapter has a 1200 ms decision-stage timeout (`DefaultDecisionTimeout`, `WithDecisionTimeout`) inside it. The adapter (`adapters/arbiter/decision`) builds a `DecisionModel` through `DecisionModelFactory` per decision and closes it afterwards; the state is a JSON object `{systemPrompt?, context?, currentReply?, userPhrase}` with `systemPrompt` = the main model's system prompt and `omitempty` (not sent when empty; the main LLM has no default system prompt), trimmed to the model's context window by the arbiter budget ([ADR-0012](../decisions/0012-decision-context-budget.md)): fallback window 16384 tokens when the model does not report `ContextWindowTokens()` or reports `<= 0`; reserves 256 output + 128 request tokens; estimate `ceil(runes/2)`; `usableTokens = window − 256 − 128 − estimate(instructions)`; shares `systemPrompt 15%`, `context 35%`, `currentReply 25%`, `userPhrase 25%`; leftover water-fill `userPhrase → currentReply → context → systemPrompt`; `userPhrase`/`systemPrompt` keep head, `currentReply` keeps tail, `context` keeps tail by dropping whole oldest lines (rune-tail of the newest line if it alone exceeds the budget); `usableTokens <= 0` → error wrapping `ErrInvalidConfig` (fallback to `yield`). The question is `key: "interruption_decision"`, `type: "choice"`, `question` = `DecisionInstructions` or `DefaultSystemPrompt`, `options: ["yield","continue","retort"]`. Outcome semantics ([ADR-0010](../decisions/0010-decision-model-arbiter.md)): `yield` cancels playback/TTS and the current generation and sends pending phrases plus the current phrase as one batch of separate user messages (ordinary reply, no instruction); `continue` keeps generation/playback and queues the phrase, flushing all pending phrases as one batch when the reply finishes naturally; `retort` behaves like `yield` plus the transient retort directive (`ArbiterConfig.RetortPrompt`, fallback `ports.RetortPrompt`) appended to the main LLM system prompt for that reply, which is an ordinary assistant message. Any decision error, timeout, low confidence, refusal or invalid response is treated as `yield`. `emotion`/`style`/`retort` remain optional fields on the `voice.interruption` event and are always empty. Details — [audio-pipeline.md](audio-pipeline.md).
+Semantics: the arbiter is optional — `arbiterProfileId` in `settings.json` references a `decision` profile from the profile catalog ([ADR-0009](../decisions/0009-profiles-and-secrets.md)); empty means no arbiter (immediate yield). `voice/app` snapshots `ArbiterConfig` at barge-in start and calls `Decide` under the outer timeout `defaultArbiterTimeout = 3 s` (`WithArbiterTimeout`); the adapter has a 1200 ms decision-stage timeout (`DefaultDecisionTimeout`, `WithDecisionTimeout`) inside it. The adapter (`adapters/arbiter/decision`) builds a `DecisionModel` through `DecisionModelFactory` per decision and closes it afterwards; the state is a JSON object `{systemPrompt?, context?, currentReply?, userPhrase}` with `systemPrompt` = the main model's system prompt and `omitempty` (not sent when empty; the main LLM has no default system prompt), trimmed to the model's context window by the arbiter budget ([ADR-0012](../decisions/0012-decision-context-budget.md)): fallback window 16384 tokens when the model does not implement `ContextWindowReporter` or reports `<= 0`; reserves 256 output + 128 request tokens; estimate `ceil(runes/2)`; `usableTokens = window − 256 − 128 − estimate(instructions)`; shares `systemPrompt 15%`, `context 35%`, `currentReply 25%`, `userPhrase 25%`; leftover water-fill `userPhrase → currentReply → context → systemPrompt`; `userPhrase`/`systemPrompt` keep head, `currentReply` keeps tail, `context` keeps tail by dropping whole oldest lines (rune-tail of the newest line if it alone exceeds the budget); `usableTokens <= 0` → error wrapping `ErrInvalidConfig` (fallback to `yield`). The question is `key: "interruption_decision"`, `type: "choice"`, `question` = `DecisionInstructions` or `DefaultSystemPrompt`, `options: ["yield","continue","retort"]`. Outcome semantics ([ADR-0010](../decisions/0010-decision-model-arbiter.md)): `yield` cancels playback/TTS and the current generation and sends pending phrases plus the current phrase as one batch of separate user messages (ordinary reply, no instruction); `continue` keeps generation/playback and queues the phrase, flushing all pending phrases as one batch when the reply finishes naturally; `retort` behaves like `yield` plus the transient retort directive (`ArbiterConfig.RetortPrompt`, fallback `ports.RetortPrompt`) appended to the main LLM system prompt for that reply, which is an ordinary assistant message. Any decision error, timeout, low confidence, refusal or invalid response is treated as `yield`. `ArbiterResult` carries only `Decision`; legacy `emotion`/`style`/`retort` fields were removed from the result and from the `voice.interruption` event payload. Details — [audio-pipeline.md](audio-pipeline.md).
 
 ### Audio I/O
 
@@ -467,6 +534,9 @@ type AudioInput interface {
 type PlaybackRequest struct {
     SampleRate int
     Channels   int
+    // Reference, when non-nil, receives the post-volume interleaved samples
+    // actually sent to the device (echo reference tap).
+    Reference RenderReference
 }
 
 // PlaybackInfo is the actual format of a PlaybackStream: Write accepts
@@ -495,19 +565,19 @@ type AudioOutput interface {
 }
 ```
 
-The pipeline converts rate/channels itself: `voice/app` requests capture with a zero `CaptureRequest{}` (the `malgo` adapter defaults to 16 kHz mono, shared mode), reads the negotiated format from `CaptureStream.Info()`, and downmixes/resamples to 16 kHz mono in `internal/audio` from that `Info()` value. For playback, `PlaybackRequest` is only the **desired** format: `voice/app` requests **48 kHz / 2 channels** by default (`WithPlaybackFormat` overrides the request in bootstrap/tests); the adapter negotiates the actual device format and reports it from `PlaybackStream.Info()` (`malgo` takes `dev.SampleRate()`/`dev.PlaybackChannels()`, falling back to the requested values when the device reports zero, and sizes/validates its queue by the actual format). After `OpenPlayback`, `voice/app` reads and validates `Info()` (rate `8000..384000`, channels `>= 1`) and converts every mono `AudioClip` with `audio.ToPlayback` to the negotiated format before `PlaybackStream.Write`; streamed mono chunks are converted incrementally with `audio.PlaybackConverter` (streaming resampler + upmix per phrase, `Flush` emits the resampler tail at EOF) and written chunk by chunk. See [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md), [ADR-0011](../decisions/0011-streaming-tts.md).
+The pipeline converts rate/channels itself: `voice/app` requests capture with `{SampleRate: 48000, Channels: 1}` when an echo canceller factory is configured and with a zero `CaptureRequest{}` otherwise (the `malgo` adapter defaults to 16 kHz mono, shared mode), reads the negotiated format from `CaptureStream.Info()`, and downmixes/resamples in `internal/audio` from that `Info()` value (AEC runs at 48 kHz before the 16 kHz resample/framer). For playback, `PlaybackRequest` is only the **desired** format: `voice/app` requests **48 kHz / 2 channels** by default (`WithPlaybackFormat` overrides the request in bootstrap/tests); the adapter negotiates the actual device format and reports it from `PlaybackStream.Info()` (`malgo` takes `dev.SampleRate()`/`dev.PlaybackChannels()`, falling back to the requested values when the device reports zero, and sizes/validates its queue by the actual format). `PlaybackRequest.Reference` is an optional `RenderReference` tap: the malgo playback callback pushes the post-volume, post-zero-pad interleaved samples actually sent to the device after `queue.read(dst)`; the callback contract is non-blocking, allocation-free and panic-free (the `audio.ReferenceRing` producer drops old samples instead of waiting). After `OpenPlayback`, `voice/app` reads and validates `Info()` (rate `8000..384000`, channels `>= 1`) and converts every mono `AudioClip` with `audio.ToPlayback` to the negotiated format before `PlaybackStream.Write`; streamed mono chunks are converted incrementally with `audio.PlaybackConverter` (streaming resampler + upmix per phrase, `Flush` emits the resampler tail at EOF) and written chunk by chunk. See [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md), [ADR-0011](../decisions/0011-streaming-tts.md), [ADR-0013](../decisions/0013-echo-cancellation.md).
 
-Microphone semantics: the capture stream is opened by `EnableMic(conversationID)` and closed by `DisableMic()` (once while the mic is enabled, not per turn), always in shared mode (malgo/miniaudio WASAPI; exclusive mode is never requested, so other applications can still use the microphone). While mic is off capture is closed and voice barge-in is impossible; turning the mic off does not cancel the current LLM reply, TTS or playback. Frames are processed only in `listening`/`capturing` — and in `speaking` only when the `bargeIn` setting is enabled (barge-in, headphones-first) — otherwise they are discarded. `speaking` with `bargeIn=false` is the half-duplex fallback. VAD and segmenter are `Reset` when returning to `listening` and when toggling `bargeIn`; the audio device adapter does not know the state machine, `voice/app` decides whether a frame is processed or dropped. Details — [ADR-0007](../decisions/0007-barge-in-arbiter.md).
+Microphone semantics: the capture stream is opened by `EnableMic(conversationID)` and closed by `DisableMic()` (once while the mic is enabled, not per turn), always in shared mode (malgo/miniaudio WASAPI; exclusive mode is never requested, so other applications can still use the microphone). While mic is off capture is closed and voice barge-in is impossible; turning the mic off does not cancel the current LLM reply, TTS or playback. With AEC active (always in cgo builds while the mic is on) Lily's own voice is cancelled from the capture before VAD; AEC is independent of the state machine and of `bargeIn`. Frames are processed only in `listening`/`capturing` — and in `speaking` only when the `bargeIn` setting is enabled — otherwise they are discarded. `speaking` with `bargeIn=false` (default until the manual hardware smoke gate) is the half-duplex fallback. VAD and segmenter are `Reset` when returning to `listening` and when toggling `bargeIn`; the audio device adapter does not know the state machine, `voice/app` decides whether a frame is processed or dropped. Details — [ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0013](../decisions/0013-echo-cancellation.md).
 
 ### Voice service API (UI boundary)
 
-The UI controls the microphone and volume only through `internal/ui`'s thin `VoiceService` wrapper over `voice/app.Service`:
+The UI controls the microphone and volume only through `internal/ui`'s thin `VoiceService` wrapper over `voice/app.Service` (AEC has no UI control; `bargeIn` is the hands-free toggle, default `false` until the hardware smoke gate):
 
 ```go
 // voice/app public API (shape is the reference for internal/ui)
 type VoiceStatus struct {
     State      domain.VoiceState // idle/listening/capturing/transcribing/arbitrating/thinking/speaking
-    Available  bool              // false without cgo/audio adapters (server/headless)
+    Available  bool              // false in !cgo stubs (not a supported build contract; server mode planned)
     MicEnabled bool              // microphone (capture/VAD) is on
     Volume     float64           // playback volume [0,1]
 }
@@ -520,7 +590,7 @@ func (s *Service) SetVolume(volume float64)
 // Wails events (camelCase payloads from internal/ui)
 // voice.state        { state, sessionId, conversationId, micEnabled, error? }
 // voice.transcript   { conversationId, text }
-// voice.interruption { sessionId, conversationId, decision, transcript, emotion?, style?, retort? }
+// voice.interruption { sessionId, conversationId, decision, transcript }
 // conversation.created { conversationId, title }  // emitted by the create_conversation app tool
 // reply.delta / reply.done / reply.failed / reply.cancelled — emitted for voice turns too, with the same payloads as ChatService
 ```
@@ -529,9 +599,9 @@ Internally `voice/app.Service` publishes presentation events through `voice/app.
 
 - `EnableMic(conversationID)` — the UI passes the ID of the currently open conversation (non-empty, existing; invalid/unknown → `ErrDialogueNotFound` — checked via `Dialogue.Messages(ctx, id, 0)`; new dialogues are created by the `create_conversation` app tool or manually via the UI "New conversation" action, not implicitly by the first speech segment). Opens capture/VAD (shared mode), sets `micEnabled=true`, and starts/reuses the voice session (`idle → listening` if idle). Does not cancel an already running reply/playback; if mic is enabled while Lily is `thinking`/`speaking`, the state is unchanged and capture is active for barge-in when `bargeIn=true`. Voice turns go into the given conversation as ordinary messages via `voice/ports.Dialogue` (adapter → `conversation/app`); the UI stays on the chat screen and consumes the usual `reply.*` events (emitted for voice turns as well). Calling `EnableMic` while mic is already enabled: the same `conversationID` is an idempotent no-op; a different `conversationID` switches the session target to the new conversation (the in-flight reply stays in the origin conversation and is not cancelled, an in-flight capture/STT/arbiter attempt is not cancelled, the pending utterance queue is cleared, VAD/segmenter are `Reset`, and `voice.state` is emitted with the new `conversationId`; subsequent turns use the new conversation). `voice.state`/`voice.transcript` events carry the target `conversationId`.
 - `DisableMic()` — microphone off: closes capture, sets `micEnabled=false`, cancels an in-flight not-yet-sent capture/transcription (and an in-flight barge-in capture/arbitration attempt) and clears the pending utterance queue. Calling it while already disabled is a no-op. It never cancels the current LLM reply, TTS or playback and does not end the voice session: an active `thinking`/`speaking` turn continues, a barge-in `capturing`/`transcribing`/`arbitrating` capture/arbitration is cancelled and returns to `speaking` (Lily continues; the phrase is discarded), a normal `capturing`/`transcribing` goes to `idle`, `listening` goes to `idle`, and the session moves to `idle` when no turn/playback remains. Barge-in is impossible while mic is off. `Stop()` remains only as app-shutdown/hard teardown, not bound to the mic button.
-- `GetVoiceStatus()` — state, availability, mic flag and volume; in a no-cgo/server build `available=false` and `EnableMic` returns an error (the UI hides/disables voice controls from this flag, not from a build flag). `Volume` is the live authoritative volume of `voice/app`; at construction the service reads the initial value through `AudioPreferences.PlaybackVolume` (an adapter over `settings/app`; the unavailable backend stub gets the same value via `readPlaybackVolume` in bootstrap; tests may pass `WithInitialVolume`), `SetVolume(v)` updates it live and applies it to the open `PlaybackStream`, and new playback streams use the current in-memory value rather than re-reading a possibly stale (debounced) setting.
+- `GetVoiceStatus()` — state, availability, mic flag and volume; in an unsupported `!cgo` compilation (build/CI contract is CGO-only; server mode planned) `available=false` and `EnableMic` returns an error (the UI hides/disables voice controls from this flag, not from a build flag). `Volume` is the live authoritative volume of `voice/app`; at construction the service reads the initial value through `AudioPreferences.PlaybackVolume` (an adapter over `settings/app`; the unavailable backend stub gets the same value via `readPlaybackVolume` in bootstrap; tests may pass `WithInitialVolume`), `SetVolume(v)` updates it live and applies it to the open `PlaybackStream`, and new playback streams use the current in-memory value rather than re-reading a possibly stale (debounced) setting.
 - `SetVolume(v)` — applies the playback volume `[0,1]` immediately (`PlaybackStream.SetVolume`); the value is also persisted in settings via the debounced settings update (see [frontend.md](../standards/frontend.md), [domain-model.md](domain-model.md)).
-- `voice.state` is emitted on every state change, mic toggle and conversation switch (`conversationId`); `voice.transcript` carries the recognized user text that was sent to the chat (mic on only) with its conversation; `voice.interruption` is emitted when a barge-in decision is made (`decision: yield|continue|retort`, user transcript; optional `emotion`/`style`/`retort` are kept in the DTO shape but no longer populated); `conversation.created` comes from the `create_conversation` app tool ([ADR-0006](../decisions/0006-app-tools.md)) and the UI selects the new conversation. When a tool creates a conversation during a voice turn, `voice/app` switches the session target to the new `conversationId` and emits `voice.state` with it; the current reply finishes in the origin conversation. All of these are presentation events from `internal/ui`/app, not domain events. Voice turns emit `reply.delta` per reply delta, `reply.done` when the reply stream completes, `reply.failed` on a reply/empty-reply failure (also when a playback failure happens before the stream's terminal event) and `reply.cancelled` when an interrupted reply is cancelled; a retort reply uses the same ordinary `reply.*` stream (no special retort `done`). The reply terminal is tied to the LLM stream, so a TTS/playback error after `reply.done` is reported only via the `voice.state` error.
+- `voice.state` is emitted on every state change, mic toggle and conversation switch (`conversationId`); `voice.transcript` carries the recognized user text that was sent to the chat (mic on only) with its conversation; `voice.interruption` is emitted when a barge-in decision is made with payload `{sessionId, conversationId, decision: yield|continue|retort, transcript}` (legacy `emotion`/`style`/`retort` fields are removed from the payload and DTO); `conversation.created` comes from the `create_conversation` app tool ([ADR-0006](../decisions/0006-app-tools.md)) and the UI selects the new conversation. A contract test (`internal/voice/app/event_contract_test.go`) parses `internal/ui/dto.go` and asserts that event kinds and payload JSON field sets match the voice event structs. When a tool creates a conversation during a voice turn, `voice/app` switches the session target to the new `conversationId` and emits `voice.state` with it; the current reply finishes in the origin conversation. All of these are presentation events from `internal/ui`/app, not domain events. Voice turns emit `reply.delta` per reply delta, `reply.done` when the reply stream completes, `reply.failed` on a reply/empty-reply failure (also when a playback failure happens before the stream's terminal event) and `reply.cancelled` when an interrupted reply is cancelled; a retort reply uses the same ordinary `reply.*` stream (no special retort `done`). The reply terminal is tied to the LLM stream, so a TTS/playback error after `reply.done` is reported only via the `voice.state` error.
 
 `voice/app.Service` gives the UI control of the voice UX: microphone on/off (`EnableMic`/`DisableMic`), volume (`SetVolume`), barge-in decisions (`voice.interruption`), and the `VoiceSession` state stream (details — [audio-pipeline.md](audio-pipeline.md)). Wake-word remains a future separate trigger on top of `AudioInput`; streaming TTS is implemented as the optional `StreamingSynthesizer` extension, while streaming STT (`StreamingTranscriber`) is future and does not change the current ports.
 
@@ -604,6 +674,7 @@ type SecretStatus struct {
 
 type SecretStore interface {
     Status(ctx context.Context, ref string) (SecretStatus, error)
+    KeyringAvailable(ctx context.Context) bool
     Set(ctx context.Context, ref, value string) error
     Delete(ctx context.Context, ref string) error
 }
@@ -615,7 +686,7 @@ var (
 )
 ```
 
-`SettingsStore` (`settings.json`) and `ProfileStore` (`profiles.json` v1, `{"version":1,"profiles":[...]}`) are implemented by `adapters/settings/file` with atomic writes (temp file + rename). `ProfileStore.Load` returns an empty catalog when the file is missing and rejects invalid JSON, missing/unsupported version, duplicate keys, derived-secret-reference collisions and invalid profiles; a legacy `secret_ref` field in an older file is ignored on load and is not written on Save; `Save` writes sorted by type then id without `secret_ref`. `EngineCatalog` is implemented in bootstrap by `engineCatalog` over the four registries (`List` and `ValidateProfile` via `Registry.ValidateProfile`, which checks type, registered engine, `ParamSpec` params and the adapter validator). `SecretStore` is adapted from `platform/secrets.Store` in bootstrap; `Status` returns no value; `Set`/`Delete` touch only the keyring and map unavailable/empty/too-large errors. `settings/app.Service` validates profile create/update through `EngineCatalog`, rejects deleting a profile referenced by settings (`*ProfileInUseError`, `ErrProfileInUse`), and clears missing profile references on `Load` with warnings.
+`SettingsStore` (`settings.json`) and `ProfileStore` (`profiles.json` v1, `{"version":1,"profiles":[...]}`) are implemented by `adapters/settings/file` with atomic writes (temp file + rename). `ProfileStore.Load` returns an empty catalog when the file is missing and rejects invalid JSON, missing/unsupported version, duplicate keys, derived-secret-reference collisions and invalid profiles; a legacy `secret_ref` field in an older file is ignored on load and is not written on Save; `Save` writes sorted by type then id without `secret_ref`. `EngineCatalog` is implemented in bootstrap by `engineCatalog` over the four registries (`List` and `ValidateProfile` via `Registry.ValidateProfile`, which checks type, registered engine, `ParamSpec` params and the adapter validator). `SecretStore` is adapted from `platform/secrets.Store` in bootstrap; `Status` returns no value; `KeyringAvailable` probes the keyring (`true` on a reachable backend; unavailable/nil/error → `false`); `Set`/`Delete` touch only the keyring and map unavailable/empty/too-large errors. `settings/app.Service` validates profile create/update through `EngineCatalog`, rejects deleting a profile referenced by settings (`*ProfileInUseError`, `ErrProfileInUse`), and on a successful delete best-effort removes the profile's derived keyring secret (`SecretRefFor(kind, id)`, detached 2 s timeout, warning on failure; skipped when in use or when validation/save fails). `KeyringAvailable` on the service delegates to the secret store (nil store → `false`) and is exposed to the UI. The service also clears missing profile references on `Load` with warnings.
 
 `Load` returns defaults when no settings file exists (the adapter creates `NewSettings`, which materializes `DefaultGenerationParams`; `RestoreSettings` materializes defaults for an empty `LLMProfile` with zero params and validates custom params/prompts). There is no `ErrSettingsNotFound` sentinel. Engine profiles are **not** read by `platform/config` anymore: `config.json` is scalar only (`dbPath`, `logLevel`), legacy keys are ignored ([ADR-0009](../decisions/0009-profiles-and-secrets.md)). Partial default-model updates use `settings/app.DefaultModelPatch` / `GenerationParamsPatch` (`UpdateDefaultModelPatch`): the merge starts from `conversation/domain.DefaultGenerationParams()`, a nil field takes the default, an explicit zero is preserved, and an explicit empty `Stop: []string{}` overrides the default; `ui.SettingsService` only maps its DTO to that patch, the domain defaults and merge live in `settings/app`. Settings methods are immediate on the backend (no server-side debounce): the frontend debounces all settings edits by 300 ms before calling `SettingsService` (see [frontend.md](../standards/frontend.md)); volume is applied to playback immediately via `VoiceService.SetVolume` while `playbackVolume` is persisted through the same debounced settings update. Profiles are saved immediately by `ProfilesService` (no debounce).
 
@@ -667,6 +738,7 @@ type Store struct{ /* file, keyring, lookupEnv */ }
 func NewStore(envFile string, keyring Keyring, lookupEnv func(string) (string, bool)) (*Store, error)
 func (s *Store) Resolve(ctx context.Context, ref string) (string, error)
 func (s *Store) Status(ctx context.Context, ref string) (SecretStatus, error)
+func (s *Store) KeyringAvailable(ctx context.Context) bool
 func (s *Store) Set(ctx context.Context, ref, value string) error
 func (s *Store) Delete(ctx context.Context, ref string) error
 
@@ -679,7 +751,7 @@ var (
 )
 ```
 
-`ref` is the secret name (for example, an environment variable name matching `^[A-Za-z_][A-Za-z0-9_]{0,127}$`). Engine profiles use derived refs `LILY_<TYPE>_<ID>` (`Profile.SecretRef()` / `engines.SecretRefFor`); `SecretStatus`/`SetSecret`/`ClearSecret` remain ref-based and take that derived name. `.env` (gitignored; the repository only contains `.env.example`) and process environment stay as fallback/override; `Store` reads `.env` and env and consults the keyring between env and `.env`: `process env > keyring > .env`, empty values are treated as absent. A missing entry returns an error wrapping `ErrNotFound`; `bootstrap.engineSecretResolver` maps that to `engines.ErrSecretNotFound`, which `Registry.Build` treats as an empty secret (no `Authorization` header) — local/keyless engines work, remote endpoints fail auth at the provider; other resolver errors wrap `ErrSecretResolve`. Old generic names (`OPENAI_API_KEY`, `OPENROUTER_API_KEY`) and old keyring entries are not migrated or read for engine profiles. `Status` returns `SecretStatus{Ref, HasSecret, Source: env|keyring|dotenv|none, KeyringStored, KeyringAvailable}` without the value; an unavailable keyring is not an error (`KeyringAvailable=false`). `Set`/`Delete` operate on the keyring only, reject whitespace-only values and values over 2048 bytes, and never echo the value. The app never writes `.env` or environment variables (update the template `.env.example` when documenting names). Secret values are not logged and do not end up in profiles on disk; the UI receives statuses only. The platform `Store` structurally satisfies `engines.SecretResolver`; `settings/ports.SecretStore` is adapted from it in bootstrap. The keyring adapter is `adapters/secrets/keyring` (Windows Credential Manager via `golang.org/x/sys/windows`; non-Windows stub returns `ErrUnavailable`; smoke test `LILY_KEYRING_SMOKE=1`, skipped in CI) ([ADR-0009](../decisions/0009-profiles-and-secrets.md)).
+`ref` is the secret name (for example, an environment variable name matching `^[A-Za-z_][A-Za-z0-9_]{0,127}$`). Engine profiles use derived refs `LILY_<TYPE>_<ID>` (`Profile.SecretRef()` / `engines.SecretRefFor`); `SecretStatus`/`SetSecret`/`ClearSecret` remain ref-based and take that derived name. `.env` (gitignored; the repository only contains `.env.example`) and process environment stay as fallback/override; `Store` reads `.env` and env and consults the keyring between env and `.env`: `process env > keyring > .env`, empty values are treated as absent. A missing entry returns an error wrapping `ErrNotFound`; `bootstrap.engineSecretResolver` maps that to `engines.ErrSecretNotFound`, which `Registry.Build` treats as an empty secret (no `Authorization` header) — local/keyless engines work, remote endpoints fail auth at the provider; other resolver errors wrap `ErrSecretResolve`. Old generic names (`OPENAI_API_KEY`, `OPENROUTER_API_KEY`) and old keyring entries are not migrated or read for engine profiles. `Status` returns `SecretStatus{Ref, HasSecret, Source: env|keyring|dotenv|none, KeyringStored, KeyringAvailable}` without the value; an unavailable keyring is not an error (`KeyringAvailable=false`). `KeyringAvailable(ctx)` probes the backend with a valid reference (`LILY_KEYRING_PROBE`): a missing probe entry (`ErrNotFound`) means the keyring is reachable; a nil backend, `ErrUnavailable` or any other backend error reports `false`. `Set`/`Delete` operate on the keyring only, reject whitespace-only values and values over 2048 bytes, and never echo the value. The app never writes `.env` or environment variables (update the template `.env.example` when documenting names). Secret values are not logged and do not end up in profiles on disk; the UI receives statuses only. `internal/platform/secrets` does not import `engines` or any context: bootstrap's `engineSecretResolver` adapts `Resolve` to `engines.SecretResolver`, and `secretStoreAdapter` adapts `Status`/`KeyringAvailable`/`Set`/`Delete` to `settings/ports.SecretStore`. When a profile is deleted, `settings/app` best-effort deletes its derived keyring credential (2 s detached timeout, warning on failure). The keyring adapter is `adapters/secrets/keyring` (Windows Credential Manager via `golang.org/x/sys/windows`; non-Windows stub returns `ErrUnavailable`; smoke test `LILY_KEYRING_SMOKE=1`, skipped in CI) ([ADR-0009](../decisions/0009-profiles-and-secrets.md)).
 
 ## Cross-context contracts (app API)
 
@@ -779,7 +851,11 @@ func (s *ProfilesService) DeleteProfile(kind string, id string) error
 func (s *ProfilesService) SetSecret(ref string, value string) (SecretStatus, error)
 func (s *ProfilesService) ClearSecret(ref string) (SecretStatus, error)
 
-type ProfilesSnapshot struct { Profiles []EngineProfile; Engines []EngineDescriptor }
+type ProfilesSnapshot struct {
+    Profiles []EngineProfile
+    Engines []EngineDescriptor
+    KeyringAvailable bool // snapshot-level keyring probe (independent of profiles)
+}
 type EngineProfile struct {
     ID, Type, Engine, Endpoint, Model string
     SecretRef                         string // derived read-only: LILY_<TYPE>_<ID>
@@ -787,13 +863,22 @@ type EngineProfile struct {
     SecretSource                      string // env|keyring|dotenv|none
     Params                            map[string]any
 }
+type EngineCapabilities struct {
+    Streaming        bool
+    Languages        []string
+    Voices           []string
+    SampleRates      []int
+    Formats          []string
+    SoundTags        []string
+    MaxContextTokens int
+}
 type ProfileInput struct { ID, Type, Engine, Endpoint, Model string; Params map[string]any } // no secret ref
-type EngineDescriptor struct { ID, Type, DisplayName, Description string; Params []ParamSpec }
+type EngineDescriptor struct { ID, Type, DisplayName, Description string; Capabilities EngineCapabilities; Params []ParamSpec }
 type ParamSpec struct { Key, Label, Help, Kind string; Required bool; Default any; Enum []ParamOption; Min, Max, Step *float64 }
 type SecretStatus struct { Ref string; HasSecret bool; Source string; KeyringStored, KeyringAvailable bool }
 ```
 
-`GetProfiles` returns all profiles (each with derived secret status and read-only derived `secretRef` = `LILY_<TYPE>_<ID>`) and all registered engine descriptors of the four kinds; `CreateProfile`/`UpdateProfile` accept `ProfileInput` with no secret reference and return the saved profile with fresh status; `DeleteProfile` surfaces `ErrProfileInUse` for referenced profiles; `SetSecret`/`ClearSecret` remain ref-based and take the derived key name (the profile UI shows it read-only), returning the fresh status (`env`/`dotenv`/`keyring`/`none`, `keyringStored`, `keyringAvailable`). DTOs never carry secret values ([ADR-0009](../decisions/0009-profiles-and-secrets.md)).
+`GetProfiles` returns all profiles (each with derived secret status and read-only derived `secretRef` = `LILY_<TYPE>_<ID>`), the snapshot-level `keyringAvailable` (probed via `ProfilesService` with a 2 s timeout, so a fresh install with zero profiles still knows keyring reachability), and all registered engine descriptors of the four kinds. Every descriptor includes `EngineDescriptor.Capabilities` (streaming, languages, voices, sample rates, formats, sound tags, max context tokens); slice fields are always emitted as JSON arrays (`[]`, never `null`), and `soundTags` are surfaced to the UI there. If a per-profile `SecretStatus` lookup fails, that profile's secret metadata degrades to empty (`secretRef` preserved, source `none`, flags false) and the snapshot still succeeds; list/descriptor errors still fail `GetProfiles`. `CreateProfile`/`UpdateProfile` accept `ProfileInput` with no secret reference and return the saved profile with fresh status (a status failure there is an error); `DeleteProfile` surfaces `ErrProfileInUse` for referenced profiles, and after a successful catalog commit `settings/app` best-effort deletes the derived keyring credential (`SecretRefFor(kind, id)`, detached 2 s timeout, warning on failure; no deletion on in-use/validation/save errors). `SetSecret`/`ClearSecret` remain ref-based and take the derived key name (the profile UI shows it read-only), returning the fresh status (`env`/`dotenv`/`keyring`/`none`, `keyringStored`, `keyringAvailable`). DTOs never carry secret values ([ADR-0009](../decisions/0009-profiles-and-secrets.md)).
 
 ## Functional Options
 
@@ -827,4 +912,5 @@ Rules: options are applied only in the constructor; zero values have safe defaul
 
 - Every I/O call accepts `ctx`; adapters pass it through to `http.NewRequestWithContext`, ONNX calls check `ctx.Err()` before/after a frame, audio loops terminate on `Close`/`ctx.Done()`.
 - Retries are not inside ports but in the adapter, only for idempotent GETs/minor network failures; LLM streaming is not retried automatically (the planned OpenCode tool would use request IDs for idempotency).
+- Provider HTTP adapters share `internal/platform/httpx`: `SafeSnippet` trims, redacts the secret before truncation, caps at 400 runes and redacts again after truncation; `ErrorSnippet` reads at most 4096 bytes from the error body, closes it and returns `SafeSnippet`; `ClientWithTimeout` clones a client with `Timeout` preserving its transport/redirect/jar; `RequestError` maps transport errors to the provider-unavailable sentinel with context cancellation taking precedence. A provider error snippet never leaks an auth secret or exceeds 400 runes. Response body caps: `openai` STT 1 MiB, `openai` TTS/`omnivoice` 64 MiB, `decisions` 64 KiB (streaming PCM has no total cap; bounded by cancellation/`WithTimeout`). `GenerationParams` rejects NaN/Inf float values; the LLM adapter wraps constructor validation errors as `ports.ErrInvalidRequest`.
 - Errors are wrapped with context (`op`, `id`) and contain no secrets and no full user text in logs.

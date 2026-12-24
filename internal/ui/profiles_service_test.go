@@ -16,13 +16,15 @@ import (
 )
 
 type fakeProfilesBackend struct {
-	profiles      []engines.Profile
-	enginesByKind map[engines.EngineType][]engines.Descriptor
-	statuses      map[string]ports.SecretStatus
+	profiles         []engines.Profile
+	enginesByKind    map[engines.EngineType][]engines.Descriptor
+	statuses         map[string]ports.SecretStatus
+	keyringAvailable bool
 
 	listProfilesErr error
 	listEnginesErr  map[engines.EngineType]error
 	statusErr       error
+	statusErrs      map[string]error
 	createErr       error
 	updateErr       error
 	deleteErr       error
@@ -49,6 +51,7 @@ func newFakeProfilesBackend() *fakeProfilesBackend {
 	return &fakeProfilesBackend{
 		enginesByKind:  map[engines.EngineType][]engines.Descriptor{},
 		statuses:       map[string]ports.SecretStatus{},
+		statusErrs:     map[string]error{},
 		listEnginesErr: map[engines.EngineType]error{},
 		statusLog:      map[string]int{},
 	}
@@ -119,6 +122,10 @@ func (f *fakeProfilesBackend) DeleteProfile(
 	return f.deleteErr
 }
 
+func (f *fakeProfilesBackend) KeyringAvailable(context.Context) bool {
+	return f.keyringAvailable
+}
+
 func (f *fakeProfilesBackend) SecretStatus(
 	_ context.Context,
 	ref string,
@@ -126,6 +133,9 @@ func (f *fakeProfilesBackend) SecretStatus(
 	f.statusLog[ref]++
 	if f.statusErr != nil {
 		return ports.SecretStatus{}, f.statusErr
+	}
+	if err, ok := f.statusErrs[ref]; ok {
+		return ports.SecretStatus{}, err
 	}
 	if status, ok := f.statuses[ref]; ok {
 		return status, nil
@@ -217,12 +227,14 @@ func TestProfilesServiceGetProfiles(t *testing.T) {
 		Source:           ports.SecretSourceEnv,
 		KeyringAvailable: true,
 	}
+	backend.keyringAvailable = true
 	backend.enginesByKind[engines.EngineLLM] = []engines.Descriptor{{
-		EngineID:    "openai",
-		Type:        engines.EngineLLM,
-		DisplayName: "OpenAI-compatible",
-		Description: "Chat Completions",
-		Params:      []engines.ParamSpec{},
+		EngineID:     "openai",
+		Type:         engines.EngineLLM,
+		DisplayName:  "OpenAI-compatible",
+		Description:  "Chat Completions",
+		Capabilities: engines.Capabilities{Streaming: true},
+		Params:       []engines.ParamSpec{},
 	}}
 	backend.enginesByKind[engines.EngineSTT] = []engines.Descriptor{{
 		EngineID:    "openai",
@@ -242,6 +254,14 @@ func TestProfilesServiceGetProfiles(t *testing.T) {
 		Type:        engines.EngineTTS,
 		DisplayName: "OmniVoice",
 		Description: "Local TTS",
+		Capabilities: engines.Capabilities{
+			Streaming:        true,
+			Languages:        []string{"ru"},
+			SampleRates:      []int{24000},
+			Formats:          []string{"pcm", "wav"},
+			SoundTags:        []string{"[laughter]", "[sigh]"},
+			MaxContextTokens: 4096,
+		},
 		Params: []engines.ParamSpec{{
 			Key:      "response_format",
 			Label:    "Response format",
@@ -277,6 +297,7 @@ func TestProfilesServiceGetProfiles(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, snapshot.Profiles, 4)
 	require.Len(t, snapshot.Engines, 4)
+	require.True(t, snapshot.KeyringAvailable)
 
 	main := snapshot.Profiles[0]
 	require.Equal(t, "main", main.ID)
@@ -323,8 +344,32 @@ func TestProfilesServiceGetProfiles(t *testing.T) {
 		Type:        "llm",
 		DisplayName: "OpenAI-compatible",
 		Description: "Chat Completions",
-		Params:      []ui.ParamSpec{},
+		Capabilities: ui.EngineCapabilities{
+			Streaming:   true,
+			Languages:   []string{},
+			Voices:      []string{},
+			SampleRates: []int{},
+			Formats:     []string{},
+			SoundTags:   []string{},
+		},
+		Params: []ui.ParamSpec{},
 	}, snapshot.Engines[0])
+	require.Equal(t, ui.EngineCapabilities{
+		Streaming:        true,
+		Languages:        []string{"ru"},
+		Voices:           []string{},
+		SampleRates:      []int{24000},
+		Formats:          []string{"pcm", "wav"},
+		SoundTags:        []string{"[laughter]", "[sigh]"},
+		MaxContextTokens: 4096,
+	}, snapshot.Engines[2].Capabilities)
+	require.Equal(t, ui.EngineCapabilities{
+		Languages:   []string{},
+		Voices:      []string{},
+		SampleRates: []int{},
+		Formats:     []string{},
+		SoundTags:   []string{},
+	}, snapshot.Engines[3].Capabilities)
 	require.Equal(t, []ui.ParamSpec{{
 		Key:     "confidence_threshold",
 		Label:   "Confidence threshold",
@@ -353,12 +398,32 @@ func TestProfilesServiceGetProfiles(t *testing.T) {
 	require.Contains(t, firstProfile, "keyringStored")
 	require.Contains(t, firstProfile, "keyringAvailable")
 	require.NotContains(t, firstProfile, "secret_value")
+	require.Equal(t, true, decoded["keyringAvailable"])
 	enginesJSON, ok := decoded["engines"].([]any)
 	require.True(t, ok)
 	decisionEngine, ok := enginesJSON[3].(map[string]any)
 	require.True(t, ok)
 	require.Contains(t, decisionEngine, "displayName")
 	require.Contains(t, decisionEngine, "description")
+	require.Contains(t, decisionEngine, "capabilities")
+	decisionCaps, ok := decisionEngine["capabilities"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, []any{}, decisionCaps["languages"])
+	require.Equal(t, []any{}, decisionCaps["voices"])
+	require.Equal(t, []any{}, decisionCaps["sampleRates"])
+	require.Equal(t, []any{}, decisionCaps["formats"])
+	require.Equal(t, []any{}, decisionCaps["soundTags"])
+	ttsEngine, ok := enginesJSON[2].(map[string]any)
+	require.True(t, ok)
+	ttsCaps, ok := ttsEngine["capabilities"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, true, ttsCaps["streaming"])
+	require.Equal(t, []any{"ru"}, ttsCaps["languages"])
+	require.Equal(t, []any{}, ttsCaps["voices"])
+	require.Equal(t, []any{float64(24000)}, ttsCaps["sampleRates"])
+	require.Equal(t, []any{"pcm", "wav"}, ttsCaps["formats"])
+	require.Equal(t, []any{"[laughter]", "[sigh]"}, ttsCaps["soundTags"])
+	require.Equal(t, float64(4096), ttsCaps["maxContextTokens"])
 	paramJSON, ok := decisionEngine["params"].([]any)[0].(map[string]any)
 	require.True(t, ok)
 	for _, key := range []string{"key", "label", "help", "kind", "required", "default", "min", "max", "step"} {
@@ -391,19 +456,6 @@ func TestProfilesServiceGetProfilesErrors(t *testing.T) {
 			wantMsg: "ui: list tts engines",
 		},
 		{
-			name: "secret status error",
-			prepare: func(backend *fakeProfilesBackend) {
-				backend.profiles = []engines.Profile{{
-					ID:     "p",
-					Type:   engines.EngineLLM,
-					Engine: "openai",
-				}}
-				backend.statusErr = ports.ErrSecretStoreUnavailable
-			},
-			wantErr: ports.ErrSecretStoreUnavailable,
-			wantMsg: `ui: secret status "LILY_LLM_P"`,
-		},
-		{
 			name: "corrupt profile params",
 			prepare: func(backend *fakeProfilesBackend) {
 				backend.profiles = []engines.Profile{{
@@ -429,6 +481,60 @@ func TestProfilesServiceGetProfilesErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestProfilesServiceGetProfilesDegradesFailedSecretStatus(t *testing.T) {
+	backend := newFakeProfilesBackend()
+	backend.keyringAvailable = true
+	backend.profiles = []engines.Profile{
+		{
+			ID:     "main",
+			Type:   engines.EngineLLM,
+			Engine: "openai",
+		},
+		{
+			ID:     "stt",
+			Type:   engines.EngineSTT,
+			Engine: "openai",
+		},
+	}
+	backend.statusErrs["LILY_LLM_MAIN"] = ports.ErrSecretStoreUnavailable
+	backend.statuses["LILY_STT_STT"] = ports.SecretStatus{
+		Ref:              "LILY_STT_STT",
+		HasSecret:        true,
+		Source:           ports.SecretSourceKeyring,
+		KeyringStored:    true,
+		KeyringAvailable: true,
+	}
+	backend.enginesByKind[engines.EngineLLM] = []engines.Descriptor{{
+		EngineID: "openai",
+		Type:     engines.EngineLLM,
+	}}
+
+	svc := ui.NewProfilesService(backend)
+	snapshot, err := svc.GetProfiles()
+	require.NoError(t, err)
+	require.True(t, snapshot.KeyringAvailable)
+	require.Len(t, snapshot.Profiles, 2)
+	require.Len(t, snapshot.Engines, 1)
+
+	degraded := snapshot.Profiles[0]
+	require.Equal(t, "main", degraded.ID)
+	require.Equal(t, "LILY_LLM_MAIN", degraded.SecretRef)
+	require.False(t, degraded.HasSecret)
+	require.Equal(t, "none", degraded.SecretSource)
+	require.False(t, degraded.KeyringStored)
+	require.False(t, degraded.KeyringAvailable)
+
+	intact := snapshot.Profiles[1]
+	require.Equal(t, "LILY_STT_STT", intact.SecretRef)
+	require.True(t, intact.HasSecret)
+	require.Equal(t, "keyring", intact.SecretSource)
+	require.True(t, intact.KeyringStored)
+	require.True(t, intact.KeyringAvailable)
+
+	require.Equal(t, 1, backend.statusLog["LILY_LLM_MAIN"])
+	require.Equal(t, 1, backend.statusLog["LILY_STT_STT"])
 }
 
 func TestProfilesServiceCreateProfile(t *testing.T) {
@@ -524,17 +630,24 @@ func TestProfilesServiceCreateProfileErrors(t *testing.T) {
 		require.Contains(t, err.Error(), "ui: create profile")
 	})
 
-	t.Run("secret status error", func(t *testing.T) {
+	t.Run("secret status error degrades metadata", func(t *testing.T) {
 		backend := newFakeProfilesBackend()
 		backend.statusErr = ports.ErrSecretStoreUnavailable
 		svc := ui.NewProfilesService(backend)
-		_, err := svc.CreateProfile(ui.ProfileInput{
+		created, err := svc.CreateProfile(ui.ProfileInput{
 			ID:     "p",
 			Type:   "llm",
 			Engine: "openai",
 		})
-		require.ErrorIs(t, err, ports.ErrSecretStoreUnavailable)
-		require.Contains(t, err.Error(), "ui: secret status")
+		require.NoError(t, err)
+		require.Equal(t, "p", created.ID)
+		require.Equal(t, "LILY_LLM_P", created.SecretRef)
+		require.False(t, created.HasSecret)
+		require.Equal(t, "none", created.SecretSource)
+		require.False(t, created.KeyringStored)
+		require.False(t, created.KeyringAvailable)
+		require.NotNil(t, created.Params)
+		require.Len(t, backend.created, 1)
 	})
 }
 
@@ -570,6 +683,29 @@ func TestProfilesServiceUpdateProfile(t *testing.T) {
 	_, err = svc.UpdateProfile(ui.ProfileInput{ID: "missing", Type: "llm", Engine: "openai"})
 	require.ErrorIs(t, err, settingsdomain.ErrProfileNotFound)
 	require.Contains(t, err.Error(), "ui: update profile")
+}
+
+func TestProfilesServiceUpdateProfileDegradesSecretStatusError(t *testing.T) {
+	backend := newFakeProfilesBackend()
+	backend.statusErr = ports.ErrSecretStoreUnavailable
+	svc := ui.NewProfilesService(backend)
+
+	updated, err := svc.UpdateProfile(ui.ProfileInput{
+		ID:       "p",
+		Type:     "llm",
+		Engine:   "openai",
+		Endpoint: "https://updated/v1",
+		Model:    "m2",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "p", updated.ID)
+	require.Equal(t, "https://updated/v1", updated.Endpoint)
+	require.Equal(t, "LILY_LLM_P", updated.SecretRef)
+	require.False(t, updated.HasSecret)
+	require.Equal(t, "none", updated.SecretSource)
+	require.False(t, updated.KeyringStored)
+	require.False(t, updated.KeyringAvailable)
+	require.Len(t, backend.updated, 1)
 }
 
 func TestProfilesServiceDeleteProfile(t *testing.T) {

@@ -8,3 +8,6 @@ export function errorMessage(error: unknown): string {
   }
   return "Unknown error";
 }
+
+// shadcn/ui components generated with aliases.utils = "@/lib/utils" import cn from here.
+export { cn } from "cn";

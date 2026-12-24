@@ -10,11 +10,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/lynvael/Lily/internal/engines"
 	"github.com/lynvael/Lily/internal/platform/secrets"
 )
-
-var _ engines.SecretResolver = (*secrets.Store)(nil)
 
 type fakeKeyring struct {
 	values      map[string]string
@@ -569,6 +566,54 @@ func TestStoreDelete(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStoreKeyringAvailable(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name    string
+		keyring func() secrets.Keyring
+		want    bool
+	}{
+		{
+			name: "reachable keyring without entries",
+			keyring: func() secrets.Keyring {
+				return &fakeKeyring{values: map[string]string{}}
+			},
+			want: true,
+		},
+		{
+			name: "unavailable keyring",
+			keyring: func() secrets.Keyring {
+				return &fakeKeyring{unavailable: true}
+			},
+			want: false,
+		},
+		{
+			name: "backend error",
+			keyring: func() secrets.Keyring {
+				return &fakeKeyring{getErr: errors.New("boom")}
+			},
+			want: false,
+		},
+		{
+			name:    "nil keyring",
+			keyring: func() secrets.Keyring { return nil },
+			want:    false,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store, err := secrets.NewStore("", tc.keyring(), func(string) (string, bool) {
+				return "", false
+			})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, store.KeyringAvailable(ctx))
+		})
+	}
+
+	var nilStore *secrets.Store
+	require.False(t, nilStore.KeyringAvailable(ctx))
 }
 
 func TestLoadDotEnv(t *testing.T) {

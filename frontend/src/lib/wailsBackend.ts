@@ -19,11 +19,10 @@ import type {
   Conversation,
   ConversationSummary,
   ConversationCreatedEvent,
+  EngineCapabilities,
   EngineDescriptor,
   EngineProfile,
   InterruptionDecision,
-  ParamKind,
-  ParamOption,
   ParamSpec,
   ProfileInput,
   ProfilesSnapshot,
@@ -90,7 +89,9 @@ const voiceServiceModules = import.meta.glob<VoiceServiceModule>(
 
 export function wailsBindingsAvailable(): boolean {
   return (
-    Object.keys(chatServiceModules).length > 0 && Object.keys(settingsServiceModules).length > 0
+    Object.keys(chatServiceModules).length > 0 &&
+    Object.keys(settingsServiceModules).length > 0 &&
+    Object.keys(profilesServiceModules).length > 0
   );
 }
 
@@ -176,33 +177,64 @@ async function settingsCall(method: keyof SettingsServiceModule, ...args: unknow
   await (fn as (...callArgs: unknown[]) => Promise<void>)(...args);
 }
 
-// The voice DTO fields are optional until the Go side ships them; fill
-// defaults so an older backend still yields a complete Settings object.
+// Go nil slices marshal as null; everything else is guaranteed by the DTO.
 function normalizeSettings(raw: Settings): Settings {
-  const settings = raw as Partial<Settings> & Pick<Settings, "defaultModel">;
-  const defaultModel = settings.defaultModel;
   return {
+    ...raw,
     defaultModel: {
-      ...defaultModel,
+      ...raw.defaultModel,
       params: {
-        ...defaultModel.params,
-        stop: defaultModel.params?.stop ?? [],
+        ...raw.defaultModel.params,
+        stop: raw.defaultModel.params.stop ?? [],
       },
     },
-    sttProfile: settings.sttProfile ?? "",
-    ttsProfile: settings.ttsProfile ?? "",
-    arbiterProfileId: settings.arbiterProfileId ?? "",
-    arbiterSystemPrompt: settings.arbiterSystemPrompt ?? "",
-    arbiterDefaultPrompt: settings.arbiterDefaultPrompt ?? "",
-    arbiterRetortPrompt: settings.arbiterRetortPrompt ?? "",
-    arbiterRetortDefaultPrompt: settings.arbiterRetortDefaultPrompt ?? "",
-    playbackVolume:
-      typeof settings.playbackVolume === "number" ? settings.playbackVolume : 1,
-    ttsVoice: settings.ttsVoice ?? "",
-    bargeIn: settings.bargeIn ?? false,
   };
 }
 
+// Schema fields (default/enum/min/max/step) are optional in the DTO; the rest
+// is filled by the generated binding constructors.
+function normalizeParamSpec(raw: ParamSpec): ParamSpec {
+  return {
+    key: raw.key,
+    label: raw.label,
+    help: raw.help,
+    kind: raw.kind,
+    required: raw.required,
+    ...(raw.default !== undefined ? { default: raw.default } : {}),
+    ...(Array.isArray(raw.enum) && raw.enum.length > 0
+      ? { enum: raw.enum.map((option) => ({ value: option.value, label: option.label })) }
+      : {}),
+    ...(typeof raw.min === "number" ? { min: raw.min } : {}),
+    ...(typeof raw.max === "number" ? { max: raw.max } : {}),
+    ...(typeof raw.step === "number" ? { step: raw.step } : {}),
+  };
+}
+
+// Capabilities may be absent when the bindings predate the field.
+function normalizeCapabilities(raw: Partial<EngineCapabilities> | undefined): EngineCapabilities {
+  return {
+    streaming: raw?.streaming ?? false,
+    languages: Array.isArray(raw?.languages) ? raw.languages : [],
+    voices: Array.isArray(raw?.voices) ? raw.voices : [],
+    sampleRates: Array.isArray(raw?.sampleRates) ? raw.sampleRates : [],
+    formats: Array.isArray(raw?.formats) ? raw.formats : [],
+    soundTags: Array.isArray(raw?.soundTags) ? raw.soundTags : [],
+    maxContextTokens: typeof raw?.maxContextTokens === "number" ? raw.maxContextTokens : 0,
+  };
+}
+
+function normalizeEngine(raw: EngineDescriptor): EngineDescriptor {
+  return {
+    id: raw.id,
+    type: raw.type,
+    displayName: raw.displayName,
+    description: raw.description,
+    capabilities: normalizeCapabilities(raw.capabilities),
+    params: raw.params.map(normalizeParamSpec),
+  };
+}
+
+// Profile fields may be absent from older bindings; fill the DTO defaults.
 function normalizeProfile(raw: EngineProfile): EngineProfile {
   return {
     id: raw.id ?? "",
@@ -219,53 +251,18 @@ function normalizeProfile(raw: EngineProfile): EngineProfile {
   };
 }
 
-function normalizeParamOption(raw: ParamOption): ParamOption {
-  return {
-    value: raw?.value ?? "",
-    label: raw?.label ?? raw?.value ?? "",
-  };
-}
-
-function normalizeParamSpec(raw: ParamSpec): ParamSpec {
-  const options = Array.isArray(raw?.enum) ? raw.enum.map(normalizeParamOption) : undefined;
-  return {
-    key: raw?.key ?? "",
-    label: raw?.label ?? raw?.key ?? "",
-    help: raw?.help ?? "",
-    kind: (raw?.kind ?? "string") as ParamKind,
-    required: raw?.required ?? false,
-    ...(raw?.default !== undefined ? { default: raw.default } : {}),
-    ...(options && options.length > 0 ? { enum: options } : {}),
-    ...(typeof raw?.min === "number" ? { min: raw.min } : {}),
-    ...(typeof raw?.max === "number" ? { max: raw.max } : {}),
-    ...(typeof raw?.step === "number" ? { step: raw.step } : {}),
-  };
-}
-
-function normalizeEngine(raw: EngineDescriptor): EngineDescriptor {
-  return {
-    id: raw.id ?? "",
-    type: raw.type ?? "",
-    displayName: raw.displayName ?? raw.id ?? "",
-    description: raw.description ?? "",
-    params: (raw.params ?? []).map(normalizeParamSpec),
-  };
-}
-
 function normalizeProfilesSnapshot(raw: ProfilesSnapshot): ProfilesSnapshot {
+  const profiles = (raw.profiles ?? []).map(normalizeProfile);
+  const keyringAvailable =
+    typeof raw.keyringAvailable === "boolean"
+      ? raw.keyringAvailable
+      : profiles
+          .filter((profile) => profile.secretRef.trim() !== "")
+          .every((profile) => profile.keyringAvailable);
   return {
-    profiles: (raw.profiles ?? []).map(normalizeProfile),
+    profiles,
     engines: (raw.engines ?? []).map(normalizeEngine),
-  };
-}
-
-function normalizeSecretStatus(raw: SecretStatus, ref: string): SecretStatus {
-  return {
-    ref: raw.ref ?? ref,
-    hasSecret: raw.hasSecret ?? false,
-    source: raw.source ?? "none",
-    keyringStored: raw.keyringStored ?? false,
-    keyringAvailable: raw.keyringAvailable ?? false,
+    keyringAvailable,
   };
 }
 
@@ -310,9 +307,6 @@ interface VoiceInterruptionPayload {
   conversationId: string;
   decision: InterruptionDecision;
   transcript: string;
-  emotion?: string;
-  style?: string;
-  retort?: string;
 }
 
 export function createWailsBackend(): Backend {
@@ -387,11 +381,11 @@ export function createWailsBackend(): Backend {
     },
 
     async createProfile(input) {
-      return normalizeProfile(await profilesCall<EngineProfile>("CreateProfile", input));
+      return profilesCall<EngineProfile>("CreateProfile", input);
     },
 
     async updateProfile(input) {
-      return normalizeProfile(await profilesCall<EngineProfile>("UpdateProfile", input));
+      return profilesCall<EngineProfile>("UpdateProfile", input);
     },
 
     async deleteProfile(kind, id) {
@@ -399,14 +393,11 @@ export function createWailsBackend(): Backend {
     },
 
     async setSecret(ref, value) {
-      return normalizeSecretStatus(await profilesCall<SecretStatus>("SetSecret", ref, value), ref);
+      return profilesCall<SecretStatus>("SetSecret", ref, value);
     },
 
     async clearSecret(ref) {
-      return normalizeSecretStatus(
-        await profilesCall<SecretStatus>("ClearSecret", ref),
-        ref,
-      );
+      return profilesCall<SecretStatus>("ClearSecret", ref);
     },
 
     async enableMic(conversationID) {
@@ -532,9 +523,6 @@ export function createWailsBackend(): Backend {
           conversationId: data.conversationId,
           decision: data.decision,
           transcript: data.transcript,
-          ...(data.emotion ? { emotion: data.emotion } : {}),
-          ...(data.style ? { style: data.style } : {}),
-          ...(data.retort ? { retort: data.retort } : {}),
         };
         handler(event);
       });

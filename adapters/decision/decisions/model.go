@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/lynvael/Lily/internal/engines"
+	"github.com/lynvael/Lily/internal/platform/httpx"
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
@@ -18,8 +19,6 @@ const (
 	defaultThreshold     = 0.5
 	defaultContextWindow = 16384
 	maxResponseBytes     = 64 << 10
-	maxSnippetBytes      = 400
-	maxSnippetRunes      = 200
 	questionType         = "choice"
 )
 
@@ -64,7 +63,10 @@ type DecisionModel struct {
 	logger        *slog.Logger
 }
 
-var _ ports.DecisionModel = (*DecisionModel)(nil)
+var (
+	_ ports.DecisionModel         = (*DecisionModel)(nil)
+	_ ports.ContextWindowReporter = (*DecisionModel)(nil)
+)
 
 // NewDecisionModel is the engines.Factory[ports.DecisionModel] entry point.
 func NewDecisionModel(ctx context.Context, cfg engines.BuildConfig) (ports.DecisionModel, error) {
@@ -88,22 +90,14 @@ func NewDecisionModel(ctx context.Context, cfg engines.BuildConfig) (ports.Decis
 			contextWindow = int(*params.ContextWindow)
 		}
 	}
-	client := cfg.HTTPClient
-	if client == nil {
-		client = &http.Client{}
-	}
-	logger := cfg.Logger
-	if logger == nil {
-		logger = slog.Default()
-	}
 	return &DecisionModel{
 		endpoint:      strings.TrimRight(strings.TrimSpace(cfg.Profile.Endpoint), "/"),
 		model:         strings.TrimSpace(cfg.Profile.Model),
 		secret:        cfg.Secret,
 		threshold:     threshold,
 		contextWindow: contextWindow,
-		client:        client,
-		logger:        logger,
+		client:        httpx.OrDefaultClient(cfg.HTTPClient),
+		logger:        httpx.OrDefaultLogger(cfg.Logger),
 	}, nil
 }
 
@@ -228,37 +222,20 @@ func (m *DecisionModel) statusError(ctx context.Context, resp *http.Response) er
 	}
 	snippet := ""
 	if resp.Body != nil {
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxSnippetBytes+1))
-		if err != nil {
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, httpx.MaxErrorSnippetBytes))
+		switch {
+		case err != nil:
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return fmt.Errorf("decisions: decide: %w: %w", ports.ErrProviderUnavailable, ctxErr)
 			}
-			snippet = ""
-		} else {
-			snippet = safeSnippet(string(raw), m.secret)
+		default:
+			snippet = httpx.SafeSnippet(string(raw), m.secret)
 		}
 	}
 	if snippet == "" {
 		return fmt.Errorf("%w: decisions: status %d", ports.ErrInvalidRequest, resp.StatusCode)
 	}
 	return fmt.Errorf("%w: decisions: status %d: %s", ports.ErrInvalidRequest, resp.StatusCode, snippet)
-}
-
-func safeSnippet(raw, secret string) string {
-	trimmed := strings.TrimSpace(raw)
-	trimmed = redactSecret(trimmed, secret)
-	runes := []rune(trimmed)
-	if len(runes) > maxSnippetRunes {
-		trimmed = string(runes[:maxSnippetRunes])
-	}
-	return redactSecret(trimmed, secret)
-}
-
-func redactSecret(s, secret string) string {
-	if secret == "" {
-		return s
-	}
-	return strings.ReplaceAll(s, secret, "[redacted]")
 }
 
 func (m *DecisionModel) parseResponse(raw []byte, question ports.DecisionQuestion) (ports.DecisionResult, error) {

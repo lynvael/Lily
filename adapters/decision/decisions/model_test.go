@@ -17,6 +17,7 @@ import (
 
 	"github.com/lynvael/Lily/adapters/decision/decisions"
 	"github.com/lynvael/Lily/internal/engines"
+	"github.com/lynvael/Lily/internal/platform/httpx"
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
@@ -199,7 +200,7 @@ func TestDecisionModelContextWindow(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			model := buildModel(t, testConfig("http://127.0.0.1:8088", tc.params))
-			reporter, ok := model.(interface{ ContextWindowTokens() int })
+			reporter, ok := model.(ports.ContextWindowReporter)
 			require.True(t, ok)
 			require.Equal(t, tc.want, reporter.ContextWindowTokens())
 			require.NoError(t, model.Close())
@@ -360,6 +361,24 @@ func TestDecisionModelStatusMapping(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDecisionModelStatusSnippetRedactsAndCaps(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(
+			w,
+			"rejected auth="+r.Header.Get("Authorization")+" "+strings.Repeat("z", 5000),
+		)
+	}))
+	defer srv.Close()
+
+	model := buildModel(t, testConfig(srv.URL, `{}`))
+	_, err := model.Decide(context.Background(), validRequest())
+	require.ErrorIs(t, err, ports.ErrInvalidRequest)
+	require.NotContains(t, err.Error(), testSecret)
+	require.Contains(t, err.Error(), "[redacted]")
+	require.LessOrEqual(t, strings.Count(err.Error(), "z"), httpx.MaxSnippetRunes)
 }
 
 func TestDecisionModelBadRequestSnippet(t *testing.T) {

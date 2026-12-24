@@ -169,7 +169,7 @@ func (s *Settings) UpdatePlaybackVolume(volume float64, now time.Time) error {
 	return nil
 }
 
-// SelectArbiterProfile selects the arbiter LLM profile; an empty ID disables it.
+// SelectArbiterProfile selects the arbiter decision profile; an empty ID disables it.
 // Profile existence is checked by the application layer against the catalog.
 func (s *Settings) SelectArbiterProfile(id engines.ProfileID, now time.Time) error {
 	s.arbiterProfileID = id

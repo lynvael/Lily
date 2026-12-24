@@ -84,9 +84,12 @@ type Settings struct {
 }
 
 // ProfilesSnapshot is the profile catalog plus all registered engines.
+// KeyringAvailable reports whether the OS keyring backend is reachable, even
+// when no profiles exist yet.
 type ProfilesSnapshot struct {
-	Profiles []EngineProfile    `json:"profiles"`
-	Engines  []EngineDescriptor `json:"engines"`
+	Profiles         []EngineProfile    `json:"profiles"`
+	Engines          []EngineDescriptor `json:"engines"`
+	KeyringAvailable bool               `json:"keyringAvailable"`
 }
 
 // EngineProfile is a configured engine profile with derived secret metadata
@@ -115,13 +118,25 @@ type ProfileInput struct {
 	Params   map[string]any `json:"params"`
 }
 
+// EngineCapabilities describes the static capabilities of a registered engine.
+type EngineCapabilities struct {
+	Streaming        bool     `json:"streaming"`
+	Languages        []string `json:"languages"`
+	Voices           []string `json:"voices"`
+	SampleRates      []int    `json:"sampleRates"`
+	Formats          []string `json:"formats"`
+	SoundTags        []string `json:"soundTags"`
+	MaxContextTokens int      `json:"maxContextTokens"`
+}
+
 // EngineDescriptor describes a registered engine and its parameter schema.
 type EngineDescriptor struct {
-	ID          string      `json:"id"`
-	Type        string      `json:"type"`
-	DisplayName string      `json:"displayName"`
-	Description string      `json:"description"`
-	Params      []ParamSpec `json:"params"`
+	ID           string             `json:"id"`
+	Type         string             `json:"type"`
+	DisplayName  string             `json:"displayName"`
+	Description  string             `json:"description"`
+	Capabilities EngineCapabilities `json:"capabilities"`
+	Params       []ParamSpec        `json:"params"`
 }
 
 // ParamSpec is the schema of one engine-specific profile parameter.
@@ -237,7 +252,4 @@ type VoiceInterruptionPayload struct {
 	ConversationID string `json:"conversationId"`
 	Decision       string `json:"decision"`
 	Transcript     string `json:"transcript"`
-	Emotion        string `json:"emotion,omitempty"`
-	Style          string `json:"style,omitempty"`
-	Retort         string `json:"retort,omitempty"`
 }

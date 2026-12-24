@@ -27,6 +27,8 @@ const (
 	UsageArbiterProfile ProfileUsage = "arbiterProfileId"
 )
 
+const secretCleanupTimeout = 2 * time.Second
+
 var ErrProfileInUse = errors.New("settings: profile in use")
 
 // ProfileInUseError reports a delete attempt on a profile referenced by
@@ -63,6 +65,14 @@ func WithLogger(logger *slog.Logger) Option {
 	}
 }
 
+func WithClock(clock func() time.Time) Option {
+	return func(s *Service) {
+		if clock != nil {
+			s.clock = clock
+		}
+	}
+}
+
 // Service loads settings and the profile catalog lazily, validates changes
 // against the engine catalog and persists them.
 type Service struct {
@@ -72,6 +82,7 @@ type Service struct {
 	engines  ports.EngineCatalog
 	secrets  ports.SecretStore
 	logger   *slog.Logger
+	clock    func() time.Time
 	loaded   bool
 	current  *domain.Settings
 	catalog  domain.ProfileCatalog
@@ -90,6 +101,7 @@ func New(
 		engines:  engines,
 		secrets:  secrets,
 		logger:   slog.Default(),
+		clock:    time.Now,
 		catalog:  domain.NewProfileCatalog(),
 	}
 	for _, opt := range opts {
@@ -221,7 +233,7 @@ func (s *Service) UpdateDefaultModel(ctx context.Context, p convdomain.ModelProf
 		}
 	}
 	updated := *s.current
-	if err := updated.UpdateDefaultModel(p, time.Now()); err != nil {
+	if err := updated.UpdateDefaultModel(p, s.clock()); err != nil {
 		return err
 	}
 	return s.commitSettingsLocked(ctx, "default model", updated)
@@ -248,13 +260,14 @@ func (s *Service) selectAudioProfile(ctx context.Context, kind engines.EngineTyp
 		}
 	}
 	updated := *s.current
+	now := s.clock()
 	switch kind {
 	case engines.EngineSTT:
-		if err := updated.SelectSTTProfile(id, time.Now()); err != nil {
+		if err := updated.SelectSTTProfile(id, now); err != nil {
 			return err
 		}
 	case engines.EngineTTS:
-		if err := updated.SelectTTSProfile(id, time.Now()); err != nil {
+		if err := updated.SelectTTSProfile(id, now); err != nil {
 			return err
 		}
 	}
@@ -277,7 +290,7 @@ func (s *Service) SelectArbiterProfile(ctx context.Context, id engines.ProfileID
 		}
 	}
 	updated := *s.current
-	if err := updated.SelectArbiterProfile(id, time.Now()); err != nil {
+	if err := updated.SelectArbiterProfile(id, s.clock()); err != nil {
 		return err
 	}
 	return s.commitSettingsLocked(ctx, "arbiter profile", updated)
@@ -332,7 +345,7 @@ func (s *Service) updateVoiceSetting(
 		return err
 	}
 	updated := *s.current
-	if err := update(&updated, time.Now()); err != nil {
+	if err := update(&updated, s.clock()); err != nil {
 		return err
 	}
 	return s.commitSettingsLocked(ctx, name, updated)
@@ -402,10 +415,7 @@ func (s *Service) CreateProfile(ctx context.Context, p engines.Profile) (engines
 	if err := s.ensureLoadedLocked(ctx); err != nil {
 		return engines.Profile{}, err
 	}
-	next, err := cloneCatalog(s.catalog)
-	if err != nil {
-		return engines.Profile{}, fmt.Errorf("settings: copy profile catalog: %w", err)
-	}
+	next := s.catalog.Clone()
 	created, err := next.Add(p)
 	if err != nil {
 		return engines.Profile{}, fmt.Errorf("settings: create profile: %w", err)
@@ -428,10 +438,7 @@ func (s *Service) UpdateProfile(ctx context.Context, p engines.Profile) (engines
 	if err := s.ensureLoadedLocked(ctx); err != nil {
 		return engines.Profile{}, err
 	}
-	next, err := cloneCatalog(s.catalog)
-	if err != nil {
-		return engines.Profile{}, fmt.Errorf("settings: copy profile catalog: %w", err)
-	}
+	next := s.catalog.Clone()
 	updated, err := next.Update(p)
 	if err != nil {
 		return engines.Profile{}, fmt.Errorf("settings: update profile: %w", err)
@@ -457,14 +464,35 @@ func (s *Service) DeleteProfile(ctx context.Context, kind engines.EngineType, id
 	if usages := s.profileUsagesLocked(kind, id); len(usages) > 0 {
 		return &ProfileInUseError{Kind: kind, ID: id, UsedBy: usages}
 	}
-	next, err := cloneCatalog(s.catalog)
-	if err != nil {
-		return fmt.Errorf("settings: copy profile catalog: %w", err)
-	}
+	next := s.catalog.Clone()
 	if _, err := next.Delete(kind, id); err != nil {
 		return fmt.Errorf("settings: delete profile: %w", err)
 	}
-	return s.commitCatalogLocked(ctx, "delete profile", next)
+	if err := s.commitCatalogLocked(ctx, "delete profile", next); err != nil {
+		return err
+	}
+	// The detached 2 s keyring cleanup runs under s.mu on purpose: it keeps
+	// delete before recreate of the same profile ordered, and is bounded.
+	s.deleteProfileSecret(ctx, kind, id)
+	return nil
+}
+
+func (s *Service) deleteProfileSecret(ctx context.Context, kind engines.EngineType, id engines.ProfileID) {
+	if s.secrets == nil {
+		return
+	}
+	ref := engines.SecretRefFor(kind, id)
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), secretCleanupTimeout)
+	defer cancel()
+	if err := s.secrets.Delete(cleanupCtx, ref); err != nil {
+		s.logger.Warn(
+			"settings: delete profile secret",
+			"kind", kind,
+			"profile", id,
+			"ref", ref,
+			"error", err,
+		)
+	}
 }
 
 func (s *Service) profileUsagesLocked(kind engines.EngineType, id engines.ProfileID) []ProfileUsage {
@@ -502,8 +530,13 @@ func (s *Service) commitCatalogLocked(ctx context.Context, name string, next dom
 	return nil
 }
 
-func cloneCatalog(c domain.ProfileCatalog) (domain.ProfileCatalog, error) {
-	return domain.RestoreProfileCatalog(c.Profiles())
+// KeyringAvailable reports whether the keyring backend is reachable,
+// independently of any profile or secret reference.
+func (s *Service) KeyringAvailable(ctx context.Context) bool {
+	if s.secrets == nil {
+		return false
+	}
+	return s.secrets.KeyringAvailable(ctx)
 }
 
 // SecretStatus reports whether a secret reference resolves and from where,

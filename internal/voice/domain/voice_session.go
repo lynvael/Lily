@@ -217,6 +217,20 @@ func (v *VoiceSession) TranscriptionFailed(now time.Time) error {
 	return nil
 }
 
+// NoSpeechDetected aborts a transcription that recognized no speech: a
+// barge-in attempt returns to speaking, a normal capture returns to listening
+// (or idle if mic is off). It is not a failure.
+func (v *VoiceSession) NoSpeechDetected(now time.Time) error {
+	if v.state != VoiceTranscribing {
+		return v.invalidTransition("no speech detected", v.abortTarget())
+	}
+	v.state = v.abortTarget()
+	v.interrupting = false
+	v.segment = nil
+	v.events = append(v.events, NoSpeechDetected{SessionID: v.id, OccurredAt: now})
+	return nil
+}
+
 // Interrupted starts a barge-in capture from speaking. The domain requires
 // only an enabled mic; voice/app checks the bargeIn setting.
 func (v *VoiceSession) Interrupted(now time.Time) error {

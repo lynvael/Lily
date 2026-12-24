@@ -305,29 +305,13 @@ func (a *Adapter) OpenPlayback(ctx context.Context, req ports.PlaybackRequest) (
 		return nil, fmt.Errorf("malgo: init context: %w", err)
 	}
 
-	// The callback starts only after dev.Start(); the queue is published here
-	// with the negotiated format before starting the device.
-	var queuePtr atomic.Pointer[sampleQueue]
-	var scratch []float32
+	// The callback starts only after dev.Start(); the queue is published on
+	// the source with the negotiated format before starting the device.
+	source := &playbackSource{reference: req.Reference}
 
 	callbacks := ma.DeviceCallbacks{
 		Data: func(output, _ []byte, _ uint32) {
-			if len(output) < 4 {
-				return
-			}
-			sampleCount := len(output) / 4
-			if cap(scratch) < sampleCount {
-				scratch = make([]float32, sampleCount)
-			}
-			dst := scratch[:sampleCount]
-			if queue := queuePtr.Load(); queue != nil {
-				queue.read(dst)
-			} else {
-				clear(dst)
-			}
-			for i, sample := range dst {
-				binary.NativeEndian.PutUint32(output[i*4:], math.Float32bits(sample))
-			}
+			source.fill(output)
 		},
 	}
 
@@ -351,7 +335,7 @@ func (a *Adapter) OpenPlayback(ctx context.Context, req ports.PlaybackRequest) (
 		return nil, fmt.Errorf("malgo: negotiated playback format: %w", err)
 	}
 	queue := newSampleQueue(playbackQueueCapacity(info.SampleRate, info.Channels))
-	queuePtr.Store(queue)
+	source.queue.Store(queue)
 
 	stream := &playbackStream{
 		info:  info,
@@ -373,6 +357,38 @@ func (a *Adapter) OpenPlayback(ctx context.Context, req ports.PlaybackRequest) (
 		return nil, err
 	}
 	return stream, nil
+}
+
+// playbackSource fills one device playback buffer from the sample queue and
+// forwards the post-volume interleaved samples to the optional echo reference
+// tap. The queue is an atomic pointer because the device callback can run
+// before the queue is published. Only the device callback uses it.
+type playbackSource struct {
+	queue     atomic.Pointer[sampleQueue]
+	reference ports.RenderReference
+	scratch   []float32
+}
+
+func (s *playbackSource) fill(output []byte) {
+	if len(output) < 4 {
+		return
+	}
+	sampleCount := len(output) / 4
+	if cap(s.scratch) < sampleCount {
+		s.scratch = make([]float32, sampleCount)
+	}
+	dst := s.scratch[:sampleCount]
+	if queue := s.queue.Load(); queue != nil {
+		queue.read(dst)
+		if s.reference != nil {
+			s.reference.PushRender(dst)
+		}
+	} else {
+		clear(dst)
+	}
+	for i, sample := range dst {
+		binary.NativeEndian.PutUint32(output[i*4:], math.Float32bits(sample))
+	}
 }
 
 type playbackStream struct {

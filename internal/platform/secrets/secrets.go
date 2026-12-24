@@ -14,12 +14,13 @@ import (
 	dotp "github.com/knadh/koanf/parsers/dotenv"
 	"github.com/knadh/koanf/providers/file"
 	"github.com/knadh/koanf/v2"
-
-	"github.com/lynvael/Lily/internal/engines"
 )
 
 const (
 	maxSecretBytes = 2048
+	// keyringProbeRef is a valid ref name unlikely to be stored; reading it
+	// tells whether the backend answers without depending on a real secret.
+	keyringProbeRef = "LILY_KEYRING_PROBE"
 
 	sourceNone    = "none"
 	sourceEnv     = "env"
@@ -61,8 +62,6 @@ type Store struct {
 	keyring   Keyring
 	lookupEnv func(string) (string, bool)
 }
-
-var _ engines.SecretResolver = (*Store)(nil)
 
 // NewStore builds a store from an optional .env file, an optional keyring and
 // an environment lookup function (os.LookupEnv when nil).
@@ -188,6 +187,21 @@ func (s *Store) Status(ctx context.Context, ref string) (SecretStatus, error) {
 		KeyringStored:    keyringStored,
 		KeyringAvailable: keyringAvailable,
 	}, nil
+}
+
+// KeyringAvailable reports whether the keyring backend answers, independently
+// of any stored secret reference. A missing probe entry means the backend is
+// reachable; a nil backend, an unavailable stub or an unexpected backend error
+// reports false.
+func (s *Store) KeyringAvailable(ctx context.Context) bool {
+	if s == nil || s.keyring == nil {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, err := s.keyring.Get(ctx, keyringProbeRef)
+	return err == nil || errors.Is(err, ErrNotFound)
 }
 
 // Set stores a secret value in the keyring only. Whitespace-only values and

@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"github.com/lynvael/Lily/adapters/tts/omnivoice"
 	"github.com/lynvael/Lily/internal/audio"
 	"github.com/lynvael/Lily/internal/engines"
+	"github.com/lynvael/Lily/internal/platform/httpx"
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
@@ -260,7 +262,6 @@ func TestSynthesizeRequest(t *testing.T) {
 			wantPath:       "/v1/audio/speech",
 			wantAuth:       "Bearer local-secret",
 			wantLanguage:   "ru",
-			wantVoice:      "mita",
 			wantInstr:      "mita",
 			wantFormat:     "wav",
 		},
@@ -269,7 +270,6 @@ func TestSynthesizeRequest(t *testing.T) {
 			text:         "Hello",
 			wantPath:     "/v1/audio/speech",
 			wantLanguage: "ru",
-			wantVoice:    "mita",
 			wantInstr:    "mita",
 			wantFormat:   "wav",
 		},
@@ -305,12 +305,21 @@ func TestSynthesizeRequest(t *testing.T) {
 			wantFormat:   "wav",
 		},
 		{
+			name:         "request voice forwarded",
+			text:         "Hello",
+			voice:        "req voice",
+			wantPath:     "/v1/audio/speech",
+			wantLanguage: "ru",
+			wantVoice:    "req voice",
+			wantInstr:    "mita",
+			wantFormat:   "wav",
+		},
+		{
 			name:         "profile language normalized",
 			params:       omnivoice.Params{Language: "en-US"},
 			text:         "Hello",
 			wantPath:     "/v1/audio/speech",
 			wantLanguage: "en",
-			wantVoice:    "mita",
 			wantInstr:    "mita",
 			wantFormat:   "wav",
 		},
@@ -320,7 +329,6 @@ func TestSynthesizeRequest(t *testing.T) {
 			speed:        1.5,
 			wantPath:     "/v1/audio/speech",
 			wantLanguage: "ru",
-			wantVoice:    "mita",
 			wantInstr:    "mita",
 			wantFormat:   "wav",
 		},
@@ -330,7 +338,6 @@ func TestSynthesizeRequest(t *testing.T) {
 			speed:        0.25,
 			wantPath:     "/v1/audio/speech",
 			wantLanguage: "ru",
-			wantVoice:    "mita",
 			wantInstr:    "mita",
 			wantFormat:   "wav",
 		},
@@ -340,7 +347,6 @@ func TestSynthesizeRequest(t *testing.T) {
 			speed:        4.0,
 			wantPath:     "/v1/audio/speech",
 			wantLanguage: "ru",
-			wantVoice:    "mita",
 			wantInstr:    "mita",
 			wantFormat:   "wav",
 		},
@@ -352,7 +358,6 @@ func TestSynthesizeRequest(t *testing.T) {
 			text:         "Hello",
 			wantPath:     "/v1/audio/speech",
 			wantLanguage: "ru",
-			wantVoice:    "mita",
 			wantInstr:    "mita",
 			wantFormat:   "pcm",
 		},
@@ -416,7 +421,11 @@ func TestSynthesizeRequest(t *testing.T) {
 
 			require.Equal(t, tc.text, cr.body["input"])
 			require.Equal(t, tc.wantLanguage, cr.body["language"])
-			require.Equal(t, tc.wantVoice, cr.body["voice"])
+			if tc.wantVoice == "" {
+				require.NotContains(t, cr.body, "voice")
+			} else {
+				require.Equal(t, tc.wantVoice, cr.body["voice"])
+			}
 			require.Equal(t, tc.wantInstr, cr.body["instructions"])
 			require.Equal(t, tc.wantFormat, cr.body["response_format"])
 			require.NotContains(t, cr.body, "model")
@@ -454,6 +463,7 @@ func TestSynthesizeDefaultsOmitSamplerFields(t *testing.T) {
 
 	cr := <-captured
 	for _, key := range []string{
+		"voice",
 		"seed",
 		"speed",
 		"duration",
@@ -461,13 +471,13 @@ func TestSynthesizeDefaultsOmitSamplerFields(t *testing.T) {
 		"steps",
 		"guidance_scale",
 		"t_shift",
-		"denoise",
-		"preprocess_prompt",
 		"chunk_duration",
 		"chunk_threshold",
 	} {
 		require.NotContains(t, cr.body, key)
 	}
+	require.Equal(t, false, cr.body["denoise"])
+	require.Equal(t, false, cr.body["preprocess_prompt"])
 }
 
 func TestSynthesizeProfileParams(t *testing.T) {
@@ -487,8 +497,8 @@ func TestSynthesizeProfileParams(t *testing.T) {
 				Steps:            ptr(8),
 				GuidanceScale:    ptr(1.5),
 				TShift:           ptr(0.2),
-				Denoise:          ptr(true),
-				PreprocessPrompt: ptr(false),
+				Denoise:          true,
+				PreprocessPrompt: false,
 				ChunkDuration:    ptr(12.5),
 				ChunkThreshold:   ptr(0.7),
 				Duration:         ptr(2.5),
@@ -507,9 +517,24 @@ func TestSynthesizeProfileParams(t *testing.T) {
 			notWant: []string{"steps"},
 		},
 		{
-			name:    "num_step wins over steps alias",
-			params:  omnivoice.Params{NumStep: ptr(4), Steps: ptr(9)},
-			want:    map[string]any{"num_step": float64(4)},
+			name: "num_step wins over steps alias",
+			params: omnivoice.Params{
+				NumStep:          ptr(4),
+				Steps:            ptr(9),
+				Denoise:          true,
+				PreprocessPrompt: true,
+			},
+			want: map[string]any{
+				"num_step":          float64(4),
+				"denoise":           true,
+				"preprocess_prompt": true,
+			},
+			notWant: []string{"steps"},
+		},
+		{
+			name:    "boolean defaults are explicit false",
+			params:  omnivoice.Params{},
+			want:    map[string]any{"denoise": false, "preprocess_prompt": false},
 			notWant: []string{"steps"},
 		},
 	}
@@ -688,6 +713,35 @@ func TestSynthesizeStatusErrors(t *testing.T) {
 	}
 }
 
+func TestSynthesizeStatusErrorRedactsSecretAndCapsSnippet(t *testing.T) {
+	t.Parallel()
+
+	const secret = "omni-secret"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(
+			w,
+			"rejected auth="+r.Header.Get("Authorization")+" "+strings.Repeat("x", 5000),
+		)
+	}))
+	t.Cleanup(server.Close)
+
+	synth, err := omnivoice.New(omnivoice.Config{Endpoint: server.URL, Secret: secret})
+	require.NoError(t, err)
+
+	_, err = synth.Synthesize(context.Background(), ports.SynthesizeRequest{Text: "Hello"})
+	require.ErrorIs(t, err, ports.ErrProviderUnavailable)
+	require.NotContains(t, err.Error(), secret)
+	require.Contains(t, err.Error(), "[redacted]")
+	require.LessOrEqual(t, strings.Count(err.Error(), "x"), httpx.MaxSnippetRunes)
+
+	_, err = synth.SynthesizeStream(context.Background(), ports.SynthesizeRequest{Text: "Hello"})
+	require.ErrorIs(t, err, ports.ErrProviderUnavailable)
+	require.NotContains(t, err.Error(), secret)
+	require.Contains(t, err.Error(), "[redacted]")
+	require.LessOrEqual(t, strings.Count(err.Error(), "x"), httpx.MaxSnippetRunes)
+}
+
 func TestSynthesizeNetworkError(t *testing.T) {
 	t.Parallel()
 
@@ -800,9 +854,9 @@ func TestFactoryRegistryBuild(t *testing.T) {
 		registry := engines.NewRegistry[ports.Synthesizer](engines.EngineTTS)
 		require.NoError(t, registry.Register(omnivoice.TTSDescriptor(), omnivoice.NewSynthesizer))
 
-		desc, ok := registry.Lookup(omnivoice.EngineID)
-		require.True(t, ok)
-		require.Equal(t, omnivoice.TTSDescriptor(), desc)
+		listed := registry.List()
+		require.Len(t, listed, 1)
+		require.Equal(t, omnivoice.TTSDescriptor(), listed[0])
 
 		profile := engines.Profile{
 			ID:       "omnivoice-local",
@@ -811,7 +865,7 @@ func TestFactoryRegistryBuild(t *testing.T) {
 			Endpoint: server.URL,
 			Model:    "",
 			Params: json.RawMessage(
-				`{"instructions":"mita","language":"ru","voice":"mita","response_format":"wav","speed":1.25,"unknown_field":1}`,
+				`{"instructions":"mita","language":"ru","voice":"profile-voice","response_format":"wav","speed":1.25,"unknown_field":1}`,
 			),
 		}
 		synth, err := registry.Build(context.Background(), profile, engines.BuildDeps{
@@ -830,7 +884,7 @@ func TestFactoryRegistryBuild(t *testing.T) {
 		require.Equal(t, "Привет", cr.body["input"])
 		require.Equal(t, "mita", cr.body["instructions"])
 		require.Equal(t, "ru", cr.body["language"])
-		require.Equal(t, "mita", cr.body["voice"])
+		require.Equal(t, "profile-voice", cr.body["voice"])
 		require.Equal(t, "wav", cr.body["response_format"])
 		require.Equal(t, 1.25, cr.body["speed"])
 		require.NotContains(t, cr.body, "model")

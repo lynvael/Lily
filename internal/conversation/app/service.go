@@ -91,6 +91,11 @@ type generation struct {
 	cancel context.CancelFunc
 }
 
+type conversationLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
 // Service orchestrates conversation aggregates and chat engines.
 type Service struct {
 	store       ports.ConversationRepository
@@ -102,7 +107,7 @@ type Service struct {
 	tools       ToolRegistry
 
 	mu           sync.Mutex
-	locks        map[domain.ConversationID]*sync.Mutex
+	locks        map[domain.ConversationID]*conversationLock
 	gens         map[domain.ConversationID]*generation
 	closed       bool
 	active       int
@@ -117,7 +122,7 @@ func NewService(store ports.ConversationRepository, chat ports.ChatModelFactory,
 		profiles:     profiles,
 		logger:       slog.Default(),
 		clock:        time.Now,
-		locks:        map[domain.ConversationID]*sync.Mutex{},
+		locks:        map[domain.ConversationID]*conversationLock{},
 		gens:         map[domain.ConversationID]*generation{},
 		shutdownDone: make(chan struct{}),
 	}
@@ -266,12 +271,11 @@ func (s *Service) sendUserTexts(
 	}
 	defer s.end()
 
-	lock := s.convLock(conversationID)
-	lock.Lock()
+	lock := s.lockConversation(conversationID)
 	handedOff := false
 	defer func() {
 		if !handedOff {
-			lock.Unlock()
+			s.unlockConversation(conversationID, lock)
 		}
 	}()
 	if s.isStopped() {
@@ -351,7 +355,7 @@ func (s *Service) sendUserTexts(
 
 	stream := newReplyStream(genCtx, cancel)
 	handedOff = true
-	go s.runGeneration(stream, conv, replyID, model, profile, directive)
+	go s.runGeneration(stream, conv, replyID, model, profile, directive, lock)
 	return stream, nil
 }
 
@@ -386,9 +390,8 @@ func (s *Service) DeleteConversation(ctx context.Context, id domain.Conversation
 		gen.cancel()
 	}
 
-	lock := s.convLock(id)
-	lock.Lock()
-	defer lock.Unlock()
+	lock := s.lockConversation(id)
+	defer s.unlockConversation(id, lock)
 
 	if err := s.store.Delete(ctx, id); err != nil {
 		return fmt.Errorf("conversation: delete %s: %w", id, err)
@@ -404,9 +407,8 @@ func (s *Service) RecordAssistantMessage(ctx context.Context, conversationID dom
 	}
 	defer s.end()
 
-	lock := s.convLock(conversationID)
-	lock.Lock()
-	defer lock.Unlock()
+	lock := s.lockConversation(conversationID)
+	defer s.unlockConversation(conversationID, lock)
 
 	conv, err := s.store.Get(ctx, conversationID)
 	if err != nil {
@@ -433,6 +435,7 @@ func (s *Service) runGeneration(
 	model ports.ChatModel,
 	profile domain.ModelProfile,
 	directive string,
+	lock *conversationLock,
 ) {
 	defer s.end()
 	defer stream.finish()
@@ -440,7 +443,7 @@ func (s *Service) runGeneration(
 		s.mu.Lock()
 		delete(s.gens, conv.ID())
 		s.mu.Unlock()
-		s.convLock(conv.ID()).Unlock()
+		s.unlockConversation(conv.ID(), lock)
 	}()
 	defer func() {
 		if err := model.Close(); err != nil {
@@ -684,15 +687,27 @@ func (s *Service) finalizeCancel(stream *replyStream, conv *domain.Conversation,
 	stream.emit(ReplyEvent{Kind: ReplyCancelled, MessageID: replyID})
 }
 
-func (s *Service) convLock(id domain.ConversationID) *sync.Mutex {
+func (s *Service) lockConversation(id domain.ConversationID) *conversationLock {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	lock, ok := s.locks[id]
 	if !ok {
-		lock = &sync.Mutex{}
+		lock = &conversationLock{}
 		s.locks[id] = lock
 	}
+	lock.refs++
+	s.mu.Unlock()
+	lock.mu.Lock()
 	return lock
+}
+
+func (s *Service) unlockConversation(id domain.ConversationID, lock *conversationLock) {
+	lock.mu.Unlock()
+	s.mu.Lock()
+	lock.refs--
+	if lock.refs == 0 {
+		delete(s.locks, id)
+	}
+	s.mu.Unlock()
 }
 
 func (s *Service) drainEvents(conv *domain.Conversation) {

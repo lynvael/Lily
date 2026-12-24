@@ -1,6 +1,7 @@
 package domain_test
 
 import (
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -22,16 +23,25 @@ func TestGenerationParamsValidate(t *testing.T) {
 		{name: "temperature two", params: withTemperature(valid, 2), wantErr: nil},
 		{name: "temperature negative", params: withTemperature(valid, -0.1), wantErr: domain.ErrInvalidGenerationParams},
 		{name: "temperature too high", params: withTemperature(valid, 3), wantErr: domain.ErrInvalidGenerationParams},
+		{name: "temperature NaN", params: withTemperature(valid, math.NaN()), wantErr: domain.ErrInvalidGenerationParams},
+		{name: "temperature Inf", params: withTemperature(valid, math.Inf(1)), wantErr: domain.ErrInvalidGenerationParams},
+		{name: "temperature negative Inf", params: withTemperature(valid, math.Inf(-1)), wantErr: domain.ErrInvalidGenerationParams},
 		{name: "top_p zero", params: withTopP(valid, 0), wantErr: domain.ErrInvalidGenerationParams},
 		{name: "top_p one", params: withTopP(valid, 1), wantErr: nil},
 		{name: "top_p above one", params: withTopP(valid, 1.1), wantErr: domain.ErrInvalidGenerationParams},
+		{name: "top_p NaN", params: withTopP(valid, math.NaN()), wantErr: domain.ErrInvalidGenerationParams},
+		{name: "top_p Inf", params: withTopP(valid, math.Inf(1)), wantErr: domain.ErrInvalidGenerationParams},
 		{name: "top_k zero means unset", params: withTopK(valid, 0), wantErr: nil},
 		{name: "top_k negative", params: withTopK(valid, -1), wantErr: domain.ErrInvalidGenerationParams},
 		{name: "max_tokens zero", params: withMaxTokens(valid, 0), wantErr: domain.ErrInvalidGenerationParams},
 		{name: "max_tokens negative", params: withMaxTokens(valid, -5), wantErr: domain.ErrInvalidGenerationParams},
 		{name: "presence penalty bounds", params: withPresence(valid, 2), wantErr: nil},
 		{name: "presence penalty out of range", params: withPresence(valid, -2.5), wantErr: domain.ErrInvalidGenerationParams},
+		{name: "presence penalty NaN", params: withPresence(valid, math.NaN()), wantErr: domain.ErrInvalidGenerationParams},
+		{name: "presence penalty Inf", params: withPresence(valid, math.Inf(1)), wantErr: domain.ErrInvalidGenerationParams},
 		{name: "frequency penalty out of range", params: withFrequency(valid, 2.1), wantErr: domain.ErrInvalidGenerationParams},
+		{name: "frequency penalty NaN", params: withFrequency(valid, math.NaN()), wantErr: domain.ErrInvalidGenerationParams},
+		{name: "frequency penalty negative Inf", params: withFrequency(valid, math.Inf(-1)), wantErr: domain.ErrInvalidGenerationParams},
 		{name: "four stop sequences", params: withStop(valid, []string{"a", "b", "c", "d"}), wantErr: nil},
 		{name: "five stop sequences", params: withStop(valid, []string{"a", "b", "c", "d", "e"}), wantErr: domain.ErrInvalidGenerationParams},
 		{name: "seed set", params: withSeed(valid, 42), wantErr: nil},

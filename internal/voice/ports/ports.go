@@ -158,6 +158,12 @@ type DecisionModel interface {
 	Close() error
 }
 
+// ContextWindowReporter is an optional DecisionModel extension that reports
+// the model's input context window in tokens.
+type ContextWindowReporter interface {
+	ContextWindowTokens() int
+}
+
 // DecisionModelFactory builds a decision model for a decision profile. The
 // caller owns the instance and closes it after the call completes.
 type DecisionModelFactory interface {
@@ -192,9 +198,6 @@ type ArbiterInput struct {
 
 type ArbiterResult struct {
 	Decision ArbiterDecision
-	Emotion  string // free-form tone hint for the colored response
-	Style    string // free-form style directive for the colored response
-	Retort   string // required when Decision == ArbiterRetort
 }
 
 // InterruptionArbiter decides whether a barge-in phrase yields, continues or
@@ -235,6 +238,9 @@ type AudioInput interface {
 type PlaybackRequest struct {
 	SampleRate int
 	Channels   int
+	// Reference, when non-nil, receives the post-volume interleaved samples
+	// actually sent to the device (echo reference tap).
+	Reference RenderReference
 }
 
 // PlaybackInfo is the actual format of a PlaybackStream: Write accepts

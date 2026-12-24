@@ -1,0 +1,321 @@
+//go:build cgo
+
+package speexdsp
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/lynvael/Lily/internal/voice/ports"
+)
+
+const convergeERLE = 20.0
+
+func echoOptions(hintMs int) ports.EchoOptions {
+	return ports.EchoOptions{LatencyHint: time.Duration(hintMs) * time.Millisecond}
+}
+
+func TestCancellerEchoSuppression(t *testing.T) {
+	tests := []struct {
+		name             string
+		lagMs            int
+		hintMs           int
+		wantRealignments int
+	}{
+		{name: "short lag no hint", lagMs: 5, hintMs: 0, wantRealignments: 0},
+		{name: "48 ms with exact hint", lagMs: 48, hintMs: 48, wantRealignments: 0},
+		{name: "48 ms calibrated from scratch", lagMs: 48, hintMs: 0, wantRealignments: 1},
+		{name: "150 ms calibrated from scratch", lagMs: 150, hintMs: 0, wantRealignments: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ref, mic := benchmarkSignal(msToSamples(tc.lagMs), 0.25)
+			out, stats := runCanceller(t, nil, echoOptions(tc.hintMs), ref, mic)
+
+			converged := erleDB(mic[4*sampleRate:6*sampleRate], out[4*sampleRate:6*sampleRate])
+			tail := erleDB(mic[6*sampleRate:], out[6*sampleRate:])
+			t.Logf("ERLE 4-6s %.1f dB, 6-8s %.1f dB, stats %+v", converged, tail, stats)
+			require.GreaterOrEqual(t, converged, convergeERLE)
+			require.GreaterOrEqual(t, tail, convergeERLE)
+			require.True(t, stats.Calibrated)
+			require.InDelta(t, float64(tc.lagMs), float64(stats.Lag)/float64(time.Millisecond), 1.0)
+			require.GreaterOrEqual(t, stats.Correlation, 0.5)
+			require.Equal(t, tc.wantRealignments, stats.Realignments)
+		})
+	}
+}
+
+func TestPreprocessorRequiredForEchoSuppression(t *testing.T) {
+	ref, mic := benchmarkSignal(msToSamples(48), 0.25)
+	withPre, _ := runCanceller(t, []Option{WithPreprocess(true)}, echoOptions(48), ref, mic)
+	linear, _ := runCanceller(t, []Option{WithPreprocess(false)}, echoOptions(48), ref, mic)
+
+	preERLE := erleDB(mic[4*sampleRate:], withPre[4*sampleRate:])
+	linearERLE := erleDB(mic[4*sampleRate:], linear[4*sampleRate:])
+	t.Logf("ERLE with preprocessor %.1f dB, linear only %.1f dB", preERLE, linearERLE)
+	require.GreaterOrEqual(t, preERLE, 25.0)
+	require.Less(t, linearERLE, 25.0)
+	require.GreaterOrEqual(t, preERLE-linearERLE, 8.0)
+}
+
+func TestDoubleTalkPreservesNearEndAndRecovers(t *testing.T) {
+	const (
+		totalSeconds = 12
+		dtStart      = 5
+		dtEnd        = 9
+	)
+	n := totalSeconds * sampleRate
+	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+	noise := whiteNoise(n, 0.004, 11)
+	mic := echoMic(ref, msToSamples(48), echoGain(0.25), noise)
+	near := loopClip(speechLike(2*sampleRate, 99), n, 0.4)
+	for i := dtStart * sampleRate; i < dtEnd*sampleRate; i++ {
+		mic[i] += near[i]
+	}
+
+	out, stats := runCanceller(t, nil, echoOptions(48), ref, mic)
+	seg := func(a, b int) float64 {
+		return erleDB(mic[a*sampleRate:b*sampleRate], out[a*sampleRate:b*sampleRate])
+	}
+	preERLE := seg(3, 5)
+	nearLoss := rmsDB(out[dtStart*sampleRate:dtEnd*sampleRate]) - rmsDB(near[dtStart*sampleRate:dtEnd*sampleRate])
+	postERLE := seg(10, 12)
+	t.Logf("pre-DT ERLE %.1f dB, DT near-end loss %.1f dB, post-DT ERLE %.1f dB, stats %+v",
+		preERLE, nearLoss, postERLE, stats)
+	require.GreaterOrEqual(t, preERLE, 25.0)
+	require.GreaterOrEqual(t, nearLoss, -6.0, "near-end speech must survive double-talk")
+	require.LessOrEqual(t, nearLoss, 3.0, "double-talk output must not exceed near-end speech")
+	require.GreaterOrEqual(t, postERLE, 15.0, "must recover after double-talk")
+}
+
+func TestGainStepRecovers(t *testing.T) {
+	const gainStepSample = 4
+	n := testSeconds * sampleRate
+	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+	noise := whiteNoise(n, 0.004, 11)
+	mic := echoMic(ref, msToSamples(48), func(i int) float64 {
+		if i < gainStepSample*sampleRate {
+			return 0.25
+		}
+		return 0.08
+	}, noise)
+
+	out, _ := runCanceller(t, nil, echoOptions(48), ref, mic)
+	seg := func(a, b int) float64 {
+		return erleDB(mic[a*sampleRate:b*sampleRate], out[a*sampleRate:b*sampleRate])
+	}
+	before, dip, after := seg(2, 4), seg(4, 5), seg(6, 8)
+	t.Logf("gain step ERLE: before %.1f dB, dip %.1f dB, recovered %.1f dB", before, dip, after)
+	require.GreaterOrEqual(t, before, convergeERLE)
+	require.GreaterOrEqual(t, after, 15.0)
+}
+
+func TestFilterGuardTolerance(t *testing.T) {
+	const (
+		actualLagMs = 28
+		hintMs      = 48 // echo arrives 20 ms earlier than the hint
+	)
+	ref, mic := benchmarkSignal(msToSamples(actualLagMs), 0.25)
+	tests := []struct {
+		name         string
+		filterMs     int
+		guardMs      int
+		earlyMin     float64
+		earlyMax     float64
+		convergedMin float64
+	}{
+		{
+			name:     "60/10 cannot cover echo earlier than its guard before calibration",
+			filterMs: 60, guardMs: 10, earlyMax: 10, convergedMin: convergeERLE,
+		},
+		{
+			name:     "120/30 covers echo 20 ms earlier than the hint before calibration",
+			filterMs: 120, guardMs: 30, earlyMin: 12, earlyMax: 100, convergedMin: convergeERLE,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := []Option{WithFilterMs(tc.filterMs), WithGuardMs(tc.guardMs)}
+			out, stats := runCanceller(t, opts, echoOptions(hintMs), ref, mic)
+			early := erleDB(mic[sampleRate/5:6*sampleRate/5], out[sampleRate/5:6*sampleRate/5])
+			converged := erleDB(mic[2*sampleRate:4*sampleRate], out[2*sampleRate:4*sampleRate])
+			t.Logf("early ERLE %.1f dB (0.2-1.2 s), calibrated ERLE %.1f dB, stats %+v", early, converged, stats)
+			require.GreaterOrEqual(t, early, tc.earlyMin)
+			require.LessOrEqual(t, early, tc.earlyMax)
+			require.GreaterOrEqual(t, converged, tc.convergedMin)
+			require.True(t, stats.Calibrated)
+			require.InDelta(t, float64(actualLagMs), float64(stats.Lag)/float64(time.Millisecond), 1.0)
+		})
+	}
+}
+
+func TestFilterGuardConfigsSanity(t *testing.T) {
+	configs := []struct {
+		name     string
+		filterMs int
+		guardMs  int
+	}{
+		{name: "default 60/10", filterMs: 60, guardMs: 10},
+		{name: "wide 120/30", filterMs: 120, guardMs: 30},
+	}
+	paths := []struct {
+		name   string
+		lagMs  int
+		hintMs int
+	}{
+		{name: "48 ms with hint", lagMs: 48, hintMs: 48},
+		{name: "48 ms calibrated", lagMs: 48, hintMs: 0},
+		{name: "150 ms calibrated", lagMs: 150, hintMs: 0},
+	}
+	for _, cfg := range configs {
+		for _, path := range paths {
+			t.Run(cfg.name+"/"+path.name, func(t *testing.T) {
+				ref, mic := benchmarkSignal(msToSamples(path.lagMs), 0.25)
+				opts := []Option{WithFilterMs(cfg.filterMs), WithGuardMs(cfg.guardMs)}
+				out, stats := runCanceller(t, opts, echoOptions(path.hintMs), ref, mic)
+				got := erleDB(mic[6*sampleRate:], out[6*sampleRate:])
+				t.Logf("ERLE %.1f dB, stats %+v", got, stats)
+				require.GreaterOrEqual(t, got, convergeERLE)
+				require.True(t, stats.Calibrated)
+			})
+		}
+	}
+}
+
+func TestCancellerResetAndClose(t *testing.T) {
+	ref, mic := benchmarkSignal(msToSamples(48), 0.25)
+	c, err := NewFactory().New(context.Background(), echoOptions(48))
+	require.NoError(t, err)
+
+	processStream := func() []float32 {
+		out := append([]float32(nil), mic...)
+		micFrame := make([]float32, frameSize)
+		refFrame := make([]float32, frameSize)
+		for i := 0; i < len(out); i += frameSize {
+			n := min(frameSize, len(out)-i)
+			clear(micFrame)
+			clear(refFrame)
+			copy(micFrame, out[i:i+n])
+			copy(refFrame, ref[i:min(i+frameSize, len(ref))])
+			require.NoError(t, c.Process(micFrame, refFrame))
+			copy(out[i:i+n], micFrame[:n])
+		}
+		return out
+	}
+
+	first := processStream()
+	require.GreaterOrEqual(t, erleDB(mic[4*sampleRate:], first[4*sampleRate:]), convergeERLE)
+	before := c.Stats()
+	require.True(t, before.Calibrated)
+
+	c.Reset()
+	c.Reset()
+	require.Equal(t, before.Lag, c.Stats().Lag)
+	second := processStream()
+	require.GreaterOrEqual(t, erleDB(mic[4*sampleRate:], second[4*sampleRate:]), convergeERLE)
+
+	require.Panics(t, func() {
+		_ = c.Process(make([]float32, frameSize), make([]float32, frameSize-1))
+	})
+
+	require.NotPanics(t, func() { c.Close() })
+	require.NotPanics(t, func() { c.Close() })
+	require.NotPanics(t, func() { c.Reset() })
+	require.Panics(t, func() {
+		_ = c.Process(make([]float32, frameSize), make([]float32, frameSize))
+	})
+}
+
+func TestStatsFromLatencyHint(t *testing.T) {
+	tests := []struct {
+		name      string
+		hintMs    int
+		wantLagMs float64
+		wantShift time.Duration
+	}{
+		{name: "zero hint", hintMs: 0, wantLagMs: 0, wantShift: 0},
+		{name: "typical hint", hintMs: 48, wantLagMs: 48, wantShift: 38 * time.Millisecond},
+		{name: "below guard clamps shift", hintMs: 5, wantLagMs: 5, wantShift: 0},
+		{name: "hint clamped to search range", hintMs: 1000, wantLagMs: 300, wantShift: 290 * time.Millisecond},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := NewFactory().New(context.Background(), echoOptions(tc.hintMs))
+			require.NoError(t, err)
+			t.Cleanup(c.Close)
+
+			stats := c.Stats()
+			require.InDelta(t, tc.wantLagMs, float64(stats.Lag)/float64(time.Millisecond), 0.01)
+			require.InDelta(t, float64(tc.wantShift), float64(stats.Shift), float64(time.Microsecond))
+			require.False(t, stats.Calibrated)
+			require.Zero(t, stats.Correlation)
+			require.Zero(t, stats.Realignments)
+
+			micFrame := make([]float32, frameSize)
+			refFrame := make([]float32, frameSize)
+			for range 10 {
+				require.NoError(t, c.Process(micFrame, refFrame))
+			}
+			stats = c.Stats()
+			require.False(t, stats.Calibrated, "silence must not calibrate")
+			require.Zero(t, stats.Realignments)
+		})
+	}
+}
+
+func TestCancellerWithCustomOptions(t *testing.T) {
+	factory := NewFactory(
+		WithFilterMs(120),
+		WithGuardMs(30),
+		WithPreprocess(true),
+		WithDenoise(false),
+		WithEchoSuppress(30, 10),
+	)
+	c, err := factory.New(context.Background(), echoOptions(48))
+	require.NoError(t, err)
+	c.Close()
+}
+
+func TestCalibrationStall(t *testing.T) {
+	ref, mic := benchmarkSignal(msToSamples(48), 0.25)
+	n := 3 * sampleRate
+	c, err := NewFactory().New(context.Background(), echoOptions(0))
+	require.NoError(t, err)
+	defer c.Close()
+
+	micFrame := make([]float32, frameSize)
+	refFrame := make([]float32, frameSize)
+	var maxElapsed time.Duration
+	maxFrame := 0
+	calibratedAt := -1
+	for i := 0; i+frameSize <= n; i += frameSize {
+		copy(micFrame, mic[i:i+frameSize])
+		copy(refFrame, ref[i:i+frameSize])
+		start := time.Now()
+		require.NoError(t, c.Process(micFrame, refFrame))
+		elapsed := time.Since(start)
+		frame := i / frameSize
+		if elapsed > maxElapsed {
+			maxElapsed = elapsed
+			maxFrame = frame
+		}
+		if calibratedAt < 0 && c.Stats().Calibrated {
+			calibratedAt = frame
+		}
+	}
+	stallRingSamples := maxElapsed.Seconds() * float64(ports.EchoSampleRate*2)
+	t.Logf("calibration stall: max frame %d took %v (linearized stereo reference %.0f samples of the 48000-sample ring); calibrated at frame %d",
+		maxFrame, maxElapsed, stallRingSamples, calibratedAt)
+	require.GreaterOrEqual(t, calibratedAt, 0)
+	// The 48000-sample ring holds 500 ms of stereo reference. Production
+	// (non-race) calibration is ~30 ms and must fit well inside the ring;
+	// -race instrumentation multiplies the pure-Go NCC cost, so race builds
+	// only enforce the generous hang guard (see stall_budget_*_test.go).
+	require.Less(t, maxElapsed, calibrationStallCeiling)
+	if enforceRingAbsorption {
+		require.Less(t, stallRingSamples, float64(48000), "ring capacity must absorb the longest frame")
+	}
+}

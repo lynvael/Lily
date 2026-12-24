@@ -29,9 +29,6 @@ type VoiceInterruptionEvent struct {
 	ConversationID string                      `json:"conversationId"`
 	Decision       domain.InterruptionDecision `json:"decision"`
 	Transcript     string                      `json:"transcript"`
-	Emotion        string                      `json:"emotion,omitempty"`
-	Style          string                      `json:"style,omitempty"`
-	Retort         string                      `json:"retort,omitempty"`
 }
 
 // VoiceReplyDeltaEvent mirrors a streamed assistant reply delta for voice turns.

@@ -219,6 +219,37 @@ func TestHappyPathVoiceTurn(t *testing.T) {
 	require.Equal(t, "", reqs[0].Directive)
 }
 
+func TestEmptyTranscriptIsNoSpeech(t *testing.T) {
+	env := newTestEnv(t)
+	env.sttFactory.setTranscribeFn(func(context.Context, ports.TranscribeRequest) (ports.Transcript, error) {
+		return ports.Transcript{Text: "   "}, nil
+	})
+	env.start()
+	env.enableMic()
+	mark := env.stateMark()
+	resetsBefore := env.vadFactory.resetCount()
+	env.feedSegment(8)
+
+	final := env.waitLastStateAfter(mark, domain.VoiceListening, "")
+	require.Equal(t, "", final.Error)
+	require.True(t, final.MicEnabled)
+	env.waitFor("stt closed", func() bool { return env.sttFactory.closeCount() == 1 })
+	env.waitFor("vad reset", func() bool { return env.vadFactory.resetCount() > resetsBefore })
+
+	states := env.statesAfter(mark)
+	require.True(t, containsState(env.stateNamesAfter(mark), domain.VoiceTranscribing), states)
+	for _, ev := range states {
+		require.Equal(t, "", ev.Error)
+	}
+	require.Empty(t, env.sink.transcriptsSnapshot())
+	require.Empty(t, env.dialogue.requestSnapshot())
+	require.Empty(t, env.sink.interruptionsSnapshot())
+	require.Equal(t, []string{"stt-profile"}, engineIDs(env.sttFactory.buildSnapshot()))
+	require.Len(t, env.sttFactory.requestsSnapshot(), 1)
+	require.Equal(t, 1, env.sttFactory.closeCount())
+	require.Greater(t, env.vadFactory.resetCount(), resetsBefore)
+}
+
 func engineIDs(ids []engines.ProfileID) []string {
 	out := make([]string, len(ids))
 	for i, id := range ids {
@@ -289,16 +320,6 @@ func TestTranscriptionFailures(t *testing.T) {
 			setup: func(env *testEnv) {
 				env.profiles.setSTT("", nil)
 			},
-		},
-		{
-			name: "empty transcript",
-			setup: func(env *testEnv) {
-				env.sttFactory.setTranscribeFn(func(context.Context, ports.TranscribeRequest) (ports.Transcript, error) {
-					return ports.Transcript{Text: "   "}, nil
-				})
-			},
-			wantBuild:  true,
-			wantClosed: 1,
 		},
 		{
 			name: "transcribe error",

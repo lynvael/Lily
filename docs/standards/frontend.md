@@ -1,6 +1,6 @@
 # Frontend
 
-Status: up to date (agreed 2026-12-23; updated 2026-12-24 for streaming TTS notes)
+Status: up to date (agreed 2026-12-23; updated 2026-12-24 for streaming TTS notes, capabilities/keyring DTOs, profile form robustness and removed legacy interruption fields)
 Date: 2026-12-24
 
 Owner decision: **TypeScript + React**; state — **Zustand**, components — **shadcn/ui**,
@@ -24,6 +24,7 @@ actual installed ranges — `frontend/package.json` and `frontend/package-lock.j
 | Tailwind CSS, @tailwindcss/vite | `^4.3.5`, `^4.3.5` | v4: CSS-first (`@import "tailwindcss"`, `@theme`), `tailwind.config.*` not needed; a Vite plugin instead of the PostCSS chain |
 | shadcn (CLI) | 4.24.1 (latest) | `npx shadcn@latest init` / `add`; components are copied into `src/components/ui` and committed; compatible with Tailwind v4 |
 | Zustand | `^5.1.1` | per-feature stores, without provider wrappers |
+| cn | `^0.5.2` | className merge helper; re-exported from `src/lib/utils.ts` (`export { cn } from "cn"`) so shadcn/ui components generated with the `@/lib/utils` alias keep working |
 | @wailsio/runtime | `3.1.0` | pinned by the generator in lockstep with the Wails CLI (v3.1.0 — [libraries.md](libraries.md)) |
 | ESLint | `^10.17.0` | flat config (`eslint.config.js`): `@eslint/js ^10.0.1`, `typescript-eslint ^8.77.0`, `eslint-plugin-react-hooks ^7.1.1`, `eslint-plugin-react-refresh ^0.5.8`, `globals ^17.15.1`; ignores `dist`, `node_modules`, `bindings`; scripts `lint` (`eslint .`) and `lint:fix` |
 | Vitest | **planned** (not installed) | no `vitest` in `package.json`/lock and no frontend test files; pure store/util logic only when added |
@@ -104,8 +105,9 @@ Rules:
   bundle); production without bindings and without `VITE_BACKEND=mock` → an error with the same
   `wails3 generate bindings` hint (no silent mock). `getBackend()` throws if called before
   initialization. The mock (`mockBackend.ts`, browser development without Go) has canned replies and
-  demo triggers `/fail`, `/slow`, an in-memory profile catalog with engine descriptors/schemas, secret
-  statuses (a `keyringSecrets` set), decision profiles and arbiter prompts; it does not persist data
+  demo triggers `/fail`, `/slow`, an in-memory profile catalog with engine descriptors/schemas and
+  full capabilities, derived secret refs with collision checks, a snapshot `keyringAvailable` flag,
+  secret statuses (a `keyringSecrets` set), decision profiles and arbiter prompts; it does not persist data
   and is never used in a production bundle.
 - A store is a slice of feature state (selectors, no business rules); settings are persisted only
   through Go (`SettingsService`), not in localStorage. Settings edits are auto-saved after a 300 ms
@@ -127,7 +129,7 @@ Bound services in `internal/ui` (a thin presentation adapter — [project-struct
 |---|---|
 | `ChatService` | sending a message, streamed reply, cancelling generation, conversation history; events `reply.*` and `conversation.created` (app tools) |
 | `SettingsService` | default LLM model profile (system prompt, sampling), STT/TTS/arbiter profile selects (`sttProfile`/`ttsProfile`/`arbiterProfileId`), arbiter prompts (custom + read-only built-in previews), playback volume, TTS voice, voice barge-in toggle; auto-save debounce (no Save button) |
-| `ProfilesService` | engine profile catalog (LLM/STT/TTS/decision) CRUD, schema-driven parameter forms, read-only derived key name (`LILY_<TYPE>_<ID>`), write-only secret status/set/clear per profile |
+| `ProfilesService` | engine profile catalog (LLM/STT/TTS/decision) CRUD, schema-driven parameter forms, read-only derived key name (`LILY_<TYPE>_<ID>`), write-only secret status/set/clear per profile, engine capabilities DTO (incl. sound tags) and snapshot keyring availability; profile deletion clears the derived keyring entry |
 | `VoiceService` | microphone on/off (transcription-only semantics), voice session state, barge-in decisions, volume |
 
 **Planned (not implemented):**
@@ -135,9 +137,9 @@ Bound services in `internal/ui` (a thin presentation adapter — [project-struct
 | Service | UI scenarios |
 |---|---|
 | `IntegrationService` | Discord connection, channel bindings, status; OpenCode is a future separate dialogue window/app tool (not an in-chat integration screen) |
-| Streaming STT, AEC, wake-word, voice picker, device selection | separate future interfaces/screens — see "Future" |
+| Streaming STT, wake-word, voice picker, device selection | separate future interfaces/screens — see "Future" |
 
-Not implemented in the frontend: i18n (UI copy is English), Discord UI (`features/integrations`), the future OpenCode separate window, streaming STT partial results, AEC. `features/voice`, `stores/voiceStore`, `VoiceService` bindings, the voice settings section, the profiles/secrets UI and the startup error screen are implemented. Streaming TTS is a backend capability (Go-side `StreamingSynthesizer`; [ADR-0011](../decisions/0011-streaming-tts.md)) and needs no separate UI.
+Not implemented in the frontend: i18n (UI copy is English), Discord UI (`features/integrations`), the future OpenCode separate window, streaming STT partial results. `features/voice`, `stores/voiceStore`, `VoiceService` bindings, the voice settings section (with the hands-free barge-in copy and hint), the profiles/secrets UI and the startup error screen are implemented. Streaming TTS and echo cancellation are backend capabilities (`StreamingSynthesizer`, [ADR-0011](../decisions/0011-streaming-tts.md); always-on SpeexDSP AEC, [ADR-0013](../decisions/0013-echo-cancellation.md)) and need no separate UI control.
 
 - Methods take primitives/DTOs and return DTOs/errors; domain types are not exposed outward
   (contracts — [ports.md](../architecture/ports.md)).
@@ -151,8 +153,10 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
   `loadConversations()` → `selectConversation()`); for text and voice (`voice/app` also switches
   its session target and emits `voice.state` with the new `conversationId`). Voice events:
   `voice.state {state, sessionId, conversationId, micEnabled, error?}`, `voice.transcript
-  {conversationId, text}`, `voice.interruption {sessionId, conversationId, decision, transcript,
-  emotion?, style?, retort?}` (camelCase). In the UI — the `src/lib/wailsBackend.ts` wrapper and
+  {conversationId, text}`, `voice.interruption {sessionId, conversationId, decision, transcript}`
+  (camelCase; legacy `emotion`/`style`/`retort` fields were removed from the Go event and DTO, and
+  `internal/voice/app/event_contract_test.go` pins the event kinds and payload fields against
+  `internal/ui/dto.go`). In the UI — the `src/lib/wailsBackend.ts` wrapper and
   `Events.On` from `@wailsio/runtime` with unsubscribe in `useEffect`; `useReplyEvents` and
   `useVoiceEvents` are called once at `App` level. `voice.transcript` adds an optimistic user
   message to the active conversation (`chatStore.applyVoiceTranscript`, `temp_voice_` id, dedupe)
@@ -170,8 +174,8 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
   utterances, and never cancels Lily's current LLM reply, TTS or playback and never ends the
   session (state continues to `idle` when the reply finishes). `Stop` is not bound to the mic
   button. Voice turns are ordinary messages in that conversation: the UI stays on the chat
-  screen and consumes `reply.*` events as for text. In a no-cgo/server backend `available=false`
-  and `EnableMic` returns an error (controls hidden/disabled from the status, not from a build
+  screen and consumes `reply.*` events as for text. In an unsupported `!cgo` compilation (builds are CGO-only; server mode is planned)
+  `available=false` and `EnableMic` returns an error (controls hidden/disabled from the status, not from a build
   flag). `state` includes `arbitrating` while the optional arbiter is deciding a barge-in.
   `EnableMic` while already enabled: same `conversationID` → idempotent no-op; different
   `conversationID` → switches the session target (the in-flight reply stays in the origin
@@ -200,46 +204,69 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
   `VoiceService.SetVolume` while `playbackVolume` is persisted through the debounced settings
   update. `ttsVoice` is a free-text field (empty = engine/profile default; max 100 characters);
   there is no voice list from the provider in the MVP — a picker replaces it when a provider
-  exposes a voice endpoint. `bargeIn` is a "Voice barge-in (headphones only)" toggle (default
-  off = half-duplex fallback for speakers; no AEC): when off, frames during `speaking` are
-  dropped; when on, barge-in can interrupt Lily (optionally via the decision-model arbiter selected
-  in Settings — only `decision` profiles are listed; helper text explains empty = yield immediately).
+  exposes a voice endpoint. `bargeIn` is a "Voice barge-in (hands-free)" toggle (default off
+  until the manual hardware smoke gate; off = half-duplex fallback): hint "Lets you interrupt Lily
+  while she is speaking — works with speakers or headphones. Lily cancels her own voice from the
+  microphone; turn off for half-duplex if she still interrupts herself. A headset's hardware mute
+  switch isn't visible to Lily, so barge-in cannot work while muted.". Echo cancellation is always
+  on with the microphone ([ADR-0013](../decisions/0013-echo-cancellation.md)); there is no AEC
+  control. When off, frames during `speaking` are dropped; when on, barge-in can interrupt Lily
+  (optionally via the decision-model arbiter selected in Settings — only `decision` profiles are
+  listed; helper text explains empty = yield immediately).
   The two arbiter prompts show the built-in text read-only (`<pre>`), a custom textarea and a
   "Reset to default" button; helper texts explain that the outcome keys stay fixed and that the
   retort prompt is transient and used only for retort replies.
-- `ProfilesService` (`profilesservice.js`): `GetProfiles()` returns `{profiles, engines}` —
-  `EngineProfile { id, type, engine, endpoint, model, secretRef, hasSecret, secretSource,
-  keyringStored, keyringAvailable, params }` and engine descriptors `{ id, type, displayName,
-  description, params: ParamSpec[] }` of all four kinds (LLM/STT/TTS/decision); `secretRef` is
-  **read-only and derived** from `type`/`id` (`LILY_<TYPE>_<ID>`; the profile DTO exposes it,
-  profiles store no `secret_ref`). `CreateProfile`/`UpdateProfile(input: ProfileInput)` take
+- `ProfilesService` (`profilesservice.js`): `GetProfiles()` returns `{profiles, engines,
+  keyringAvailable}` — `EngineProfile { id, type, engine, endpoint, model, secretRef, hasSecret,
+  secretSource, keyringStored, keyringAvailable, params }` and engine descriptors `{ id, type,
+  displayName, description, capabilities, params: ParamSpec[] }` of all four kinds
+  (LLM/STT/TTS/decision); `secretRef` is **read-only and derived** from `type`/`id`
+  (`LILY_<TYPE>_<ID>`; the profile DTO exposes it, profiles store no `secret_ref`).
+  `EngineDescriptor.capabilities` is `EngineCapabilities { streaming, languages, voices,
+  sampleRates, formats, soundTags, maxContextTokens }`; Go always emits slice fields as JSON arrays
+  (`[]`, never `null`) and `wailsBackend.ts` normalizes missing/legacy capabilities (`normalizeCapabilities`)
+  so older bindings still load; `soundTags` are surfaced to the UI through this DTO.
+  `ProfilesSnapshot.keyringAvailable` is the snapshot-level keyring probe (independent of profiles,
+  so it is meaningful on a fresh install with zero profiles); a failed per-profile secret status in
+  Go degrades that profile to source `none`/no flags instead of failing the snapshot.
+  `CreateProfile`/`UpdateProfile(input: ProfileInput)` take
   `{ id, type, engine, endpoint, model, params }` — **no secret reference field** — and return the
   saved profile with fresh derived secret status; `DeleteProfile(kind, id)` surfaces the backend
-  "profile in use" error; `SetSecret(ref, value)` and `ClearSecret(ref)` remain ref-based (the ref
+  "profile in use" error and, on success, the backend best-effort deletes the profile's derived
+  keyring credential; `SetSecret(ref, value)` and `ClearSecret(ref)` remain ref-based (the ref
   is the derived key name) and return `SecretStatus { ref, hasSecret, source, keyringStored,
   keyringAvailable }`. Secret values are write-only and never returned. Settings "Engine profiles"
   card groups profiles by type (inline create/edit/delete with a confirm step), renders a
   schema-driven `ProfileForm` (`profileParams.ts`: string/number/integer/boolean/enum controls,
   defaults from the schema, client validation for required/min/max/step/enum, params built as
-  JSON); the form shows the derived key name read-only for created profiles and has no Secret
-  reference input, and a per-profile key section (`profileSecrets.ts`) provides source label
-  (`From environment`, `From .env`, `Stored in keyring`, `Not set`), Set/Replace/Clear for the
-  derived ref, warnings when env/`.env` overrides the keyring and when the keyring is unavailable,
-  plus an inline confirm for deletion. `profilesStore` keeps the snapshot, caches secret statuses
-  and reloads after mutations.
+  JSON); booleans use a `Switch` defaulting to `false` (no unset/tri-state) and `buildProfileParams`
+  always emits an explicit `true`/`false`; an optional enum's empty option is labeled `Default
+  (<value>)` when the schema has a default and `Not set` otherwise. The form computes the derived
+  key name read-only as type and id are entered and shows the key section in create mode too
+  (`deriveSecretRef(type, id)`; no Secret reference input), and when the selected engine has no
+  registered descriptor in the snapshot it keeps the existing params, shows an inline error and
+  disables Save (`descriptorUnavailable`). A per-profile key section (`profileSecrets.ts`)
+  provides source label (`From environment`, `From .env`, `Stored in keyring`, `Not set`),
+  Set/Replace/Clear for the derived ref, warnings when env/`.env` overrides the keyring and when
+  the keyring is unavailable (`resolveSecretStatus` treats the snapshot-level `keyringAvailable`
+  as authoritative and falls back to aggregating profile flags for older bindings), plus an inline
+  confirm for deletion. `profilesStore` keeps the snapshot, caches secret statuses and reloads
+  after mutations; list rows show a `Key: env|.env|keyring|none` badge with a
+  `Key <ref>: <source label> (stored in keyring)` tooltip when the key is in the keyring.
 - Cancellation — a bound method call (`CancelGeneration`), not a local emulation; the UI reflects the
   terminal event, not its own assumption. `DisableMic` is not cancellation (the reply/playback
   continues); the voice session has no user-facing Stop.
-- In server mode voice is unavailable (no audio adapters registered without cgo): voice controls are hidden or
+- In an unsupported `!cgo` compilation (builds are CGO-only; server mode is planned, not implemented) voice is unavailable (no audio adapters registered in the stub): voice controls are hidden or
   disabled based on the backend status (`available=false`), not on a frontend build flag.
 
 ## Voice UX (implemented)
 
 The reference is OpenAI's voice mode: one microphone button + an honest state indicator. The mic
-button controls capture/transcription only; barge-in is in scope (headphones-first, `bargeIn`
-setting; the half-duplex fallback is `bargeIn=false`, default). Implemented in `features/voice`
-(`MicButton`, `VoiceIndicator`, `useVoiceEvents`) and `stores/voiceStore`; details —
-[audio-pipeline.md](../architecture/audio-pipeline.md), [ADR-0007](../decisions/0007-barge-in-arbiter.md):
+button controls capture/transcription only; barge-in is in scope (hands-free with always-on echo
+cancellation, `bargeIn` setting; the half-duplex fallback is `bargeIn=false`, default until the
+manual hardware smoke gate). Implemented in `features/voice` (`MicButton`, `VoiceIndicator`,
+`useVoiceEvents`) and `stores/voiceStore`; details — [audio-pipeline.md](../architecture/audio-pipeline.md),
+[ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0013](../decisions/0013-echo-cancellation.md):
 
 - The "microphone on/off" button (`MicButton` in the composer, `aria-pressed`, labels "Turn
   microphone on"/"Turn microphone off") is the only activation point: `VoiceService.EnableMic(conversationID)`
@@ -267,10 +294,12 @@ setting; the half-duplex fallback is `bargeIn=false`, default). Implemented in `
   status request failed (then an alert with Retry).
 - Barge-in: with `bargeIn=true` and mic on, user speech during `speaking` is captured, transcribed
   and decided (`yield`/`continue`/`retort`; without an arbiter or on decision error it yields
-  immediately). The UI receives `voice.interruption {sessionId, conversationId, decision,
-  transcript, emotion?, style?, retort?}` and shows a subtle inline indicator ("Barge-in: Lily
-  stopped/continued/retorted"); `emotion`/`style`/`retort` stay optional and are no longer
-  populated. Semantics: `continue` queues the phrase and sends all pending phrases as one batch on
+  immediately). AEC removes Lily's own voice from the capture (always on with the mic in cgo
+  builds; no UI control); the toggle label is "Voice barge-in (hands-free)" with the hint
+  describing speakers or headphones, half-duplex when off and the invisible hardware mute switch. The UI receives `voice.interruption {sessionId, conversationId, decision,
+  transcript}` (legacy `emotion`/`style`/`retort` fields were removed; the Go event contract test
+  pins the payload fields) and shows a subtle inline indicator ("Barge-in: Lily
+  stopped/continued/retorted"). Semantics: `continue` queues the phrase and sends all pending phrases as one batch on
   the natural reply end; `yield` cancels the current reply and sends pending phrases plus the
   current phrase as one batch of user messages; `retort` does the same and the main LLM answers in
   character with the transient retort prompt (an ordinary assistant message). With `bargeIn=false`
@@ -287,13 +316,14 @@ setting; the half-duplex fallback is `bargeIn=false`, default). Implemented in `
 - Errors (no active STT/TTS profile, provider failure, empty LLM reply, TTS/synthesis failure,
   arbiter failure → yield fallback) are shown by Go: the UI displays the message, the session
   returns to `listening` (or `idle` if mic is off). Mic off never cancels the current reply.
-- In server/no-cgo mode `VoiceStatus.available=false` and `EnableMic` returns an error: voice
+- In an unsupported `!cgo` compilation (builds are CGO-only; server mode is planned) `VoiceStatus.available=false` and `EnableMic` returns an error: voice
   controls are hidden or disabled based on the backend status, not on a frontend build flag.
 
-No extra screens: chat + settings (+ voice controls). Wake-word and AEC are future; streaming
+No extra screens: chat + settings (+ voice controls). Wake-word is future; streaming
 STT is future (separate port interface; the current STT pipeline is one request per segment).
 Streaming TTS is implemented on the Go side (`StreamingSynthesizer`/`AudioClipStream`; no new UI
-state — the existing `speaking` indicator covers it).
+state — the existing `speaking` indicator covers it); echo cancellation is always on with the
+microphone on the Go side (no UI control; `bargeIn` remains the user toggle).
 
 ## Tests and checks
 
@@ -301,12 +331,11 @@ state — the existing `speaking` indicator covers it).
 - Vitest and frontend tests are **planned**: there is no `vitest` in `package.json`/lock and no test
   files yet. When added — pure logic only: store selectors/reducers, `lib/` utilities, event parsing.
   We do not introduce component or browser e2e tests in the MVP — see [testing.md](testing.md).
-- The table-driven Go test rule (testify; testcontainers planned) applies to Go; we do not bloat
+- The table-driven Go test conventions (multi-case tables; single-scenario tests may be plain `Test*`; testify; testcontainers planned) apply to Go; we do not bloat
   frontend tests.
-- CI builds the frontend in both Windows jobs (`windows-nocgo`, `windows-cgo`: `npm ci`,
-  `npm run build`); `npm run lint` runs once in `windows-nocgo` after `Build frontend` (frontend lint
-  is platform-independent, not duplicated in the cgo job). Other typecheck/test scripts run when they
-  exist in `frontend/package.json`.
+- CI builds and lints the frontend in the single Windows CGO-only job `windows-cgo` (`npm ci`,
+  `npm run build`, `npm run lint` on Node 26, after generated bindings and alongside Go build/test/lint).
+  Other typecheck/test scripts run when they exist in `frontend/package.json`.
 
 ```bash
 npm run typecheck   # tsc --noEmit
@@ -324,7 +353,9 @@ npm run build       # tsc && vite build --mode production
   fallback/override: `process env > keyring > .env`). Keys are entered per profile under the
   read-only derived key name (`LILY_<TYPE>_<ID>`, e.g. the `llm/openai-main` profile uses
   `LILY_LLM_OPENAI_MAIN`); old generic names (`OPENAI_API_KEY`, `OPENROUTER_API_KEY`) are not used
-  or migrated — see [product-decisions.md](../product-decisions.md),
+  or migrated; deleting a profile clears its derived keyring entry in Go; keyring availability
+  comes from the snapshot-level probe (`ProfilesSnapshot.keyringAvailable`) which is authoritative
+  in `resolveSecretStatus` — see [product-decisions.md](../product-decisions.md),
   [libraries.md](libraries.md), [ADR-0009](../decisions/0009-profiles-and-secrets.md).
 - No direct network calls to providers from the browser: all I/O goes through bindings/events.
 - Errors of bound methods and `failed` events are shown to the user (toast/inline), without
@@ -335,7 +366,7 @@ npm run build       # tsc && vite build --mode production
 
 ## Future
 
-- Wake-word and AEC, streaming STT, TTS voice picker (free-text `ttsVoice` in the MVP; list when a provider exposes voices), device selection; i18n; Discord UI (`IntegrationService`, `features/integrations`); OpenCode as a future app tool/subagent with its own separate dialogue window (claudian-like; not an in-chat screen); Vitest/frontend tests; moving to TypeScript 7 (native compiler) after checking the toolchain.
+- Wake-word, streaming STT, TTS voice picker (free-text `ttsVoice` in the MVP; list when a provider exposes voices), device selection; i18n; Discord UI (`IntegrationService`, `features/integrations`); OpenCode as a future app tool/subagent with its own separate dialogue window (claudian-like; not an in-chat screen); Vitest/frontend tests; moving to TypeScript 7 (native compiler) after checking the toolchain.
 
 ## Links
 
@@ -344,7 +375,7 @@ npm run build       # tsc && vite build --mode production
 - [ports.md](../architecture/ports.md) — `ReplyStream` contracts, voice ports and API, settings
 - [ADR-0005](../decisions/0005-cgo-audio-build.md) — cgo boundary, per-session VAD, provisioning, CI
 - [ui-ux.md](../design/ui-ux.md) — UI/UX design: principles, screens (chat, settings), states, interaction patterns, startup error screen
-- [ADR-0006](../decisions/0006-app-tools.md), [ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md) — app tools, barge-in mechanics, playback/spool
+- [ADR-0006](../decisions/0006-app-tools.md), [ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md), [ADR-0013](../decisions/0013-echo-cancellation.md) — app tools, barge-in mechanics, playback/spool, echo cancellation
 - [ADR-0009](../decisions/0009-profiles-and-secrets.md), [ADR-0010](../decisions/0010-decision-model-arbiter.md), [ADR-0011](../decisions/0011-streaming-tts.md), [ADR-0012](../decisions/0012-decision-context-budget.md) — engine profiles and keyring secrets, decision-model arbiter and outcome prompts, streaming TTS, decision context-window budget
 - [libraries.md](libraries.md) — Go dependencies and Wails v3.1.0
 - [testing.md](testing.md) — testing approach

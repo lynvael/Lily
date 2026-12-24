@@ -60,10 +60,6 @@ var (
 	ErrInvalidResponse = errors.New("arbiter: invalid response")
 )
 
-type contextWindowReporter interface {
-	ContextWindowTokens() int
-}
-
 type config struct {
 	logger          *slog.Logger
 	decisionTimeout time.Duration
@@ -245,7 +241,7 @@ func (a *Arbiter) closeDecisionModel(model voiceports.DecisionModel) {
 }
 
 func contextWindow(model voiceports.DecisionModel) int {
-	if reporter, ok := model.(contextWindowReporter); ok {
+	if reporter, ok := model.(voiceports.ContextWindowReporter); ok {
 		if tokens := reporter.ContextWindowTokens(); tokens > 0 {
 			return tokens
 		}

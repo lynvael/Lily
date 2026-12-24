@@ -17,6 +17,7 @@ import (
 	"github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/engines"
+	"github.com/lynvael/Lily/internal/platform/httpx"
 )
 
 func testConfig(serverURL string) openai.Config {
@@ -533,6 +534,27 @@ func TestStreamStatusErrors(t *testing.T) {
 	}
 }
 
+func TestStreamStatusErrorRedactsSecretAndCapsSnippet(t *testing.T) {
+	const secret = "sk-llm-secret"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(
+			w,
+			"rejected auth="+r.Header.Get("Authorization")+" "+strings.Repeat("y", 5000),
+		)
+	}))
+	t.Cleanup(server.Close)
+
+	model, err := openai.New(openai.Config{Endpoint: server.URL, Model: "m", Secret: secret})
+	require.NoError(t, err)
+
+	_, err = model.Stream(context.Background(), sampleRequest())
+	require.ErrorIs(t, err, ports.ErrProviderUnauthorized)
+	require.NotContains(t, err.Error(), secret)
+	require.Contains(t, err.Error(), "[redacted]")
+	require.LessOrEqual(t, strings.Count(err.Error(), "y"), httpx.MaxSnippetRunes)
+}
+
 func TestStreamNetworkError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
 	url := server.URL
@@ -587,22 +609,26 @@ func TestCloseIdempotent(t *testing.T) {
 
 func TestNewValidation(t *testing.T) {
 	tests := []struct {
-		name  string
-		cfg   openai.Config
-		isErr bool
+		name    string
+		cfg     openai.Config
+		wantErr error
 	}{
-		{name: "valid", cfg: openai.Config{Endpoint: "http://x", Model: "m"}, isErr: false},
-		{name: "empty endpoint", cfg: openai.Config{Model: "m"}, isErr: true},
-		{name: "empty model", cfg: openai.Config{Endpoint: "http://x"}, isErr: true},
+		{name: "valid", cfg: openai.Config{Endpoint: "http://x", Model: "m"}},
+		{name: "empty endpoint", cfg: openai.Config{Model: "m"}, wantErr: ports.ErrInvalidRequest},
+		{name: "blank endpoint", cfg: openai.Config{Endpoint: "  ", Model: "m"}, wantErr: ports.ErrInvalidRequest},
+		{name: "empty model", cfg: openai.Config{Endpoint: "http://x"}, wantErr: ports.ErrInvalidRequest},
+		{name: "blank model", cfg: openai.Config{Endpoint: "http://x", Model: "  "}, wantErr: ports.ErrInvalidRequest},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := openai.New(tc.cfg)
-			if tc.isErr {
-				require.Error(t, err)
+			model, err := openai.New(tc.cfg)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				require.Nil(t, model)
 				return
 			}
 			require.NoError(t, err)
+			require.NotNil(t, model)
 		})
 	}
 }

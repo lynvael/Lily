@@ -75,6 +75,13 @@ func (a *secretStoreAdapter) Status(
 	}, nil
 }
 
+func (a *secretStoreAdapter) KeyringAvailable(ctx context.Context) bool {
+	if a == nil || a.store == nil {
+		return false
+	}
+	return a.store.KeyringAvailable(ctx)
+}
+
 func (a *secretStoreAdapter) Set(ctx context.Context, ref, value string) error {
 	if a == nil || a.store == nil {
 		return fmt.Errorf("%w: set %q", settingsports.ErrSecretStoreUnavailable, ref)

@@ -50,6 +50,11 @@ type TranscriptionFailed struct {
 	OccurredAt time.Time
 }
 
+type NoSpeechDetected struct {
+	SessionID  VoiceSessionID
+	OccurredAt time.Time
+}
+
 type BargeInDetected struct {
 	SessionID  VoiceSessionID
 	OccurredAt time.Time
@@ -99,6 +104,7 @@ func (SpeechSegmentCaptured) isVoiceEvent() {}
 func (SpeechDiscarded) isVoiceEvent()       {}
 func (TranscriptReady) isVoiceEvent()       {}
 func (TranscriptionFailed) isVoiceEvent()   {}
+func (NoSpeechDetected) isVoiceEvent()      {}
 func (BargeInDetected) isVoiceEvent()       {}
 func (InterruptionDecided) isVoiceEvent()   {}
 func (SpeakingStarted) isVoiceEvent()       {}

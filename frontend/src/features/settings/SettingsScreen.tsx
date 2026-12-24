@@ -532,10 +532,12 @@ export function SettingsScreen() {
 
             <div className="flex items-start justify-between gap-4">
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="barge-in">Voice barge-in (headphones only)</Label>
+                <Label htmlFor="barge-in">Voice barge-in (hands-free)</Label>
                 <p id="barge-in-hint" className="text-xs text-muted-foreground">
-                  Requires headphones. Leave off when using speakers — without echo cancellation
-                  Lily&apos;s own voice can interrupt her. Off is the safe half-duplex behavior.
+                  Lets you interrupt Lily while she is speaking — works with speakers or headphones.
+                  Lily cancels her own voice from the microphone; turn off for half-duplex if she
+                  still interrupts herself. A headset&apos;s hardware mute switch isn&apos;t visible
+                  to Lily, so barge-in cannot work while muted.
                 </p>
               </div>
               <Switch

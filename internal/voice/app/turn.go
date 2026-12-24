@@ -70,9 +70,7 @@ func drainReplyStream(stream ports.DialogueStream) {
 	if stream == nil {
 		return
 	}
-	if err := stream.Close(); err != nil {
-		_ = err
-	}
+	_ = stream.Close()
 	for {
 		if _, err := stream.Recv(); err != nil {
 			return
@@ -234,13 +232,26 @@ func (s *Service) completeSTT(attempt *captureAttempt, result sttResult) {
 		if s.session.State() != domain.VoiceTranscribing {
 			return
 		}
+		if errors.Is(result.err, domain.ErrEmptyTranscript) {
+			// No speech recognized is an expected outcome, not a failure.
+			s.logger.Info("voice: empty transcript, no speech")
+			if err := s.session.NoSpeechDetected(s.clock()); err != nil {
+				s.logger.Warn("voice: mark no speech detected", "error", err)
+				return
+			}
+			s.discardDomainEvents()
+			s.emitState("")
+			s.resetVADIfListening()
+			s.settleSpeakingAfterBargeIn()
+			return
+		}
 		s.logger.Warn("voice: transcription failed", "error", result.err)
 		if err := s.session.TranscriptionFailed(s.clock()); err != nil {
 			s.logger.Warn("voice: mark transcription failed", "error", err)
 			return
 		}
 		s.discardDomainEvents()
-		s.emitStateError("transcription failed")
+		s.emitState("transcription failed")
 		s.resetVADIfListening()
 		s.settleSpeakingAfterBargeIn()
 		return
@@ -257,7 +268,7 @@ func (s *Service) completeSTT(attempt *captureAttempt, result sttResult) {
 	switch s.session.State() {
 	case domain.VoiceThinking:
 		if attempt.interrupting {
-			s.emitInterruption(domain.InterruptionYield, result.transcript.Text, "", "", "")
+			s.emitInterruption(domain.InterruptionYield, result.transcript.Text)
 			s.flushPendingAndSend([]string{result.transcript.Text}, "")
 		} else {
 			s.sendVoiceTurn([]string{result.transcript.Text}, "")
@@ -337,7 +348,7 @@ func (s *Service) failSendTurn() {
 		return
 	}
 	s.discardDomainEvents()
-	s.emitStateError("failed to send message")
+	s.emitState("failed to send message")
 	s.resetVADIfListening()
 	s.maybeStartPending()
 }
@@ -628,9 +639,7 @@ func (s *Service) runPlaybackWorker(turn *turnState, pb *playbackRun) {
 	)
 	cleanup := func() {
 		if stream != nil {
-			if err := stream.Close(); err != nil {
-				_ = err
-			}
+			_ = stream.Close()
 			stream = nil
 		}
 		if synth != nil {
@@ -883,10 +892,19 @@ func validatePlaybackInfo(info ports.PlaybackInfo) error {
 }
 
 func (s *Service) openPlaybackStream(turn *turnState, pb *playbackRun) (ports.PlaybackStream, error) {
-	stream, err := s.deps.AudioOutput.OpenPlayback(pb.ctx, ports.PlaybackRequest{
+	// Known limitation: a playback stream opened before the mic is enabled
+	// (DisableMic then EnableMic during speaking) keeps its original nil or
+	// previous Reference; AEC gets no reference until the next playback stream
+	// opens.
+	ring := s.referenceRing.Load()
+	request := ports.PlaybackRequest{
 		SampleRate: s.cfg.playbackSampleRate,
 		Channels:   s.cfg.playbackChannels,
-	})
+	}
+	if ring != nil {
+		request.Reference = ring
+	}
+	stream, err := s.deps.AudioOutput.OpenPlayback(pb.ctx, request)
 	if err != nil {
 		return nil, fmt.Errorf("voice: open playback: %w", err)
 	}
@@ -906,6 +924,11 @@ func (s *Service) openPlaybackStream(turn *turnState, pb *playbackRun) (ports.Pl
 			return nil, err
 		}
 		return nil, ErrStopped
+	}
+	if ring != nil {
+		if info := stream.Info(); validatePlaybackInfo(info) == nil {
+			s.publishReferenceFormat(ring, info)
+		}
 	}
 	return stream, nil
 }
@@ -982,9 +1005,7 @@ func (s *Service) finishSpeaking(turn *turnState) {
 			turn.genCancel()
 		}
 		if turn.stream != nil {
-			if err := turn.stream.Close(); err != nil {
-				_ = err
-			}
+			_ = turn.stream.Close()
 		}
 	}
 	s.emitState("")
@@ -1000,9 +1021,7 @@ func (s *Service) cancelPlayback(turn *turnState) {
 	turn.playback = nil
 	pb.cancel()
 	if pb.stream != nil {
-		if err := pb.stream.Close(); err != nil {
-			_ = err
-		}
+		_ = pb.stream.Close()
 		pb.stream = nil
 	}
 }
@@ -1073,9 +1092,7 @@ func (s *Service) applyTurnFailure(turn *turnState, failure turnFailure) {
 		turn.genCancel()
 	}
 	if turn.stream != nil {
-		if err := turn.stream.Close(); err != nil {
-			_ = err
-		}
+		_ = turn.stream.Close()
 	}
 	switch s.session.State() {
 	case domain.VoiceThinking:
@@ -1094,7 +1111,7 @@ func (s *Service) applyTurnFailure(turn *turnState, failure turnFailure) {
 	}
 	s.discardDomainEvents()
 	s.emitReplyFailed(turn, "", replyFailureText(&failure))
-	s.emitStateError(failure.message)
+	s.emitState(failure.message)
 	s.resetVADIfListening()
 	s.maybeStartPending()
 }
@@ -1204,9 +1221,7 @@ func (s *Service) cancelCurrentTurn(after func()) {
 	}
 	if turn.stream != nil {
 		s.emitReplyCancelled(turn, "")
-		if err := turn.stream.Close(); err != nil {
-			_ = err
-		}
+		_ = turn.stream.Close()
 	}
 	if turn.stream == nil || turn.streamSettled {
 		if after != nil && !s.stopping {

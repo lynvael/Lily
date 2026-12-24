@@ -16,8 +16,8 @@ Alternatives: layered CRUD/transaction scripts (simpler, but holds voice loop in
 ## Consequences
 
 - Simpler: one binary/deploy, local tests, explicit boundaries, the ability to later move a context to a separate process behind a port.
-- More complex: import discipline (enforced by linter/review), DTO mapping at context boundaries, the risk of type "leaks" when careless.
-- Domain events in the MVP are in-process aggregate facts, without a broker and outbox; persistence is behind repository ports: history and bindings directly in SQLite (`adapters/persistence/sqlite`, goose migrations; [persistence.md](../architecture/persistence.md)), settings — a JSON file (`adapters/settings/file`); audio is not persisted.
+- More complex: import discipline (`depguard` rules in `.golangci.yml` plus code review; see [contexts.md](../architecture/contexts.md)), DTO mapping at context boundaries, the risk of type "leaks" when careless.
+- Domain events in the MVP are in-process aggregate facts, without a broker and outbox; application services currently drain them with no external consumers yet (the mechanism is kept for future use); persistence is behind repository ports: history and bindings directly in SQLite (`adapters/persistence/sqlite`, goose migrations; [persistence.md](../architecture/persistence.md)), settings — a JSON file (`adapters/settings/file`); audio is not persisted.
 - Voice and integrations must not become core dependencies: core communicates with the outside world through ports.
 
 See [domain-model.md](../architecture/domain-model.md), [ports.md](../architecture/ports.md).

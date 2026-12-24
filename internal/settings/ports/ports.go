@@ -49,6 +49,7 @@ type SecretStatus struct {
 // SecretStore manages secret status and keyring-backed secret values.
 type SecretStore interface {
 	Status(ctx context.Context, ref string) (SecretStatus, error)
+	KeyringAvailable(ctx context.Context) bool
 	Set(ctx context.Context, ref, value string) error
 	Delete(ctx context.Context, ref string) error
 }

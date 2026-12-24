@@ -17,7 +17,7 @@ func validOmnivoiceProfile() engines.Profile {
 		Type:     engines.EngineTTS,
 		Endpoint: "http://127.0.0.1:8080",
 		Params: json.RawMessage(
-			`{"instructions":"mita","language":"ru","voice":"mita","response_format":"wav"}`,
+			`{"instructions":"mita","language":"ru","voice":"profile-voice","response_format":"wav"}`,
 		),
 	}
 }
@@ -43,13 +43,20 @@ func TestOmnivoiceDescriptorSchema(t *testing.T) {
 		{Value: "pcm", Label: "PCM"},
 		{Value: "wav", Label: "WAV"},
 	}, byKey["response_format"].Enum)
-	require.Equal(t, "mita", byKey["voice"].Default)
+	require.Equal(t, "", byKey["voice"].Default)
+	require.Equal(
+		t,
+		"Server-registered cloned voice name; empty uses the server default and voice design through instructions",
+		byKey["voice"].Help,
+	)
 	require.Equal(t, engines.ParamInteger, byKey["seed"].Kind)
 	require.Equal(t, engines.ParamInteger, byKey["num_step"].Kind)
 	require.Equal(t, engines.ParamNumber, byKey["guidance_scale"].Kind)
 	require.Equal(t, engines.ParamNumber, byKey["t_shift"].Kind)
 	require.Equal(t, engines.ParamBoolean, byKey["denoise"].Kind)
+	require.Equal(t, false, byKey["denoise"].Default)
 	require.Equal(t, engines.ParamBoolean, byKey["preprocess_prompt"].Kind)
+	require.Equal(t, false, byKey["preprocess_prompt"].Default)
 	require.Equal(t, engines.ParamNumber, byKey["chunk_duration"].Kind)
 	require.Equal(t, engines.ParamNumber, byKey["chunk_threshold"].Kind)
 	require.Equal(t, engines.ParamNumber, byKey["duration"].Kind)
@@ -92,7 +99,7 @@ func TestValidateProfile(t *testing.T) {
 					"instructions":"mita",
 					"language":"ru",
 					"response_format":"wav",
-					"voice":"mita",
+					"voice":"profile-voice",
 					"seed":42,
 					"num_step":8,
 					"guidance_scale":1.5,

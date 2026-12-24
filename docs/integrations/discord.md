@@ -24,7 +24,7 @@ Why disgo: it is the chosen library with DAVE support and a complete voice trans
 
 ## Where the bot lives
 
-The Discord bot is planned to run in **server/headless** mode (Wails server build: `go build -tags server`, planned — see [project-structure.md](../architecture/project-structure.md)): a persistent process with a gateway connection and voice transport, without a window and without local audio devices. The voice part requires CGO and `libdave` (server build with CGO); without cgo only the text part is available. Desktop mode can include the integration optionally, but this is not the main scenario.
+The Discord bot is planned to run in **server/headless** mode (Wails server build, planned — the final `server` build tag/guard is an owner decision pending; see [project-structure.md](../architecture/project-structure.md)): a persistent process with a gateway connection and voice transport, without a window and without local audio devices. The voice part requires CGO and `libdave`; the project build/CI contract is CGO-only, so the planned bot runs on CGO-enabled builds (a `!cgo` stub keeps only text code paths compilable and is not a supported build). Desktop mode can include the integration optionally, but this is not the main scenario.
 
 Integration configuration (profile/settings via koanf, not in the domain):
 - `enabled` (bool);
@@ -45,7 +45,7 @@ One process — one disgo gateway session; gateway reconnection is on the disgo 
 
 ## Voice flow
 
-Voice is a full-fledged scenario, not "later". The pipeline is symmetric to the local one ([audio-pipeline.md](../architecture/audio-pipeline.md)), but the transport is a Discord voice channel and 48 kHz stereo at the Discord boundary.
+Voice is a full-fledged scenario, not "later". The pipeline is symmetric to the local one ([audio-pipeline.md](../architecture/audio-pipeline.md)), but the transport is a Discord voice channel and 48 kHz stereo at the Discord boundary. `voice/app.Service` owns one voice session by design; the planned bot creates one Service instance per voice channel (session) rather than sharing a session across channels.
 
 **Connection and DAVE:**
 - When creating the client: `gateway.WithIntents(...)` (see below) and `bot.WithVoiceManagerConfigOpts(voice.WithDaveSessionCreateFunc(golibdave.NewSession))` — a DAVE session is created for every voice connection; MLS exchange, key rotation and packet encryption are on the disgo+libdave side, we do not write our own crypto code.

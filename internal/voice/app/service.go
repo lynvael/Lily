@@ -39,6 +39,9 @@ type Dependencies struct {
 	VAD           ports.VoiceActivityDetectorFactory
 	AudioInput    ports.AudioInput
 	AudioOutput   ports.AudioOutput
+	// Echo is the optional echo canceller factory; nil bypasses AEC and keeps
+	// the default capture format and frame path.
+	Echo ports.EchoCancellerFactory
 	// Spool is the optional persistence backend for events beyond the
 	// in-memory queue (memory holds up to 256 events, total up to 1024). A
 	// nil Spool keeps the memory-only fallback: on overflow a VoiceStateEvent
@@ -164,6 +167,10 @@ type Service struct {
 	status   VoiceStatus
 
 	volumeBits atomic.Uint64
+
+	referenceRing   atomic.Pointer[audio.ReferenceRing]
+	referenceFormat atomic.Pointer[playbackReference]
+	referenceGen    atomic.Uint64
 
 	eventMu          sync.Mutex
 	eventQueue       []any
@@ -583,9 +590,15 @@ func (o *openedCapture) close() {
 }
 
 func (s *Service) openCapture(ctx context.Context) (*openedCapture, error) {
-	// Zero values request the adapter's default capture configuration; the
-	// actual rate and channels are always read from CaptureStream.Info().
-	stream, err := s.deps.AudioInput.OpenCapture(ctx, ports.CaptureRequest{})
+	// AEC captures at 48 kHz mono; without it zero values request the
+	// adapter's default (16 kHz mono). The actual rate and channels are always
+	// read from CaptureStream.Info().
+	request := ports.CaptureRequest{}
+	if s.deps.Echo != nil {
+		request.SampleRate = ports.EchoSampleRate
+		request.Channels = 1
+	}
+	stream, err := s.deps.AudioInput.OpenCapture(ctx, request)
 	if err != nil {
 		return nil, fmt.Errorf("voice: open capture: %w", err)
 	}
@@ -640,6 +653,14 @@ func (s *Service) completeEnable(token uint64, conversationID string, opened *op
 		result <- err
 		return
 	}
+	var ring *audio.ReferenceRing
+	if s.deps.Echo != nil {
+		// Sized from the requested playback format; if the device negotiates a
+		// larger rate/channel count the effective window shrinks proportionally
+		// while staying bounded and correct (ReferenceReader converts from Info).
+		ring = audio.NewReferenceRing(audio.ReferenceRingCapacity(
+			s.cfg.playbackSampleRate, s.cfg.playbackChannels, audio.DefaultReferenceRingWindow))
+	}
 	pipeCtx, pipeCancel := context.WithCancel(s.ctx)
 	pipeline := &capturePipeline{
 		ctx:       pipeCtx,
@@ -649,18 +670,25 @@ func (s *Service) completeEnable(token uint64, conversationID string, opened *op
 		segmenter: segmenter,
 		frames:    make(chan audio.Frame, s.cfg.captureBufferCapacity),
 		info:      opened.info,
+		ring:      ring,
 	}
 	oldConversation := s.conversationID
 	s.conversationID = conversationID
 	if err := s.session.EnableMic(s.clock()); err != nil {
 		s.conversationID = oldConversation
 		pipeline.close()
+		s.releaseReferenceRing(ring)
 		result <- fmt.Errorf("voice: enable mic: %w", err)
 		return
+	}
+	if ring != nil {
+		s.referenceFormat.Store(nil)
+		s.referenceRing.Store(ring)
 	}
 	s.capture = pipeline
 	s.captureBargeIn = false
 	s.bargeInConfig = ports.ArbiterConfig{}
+	pipeline.readerDone = make(chan struct{})
 	s.wg.Add(2)
 	go s.runCaptureReader(pipeline, opened.resampler)
 	go s.runCaptureProcessor(pipeline)
@@ -685,6 +713,9 @@ func (s *Service) handleDisableMic() {
 		pipeline := s.capture
 		s.capture = nil
 		pipeline.close()
+		if !pipeline.waitReader(2 * time.Second) {
+			s.logger.Warn("voice: capture reader did not stop in time")
+		}
 	}
 	s.pending = nil
 	if s.attempt != nil {
@@ -702,14 +733,16 @@ func (s *Service) handleDisableMic() {
 }
 
 type capturePipeline struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	stream    ports.CaptureStream
-	detector  ports.VoiceActivityDetector
-	segmenter *Segmenter
-	frames    chan audio.Frame
-	info      ports.CaptureInfo
-	dropped   atomic.Int64
+	ctx        context.Context
+	cancel     context.CancelFunc
+	stream     ports.CaptureStream
+	detector   ports.VoiceActivityDetector
+	segmenter  *Segmenter
+	frames     chan audio.Frame
+	info       ports.CaptureInfo
+	ring       *audio.ReferenceRing
+	readerDone chan struct{}
+	dropped    atomic.Int64
 
 	mu     sync.Mutex
 	closed bool
@@ -744,10 +777,8 @@ func (p *capturePipeline) resetVAD() error {
 func (p *capturePipeline) close() {
 	p.cancel()
 	if p.stream != nil {
-		if err := p.stream.Close(); err != nil {
-			// Close unblocks Read; errors are not actionable here.
-			_ = err
-		}
+		// Close unblocks Read; errors are not actionable here.
+		_ = p.stream.Close()
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -756,15 +787,22 @@ func (p *capturePipeline) close() {
 	}
 	p.closed = true
 	if p.detector != nil {
-		if err := p.detector.Close(); err != nil {
-			_ = err
-		}
+		_ = p.detector.Close()
 	}
 }
 
-func (s *Service) runCaptureReader(p *capturePipeline, resampler *audio.Resampler) {
+func (s *Service) runCaptureReader(p *capturePipeline, bypassResampler *audio.Resampler) {
 	defer s.wg.Done()
-	framer := audio.NewFramer()
+	defer p.closeReader()
+	sink := newCaptureFramer(s, p, bypassResampler)
+	var stage *captureEchoStage
+	if s.deps.Echo != nil && p.ring != nil {
+		stage = s.newEchoStage(p, sink, bypassResampler)
+		if stage != nil {
+			defer stage.close()
+		}
+	}
+	var monoBuf []float32
 	for {
 		frame, err := p.stream.Read(p.ctx)
 		if err != nil {
@@ -784,23 +822,22 @@ func (s *Service) runCaptureReader(p *capturePipeline, resampler *audio.Resample
 			s.logger.Warn("voice: malformed capture frame", "samples", len(frame.Samples), "channels", channels)
 			continue
 		}
-		mono := make([]float32, len(frame.Samples)/channels)
+		frames := len(frame.Samples) / channels
+		if cap(monoBuf) < frames {
+			monoBuf = make([]float32, frames)
+		}
+		mono := monoBuf[:frames]
 		if err := audio.Downmix(mono, frame.Samples, channels); err != nil {
 			s.logger.Warn("voice: downmix capture frame", "error", err)
 			continue
 		}
-		converted := resampler.Process(nil, mono)
-		frames := framer.Write(nil, converted)
-		for i := range frames {
-			select {
-			case p.frames <- frames[i]:
-			default:
-				dropped := p.dropped.Add(1)
-				if dropped == 1 || dropped%100 == 0 {
-					s.logger.Warn("voice: capture buffer full, frame dropped", "dropped", dropped)
-				}
+		if stage != nil {
+			if stage.processDeviceFrame(mono) {
+				stage = nil
 			}
+			continue
 		}
+		sink.write(mono)
 	}
 }
 
@@ -993,23 +1030,16 @@ func (s *Service) emitState(errMsg string) {
 	s.enqueueEvent(event)
 }
 
-func (s *Service) emitStateError(errMsg string) {
-	s.emitState(errMsg)
-}
-
 func (s *Service) emitTranscript(conversationID, text string) {
 	s.enqueueEvent(VoiceTranscriptEvent{ConversationID: conversationID, Text: text})
 }
 
-func (s *Service) emitInterruption(decision domain.InterruptionDecision, transcript, emotion, style, retort string) {
+func (s *Service) emitInterruption(decision domain.InterruptionDecision, transcript string) {
 	s.enqueueEvent(VoiceInterruptionEvent{
 		SessionID:      string(s.session.ID()),
 		ConversationID: s.conversationID,
 		Decision:       decision,
 		Transcript:     transcript,
-		Emotion:        emotion,
-		Style:          style,
-		Retort:         retort,
 	})
 }
 

@@ -32,8 +32,14 @@ import (
 const shutdownTimeout = 5 * time.Second
 
 // Run builds the application graph, starts the Wails desktop app and blocks
-// until shutdown.
+// until shutdown. Canceling ctx requests a graceful application quit.
 func Run(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("bootstrap: config: %w", err)
@@ -84,6 +90,9 @@ func Run(ctx context.Context) error {
 	}
 	defer func() { _ = shutdown() }()
 
+	if ctx.Err() != nil {
+		return nil
+	}
 	if err := db.Migrate(ctx); err != nil {
 		return fmt.Errorf("bootstrap: migrate database: %w", err)
 	}
@@ -193,6 +202,13 @@ func Run(ctx context.Context) error {
 
 	registerEvents()
 
+	if ctx.Err() != nil {
+		logger.Info("bootstrap: shutdown requested before application start")
+		return nil
+	}
+	// main owns OS signals from startup; the watcher forwards context
+	// cancellation to Wails once its platform app exists.
+	watcher := &shutdownWatcher{ctx: ctx}
 	wailsApp := application.New(application.Options{
 		Name:        "Lily",
 		Description: "AI chat assistant",
@@ -201,15 +217,18 @@ func Run(ctx context.Context) error {
 			application.NewService(settingsService),
 			application.NewService(profilesService),
 			application.NewService(voiceService),
+			application.NewService(watcher),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(lily.Assets),
 		},
-		Logger: logger,
+		Logger:                      logger,
+		DisableDefaultSignalHandler: true,
 		OnShutdown: func() {
 			_ = shutdown()
 		},
 	})
+	watcher.app = wailsApp
 	emitter.setApp(wailsApp)
 
 	wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{

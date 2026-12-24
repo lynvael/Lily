@@ -1,0 +1,340 @@
+package speexdsp
+
+import (
+	"math"
+	"time"
+)
+
+// Alignment defaults, in time units (converted to samples by the rate).
+const (
+	defaultMaxLag        = 300 * time.Millisecond
+	defaultCalibWindow   = time.Second
+	defaultCalibInterval = 10 * time.Second
+	defaultCalibRetry    = time.Second
+	defaultRealignDelta  = 10 * time.Millisecond
+	defaultMinCorr       = 0.2
+	// refActiveRMS is the far-end frame level (-80 dBFS) above which a frame
+	// counts as playback activity for calibration pacing.
+	refActiveRMS = 1e-4
+)
+
+// alignConfig is the sample-domain alignment configuration.
+type alignConfig struct {
+	rate             int
+	frameSize        int
+	guardSamples     int
+	maxLagSamples    int
+	windowSamples    int
+	minInterval      int // active far-end samples between attempts once calibrated
+	retryInterval    int // active far-end samples between attempts otherwise
+	deviationSamples int // minimum shift change that triggers a realignment
+	minCorrelation   float64
+	refActiveRMS     float64
+}
+
+func defaultAlignConfig(rate, frameSize, guardSamples int) alignConfig {
+	samples := func(d time.Duration) int { return int(int64(d) * int64(rate) / int64(time.Second)) }
+	cfg := alignConfig{
+		rate:             rate,
+		frameSize:        frameSize,
+		guardSamples:     guardSamples,
+		maxLagSamples:    samples(defaultMaxLag),
+		windowSamples:    samples(defaultCalibWindow),
+		minInterval:      samples(defaultCalibInterval),
+		retryInterval:    samples(defaultCalibRetry),
+		deviationSamples: samples(defaultRealignDelta),
+		minCorrelation:   defaultMinCorr,
+		refActiveRMS:     refActiveRMS,
+	}
+	// The coarse NCC search decimates by 4 samples per lag step and the
+	// aligned reference needs one frame plus the maximum lag of history.
+	const decim = 4
+	cfg.maxLagSamples -= cfg.maxLagSamples % decim
+	if cfg.maxLagSamples < decim {
+		cfg.maxLagSamples = decim
+	}
+	if cfg.windowSamples < frameSize {
+		cfg.windowSamples = frameSize
+	}
+	return cfg
+}
+
+// sampleHistory is a fixed-capacity ring of the most recent samples.
+type sampleHistory struct {
+	buf []float32
+	pos int // next write index
+	n   int // valid samples (<= len(buf))
+}
+
+func newSampleHistory(capacity int) *sampleHistory {
+	if capacity < 1 {
+		capacity = 1
+	}
+	return &sampleHistory{buf: make([]float32, capacity)}
+}
+
+func (h *sampleHistory) write(p []float32) {
+	if len(p) >= len(h.buf) {
+		copy(h.buf, p[len(p)-len(h.buf):])
+		h.pos = 0
+		h.n = len(h.buf)
+		return
+	}
+	first := copy(h.buf[h.pos:], p)
+	if first < len(p) {
+		copy(h.buf, p[first:])
+	}
+	h.pos = (h.pos + len(p)) % len(h.buf)
+	h.n = min(h.n+len(p), len(h.buf))
+}
+
+// copyLast copies the last min(len(dst), available) samples into the end of
+// dst, oldest first, zero-padding any leading missing history.
+func (h *sampleHistory) copyLast(dst []float32) {
+	if len(dst) == 0 {
+		return
+	}
+	take := min(h.n, len(dst))
+	pad := len(dst) - take
+	clear(dst[:pad])
+	if take == 0 {
+		return
+	}
+	start := (h.pos - take + len(h.buf)) % len(h.buf)
+	copied := copy(dst[pad:], h.buf[start:min(start+take, len(h.buf))])
+	if copied < take {
+		copy(dst[pad+copied:], h.buf)
+	}
+}
+
+// aligner estimates the reference-to-mic delay and delays the raw reference
+// by shift = lag - guard before it reaches the adaptive filter, so the echo
+// sits guard samples inside the filter span. Calibration correlates the
+// microphone against the raw reference over the most recent calibration
+// window once enough far-end activity has accumulated; a shift that moves by
+// at least the deviation threshold reports a realignment so the owner can
+// reset the adaptive filter.
+type aligner struct {
+	cfg       alignConfig
+	micHist   *sampleHistory
+	refHist   *sampleHistory
+	micWindow []float32
+	refWindow []float32
+	aligned   []float32
+
+	totalSamples int
+	sinceAttempt int // active far-end samples since the last attempt
+
+	lag          int
+	shift        int
+	correlation  float64
+	calibrated   bool
+	realignments int
+}
+
+func newAligner(cfg alignConfig, hintSamples int) *aligner {
+	maxLag := cfg.maxLagSamples
+	hint := min(max(hintSamples, 0), maxLag)
+	shift := min(max(hint-cfg.guardSamples, 0), maxLag)
+	return &aligner{
+		cfg:       cfg,
+		micHist:   newSampleHistory(cfg.windowSamples),
+		refHist:   newSampleHistory(cfg.windowSamples + cfg.maxLagSamples),
+		micWindow: make([]float32, cfg.windowSamples),
+		refWindow: make([]float32, cfg.windowSamples+cfg.maxLagSamples),
+		aligned:   make([]float32, cfg.frameSize),
+		lag:       hint,
+		shift:     shift,
+	}
+}
+
+// process records one raw frame pair, attempts calibration when due and
+// returns the aligned reference frame for the adaptive filter. realigned is
+// true when the reference shift changed, so the filter must be reset.
+func (a *aligner) process(mic, ref []float32) (aligned []float32, realigned bool) {
+	a.micHist.write(mic)
+	a.refHist.write(ref)
+	a.totalSamples += len(mic)
+	if frameRMS(ref) >= a.cfg.refActiveRMS {
+		a.sinceAttempt += len(ref)
+	}
+	threshold := a.cfg.retryInterval
+	if a.calibrated {
+		threshold = a.cfg.minInterval
+	}
+	if a.sinceAttempt >= threshold && a.totalSamples >= a.cfg.windowSamples+a.cfg.maxLagSamples {
+		a.sinceAttempt = 0
+		realigned = a.calibrate()
+	}
+	a.fillAligned()
+	return a.aligned, realigned
+}
+
+// The first calibration follows the same deviation deadband as later ones:
+// a shift within deviationSamples of the hint is kept, which is safe because
+// the echo stays inside the filter and guard margins. Failed attempts retry
+// after retryInterval of active far-end; once calibrated, attempts run every
+// minInterval of active far-end.
+func (a *aligner) calibrate() bool {
+	a.micHist.copyLast(a.micWindow)
+	a.refHist.copyLast(a.refWindow)
+	lag, corr := estimateLag(a.micWindow, a.refWindow, a.cfg.maxLagSamples)
+	if corr < a.cfg.minCorrelation {
+		return false
+	}
+	lag = min(max(lag, 0), a.cfg.maxLagSamples)
+	a.lag = lag
+	a.correlation = corr
+	shift := min(max(lag-a.cfg.guardSamples, 0), a.cfg.maxLagSamples)
+	a.calibrated = true
+	if absInt(shift-a.shift) < a.cfg.deviationSamples {
+		return false
+	}
+	a.shift = shift
+	a.realignments++
+	return true
+}
+
+func (a *aligner) fillAligned() {
+	buf := a.refHist.buf
+	capN := len(buf)
+	pos := a.refHist.pos
+	n := a.refHist.n
+	frame := a.cfg.frameSize
+	shift := a.shift
+	for k := range frame {
+		age := frame - 1 - k + shift
+		if age >= n {
+			a.aligned[k] = 0
+			continue
+		}
+		idx := pos - 1 - age
+		if idx < 0 {
+			idx += capN
+		}
+		a.aligned[k] = buf[idx]
+	}
+}
+
+// reset drops the sample history and calibration pacing while keeping the
+// current alignment and counters as a starting point.
+func (a *aligner) reset() {
+	a.micHist.pos, a.micHist.n = 0, 0
+	a.refHist.pos, a.refHist.n = 0, 0
+	a.totalSamples = 0
+	a.sinceAttempt = 0
+}
+
+func (a *aligner) stats() (lag, shift time.Duration, corr float64, calibrated bool, realignments int) {
+	return samplesToDuration(a.lag, a.cfg.rate), samplesToDuration(a.shift, a.cfg.rate),
+		a.correlation, a.calibrated, a.realignments
+}
+
+func samplesToDuration(samples, rate int) time.Duration {
+	if rate <= 0 {
+		return 0
+	}
+	return time.Duration(int64(samples) * int64(time.Second) / int64(rate))
+}
+
+func frameRMS(frame []float32) float64 {
+	if len(frame) == 0 {
+		return 0
+	}
+	var sum float64
+	for _, s := range frame {
+		sum += float64(s) * float64(s)
+	}
+	return math.Sqrt(sum / float64(len(frame)))
+}
+
+// estimateLag finds the delay lag in [0, maxLag] that maximizes the absolute
+// normalized cross-correlation between mic[i] and ref[maxLag+i-lag]: mic has
+// window samples, ref has window+maxLag samples and ends at the same time as
+// mic. A coarse 4x decimated pass is refined at full rate around its peak.
+func estimateLag(mic, ref []float32, maxLag int) (lag int, corr float64) {
+	const decim = 4
+	window := len(mic)
+	if window < decim*64 || maxLag <= 0 || len(ref) != window+maxLag {
+		return 0, 0
+	}
+	n := window / decim
+	base := maxLag / decim
+	if base < 1 || n < 1 {
+		return 0, 0
+	}
+
+	micDec := make([]float64, n)
+	var micEnergy float64
+	for i := range micDec {
+		v := float64(mic[i*decim])
+		micDec[i] = v
+		micEnergy += v * v
+	}
+	if micEnergy <= 0 {
+		return 0, 0
+	}
+	refDec := make([]float64, base+n)
+	for j := range refDec {
+		refDec[j] = float64(ref[j*decim])
+	}
+	prefix := make([]float64, len(refDec)+1)
+	for j, v := range refDec {
+		prefix[j+1] = prefix[j] + v*v
+	}
+
+	bestLagDec, bestNCC := 0, -1.0
+	for lagDec := 0; lagDec <= base; lagDec++ {
+		start := base - lagDec
+		var s float64
+		for i, m := range micDec {
+			s += m * refDec[start+i]
+		}
+		refEnergy := prefix[start+n] - prefix[start]
+		if refEnergy <= 0 {
+			continue
+		}
+		ncc := math.Abs(s) / math.Sqrt(micEnergy*refEnergy)
+		if ncc > bestNCC {
+			bestNCC = ncc
+			bestLagDec = lagDec
+		}
+	}
+	if bestLagDec == 0 && bestNCC < 0 {
+		return 0, 0
+	}
+
+	coarse := bestLagDec * decim
+	lagMin := max(0, coarse-2*decim)
+	lagMax := min(maxLag, coarse+2*decim)
+	bestLag, bestCorr := coarse, -1.0
+	for lagTry := lagMin; lagTry <= lagMax; lagTry++ {
+		var s, mm, rr float64
+		for i := 0; i < window; i++ {
+			m := float64(mic[i])
+			r := float64(ref[maxLag+i-lagTry])
+			s += m * r
+			mm += m * m
+			rr += r * r
+		}
+		if mm <= 0 || rr <= 0 {
+			continue
+		}
+		ncc := math.Abs(s) / math.Sqrt(mm*rr)
+		if ncc > bestCorr {
+			bestCorr = ncc
+			bestLag = lagTry
+		}
+	}
+	if bestCorr < 0 {
+		return coarse, bestNCC
+	}
+	return bestLag, bestCorr
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}

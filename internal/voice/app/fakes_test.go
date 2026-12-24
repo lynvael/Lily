@@ -1559,6 +1559,7 @@ type testEnv struct {
 	ttsFactory    *fakeTTSFactory
 	arbiter       *fakeArbiter
 	spool         *fakeEventSpool
+	echo          ports.EchoCancellerFactory
 }
 
 func newTestEnv(t *testing.T) *testEnv {
@@ -1613,6 +1614,9 @@ func (e *testEnv) start(opts ...Option) *testEnv {
 	}
 	if e.spool != nil {
 		deps.Spool = e.spool
+	}
+	if e.echo != nil {
+		deps.Echo = e.echo
 	}
 	all := append([]Option{WithClock(fixedClock), WithEventSink(e.sink)}, opts...)
 	svc, err := NewService(context.Background(), deps, all...)

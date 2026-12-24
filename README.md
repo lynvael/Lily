@@ -6,9 +6,9 @@ Lily — an AI chat application: text and voice conversation with pluggable LLM,
 
 Architecture agreed 2026-12-23; the MVP is implemented: text chat, settings (auto-save, engine
 profiles with schema-driven parameters and derived per-profile secret names, OS-keyring secrets), and the voice pipeline (mic capture →
-Silero VAD → STT → LLM → TTS → playback, barge-in with optional decision-model arbiter and
+Silero VAD → STT → LLM → TTS → playback, hands-free barge-in with vendored SpeexDSP echo cancellation, optional decision-model arbiter and
 context-window budget, OpenAI-compatible and streaming `omnivoice` PCM TTS adapters). Server mode and OpenCode/Discord integrations are
-planned.
+planned. The build and CI contract is CGO-only (`CGO_ENABLED=1`).
 The repository contains code (`cmd/`, `internal/`, `adapters/`, `frontend/`), `docs/` (architecture, integrations, standards, ADRs, product decisions), `go.mod`, CI, `config.example.json` and tool configs.
 
 ## Repository
@@ -19,7 +19,7 @@ The repository contains code (`cmd/`, `internal/`, `adapters/`, `frontend/`), `d
 | [AGENTS.md](AGENTS.md)                                                                                                     | working rules, stack, commands, document map                                                           |
 | [go.mod](go.mod)                                                                                                           | module `github.com/lynvael/Lily`, Go 1.27.5                                                            |
 | [.env.example](.env.example)                                                                                               | template for secrets and environment variables (`.env` gitignored)                                     |
-| [.github/workflows/ci.yml](.github/workflows/ci.yml)                                                                       | CI (Windows-only): two jobs — `windows-nocgo` (frontend build/lint, Go lint, build, tests without `-race`) and `windows-cgo` (MinGW-w64, ONNX Runtime cache, `-race`, lint); a Linux job will return when we move to Linux |
+| [.github/workflows/ci.yml](.github/workflows/ci.yml)                                                                       | CI (Windows-only): one job `windows-cgo` (`Build & test (Windows, cgo)`, timeout 30 min) — CGO-only contract: MinGW-w64, Wails CLI/bindings, Node 26 frontend build + lint, ONNX Runtime cache/fetch, Go build, `go test -race -timeout 10m ./...`, golangci-lint v2.16.0; `windows-nocgo` was removed; a Linux job will return when we move to Linux |
 | [.golangci.yml](.golangci.yml), [.editorconfig](.editorconfig), [.gitattributes](.gitattributes), [.gitignore](.gitignore) | tool configs                                                                                           |
 | `cmd/`, `internal/`, `adapters/`, `frontend/`                                                                              | code of the MVP (chat + settings + voice); layout — [project-structure](docs/architecture/project-structure.md) |
 
@@ -28,11 +28,13 @@ The repository contains code (`cmd/`, `internal/`, `adapters/`, `frontend/`), `d
 - Go 1.27.5 — for building and tests.
 - Wails v3 CLI and Node 26 — for the frontend and the desktop build.
 - SQLite — no separate install needed: embedded via the `modernc.org/sqlite` driver (pure Go).
-- Windows-first: MinGW-w64/CGO and `onnxruntime` — for local voice; `libdave`/disgo — planned for the future Discord voice integration; Linux — later.
+- Windows-first: MinGW-w64/CGO is required for every build (the build/CI contract is CGO-only; a C compiler is mandatory); ONNX Runtime is required for local voice (CI and `scripts/build.sh` provision it; `--skip-ort-fetch` builds with a warning and voice unavailable unless the DLL is provided); `libdave`/disgo — planned for the future Discord voice integration; Linux — later.
 
-Desktop build: `scripts/build.sh` (Git Bash/MSYS2) runs `wails3 task build` and produces `bin/lily.exe`
-and `bin/onnxruntime.dll`; `--no-cgo` builds without voice, `--skip-ort-fetch` skips downloading a missing
-ONNX Runtime DLL. Build and test commands are in [AGENTS.md](AGENTS.md).
+Desktop build: `scripts/build.sh` (Git Bash/MSYS2) always exports `CGO_ENABLED=1`, requires gcc/MinGW-w64
+and runs `wails3 task build`, producing `bin/lily.exe` and `bin/onnxruntime.dll`; `--no-cgo` was removed
+and is rejected (exit 2); `--skip-ort-fetch` skips downloading a missing ONNX Runtime DLL (the build
+continues with a warning; voice is unavailable at runtime unless the DLL is provided). Build and test
+commands are in [AGENTS.md](AGENTS.md).
 
 ## Documentation
 

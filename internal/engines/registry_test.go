@@ -100,18 +100,11 @@ func TestRegistryRegister(t *testing.T) {
 	}
 }
 
-func TestRegistryLookupAndList(t *testing.T) {
-	t.Run("lookup and list sorted copy", func(t *testing.T) {
+func TestRegistryList(t *testing.T) {
+	t.Run("list sorted copy", func(t *testing.T) {
 		r := engines.NewRegistry[*fakeEngine](engines.EngineLLM)
 		require.NoError(t, r.Register(llmDescriptor("zeta"), fakeFactory("z", nil)))
 		require.NoError(t, r.Register(llmDescriptor("alpha"), fakeFactory("a", nil)))
-
-		desc, ok := r.Lookup("alpha")
-		require.True(t, ok)
-		require.Equal(t, engines.EngineID("alpha"), desc.EngineID)
-
-		_, ok = r.Lookup("missing")
-		require.False(t, ok)
 
 		list := r.List()
 		require.Len(t, list, 2)
@@ -119,9 +112,8 @@ func TestRegistryLookupAndList(t *testing.T) {
 		require.Equal(t, engines.EngineID("zeta"), list[1].EngineID)
 
 		list[0].DisplayName = "mutated"
-		original, ok := r.Lookup("alpha")
-		require.True(t, ok)
-		require.Equal(t, "fake alpha", original.DisplayName)
+		original := r.List()
+		require.Equal(t, "fake alpha", original[0].DisplayName)
 	})
 }
 

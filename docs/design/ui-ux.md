@@ -1,6 +1,6 @@
 # UI/UX Design
 
-Status: actual (MVP implemented: text chat, settings with auto-save, engine profiles with write-only secrets, arbiter/retort prompts, voice controls, streaming TTS backend, startup error screen; integrations — planned)
+Status: actual (MVP implemented: text chat, settings with auto-save, engine profiles with write-only secrets, arbiter/retort prompts, voice controls, streaming TTS backend, startup error screen; integrations — planned; updated 2026-12-24: profile-form descriptor guard, snapshot keyring availability, delete clears keyring, removed legacy barge-in event fields, hands-free barge-in copy with echo cancellation)
 Date: 2026-12-24
 
 This document describes the intended UI/UX of Lily: what is implemented in the MVP (text chat,
@@ -190,9 +190,12 @@ playback. Changes apply to the next voice turn; volume applies to playback immed
 - **TTS voice**: free-text input `ttsVoice` (placeholder "Engine default", max 100 characters,
   validation "At most 100 characters"; hint "Free-text voice name for the TTS provider; leave
   empty to use the engine or profile default."). No voice list from the provider yet.
-- **Voice barge-in (headphones only)**: `Switch` `bargeIn` (default off), hint "Requires
-  headphones. Leave off when using speakers — without echo cancellation Lily's own voice can
-  interrupt her. Off is the safe half-duplex behavior.".
+- **Voice barge-in (hands-free)**: `Switch` `bargeIn` (default off until the manual hardware
+  smoke gate), hint "Lets you interrupt Lily while she is speaking — works with speakers or
+  headphones. Lily cancels her own voice from the microphone; turn off for half-duplex if she
+  still interrupts herself. A headset's hardware mute switch isn't visible to Lily, so barge-in
+  cannot work while muted.". There is no echo-cancellation control: AEC is always on with the
+  microphone ([ADR-0013](../decisions/0013-echo-cancellation.md)).
 - **Decision model (interruption arbiter)**: `Select` over **decision** profiles only
   (`type: "decision"`); first item "None (no arbiter; yield immediately)". Helper text: "Optional
   decision model that picks yield, continue or retort when you speak during playback; retort
@@ -224,32 +227,45 @@ profile" button in the header. Content:
 
 - **Groups**: sections "LLM profiles", "STT profiles", "TTS profiles", "Decision profiles" (empty
   hints "No <kind> profiles yet."). Each profile row shows `id`, a secret badge derived from the
-  read-only key name ("Key: env|.env|keyring|none" with a tooltip "Secret <ref>: <source>
-  (stored in keyring)" and "Not set" when there is no value), engine display name/id, endpoint,
-  model, the derived secret key name (`LILY_<TYPE>_<ID>`), Edit and Delete buttons. Delete uses an
-  inline confirmation ("Delete this profile? Delete / Cancel");
-  a backend "in use" error (`ErrProfileInUse`) is shown next to the confirmation and the profile
-  is not removed. Loading shows "Loading profiles…"; load errors show the error + Retry.
+  read-only key name (text `Key: env|.env|keyring|none`, i.e. `Key: <short source>` when
+  `hasSecret` and `Key: none` otherwise; tooltip `Key <ref>: <source label> (stored in keyring)`
+  when the key is in the keyring and `Key <ref>: <source label>` otherwise), engine display
+  name/id, endpoint, model, the derived secret key name (`LILY_<TYPE>_<ID>`), Edit and Delete buttons. Delete uses an
+  inline confirmation ("Delete this profile? Delete / Cancel"); a backend "in use" error
+  (`ErrProfileInUse`) is shown next to the confirmation and the profile is not removed. A
+  successful delete also removes the profile's derived keyring credential in Go (best-effort;
+  env/`.env` entries with that name stay untouched). Loading shows "Loading profiles…"; load
+  errors show the error + Retry.
 - **Profile form** (`ProfileForm`, inline): Type select (LLM/STT/TTS/Decision; disabled in edit
   with hint "Type and ID cannot be changed after creation."), Profile ID (unique within the type;
   pattern `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`; the id and type determine the secret key name),
-  Engine select from descriptors of the type (describe hint "DisplayName (id): description"),
-  Endpoint, Model, and the engine parameters/secret section; there is **no Secret reference
-  input** (the key name is derived and shown read-only for existing profiles; keys are entered per
-  profile). Decision profiles show endpoint placeholders like `https://openrouter.ai/api/v1` and
+  Engine select from descriptors of the type (describe hint "DisplayName (id): description"; a
+  saved profile whose engine is not registered shows `<engine> (not registered)`), Endpoint, Model,
+  the read-only key name section and the API key section, then engine parameters. There is **no
+  Secret reference input**; the key name is derived and shown read-only in both create and edit
+  modes as type/id are entered (`LILY_<TYPE>_<ID>`; key section appears once the id is valid)
+  and keys are entered per profile. If the selected engine has no descriptor in the snapshot, the
+  form keeps existing parameters, shows `Engine descriptor unavailable for "<engine>"; existing
+  parameters are preserved and saving is disabled.` (edit) or `Engine descriptor unavailable for
+  "<engine>"; select a registered engine.` (create), and disables the Save/Create button.
+  Decision profiles show endpoint placeholders like `https://openrouter.ai/api/v1` and
   model `typesafe/jev-1.14`. "Profile saved." on success; backend validation errors (including
   derived-reference collisions) appear inline under the form.
 - **Engine parameters**: rendered from `EngineDescriptor.params` when non-empty — string/number/
-  integer inputs (min/max/step from the spec, integer step 1), boolean `Switch`, enum `Select`
-  (optional "Not set"), labels with required `*`, help text, live validation (`Required`, `Enter a
+  integer inputs (min/max/step from the spec, integer step 1), boolean `Switch` (default `false`
+  from the schema, no unset/tri-state; sent explicitly as `true`/`false`), enum `Select` (optional
+  empty item: `Default (<value>)` when the schema has a default, otherwise `Not set`), labels
+  with required `*`, help text, live validation (`Required`, `Enter a
   number`, `Whole number required`, `Number is too large`, `Minimum N`, `Maximum N`, `Unsupported
   value`); defaults are prefilled from the schema; the backend validates the final values.
 - **API key (write-only)**: the profile's key name is derived from its type and id
   (`LILY_<TYPE>_<ID>`) and shown read-only; a password input (placeholder "New value for <ref>")
   with Set/Replace and Clear buttons and helper text "Write-only value, never shown again after
-  saving. Stored under the reference `<ref>`." is shown per profile. A status pill shows the source
-  ("From environment", "From .env", "Stored in keyring", "Not set"). If the keyring is unavailable:
-  notice "Keyring is unavailable; the key is read from environment or .env only." and the
+  saving. Stored under the key name `<ref>`." is shown per profile (also in create mode once the
+  derived name is valid). A status pill shows the source
+  ("From environment", "From .env", "Stored in keyring", "Not set"). If the keyring is unavailable
+  (from the snapshot-level `keyringAvailable` probe, which works on a fresh install with zero
+  profiles): notice "Keyring is unavailable; the key is read from environment or .env only." and the
   input/buttons are disabled. If env/`.env` provides the key: a notice that it overrides the
   keyring and saving here will not change the effective key while `<ref>` is set externally.
   Inline "Key stored."/"Key cleared." statuses; Set/Replace is disabled for an empty value, Clear
@@ -272,7 +288,7 @@ profile" button in the header. Content:
 | Chat / voice | mic on, listening/capturing/transcribing | `MicButton` active (`aria-pressed`, primary ring); indicator shows the state label and "Mic on"/"Mic off" from `voice.state` |
 | Chat / voice | thinking / speaking (mic off) | indicator keeps showing the reply; mic off never cancels it; playback continues |
 | Chat / voice | speaking with barge-in (`bargeIn=true`) | capture stays active; "Deciding how to respond…" for `arbitrating`; inline "Barge-in: Lily stopped/continued/retorted" |
-| Chat / voice | voice unavailable (no-cgo/server) | mic button disabled with title "Voice is unavailable in this build"; status failure → alert + "Retry" |
+| Chat / voice | voice unavailable (unsupported `!cgo` compilation; builds are CGO-only; server mode planned) | mic button disabled with title "Voice is unavailable in this build"; status failure → alert + "Retry" |
 | Chat / voice | voice error | dismissible error line in the indicator, `role="alert"`; state returns from Go |
 | Settings | loading (no data) / load error | "Loading settings…" / error text + "Retry" |
 | Settings | no LLM/STT/TTS/decision profiles | hint under the select ("No profiles configured — add one in Engine profiles below.") |
@@ -280,9 +296,10 @@ profile" button in the header. Content:
 | Settings | invalid field | inline error, `aria-invalid`, "Fix invalid fields to save"; value not auto-saved (arbiter prompts: "At most 8000 characters") |
 | Settings | save error | destructive footer text, "Retry" button; next edit retries together with the failed batch |
 | Settings / profiles | loading / load error | "Loading profiles…" / error + "Retry" |
-| Settings / profiles | creating/editing a profile | inline form with schema params, required/min/max validation, "Create profile"/"Save profile", inline backend error, "Profile saved." |
-| Settings / profiles | deleting an in-use profile | inline confirm shows the backend "in use" error; profile stays |
-| Settings / secrets | derived key source env/.env/keyring/none | status pill and key name read-only (derived `LILY_<TYPE>_<ID>`); env/.env override warning; keyring-unavailable notice with disabled controls |
+| Settings / profiles | creating/editing a profile | inline form with schema params, required/min/max validation, bool Switch default false, enum "Default (<value>)"/"Not set", key name in create mode too, "Create profile"/"Save profile", inline backend error, "Profile saved." |
+| Settings / profiles | engine descriptor missing | inline error; existing params preserved; Save/Create disabled |
+| Settings / profiles | deleting an in-use profile | inline confirm shows the backend "in use" error; profile stays; successful delete removes the profile and clears its derived keyring key (Go) |
+| Settings / secrets | derived key source env/.env/keyring/none | status pill and key name read-only (derived `LILY_<TYPE>_<ID>`); env/.env override warning; keyring-unavailable notice (snapshot-level `keyringAvailable` probe, independent of profile count) with disabled controls |
 | Settings / secrets | set/replace/clear | inline "Key stored."/"Key cleared." or error; input cleared after save; key value never shown |
 | Startup | backend init failure | full-screen `Lily cannot start` heading + error text (e.g. `wails3 generate bindings` hint) |
 
@@ -305,7 +322,9 @@ profile" button in the header. Content:
   errors pass through as text from Go (`errorMessage` in `lib/utils.ts`); the UI neither translates
   nor classifies them.
 - **No secrets**: DTOs carry only profile metadata and derived secret status (`hasSecret`,
-  `secretSource`, `keyringStored`, `keyringAvailable`); the key value is write-only (`SetSecret`)
+  `secretSource`, `keyringStored`, `keyringAvailable`) plus the snapshot-level
+  `ProfilesSnapshot.keyringAvailable` and static engine capabilities
+  (`EngineDescriptor.capabilities` incl. `soundTags`); the key value is write-only (`SetSecret`)
   and lives in the OS keyring (env/`.env` fallback) on the Go side — it never reaches the UI or
   logs. No browser network calls to providers.
 - **Cancellation is explicit**: only the "Stop" button triggers it (no timeout auto-cancel),
@@ -336,10 +355,10 @@ profile" button in the header. Content:
 
 ## 8. Voice UX (implemented)
 
-From [frontend.md](../standards/frontend.md), [audio-pipeline.md](../architecture/audio-pipeline.md)
-and [ADR-0007](../decisions/0007-barge-in-arbiter.md); reference is the OpenAI voice mode
-(decision 10). Implemented in `frontend/src/features/voice` (`MicButton`, `VoiceIndicator`,
-`useVoiceEvents`), `stores/voiceStore` and `App.tsx`:
+From [frontend.md](../standards/frontend.md), [audio-pipeline.md](../architecture/audio-pipeline.md),
+[ADR-0007](../decisions/0007-barge-in-arbiter.md) and [ADR-0013](../decisions/0013-echo-cancellation.md);
+reference is the OpenAI voice mode (decision 10). Implemented in `frontend/src/features/voice`
+(`MicButton`, `VoiceIndicator`, `useVoiceEvents`), `stores/voiceStore` and `App.tsx`:
 
 - **Single activation point**: one microphone on/off button in the composer (`MicButton`,
   `VoiceService.EnableMic(conversationID)` / `DisableMic()`). `EnableMic` passes the ID of the
@@ -364,18 +383,21 @@ and [ADR-0007](../decisions/0007-barge-in-arbiter.md); reference is the OpenAI v
   "Listening…", "Capturing speech…", "Transcribing…", "Deciding how to respond…", "Thinking…",
   "Speaking…", with "Mic on"/"Mic off" shown independently of the turn state. It renders nothing
   while idle with the mic off and no error/interruption; `role="status" aria-live="polite"`.
-- **Barge-in (headphones-first)**: the `bargeIn` setting (default off) enables capture/VAD during
-  `speaking`; without AEC, speakers should keep it off — the half-duplex fallback drops frames
-  during `speaking`. When enabled, a user phrase during `speaking` is transcribed and either
+- **Barge-in (hands-free)**: the `bargeIn` setting (default off; label "Voice barge-in
+  (hands-free)", hint explains speakers or headphones, half-duplex when off, and that a hardware
+  mute switch is invisible) enables capture/VAD during `speaking`; Lily's own voice is removed
+  from the capture by always-on echo cancellation (no user setting, SpeexDSP 1.2.1 —
+  [ADR-0013](../decisions/0013-echo-cancellation.md)). Turning it off is the half-duplex fallback:
+  frames during `speaking` are dropped. When enabled, a user phrase during `speaking` is transcribed and either
   immediately interrupts Lily (no arbiter / arbiter error/timeout/low confidence/refusal →
   `yield`), or the optional decision-model arbiter decides: `yield` (cancel playback/TTS and the
   current generation; pending phrases plus this phrase are sent as one batch of user messages and
   answered normally), `continue` (finish the current reply; the phrase is queued and all pending
   phrases are sent as one batch when the reply ends), `retort` (cancel the current reply, send the
   batch with the transient retort prompt; the main LLM answers in character as an ordinary
-  assistant message). `voice.interruption {sessionId, conversationId, decision, transcript,
-  emotion?, style?, retort?}` informs the UI (the optional fields are kept in the payload but no
-  longer filled); the indicator shows "Barge-in: Lily stopped/continued/retorted" with the
+  assistant message). `voice.interruption {sessionId, conversationId, decision, transcript}` informs the UI (legacy
+  `emotion`/`style`/`retort` fields were removed from the event and DTO; a Go contract test pins
+  the payload fields); the indicator shows "Barge-in: Lily stopped/continued/retorted" with the
   transcript in the title, and `arbitrating` is shown while the decision model runs.
 - **Volume and devices**: the playback volume slider and free-text TTS voice field live in the
   Settings "Voice and speech" card (§4); volume applies to current playback immediately through
@@ -386,14 +408,13 @@ and [ADR-0007](../decisions/0007-barge-in-arbiter.md); reference is the OpenAI v
   call are reported by Go; the UI shows the message (dismissible line in the indicator or the mic
   button title for availability) and the session returns to `listening` (or `idle` if mic is off).
   Mic off never cancels the current reply.
-- **Server/no-cgo mode**: `GetVoiceStatus().available=false` and `EnableMic` returns an error; the
+- **`!cgo` stub / server mode (planned)**: `GetVoiceStatus().available=false` and `EnableMic` returns an error (builds are CGO-only; server mode is planned and the final build tag/guard pending); the
   local voice controls are hidden/disabled based on the backend status (`MicButton` disabled with
   the unavailable title, `VoiceIndicator` hidden unless the status request failed — then an alert
   with "Retry"), not a frontend build flag.
-- **Future**: wake-word, AEC (speaker-safe barge-in), streaming STT, TTS voice picker when a
-  provider exposes voices, device selection. No extra voice screens: controls live in chat and
-  settings. (Streaming TTS is implemented in the backend — chunks are played incrementally; no UI
-  change beyond the existing `speaking` state.)
+- **Future**: wake-word, streaming STT, TTS voice picker when a provider exposes voices, device
+  selection. No extra voice screens: controls live in chat and settings. (Streaming TTS and
+  always-on echo cancellation are implemented in the backend — no extra UI control for AEC.)
 
 ## 9. Future screens and extensions (planned, not implemented)
 
@@ -442,17 +463,22 @@ events/`VoiceService` (§2–§4, §6, §8).
 - **Settings cover the default LLM model, the voice and speech card (STT/TTS/arbiter selects,
   arbiter prompts, free-text TTS voice, barge-in toggle, playback volume; auto-save, no Save
   button) and the engine profiles card (LLM/STT/TTS/decision CRUD, schema-driven params, write-only
-  keys; immediate save)** (§4). No microphone/speaker device selection and no TTS voice list from
+  keys; profile deletion clears the derived keyring key; immediate save)** (§4). No microphone/speaker device selection and no TTS voice list from
   the provider. There is no migration from the legacy `config.json` engine sections: profiles are
   created in the app (`profiles.json`); legacy keys are ignored. Settings/profile changes apply to
   the next message/turn (arbiter config to the next barge-in attempt); volume also applies
   immediately to playback and `bargeIn` to the next frame/speech decision.
-- **Voice limitations (implemented, headphones-first)**: barge-in has no AEC yet; with
-  `bargeIn=true` and speakers, Lily's own voice can trigger VAD; default is off (half-duplex
-  fallback). Speech echo cancellation is a future item. Playback requests 48 kHz stereo as the
-  desired format; the adapter reports the negotiated `PlaybackStream.Info()` and the pipeline
-  converts clips to it (device format no longer assumed). `voice.interruption` keeps optional
-  `emotion`/`style`/`retort` fields but they are no longer populated; a retort is an ordinary
+- **Voice limitations (implemented, hands-free with AEC)**: echo cancellation is always on with
+  the microphone in cgo builds, but `bargeIn` stays default off until the manual hardware smoke
+  gate passes (turn it off for half-duplex if Lily still interrupts herself on some hardware;
+  a headset's hardware mute switch is invisible to the backend — while muted there is no echo and
+  no near-end speech). Calibration and tuning limits are listed in
+  [audio-pipeline.md](../architecture/audio-pipeline.md#acoustic-echo-cancellation). Playback
+  requests 48 kHz stereo as the desired format; the adapter reports the negotiated
+  `PlaybackStream.Info()` and the pipeline converts clips to it (device format no longer
+  assumed). `voice.interruption` carries only
+  `{sessionId, conversationId, decision, transcript}` (legacy `emotion`/`style`/`retort` fields
+  were removed from the event and DTO); a retort is an ordinary
   assistant reply written by the main LLM with the transient retort prompt.
 - **No arbiter profile by default**: `arbiterProfileId` is empty in default settings; without it
   any user speech during `speaking` immediately yields (no `continue`/`retort`). The arbiter is
