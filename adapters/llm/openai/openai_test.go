@@ -1012,6 +1012,104 @@ func TestWithTimeoutAndNilHTTPClient(t *testing.T) {
 	require.NoError(t, stream.Close())
 }
 
+func TestContextWindowTokens(t *testing.T) {
+	tests := []struct {
+		name    string
+		params  json.RawMessage
+		want    int
+		wantErr bool
+	}{
+		{name: "nil params defaults to zero", want: 0},
+		{name: "null params defaults to zero", params: json.RawMessage(`null`), want: 0},
+		{name: "absent context window", params: json.RawMessage(`{}`), want: 0},
+		{
+			name:   "custom context window",
+			params: json.RawMessage(`{"context_window":32768}`),
+			want:   32768,
+		},
+		{
+			name:   "unknown fields ignored",
+			params: json.RawMessage(`{"context_window":8192,"other":{"x":1}}`),
+			want:   8192,
+		},
+		{name: "malformed params rejected", params: json.RawMessage(`{`), wantErr: true},
+		{name: "wrong type rejected", params: json.RawMessage(`{"context_window":"8192"}`), wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			model, err := openai.NewChatModel(context.Background(), engines.BuildConfig{
+				Profile: engines.Profile{
+					ID:       "openai-main",
+					Engine:   openai.EngineID,
+					Type:     engines.EngineLLM,
+					Endpoint: "http://example.test",
+					Model:    "m",
+					Params:   tc.params,
+				},
+			})
+			if tc.wantErr {
+				require.ErrorIs(t, err, ports.ErrInvalidRequest)
+				require.Nil(t, model)
+				return
+			}
+			require.NoError(t, err)
+			reporter, ok := model.(ports.ContextWindowReporter)
+			require.True(t, ok)
+			require.Equal(t, tc.want, reporter.ContextWindowTokens())
+			require.NoError(t, model.Close())
+		})
+	}
+}
+
+func TestContextWindowTokensFromConfig(t *testing.T) {
+	model, err := openai.New(openai.Config{Endpoint: "http://example.test", Model: "m"})
+	require.NoError(t, err)
+	require.Zero(t, model.ContextWindowTokens())
+
+	model, err = openai.New(openai.Config{
+		Endpoint:      "http://example.test",
+		Model:         "m",
+		ContextWindow: 4096,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 4096, model.ContextWindowTokens())
+}
+
+func TestStreamRequestBodyOmitsContextWindow(t *testing.T) {
+	var gotBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		require.NoError(t, json.Unmarshal(data, &gotBody))
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(server.Close)
+
+	model, err := openai.NewChatModel(context.Background(), engines.BuildConfig{
+		Profile: engines.Profile{
+			ID:       "openai-main",
+			Engine:   openai.EngineID,
+			Type:     engines.EngineLLM,
+			Endpoint: server.URL,
+			Model:    "test-model",
+			Params:   json.RawMessage(`{"context_window":4096}`),
+		},
+	})
+	require.NoError(t, err)
+	reporter, ok := model.(ports.ContextWindowReporter)
+	require.True(t, ok)
+	require.Equal(t, 4096, reporter.ContextWindowTokens())
+
+	stream, err := model.Stream(context.Background(), sampleRequest())
+	require.NoError(t, err)
+	_, _ = stream.Recv()
+	require.NoError(t, stream.Close())
+
+	require.NotContains(t, gotBody, "context_window")
+	require.NotContains(t, gotBody, "contextWindow")
+	require.Equal(t, float64(512), gotBody["max_tokens"])
+}
+
 type headerTransport struct {
 	base http.RoundTripper
 }

@@ -456,14 +456,36 @@ func (s *Service) runGeneration(
 	tools := s.tools
 	definitions := tools.Definitions()
 	systemPrompt := effectiveSystemPrompt(profile.SystemPrompt, directive)
-	history := buildHistory(conv)
+	budget, err := planRequestBudget(
+		model,
+		profile.Params,
+		systemPrompt,
+		buildHistory(conv),
+		definitions,
+		s.logger,
+	)
+	if err != nil {
+		s.finalizeFailure(stream, conv, replyID, err)
+		return
+	}
 
+	var transient []ports.ChatMessage
 	for toolRounds := 0; ; {
+		if err := budget.checkTransient(transient); err != nil {
+			s.finalizeFailure(stream, conv, replyID, err)
+			return
+		}
+		messages := budget.messages
+		if len(transient) > 0 {
+			messages = make([]ports.ChatMessage, 0, len(budget.messages)+len(transient))
+			messages = append(messages, budget.messages...)
+			messages = append(messages, transient...)
+		}
 		result, err := s.streamRound(stream, conv, replyID, model, ports.ChatRequest{
 			SystemPrompt: systemPrompt,
-			Messages:     history,
-			Params:       profile.Params,
-			Tools:        definitions,
+			Messages:     messages,
+			Params:       budget.params,
+			Tools:        budget.tools,
 		})
 		if err != nil {
 			if stream.ctx.Err() != nil {
@@ -497,7 +519,7 @@ func (s *Service) runGeneration(
 		// Text streamed in a tool-call round stays visible in the same
 		// assistant message (deltas were already emitted and persisted);
 		// only the assistant tool-call message and tool results are transient.
-		history = append(history, ports.ChatMessage{
+		transient = append(transient, ports.ChatMessage{
 			Role:      domain.RoleAssistant,
 			Content:   result.text,
 			ToolCalls: result.toolCalls,
@@ -523,7 +545,7 @@ func (s *Service) runGeneration(
 				s.finalizeCancel(stream, conv, replyID)
 				return
 			}
-			history = append(history, ports.ChatMessage{
+			transient = append(transient, ports.ChatMessage{
 				Role:       domain.RoleTool,
 				Content:    toolResult.Content,
 				ToolCallID: call.ID,

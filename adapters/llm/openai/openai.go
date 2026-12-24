@@ -23,9 +23,10 @@ const EngineID = engines.EngineID("openai")
 
 // Config carries profile-derived settings for one engine instance.
 type Config struct {
-	Endpoint string
-	Model    string
-	Secret   string
+	Endpoint      string
+	Model         string
+	Secret        string
+	ContextWindow int
 }
 
 type config struct {
@@ -67,7 +68,10 @@ type OpenAI struct {
 	logger            *slog.Logger
 }
 
-var _ ports.ChatModel = (*OpenAI)(nil)
+var (
+	_ ports.ChatModel             = (*OpenAI)(nil)
+	_ ports.ContextWindowReporter = (*OpenAI)(nil)
+)
 
 func New(cfg Config, opts ...Option) (*OpenAI, error) {
 	if strings.TrimSpace(cfg.Endpoint) == "" {
@@ -130,6 +134,11 @@ func (o *OpenAI) Close() error {
 	return nil
 }
 
+// ContextWindowTokens returns the configured model context window (0 = unset).
+func (o *OpenAI) ContextWindowTokens() int {
+	return o.cfg.ContextWindow
+}
+
 // LLMDescriptor describes the engine for the registry.
 func LLMDescriptor() engines.Descriptor {
 	return engines.Descriptor{
@@ -140,17 +149,22 @@ func LLMDescriptor() engines.Descriptor {
 		Capabilities: engines.Capabilities{
 			Streaming: true,
 		},
-		Params: []engines.ParamSpec{},
+		Params: paramSpecs(),
 	}
 }
 
 // NewChatModel is the engines.Factory[ports.ChatModel] entry point.
 func NewChatModel(ctx context.Context, cfg engines.BuildConfig) (ports.ChatModel, error) {
+	contextWindow, err := parseContextWindow(cfg.Profile.Params)
+	if err != nil {
+		return nil, err
+	}
 	model, err := New(
 		Config{
-			Endpoint: cfg.Profile.Endpoint,
-			Model:    cfg.Profile.Model,
-			Secret:   cfg.Secret,
+			Endpoint:      cfg.Profile.Endpoint,
+			Model:         cfg.Profile.Model,
+			Secret:        cfg.Secret,
+			ContextWindow: contextWindow,
 		},
 		WithHTTPClient(httpx.OrDefaultClient(cfg.HTTPClient)),
 		WithLogger(httpx.OrDefaultLogger(cfg.Logger)),

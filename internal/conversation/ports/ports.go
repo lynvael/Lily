@@ -93,6 +93,12 @@ type ChatModel interface {
 	Close() error
 }
 
+// ContextWindowReporter is an optional ChatModel extension that reports the
+// model's input context window in tokens (0 = unknown/unset).
+type ContextWindowReporter interface {
+	ContextWindowTokens() int
+}
+
 // ChatModelFactory builds an engine instance for an LLM profile. The caller
 // owns the instance and closes it after the stream completes or is cancelled.
 type ChatModelFactory interface {

@@ -23,7 +23,24 @@ func validLLMProfile() engines.Profile {
 
 func TestLLMDescriptorSchema(t *testing.T) {
 	desc := openai.LLMDescriptor()
-	require.Empty(t, desc.Params)
+	require.Len(t, desc.Params, 1)
+	spec := desc.Params[0]
+	require.Equal(t, "context_window", spec.Key)
+	require.Equal(t, "Context window", spec.Label)
+	require.Equal(
+		t,
+		"Model context window in tokens; the conversation history is trimmed to fit (leave empty for no trimming).",
+		spec.Help,
+	)
+	require.Equal(t, engines.ParamInteger, spec.Kind)
+	require.False(t, spec.Required)
+	require.Equal(t, 16384, spec.Default)
+	require.NotNil(t, spec.Min)
+	require.Equal(t, 1024.0, *spec.Min)
+	require.NotNil(t, spec.Max)
+	require.Equal(t, 1048576.0, *spec.Max)
+	require.NotNil(t, spec.Step)
+	require.Equal(t, 1024.0, *spec.Step)
 }
 
 func TestValidateLLMProfile(t *testing.T) {
@@ -54,6 +71,66 @@ func TestValidateLLMProfile(t *testing.T) {
 			profile: func() engines.Profile {
 				p := validLLMProfile()
 				p.Params = json.RawMessage(`{"temperature":0.5}`)
+				return p
+			}(),
+			wantErr: true,
+		},
+		{
+			name: "context window valid",
+			profile: func() engines.Profile {
+				p := validLLMProfile()
+				p.Params = json.RawMessage(`{"context_window":16384}`)
+				return p
+			}(),
+		},
+		{
+			name: "context window min accepted",
+			profile: func() engines.Profile {
+				p := validLLMProfile()
+				p.Params = json.RawMessage(`{"context_window":1024}`)
+				return p
+			}(),
+		},
+		{
+			name: "context window max accepted",
+			profile: func() engines.Profile {
+				p := validLLMProfile()
+				p.Params = json.RawMessage(`{"context_window":1048576}`)
+				return p
+			}(),
+		},
+		{
+			name: "context window below min rejected",
+			profile: func() engines.Profile {
+				p := validLLMProfile()
+				p.Params = json.RawMessage(`{"context_window":1023}`)
+				return p
+			}(),
+			wantErr: true,
+		},
+		{
+			name: "context window above max rejected",
+			profile: func() engines.Profile {
+				p := validLLMProfile()
+				p.Params = json.RawMessage(`{"context_window":1048577}`)
+				return p
+			}(),
+			wantErr: true,
+		},
+		{
+			name: "context window fractional rejected",
+			profile: func() engines.Profile {
+				p := validLLMProfile()
+				p.Params = json.RawMessage(`{"context_window":16384.5}`)
+				return p
+			}(),
+			wantErr: true,
+		},
+		{
+			name: "context window wrong type rejected",
+			profile: func() engines.Profile {
+				p := validLLMProfile()
+				p.Params = json.RawMessage(`{"context_window":"16384"}`)
 				return p
 			}(),
 			wantErr: true,
