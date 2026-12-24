@@ -1,6 +1,6 @@
 # Ports and contracts
 
-Status: up to date (agreed 2026-12-23; updated 2026-12-24 for streaming TTS, decision context budget, derived secrets, audit-fix contracts, acoustic echo cancellation, provider timeout defaults, audio buffer ownership, the voice/app internal split and user-facing noise suppression toggle/dB level)
+Status: up to date (agreed 2026-12-23; updated 2026-12-24 for streaming TTS, decision context budget, derived secrets, audit-fix contracts, acoustic echo cancellation, provider timeout defaults, audio buffer ownership, the voice/app internal split, user-facing noise suppression toggle/dB level, the LLM context-window budget, audio device selection and the microphone level monitor)
 Date: 2026-12-24
 
 Principle: the interface is declared by the **consumer** (in its own ports package), the adapter implements it and imports the port. All I/O operations accept `context.Context`; context cancellation must interrupt waiting/streaming and return `ctx.Err()` (or an error wrapping it). The signatures below are the reference for implementation. Domain types and invariants are in [domain-model.md](domain-model.md), the engine registry is in [engines.md](engines.md).
@@ -93,12 +93,20 @@ type ChatModel interface {
     Close() error
 }
 
+// ContextWindowReporter is an optional ChatModel extension that reports the
+// model's input context window in tokens (0 = unknown/unset).
+type ContextWindowReporter interface {
+    ContextWindowTokens() int
+}
+
 // ChatModelFactory assembles an engine for an LLM profile. The owner of the
 // instance is the calling turn: it closes the engine after the stream completes/is cancelled.
 type ChatModelFactory interface {
     Build(ctx context.Context, profileID engines.ProfileID) (ChatModel, error)
 }
 ```
+
+`ContextWindowReporter` is implemented by `adapters/llm/openai.OpenAI` (compile-time asserted; `Config.ContextWindow` → `ContextWindowTokens()`, `0` = unset). `conversation/app` type-asserts the built model: absent or `<= 0` means no trimming; otherwise `history_budget.go` trims the chat history to the window ([ADR-0014](../decisions/0014-llm-context-budget.md)).
 
 Port errors (sentinels, `errors.Is`): `ErrProviderUnavailable`, `ErrProviderUnauthorized`, `ErrRateLimited`, `ErrContextLengthExceeded`, `ErrInvalidRequest`, `ErrUnsupportedCapability`. The adapter must map provider HTTP statuses/errors to these values.
 
@@ -282,7 +290,7 @@ type SynthesizerFactory interface {
 
 The adapter must return unpacked PCM (mono float32) — one-shot `AudioClip` or streamed `AudioChunk`s; resampling to the playback device is done by the audio pipeline. Zero-valued request fields mean "take the default from the profile configuration" (engine-specific parameters are in `Profile.Params`); for `omnivoice` these are `instructions`/`language`/`response_format`/`speed` etc. (see [engines.md](engines.md)). One-shot synthesis returns one `AudioClip`; streaming is the optional `StreamingSynthesizer` extension (`SynthesizeStream` → `AudioClipStream`); non-streaming adapters (`openai` TTS) stay on the one-shot path, and `voice/app` type-asserts the built synthesizer. Streaming PCM has no total-size cap in the adapter by default; it is bounded by cancellation, the 60 s stream idle timeout that resets on progress, and an optional explicit positive `WithTimeout`; bounded queues, size limits and the phrase queue are in `voice/app` ([ADR-0011](../decisions/0011-streaming-tts.md)).
 
-Port sentinel errors (`voice/ports`, checked with `errors.Is`): `ErrInvalidRequest`, `ErrUnsupportedCapability`, plus the provider-error sentinels `ErrProviderUnavailable`, `ErrProviderUnauthorized`, `ErrRateLimited`, `ErrContextLengthExceeded`, `ErrNoActiveProfile`, `ErrDialogueNotFound` (Dialogue port) and the decision sentinels `ErrInvalidDecisionResponse`, `ErrDecisionRefused`, `ErrDecisionLowConfidence`; adapters map provider HTTP statuses/errors to these values.
+Port sentinel errors (`voice/ports`, checked with `errors.Is`): `ErrInvalidRequest`, `ErrUnsupportedCapability`, plus the provider-error sentinels `ErrProviderUnavailable`, `ErrProviderUnauthorized`, `ErrRateLimited`, `ErrContextLengthExceeded`, `ErrNoActiveProfile`, `ErrDialogueNotFound` (Dialogue port), `ErrInvalidDevice`/`ErrDeviceUnavailable` (audio devices) and the decision sentinels `ErrInvalidDecisionResponse`, `ErrDecisionRefused`, `ErrDecisionLowConfidence`; adapters map provider HTTP statuses/errors to these values.
 
 Adapter parameters in the MVP:
 
@@ -364,11 +372,61 @@ type AudioPreferences interface {
     PlaybackVolume(ctx context.Context) (float64, error) // startup volume [0,1]; live SetVolume wins
     TTSVoice(ctx context.Context) (string, error)       // "" = engine/profile default
     NoiseSuppression(ctx context.Context) (NoiseSuppression, error) // preprocessor toggle + 0..40 dB ceiling
+    AudioInputDevice(ctx context.Context) (string, error)  // opaque device ID; "" = system default
+    AudioOutputDevice(ctx context.Context) (string, error) // opaque device ID; "" = system default
     ArbiterConfig(ctx context.Context) (ArbiterConfig, error) // settings snapshot per barge-in attempt
 }
 ```
 
+`AudioInputDevice` is read in `openCapture` (once per `EnableMic`); `AudioOutputDevice` is read in `openPlaybackStream` (once per playback stream/reply). A preference read error logs a warning and uses the default (`""`); the bootstrap adapter `settingsAudioProfiles` maps both from `Settings.AudioInputDevice()`/`AudioOutputDevice()`.
+
 `voice/app` reads `BargeInEnabled` before deciding whether frames during `speaking` are processed (barge-in) or dropped (half-duplex fallback); a change applies to the next frame/speech decision and resets VAD/segmenter when mic is on (it does not reset AEC). Initial volume: bootstrap reads `Settings.PlaybackVolume` from `settings/app` and passes it to `voice/app.Service` at construction (`AudioPreferences.PlaybackVolume` exposes the same setting value); `VoiceStatus.Volume` reflects the live in-memory volume, initialized from that startup value. After startup the live `SetVolume` value is authoritative (the UI persists `playbackVolume` via the debounced settings update, so a mid-debounce settings read must not overwrite the live volume); enabling the mic/opening a playback stream applies the current in-memory volume. `TTSVoice` is read once per turn when the synthesizer is built (not per `SynthesizeRequest`): the returned non-empty string is mapped to `SynthesizeRequest.Voice`; an empty value leaves `Voice` empty so the adapter uses the profile/engine default. `NoiseSuppression` (mapped by bootstrap `settingsAudioProfiles` from `Settings.NoiseSuppression()`/`NoiseSuppressionDb()`): `voice/app.newEchoStage` reads it once when the canceller is created (fallback `{Enabled: true, Db: 15}` with a warning on read error) and passes it as `EchoOptions.Suppression`; `captureEchoStage` then polls it every 10 echo frames (~100 ms) on the capture-reader goroutine, calls `EchoCanceller.SetNoiseSuppression` only when the enabled flag or dB changed, keeps the previous configuration on a read error (warning logged once until a successful read), stays quiet on context cancellation, is safe when disabled/closed/bypassed and adds no per-frame allocations. `ArbiterConfig` is read once when a barge-in capture starts (`arbiterProfileId`, `arbiterSystemPrompt`, `defaultModel.systemPrompt` as `MainSystemPrompt`, and the effective retort prompt: custom `arbiterRetortPrompt` or `arbiterdecision.DefaultRetortPrompt`); a settings change applies from the next barge-in attempt. The pending queue lives in `voice/app` and is cleared on `DisableMic` ([ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0010](../decisions/0010-decision-model-arbiter.md)). One `voice/app.Service` instance owns one voice session by design; future integrations (for example Discord per voice channel) create one Service instance per channel/session rather than sharing a session.
+
+### Audio devices and microphone level monitor
+
+```go
+// AudioDevice is one local audio endpoint reported by AudioDeviceLister. ID is
+// an opaque adapter-defined identifier; empty means the system default.
+type AudioDevice struct {
+    ID        string
+    Name      string
+    IsDefault bool
+}
+
+// AudioDevices lists available input (capture) and output (playback) devices.
+type AudioDevices struct {
+    Inputs  []AudioDevice
+    Outputs []AudioDevice
+}
+
+// AudioDeviceLister enumerates local audio devices.
+type AudioDeviceLister interface {
+    ListAudioDevices(ctx context.Context) (AudioDevices, error)
+}
+
+var (
+    ErrInvalidDevice     = errors.New("voice: invalid audio device")     // malformed/unknown adapter device ID
+    ErrDeviceUnavailable = errors.New("voice: audio device unavailable") // device enumeration/open failed for an explicit device
+)
+
+// VoiceMicLevelEvent is an ephemeral microphone level sample: normalized level
+// in [0,1] and an optional error message. Never buffered or spooled.
+type VoiceMicLevelEvent struct {
+    Level float64 `json:"level"`
+    Error string  `json:"error,omitempty"`
+}
+
+// MicLevelSink receives ephemeral microphone level samples out of band (at the
+// monitor tick rate); implementations may be called concurrently and must not
+// call back into Service synchronously.
+type MicLevelSink interface {
+    VoiceMicLevel(event VoiceMicLevelEvent)
+}
+```
+
+Semantics: `voice/app.Dependencies.AudioDevices` holds the lister (bootstrap passes the malgo adapter in cgo builds); nil makes `ListAudioDevices` fail with `ErrDeviceUnavailable`, and an `!cgo`/unavailable service returns `ErrUnavailable`. `voice/app.Service.ListAudioDevices(ctx)` runs off the command loop and needs no active session. The `malgo` adapter lists devices over its own `ma.InitContext` + `Context.Devices(Capture|Playback)` (hex ID from `DeviceID.String()`, `Name()`, `IsDefault != 0`), cleans the context up, and wraps init/`Devices` errors as `ErrDeviceUnavailable`; explicit device IDs are parsed with `ma.ParseDeviceID` (invalid → `ErrInvalidDevice`) and passed through `SubConfig.DeviceID` (pointer with `runtime.KeepAlive` after `ma.InitDevice`; explicit-device init failure wraps `ErrDeviceUnavailable` with the device ID).
+
+The monitor is owned by `voice/app.Service` (`monitor.go`): `StartMicMonitor(ctx, deviceID)` (returns once the monitor is ready; a superseded start returns `ErrMonitorSuperseded`) and `StopMicMonitor(ctx)` (idempotent; emits a final `voice.micLevel {level: 0}`). When the mic is enabled (`capture != nil && session.MicEnabled()`) the monitor taps the active capture stream and reads the level computed from each downmixed frame **before AEC** (`captureLevelBits`, reset on capture change); otherwise it opens its own 16 kHz mono capture stream on `deviceID` (empty = system default) for its lifetime. `EnableMic` hands an own-stream monitor over to tapping; `DisableMic` reopens the monitor's own stream on its stored device; stale read errors are ignored via a run-identity check. Level mapping: RMS (`segmentLevel`, floor `1e-7`) → dBFS clamped to `[-60, 0]` → normalized `[0, 1]` (`(db + 60) / 60`) → smoothed per tick (attack `0.6` on rise, release `0.15` on fall). Ticker interval defaults to `100 ms` (`WithMicLevelInterval`, must be positive or `NewService` returns `ErrInvalidOption`). Events go to the optional `MicLevelSink` asserted from `WithEventSink` (`ui.VoiceEventSink` implements it; `nil` drops them), bypassing the event buffer, spool and replay queue; the Wails event is `voice.micLevel {level, error?}` (`VoiceMicLevelPayload`). An own-stream read error logs a warning, ends the monitor and emits `voice.micLevel` with `error` (`microphone is unavailable: <cause>`); context cancellation is quiet. Under `!cgo` the unavailable backend returns empty lists and `available=false` (`GetAudioDevices`), rejects `StartMicMonitor` with `ErrUnavailable` and accepts `StopMicMonitor` as a no-op.
 
 ### VAD
 
@@ -523,8 +581,9 @@ Semantics: the arbiter is optional — `arbiterProfileId` in `settings.json` ref
 
 ```go
 type CaptureRequest struct {
-    SampleRate int // desired rate (e.g. the device's native one); 0 = 16000
-    Channels   int // desired channel count; 1 = mono
+    SampleRate int    // desired rate (e.g. the device's native one); 0 = 16000
+    Channels   int    // desired channel count; 1 = mono
+    DeviceID   string // adapter device ID; "" = system default
 }
 
 type CaptureInfo struct {
@@ -557,6 +616,8 @@ type AudioInput interface {
 type PlaybackRequest struct {
     SampleRate int
     Channels   int
+    // DeviceID is the adapter device ID; "" = system default.
+    DeviceID string
     // Reference, when non-nil, receives the post-volume interleaved samples
     // actually sent to the device (echo reference tap).
     Reference RenderReference
@@ -589,13 +650,13 @@ type AudioOutput interface {
 }
 ```
 
-The pipeline converts rate/channels itself: `voice/app` requests capture with `{SampleRate: 48000, Channels: 1}` when an echo canceller factory is configured and with a zero `CaptureRequest{}` otherwise (the `malgo` adapter defaults to 16 kHz mono, shared mode), reads the negotiated format from `CaptureStream.Info()`, and downmixes/resamples in `internal/audio` from that `Info()` value (AEC runs at 48 kHz before the 16 kHz resample/framer). `CaptureStream.Read` is single-consumer; the returned `AudioFrame.Samples` belongs to the caller only until the next `Read` or `Close`, after which the adapter may recycle it (callers finish consuming or copy before calling `Read` again). For playback, `PlaybackRequest` is only the **desired** format: `voice/app` requests **48 kHz / 2 channels** by default (`WithPlaybackFormat` overrides the request in bootstrap/tests); the adapter negotiates the actual device format and reports it from `PlaybackStream.Info()` (`malgo` takes `dev.SampleRate()`/`dev.PlaybackChannels()`, falling back to the requested values when the device reports zero, and sizes/validates its queue by the actual format). `PlaybackRequest.Reference` is an optional `RenderReference` tap: the malgo playback callback pushes the post-volume, post-zero-pad interleaved samples actually sent to the device after `queue.read(dst)`; the callback contract is non-blocking, allocation-free and panic-free (the `audio.ReferenceRing` producer drops old samples instead of waiting). `PlaybackStream.Write` must not retain the passed samples after it returns; callers may reuse the slice. After `OpenPlayback`, `voice/app` reads and validates `Info()` (rate `8000..384000`, channels `>= 1`) and converts every mono `AudioClip` with `audio.ToPlayback` to the negotiated format before `PlaybackStream.Write`; streamed mono chunks are converted incrementally with `audio.PlaybackConverter` (streaming resampler + upmix per phrase, `Flush` emits the resampler tail at EOF) and written chunk by chunk. See [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md), [ADR-0011](../decisions/0011-streaming-tts.md), [ADR-0013](../decisions/0013-echo-cancellation.md).
+The pipeline converts rate/channels itself: `voice/app` requests capture with `{SampleRate: 48000, Channels: 1, DeviceID}` when an echo canceller factory is configured and with a zero `CaptureRequest{DeviceID}` otherwise (the `malgo` adapter defaults to 16 kHz mono, shared mode), reads the negotiated format from `CaptureStream.Info()`, and downmixes/resamples in `internal/audio` from that `Info()` value (AEC runs at 48 kHz before the 16 kHz resample/framer). `CaptureStream.Read` is single-consumer; the returned `AudioFrame.Samples` belongs to the caller only until the next `Read` or `Close`, after which the adapter may recycle it (callers finish consuming or copy before calling `Read` again). For playback, `PlaybackRequest` is only the **desired** format: `voice/app` requests **48 kHz / 2 channels** by default (`WithPlaybackFormat` overrides the request in bootstrap/tests); the adapter negotiates the actual device format and reports it from `PlaybackStream.Info()` (`malgo` takes `dev.SampleRate()`/`dev.PlaybackChannels()`, falling back to the requested values when the device reports zero, and sizes/validates its queue by the actual format). `PlaybackRequest.Reference` is an optional `RenderReference` tap: the malgo playback callback pushes the post-volume, post-zero-pad interleaved samples actually sent to the device after `queue.read(dst)`; the callback contract is non-blocking, allocation-free and panic-free (the `audio.ReferenceRing` producer drops old samples instead of waiting). `PlaybackStream.Write` must not retain the passed samples after it returns; callers may reuse the slice. After `OpenPlayback`, `voice/app` reads and validates `Info()` (rate `8000..384000`, channels `>= 1`) and converts every mono `AudioClip` with `audio.ToPlayback` to the negotiated format before `PlaybackStream.Write`; streamed mono chunks are converted incrementally with `audio.PlaybackConverter` (streaming resampler + upmix per phrase, `Flush` emits the resampler tail at EOF) and written chunk by chunk. Device selection: `DeviceID` comes from `AudioPreferences.AudioInputDevice` (read in `openCapture`; an open error propagates — no fallback to another microphone) or `AudioPreferences.AudioOutputDevice` (read in `openPlaybackStream`; when non-empty and the open fails with `ErrInvalidDevice`/`ErrDeviceUnavailable`, one retry with `DeviceID: ""` and a warning `voice: playback device unavailable, falling back to default`). A capture `Read` error after the mic is on fails the read loop and calls `disableMic("microphone is unavailable: <cause>")`: the mic is turned off and the final `voice.state` carries the error. See [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md), [ADR-0011](../decisions/0011-streaming-tts.md), [ADR-0013](../decisions/0013-echo-cancellation.md), [ADR-0015](../decisions/0015-audio-devices-and-mic-monitor.md).
 
 Microphone semantics: the capture stream is opened by `EnableMic(conversationID)` and closed by `DisableMic()` (once while the mic is enabled, not per turn), always in shared mode (malgo/miniaudio WASAPI; exclusive mode is never requested, so other applications can still use the microphone). While mic is off capture is closed and voice barge-in is impossible; turning the mic off does not cancel the current LLM reply, TTS or playback. With AEC active (always in cgo builds while the mic is on) Lily's own voice is cancelled from the capture before VAD; AEC is independent of the state machine and of `bargeIn`; the noise suppression toggle and dB ceiling adjust the preprocessor live without resetting the canceller. Frames are processed only in `listening`/`capturing` — and in `speaking` only when the `bargeIn` setting is enabled — otherwise they are discarded. `speaking` with `bargeIn=false` (default until the manual hardware smoke gate) is the half-duplex fallback. VAD and segmenter are `Reset` when returning to `listening` and when toggling `bargeIn`; the audio device adapter does not know the state machine, `voice/app` decides whether a frame is processed or dropped. Details — [ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0013](../decisions/0013-echo-cancellation.md).
 
 ### Voice service API (UI boundary)
 
-The UI controls the microphone and volume only through `internal/ui`'s thin `VoiceService` wrapper over `voice/app.Service` (linear AEC is always on with no off switch; `bargeIn` is the hands-free barge-in toggle, default `false` until the hardware smoke gate; noise suppression toggle + 0–40 dB level are Settings fields applied live by `voice/app` polling):
+The UI controls the microphone, volume, audio devices and the microphone level monitor only through `internal/ui`'s thin `VoiceService` wrapper over `voice/app.Service` (linear AEC is always on with no off switch; `bargeIn` is the hands-free barge-in toggle, default `false` until the hardware smoke gate; noise suppression toggle + 0–40 dB level are Settings fields applied live by `voice/app` polling):
 
 ```go
 // voice/app public API (shape is the reference for internal/ui)
@@ -610,14 +671,20 @@ func (s *Service) EnableMic(ctx context.Context, conversationID string) error
 func (s *Service) DisableMic(ctx context.Context) error
 func (s *Service) GetVoiceStatus() VoiceStatus
 func (s *Service) SetVolume(volume float64)
+func (s *Service) ListAudioDevices(ctx context.Context) (ports.AudioDevices, error)
+func (s *Service) StartMicMonitor(ctx context.Context, deviceID string) error
+func (s *Service) StopMicMonitor(ctx context.Context) error
 
 // Wails events (camelCase payloads from internal/ui)
 // voice.state        { state, sessionId, conversationId, micEnabled, error? }
 // voice.transcript   { conversationId, text }
 // voice.interruption { sessionId, conversationId, decision, transcript }
+// voice.micLevel     { level, error? }   // ephemeral level sample; never buffered or spooled
 // conversation.created { conversationId, title }  // emitted by the create_conversation app tool
 // reply.delta / reply.done / reply.failed / reply.cancelled — emitted for voice turns too, with the same payloads as ChatService
 ```
+
+`ui.VoiceService` wraps these calls: `GetAudioDevices()` returns `AudioDevices{available, inputs, outputs}` with `AudioDevice{id, name, isDefault}` (when voice is unavailable: `available=false` with empty non-nil lists and no error); `StartMicMonitor(deviceID)` treats `voice/app.ErrMonitorSuperseded` as success and wraps other errors as `ui: start mic monitor: %w`; `StopMicMonitor()` wraps errors as `ui: stop mic monitor: %w`. `ui.VoiceEventSink` implements both `voice/app.EventSink` and `voice/app.MicLevelSink`, mapping `VoiceMicLevelEvent` to the Wails event `voice.micLevel` (`VoiceMicLevelPayload{level, error?}`; payload DTO in `internal/ui/dto.go`).
 
 Internally `voice/app` delegates presentation event queue/spool policy to `eventBuffer` (`event_buffer.go`) and enable/capture lifecycle to `capture.go` (`enableState`/`capturePipeline`); `Service` (`service.go`) keeps the public API and command loop. Behavior and ports are unchanged. `voice/app.Service` publishes presentation events through `voice/app.EventSink` (`VoiceState`, `VoiceTranscript`, `VoiceConversationCreated`, `VoiceInterruption`, `VoiceReplyDelta`, `VoiceReplyDone`, `VoiceReplyFailed`, `VoiceReplyCancelled`; the `VoiceReply*` types are the internal UI-bridge contract, not domain events; `VoiceConversationCreated` is emitted for the `create_conversation` tool and mapped by `VoiceEventSink` to the same `conversation.created` event as `ChatService`). `internal/ui.VoiceEventSink` maps them to the Wails events above and to the `reply.*` events, reusing the `ChatService` payload DTOs (`conversationId`, `messageId`, plus `delta`/`text`/`error`). Events are delivered asynchronously through a bounded queue: memory holds the oldest FIFO prefix of up to 256 events, the tail spills to SQLite (`voice/ports.EventSpool`, up to 768 records, total cap 1024), and a panicking sink is isolated and logged. A new non-priority event over the cap is dropped; priority events (`VoiceStateEvent` and terminal reply events `VoiceReplyDone`/`Failed`/`Cancelled`) evict the oldest non-priority event (memory first, then spool, otherwise the oldest event overall), preserving FIFO order. With a `nil` spool the old memory-only fallback applies (256 events; the oldest `voice.state` is dropped first when full, otherwise the oldest event). Spool calls run with a 2 s timeout, errors/drops are warned with throttling (first and every 100th); the spool is cleared once at startup before the voice service is created (a failure is a warning). See [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md) and the EventSpool section below.
 
@@ -650,7 +717,7 @@ type EventSpool interface {
 }
 ```
 
-The payload is a JSON envelope `{"v":1,"kind":"...","data":{...}}` covering the 8 event types (`voice.state`, `voice.transcript`, `conversation.created`, `voice.interruption`, `reply.delta`, `reply.done`, `reply.failed`, `reply.cancelled`); unknown versions/kinds or missing data are rejected on decode and the record is dropped with a warning. The SQLite adapter is `adapters/persistence/sqlite` (`event_spool.go`, migration `00002_voice_event_spool.sql`, table `voice_event_spool(seq, priority, payload)` — [persistence.md](persistence.md)); policy and limits are in [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md).
+The payload is a JSON envelope `{"v":1,"kind":"...","data":{...}}` covering the 8 event types (`voice.state`, `voice.transcript`, `conversation.created`, `voice.interruption`, `reply.delta`, `reply.done`, `reply.failed`, `reply.cancelled`); unknown versions/kinds or missing data are rejected on decode and the record is dropped with a warning. `voice.micLevel` is ephemeral and never enters this spool (it goes through `MicLevelSink` only). The SQLite adapter is `adapters/persistence/sqlite` (`event_spool.go`, migration `00002_voice_event_spool.sql`, table `voice_event_spool(seq, priority, payload)` — [persistence.md](persistence.md)); policy and limits are in [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md).
 
 ## `settings/ports` — settings, profiles and secrets
 
@@ -712,7 +779,7 @@ var (
 
 `SettingsStore` (`settings.json`) and `ProfileStore` (`profiles.json` v1, `{"version":1,"profiles":[...]}`) are implemented by `adapters/settings/file` with atomic writes (temp file + rename). `ProfileStore.Load` returns an empty catalog when the file is missing and rejects invalid JSON, missing/unsupported version, duplicate keys, derived-secret-reference collisions and invalid profiles; a legacy `secret_ref` field in an older file is ignored on load and is not written on Save; `Save` writes sorted by type then id without `secret_ref`. `EngineCatalog` is implemented in bootstrap by `engineCatalog` over the four registries (`List` and `ValidateProfile` via `Registry.ValidateProfile`, which checks type, registered engine, `ParamSpec` params and the adapter validator). `SecretStore` is adapted from `platform/secrets.Store` in bootstrap; `Status` returns no value; `KeyringAvailable` probes the keyring (`true` on a reachable backend; unavailable/nil/error → `false`); `Set`/`Delete` touch only the keyring and map unavailable/empty/too-large errors. `settings/app.Service` validates profile create/update through `EngineCatalog`, rejects deleting a profile referenced by settings (`*ProfileInUseError`, `ErrProfileInUse`), and on a successful delete best-effort removes the profile's derived keyring secret (`SecretRefFor(kind, id)`, detached 2 s timeout, warning on failure; skipped when in use or when validation/save fails). `KeyringAvailable` on the service delegates to the secret store (nil store → `false`) and is exposed to the UI. The service also clears missing profile references on `Load` with warnings.
 
-`Load` returns defaults when no settings file exists (the adapter creates `NewSettings`, which materializes `DefaultGenerationParams`; `RestoreSettings` materializes defaults for an empty `LLMProfile` with zero params and validates custom params/prompts, `playbackVolume`, `ttsVoice` and `noiseSuppressionDb` 0..40). Legacy settings files missing `noiseSuppression`/`noiseSuppressionDb` load as `true`/15 (pointer DTO fields), while explicit `false`/`0` are preserved; values outside 0..40 fail with `ErrInvalidNoiseSuppressionDb`. There is no `ErrSettingsNotFound` sentinel. `SettingsService` exposes `noiseSuppression`/`noiseSuppressionDb` in the DTO and methods `UpdateNoiseSuppression(enabled)`/`UpdateNoiseSuppressionDb(db)` alongside the other immediate settings methods (no server-side debounce; the frontend debounces all settings edits by 300 ms). Engine profiles are **not** read by `platform/config` anymore: `config.json` is scalar only (`dbPath`, `logLevel`), legacy keys are ignored ([ADR-0009](../decisions/0009-profiles-and-secrets.md)). Partial default-model updates use `settings/app.DefaultModelPatch` / `GenerationParamsPatch` (`UpdateDefaultModelPatch`): the merge starts from `conversation/domain.DefaultGenerationParams()`, a nil field takes the default, an explicit zero is preserved, and an explicit empty `Stop: []string{}` overrides the default; `ui.SettingsService` only maps its DTO to that patch, the domain defaults and merge live in `settings/app`. Settings methods are immediate on the backend (no server-side debounce): the frontend debounces all settings edits by 300 ms before calling `SettingsService` (see [frontend.md](../standards/frontend.md)); volume is applied to playback immediately via `VoiceService.SetVolume` while `playbackVolume` is persisted through the same debounced settings update; noise suppression is applied live by the AEC capture-reader poll (~100 ms). Profiles are saved immediately by `ProfilesService` (no debounce).
+`Load` returns defaults when no settings file exists (the adapter creates `NewSettings`, which materializes `DefaultGenerationParams`; `RestoreSettings` materializes defaults for an empty `LLMProfile` with zero params and validates custom params/prompts, `playbackVolume`, `ttsVoice`, `noiseSuppressionDb` 0..40 and the opaque audio device IDs (trimmed, ≤256 runes; longer → `ErrInvalidAudioDevice`)). Legacy settings files missing `noiseSuppression`/`noiseSuppressionDb` load as `true`/15 (pointer DTO fields) and missing `audioInputDevice`/`audioOutputDevice` load as `""`, while explicit `false`/`0` are preserved; values outside 0..40 fail with `ErrInvalidNoiseSuppressionDb`. There is no `ErrSettingsNotFound` sentinel. `SettingsService` exposes `noiseSuppression`/`noiseSuppressionDb`, `audioInputDevice`/`audioOutputDevice` in the DTO and the immediate methods `UpdateNoiseSuppression(enabled)`, `UpdateNoiseSuppressionDb(db)`, `SelectAudioInputDevice(id)`, `SelectAudioOutputDevice(id)` alongside the other settings methods (no server-side debounce; the frontend debounces all settings edits by 300 ms). Engine profiles are **not** read by `platform/config` anymore: `config.json` is scalar only (`dbPath`, `logLevel`), legacy keys are ignored ([ADR-0009](../decisions/0009-profiles-and-secrets.md)). Partial default-model updates use `settings/app.DefaultModelPatch` / `GenerationParamsPatch` (`UpdateDefaultModelPatch`): the merge starts from `conversation/domain.DefaultGenerationParams()`, a nil field takes the default, an explicit zero is preserved, and an explicit empty `Stop: []string{}` overrides the default; `ui.SettingsService` only maps its DTO to that patch, the domain defaults and merge live in `settings/app`. Settings methods are immediate on the backend (no server-side debounce): the frontend debounces all settings edits by 300 ms before calling `SettingsService` (see [frontend.md](../standards/frontend.md)); volume is applied to playback immediately via `VoiceService.SetVolume` while `playbackVolume` is persisted through the same debounced settings update; noise suppression is applied live by the AEC capture-reader poll (~100 ms). Profiles are saved immediately by `ProfilesService` (no debounce).
 
 ## `integrations/ports` — channel bindings (planned)
 

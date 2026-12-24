@@ -1,6 +1,6 @@
 # Frontend
 
-Status: up to date (agreed 2026-12-23; updated 2026-12-24 for streaming TTS notes, capabilities/keyring DTOs, profile form robustness, removed legacy interruption fields and user-facing noise suppression toggle/dB level controls)
+Status: up to date (agreed 2026-12-23; updated 2026-12-24 for streaming TTS notes, capabilities/keyring DTOs, profile form robustness, removed legacy interruption fields, user-facing noise suppression toggle/dB level controls, the tabbed Settings screen, LLM context-window row/validation, audio device selects + microphone level meter + output volume, and sound tags hidden in the chat display only)
 Date: 2026-12-24
 
 Owner decision: **TypeScript + React**; state — **Zustand**, components — **shadcn/ui**,
@@ -59,9 +59,9 @@ frontend/
 │   │   ├── ui/               # shadcn/ui primitives (copied by CLI, committed)
 │   │   └── common/           # shared presentational components
 │   ├── features/
-│   │   ├── chat/             # chat: messages, input, cancelling generation
+│   │   ├── chat/             # chat: messages (soundTags.ts hides known TTS tags in assistant bubbles), input, cancelling generation
 │   │   ├── voice/            # voice: microphone button, state indicator
-│   │   ├── settings/         # model profile, sampling, prompt, devices, voice controls (barge-in, noise suppression toggle + dB slider)
+│   │   ├── settings/         # model profile + context-window row, sampling, prompt, AudioSettingsSection (devices, mic meter, output volume), voice controls (barge-in, noise suppression toggle + dB slider, arbiter prompts Collapsible) in a tabbed SettingsScreen
 │   │   └── integrations/     # planned: Discord connection/bindings/status (OpenCode is a separate future window)
 │   ├── stores/               # Zustand: chatStore, voiceStore, settingsStore, integrationStore
 │   ├── lib/
@@ -77,10 +77,12 @@ frontend/
 └── tsconfig.json
 ```
 
-In practice, the implemented frontend contains `features/chat`, `features/settings` (incl.
-`EngineProfilesCard.tsx`, `ProfileForm.tsx`, `profileParams.ts`, `profileSecrets.ts`),
+In practice, the implemented frontend contains `features/chat` (incl. `MessageBubble.tsx`,
+`soundTags.ts`), `features/settings` (incl. `SettingsScreen.tsx`, `AudioSettingsSection.tsx`,
+`EngineProfilesCard.tsx`, `ProfileForm.tsx`, `profileParams.ts`, `profileSecrets.ts`, `sampling.ts`),
 `features/voice`, `stores/chatStore|settingsStore|profilesStore|voiceStore|uiStore`,
-`lib/backend.ts|wailsBackend.ts|mockBackend.ts`; `features/integrations`,
+`lib/backend.ts|wailsBackend.ts|mockBackend.ts`; `components/ui` holds the shadcn primitives
+including `tabs.tsx` and `collapsible.tsx` (Radix). `features/integrations`,
 `stores/integrationStore` and a separate `lib/wails/`/`hooks/` layer are planned (the current code
 keeps backend wrappers in `lib/` and event subscriptions in feature hooks such as
 `features/chat/useReplyEvents.ts` and `features/voice/useVoiceEvents.ts`).
@@ -105,10 +107,14 @@ Rules:
   bundle); production without bindings and without `VITE_BACKEND=mock` → an error with the same
   `wails3 generate bindings` hint (no silent mock). `getBackend()` throws if called before
   initialization. The mock (`mockBackend.ts`, browser development without Go) has canned replies and
-  demo triggers `/fail`, `/slow`, an in-memory profile catalog with engine descriptors/schemas and
-  full capabilities, derived secret refs with collision checks, a snapshot `keyringAvailable` flag,
-  secret statuses (a `keyringSecrets` set), decision profiles and arbiter prompts; it does not persist data
-  and is never used in a production bundle.
+  demo triggers `/fail`, `/slow`, `/new`, `/tags` (a reply with TTS sound tags, including a split
+  tag), an in-memory profile catalog with engine descriptors/schemas and
+  full capabilities (incl. `context_window` on the LLM profile and the `omnivoice` sound tags),
+  derived secret refs with collision checks, a snapshot `keyringAvailable` flag,
+  secret statuses (a `keyringSecrets` set), decision profiles and arbiter prompts, fake audio
+  devices (`inputs`/`outputs`), validated `selectAudioInputDevice`/`selectAudioOutputDevice` and a
+  simulated ~100 ms mic level monitor (start/stop, device existence check); it does not persist
+  data and is never used in a production bundle.
 - A store is a slice of feature state (selectors, no business rules); settings are persisted only
   through Go (`SettingsService`), not in localStorage. Settings edits are auto-saved after a 300 ms
   debounce (`SETTINGS_SAVE_DEBOUNCE_MS` in `settingsStore.ts`): there is no Save button; pending
@@ -128,18 +134,18 @@ Bound services in `internal/ui` (a thin presentation adapter — [project-struct
 | Service | UI scenarios |
 |---|---|
 | `ChatService` | sending a message, streamed reply, cancelling generation, conversation history; events `reply.*` and `conversation.created` (app tools) |
-| `SettingsService` | default LLM model profile (system prompt, sampling), STT/TTS/arbiter profile selects (`sttProfile`/`ttsProfile`/`arbiterProfileId`), arbiter prompts (custom + read-only built-in previews), playback volume, TTS voice, voice barge-in toggle, noise suppression toggle + 0–40 dB level slider; auto-save debounce (no Save button) |
+| `SettingsService` | default LLM model profile (system prompt, sampling), STT/TTS/arbiter profile selects (`sttProfile`/`ttsProfile`/`arbiterProfileId`), arbiter prompts (custom + read-only built-in previews), audio input/output device IDs (`audioInputDevice`/`audioOutputDevice`, empty = system default), playback volume, TTS voice, voice barge-in toggle, noise suppression toggle + 0–40 dB level slider; auto-save debounce (no Save button) |
 | `ProfilesService` | engine profile catalog (LLM/STT/TTS/decision) CRUD, schema-driven parameter forms, read-only derived key name (`LILY_<TYPE>_<ID>`), write-only secret status/set/clear per profile, engine capabilities DTO (incl. sound tags) and snapshot keyring availability; profile deletion clears the derived keyring entry |
-| `VoiceService` | microphone on/off (transcription-only semantics), voice session state, barge-in decisions, volume |
+| `VoiceService` | microphone on/off (transcription-only semantics), voice session state, barge-in decisions, volume, audio device listing (`GetAudioDevices`), microphone level monitor (`StartMicMonitor`/`StopMicMonitor`, ephemeral `voice.micLevel`) |
 
 **Planned (not implemented):**
 
 | Service | UI scenarios |
 |---|---|
 | `IntegrationService` | Discord connection, channel bindings, status; OpenCode is a future separate dialogue window/app tool (not an in-chat integration screen) |
-| Streaming STT, wake-word, voice picker, device selection | separate future interfaces/screens — see "Future" |
+| Streaming STT, wake-word, voice picker | separate future interfaces/screens — see "Future" |
 
-Not implemented in the frontend: i18n (UI copy is English), Discord UI (`features/integrations`), the future OpenCode separate window, streaming STT partial results. `features/voice`, `stores/voiceStore`, `VoiceService` bindings, the voice settings section (with the hands-free barge-in copy and hint, plus the noise suppression toggle and level slider), the profiles/secrets UI and the startup error screen are implemented. Streaming TTS is a backend capability (`StreamingSynthesizer`, [ADR-0011](../decisions/0011-streaming-tts.md)) and needs no separate UI control; linear echo cancellation is always on with the microphone (SpeexDSP, [ADR-0013](../decisions/0013-echo-cancellation.md)) and has no off switch, while its preprocessor noise suppression is user-configurable via the two voice settings controls.
+Not implemented in the frontend: i18n (UI copy is English), Discord UI (`features/integrations`), the future OpenCode separate window, streaming STT partial results, Vitest tests. `features/voice`, `stores/voiceStore`, `VoiceService` bindings, the tabbed settings screen (Model with the context-window row and validation, Audio with device selects/mic meter/output volume, Voice with the speech/interaction cards and the collapsed advanced prompts, Engine profiles), the profiles/secrets UI, sound-tag hiding in `features/chat` and the startup error screen are implemented. Streaming TTS is a backend capability (`StreamingSynthesizer`, [ADR-0011](../decisions/0011-streaming-tts.md)) and needs no separate UI control; linear echo cancellation is always on with the microphone (SpeexDSP, [ADR-0013](../decisions/0013-echo-cancellation.md)) and has no off switch, while its preprocessor noise suppression is user-configurable via the two voice settings controls.
 
 - Methods take primitives/DTOs and return DTOs/errors; domain types are not exposed outward
   (contracts — [ports.md](../architecture/ports.md)).
@@ -153,12 +159,15 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
   `loadConversations()` → `selectConversation()`); for text and voice (`voice/app` also switches
   its session target and emits `voice.state` with the new `conversationId`). Voice events:
   `voice.state {state, sessionId, conversationId, micEnabled, error?}`, `voice.transcript
-  {conversationId, text}`, `voice.interruption {sessionId, conversationId, decision, transcript}`
-  (camelCase; legacy `emotion`/`style`/`retort` fields were removed from the Go event and DTO, and
-  `internal/voice/app/event_contract_test.go` pins the event kinds and payload fields against
-  `internal/ui/dto.go`). In the UI — the `src/lib/wailsBackend.ts` wrapper and
+  {conversationId, text}`, `voice.interruption {sessionId, conversationId, decision, transcript}`,
+  `voice.micLevel {level, error?}` (ephemeral microphone level sample: normalized `[0,1]`,
+  `error` omitted when empty; never spooled — camelCase; legacy `emotion`/`style`/`retort` fields
+  were removed from the Go event and DTO, and `internal/voice/app/event_contract_test.go` pins the
+  event kinds and payload fields against `internal/ui/dto.go`). In the UI — the
+  `src/lib/wailsBackend.ts` wrapper and
   `Events.On` from `@wailsio/runtime` with unsubscribe in `useEffect`; `useReplyEvents` and
-  `useVoiceEvents` are called once at `App` level. `voice.transcript` adds an optimistic user
+  `useVoiceEvents` (which also subscribes `voice.micLevel` → `voiceStore.applyMicLevel`) are
+  called once at `App` level. `voice.transcript` adds an optimistic user
   message to the active conversation (`chatStore.applyVoiceTranscript`, `temp_voice_` id, dedupe)
   and reconciles it when the voice-turn `reply.*` terminal event arrives; while the mic is on the
   voice target follows the active conversation (`App.tsx` calls `EnableMic`/`DisableMic` on a
@@ -167,7 +176,17 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
   (the UI passes the ID of the currently open conversation, which must exist — new conversations
   come from the `create_conversation` app tool or the "New conversation" button, not implicitly
   from the first speech segment; empty/unknown ID → error), `DisableMic()`, `GetVoiceStatus()
-  VoiceStatus` (`state`, `available`, `micEnabled`, `volume`), `SetVolume(v float64)` (0..1).
+  VoiceStatus` (`state`, `available`, `micEnabled`, `volume`), `SetVolume(v float64)` (0..1),
+  `GetAudioDevices() (AudioDevices, error)` (`{available, inputs, outputs}` with
+  `AudioDevice {id, name, isDefault}` items; when voice is unavailable returns `available=false`
+  with empty, non-nil lists and no error), `StartMicMonitor(deviceID string)` (empty = system
+  default; `voice/app.ErrMonitorSuperseded` is treated as success; other errors are wrapped as
+  `ui: start mic monitor: %w`) and `StopMicMonitor()` (idempotent; wrapped as
+  `ui: stop mic monitor: %w`). In an unsupported `!cgo` compilation (builds are CGO-only; server
+  mode is planned) `StartMicMonitor` returns `ErrUnavailable` and `StopMicMonitor` succeeds.
+  `wailsBackend` maps missing voice bindings to `{available: false, inputs: [], outputs: []}` for
+  devices and no-ops for monitor start/stop; device fields are normalized (`id`/`name`/`isDefault`
+  defaults).
   Mic semantics: `EnableMic` opens capture and makes speech transcription/sending active
   (including during `speaking` for barge-in when the `bargeIn` setting is on); `DisableMic` is
   **microphone off only** — it stops capture/transcription/sending speech and clears pending
@@ -188,9 +207,11 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
   `sttProfile`, `ttsProfile`, `arbiterProfileId`, `arbiterSystemPrompt`, `arbiterDefaultPrompt`
   (read-only built-in), `arbiterRetortPrompt`, `arbiterRetortDefaultPrompt` (read-only built-in),
   `playbackVolume` (0..1), `ttsVoice` (free text), `bargeIn` (bool, default false),
-  `noiseSuppression` (bool, default true) and `noiseSuppressionDb` (integer 0..40 dB, default 15).
+  `noiseSuppression` (bool, default true), `noiseSuppressionDb` (integer 0..40 dB, default 15),
+  `audioInputDevice` and `audioOutputDevice` (opaque device IDs, `""` = system default).
   `wailsBackend.normalizeSettings` fills missing `noiseSuppression`/`noiseSuppressionDb` from
-  older generated bindings with `true`/15. There are no
+  older generated bindings with `true`/15 and missing `audioInputDevice`/`audioOutputDevice` with
+  `""`. There are no
   profile lists in the DTO anymore: profile options and schemas come from
   `ProfilesService.GetProfiles()`. `UpdateDefaultModel(args)` returns `void` (`Promise<void>`) —
   `SettingsService` only maps the DTO to `settings/app.DefaultModelPatch`; the domain merge lives in
@@ -202,11 +223,28 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
   `SelectArbiterProfile(id)` (decision profiles only), `UpdateArbiterSystemPrompt(prompt)`,
   `UpdateArbiterRetortPrompt(prompt)` (trimmed, ≤8000 runes, empty = built-in), `UpdatePlaybackVolume(v)`,
   `UpdateTTSVoice(voice)`, `UpdateBargeIn(enabled)`, `UpdateNoiseSuppression(enabled)`,
-  `UpdateNoiseSuppressionDb(db)` — all return `void` (`Promise<void>`). Backend
+  `UpdateNoiseSuppressionDb(db)`, `SelectAudioInputDevice(id)`, `SelectAudioOutputDevice(id)` —
+  all return `void` (`Promise<void>`). Backend
   methods are immediate (no server-side debounce). The frontend debounces **all** settings changes
   by 300 ms after the last edit (no Save button; Saving…/Saved statuses and a Retry button on error
   remain; invalid values are not saved and show an error under the field/footer; leaving Settings
-  or `beforeunload` flushes pending edits). Playback volume applies to playback immediately via
+  or `beforeunload` flushes pending edits). The Settings screen is tabbed — Model / Audio / Voice /
+  Engine profiles — with a sticky footer status on every tab and a `max-w-4xl` column; the Engine
+  profiles tab stays mounted (`forceMount`, `hidden`) so profile form drafts survive tab switches;
+  Model and Voice tab triggers show an error dot while invalid (`TabErrorDot`, sr-only "(has
+  validation errors)"). Model tab: LLM profile select (empty hint "No profiles configured — "
+  + link "open Engine profiles"), a read-only "Context window" row built from the selected LLM
+  profile's `params.context_window` (`N tokens` or "Not set — conversation history is not trimmed",
+  with an "Open Engine profiles" link), system prompt, generation params in a 2-column grid.
+  `validateParamsDraft(draft, contextWindow)` adds the rule `maxTokens <= floor(contextWindow/4)`
+  using `DEFAULT_MAX_TOKENS = 2048` when the Max tokens field is empty; the message is
+  `At most N (a quarter of the W-token context window)` and blocks saving. Voice tab: Speech card
+  (STT/TTS selects with "None (not selected)" and empty-profile link hints, free-text TTS voice)
+  and Interaction card (barge-in, noise suppression + dB slider, decision model select,
+  `Collapsible` "Decision and retort prompts (advanced)" — collapsed by default with both built-in
+  prompts read-only, custom textareas and Reset to default). Audio tab:
+  `AudioSettingsSection` (see "Voice UX" below).
+  Playback volume (Audio tab) applies to playback immediately via
   `VoiceService.SetVolume` while `playbackVolume` is persisted through the debounced settings
   update. `ttsVoice` is a free-text field (empty = engine/profile default; max 100 characters);
   there is no voice list from the provider in the MVP — a picker replaces it when a provider
@@ -251,13 +289,18 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
   "profile in use" error and, on success, the backend best-effort deletes the profile's derived
   keyring credential; `SetSecret(ref, value)` and `ClearSecret(ref)` remain ref-based (the ref
   is the derived key name) and return `SecretStatus { ref, hasSecret, source, keyringStored,
-  keyringAvailable }`. Secret values are write-only and never returned. Settings "Engine profiles"
-  card groups profiles by type (inline create/edit/delete with a confirm step), renders a
+  keyringAvailable }`. Secret values are write-only and never returned. Settings → "Engine profiles"
+  tab groups profiles by type (inline create/edit/delete with a confirm step), renders a
   schema-driven `ProfileForm` (`profileParams.ts`: string/number/integer/boolean/enum controls,
   defaults from the schema, client validation for required/min/max/step/enum, params built as
   JSON); booleans use a `Switch` defaulting to `false` (no unset/tri-state) and `buildProfileParams`
   always emits an explicit `true`/`false`; an optional enum's empty option is labeled `Default
-  (<value>)` when the schema has a default and `Not set` otherwise. The form computes the derived
+  (<value>)` when the schema has a default and `Not set` otherwise. For the `openai` LLM engine
+  the schema carries `context_window` (integer, default `16384`): `ProfileForm` prefills it and
+  `buildProfileParams` writes the schema default back when a numeric field is left empty, so a
+  profile saved from the form carries `context_window`; a profile whose params lack the key means
+  "no trimming" (see `internal/ui` and [ADR-0014](../decisions/0014-llm-context-budget.md)).
+  The form computes the derived
   key name read-only as type and id are entered and shows the key section in create mode too
   (`deriveSecretRef(type, id)`; no Secret reference input), and when the selected engine has no
   registered descriptor in the snapshot it keeps the existing params, shows an inline error and
@@ -269,6 +312,8 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
   confirm for deletion. `profilesStore` keeps the snapshot, caches secret statuses and reloads
   after mutations; list rows show a `Key: env|.env|keyring|none` badge with a
   `Key <ref>: <source label> (stored in keyring)` tooltip when the key is in the keyring.
+  `EngineProfilesCard` stays mounted while another tab is active (`forceMount`, `hidden`) so
+  profile drafts and secret inputs survive tab switches.
 - Cancellation — a bound method call (`CancelGeneration`), not a local emulation; the UI reflects the
   terminal event, not its own assumption. `DisableMic` is not cancellation (the reply/playback
   continues); the voice session has no user-facing Stop.
@@ -322,27 +367,70 @@ AEC preprocessor). Implemented in `features/voice` (`MicButton`, `VoiceIndicator
   current phrase as one batch of user messages; `retort` does the same and the main LLM answers in
   character with the transient retort prompt (an ordinary assistant message). With `bargeIn=false`
   (half-duplex fallback for speakers) frames during `speaking` are dropped.
+- **Audio tab (`AudioSettingsSection.tsx`)**: card "Audio devices" (description "Microphone and
+  speaker selection, input level test and output volume."). `Microphone (input)` and `Speaker
+  (output)` selects (`sm:grid-cols-2`) list `System default` (`""`) first, then the devices from
+  `VoiceService.GetAudioDevices()`, with ` (default)` appended to the default device name; a saved
+  ID not present in the list (or the current ID while devices are still loading) adds a synthetic
+  option "Unavailable device — select another" ("Loading devices…" before the first load settles).
+  Hints: "Applies the next time you turn the microphone on." / "Applies to the next voice reply.".
+  A device-list error shows inline with "Retry". The meter (`role="meter"`, 0..100,
+  `aria-valuenow={Math.round(micLevel * 100)}`) follows `voiceStore.micLevel` from
+  `voice.micLevel`; hints: "Microphone is picking up sound." (>3%), "Speak to test the
+  microphone.", or "Microphone test is unavailable." when audio is unusable. A monitor error
+  (`voiceStore.monitorError`) shows a destructive `role="alert"` line and a "Retry" button that
+  starts the monitor again. Output volume slider (0–100% → `playbackVolume`, "Applies to playback
+  immediately and is saved automatically." / "Live playback is unavailable in this build; the
+  value is still saved.") lives here, below a separator. When voice is unavailable (status or
+  device probe `available=false`) the card notes "Voice is unavailable in this build; audio
+  devices cannot be listed." and disables the selects and meter. On mount the tab loads devices;
+  once loaded and usable it starts the monitor on the current input device; device changes and
+  Retry call `startMicMonitor` again (start supersedes in Go; no stop→start race); unmount or
+  audio becoming unusable calls `stopMicMonitor`. Device changes persist through the debounced
+  settings save (`selectAudioInputDevice`/`selectAudioOutputDevice`).
 - Playback volume control (`SetVolume`, slider 0–100% mapped to 0..1) is a setting
-  (`playbackVolume`): it applies to current playback immediately and persists via the 300 ms
-  debounced settings save (the hint says the value is still saved when voice is unavailable).
-  Device selection (microphone/speakers) appears only if the backend provides it (future).
+  (`playbackVolume`) in the Audio tab: it applies to current playback immediately and persists via
+  the 300 ms debounced settings save (the hint says the value is still saved when voice is
+  unavailable).
 - TTS voice: `ttsVoice` is a free-text field in settings in the MVP (empty = engine/profile
   default; max 100 characters, placeholder "Engine default"); there is no voice list from the
   provider yet — a select replaces it when the provider exposes voices.
 - The UI does not block the stream: deltas render incrementally, voice status is a separate
   indicator, the chat stays scrollable.
 - Errors (no active STT/TTS profile, provider failure, empty LLM reply, TTS/synthesis failure,
-  arbiter failure → yield fallback) are shown by Go: the UI displays the message, the session
-  returns to `listening` (or `idle` if mic is off). Mic off never cancels the current reply.
-- In an unsupported `!cgo` compilation (builds are CGO-only; server mode is planned) `VoiceStatus.available=false` and `EnableMic` returns an error: voice
+  arbiter failure → yield fallback, `microphone is unavailable: …` from a capture `Read` error,
+  which also turns the mic off) are shown by Go: the UI displays the message, the session returns
+  to `listening` (or `idle` if mic is off). Mic off never cancels the current reply.
+- In an unsupported `!cgo` compilation (builds are CGO-only; server mode is planned) `VoiceStatus.available=false`, `GetAudioDevices` returns `{available: false, inputs: [], outputs: []}` and `StartMicMonitor` returns an error: voice
   controls are hidden or disabled based on the backend status, not on a frontend build flag.
+
+### Chat display: sound tags (implemented)
+
+`features/chat/soundTags.ts` hides known TTS sound tags in assistant message bubbles only
+(product decision 28):
+
+- `collectSoundTags(snapshot)` returns the union of `capabilities.soundTags` over engines with
+  `type === "tts"` (blank duplicates dropped); `[]` when the profiles snapshot is not loaded or no
+  TTS engine declares tags (nothing is hidden). `App.tsx` calls `useProfilesStore.load()` on mount
+  so the tag list is available to already-rendered bubbles.
+- `hideSoundTags(text, { tags, streaming })`: literal, case-insensitive removal of known tags
+  (regex-escaped, longest first); arbitrary brackets (`[note]`, `[1]`, links) are preserved. If
+  any tag was removed, runs of ASCII spaces/tabs collapse to one space and leading spaces/tabs are
+  trimmed; trailing spaces/tabs are trimmed only when a removed tag (or a streaming fragment) was
+  at the end; newlines are never touched. When `streaming` is true, a trailing `\[[A-Za-z-]*$`
+  that is a prefix of a known tag is hidden so split tags never flash.
+- `MessageBubble.tsx` applies the filter via `useMemo` only to assistant messages; emptiness and
+  typing dots use the display text; a non-streaming message whose filtered text is blank while the
+  raw text is not falls back to the raw text. Stored text, history, `reply.*` payloads and TTS
+  input remain verbatim; the store is not mutated.
 
 No extra screens: chat + settings (+ voice controls). Wake-word is future; streaming
 STT is future (separate port interface; the current STT pipeline is one request per segment).
 Streaming TTS is implemented on the Go side (`StreamingSynthesizer`/`AudioClipStream`; no new UI
 state — the existing `speaking` indicator covers it); linear echo cancellation is always on with the
 microphone on the Go side (no off switch; `bargeIn` remains the barge-in toggle) and the preprocessor
-noise suppression toggle + 0–40 dB level slider live in Settings → Voice.
+noise suppression toggle + 0–40 dB level slider live in Settings → Voice (Voice tab);
+microphone/speaker selection, the microphone level meter and output volume live in Settings → Audio.
 
 ## Tests and checks
 
@@ -385,7 +473,7 @@ npm run build       # tsc && vite build --mode production
 
 ## Future
 
-- Wake-word, streaming STT, TTS voice picker (free-text `ttsVoice` in the MVP; list when a provider exposes voices), device selection; i18n; Discord UI (`IntegrationService`, `features/integrations`); OpenCode as a future app tool/subagent with its own separate dialogue window (claudian-like; not an in-chat screen); Vitest/frontend tests; moving to TypeScript 7 (native compiler) after checking the toolchain.
+- Wake-word, streaming STT, TTS voice picker (free-text `ttsVoice` in the MVP; list when a provider exposes voices); i18n; Discord UI (`IntegrationService`, `features/integrations`); OpenCode as a future app tool/subagent with its own separate dialogue window (claudian-like; not an in-chat screen); Vitest/frontend tests; moving to TypeScript 7 (native compiler) after checking the toolchain.
 
 ## Links
 
@@ -395,6 +483,6 @@ npm run build       # tsc && vite build --mode production
 - [ADR-0005](../decisions/0005-cgo-audio-build.md) — cgo boundary, per-session VAD, provisioning, CI
 - [ui-ux.md](../design/ui-ux.md) — UI/UX design: principles, screens (chat, settings), states, interaction patterns, startup error screen
 - [ADR-0006](../decisions/0006-app-tools.md), [ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md), [ADR-0013](../decisions/0013-echo-cancellation.md) — app tools, barge-in mechanics, playback/spool, echo cancellation
-- [ADR-0009](../decisions/0009-profiles-and-secrets.md), [ADR-0010](../decisions/0010-decision-model-arbiter.md), [ADR-0011](../decisions/0011-streaming-tts.md), [ADR-0012](../decisions/0012-decision-context-budget.md) — engine profiles and keyring secrets, decision-model arbiter and outcome prompts, streaming TTS, decision context-window budget
+- [ADR-0009](../decisions/0009-profiles-and-secrets.md), [ADR-0010](../decisions/0010-decision-model-arbiter.md), [ADR-0011](../decisions/0011-streaming-tts.md), [ADR-0012](../decisions/0012-decision-context-budget.md), [ADR-0014](../decisions/0014-llm-context-budget.md), [ADR-0015](../decisions/0015-audio-devices-and-mic-monitor.md) — engine profiles and keyring secrets, decision-model arbiter and outcome prompts, streaming TTS, decision and LLM context budgets, audio devices and mic monitor
 - [libraries.md](libraries.md) — Go dependencies and Wails v3.1.0
 - [testing.md](testing.md) — testing approach

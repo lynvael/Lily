@@ -3,9 +3,11 @@
 Lily — an AI chat application: text and voice conversation with pluggable LLM, STT and TTS,
 local Silero VAD (ONNX Runtime), a desktop app on Wails v3 and a headless/server mode (planned).
 
-Status: architecture agreed 2026-12-23; the MVP is implemented (text chat, settings with auto-save,
-engine profiles with derived per-profile secret references and write-only OS-keyring secrets, voice pipeline with hands-free barge-in,
-vendored SpeexDSP echo cancellation and user-facing noise suppression toggle/dB level, a decision-model arbiter with a context-window budget and streaming PCM TTS,
+Status: architecture agreed 2026-12-23; the MVP is implemented (text chat, settings with auto-save
+and a tabbed IA — Model / Audio / Voice / Engine profiles — chat display hides TTS sound tags, engine profiles with derived per-profile secret references
+and write-only OS-keyring secrets, an LLM context-window budget for chat history, voice pipeline with
+hands-free barge-in, vendored SpeexDSP echo cancellation and user-facing noise suppression toggle/dB level,
+audio device selection, microphone level monitor and output volume, a decision-model arbiter with a context-window budget and streaming PCM TTS,
 STT/TTS/VAD/audio adapters, graceful shutdown and shared provider HTTP helpers; build and CI contract is CGO-only). Server mode and OpenCode/Discord
 integrations are planned. Code — `cmd/`, `internal/`, `adapters/`, `frontend/`; the rest —
 documentation (`docs/`), `config.example.json`, `.env.example`, CI and tool configs.
@@ -53,8 +55,10 @@ documentation (`docs/`), `config.example.json`, `.env.example`, CI and tool conf
   [ADR-0010 decision-model arbiter](docs/decisions/0010-decision-model-arbiter.md),
   [ADR-0011 streaming TTS](docs/decisions/0011-streaming-tts.md),
   [ADR-0012 decision context budget](docs/decisions/0012-decision-context-budget.md),
-  [ADR-0013 echo cancellation](docs/decisions/0013-echo-cancellation.md) — all Accepted
-- Product decisions: [product-decisions](docs/product-decisions.md) — 24 owner decisions
+  [ADR-0013 echo cancellation](docs/decisions/0013-echo-cancellation.md),
+  [ADR-0014 LLM context budget](docs/decisions/0014-llm-context-budget.md),
+  [ADR-0015 audio devices and mic monitor](docs/decisions/0015-audio-devices-and-mic-monitor.md) — all Accepted and implemented
+- Product decisions: [product-decisions](docs/product-decisions.md) — 28 owner decisions
 
 Full index with descriptions and statuses: [docs/README.md](docs/README.md).
 

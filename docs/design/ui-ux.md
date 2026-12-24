@@ -1,6 +1,6 @@
 # UI/UX Design
 
-Status: actual (MVP implemented: text chat, settings with auto-save, engine profiles with write-only secrets, arbiter/retort prompts, voice controls, noise suppression toggle + 0–40 dB level slider, streaming TTS backend, startup error screen; integrations — planned; updated 2026-12-24: profile-form descriptor guard, snapshot keyring availability, delete clears keyring, removed legacy barge-in event fields, hands-free barge-in copy with echo cancellation and noise suppression controls)
+Status: actual (MVP implemented: text chat with sound tags hidden in assistant bubbles only, settings with auto-save in a tabbed layout — Model / Audio / Voice / Engine profiles, engine profiles with write-only secrets, context-window row and `maxTokens` limit, audio device selects + microphone level meter + output volume, arbiter/retort prompts in a collapsed advanced section, voice controls, noise suppression toggle + 0–40 dB level slider, streaming TTS backend, startup error screen; integrations — planned; updated 2026-12-24: tabbed settings IA with `max-w-4xl` and sticky footer, context-window row, Audio tab with devices/meter/output volume, advanced prompts `Collapsible`, sound tags hidden in chat display only)
 Date: 2026-12-24
 
 This document describes the intended UI/UX of Lily: what is implemented in the MVP (text chat,
@@ -55,18 +55,29 @@ the items listed in §8–§9 remain planned/future.
 - **Entry flow**: `main.tsx` awaits `initBackend()` before rendering `App`; if backend selection
   fails (for example a production build without generated Wails bindings), it renders the startup
   error screen `Lily cannot start` with the error text instead of the app. On mount `App` loads
-  conversations and voice status (`loadStatus()`); `useReplyEvents()` and `useVoiceEvents()`
-  subscribe to stream and voice events at `App` level so generation is not lost when opening
+  conversations, voice status and the profiles snapshot (`loadConversations()`, `loadStatus()`,
+  `useProfilesStore.load()`); `useReplyEvents()` and `useVoiceEvents()` subscribe to stream and
+  voice events (incl. `voice.micLevel`) at `App` level so generation is not lost when opening
   settings; voice settings/status are synced on startup.
+- **Chat display and sound tags**: assistant message bubbles render stored text through the pure
+  display filter in `features/chat/soundTags.ts` — TTS sound tags from the engine capabilities
+  (`ProfilesSnapshot.engines[].capabilities.soundTags` for `type === "tts"` engines; union, so no
+  hardcoded tag list) are hidden in the chat view only. Stored text, `history`, `reply.*` payloads
+  and TTS input stay verbatim; hiding is case-insensitive and unconditional (it does not depend
+  on the active TTS profile); while streaming, a trailing `[fragment` that is a prefix of a known
+  tag is hidden so a split tag never flashes; ASCII spaces/tabs left behind collapse and trim,
+  newlines are untouched; if a finished message would become empty after hiding, the raw text is
+  shown instead (§3). `App` loads profiles at startup so the tag list is available to existing
+  bubbles.
 
 **Implemented (MVP):**
 
 | Area | Status | Notes |
 |---|---|---|
-| Chat | implemented | messages, composer with mic button, cancel, error banner, voice state indicator; `reply.*` and `conversation.created` events plus voice events — §3, §8 |
-| Settings | implemented | default LLM model card + voice and speech card + engine profiles card (LLM/STT/TTS/decision, schema-driven params, write-only keys); auto-save debounce (no Save button) for settings, immediate save for profiles — §4 |
+| Chat | implemented | messages, composer with mic button, cancel, error banner, voice state indicator, sound tags hidden in assistant bubbles; `reply.*` and `conversation.created` events plus voice events incl. `voice.micLevel` — §3, §8 |
+| Settings | implemented | tabbed screen (Model / Audio / Voice / Engine profiles), default LLM model card with context-window row, audio devices + mic meter + output volume, speech and interaction cards, collapsed advanced prompts, engine profiles card; auto-save debounce (no Save button) for settings, immediate save for profiles — §4 |
 | App tools | implemented | `conversation.created {conversationId, title}` from `create_conversation` refreshes the list and selects the new conversation — §9 |
-| Voice controls (chat) | implemented | mic button, state indicator, barge-in indicator, volume, `EnableMic(conversationID)`/`DisableMic()` — §8 |
+| Voice controls (chat) | implemented | mic button, state indicator, barge-in indicator; `EnableMic(conversationID)`/`DisableMic()`; device selection, mic level and volume live in Settings → Audio — §8 |
 | Startup error screen | implemented | `Lily cannot start` with the backend-init error text when `initBackend()` fails (e.g. production without bindings) — §2, §6 |
 
 **Planned (not built yet):**
@@ -91,7 +102,18 @@ the items listed in §8–§9 remain planned/future.
 - **Message bubbles** (`MessageBubble.tsx`): caption "You" / "Lily" above the bubble; user bubbles
   right-aligned in `primary`, assistant left-aligned in `muted`; `max-w-[85%]`, `rounded-2xl` with
   one small corner, `whitespace-pre-wrap break-words`.
-  - `pending`/`streaming`, empty content → three typing dots (`aria-label="Typing"`, 1.2 s
+  - **Assistant sound tags**: only assistant messages pass their text through `hideSoundTags`
+    (`features/chat/soundTags.ts`, `useMemo`): known TTS tags (the union of
+    `capabilities.soundTags` of `type === "tts"` engines in the profiles snapshot; empty when
+    profiles are not loaded or no engine declares tags, so nothing is hidden) are matched
+    literally and case-insensitively, longest first; the removed span leaves ASCII spaces/tabs
+    collapsed to one space and leading spaces/tabs trimmed, trailing spaces/tabs trimmed only
+    when the removed tag was at the end; newlines are never touched. While `status ===
+    "streaming"`, a trailing `[fragment` that is a prefix of a known tag is hidden too. Empty
+    state and typing dots are computed from the display text; a non-streaming message whose
+    filtered text is blank while the raw text is not falls back to the raw text. Stored content,
+    history and TTS input are unchanged; the filter is render-only and never mutates the store.
+  - `pending`/`streaming`, empty display content → three typing dots (`aria-label="Typing"`, 1.2 s
     `pulse-dot`, 0.2 s stagger); with content → dots appended inline after the text.
   - `failed` → destructive border/tint + inline caption "Generation failed — please try again."; the
     concrete error is in the banner.
@@ -130,66 +152,125 @@ the items listed in §8–§9 remain planned/future.
   conversation (`handleConversationCreated`), in text and voice turns; the origin reply keeps
   streaming in its conversation.
 - **Voice events**: `useVoiceEvents()` subscribes to `voice.state`, `voice.transcript`,
-  `voice.interruption` at `App` level (§8).
+  `voice.interruption` and `voice.micLevel` at `App` level (§8).
 
 ## 4. Settings screen (implemented)
 
-Scrollable centered column (`max-w-2xl`), header "Settings", subtitle "Changes are saved
-automatically and apply to the next message or voice turn.". Three cards: "Default model"
-(description "LLM profile, system prompt and default generation parameters."), "Voice and
-speech" (see below) and "Engine profiles" (last, see "Engine profiles card" below). Settings
-edits are auto-saved 300 ms after the last change (no Save button); profile create/edit/delete
-and secret set/clear are immediate calls and show their own inline statuses.
+Layout: a full-height flex column — a scrollable area with a centered column (`max-w-4xl`, 896 px)
+and a sticky status footer pinned below it on every tab. Header: "Settings", subtitle "Changes
+are saved automatically and apply to the next message or voice turn.". Below the header a
+`Tabs` bar (`TabsList`): **Model**, **Audio**, **Voice**, **Engine profiles** (default tab
+`model`). The Model and Voice triggers show a small destructive dot (`TabErrorDot`, sr-only
+"(has validation errors)") while their fields are invalid. Settings edits are auto-saved 300 ms
+after the last change (no Save button); profile create/edit/delete and secret set/clear are
+immediate calls and show their own inline statuses. The Engine profiles tab keeps its content
+mounted (`TabsContent forceMount`, `hidden` when inactive) so in-progress profile forms and
+secret inputs survive switching tabs.
+
+- **Footer** (sticky below the scroll area, `role="status" aria-live="polite"`): status left;
+  outline "Retry" button on the right when an error is shown and no save is in progress.
+  Priority: saving/pending → spinner + "Saving…"; error → destructive truncated clickable text
+  (click dismisses, full text in `title`); any invalid field → "Fix invalid fields to save";
+  saved → check icon + "Saved"; else empty. Edits are debounced 300 ms
+  (`SETTINGS_SAVE_DEBOUNCE_MS`), saved in serialized batches (latest value wins), and flushed when
+  leaving the screen or on `beforeunload`. Invalid values are not sent; the form re-syncs from
+  re-read `GetSettings()` after saves without overwriting values edited meanwhile.
+- **Screen states**: first load → centered spinner "Loading settings…"; load failure with no data
+  → error text (or "Could not load settings.") + outline "Retry".
+
+### Model tab (implemented)
+
+Card "Default model", description "LLM profile, system prompt and default generation parameters.".
 
 - **LLM profile**: `Select` ("LLM profile", placeholder "Select a profile"); options show
-  `profile.model || profile.id` with endpoint as muted suffix. The profile list comes from
-  `ProfilesService.GetProfiles()`; empty list → hint "No profiles configured — add one in Engine
-  profiles below.".
+  `profile.model || profile.id` with endpoint as muted suffix. The profile list comes from the
+  profiles snapshot (`ProfilesService.GetProfiles()`); empty list → "No profiles configured — "
+  followed by an inline link button "open Engine profiles".
+- **Context window** (read-only row): a bordered muted box with label "Context window" and hint
+  "Set on the LLM profile (context_window); conversation history is trimmed to fit."; on the right
+  the value `${window} tokens` or, when the selected LLM profile has no positive
+  `params.context_window`, "Not set — conversation history is not trimmed", plus a link button
+  "Open Engine profiles". It reads `params.context_window` from the selected profile in the
+  profiles snapshot (not from engine capabilities) and switches to the Engine profiles tab.
 - **System prompt**: `Textarea` (4 rows), placeholder "Define how Lily should behave…".
-- **Generation params**: fieldset "Generation parameters" with note "Leave a field empty to keep the
-  parameter unset (null) and use the backend default; 0 is an explicit value.". Values are edited as
-  strings in a 2-column grid (`sm:grid-cols-2`); empty field → `null` in the update request, `0` is
-  sent explicitly. `GetSettings` returns materialized defaults, so fields show numbers on load; only
-  `seed` is nullable (`""` when null).
+- **Generation params**: fieldset "Generation parameters" with note "Leave a field empty to keep
+  the parameter unset (null) and use the backend default; 0 is an explicit value.". Values are
+  edited as strings in a 2-column grid (`sm:grid-cols-2`); empty field → `null` in the update
+  request, `0` is sent explicitly. `GetSettings` returns materialized defaults, so fields show
+  numbers on load; only `seed` is nullable (`""` when null).
 
 | Field | Rule | Hint / key error |
 |---|---|---|
 | Temperature | 0…2 | "0 — precise, 2 — creative" |
 | Top P | (0…1] | "Probability mass of tokens"; "Value must be greater than 0" |
 | Top K | integer ≥ 0 | "0 — no limit" |
-| Max tokens | integer ≥ 1 | "Reply length limit" |
+| Max tokens | integer ≥ 1; with a context window also `≤ floor(window / 4)` | "Reply length limit"; "At most N (a quarter of the W-token context window)" |
 | Presence penalty | −2…2 | "Penalty for topics already mentioned" |
 | Frequency penalty | −2…2 | "Penalty for frequent repetitions" |
 | Seed | integer | "Reproducible replies" |
 | Stop sequences | comma-separated, ≤ 4 | placeholder "For example: STOP, END"; hint "Stops generation on substrings, comma-separated (up to 4)." |
 
 Validation runs live before sending: "Enter a number", "Whole number required", "Number is too
-large" (safe-integer limit), "Minimum N", "Maximum N", "At most 4 sequences". Invalid fields get
-`aria-invalid` and replace their hint with the error via `aria-describedby`.
+large" (safe-integer limit), "Minimum N", "Maximum N", "At most 4 sequences", and the context
+window limit (using the backend's materialized default `2048` when Max tokens is empty). Invalid
+fields get `aria-invalid` and replace their hint with the error via `aria-describedby`; the footer
+shows "Fix invalid fields to save" and the Model tab shows an error dot.
 
-- **Footer** (`role="status" aria-live="polite"`): status left; outline "Retry" button on the
-  right when an error is shown and no save is in progress. Priority: saving/pending → spinner +
-  "Saving…"; error → destructive truncated clickable text (click dismisses, full text in
-  `title`); invalid fields → "Fix invalid fields to save"; saved → check icon + "Saved"; else
-  empty. Edits are debounced 300 ms (`SETTINGS_SAVE_DEBOUNCE_MS`), saved in serialized batches
-  (latest value wins), and flushed when leaving the screen or on `beforeunload`. Invalid values
-  are not sent; the form re-syncs from re-read `GetSettings()` after saves without overwriting
-  values edited meanwhile.
-- **Screen states**: first load → centered spinner "Loading settings…"; load failure with no data →
-  error text (or "Could not load settings.") + outline "Retry".
+### Audio tab (implemented)
 
-### Voice and speech card (implemented)
+Single card `AudioSettingsSection`: title "Audio devices", description "Microphone and speaker
+selection, input level test and output volume.". When voice status is loaded and not usable
+(`available=false`, or the device probe reports `available=false`), a muted line reads "Voice is
+unavailable in this build; audio devices cannot be listed.", the selectors and the meter are
+disabled, and the meter hint reads "Microphone test is unavailable.".
 
-Second card, title "Voice and speech", description "Speech recognition, speech synthesis and
-playback. Changes apply to the next voice turn; volume applies to playback immediately.". Fields:
+- **Microphone (input)** and **Speaker (output)**: two `Select`s side by side (`sm:grid-cols-2`).
+  The first item is "System default" (value `""`); device options are the device name, with
+  " (default)" appended for the default device. A saved ID that is not in the list adds a
+  synthetic option "Unavailable device — select another" (or "Loading devices…" before the first
+  load settles) so the saved value stays visible and selectable to another device. Hints:
+  "Applies the next time you turn the microphone on." (input) and "Applies to the next voice
+  reply." (output). Device-list errors show the error text + "Retry". Changing a selector queues
+  the debounced settings save (`selectAudioInputDevice`/`selectAudioOutputDevice`).
+- **Microphone level**: label "Microphone level" and a horizontal meter
+  (`role="meter"`, `aria-labelledby`, `aria-valuemin=0`, `aria-valuemax=100`,
+  `aria-valuenow=<rounded level × 100>`), filled by `voice.micLevel` (`voiceStore.micLevel`,
+  0..1) with a 100 ms width transition. The hint below reads "Microphone is picking up sound."
+  when the rounded level is above 3%, otherwise "Speak to test the microphone." (or "Microphone
+  test is unavailable." when audio is unusable). A monitor/start error replaces the hint with a
+  destructive `role="alert"` line and a "Retry" button that starts the monitor again; the meter is
+  dimmed while an error is shown.
+- **Output volume** (separated by a border): label "Output volume" with the numeric `N%` value;
+  `Slider` 0–100% mapped to `playbackVolume` 0..1, step 1. It calls `VoiceService.SetVolume`
+  immediately (live playback) while persistence goes through the debounced settings save; hint
+  "Applies to playback immediately and is saved automatically." (or "Live playback is unavailable
+  in this build; the value is still saved." when `available=false`).
+- **Monitor lifecycle**: on mount the tab loads `GetAudioDevices()`; once loaded and audio is
+  usable it calls `StartMicMonitor(currentInputDevice)`. Changing the input device or pressing
+  Retry starts the monitor again (start supersedes the previous monitor in Go; no stop→start
+  race). Leaving the tab (unmount) or audio becoming unusable calls `StopMicMonitor()`.
+- **Device list source**: `VoiceService.GetAudioDevices()` → `{available, inputs, outputs}` with
+  `{id, name, isDefault}` items; `wailsBackend` normalizes missing fields and returns
+  `{available: false, inputs: [], outputs: []}` without voice bindings.
 
-- **STT profile** and **TTS profile** selects: options come from `ProfilesService` (`type: "stt"` /
-  `"tts"`), show `model || id` with endpoint as muted suffix; the first item is "None (not
-  selected)" mapping to an empty id; empty lists show "No profiles configured — add one in Engine
-  profiles below.".
+### Voice tab (implemented)
+
+Two cards:
+
+**Speech** — description "Speech recognition and speech synthesis. Changes apply to the next
+voice turn.". Fields:
+
+- **STT profile** and **TTS profile** selects side by side (`sm:grid-cols-2`): options come from
+  the profiles snapshot (`type: "stt"` / `"tts"`), show `model || id` with endpoint as muted
+  suffix; the first item is "None (not selected)" mapping to an empty id; empty lists show "No
+  profiles configured — open Engine profiles" with the tab link.
 - **TTS voice**: free-text input `ttsVoice` (placeholder "Engine default", max 100 characters,
   validation "At most 100 characters"; hint "Free-text voice name for the TTS provider; leave
   empty to use the engine or profile default."). No voice list from the provider yet.
+
+**Interaction** — description "Voice barge-in, noise suppression and the interruption decision
+model.". Fields:
+
 - **Voice barge-in (hands-free)**: `Switch` `bargeIn` (default off until the manual hardware
   smoke gate), hint "Lets you interrupt Lily while she is speaking — works with speakers or
   headphones. Lily cancels her own voice from the microphone; turn off for half-duplex if she
@@ -207,29 +288,33 @@ playback. Changes apply to the next voice turn; volume applies to playback immed
 - **Decision model (interruption arbiter)**: `Select` over **decision** profiles only
   (`type: "decision"`); first item "None (no arbiter; yield immediately)". Helper text: "Optional
   decision model that picks yield, continue or retort when you speak during playback; retort
-  replies are written by the main LLM with the retort prompt below. Empty = Lily yields
-  immediately. Used when voice barge-in is on.".
-- **Built-in decision prompt**: read-only `<pre>` (max height, scrollable, monospace) showing
-  `arbiterDefaultPrompt` from `GetSettings()` (fallback text if absent).
-- **Custom decision prompt (replaces built-in)**: `Textarea` `arbiterSystemPrompt` (placeholder
-  "Leave empty to use the built-in prompt shown above", max 8000 characters, validation "At most
-  8000 characters"), "Reset to default" button (disabled when empty) setting it to `""`; hint
-  "Outcome choices yield / continue / retort stay fixed; custom text replaces the built-in prompt.
-  Only used when a decision model is selected.".
-- **Built-in retort prompt**: read-only `<pre>` showing `arbiterRetortDefaultPrompt`.
-- **Custom retort prompt (appended to the main LLM system prompt for retort replies)**:
-  `Textarea` `arbiterRetortPrompt` (same length rule/placeholder), "Reset to default"; hint "Used
-  only for retort replies; yield replies use no instruction and continue replies are queued. The
-  prompt is transient and is not stored in the conversation.".
-- **Playback volume**: `Slider` 0–100% mapped to `playbackVolume` 0..1, with a numeric `N%`
-  label; it calls `VoiceService.SetVolume` immediately (live playback) while persistence goes
-  through the debounced settings save; hint "Applies to playback immediately and is saved
-  automatically." (or "Live playback is unavailable in this build; the value is still saved."
-  when the voice status settled with `available=false`).
+  replies are written by the main LLM with the retort prompt under “Decision and retort prompts
+  (advanced)”. Empty = Lily yields immediately. Used when voice barge-in is on.". Empty list →
+  the same "open Engine profiles" link hint.
+- **Decision and retort prompts (advanced)**: a `Collapsible` (collapsed by default) whose
+  trigger is an outline full-width button with "Decision and retort prompts (advanced)" and a
+  chevron. Expanded content:
+  - **Built-in decision prompt**: read-only `<pre>` (scrollable, monospace) showing
+    `arbiterDefaultPrompt` from `GetSettings()` (fallback "Built-in prompt is provided by the
+    backend.").
+  - **Custom decision prompt (replaces built-in)**: `Textarea` `arbiterSystemPrompt` (placeholder
+    "Leave empty to use the built-in prompt shown above", max 8000 characters, validation "At
+    most 8000 characters"), "Reset to default" button (disabled when empty) setting it to `""`;
+    hint "Outcome choices yield / continue / retort stay fixed; custom text replaces the built-in
+    prompt. Only used when a decision model is selected.".
+  - **Built-in retort prompt**: read-only `<pre>` showing `arbiterRetortDefaultPrompt` (fallback
+    "Built-in retort prompt is provided by the backend.").
+  - **Custom retort prompt (appended to the main LLM system prompt for retort replies)**:
+    `Textarea` `arbiterRetortPrompt` (same length rule/placeholder), "Reset to default"; hint
+    "Used only for retort replies; yield replies use no instruction and continue replies are
+    queued. The prompt is transient and is not stored in the conversation.".
+
+Invalid fields on the Voice tab make the Voice trigger show an error dot and the footer show
+"Fix invalid fields to save".
 
 ### Engine profiles card (implemented)
 
-Third card, title "Engine profiles", description "Configure LLM, STT, TTS and decision engines
+Fourth tab, still titled "Engine profiles", description "Configure LLM, STT, TTS and decision engines
 and their API keys. Profiles and keys apply to the next message or voice turn.", with an "Add
 profile" button in the header. Content:
 
@@ -292,6 +377,7 @@ profile" button in the header. Content:
 | Chat | sending | composer + send button disabled |
 | Chat | streaming / cancelling | header indicator + "Stop" / "Stopping…"; composer disabled; typing dots |
 | Chat | message `failed` / `cancelled` | inline caption + tint; banner for `failed` |
+| Chat | assistant message with sound tags | known TTS tags are hidden in the bubble only (case-insensitive; streaming partial tag hidden; spaces/tabs cleaned, newlines untouched); empty finished message falls back to raw text; typing dots/emptiness use display text |
 | Chat / voice | mic off and idle (voice available) | `VoiceIndicator` hidden; `MicButton` outline |
 | Chat / voice | mic on, listening/capturing/transcribing | `MicButton` active (`aria-pressed`, primary ring); indicator shows the state label and "Mic on"/"Mic off" from `voice.state` |
 | Chat / voice | thinking / speaking (mic off) | indicator keeps showing the reply; mic off never cancels it; playback continues |
@@ -299,10 +385,16 @@ profile" button in the header. Content:
 | Chat / voice | voice unavailable (unsupported `!cgo` compilation; builds are CGO-only; server mode planned) | mic button disabled with title "Voice is unavailable in this build"; status failure → alert + "Retry" |
 | Chat / voice | voice error | dismissible error line in the indicator, `role="alert"`; state returns from Go |
 | Settings | loading (no data) / load error | "Loading settings…" / error text + "Retry" |
-| Settings | no LLM/STT/TTS/decision profiles | hint under the select ("No profiles configured — add one in Engine profiles below.") |
-| Settings | editing (debounce 300 ms) / saving / saved | pending auto-save (no Save button) / spinner + "Saving…" / check + "Saved" |
-| Settings | invalid field | inline error, `aria-invalid`, "Fix invalid fields to save"; value not auto-saved (arbiter prompts: "At most 8000 characters") |
+| Settings | no LLM/STT/TTS/decision profiles | hint under the select: "No profiles configured — open Engine profiles" (inline tab link) |
+| Settings | context window row | `${window} tokens` or "Not set — conversation history is not trimmed"; action "Open Engine profiles" switches to the Engine profiles tab |
+| Settings | editing (debounce 300 ms) / saving / saved | pending auto-save (no Save button) / spinner + "Saving…" / check + "Saved"; sticky footer visible on every tab |
+| Settings | invalid field | inline error, `aria-invalid`, footer "Fix invalid fields to save"; error dot on the Model/Voice tab trigger; value not auto-saved (arbiter prompts: "At most 8000 characters"; Max tokens: "At most N (a quarter of the W-token context window)") |
 | Settings | save error | destructive footer text, "Retry" button; next edit retries together with the failed batch |
+| Settings / Audio | devices loading / loaded / list error | selectors disabled until loaded; list error text + "Retry"; loaded empty lists still show "System default" |
+| Settings / Audio | saved device ID not in the list | synthetic selected option "Unavailable device — select another" (or "Loading devices…" before the first load settles) |
+| Settings / Audio | audio unavailable | muted note "Voice is unavailable in this build; audio devices cannot be listed.", selectors and meter disabled, meter hint "Microphone test is unavailable.", volume hint "Live playback is unavailable in this build; the value is still saved." |
+| Settings / Audio | mic monitor running | meter `role="meter"` 0..100% follows `voice.micLevel`; hint "Microphone is picking up sound." (>3%) or "Speak to test the microphone." |
+| Settings / Audio | mic monitor error (start or event) | alert line in the Audio card + "Retry" (starts the monitor again); meter dimmed; leaving the tab/unmount stops the monitor |
 | Settings / profiles | loading / load error | "Loading profiles…" / error + "Retry" |
 | Settings / profiles | creating/editing a profile | inline form with schema params, required/min/max validation, bool Switch default false, enum "Default (<value>)"/"Not set", key name in create mode too, "Create profile"/"Save profile", inline backend error, "Profile saved." |
 | Settings / profiles | engine descriptor missing | inline error; existing params preserved; Save/Create disabled |
@@ -321,7 +413,10 @@ profile" button in the header. Content:
   save failure goes to the footer status; field validation is inline under the field. Voice errors
   (failed mic enable, session errors from `voice.state.error`, status load failure) live in
   `voiceStore.error`: a dismissible line in the `VoiceIndicator` (or the mic button title when
-  voice is unavailable, and an alert with "Retry" when the status request failed). A backend
+  voice is unavailable, and an alert with "Retry" when the status request failed). Audio-tab
+  errors are local to the tab: device-list errors show inline with "Retry"; microphone-monitor
+  errors live in `voiceStore.monitorError` and render as a `role="alert"` line in the Audio card
+  with a "Retry" button that starts the monitor again. A backend
   initialization failure happens before React mounts and replaces the app with the `Lily cannot
   start` screen (heading + error text, e.g. the `wails3 generate bindings` hint). No toasts, no
   modal error dialogs.
@@ -356,17 +451,22 @@ profile" button in the header. Content:
   have `aria-label`; decorative icons `aria-hidden`; `role="log"` on the thread,
   `role="status" aria-live="polite"` on streaming, voice indicator and settings status,
   `role="alert"` on the error banner and voice errors; `aria-invalid`/`aria-describedby` on
-  params and `ttsVoice`; `aria-pressed` on the mic button; keyboard: Enter/Shift+Enter in composer,
-  native button/Select focus order, delete reachable via keyboard (shown on `focus-within`/
-  `focus-visible`). Contrast relies on OKLCH tokens; param labels use standard Latin names
+  params and `ttsVoice`; `aria-pressed` on the mic button; settings tabs are Radix `Tabs` triggers
+  with an sr-only "(has validation errors)" label next to the decorative error dot, the advanced
+  prompts use a `Collapsible` trigger button (chevron `aria-hidden`), the microphone meter is a
+  `role="meter"` with `aria-labelledby` and `aria-valuemin/max/now`, and the device selects are
+  labelled by their `Label htmlFor`; keyboard: Enter/Shift+Enter in composer,
+  native button/Select/Tabs/Collapsible focus order, delete reachable via keyboard (shown on
+  `focus-within`/`focus-visible`). Contrast relies on OKLCH tokens; param labels use standard Latin names
   (Temperature, Top P, …).
 
 ## 8. Voice UX (implemented)
 
 From [frontend.md](../standards/frontend.md), [audio-pipeline.md](../architecture/audio-pipeline.md),
-[ADR-0007](../decisions/0007-barge-in-arbiter.md) and [ADR-0013](../decisions/0013-echo-cancellation.md);
-reference is the OpenAI voice mode (decision 10). Implemented in `frontend/src/features/voice`
-(`MicButton`, `VoiceIndicator`, `useVoiceEvents`), `stores/voiceStore` and `App.tsx`:
+[ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0013](../decisions/0013-echo-cancellation.md),
+[ADR-0015](../decisions/0015-audio-devices-and-mic-monitor.md); reference is the OpenAI voice mode
+(decision 10). Implemented in `frontend/src/features/voice` (`MicButton`, `VoiceIndicator`,
+`useVoiceEvents`), `features/settings/AudioSettingsSection.tsx`, `stores/voiceStore` and `App.tsx`:
 
 - **Single activation point**: one microphone on/off button in the composer (`MicButton`,
   `VoiceService.EnableMic(conversationID)` / `DisableMic()`). `EnableMic` passes the ID of the
@@ -410,23 +510,37 @@ reference is the OpenAI voice mode (decision 10). Implemented in `frontend/src/f
   `emotion`/`style`/`retort` fields were removed from the event and DTO; a Go contract test pins
   the payload fields); the indicator shows "Barge-in: Lily stopped/continued/retorted" with the
   transcript in the title, and `arbitrating` is shown while the decision model runs.
-- **Volume and devices**: the playback volume slider and free-text TTS voice field live in the
-  Settings "Voice and speech" card (§4); volume applies to current playback immediately through
-  `VoiceService.SetVolume` and persists via the debounced save. Microphone/speaker selection
-  appears only if the backend exposes devices (future).
+- **Volume and devices** (Settings → Audio, §4): microphone and speaker `Select`s list the local
+  devices from `VoiceService.GetAudioDevices()` with "System default" first and " (default)" on
+  the default device; the selected input applies from the next time the mic is turned on, the
+  selected output from the next voice reply (a reply already playing is not interrupted). A saved
+  ID for an unplugged device stays visible as "Unavailable device — select another". The
+  microphone level meter follows `voice.micLevel` (normalized 0..1, ~10 Hz) while the Audio tab is
+  open; the monitor taps the active capture stream when the mic is on and otherwise opens its own
+  capture stream on the selected input. Output volume (`Slider` 0–100%) calls
+  `VoiceService.SetVolume` immediately for current playback and persists via the debounced save;
+  the free-text `ttsVoice` field stays on the Voice tab (Speech card).
+- **Mic monitor errors**: the monitor start and `voice.micLevel {level, error?}` errors surface in
+  the Audio card (`voiceStore.monitorError`) as an alert with "Retry"; a capture `Read` error on
+  the live mic turns the mic off and reports `microphone is unavailable: <cause>` in
+  `voice.state` (dismissible in the indicator like other voice errors).
 - **Errors**: missing active STT/TTS profile, provider failure, empty LLM reply (`ReplyFailed` from
   `thinking`), TTS/synthesis failure (`SpeakingFailed` from `speaking`) or a failed `EnableMic`
   call are reported by Go; the UI shows the message (dismissible line in the indicator or the mic
   button title for availability) and the session returns to `listening` (or `idle` if mic is off).
   Mic off never cancels the current reply.
-- **`!cgo` stub / server mode (planned)**: `GetVoiceStatus().available=false` and `EnableMic` returns an error (builds are CGO-only; server mode is planned and the final build tag/guard pending); the
-  local voice controls are hidden/disabled based on the backend status (`MicButton` disabled with
-  the unavailable title, `VoiceIndicator` hidden unless the status request failed — then an alert
-  with "Retry"), not a frontend build flag.
-- **Future**: wake-word, streaming STT, TTS voice picker when a provider exposes voices, device
-  selection. No extra voice screens: controls live in chat and settings. (Streaming TTS and
-  always-on linear echo cancellation are implemented in the backend with no off switch for AEC;
-  the noise suppression toggle and 0–40 dB level slider live in the voice settings card.)
+- **`!cgo` stub / server mode (planned)**: `GetVoiceStatus().available=false`, `GetAudioDevices()`
+  reports `available=false` with empty lists, `StartMicMonitor` returns an error and `EnableMic`
+  returns an error (builds are CGO-only; server mode is planned and the final build tag/guard
+  pending); the local voice controls are hidden/disabled based on the backend status (`MicButton`
+  disabled with the unavailable title, `VoiceIndicator` hidden unless the status request failed —
+  then an alert with "Retry"), not a frontend build flag; the Audio tab shows the unavailable note
+  and disables its selectors/meter.
+- **Future**: wake-word, streaming STT, TTS voice picker when a provider exposes voices. No extra
+  voice screens: controls live in chat and settings. (Streaming TTS and always-on linear echo
+  cancellation are implemented in the backend with no off switch for AEC; the noise suppression
+  toggle and 0–40 dB level slider live in the Voice tab, device selection/meter/volume in the
+  Audio tab.)
 
 ## 9. Future screens and extensions (planned, not implemented)
 
@@ -440,8 +554,9 @@ reference is the OpenAI voice mode (decision 10). Implemented in `frontend/src/f
   [vision.md](../features/vision.md); UI surface not designed yet.
 
 Implemented and therefore no longer in this list: voice controls in chat, settings voice additions
-and auto-save, `conversation.created` handling, the startup error screen, and the `voice.*`
-events/`VoiceService` (§2–§4, §6, §8).
+and auto-save, `conversation.created` handling, the startup error screen, the `voice.*`
+events/`VoiceService`, sound-tag hiding in chat bubbles, and the tabbed settings IA with the
+context-window row, audio devices, microphone meter and output volume (§2–§4, §6, §8).
 
 ## 10. Known limitations and UX backlog of the MVP
 
@@ -452,9 +567,9 @@ events/`VoiceService` (§2–§4, §6, §8).
   again", but the user retypes.
 - **No conversation rename** (domain has `Rename`, no service/UI); new conversations keep "New
   conversation" — no auto-title from the first message.
-- **No onboarding without an LLM profile**: settings only show a hint under the select and the
-  Engine profiles card is below on the same screen; sending fails with a backend error in the
-  banner; no dedicated setup wizard.
+- **No onboarding without an LLM profile**: settings only show a hint under the select ("open
+  Engine profiles") and the Engine profiles tab is one click away; sending fails with a backend
+  error in the banner; no dedicated setup wizard.
 - **Background stream is invisible**: switching to settings or another conversation drops the live
   view of a reply (no per-conversation marker); returning mid-stream picks it up on the next delta.
 - **Error banner only on the chat screen**: sidebar load/delete errors appear in the chat banner,
@@ -469,17 +584,43 @@ events/`VoiceService` (§2–§4, §6, §8).
   inline "Generation failed" caption.
 - **Mock mode**: with `VITE_BACKEND=mock` (or in the dev server when bindings are not generated)
   the app runs on a lazily imported in-memory mock with canned replies and demo triggers `/fail`,
-  `/slow`; data is not persisted and the UI does not indicate demo mode. The mock is absent from
+  `/slow`, `/new`, `/tags` (a reply with TTS sound tags, including a split tag); data is not
+  persisted and the UI does not indicate demo mode. The mock also fakes audio devices and a
+  simulated ~100 ms microphone monitor stream. The mock is absent from
   the production bundle: production without generated bindings shows `Lily cannot start` with the
   `wails3 generate bindings` hint instead of falling back to the mock.
-- **Settings cover the default LLM model, the voice and speech card (STT/TTS/arbiter selects,
-  arbiter prompts, free-text TTS voice, barge-in toggle, noise suppression toggle + 0–40 dB level
-  slider, playback volume; auto-save, no Save button) and the engine profiles card (LLM/STT/TTS/decision CRUD, schema-driven params, write-only
-  keys; profile deletion clears the derived keyring key; immediate save)** (§4). No microphone/speaker device selection and no TTS voice list from
-  the provider. There is no migration from the legacy `config.json` engine sections: profiles are
+- **Settings cover the tabbed Model / Audio / Voice / Engine profiles layout** (§4): default LLM
+  model (LLM profile, system prompt, sampling params, read-only context-window row, `maxTokens`
+  limit), Audio (device selects, microphone level meter, output volume), Voice (STT/TTS selects,
+  free-text TTS voice, barge-in toggle, noise suppression toggle + 0–40 dB level slider, decision
+  model, advanced arbiter/retort prompts in a collapsed section; auto-save, no Save button) and
+  Engine profiles (LLM/STT/TTS/decision CRUD, schema-driven params, write-only keys; profile
+  deletion clears the derived keyring key; immediate save). No TTS voice list from the provider.
+  There is no migration from the legacy `config.json` engine sections: profiles are
   created in the app (`profiles.json`); legacy keys are ignored. Settings/profile changes apply to
   the next message/turn (arbiter config to the next barge-in attempt); volume also applies
-  immediately to playback and `bargeIn` to the next frame/speech decision.
+  immediately to playback, `bargeIn` to the next frame/speech decision, input device to the next
+  `EnableMic` and output device to the next playback stream.
+- **Context-window limits (implemented)**: the "Context window" row is read-only and reflects the
+  selected LLM profile's `context_window` param; "Not set — conversation history is not trimmed"
+  appears only for profiles saved without the param (the profile form fills the schema default
+  `16384` and writes it back when the numeric field is cleared, so a new profile has a window
+  unless the user sets a value; the field help "leave empty for no trimming" does not yet match
+  that behavior). A declared window smaller than the system prompt new message fails the turn with
+  `ErrContextBudgetExhausted` before any model call; `maxTokens` above a quarter of the window is
+  blocked in the form with "At most N (a quarter of the W-token context window)".
+- **Sound tags (implemented)**: known TTS tags are hidden only in the chat display of assistant
+  messages; stored text, history, `reply.*` payloads and TTS input remain verbatim. Hiding does
+  not depend on the active TTS profile; if the profile snapshot is not loaded yet or declares no
+  tags, nothing is hidden. The display leaves arbitrary brackets (`[note]`, `[1]`, links) untouched
+  and never rewrites history.
+- **Audio devices and the microphone meter (implemented)**: device IDs are opaque strings from
+  the OS/backend and may change when hardware is re-enumerated; a saved ID for an unplugged device
+  stays selected as "Unavailable device — select another". Capture never falls back to another
+  microphone (the failure is shown); playback retries once with the system default when the
+  selected output device is invalid/unavailable. With the mic off the monitor opens the input
+  device itself for the duration of the Audio tab, so an OS microphone-in-use indicator may
+  appear; the meter is best-effort and not replayed after reconnect.
 - **Voice limitations (implemented, hands-free with AEC)**: linear echo cancellation is always on with
   the microphone in cgo builds, the noise suppression toggle + 0–40 dB ceiling adjust the
   preprocessor live (default on/15 preserves the tuned 15/40/15 behavior), but `bargeIn` stays default off until the manual hardware smoke
@@ -495,10 +636,10 @@ events/`VoiceService` (§2–§4, §6, §8).
   assistant reply written by the main LLM with the transient retort prompt.
 - **No arbiter profile by default**: `arbiterProfileId` is empty in default settings; without it
   any user speech during `speaking` immediately yields (no `continue`/`retort`). The arbiter is
-  optional: select a `decision` profile in Settings → Voice and speech (a decision profile is
+  optional: select a `decision` profile in Settings → Voice (a decision profile is
   created in Engine profiles; a local decision endpoint needs no API key); deleting the selected
   profile is blocked while it is in use. Built-in decision/retort prompts are visible read-only
-  and can be replaced by custom text or reset.
+  under "Decision and retort prompts (advanced)" and can be replaced by custom text or reset.
 - **Mic off semantics are implemented**: the mic button controls only transcription/sending
   speech; it does not stop Lily's current reply or playback, and the user can turn the mic back on
   while Lily is speaking (barge-in applies when `bargeIn` is enabled). Switching the active
@@ -522,11 +663,12 @@ events/`VoiceService` (§2–§4, §6, §8).
 ## Links
 
 - [frontend.md](../standards/frontend.md) — stack, structure, Wails contract, voice UX rules
-- [product-decisions.md](../product-decisions.md) — owner decisions (voice UX — items 10, 11, 12, 13; AEC — items 23, 24)
+- [product-decisions.md](../product-decisions.md) — owner decisions (voice UX — items 10, 11, 12, 13; AEC — items 23, 24; context budget, audio devices, settings IA, sound tags — items 25–28)
 - [audio-pipeline.md](../architecture/audio-pipeline.md) — voice states, half-duplex, cgo/VAD provisioning, barge-in/wake-word
 - [ADR-0005](../decisions/0005-cgo-audio-build.md) — cgo boundary, per-session VAD, provisioning, CI
 - [ADR-0006](../decisions/0006-app-tools.md), [ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md) — app tools, barge-in mechanics, playback/spool
 - [ADR-0009](../decisions/0009-profiles-and-secrets.md), [ADR-0010](../decisions/0010-decision-model-arbiter.md), [ADR-0011](../decisions/0011-streaming-tts.md), [ADR-0012](../decisions/0012-decision-context-budget.md) — engine profiles/keyring secrets, decision-model arbiter and outcome prompts, streaming TTS, decision context-window budget
+- [ADR-0014](../decisions/0014-llm-context-budget.md), [ADR-0015](../decisions/0015-audio-devices-and-mic-monitor.md) — LLM chat-history context budget, audio devices + microphone monitor
 - [overview.md](../architecture/overview.md) — runtime modes (desktop/server), MVP boundaries
 - [opencode.md](../integrations/opencode.md), [discord.md](../integrations/discord.md) — future integrations
 - [vision.md](../features/vision.md) — future vision feature

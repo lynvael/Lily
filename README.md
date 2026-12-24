@@ -4,10 +4,14 @@ Lily — an AI chat application: text and voice conversation with pluggable LLM,
 
 ## Status
 
-Architecture agreed 2026-12-23; the MVP is implemented: text chat, settings (auto-save, engine
-profiles with schema-driven parameters and derived per-profile secret names, OS-keyring secrets), and the voice pipeline (mic capture →
-Silero VAD → STT → LLM → TTS → playback, hands-free barge-in with vendored SpeexDSP echo cancellation and user-facing noise suppression toggle/level,
-optional decision-model arbiter and context-window budget, OpenAI-compatible and streaming `omnivoice` PCM TTS adapters). Server mode and OpenCode/Discord integrations are
+Architecture agreed 2026-12-23; the MVP is implemented: text chat (known TTS sound tags hidden in
+the chat display), tabbed settings (Model / Audio / Voice / Engine profiles, auto-save, engine
+profiles with schema-driven parameters and derived per-profile secret names, OS-keyring secrets,
+an LLM chat-history context-window budget), and the voice pipeline (mic capture →
+Silero VAD → STT → LLM → TTS → playback, microphone/speaker selection with a microphone level
+meter and output volume, hands-free barge-in with vendored SpeexDSP echo cancellation and
+user-facing noise suppression toggle/level, optional decision-model arbiter and context-window
+budget, OpenAI-compatible and streaming `omnivoice` PCM TTS adapters). Server mode and OpenCode/Discord integrations are
 planned. The build and CI contract is CGO-only (`CGO_ENABLED=1`).
 The repository contains code (`cmd/`, `internal/`, `adapters/`, `frontend/`), `docs/` (architecture, integrations, standards, ADRs, product decisions), `go.mod`, CI, `config.example.json` and tool configs.
 
