@@ -16,7 +16,7 @@ Alternatives: WebRTC VAD (simpler/no ONNX, but weaker quality and requires cgo g
 ## Consequences
 
 - Simpler: one self-contained adapter, fast CPU inference (<1 ms per frame according to Silero data), segmentation is tested with tables without the model.
-- More complex: platform ONNX Runtime libraries (Windows-first: `onnxruntime.dll`, MinGW; Linux later; macOS not a priority), cgo build, the need for version matching `onnxruntime_go` ↔ ONNX Runtime 1.31.1; a `!cgo` compilation (cross-platform compilation/unit tests only; not a supported build contract) would remain without local VAD, and the project build/CI contract is CGO-only (voice input from a local microphone is not in the MVP in headless). The model's outputs (`output`/`stateN`) are verified against the ONNX file metadata ([ADR-0005](0005-cgo-audio-build.md)).
+- More complex: platform ONNX Runtime libraries (Windows-first: `onnxruntime.dll`, MinGW; Linux later; macOS not a priority), cgo build, the need for version matching `onnxruntime_go` ↔ ONNX Runtime 1.31.1; a `!cgo` compilation (cross-platform compilation/unit tests only; not a supported build contract) would remain without local VAD, and the project build/CI contract is CGO-only (voice input from a local microphone is not in the MVP in headless; server/headless mode was later dropped from scope on 2026-12-24). The model's outputs (`output`/`stateN`) are verified against the ONNX file metadata ([ADR-0005](0005-cgo-audio-build.md)).
 - Accuracy depends on threshold calibration; default values are taken from the Silero reference and moved to the segmenter config.
 
 See [ports.md](../architecture/ports.md), [libraries.md](../standards/libraries.md), [testing.md](../standards/testing.md), [product-decisions.md](../product-decisions.md).

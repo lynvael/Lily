@@ -5,7 +5,7 @@ Date: 2026-12-23
 
 ## Status and goal
 
-The feature is fixed for the future: it is not in the MVP, implementation and dependency selection do not start. The goal is to give the primary text-to-text model understanding of the screen and webcam: a separate vision-language model (VLLM) receives a frame and returns text for the primary LLM's context. VLLM is needed only for a text-only model; if the primary model is itself vision-capable, an external "viewer" is not needed (future setting, outside this feature). Target OS: Windows desktop → Linux desktop; capture only in desktop mode (server/headless does not register sources and returns "unavailable"). See [overview.md](../architecture/overview.md); the VLLM decision — [product-decisions.md](../product-decisions.md) (item 1).
+The feature is fixed for the future: it is not in the MVP, implementation and dependency selection do not start. The goal is to give the primary text-to-text model understanding of the screen and webcam: a separate vision-language model (VLLM) receives a frame and returns text for the primary LLM's context. VLLM is needed only for a text-only model; if the primary model is itself vision-capable, an external "viewer" is not needed (future setting, outside this feature). Target OS: Windows desktop → Linux desktop; capture only in the desktop app (server/headless mode is out of scope — dropped 2026-12-24). See [overview.md](../architecture/overview.md); the VLLM decision — [product-decisions.md](../product-decisions.md) (item 1).
 
 ## Boundaries
 
@@ -70,7 +70,7 @@ type ContextNote struct{ Source, Text string } // Source: "vision:screen" | "vis
 - Frames are not written to disk (in memory until the reply, then freed), temporary files are prohibited by default. Logs — metadata only (source, dimensions, bytes, duration, status), without bytes/base64/description text. Secrets — only via the derived `Profile.SecretRef()`/`SecretResolver` (same `LILY_<TYPE>_<ID>` convention).
 - Limits: rate, frame size and bytes, timeout, no more than one frame in flight; context cancellation frees resources.
 - Window masking/exclusion (passwords, banks), pause on screen lock, blurring — future; for now risk reduction is conscious start, preview/confirmation and no storage.
-- Capture only in the desktop build; a planned server/headless build would not register sources (there is no remote capture).
+- Capture only in the desktop build; server/headless mode is out of scope, so there is no headless capture path.
 
 ## Errors and degradation
 
@@ -90,7 +90,7 @@ type ContextNote struct{ Source, Text string } // Source: "vision:screen" | "vis
 - Webcam: Media Foundation/DirectShow or a library; Windows permissions, device selection, access revocation.
 - Encoding: `image/jpeg` stdlib (WebP — a separate dependency, do not add without need); `internal/vision/frame` (pure Go) for downscale/encode and tests.
 - VLLM endpoint: OpenAI-compatible `/v1/chat/completions` with `image_url` (data URL), base64, context/output limits, latency; clarify the VLLM format with the owner. See [engines.md](../architecture/engines.md).
-- CGO/build: capture — desktop-only, build tags; do not break a future server build; dependencies and versions — only after a prototype and a separate decision; we do not add anything to [libraries.md](../standards/libraries.md) yet.
+- CGO/build: capture — desktop-only, build tags; server/headless mode is out of scope, so no server build compatibility is required; dependencies and versions — only after a prototype and a separate decision; we do not add anything to [libraries.md](../standards/libraries.md) yet.
 
 ## MVP vs future
 

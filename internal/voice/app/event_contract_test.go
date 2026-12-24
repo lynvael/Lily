@@ -125,6 +125,21 @@ func TestVoiceEventPayloadFieldsMatchUIPayloads(t *testing.T) {
 	}
 }
 
+// TestVoiceMicLevelEventMatchesUI covers the ephemeral voice.micLevel event
+// separately: it bypasses the event buffer and spool codec, so it is not part
+// of the spooled event tables.
+func TestVoiceMicLevelEventMatchesUI(t *testing.T) {
+	consts, structs := parseUIDTO(t)
+
+	uiKind, ok := consts["EventVoiceMicLevel"]
+	require.True(t, ok, "ui const EventVoiceMicLevel not found")
+	require.Equal(t, "voice.micLevel", uiKind)
+
+	uiFields, ok := structs["VoiceMicLevelPayload"]
+	require.True(t, ok, "ui struct VoiceMicLevelPayload not found")
+	require.Equal(t, uiFields, jsonFieldsOf(reflect.TypeOf(VoiceMicLevelEvent{})))
+}
+
 func parseUIDTO(t *testing.T) (map[string]string, map[string][]string) {
 	t.Helper()
 	fset := token.NewFileSet()

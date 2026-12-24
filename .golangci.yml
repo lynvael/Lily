@@ -117,6 +117,32 @@ linters:
               desc: "adapters must not import ui (contexts.md rules 8, 9)"
             - pkg: github.com/lynvael/Lily/internal/bootstrap
               desc: "only bootstrap wires adapters; adapters must not import bootstrap (contexts.md rule 8)"
+            - pkg: github.com/lynvael/Lily/internal/conversation/app
+              desc: "adapters are bound to consumer ports/domain, not conversation/app (contexts.md rules 2, 4)"
+            - pkg: github.com/lynvael/Lily/internal/settings/app
+              desc: "adapters are bound to consumer ports/domain, not settings/app (contexts.md rules 2, 4)"
+            - pkg: github.com/lynvael/Lily/internal/voice/app
+              desc: "adapters are bound to consumer ports/domain, not voice/app (contexts.md rules 2, 3)"
+        audio-purity:
+          files:
+            - "**/internal/audio/**"
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/conversation
+              desc: "internal/audio is a shared pure package; it must not import contexts (contexts.md rules 2, 6)"
+            - pkg: github.com/lynvael/Lily/internal/voice
+              desc: "internal/audio is a shared pure package; it must not import contexts (contexts.md rules 2, 6)"
+            - pkg: github.com/lynvael/Lily/internal/settings
+              desc: "internal/audio is a shared pure package; it must not import contexts (contexts.md rules 2, 6)"
+            - pkg: github.com/lynvael/Lily/internal/engines
+              desc: "internal/audio is a shared pure package; it must not import engines (contexts.md rules 2, 7)"
+            - pkg: github.com/lynvael/Lily/internal/platform
+              desc: "internal/audio is a shared pure package; it must not import platform (contexts.md rules 2, 7)"
+            - pkg: github.com/lynvael/Lily/internal/ui
+              desc: "internal/audio is a shared pure package; it must not import ui (contexts.md rule 9)"
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "internal/audio is a shared pure package; it must not import bootstrap (contexts.md rule 8)"
+            - pkg: github.com/lynvael/Lily/adapters
+              desc: "internal/audio is a shared pure package; it must not import adapters (contexts.md rule 2)"
         engines-purity:
           files:
             - "**/internal/engines/**"
@@ -159,6 +185,12 @@ linters:
     # vendored scaffold, not application code; keep them out of lint.
     paths:
       - ^build/
+    rules:
+      # The test-only contract assertion lives in internal/audio so the testing
+      # docs point at it; it does not add a production package dependency.
+      - path: internal/audio/reference_contract_test\.go
+        linters:
+          - depguard
 
 formatters:
   enable:

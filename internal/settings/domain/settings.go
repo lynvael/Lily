@@ -15,13 +15,21 @@ import (
 )
 
 const (
-	maxTTSVoiceLength     = 100
-	maxArbiterPromptChars = 8000
-	maxAudioDeviceLength  = 256
-	defaultVolume         = 1.0
-	defaultNoiseSuppDb    = 15
-	minNoiseSuppDb        = 0
-	maxNoiseSuppDb        = 40
+	// MaxTTSVoiceLength bounds the free-form TTS voice name in runes.
+	MaxTTSVoiceLength = 100
+	// MaxArbiterPromptChars bounds each arbiter prompt in runes.
+	MaxArbiterPromptChars = 8000
+	// MaxAudioDeviceLength bounds an opaque audio device ID in runes.
+	MaxAudioDeviceLength = 256
+	// DefaultPlaybackVolume is the default playback volume in [0,1].
+	DefaultPlaybackVolume = 1.0
+	// DefaultNoiseSuppression is the default noise suppression toggle.
+	DefaultNoiseSuppression = true
+	// DefaultNoiseSuppressionDb is the default noise suppression ceiling in dB.
+	DefaultNoiseSuppressionDb = 15
+	// MinNoiseSuppressionDb and MaxNoiseSuppressionDb bound the ceiling in dB.
+	MinNoiseSuppressionDb = 0
+	MaxNoiseSuppressionDb = 40
 )
 
 // Field names used in SettingsUpdated events.
@@ -80,9 +88,9 @@ type Settings struct {
 func NewSettings(now time.Time) Settings {
 	return Settings{
 		defaultModel:       convdomain.ModelProfile{Params: convdomain.DefaultGenerationParams()},
-		playbackVolume:     defaultVolume,
-		noiseSuppression:   true,
-		noiseSuppressionDb: defaultNoiseSuppDb,
+		playbackVolume:     DefaultPlaybackVolume,
+		noiseSuppression:   DefaultNoiseSuppression,
+		noiseSuppressionDb: DefaultNoiseSuppressionDb,
 		updatedAt:          now,
 	}
 }
@@ -333,19 +341,25 @@ func validatePlaybackVolume(volume float64) error {
 }
 
 func validateNoiseSuppressionDb(db int) error {
-	if db < minNoiseSuppDb || db > maxNoiseSuppDb {
-		return fmt.Errorf("%w: %d out of [%d,%d]", ErrInvalidNoiseSuppressionDb, db, minNoiseSuppDb, maxNoiseSuppDb)
+	if db < MinNoiseSuppressionDb || db > MaxNoiseSuppressionDb {
+		return fmt.Errorf(
+			"%w: %d out of [%d,%d]",
+			ErrInvalidNoiseSuppressionDb,
+			db,
+			MinNoiseSuppressionDb,
+			MaxNoiseSuppressionDb,
+		)
 	}
 	return nil
 }
 
 func normalizeArbiterPrompt(prompt string) (string, error) {
 	trimmed := strings.TrimSpace(prompt)
-	if utf8.RuneCountInString(trimmed) > maxArbiterPromptChars {
+	if utf8.RuneCountInString(trimmed) > MaxArbiterPromptChars {
 		return "", fmt.Errorf(
 			"%w: longer than %d characters",
 			ErrInvalidArbiterPrompt,
-			maxArbiterPromptChars,
+			MaxArbiterPromptChars,
 		)
 	}
 	return trimmed, nil
@@ -353,8 +367,8 @@ func normalizeArbiterPrompt(prompt string) (string, error) {
 
 func normalizeTTSVoice(voice string) (string, error) {
 	trimmed := strings.TrimSpace(voice)
-	if utf8.RuneCountInString(trimmed) > maxTTSVoiceLength {
-		return "", fmt.Errorf("%w: longer than %d characters", ErrInvalidTTSVoice, maxTTSVoiceLength)
+	if utf8.RuneCountInString(trimmed) > MaxTTSVoiceLength {
+		return "", fmt.Errorf("%w: longer than %d characters", ErrInvalidTTSVoice, MaxTTSVoiceLength)
 	}
 	return trimmed, nil
 }
@@ -363,8 +377,8 @@ func normalizeTTSVoice(voice string) (string, error) {
 // validate its format.
 func normalizeAudioDevice(id string) (string, error) {
 	trimmed := strings.TrimSpace(id)
-	if utf8.RuneCountInString(trimmed) > maxAudioDeviceLength {
-		return "", fmt.Errorf("%w: longer than %d characters", ErrInvalidAudioDevice, maxAudioDeviceLength)
+	if utf8.RuneCountInString(trimmed) > MaxAudioDeviceLength {
+		return "", fmt.Errorf("%w: longer than %d characters", ErrInvalidAudioDevice, MaxAudioDeviceLength)
 	}
 	return trimmed, nil
 }

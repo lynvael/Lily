@@ -35,11 +35,11 @@ export function resolveSecretStatus(
   // Snapshot-level probe is authoritative; without it, aggregate over profiles.
   const snapshotKeyring =
     typeof snapshot?.keyringAvailable === "boolean" ? snapshot.keyringAvailable : null;
+  const secretProfiles = profiles.filter((profile) => profile.secretRef.trim() !== "");
   const keyringAvailable =
     snapshotKeyring ??
-    profiles
-      .filter((profile) => profile.secretRef.trim() !== "")
-      .every((profile) => profile.keyringAvailable);
+    (secretProfiles.length > 0 &&
+      secretProfiles.every((profile) => profile.keyringAvailable));
   if (!trimmed) {
     return {
       ref: "",

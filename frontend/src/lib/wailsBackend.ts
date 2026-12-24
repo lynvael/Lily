@@ -38,6 +38,7 @@ import type {
   VoiceStatus,
   VoiceTranscriptEvent,
 } from "./backend";
+import { DEFAULT_NOISE_SUPPRESSION, DEFAULT_NOISE_SUPPRESSION_DB } from "./defaults";
 
 interface ChatServiceModule {
   ListConversations(): Promise<ConversationSummary[]>;
@@ -221,9 +222,11 @@ function normalizeSettings(raw: Settings): Settings {
         stop: raw.defaultModel.params.stop ?? [],
       },
     },
-    noiseSuppression: partial.noiseSuppression ?? true,
+    noiseSuppression: partial.noiseSuppression ?? DEFAULT_NOISE_SUPPRESSION,
     noiseSuppressionDb:
-      typeof partial.noiseSuppressionDb === "number" ? partial.noiseSuppressionDb : 15,
+      typeof partial.noiseSuppressionDb === "number"
+        ? partial.noiseSuppressionDb
+        : DEFAULT_NOISE_SUPPRESSION_DB,
     audioInputDevice: partial.audioInputDevice ?? "",
     audioOutputDevice: partial.audioOutputDevice ?? "",
   };
@@ -289,14 +292,24 @@ function normalizeProfile(raw: EngineProfile): EngineProfile {
   };
 }
 
+function normalizeSecretStatus(raw: SecretStatus): SecretStatus {
+  return {
+    ref: raw.ref ?? "",
+    hasSecret: raw.hasSecret ?? false,
+    source: raw.source ?? "none",
+    keyringStored: raw.keyringStored ?? false,
+    keyringAvailable: raw.keyringAvailable ?? false,
+  };
+}
+
 function normalizeProfilesSnapshot(raw: ProfilesSnapshot): ProfilesSnapshot {
   const profiles = (raw.profiles ?? []).map(normalizeProfile);
+  const secretProfiles = profiles.filter((profile) => profile.secretRef.trim() !== "");
   const keyringAvailable =
     typeof raw.keyringAvailable === "boolean"
       ? raw.keyringAvailable
-      : profiles
-          .filter((profile) => profile.secretRef.trim() !== "")
-          .every((profile) => profile.keyringAvailable);
+      : secretProfiles.length > 0 &&
+        secretProfiles.every((profile) => profile.keyringAvailable);
   return {
     profiles,
     engines: (raw.engines ?? []).map(normalizeEngine),
@@ -439,11 +452,11 @@ export function createWailsBackend(): Backend {
     },
 
     async createProfile(input) {
-      return profilesCall<EngineProfile>("CreateProfile", input);
+      return normalizeProfile(await profilesCall<EngineProfile>("CreateProfile", input));
     },
 
     async updateProfile(input) {
-      return profilesCall<EngineProfile>("UpdateProfile", input);
+      return normalizeProfile(await profilesCall<EngineProfile>("UpdateProfile", input));
     },
 
     async deleteProfile(kind, id) {
@@ -451,11 +464,11 @@ export function createWailsBackend(): Backend {
     },
 
     async setSecret(ref, value) {
-      return profilesCall<SecretStatus>("SetSecret", ref, value);
+      return normalizeSecretStatus(await profilesCall<SecretStatus>("SetSecret", ref, value));
     },
 
     async clearSecret(ref) {
-      return profilesCall<SecretStatus>("ClearSecret", ref);
+      return normalizeSecretStatus(await profilesCall<SecretStatus>("ClearSecret", ref));
     },
 
     async enableMic(conversationID) {

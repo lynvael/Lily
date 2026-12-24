@@ -10,8 +10,9 @@ import (
 const (
 	defaultTemperature = 0.7
 	defaultTopP        = 1.0
-	defaultMaxTokens   = 2048
-	maxStopSequences   = 4
+	// DefaultMaxTokens is the default completion token budget.
+	DefaultMaxTokens = 2048
+	maxStopSequences = 4
 )
 
 // GenerationParams holds sampling parameters for a chat completion.
@@ -30,7 +31,7 @@ func DefaultGenerationParams() GenerationParams {
 	return GenerationParams{
 		Temperature: defaultTemperature,
 		TopP:        defaultTopP,
-		MaxTokens:   defaultMaxTokens,
+		MaxTokens:   DefaultMaxTokens,
 	}
 }
 

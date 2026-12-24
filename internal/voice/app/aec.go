@@ -87,9 +87,8 @@ func (c *captureFramer) write(mono []float32) {
 // suppressionPollFrames polls the suppression preference every 10 echo frames
 // (~100 ms at 10 ms frames) on the capture reader goroutine.
 const (
-	suppressionPollFrames     = 10
-	aecStatsIntervalFrames    = 100
-	defaultNoiseSuppressionDb = 15
+	suppressionPollFrames  = 10
+	aecStatsIntervalFrames = 100
 )
 
 // captureEchoStage runs on the capture-reader goroutine and owns the echo
@@ -134,7 +133,10 @@ type captureEchoStage struct {
 }
 
 func (s *Service) newEchoStage(p *capturePipeline, sink *captureFramer, bypassResampler *audio.Resampler) *captureEchoStage {
-	suppression := ports.NoiseSuppression{Enabled: true, Db: defaultNoiseSuppressionDb}
+	suppression := ports.NoiseSuppression{
+		Enabled: ports.DefaultNoiseSuppressionEnabled,
+		Db:      ports.DefaultNoiseSuppressionDb,
+	}
 	suppressionErrLogged := false
 	pref, err := s.deps.Preferences.NoiseSuppression(p.ctx)
 	if err != nil {

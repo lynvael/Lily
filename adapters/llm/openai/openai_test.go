@@ -555,6 +555,34 @@ func TestStreamStatusErrorRedactsSecretAndCapsSnippet(t *testing.T) {
 	require.LessOrEqual(t, strings.Count(err.Error(), "y"), httpx.MaxSnippetRunes)
 }
 
+func TestStreamErrorRedactsSecretAndCapsSnippet(t *testing.T) {
+	const secret = "sk-llm-stream-secret"
+	message := "provider echoed " + secret + " " + strings.Repeat("z", 5000)
+	payload, err := json.Marshal(map[string]any{
+		"error": map[string]any{
+			"message": message,
+			"type":    "invalid_request_error",
+		},
+	})
+	require.NoError(t, err)
+
+	server := httptest.NewServer(sseHandler(t, []string{"data: " + string(payload) + "\n\n"}))
+	t.Cleanup(server.Close)
+
+	model, err := openai.New(openai.Config{Endpoint: server.URL, Model: "m", Secret: secret})
+	require.NoError(t, err)
+
+	stream, err := model.Stream(context.Background(), sampleRequest())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = stream.Close() })
+
+	_, err = stream.Recv()
+	require.ErrorIs(t, err, ports.ErrInvalidRequest)
+	require.NotContains(t, err.Error(), secret)
+	require.Contains(t, err.Error(), "[redacted]")
+	require.LessOrEqual(t, strings.Count(err.Error(), "z"), httpx.MaxSnippetRunes)
+}
+
 func TestStreamNetworkError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
 	url := server.URL

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
 	"github.com/lynvael/Lily/internal/conversation/domain"
@@ -122,13 +123,30 @@ func (s *ChatService) CancelGeneration(conversationID string) error {
 	return nil
 }
 
+func (s *ChatService) emit(name string, data any) {
+	if s.emitter == nil {
+		return
+	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			slog.Error("ui: chat event emitter panic", "event", name, "panic", recovered)
+		}
+	}()
+	s.emitter.Emit(name, data)
+}
+
 func (s *ChatService) pump(stream conversationapp.ReplyStream, conversationID domain.ConversationID) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			slog.Error("ui: reply pump panic", "panic", recovered)
+		}
+	}()
 	defer func() { _ = stream.Close() }()
 	for {
 		ev, err := stream.Recv()
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
-				s.emitter.Emit(EventReplyFailed, ReplyFailedPayload{
+				s.emit(EventReplyFailed, ReplyFailedPayload{
 					ConversationID: string(conversationID),
 					Error:          err.Error(),
 				})
@@ -137,30 +155,30 @@ func (s *ChatService) pump(stream conversationapp.ReplyStream, conversationID do
 		}
 		switch ev.Kind {
 		case conversationapp.ReplyDelta:
-			s.emitter.Emit(EventReplyDelta, ReplyDeltaPayload{
+			s.emit(EventReplyDelta, ReplyDeltaPayload{
 				ConversationID: string(conversationID),
 				MessageID:      string(ev.MessageID),
 				Delta:          ev.Delta,
 			})
 		case conversationapp.ReplyDone:
-			s.emitter.Emit(EventReplyDone, ReplyDonePayload{
+			s.emit(EventReplyDone, ReplyDonePayload{
 				ConversationID: string(conversationID),
 				MessageID:      string(ev.MessageID),
 				Text:           ev.Text,
 			})
 		case conversationapp.ReplyFailed:
-			s.emitter.Emit(EventReplyFailed, ReplyFailedPayload{
+			s.emit(EventReplyFailed, ReplyFailedPayload{
 				ConversationID: string(conversationID),
 				MessageID:      string(ev.MessageID),
 				Error:          errorText(ev.Err),
 			})
 		case conversationapp.ReplyCancelled:
-			s.emitter.Emit(EventReplyCancelled, ReplyCancelledPayload{
+			s.emit(EventReplyCancelled, ReplyCancelledPayload{
 				ConversationID: string(conversationID),
 				MessageID:      string(ev.MessageID),
 			})
 		case conversationapp.ReplyConversationCreated:
-			s.emitter.Emit(EventConversationCreated, ConversationCreatedPayload{
+			s.emit(EventConversationCreated, ConversationCreatedPayload{
 				ConversationID: string(ev.ConversationID),
 				Title:          ev.Title,
 			})

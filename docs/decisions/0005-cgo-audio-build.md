@@ -1,12 +1,12 @@
 # ADR-0005: CGO Audio/VAD Boundary, Per-Session ONNX Runtime and Provisioning
 
-Status: Accepted (2026-12-23); amended 2026-12-24 — vendored SpeexDSP 1.2.1 is compiled statically via cgo in committed `third_party/speexdsp/` (no DLL/prebuilt library), and the project build/CI contract is CGO-only: `windows-nocgo` removed, every build requires `CGO_ENABLED=1`, the `!cgo` stubs remain for compilation/unit tests only; see [ADR-0013](0013-echo-cancellation.md)
+Status: Accepted (2026-12-23); amended 2026-12-24 — vendored SpeexDSP 1.2.1 is compiled statically via cgo in committed `third_party/speexdsp/` (no DLL/prebuilt library), the project build/CI contract is CGO-only: `windows-nocgo` removed, every build requires `CGO_ENABLED=1`, the `!cgo` stubs remain for compilation/unit tests only, and server/headless mode was dropped from scope (owner decision); see [ADR-0013](0013-echo-cancellation.md)
 Date: 2026-12-23
 Amended: 2026-12-24
 
 ## Context
 
-The MVP voice loop needs local speech capture/playback and local speech segmentation: Silero VAD via ONNX Runtime (`yalue/onnxruntime_go` v1.38.0, cgo) and audio I/O via `gen2brain/malgo` (miniaudio, cgo; WASAPI on Windows). The original context (2026-12-23) assumed the product stays usable without cgo: planned server/headless builds and tests on a clean Windows machine would keep working without native audio or ONNX Runtime. **Amendment (2026-12-24):** the owner made the project build/CI contract CGO-only — without cgo nothing works; `CGO_ENABLED=0` is no longer a supported build contract. The `!cgo` stubs remain in code for cross-platform compilation and unit tests only. The target OS is Windows-first (Linux later, macOS not a priority).
+The MVP voice loop needs local speech capture/playback and local speech segmentation: Silero VAD via ONNX Runtime (`yalue/onnxruntime_go` v1.38.0, cgo) and audio I/O via `gen2brain/malgo` (miniaudio, cgo; WASAPI on Windows). The original context (2026-12-23) assumed the product stays usable without cgo: planned server/headless builds and tests on a clean Windows machine would keep working without native audio or ONNX Runtime. **Amendment (2026-12-24):** the owner made the project build/CI contract CGO-only — without cgo nothing works; `CGO_ENABLED=0` is no longer a supported build contract. The `!cgo` stubs remain in code for cross-platform compilation and unit tests only. The target OS is Windows-first (Linux later, macOS not a priority). Server/headless mode was dropped from scope by the owner on 2026-12-24.
 
 Three questions need explicit answers:
 
@@ -48,7 +48,7 @@ A Linux job with `go test -race` returns when the project moves to Linux.
 ## Alternatives considered
 
 - **Shared VAD singleton with a mutex/lock** — rejected: serializes sessions, `Reset`/state from one session leaks into another, and a panic/stuck inference takes down every session. Per-session ORT sessions have a small memory cost, but they are independent and match one turn worker per session.
-- **Eagerly initialized global detector in `init()`** — rejected: `init()` couples package import to the presence of `onnxruntime.dll` and makes tests/future server builds fragile; initialization belongs to the composition root.
+- **Eagerly initialized global detector in `init()`** — rejected: `init()` couples package import to the presence of `onnxruntime.dll` and makes tests fragile; initialization belongs to the composition root.
 - **Pure Go / purego loading of ONNX Runtime or an external VAD process** — rejected: `onnxruntime_go` needs cgo, Wails purego is experimental and does not cover ONNX/audio, and a separate process adds IPC and packaging complexity for a 32 ms frame loop.
 - **Committing `onnxruntime.dll` to the repository** — rejected: binary artifacts, licensing and update noise; provisioning by release zip + `LILY_ONNXRUNTIME_PATH` keeps the repository source-only. The model is the one committed binary exception: 2.2 MB, MIT, pinned by checksum.
 - **Downloading the model at build time instead of committing it** — rejected: builds must be reproducible and work offline; a committed file with a checked sha256 is simpler and auditable.

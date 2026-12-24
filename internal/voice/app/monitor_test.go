@@ -91,7 +91,11 @@ func TestMicMonitorOwnStream(t *testing.T) {
 	// Stop is idempotent and emits nothing while not monitoring.
 	mark := len(env.sink.micLevelsSnapshot())
 	require.NoError(t, env.svc.StopMicMonitor(context.Background()))
-	time.Sleep(3 * testMonitorInterval)
+	var monitoring bool
+	require.True(t, env.svc.postWait(context.Background(), func() {
+		monitoring = env.svc.monitor != nil
+	}))
+	require.False(t, monitoring)
 	require.Equal(t, mark, len(env.sink.micLevelsSnapshot()))
 }
 
@@ -168,7 +172,11 @@ func TestMicMonitorReopenFailureAfterDisableMic(t *testing.T) {
 	// Monitoring stopped: a later stop is a no-op and no further levels arrive.
 	before := len(env.sink.micLevelsSnapshot())
 	require.NoError(t, env.svc.StopMicMonitor(context.Background()))
-	time.Sleep(3 * testMonitorInterval)
+	var monitoring bool
+	require.True(t, env.svc.postWait(context.Background(), func() {
+		monitoring = env.svc.monitor != nil
+	}))
+	require.False(t, monitoring)
 	require.Equal(t, before, len(env.sink.micLevelsSnapshot()))
 }
 
@@ -186,7 +194,11 @@ func TestMicMonitorReadErrorEmitsErrorAndStops(t *testing.T) {
 	require.Zero(t, ev.Level)
 
 	before := len(env.sink.micLevelsSnapshot())
-	time.Sleep(3 * testMonitorInterval)
+	var monitoring bool
+	require.True(t, env.svc.postWait(context.Background(), func() {
+		monitoring = env.svc.monitor != nil
+	}))
+	require.False(t, monitoring)
 	require.Equal(t, before, len(env.sink.micLevelsSnapshot()))
 	require.True(t, stream.closed.Load())
 
@@ -346,7 +358,6 @@ func TestMicMonitorStartOpenErrorIsSynchronous(t *testing.T) {
 	}))
 	require.False(t, monitoring)
 
-	time.Sleep(3 * testMonitorInterval)
 	require.Empty(t, env.sink.micLevelsSnapshot())
 	require.NoError(t, env.svc.StopMicMonitor(context.Background()))
 }

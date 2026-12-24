@@ -120,6 +120,57 @@ func (s *scriptedReplyStream) Close() error {
 	return nil
 }
 
+type signalingReplyStream struct {
+	events    []conversationapp.ReplyEvent
+	idx       int
+	calls     int
+	panicAt   int
+	closed    chan struct{}
+	closeOnce sync.Once
+}
+
+func (s *signalingReplyStream) Recv() (conversationapp.ReplyEvent, error) {
+	s.calls++
+	if s.panicAt > 0 && s.calls == s.panicAt {
+		panic("recv failed")
+	}
+	if s.idx >= len(s.events) {
+		return conversationapp.ReplyEvent{}, io.EOF
+	}
+	ev := s.events[s.idx]
+	s.idx++
+	return ev, nil
+}
+
+func (s *signalingReplyStream) Close() error {
+	s.closeOnce.Do(func() { close(s.closed) })
+	return nil
+}
+
+type panicOnceEmitter struct {
+	mu     sync.Mutex
+	events []recordedEvent
+	panics int
+}
+
+func (f *panicOnceEmitter) Emit(name string, data any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.events = append(f.events, recordedEvent{Name: name, Data: data})
+	if f.panics == 0 {
+		f.panics++
+		panic("emitter failed")
+	}
+}
+
+func (f *panicOnceEmitter) snapshot() []recordedEvent {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]recordedEvent, len(f.events))
+	copy(out, f.events)
+	return out
+}
+
 func TestChatServiceSendMessageStreamsEvents(t *testing.T) {
 	msgID, err := domain.NewMessageID()
 	require.NoError(t, err)
@@ -154,6 +205,93 @@ func TestChatServiceSendMessageStreamsEvents(t *testing.T) {
 	done, ok := events[1].Data.(ui.ReplyDonePayload)
 	require.True(t, ok)
 	require.Equal(t, "Hi", done.Text)
+}
+
+func TestChatServiceSendMessageNilEmitter(t *testing.T) {
+	msgID, err := domain.NewMessageID()
+	require.NoError(t, err)
+
+	stream := &signalingReplyStream{
+		events: []conversationapp.ReplyEvent{
+			{Kind: conversationapp.ReplyStarted, MessageID: msgID},
+			{Kind: conversationapp.ReplyDelta, MessageID: msgID, Delta: "Hi"},
+			{Kind: conversationapp.ReplyDone, MessageID: msgID, Text: "Hi"},
+		},
+		closed: make(chan struct{}),
+	}
+	backend := &fakeChatBackend{conversations: map[domain.ConversationID]domain.Conversation{}, stream: stream}
+	svc := ui.NewChatService(backend, nil)
+
+	convID, err := domain.NewConversationID()
+	require.NoError(t, err)
+	gotID, err := svc.SendMessage(string(convID), "hello")
+	require.NoError(t, err)
+	require.Equal(t, string(msgID), gotID)
+
+	select {
+	case <-stream.closed:
+	case <-time.After(time.Second):
+		t.Fatal("pump did not close the stream")
+	}
+}
+
+func TestChatServiceSendMessageEmitterPanicDoesNotStopPump(t *testing.T) {
+	msgID, err := domain.NewMessageID()
+	require.NoError(t, err)
+
+	stream := &signalingReplyStream{
+		events: []conversationapp.ReplyEvent{
+			{Kind: conversationapp.ReplyStarted, MessageID: msgID},
+			{Kind: conversationapp.ReplyDelta, MessageID: msgID, Delta: "Hi"},
+			{Kind: conversationapp.ReplyDone, MessageID: msgID, Text: "Hi"},
+		},
+		closed: make(chan struct{}),
+	}
+	backend := &fakeChatBackend{conversations: map[domain.ConversationID]domain.Conversation{}, stream: stream}
+	emitter := &panicOnceEmitter{}
+	svc := ui.NewChatService(backend, emitter)
+
+	convID, err := domain.NewConversationID()
+	require.NoError(t, err)
+	_, err = svc.SendMessage(string(convID), "hello")
+	require.NoError(t, err)
+
+	select {
+	case <-stream.closed:
+	case <-time.After(time.Second):
+		t.Fatal("pump did not finish after emitter panic")
+	}
+	events := emitter.snapshot()
+	require.Len(t, events, 2)
+	require.Equal(t, ui.EventReplyDelta, events[0].Name)
+	require.Equal(t, ui.EventReplyDone, events[1].Name)
+}
+
+func TestChatServiceSendMessageRecvPanicClosesStream(t *testing.T) {
+	msgID, err := domain.NewMessageID()
+	require.NoError(t, err)
+
+	stream := &signalingReplyStream{
+		events: []conversationapp.ReplyEvent{
+			{Kind: conversationapp.ReplyStarted, MessageID: msgID},
+			{Kind: conversationapp.ReplyDelta, MessageID: msgID, Delta: "Hi"},
+		},
+		panicAt: 2,
+		closed:  make(chan struct{}),
+	}
+	backend := &fakeChatBackend{conversations: map[domain.ConversationID]domain.Conversation{}, stream: stream}
+	svc := ui.NewChatService(backend, &fakeEmitter{})
+
+	convID, err := domain.NewConversationID()
+	require.NoError(t, err)
+	_, err = svc.SendMessage(string(convID), "hello")
+	require.NoError(t, err)
+
+	select {
+	case <-stream.closed:
+	case <-time.After(time.Second):
+		t.Fatal("pump did not close the stream after recv panic")
+	}
 }
 
 func TestChatServiceSendMessageConversationCreated(t *testing.T) {

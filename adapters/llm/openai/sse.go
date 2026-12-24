@@ -12,22 +12,19 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/platform/httpx"
 )
 
-const (
-	sseInitialBufferBytes = 64 << 10
-	maxErrorDetailBytes   = 4096
-)
+const sseInitialBufferBytes = 64 << 10
 
 // sseStream parses an OpenAI SSE response body into chat chunks.
 type sseStream struct {
 	parent    context.Context
 	body      *httpx.IdleTimeoutReader
 	reader    *bufio.Reader
+	secret    string
 	done      atomic.Bool
 	closed    atomic.Bool
 	closeOnce sync.Once
@@ -39,12 +36,14 @@ func newSSEStream(
 	cancel context.CancelFunc,
 	resp *http.Response,
 	idleTimeout time.Duration,
+	secret string,
 ) *sseStream {
 	body := httpx.NewIdleTimeoutReader(parent, resp.Body, cancel, idleTimeout)
 	return &sseStream{
 		parent: parent,
 		body:   body,
 		reader: bufio.NewReaderSize(body, sseInitialBufferBytes),
+		secret: secret,
 	}
 }
 
@@ -108,7 +107,7 @@ func (s *sseStream) Recv() (ports.ChatChunk, error) {
 			s.done.Store(true)
 			return ports.ChatChunk{}, io.EOF
 		}
-		chunk, done, err := parseChunk(payload)
+		chunk, done, err := parseChunk(payload, s.secret)
 		if err != nil {
 			s.done.Store(true)
 			return ports.ChatChunk{}, err
@@ -134,12 +133,12 @@ func (s *sseStream) Close() error {
 	return s.closeErr
 }
 
-func parseChunk(payload string) (ports.ChatChunk, bool, error) {
+func parseChunk(payload, secret string) (ports.ChatChunk, bool, error) {
 	var dto completionDTO
 	if err := json.Unmarshal([]byte(payload), &dto); err != nil {
 		return ports.ChatChunk{}, false, fmt.Errorf("openai: parse chunk: %w", err)
 	}
-	if err := parseStreamError(dto.Error); err != nil {
+	if err := parseStreamError(dto.Error, secret); err != nil {
 		return ports.ChatChunk{}, false, err
 	}
 	chunk := ports.ChatChunk{}
@@ -172,7 +171,7 @@ func parseChunk(payload string) (ports.ChatChunk, bool, error) {
 	return chunk, false, nil
 }
 
-func parseStreamError(raw json.RawMessage) error {
+func parseStreamError(raw json.RawMessage, secret string) error {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
 		return nil
@@ -183,13 +182,13 @@ func parseStreamError(raw json.RawMessage) error {
 		Code    json.RawMessage `json:"code"`
 	}
 	if err := json.Unmarshal(raw, &body); err == nil {
-		return newStreamError(body.Message, body.Type, scalarString(body.Code))
+		return newStreamError(body.Message, body.Type, scalarString(body.Code), secret)
 	}
 	var message string
 	if err := json.Unmarshal(raw, &message); err == nil {
-		return newStreamError(message, "", "")
+		return newStreamError(message, "", "", secret)
 	}
-	return newStreamError(trimmed, "", "")
+	return newStreamError(trimmed, "", "", secret)
 }
 
 func scalarString(raw json.RawMessage) string {
@@ -204,9 +203,9 @@ func scalarString(raw json.RawMessage) string {
 	return trimmed
 }
 
-func newStreamError(message, errorType, code string) error {
+func newStreamError(message, errorType, code, secret string) error {
 	sentinel := streamErrorSentinel(errorType, code)
-	detail := streamErrorDetail(message, errorType, code)
+	detail := streamErrorDetail(message, errorType, code, secret)
 	if detail == "" {
 		return fmt.Errorf("%w: openai: stream error", sentinel)
 	}
@@ -231,7 +230,7 @@ func streamErrorSentinel(errorType, code string) error {
 	}
 }
 
-func streamErrorDetail(message, errorType, code string) string {
+func streamErrorDetail(message, errorType, code, secret string) string {
 	parts := make([]string, 0, 3)
 	if text := strings.TrimSpace(message); text != "" {
 		parts = append(parts, text)
@@ -242,15 +241,7 @@ func streamErrorDetail(message, errorType, code string) string {
 	if text := strings.TrimSpace(code); text != "" {
 		parts = append(parts, "code="+text)
 	}
-	detail := strings.Join(parts, "; ")
-	if len(detail) <= maxErrorDetailBytes {
-		return detail
-	}
-	end := maxErrorDetailBytes
-	for end > 0 && !utf8.RuneStart(detail[end]) {
-		end--
-	}
-	return detail[:end] + "..."
+	return httpx.SafeSnippet(strings.Join(parts, "; "), secret)
 }
 
 func mapFinishReason(reason string) ports.FinishReason {

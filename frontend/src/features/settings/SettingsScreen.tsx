@@ -27,6 +27,12 @@ import { Switch } from "../../components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { Textarea } from "../../components/ui/textarea";
 import type { Settings, UpdateDefaultModelArgs } from "../../lib/backend";
+import {
+  DEFAULT_NOISE_SUPPRESSION,
+  DEFAULT_NOISE_SUPPRESSION_DB,
+  MAX_ARBITER_PROMPT_LENGTH,
+  MAX_TTS_VOICE_LENGTH,
+} from "../../lib/defaults";
 import { useProfilesStore } from "../../stores/profilesStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useVoiceStore } from "../../stores/voiceStore";
@@ -45,8 +51,6 @@ import {
 
 /** Radix Select rejects empty item values: use a sentinel for "not selected". */
 const NONE_VALUE = "__none__";
-const MAX_TTS_VOICE_LENGTH = 100;
-const MAX_ARBITER_PROMPT_LENGTH = 8000;
 
 type SettingsTab = "model" | "audio" | "voice" | "profiles";
 
@@ -141,8 +145,10 @@ export function SettingsScreen() {
   const [arbiterRetortPrompt, setArbiterRetortPrompt] = useState("");
   const [ttsVoice, setTtsVoice] = useState("");
   const [bargeIn, setBargeIn] = useState(false);
-  const [noiseSuppression, setNoiseSuppression] = useState(true);
-  const [noiseSuppressionDb, setNoiseSuppressionDb] = useState(15);
+  const [noiseSuppression, setNoiseSuppression] = useState(DEFAULT_NOISE_SUPPRESSION);
+  const [noiseSuppressionDb, setNoiseSuppressionDb] = useState(
+    DEFAULT_NOISE_SUPPRESSION_DB,
+  );
   const [playbackVolume, setPlaybackVolume] = useState(1);
   const [audioInputDevice, setAudioInputDevice] = useState("");
   const [audioOutputDevice, setAudioOutputDevice] = useState("");

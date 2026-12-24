@@ -50,8 +50,9 @@ the items listed in §8–§9 remain planned/future.
   `"light"` means dark. `.dark` is toggled on `<html>`; `index.html` applies it inline before React
   mounts to avoid a flash. Toggle lives only in the sidebar header (Sun/Moon; `aria-label`
   "Switch to light theme" / "Switch to dark theme").
-- **Window**: 1200×800, title "Lily" (`internal/bootstrap/app.go`); no minimum size, no responsive
-  breakpoints.
+- **Window**: 1200×800, title "Lily" (`internal/bootstrap/app.go`); no minimum size and no full
+  responsive layout (fixed `w-72` sidebar, narrow layouts not designed); only local `sm:` utilities
+  collapse two-column settings grids (and a few flex rows) below the breakpoint.
 - **Entry flow**: `main.tsx` awaits `initBackend()` before rendering `App`; if backend selection
   fails (for example a production build without generated Wails bindings), it renders the startup
   error screen `Lily cannot start` with the error text instead of the app. On mount `App` loads
@@ -382,7 +383,7 @@ profile" button in the header. Content:
 | Chat / voice | mic on, listening/capturing/transcribing | `MicButton` active (`aria-pressed`, primary ring); indicator shows the state label and "Mic on"/"Mic off" from `voice.state` |
 | Chat / voice | thinking / speaking (mic off) | indicator keeps showing the reply; mic off never cancels it; playback continues |
 | Chat / voice | speaking with barge-in (`bargeIn=true`) | capture stays active; "Deciding how to respond…" for `arbitrating`; inline "Barge-in: Lily stopped/continued/retorted" |
-| Chat / voice | voice unavailable (unsupported `!cgo` compilation; builds are CGO-only; server mode planned) | mic button disabled with title "Voice is unavailable in this build"; status failure → alert + "Retry" |
+| Chat / voice | voice unavailable (unsupported `!cgo` compilation; builds are CGO-only) | mic button disabled with title "Voice is unavailable in this build"; status failure → alert + "Retry" |
 | Chat / voice | voice error | dismissible error line in the indicator, `role="alert"`; state returns from Go |
 | Settings | loading (no data) / load error | "Loading settings…" / error text + "Retry" |
 | Settings | no LLM/STT/TTS/decision profiles | hint under the select: "No profiles configured — open Engine profiles" (inline tab link) |
@@ -529,10 +530,10 @@ From [frontend.md](../standards/frontend.md), [audio-pipeline.md](../architectur
   call are reported by Go; the UI shows the message (dismissible line in the indicator or the mic
   button title for availability) and the session returns to `listening` (or `idle` if mic is off).
   Mic off never cancels the current reply.
-- **`!cgo` stub / server mode (planned)**: `GetVoiceStatus().available=false`, `GetAudioDevices()`
+- **`!cgo` stub**: `GetVoiceStatus().available=false`, `GetAudioDevices()`
   reports `available=false` with empty lists, `StartMicMonitor` returns an error and `EnableMic`
-  returns an error (builds are CGO-only; server mode is planned and the final build tag/guard
-  pending); the local voice controls are hidden/disabled based on the backend status (`MicButton`
+  returns an error (builds are CGO-only; server/headless mode is out of scope — dropped by the
+  owner 2026-12-24); the local voice controls are hidden/disabled based on the backend status (`MicButton`
   disabled with the unavailable title, `VoiceIndicator` hidden unless the status request failed —
   then an alert with "Retry"), not a frontend build flag; the Audio tab shows the unavailable note
   and disables its selectors/meter.
@@ -548,7 +549,7 @@ From [frontend.md](../standards/frontend.md), [audio-pipeline.md](../architectur
   dialogue in a **separate window** (like claudian for Obsidian), not an in-chat panel and not an
   `IntegrationService` screen. Lily does not build its own agent harness; permissions are not
   auto-approved — see [opencode.md](../integrations/opencode.md); UI design not fixed in docs yet.
-- **Discord**: planned server/headless bot (text + voice); bindings and status via
+- **Discord**: planned bot (text + voice; originally designed for a server/headless host, which was dropped from scope 2026-12-24); bindings and status via
   `IntegrationService`; see [discord.md](../integrations/discord.md); UI unspecified.
 - **Vision (VLLM)**: future "eyes" for text-only models (screen/webcam); not MVP; see
   [vision.md](../features/vision.md); UI surface not designed yet.
@@ -603,10 +604,10 @@ context-window row, audio devices, microphone meter and output volume (§2–§4
   `EnableMic` and output device to the next playback stream.
 - **Context-window limits (implemented)**: the "Context window" row is read-only and reflects the
   selected LLM profile's `context_window` param; "Not set — conversation history is not trimmed"
-  appears only for profiles saved without the param (the profile form fills the schema default
-  `16384` and writes it back when the numeric field is cleared, so a new profile has a window
-  unless the user sets a value; the field help "leave empty for no trimming" does not yet match
-  that behavior). A declared window smaller than the system prompt new message fails the turn with
+  appears for profiles saved without the param (the profile form prefills the schema default
+  `16384` only for a new profile, keeps an absent stored value empty when editing, and omits an
+  empty numeric field on save, so clearing it saves a profile without `context_window` — matching
+  the field help "leave empty for no trimming"). A declared window smaller than the system prompt new message fails the turn with
   `ErrContextBudgetExhausted` before any model call; `maxTokens` above a quarter of the window is
   blocked in the form with "At most N (a quarter of the W-token context window)".
 - **Sound tags (implemented)**: known TTS tags are hidden only in the chat display of assistant
@@ -669,6 +670,6 @@ context-window row, audio devices, microphone meter and output volume (§2–§4
 - [ADR-0006](../decisions/0006-app-tools.md), [ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md) — app tools, barge-in mechanics, playback/spool
 - [ADR-0009](../decisions/0009-profiles-and-secrets.md), [ADR-0010](../decisions/0010-decision-model-arbiter.md), [ADR-0011](../decisions/0011-streaming-tts.md), [ADR-0012](../decisions/0012-decision-context-budget.md) — engine profiles/keyring secrets, decision-model arbiter and outcome prompts, streaming TTS, decision context-window budget
 - [ADR-0014](../decisions/0014-llm-context-budget.md), [ADR-0015](../decisions/0015-audio-devices-and-mic-monitor.md) — LLM chat-history context budget, audio devices + microphone monitor
-- [overview.md](../architecture/overview.md) — runtime modes (desktop/server), MVP boundaries
+- [overview.md](../architecture/overview.md) — runtime mode (desktop), MVP boundaries
 - [opencode.md](../integrations/opencode.md), [discord.md](../integrations/discord.md) — future integrations
 - [vision.md](../features/vision.md) — future vision feature

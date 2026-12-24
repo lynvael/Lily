@@ -1,0 +1,5 @@
+local/
+third_party/speexdsp/
+third_party/onnxruntime/
+build/
+bin/

@@ -14,6 +14,7 @@ import (
 	"net/textproto"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/lynvael/Lily/internal/audio"
 	"github.com/lynvael/Lily/internal/engines"
@@ -91,6 +92,7 @@ func New(cfg Config, opts ...Option) (*Transcriber, error) {
 		opt(&c)
 	}
 	c.httpClient = httpx.ClientWithTimeout(c.httpClient, c.timeout)
+	c.logger = httpx.OrDefaultLogger(c.logger)
 	return &Transcriber{cfg: cfg, client: c.httpClient, logger: c.logger}, nil
 }
 
@@ -124,11 +126,28 @@ func (t *Transcriber) Transcribe(ctx context.Context, req ports.TranscribeReques
 		httpReq.Header.Set("Authorization", "Bearer "+t.cfg.Secret)
 	}
 
+	started := time.Now()
+	t.logger.DebugContext(ctx, "openai stt: transcribe request",
+		"model", t.cfg.Model,
+		"sample_rate", req.Audio.SampleRate,
+		"samples", len(req.Audio.Samples),
+	)
 	resp, err := t.client.Do(httpReq)
+	latency := time.Since(started)
 	if err != nil {
+		t.logger.DebugContext(ctx, "openai stt: transcribe request failed",
+			"model", t.cfg.Model,
+			"latency_ms", latency.Milliseconds(),
+			"error", httpx.RedactSecret(err.Error(), t.cfg.Secret),
+		)
 		return ports.Transcript{}, httpx.RequestError("openai stt: transcribe", ctx, ports.ErrProviderUnavailable, err)
 	}
 	if resp.StatusCode != http.StatusOK {
+		t.logger.DebugContext(ctx, "openai stt: transcribe rejected",
+			"model", t.cfg.Model,
+			"status", resp.StatusCode,
+			"latency_ms", latency.Milliseconds(),
+		)
 		return ports.Transcript{}, mapStatusError(resp, t.cfg.Secret)
 	}
 	defer resp.Body.Close()
@@ -152,7 +171,14 @@ func (t *Transcriber) Transcribe(ctx context.Context, req ports.TranscribeReques
 			err,
 		)
 	}
-	return ports.Transcript{Text: strings.TrimSpace(dto.Text), Language: ""}, nil
+	text := strings.TrimSpace(dto.Text)
+	t.logger.DebugContext(ctx, "openai stt: transcribe complete",
+		"model", t.cfg.Model,
+		"status", resp.StatusCode,
+		"latency_ms", time.Since(started).Milliseconds(),
+		"text_len", utf8.RuneCountInString(text),
+	)
+	return ports.Transcript{Text: text, Language: ""}, nil
 }
 
 // Close is idempotent; the adapter holds no long-lived resources.

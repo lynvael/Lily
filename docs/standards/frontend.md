@@ -41,8 +41,8 @@ actual installed ranges — `frontend/package.json` and `frontend/package-lock.j
   `events/index.js`). We do not edit or commit generated code (`.gitignore`); in CI/builds it is
   generated in place.
 - `frontend/dist` (the `vite build` output) is embedded into the binary via `embed.FS` in the root
-  `assets.go` (`package lily`, `//go:embed all:frontend/dist`) or served by the planned Wails server
-  build (server mode). `frontend/dist/.gitkeep` is a placeholder for embed on a clean clone: `.gitignore`
+  `assets.go` (`package lily`, `//go:embed all:frontend/dist`); server/headless mode is out of scope
+  (dropped 2026-12-24). `frontend/dist/.gitkeep` is a placeholder for embed on a clean clone: `.gitignore`
   ignores `frontend/dist/*` except `.gitkeep`; Vite recreates `dist` on build.
 - Production frontend build: `tsc && vite build --mode production` (template scripts); the dev port
   is set by Wails (`WAILS_VITE_PORT`, default 9245, `strictPort`).
@@ -182,8 +182,8 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
   with empty, non-nil lists and no error), `StartMicMonitor(deviceID string)` (empty = system
   default; `voice/app.ErrMonitorSuperseded` is treated as success; other errors are wrapped as
   `ui: start mic monitor: %w`) and `StopMicMonitor()` (idempotent; wrapped as
-  `ui: stop mic monitor: %w`). In an unsupported `!cgo` compilation (builds are CGO-only; server
-  mode is planned) `StartMicMonitor` returns `ErrUnavailable` and `StopMicMonitor` succeeds.
+  `ui: stop mic monitor: %w`). In an unsupported `!cgo` compilation (builds are CGO-only)
+  `StartMicMonitor` returns `ErrUnavailable` and `StopMicMonitor` succeeds.
   `wailsBackend` maps missing voice bindings to `{available: false, inputs: [], outputs: []}` for
   devices and no-ops for monitor start/stop; device fields are normalized (`id`/`name`/`isDefault`
   defaults).
@@ -193,7 +193,7 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
   utterances, and never cancels Lily's current LLM reply, TTS or playback and never ends the
   session (state continues to `idle` when the reply finishes). `Stop` is not bound to the mic
   button. Voice turns are ordinary messages in that conversation: the UI stays on the chat
-  screen and consumes `reply.*` events as for text. In an unsupported `!cgo` compilation (builds are CGO-only; server mode is planned)
+  screen and consumes `reply.*` events as for text. In an unsupported `!cgo` compilation (builds are CGO-only)
   `available=false` and `EnableMic` returns an error (controls hidden/disabled from the status, not from a build
   flag). `state` includes `arbitrating` while the optional arbiter is deciding a barge-in.
   `EnableMic` while already enabled: same `conversationID` → idempotent no-op; different
@@ -292,14 +292,16 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
   keyringAvailable }`. Secret values are write-only and never returned. Settings → "Engine profiles"
   tab groups profiles by type (inline create/edit/delete with a confirm step), renders a
   schema-driven `ProfileForm` (`profileParams.ts`: string/number/integer/boolean/enum controls,
-  defaults from the schema, client validation for required/min/max/step/enum, params built as
-  JSON); booleans use a `Switch` defaulting to `false` (no unset/tri-state) and `buildProfileParams`
+  defaults from the schema, client validation for required/number/integer/min/max/enum — no
+  `step` check, `step` only sets the number input attribute; params built as JSON); booleans use a `Switch` defaulting to `false` (no unset/tri-state) and `buildProfileParams`
   always emits an explicit `true`/`false`; an optional enum's empty option is labeled `Default
   (<value>)` when the schema has a default and `Not set` otherwise. For the `openai` LLM engine
-  the schema carries `context_window` (integer, default `16384`): `ProfileForm` prefills it and
-  `buildProfileParams` writes the schema default back when a numeric field is left empty, so a
-  profile saved from the form carries `context_window`; a profile whose params lack the key means
-  "no trimming" (see `internal/ui` and [ADR-0014](../decisions/0014-llm-context-budget.md)).
+  the schema carries `context_window` (integer, default `16384`): `ProfileForm` prefills it only
+  for a new profile (`defaultsDraft`); an existing profile whose params lack the key shows the
+  numeric field empty (`draftFromProfileParams`/`absentDraftValue`), and `buildProfileParams`
+  omits an empty number/integer field from saved params, so clearing the field saves a profile
+  without `context_window` — "no trimming", matching the field help (see `internal/ui` and
+  [ADR-0014](../decisions/0014-llm-context-budget.md)).
   The form computes the derived
   key name read-only as type and id are entered and shows the key section in create mode too
   (`deriveSecretRef(type, id)`; no Secret reference input), and when the selected engine has no
@@ -317,7 +319,7 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
 - Cancellation — a bound method call (`CancelGeneration`), not a local emulation; the UI reflects the
   terminal event, not its own assumption. `DisableMic` is not cancellation (the reply/playback
   continues); the voice session has no user-facing Stop.
-- In an unsupported `!cgo` compilation (builds are CGO-only; server mode is planned, not implemented) voice is unavailable (no audio adapters registered in the stub): voice controls are hidden or
+- In an unsupported `!cgo` compilation (builds are CGO-only) voice is unavailable (no audio adapters registered in the stub): voice controls are hidden or
   disabled based on the backend status (`available=false`), not on a frontend build flag.
 
 ## Voice UX (implemented)
@@ -401,7 +403,7 @@ AEC preprocessor). Implemented in `features/voice` (`MicButton`, `VoiceIndicator
   arbiter failure → yield fallback, `microphone is unavailable: …` from a capture `Read` error,
   which also turns the mic off) are shown by Go: the UI displays the message, the session returns
   to `listening` (or `idle` if mic is off). Mic off never cancels the current reply.
-- In an unsupported `!cgo` compilation (builds are CGO-only; server mode is planned) `VoiceStatus.available=false`, `GetAudioDevices` returns `{available: false, inputs: [], outputs: []}` and `StartMicMonitor` returns an error: voice
+- In an unsupported `!cgo` compilation (builds are CGO-only) `VoiceStatus.available=false`, `GetAudioDevices` returns `{available: false, inputs: [], outputs: []}` and `StartMicMonitor` returns an error: voice
   controls are hidden or disabled based on the backend status, not on a frontend build flag.
 
 ### Chat display: sound tags (implemented)

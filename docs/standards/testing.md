@@ -151,7 +151,7 @@ golangci-lint run                      # config .golangci.yml
 npm run build                          # tsc && vite build --mode production
 npm run lint                           # eslint .
 npm run typecheck                      # tsc --noEmit
-# Planned (not available yet): integration tests (testcontainers-go), server build, Vitest
+# Planned (not available yet): integration tests (testcontainers-go), Vitest
 ```
 
 Integration tests (`go test -tags integration ...`) and `testcontainers-go` are planned; no `*_integration_test.go` files exist yet. A separate Docker integration job is not in the workflow.

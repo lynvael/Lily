@@ -31,8 +31,6 @@ interface VoiceStoreState {
   /** True once the first getVoiceStatus call settled (success or failure). */
   statusLoaded: boolean;
   micEnabled: boolean;
-  /** Live playback volume in [0, 1]. */
-  volume: number;
   /** Conversation the voice session currently targets (from voice.state). */
   conversationId: string | null;
   loading: boolean;
@@ -73,7 +71,6 @@ export const useVoiceStore = create<VoiceStoreState>()((set, get) => {
     available: false,
     statusLoaded: false,
     micEnabled: false,
-    volume: 1,
     conversationId: null,
     loading: false,
     busy: false,
@@ -95,7 +92,6 @@ export const useVoiceStore = create<VoiceStoreState>()((set, get) => {
           state: status.state,
           available: status.available,
           micEnabled: status.micEnabled,
-          volume: clampVolume(status.volume),
           loading: false,
           statusLoaded: true,
           error: null,
@@ -146,7 +142,6 @@ export const useVoiceStore = create<VoiceStoreState>()((set, get) => {
 
     setVolume: async (volume) => {
       const next = clampVolume(volume);
-      set({ volume: next });
       if (!get().available) {
         return;
       }

@@ -1,21 +1,22 @@
 # AGENTS.md
 
 Lily — an AI chat application: text and voice conversation with pluggable LLM, STT and TTS,
-local Silero VAD (ONNX Runtime), a desktop app on Wails v3 and a headless/server mode (planned).
+local Silero VAD (ONNX Runtime), a desktop app on Wails v3; server/headless mode is out of scope
+(dropped by the owner 2026-12-24).
 
 Status: architecture agreed 2026-12-23; the MVP is implemented (text chat, settings with auto-save
 and a tabbed IA — Model / Audio / Voice / Engine profiles — chat display hides TTS sound tags, engine profiles with derived per-profile secret references
 and write-only OS-keyring secrets, an LLM context-window budget for chat history, voice pipeline with
 hands-free barge-in, vendored SpeexDSP echo cancellation and user-facing noise suppression toggle/dB level,
 audio device selection, microphone level monitor and output volume, a decision-model arbiter with a context-window budget and streaming PCM TTS,
-STT/TTS/VAD/audio adapters, graceful shutdown and shared provider HTTP helpers; build and CI contract is CGO-only). Server mode and OpenCode/Discord
-integrations are planned. Code — `cmd/`, `internal/`, `adapters/`, `frontend/`; the rest —
+STT/TTS/VAD/audio adapters, graceful shutdown and shared provider HTTP helpers; build and CI contract is CGO-only). OpenCode/Discord
+integrations are planned; server/headless mode is out of scope (dropped 2026-12-24). Code — `cmd/`, `internal/`, `adapters/`, `frontend/`; the rest —
 documentation (`docs/`), `config.example.json`, `.env.example`, CI and tool configs.
 
 ## Stack
 
 - Go 1.27.5, module `github.com/lynvael/Lily`.
-- Desktop: Wails v3 + TypeScript/React frontend; builds and CI are CGO-only (`CGO_ENABLED=1` always; a C compiler is required and ONNX Runtime is provisioned for voice/CI). `!cgo` stubs remain in code for cross-platform compilation/unit tests, but `CGO_ENABLED=0` is not a supported build contract. Server mode is planned (final `server` build tag/guard is an owner decision pending; current code has only `cgo`/`!cgo` tags).
+- Desktop: Wails v3 + TypeScript/React frontend; builds and CI are CGO-only (`CGO_ENABLED=1` always; a C compiler is required and ONNX Runtime is provisioned for voice/CI). `!cgo` stubs remain in code for cross-platform compilation/unit tests, but `CGO_ENABLED=0` is not a supported build contract. Server/headless mode is out of scope (owner decision 2026-12-24); current code has only `cgo`/`!cgo` tags.
 - Storage: SQLite (sqlx + modernc.org/sqlite + goose); settings and engine profiles — JSON (`settings.json`, `profiles.json`); secrets — OS keyring (Windows Credential Manager) with `.env`/env fallback.
 - Target OS: Windows-first, Linux later.
 - Documentation language — English; code and identifiers — English. UI copy is English; Russian localization is planned as future i18n.
@@ -93,3 +94,17 @@ frontend `npm ci` + `npm run build` + `npm run lint`, ONNX Runtime `1.31.1` zip 
 `go build ./...`, `go test -race -timeout 10m ./...`, golangci-lint v2.16.0. The `windows-nocgo`
 job was removed; `!cgo` stubs still compile for cross-platform unit tests but are not a CI/build
 contract. A Linux job with `go test -race` will return when we move to Linux.
+
+## graphify
+
+This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
+
+When the user types `/graphify`, use the installed graphify skill or instructions before doing anything else.
+
+Rules:
+- When graphify-out/graph.json exists, use the graph before your first grep, search or source-file read for a codebase question, and put this rule in every subagent prompt that explores code. For a precise structural lookup, run a terse `file:line` command — `graphify def NAME`, `graphify callers NAME` / `graphify callees NAME` (add `--depth 3` for callers of callers), `graphify chain FROM TO`, `graphify importers FILE`, `graphify tests NAME`, or `graphify outline FILE`; `callers` already cross-checks with rg, so do not grep again to confirm. Use `graphify query "<question>"` for a broad question about how a feature spans files. Read raw files only for the lines these commands point to. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. When the answer is under a Markdown heading, `graphify section "<heading>"` prints that section's text, so the .md need not be opened. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
+- Dirty graphify-out/ files are expected after hooks or incremental updates; dirty graph files are not a reason to skip graphify. Only skip graphify if the task is about stale or incorrect graph output, or the user explicitly says not to use it.
+- If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
+- Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
+- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
+- A committed graphify-out/graph.json is rewritten whole on every build, so a large diff to it in a pull request is expected. Do not flag it as churn or suggest skipping the graph rebuild or its hooks.

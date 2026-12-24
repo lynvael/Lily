@@ -92,17 +92,17 @@ func (s *Store) Load(_ context.Context) (settingsdomain.Settings, error) {
 		},
 	}
 	// Older files lack playbackVolume: default to full volume, not 0.
-	playbackVolume := 1.0
+	playbackVolume := settingsdomain.DefaultPlaybackVolume
 	if dto.PlaybackVolume != nil {
 		playbackVolume = *dto.PlaybackVolume
 	}
 	// Older files lack noise suppression fields: keep suppression on at the
-	// tuned 15 dB ceiling while preserving explicit false/0.
-	noiseSuppression := true
+	// tuned dB ceiling while preserving explicit false/0.
+	noiseSuppression := settingsdomain.DefaultNoiseSuppression
 	if dto.NoiseSuppression != nil {
 		noiseSuppression = *dto.NoiseSuppression
 	}
-	noiseSuppressionDb := 15
+	noiseSuppressionDb := settingsdomain.DefaultNoiseSuppressionDb
 	if dto.NoiseSuppressionDb != nil {
 		noiseSuppressionDb = *dto.NoiseSuppressionDb
 	}

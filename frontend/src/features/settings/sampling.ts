@@ -1,4 +1,5 @@
 import type { GenerationParams, UpdateParams } from "../../lib/backend";
+import { DEFAULT_MAX_TOKENS } from "../../lib/defaults";
 
 /**
  * Generation params form draft: values are strings.
@@ -142,9 +143,6 @@ export function validateParamsDraft(
 
 /** domain.maxStopSequences — at most 4 strings. */
 export const MAX_STOP_SEQUENCES = 4;
-
-/** Backend default materialized for an empty maxTokens field. */
-export const DEFAULT_MAX_TOKENS = 2048;
 
 export function validateStop(raw: string): string | null {
   const items = raw

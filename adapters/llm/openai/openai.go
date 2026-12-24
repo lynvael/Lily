@@ -88,6 +88,7 @@ func New(cfg Config, opts ...Option) (*OpenAI, error) {
 	for _, opt := range opts {
 		opt(&c)
 	}
+	c.logger = httpx.OrDefaultLogger(c.logger)
 	return &OpenAI{
 		cfg:               cfg,
 		client:            httpx.ClientWithTimeout(c.httpClient, c.timeout),
@@ -116,17 +117,39 @@ func (o *OpenAI) Stream(ctx context.Context, req ports.ChatRequest) (ports.ChatS
 		httpReq.Header.Set("Authorization", "Bearer "+o.cfg.Secret)
 	}
 
+	started := time.Now()
+	o.logger.DebugContext(ctx, "openai: stream request",
+		"model", o.cfg.Model,
+		"messages", len(req.Messages),
+		"tools", len(req.Tools),
+	)
 	resp, err := o.client.Do(httpReq)
+	latency := time.Since(started)
 	if err != nil {
 		cancel()
+		o.logger.DebugContext(ctx, "openai: stream request failed",
+			"model", o.cfg.Model,
+			"latency_ms", latency.Milliseconds(),
+			"error", httpx.RedactSecret(err.Error(), o.cfg.Secret),
+		)
 		return nil, httpx.RequestError("openai: stream", ctx, ports.ErrProviderUnavailable, err)
 	}
 	if resp.StatusCode != http.StatusOK {
+		o.logger.DebugContext(ctx, "openai: stream rejected",
+			"model", o.cfg.Model,
+			"status", resp.StatusCode,
+			"latency_ms", latency.Milliseconds(),
+		)
 		statusErr := mapStatusError(resp, o.cfg.Secret)
 		cancel()
 		return nil, statusErr
 	}
-	return newSSEStream(ctx, cancel, resp, o.streamIdleTimeout), nil
+	o.logger.DebugContext(ctx, "openai: stream opened",
+		"model", o.cfg.Model,
+		"status", resp.StatusCode,
+		"latency_ms", latency.Milliseconds(),
+	)
+	return newSSEStream(ctx, cancel, resp, o.streamIdleTimeout, o.cfg.Secret), nil
 }
 
 // Close is idempotent; the HTTP client holds no long-lived resources.

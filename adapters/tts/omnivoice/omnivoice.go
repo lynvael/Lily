@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/lynvael/Lily/internal/audio"
 	"github.com/lynvael/Lily/internal/engines"
@@ -154,6 +155,7 @@ func New(cfg Config, opts ...Option) (*Synthesizer, error) {
 	for _, opt := range opts {
 		opt(&c)
 	}
+	c.logger = httpx.OrDefaultLogger(c.logger)
 	// streamClient inherits a caller-supplied client's own Timeout; the
 	// default client has Timeout 0, so streaming PCM has no whole-body cap
 	// unless WithTimeout or the caller caps the request.
@@ -196,8 +198,19 @@ func (s *Synthesizer) Synthesize(ctx context.Context, req ports.SynthesizeReques
 		httpReq.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
 	}
 
+	started := time.Now()
+	s.logger.DebugContext(ctx, "omnivoice: synthesize request",
+		"format", format,
+		"text_len", utf8.RuneCountInString(req.Text),
+	)
 	resp, err := s.client.Do(httpReq)
+	latency := time.Since(started)
 	if err != nil {
+		s.logger.DebugContext(ctx, "omnivoice: synthesize request failed",
+			"format", format,
+			"latency_ms", latency.Milliseconds(),
+			"error", httpx.RedactSecret(err.Error(), s.cfg.Secret),
+		)
 		return ports.AudioClip{}, httpx.RequestError(
 			"omnivoice: synthesize",
 			ctx,
@@ -206,12 +219,22 @@ func (s *Synthesizer) Synthesize(ctx context.Context, req ports.SynthesizeReques
 		)
 	}
 	if resp.StatusCode != http.StatusOK {
+		s.logger.DebugContext(ctx, "omnivoice: synthesize rejected",
+			"format", format,
+			"status", resp.StatusCode,
+			"latency_ms", latency.Milliseconds(),
+		)
 		return ports.AudioClip{}, mapStatusError(resp, s.cfg.Secret)
 	}
 	defer resp.Body.Close()
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
+		s.logger.DebugContext(ctx, "omnivoice: synthesize read failed",
+			"format", format,
+			"latency_ms", time.Since(started).Milliseconds(),
+			"error", httpx.RedactSecret(err.Error(), s.cfg.Secret),
+		)
 		return ports.AudioClip{}, httpx.RequestError(
 			"omnivoice: read response",
 			ctx,
@@ -226,22 +249,32 @@ func (s *Synthesizer) Synthesize(ctx context.Context, req ports.SynthesizeReques
 			maxResponseBytes,
 		)
 	}
+	var clip ports.AudioClip
 	if format == formatPCM {
 		samples, err := decodePCM16Mono(data)
 		if err != nil {
 			return ports.AudioClip{}, err
 		}
-		return ports.AudioClip{Samples: samples, SampleRate: pcmSampleRate, Channels: 1}, nil
+		clip = ports.AudioClip{Samples: samples, SampleRate: pcmSampleRate, Channels: 1}
+	} else {
+		decoded, err := audio.DecodeWAV(data)
+		if err != nil {
+			return ports.AudioClip{}, fmt.Errorf(
+				"%w: omnivoice: decode wav: %w",
+				ports.ErrProviderUnavailable,
+				err,
+			)
+		}
+		clip = ports.AudioClip{Samples: decoded.Samples, SampleRate: decoded.SampleRate, Channels: 1}
 	}
-	clip, err := audio.DecodeWAV(data)
-	if err != nil {
-		return ports.AudioClip{}, fmt.Errorf(
-			"%w: omnivoice: decode wav: %w",
-			ports.ErrProviderUnavailable,
-			err,
-		)
-	}
-	return ports.AudioClip{Samples: clip.Samples, SampleRate: clip.SampleRate, Channels: 1}, nil
+	s.logger.DebugContext(ctx, "omnivoice: synthesize complete",
+		"format", format,
+		"status", resp.StatusCode,
+		"latency_ms", time.Since(started).Milliseconds(),
+		"samples", len(clip.Samples),
+		"sample_rate", clip.SampleRate,
+	)
+	return clip, nil
 }
 
 // SynthesizeStream streams PCM chunks while the server generates them. WAV
@@ -295,9 +328,20 @@ func (s *Synthesizer) synthesizePCMStream(
 		httpReq.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
 	}
 
+	started := time.Now()
+	s.logger.DebugContext(ctx, "omnivoice: stream request",
+		"format", formatPCM,
+		"text_len", utf8.RuneCountInString(req.Text),
+	)
 	resp, err := s.streamClient.Do(httpReq)
+	latency := time.Since(started)
 	if err != nil {
 		cancel()
+		s.logger.DebugContext(ctx, "omnivoice: stream request failed",
+			"format", formatPCM,
+			"latency_ms", latency.Milliseconds(),
+			"error", httpx.RedactSecret(err.Error(), s.cfg.Secret),
+		)
 		return nil, httpx.RequestError(
 			"omnivoice: synthesize stream",
 			ctx,
@@ -306,10 +350,20 @@ func (s *Synthesizer) synthesizePCMStream(
 		)
 	}
 	if resp.StatusCode != http.StatusOK {
+		s.logger.DebugContext(ctx, "omnivoice: stream rejected",
+			"format", formatPCM,
+			"status", resp.StatusCode,
+			"latency_ms", latency.Milliseconds(),
+		)
 		statusErr := mapStatusError(resp, s.cfg.Secret)
 		cancel()
 		return nil, statusErr
 	}
+	s.logger.DebugContext(ctx, "omnivoice: stream opened",
+		"format", formatPCM,
+		"status", resp.StatusCode,
+		"latency_ms", latency.Milliseconds(),
+	)
 	streamBody := httpx.NewIdleTimeoutReader(ctx, resp.Body, cancel, s.streamIdleTimeout)
 	return newPCMStream(ctx, cancel, streamBody), nil
 }

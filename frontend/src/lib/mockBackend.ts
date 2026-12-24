@@ -39,11 +39,16 @@ import type {
   VoiceStatus,
   VoiceTranscriptEvent,
 } from "./backend";
+import {
+  DEFAULT_MAX_TOKENS,
+  DEFAULT_NOISE_SUPPRESSION,
+  DEFAULT_NOISE_SUPPRESSION_DB,
+  MAX_ARBITER_PROMPT_LENGTH,
+  MAX_TTS_VOICE_LENGTH,
+} from "./defaults";
 
 const LATENCY_MS = 180;
 const VOICE_LATENCY_MS = 60;
-const MAX_TTS_VOICE_LENGTH = 100;
-const MAX_ARBITER_PROMPT_LENGTH = 8000;
 
 const ARBITER_DEFAULT_PROMPT = `You choose exactly one outcome for Lily, a voice assistant, when the user speaks while Lily is replying.
 Choose one of: yield, continue, or retort.
@@ -95,7 +100,7 @@ const DEFAULT_PARAMS: GenerationParams = {
   temperature: 0.7,
   topP: 1,
   topK: 0,
-  maxTokens: 2048,
+  maxTokens: DEFAULT_MAX_TOKENS,
   presencePenalty: 0,
   frequencyPenalty: 0,
   stop: [],
@@ -118,8 +123,8 @@ const DEFAULT_SETTINGS: Settings = {
   playbackVolume: 1,
   ttsVoice: "",
   bargeIn: false,
-  noiseSuppression: true,
-  noiseSuppressionDb: 15,
+  noiseSuppression: DEFAULT_NOISE_SUPPRESSION,
+  noiseSuppressionDb: DEFAULT_NOISE_SUPPRESSION_DB,
   audioInputDevice: "",
   audioOutputDevice: "",
 };
@@ -143,7 +148,7 @@ const DEFAULT_ENGINES: EngineDescriptor[] = [
       {
         key: "context_window",
         label: "Context window",
-        help: "Model context window in tokens; conversation history is trimmed to fit (default 16384).",
+        help: "Model context window in tokens; the conversation history is trimmed to fit (leave empty for no trimming).",
         kind: "integer",
         required: false,
         default: 16384,

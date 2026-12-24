@@ -9,6 +9,11 @@ import (
 const (
 	EchoSampleRate = 48000
 	EchoFrameSize  = 480
+	// DefaultNoiseSuppressionEnabled and DefaultNoiseSuppressionDb are the
+	// consumer-side fallback preference when settings cannot be read; they
+	// mirror the settings domain defaults.
+	DefaultNoiseSuppressionEnabled = true
+	DefaultNoiseSuppressionDb      = 15
 )
 
 // RenderReference receives the playback samples that are sent to the device:

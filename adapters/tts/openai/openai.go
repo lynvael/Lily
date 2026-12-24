@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/lynvael/Lily/internal/audio"
 	"github.com/lynvael/Lily/internal/engines"
@@ -98,6 +99,7 @@ func New(cfg Config, opts ...Option) (*Synthesizer, error) {
 		opt(&c)
 	}
 	c.httpClient = httpx.ClientWithTimeout(c.httpClient, c.timeout)
+	c.logger = httpx.OrDefaultLogger(c.logger)
 	return &Synthesizer{cfg: cfg, client: c.httpClient, logger: c.logger}, nil
 }
 
@@ -126,8 +128,20 @@ func (s *Synthesizer) Synthesize(ctx context.Context, req ports.SynthesizeReques
 		httpReq.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
 	}
 
+	started := time.Now()
+	s.logger.DebugContext(ctx, "openai tts: synthesize request",
+		"model", s.cfg.Model,
+		"text_len", utf8.RuneCountInString(req.Text),
+		"speed", req.Speed,
+	)
 	resp, err := s.client.Do(httpReq)
+	latency := time.Since(started)
 	if err != nil {
+		s.logger.DebugContext(ctx, "openai tts: synthesize request failed",
+			"model", s.cfg.Model,
+			"latency_ms", latency.Milliseconds(),
+			"error", httpx.RedactSecret(err.Error(), s.cfg.Secret),
+		)
 		return ports.AudioClip{}, httpx.RequestError(
 			"openai tts: synthesize",
 			ctx,
@@ -136,12 +150,22 @@ func (s *Synthesizer) Synthesize(ctx context.Context, req ports.SynthesizeReques
 		)
 	}
 	if resp.StatusCode != http.StatusOK {
+		s.logger.DebugContext(ctx, "openai tts: synthesize rejected",
+			"model", s.cfg.Model,
+			"status", resp.StatusCode,
+			"latency_ms", latency.Milliseconds(),
+		)
 		return ports.AudioClip{}, mapStatusError(resp, s.cfg.Secret)
 	}
 	defer resp.Body.Close()
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
+		s.logger.DebugContext(ctx, "openai tts: synthesize read failed",
+			"model", s.cfg.Model,
+			"latency_ms", time.Since(started).Milliseconds(),
+			"error", httpx.RedactSecret(err.Error(), s.cfg.Secret),
+		)
 		return ports.AudioClip{}, httpx.RequestError(
 			"openai tts: read response",
 			ctx,
@@ -164,6 +188,13 @@ func (s *Synthesizer) Synthesize(ctx context.Context, req ports.SynthesizeReques
 			err,
 		)
 	}
+	s.logger.DebugContext(ctx, "openai tts: synthesize complete",
+		"model", s.cfg.Model,
+		"status", resp.StatusCode,
+		"latency_ms", time.Since(started).Milliseconds(),
+		"samples", len(clip.Samples),
+		"sample_rate", clip.SampleRate,
+	)
 	return ports.AudioClip{Samples: clip.Samples, SampleRate: clip.SampleRate, Channels: 1}, nil
 }
 

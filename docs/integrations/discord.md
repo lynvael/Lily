@@ -5,7 +5,7 @@ Date: 2026-12-23
 
 The Discord integration is **planned, not implemented**: there is no `internal/integrations`,
 `adapters/integrations` or `IntegrationService` code yet, the libraries below are not in `go.mod`,
-and the bot depends on the planned server/headless mode.
+and the bot's originally assumed host (server/headless mode) was dropped from scope by the owner on 2026-12-24; no host/runtime is decided now.
 
 The Discord integration includes **both text and voice**: without voice the integration makes no sense (owner decision, [product-decisions.md](../product-decisions.md), item 5). Text messages are mapped to a Lily dialogue, the reply (LLM — and a future OpenCode tool where applicable) is sent back; in a voice channel the bot receives users' speech (VAD → STT → dialogue → TTS) and replies by voice. Discord voice is mandatory: since March 1, 2026, E2EE (DAVE) is mandatory for all voice/video calls, fallback to unencrypted connections has been removed (Discord announcement of May 18, 2026: <https://discord.com/blog/every-voice-and-video-call-on-discord-is-now-end-to-end-encrypted>, specification — <https://daveprotocol.com/>).
 
@@ -24,7 +24,7 @@ Why disgo: it is the chosen library with DAVE support and a complete voice trans
 
 ## Where the bot lives
 
-The Discord bot is planned to run in **server/headless** mode (Wails server build, planned — the final `server` build tag/guard is an owner decision pending; see [project-structure.md](../architecture/project-structure.md)): a persistent process with a gateway connection and voice transport, without a window and without local audio devices. The voice part requires CGO and `libdave`; the project build/CI contract is CGO-only, so the planned bot runs on CGO-enabled builds (a `!cgo` stub keeps only text code paths compilable and is not a supported build). Desktop mode can include the integration optionally, but this is not the main scenario.
+The Discord bot was planned to run in **server/headless** mode (a Wails server build): a persistent process with a gateway connection and voice transport, without a window and without local audio devices. That mode was dropped from scope by the owner on 2026-12-24 (see [project-structure.md](../architecture/project-structure.md)); no host/runtime for the bot is decided now and the integration remains planned, not implemented. The voice part requires CGO and `libdave`; the project build/CI contract is CGO-only (a `!cgo` stub keeps only text code paths compilable and is not a supported build).
 
 Integration configuration (profile/settings via koanf, not in the domain):
 - `enabled` (bool);
