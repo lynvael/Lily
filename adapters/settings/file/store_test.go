@@ -46,6 +46,8 @@ func sampleSettings(t *testing.T, now time.Time) settingsdomain.Settings {
 		0.6,
 		"  alloy  ",
 		true,
+		true,
+		25,
 		now,
 	)
 	require.NoError(t, err)
@@ -62,6 +64,8 @@ func TestStoreLoadMissingFile(t *testing.T) {
 	require.Equal(t, 1.0, settings.PlaybackVolume())
 	require.Empty(t, settings.TTSVoice())
 	require.False(t, settings.BargeIn())
+	require.True(t, settings.NoiseSuppression())
+	require.Equal(t, 15, settings.NoiseSuppressionDb())
 
 	_, err = os.Stat(path)
 	require.True(t, os.IsNotExist(err))
@@ -90,6 +94,8 @@ func TestStoreSaveLoadRoundTrip(t *testing.T) {
 	require.Equal(t, 0.6, loaded.PlaybackVolume())
 	require.Equal(t, "alloy", loaded.TTSVoice())
 	require.True(t, loaded.BargeIn())
+	require.True(t, loaded.NoiseSuppression())
+	require.Equal(t, 25, loaded.NoiseSuppressionDb())
 	require.True(t, loaded.UpdatedAt().Equal(now))
 
 	// No temp files left behind.
@@ -111,6 +117,8 @@ func TestStoreSaveWritesVoiceFields(t *testing.T) {
 		0.25,
 		"some-voice",
 		true,
+		false,
+		0,
 		now,
 	)
 	require.NoError(t, err)
@@ -124,6 +132,8 @@ func TestStoreSaveWritesVoiceFields(t *testing.T) {
 		"playbackVolume",
 		"ttsVoice",
 		"bargeIn",
+		"noiseSuppression",
+		"noiseSuppressionDb",
 		"arbiterProfileId",
 		"arbiterSystemPrompt",
 		"arbiterRetortPrompt",
@@ -131,6 +141,8 @@ func TestStoreSaveWritesVoiceFields(t *testing.T) {
 		_, ok := raw[key]
 		require.True(t, ok, "missing json field %q", key)
 	}
+	require.Equal(t, "false", string(raw["noiseSuppression"]))
+	require.Equal(t, "0", string(raw["noiseSuppressionDb"]))
 }
 
 func TestStoreLoadLegacyFileDefaults(t *testing.T) {
@@ -163,6 +175,8 @@ func TestStoreLoadLegacyFileDefaults(t *testing.T) {
 	require.Equal(t, 1.0, loaded.PlaybackVolume())
 	require.Empty(t, loaded.TTSVoice())
 	require.False(t, loaded.BargeIn())
+	require.True(t, loaded.NoiseSuppression())
+	require.Equal(t, 15, loaded.NoiseSuppressionDb())
 }
 
 func TestStoreLoadLegacyFileZeroVolumeKept(t *testing.T) {
@@ -176,6 +190,17 @@ func TestStoreLoadLegacyFileZeroVolumeKept(t *testing.T) {
 	require.Equal(t, convdomain.DefaultGenerationParams(), loaded.DefaultModel().Params)
 	require.NoError(t, loaded.DefaultModel().Params.Validate())
 	require.Equal(t, 0.0, loaded.PlaybackVolume())
+}
+
+func TestStoreLoadExplicitNoiseSuppressionFalseZeroKept(t *testing.T) {
+	store, path := testStore(t)
+	data := []byte(`{"noiseSuppression":false,"noiseSuppressionDb":0}`)
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+
+	loaded, err := store.Load(context.Background())
+	require.NoError(t, err)
+	require.False(t, loaded.NoiseSuppression())
+	require.Equal(t, 0, loaded.NoiseSuppressionDb())
 }
 
 func TestStoreLoadLegacyFileZeroParamsMaterializesDefaults(t *testing.T) {
@@ -222,6 +247,8 @@ func TestStoreSaveOverwrites(t *testing.T) {
 		0.2,
 		"",
 		false,
+		true,
+		15,
 		now.Add(time.Hour),
 	)
 	require.NoError(t, err)
@@ -237,6 +264,8 @@ func TestStoreSaveOverwrites(t *testing.T) {
 	require.Equal(t, 0.2, loaded.PlaybackVolume())
 	require.Empty(t, loaded.TTSVoice())
 	require.False(t, loaded.BargeIn())
+	require.True(t, loaded.NoiseSuppression())
+	require.Equal(t, 15, loaded.NoiseSuppressionDb())
 }
 
 func TestStoreLoadInvalidJSON(t *testing.T) {
@@ -292,6 +321,16 @@ func TestStoreLoadInvalidVoiceFields(t *testing.T) {
 			name:    "arbiter retort prompt too long",
 			payload: map[string]any{"arbiterRetortPrompt": strings.Repeat("a", 8001)},
 			wantErr: settingsdomain.ErrInvalidArbiterPrompt,
+		},
+		{
+			name:    "noise suppression db below range",
+			payload: map[string]any{"noiseSuppressionDb": -1},
+			wantErr: settingsdomain.ErrInvalidNoiseSuppressionDb,
+		},
+		{
+			name:    "noise suppression db above range",
+			payload: map[string]any{"noiseSuppressionDb": 41},
+			wantErr: settingsdomain.ErrInvalidNoiseSuppressionDb,
 		},
 	}
 	for _, tc := range tests {

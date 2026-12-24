@@ -97,6 +97,10 @@ export interface Settings {
   ttsVoice: string;
   /** Voice barge-in during speaking (hands-free; echo cancellation); default false. */
   bargeIn: boolean;
+  /** Noise suppression on the mic path (background noise and residual echo); default true. */
+  noiseSuppression: boolean;
+  /** Noise suppression level in dB (integer 0–40, default 15); higher = stronger. */
+  noiseSuppressionDb: number;
 }
 
 export type EngineType = "llm" | "stt" | "tts" | "decision";
@@ -264,6 +268,8 @@ export interface Backend {
   updatePlaybackVolume(volume: number): Promise<void>;
   updateTTSVoice(voice: string): Promise<void>;
   updateBargeIn(enabled: boolean): Promise<void>;
+  updateNoiseSuppression(enabled: boolean): Promise<void>;
+  updateNoiseSuppressionDb(db: number): Promise<void>;
   getProfiles(): Promise<ProfilesSnapshot>;
   createProfile(input: ProfileInput): Promise<EngineProfile>;
   updateProfile(input: ProfileInput): Promise<EngineProfile>;

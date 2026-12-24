@@ -14,17 +14,39 @@ static int spx_echo_set_rate(SpeexEchoState *st, int rate) {
 	return speex_echo_ctl(st, SPEEX_ECHO_SET_SAMPLING_RATE, &r);
 }
 
+static int spx_neg_abs(int db) {
+	return db < 0 ? db : -db;
+}
+
+static int spx_preproc_apply(SpeexPreprocessState *pp, int denoise, int noise_suppress_db,
+                             int echo_suppress_db, int echo_suppress_active_db) {
+	int noise_suppress = spx_neg_abs(noise_suppress_db);
+	int echo_suppress = spx_neg_abs(echo_suppress_db);
+	int echo_suppress_active = spx_neg_abs(echo_suppress_active_db);
+	if (speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_DENOISE, &denoise) != 0 ||
+	    speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_NOISE_SUPPRESS, &noise_suppress) != 0 ||
+	    speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_ECHO_SUPPRESS, &echo_suppress) != 0 ||
+	    speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_ECHO_SUPPRESS_ACTIVE, &echo_suppress_active) != 0) {
+		return -1;
+	}
+	return 0;
+}
+
+static int spx_preproc_get(SpeexPreprocessState *pp, int ctl) {
+	int value = 0;
+	speex_preprocess_ctl(pp, ctl, &value);
+	return value < 0 ? -value : value;
+}
+
 static SpeexPreprocessState *spx_preproc_init(int frame_size, int rate, SpeexEchoState *echo,
-                                              int denoise, int echo_suppress_db, int echo_suppress_active_db) {
+                                              int denoise, int noise_suppress_db, int echo_suppress_db, int echo_suppress_active_db) {
 	SpeexPreprocessState *pp = speex_preprocess_state_init(frame_size, rate);
 	if (pp == NULL) {
 		return NULL;
 	}
 	int agc = 0;
-	if (speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_DENOISE, &denoise) != 0 ||
+	if (spx_preproc_apply(pp, denoise, noise_suppress_db, echo_suppress_db, echo_suppress_active_db) != 0 ||
 	    speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_AGC, &agc) != 0 ||
-	    speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_ECHO_SUPPRESS, &echo_suppress_db) != 0 ||
-	    speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_ECHO_SUPPRESS_ACTIVE, &echo_suppress_active_db) != 0 ||
 	    speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_ECHO_STATE, echo) != 0) {
 		speex_preprocess_state_destroy(pp);
 		return NULL;
@@ -43,12 +65,13 @@ import (
 // Engine owns the native SpeexDSP MDF echo canceller and its optional
 // preprocessor. Process is not safe for concurrent use.
 type Engine struct {
-	cfg    Config
-	echo   *C.SpeexEchoState
-	pre    *C.SpeexPreprocessState
-	rec16  []int16
-	play16 []int16
-	out16  []int16
+	cfg         Config
+	suppression Suppression
+	echo        *C.SpeexEchoState
+	pre         *C.SpeexPreprocessState
+	rec16       []int16
+	play16      []int16
+	out16       []int16
 }
 
 // NewEngine allocates the native canceller for cfg.
@@ -72,7 +95,13 @@ func NewEngine(cfg Config) (*Engine, error) {
 	}
 
 	e := &Engine{
-		cfg:    cfg,
+		cfg: cfg,
+		suppression: Suppression{
+			Denoise:              cfg.Denoise,
+			NoiseSuppressDB:      cfg.NoiseSuppressDB,
+			EchoSuppressDB:       cfg.EchoSuppressDB,
+			EchoSuppressActiveDB: cfg.EchoSuppressActiveDB,
+		},
 		echo:   echo,
 		rec16:  make([]int16, cfg.FrameSize),
 		play16: make([]int16, cfg.FrameSize),
@@ -89,11 +118,58 @@ func NewEngine(cfg Config) (*Engine, error) {
 
 func (e *Engine) newPreprocess() *C.SpeexPreprocessState {
 	denoise := C.int(0)
-	if e.cfg.Denoise {
+	if e.suppression.Denoise {
 		denoise = 1
 	}
 	return C.spx_preproc_init(C.int(e.cfg.FrameSize), C.int(e.cfg.SampleRate), e.echo, denoise,
-		C.int(math.Round(e.cfg.EchoSuppressDB)), C.int(math.Round(e.cfg.EchoSuppressActiveDB)))
+		dbCtl(e.suppression.NoiseSuppressDB),
+		dbCtl(e.suppression.EchoSuppressDB),
+		dbCtl(e.suppression.EchoSuppressActiveDB))
+}
+
+func dbCtl(db float64) C.int {
+	if math.IsNaN(db) {
+		return 0
+	}
+	return C.int(math.Round(math.Abs(db)))
+}
+
+// SetSuppression updates the preprocessor's denoise toggle and dB ceilings
+// live (no-op when there is no preprocessor) and stores them so Reset rebuilds
+// the preprocessor with the latest values.
+func (e *Engine) SetSuppression(denoise bool, noiseDB, echoDB, echoActiveDB float64) {
+	if e.echo == nil {
+		return
+	}
+	e.suppression = Suppression{
+		Denoise:              denoise,
+		NoiseSuppressDB:      noiseDB,
+		EchoSuppressDB:       echoDB,
+		EchoSuppressActiveDB: echoActiveDB,
+	}
+	if e.pre == nil {
+		return
+	}
+	denoiseCtl := C.int(0)
+	if denoise {
+		denoiseCtl = 1
+	}
+	C.spx_preproc_apply(e.pre, denoiseCtl, dbCtl(noiseDB), dbCtl(echoDB), dbCtl(echoActiveDB))
+}
+
+// Suppression returns the preprocessor's effective suppression configuration;
+// without a live preprocessor it returns the last applied configuration.
+func (e *Engine) Suppression() Suppression {
+	if e.pre == nil {
+		return e.suppression
+	}
+	get := func(ctl C.int) float64 { return float64(C.spx_preproc_get(e.pre, ctl)) }
+	return Suppression{
+		Denoise:              get(C.SPEEX_PREPROCESS_GET_DENOISE) != 0,
+		NoiseSuppressDB:      get(C.SPEEX_PREPROCESS_GET_NOISE_SUPPRESS),
+		EchoSuppressDB:       get(C.SPEEX_PREPROCESS_GET_ECHO_SUPPRESS),
+		EchoSuppressActiveDB: get(C.SPEEX_PREPROCESS_GET_ECHO_SUPPRESS_ACTIVE),
+	}
 }
 
 // Process cancels echo from mic in place using the far-end frame ref. Both

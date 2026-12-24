@@ -88,15 +88,22 @@ func (f *fakeEchoFactory) firstCanceller() *fakeEchoCanceller {
 type fakeEchoCanceller struct {
 	factory *fakeEchoFactory
 
-	mu        sync.Mutex
-	attempts  int
-	successes int
-	micFrames [][]float32
-	refFrames [][]float32
-	resets    int
-	closes    int
-	closed    bool
-	stats     ports.EchoStats
+	mu          sync.Mutex
+	attempts    int
+	successes   int
+	micFrames   [][]float32
+	refFrames   [][]float32
+	resets      int
+	closes      int
+	closed      bool
+	stats       ports.EchoStats
+	suppression []ports.NoiseSuppression
+}
+
+func (c *fakeEchoCanceller) SetNoiseSuppression(config ports.NoiseSuppression) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.suppression = append(c.suppression, config)
 }
 
 func (c *fakeEchoCanceller) Process(mic, ref []float32) error {
@@ -147,26 +154,28 @@ func (c *fakeEchoCanceller) Close() {
 }
 
 type echoCancellerSnapshot struct {
-	attempts  int
-	successes int
-	resets    int
-	closes    int
-	closed    bool
-	micFrames [][]float32
-	refFrames [][]float32
+	attempts    int
+	successes   int
+	resets      int
+	closes      int
+	closed      bool
+	micFrames   [][]float32
+	refFrames   [][]float32
+	suppression []ports.NoiseSuppression
 }
 
 func (c *fakeEchoCanceller) snapshot() echoCancellerSnapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	out := echoCancellerSnapshot{
-		attempts:  c.attempts,
-		successes: c.successes,
-		resets:    c.resets,
-		closes:    c.closes,
-		closed:    c.closed,
-		micFrames: make([][]float32, len(c.micFrames)),
-		refFrames: make([][]float32, len(c.refFrames)),
+		attempts:    c.attempts,
+		successes:   c.successes,
+		resets:      c.resets,
+		closes:      c.closes,
+		closed:      c.closed,
+		micFrames:   make([][]float32, len(c.micFrames)),
+		refFrames:   make([][]float32, len(c.refFrames)),
+		suppression: append([]ports.NoiseSuppression(nil), c.suppression...),
 	}
 	for i := range c.micFrames {
 		out.micFrames[i] = append([]float32(nil), c.micFrames[i]...)

@@ -283,18 +283,20 @@ func TestChatServiceConversationCRUD(t *testing.T) {
 }
 
 type fakeSettingsBackend struct {
-	settings  settingsdomain.Settings
-	patches   []settingsapp.DefaultModelPatch
-	stt       []engines.ProfileID
-	tts       []engines.ProfileID
-	arbiter   []engines.ProfileID
-	prompts   []string
-	retorts   []string
-	volumes   []float64
-	voices    []string
-	bargeIns  []bool
-	err       error
-	updateErr error
+	settings            settingsdomain.Settings
+	patches             []settingsapp.DefaultModelPatch
+	stt                 []engines.ProfileID
+	tts                 []engines.ProfileID
+	arbiter             []engines.ProfileID
+	prompts             []string
+	retorts             []string
+	volumes             []float64
+	voices              []string
+	bargeIns            []bool
+	noiseSuppressions   []bool
+	noiseSuppressionDbs []int
+	err                 error
+	updateErr           error
 }
 
 func (f *fakeSettingsBackend) Get(_ context.Context) (settingsdomain.Settings, error) {
@@ -376,6 +378,22 @@ func (f *fakeSettingsBackend) UpdateBargeIn(_ context.Context, enabled bool) err
 	return nil
 }
 
+func (f *fakeSettingsBackend) UpdateNoiseSuppression(_ context.Context, enabled bool) error {
+	if f.updateErr != nil {
+		return f.updateErr
+	}
+	f.noiseSuppressions = append(f.noiseSuppressions, enabled)
+	return nil
+}
+
+func (f *fakeSettingsBackend) UpdateNoiseSuppressionDb(_ context.Context, db int) error {
+	if f.updateErr != nil {
+		return f.updateErr
+	}
+	f.noiseSuppressionDbs = append(f.noiseSuppressionDbs, db)
+	return nil
+}
+
 func TestSettingsServiceGetSettings(t *testing.T) {
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 	stored, err := settingsdomain.RestoreSettings(
@@ -392,6 +410,8 @@ func TestSettingsServiceGetSettings(t *testing.T) {
 		0.6,
 		"alloy",
 		true,
+		false,
+		25,
 		now,
 	)
 	require.NoError(t, err)
@@ -417,6 +437,8 @@ func TestSettingsServiceGetSettings(t *testing.T) {
 	require.Equal(t, 0.6, settings.PlaybackVolume)
 	require.Equal(t, "alloy", settings.TTSVoice)
 	require.True(t, settings.BargeIn)
+	require.False(t, settings.NoiseSuppression)
+	require.Equal(t, 25, settings.NoiseSuppressionDb)
 
 	payload, err := json.Marshal(settings)
 	require.NoError(t, err)
@@ -431,7 +453,9 @@ func TestSettingsServiceGetSettings(t *testing.T) {
 		"arbiterRetortDefaultPrompt":"Built-in retort prompt.",
 		"playbackVolume":0.6,
 		"ttsVoice":"alloy",
-		"bargeIn":true
+		"bargeIn":true,
+		"noiseSuppression":false,
+		"noiseSuppressionDb":25
 	}`, string(payload))
 	require.NotContains(t, string(payload), "secret")
 }
@@ -445,6 +469,8 @@ func TestSettingsServiceGetSettingsDefaults(t *testing.T) {
 	require.Equal(t, 1.0, settings.PlaybackVolume)
 	require.Empty(t, settings.TTSVoice)
 	require.False(t, settings.BargeIn)
+	require.True(t, settings.NoiseSuppression)
+	require.Equal(t, 15, settings.NoiseSuppressionDb)
 	require.Empty(t, settings.ArbiterProfileID)
 	require.Empty(t, settings.ArbiterSystemPrompt)
 	require.Empty(t, settings.ArbiterDefaultPrompt)
@@ -467,7 +493,9 @@ func TestSettingsServiceGetSettingsDefaults(t *testing.T) {
 		"arbiterRetortDefaultPrompt":"",
 		"playbackVolume":1,
 		"ttsVoice":"",
-		"bargeIn":false
+		"bargeIn":false,
+		"noiseSuppression":true,
+		"noiseSuppressionDb":15
 	}`, string(payload))
 }
 
@@ -511,6 +539,20 @@ func TestSettingsServiceUpdateVoiceSettings(t *testing.T) {
 			},
 		},
 		{
+			name: "noise suppression",
+			call: func(svc *ui.SettingsService) error { return svc.UpdateNoiseSuppression(false) },
+			check: func(t *testing.T, backend *fakeSettingsBackend) {
+				require.Equal(t, []bool{false}, backend.noiseSuppressions)
+			},
+		},
+		{
+			name: "noise suppression db",
+			call: func(svc *ui.SettingsService) error { return svc.UpdateNoiseSuppressionDb(30) },
+			check: func(t *testing.T, backend *fakeSettingsBackend) {
+				require.Equal(t, []int{30}, backend.noiseSuppressionDbs)
+			},
+		},
+		{
 			name:      "playback volume error",
 			updateErr: boom,
 			call:      func(svc *ui.SettingsService) error { return svc.UpdatePlaybackVolume(0.5) },
@@ -527,6 +569,18 @@ func TestSettingsServiceUpdateVoiceSettings(t *testing.T) {
 			updateErr: boom,
 			call:      func(svc *ui.SettingsService) error { return svc.UpdateBargeIn(true) },
 			wantErr:   "ui: update barge in: save failed",
+		},
+		{
+			name:      "noise suppression error",
+			updateErr: boom,
+			call:      func(svc *ui.SettingsService) error { return svc.UpdateNoiseSuppression(false) },
+			wantErr:   "ui: update noise suppression: save failed",
+		},
+		{
+			name:      "noise suppression db error",
+			updateErr: boom,
+			call:      func(svc *ui.SettingsService) error { return svc.UpdateNoiseSuppressionDb(30) },
+			wantErr:   "ui: update noise suppression db: save failed",
 		},
 	}
 	for _, tc := range tests {

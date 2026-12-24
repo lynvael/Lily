@@ -56,6 +56,8 @@ interface SettingsServiceModule {
   UpdatePlaybackVolume(volume: number): Promise<void>;
   UpdateTTSVoice(voice: string): Promise<void>;
   UpdateBargeIn(enabled: boolean): Promise<void>;
+  UpdateNoiseSuppression(enabled: boolean): Promise<void>;
+  UpdateNoiseSuppressionDb(db: number): Promise<void>;
 }
 
 interface ProfilesServiceModule {
@@ -178,7 +180,9 @@ async function settingsCall(method: keyof SettingsServiceModule, ...args: unknow
 }
 
 // Go nil slices marshal as null; everything else is guaranteed by the DTO.
+// Fields added after older generated bindings may be absent; fill defaults.
 function normalizeSettings(raw: Settings): Settings {
+  const partial = raw as Partial<Settings>;
   return {
     ...raw,
     defaultModel: {
@@ -188,6 +192,9 @@ function normalizeSettings(raw: Settings): Settings {
         stop: raw.defaultModel.params.stop ?? [],
       },
     },
+    noiseSuppression: partial.noiseSuppression ?? true,
+    noiseSuppressionDb:
+      typeof partial.noiseSuppressionDb === "number" ? partial.noiseSuppressionDb : 15,
   };
 }
 
@@ -361,6 +368,14 @@ export function createWailsBackend(): Backend {
 
     async updateBargeIn(enabled) {
       await settingsCall("UpdateBargeIn", enabled);
+    },
+
+    async updateNoiseSuppression(enabled) {
+      await settingsCall("UpdateNoiseSuppression", enabled);
+    },
+
+    async updateNoiseSuppressionDb(db) {
+      await settingsCall("UpdateNoiseSuppressionDb", db);
     },
 
     async selectArbiterProfile(id) {

@@ -1437,6 +1437,8 @@ type fakePreferences struct {
 	playbackErr   error
 	arbiterCfg    ports.ArbiterConfig
 	arbiterCfgErr error
+	noise         ports.NoiseSuppression
+	noiseErr      error
 }
 
 func newFakePreferences() *fakePreferences {
@@ -1446,6 +1448,7 @@ func newFakePreferences() *fakePreferences {
 			DecisionProfileID: "decision-1",
 			RetortPrompt:      ports.RetortPrompt,
 		},
+		noise: ports.NoiseSuppression{Enabled: true, Db: 15},
 	}
 }
 
@@ -1513,6 +1516,27 @@ func (p *fakePreferences) setArbiterConfigErr(err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.arbiterCfgErr = err
+}
+
+func (p *fakePreferences) NoiseSuppression(_ context.Context) (ports.NoiseSuppression, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.noiseErr != nil {
+		return ports.NoiseSuppression{}, p.noiseErr
+	}
+	return p.noise, nil
+}
+
+func (p *fakePreferences) setNoiseSuppression(pref ports.NoiseSuppression) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.noise = pref
+}
+
+func (p *fakePreferences) setNoiseSuppressionErr(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.noiseErr = err
 }
 
 type fakeArbiter struct {

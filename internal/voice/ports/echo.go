@@ -20,12 +20,24 @@ type RenderReference interface {
 	PushRender(samples []float32)
 }
 
+// NoiseSuppression is the user-facing preprocessor suppression preference:
+// Enabled is the master switch (off bypasses denoise and residual echo
+// suppression, leaving linear AEC active) and Db is the maximum suppression
+// ceiling in dB (0..40).
+type NoiseSuppression struct {
+	Enabled bool
+	Db      int
+}
+
 // EchoOptions configures one EchoCanceller.
 type EchoOptions struct {
 	// LatencyHint is the expected reference-to-mic delay (playback device
 	// latency plus acoustic path) used as the starting alignment until
 	// calibration measures the real lag. 0 = unknown.
 	LatencyHint time.Duration
+	// Suppression is the optional initial preprocessor suppression; nil uses
+	// the factory's configured defaults.
+	Suppression *NoiseSuppression
 }
 
 // EchoStats is the canceller's current alignment report for logging.
@@ -49,8 +61,13 @@ type EchoStats struct {
 type EchoCanceller interface {
 	Process(mic, ref []float32) error
 	// Reset clears the adaptive filter and calibration history while keeping
-	// the current alignment as the starting point.
+	// the current alignment as the starting point and preserving the latest
+	// noise suppression configuration.
 	Reset()
+	// SetNoiseSuppression applies the suppression preference live to the
+	// preprocessor; it is a no-op when the engine has no preprocessor and
+	// subsequent Reset calls keep this configuration.
+	SetNoiseSuppression(config NoiseSuppression)
 	Stats() EchoStats
 	// Close releases native resources; it is idempotent and Process panics
 	// after Close.

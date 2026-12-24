@@ -15,8 +15,20 @@ type Config struct {
 	FilterMs   int
 	Preprocess bool
 	Denoise    bool
+	// NoiseSuppressDB is the preprocessor noise suppression ceiling in dB;
+	// the Speex ctl stores it as a negative dB value.
+	NoiseSuppressDB float64
 	// EchoSuppressDB is the preprocessor's inactive-state residual echo
 	// suppression in dB; EchoSuppressActiveDB applies during double-talk.
+	EchoSuppressDB       float64
+	EchoSuppressActiveDB float64
+}
+
+// Suppression is the effective preprocessor suppression configuration. Db
+// values are positive magnitudes in dB.
+type Suppression struct {
+	Denoise              bool
+	NoiseSuppressDB      float64
 	EchoSuppressDB       float64
 	EchoSuppressActiveDB float64
 }

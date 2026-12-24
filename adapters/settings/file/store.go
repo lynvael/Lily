@@ -50,6 +50,8 @@ type settingsDTO struct {
 	PlaybackVolume      *float64        `json:"playbackVolume,omitempty"`
 	TTSVoice            string          `json:"ttsVoice"`
 	BargeIn             bool            `json:"bargeIn"`
+	NoiseSuppression    *bool           `json:"noiseSuppression"`
+	NoiseSuppressionDb  *int            `json:"noiseSuppressionDb"`
 	UpdatedAt           int64           `json:"updatedAt"`
 }
 
@@ -92,6 +94,16 @@ func (s *Store) Load(_ context.Context) (settingsdomain.Settings, error) {
 	if dto.PlaybackVolume != nil {
 		playbackVolume = *dto.PlaybackVolume
 	}
+	// Older files lack noise suppression fields: keep suppression on at the
+	// tuned 15 dB ceiling while preserving explicit false/0.
+	noiseSuppression := true
+	if dto.NoiseSuppression != nil {
+		noiseSuppression = *dto.NoiseSuppression
+	}
+	noiseSuppressionDb := 15
+	if dto.NoiseSuppressionDb != nil {
+		noiseSuppressionDb = *dto.NoiseSuppressionDb
+	}
 	settings, err := settingsdomain.RestoreSettings(
 		profile,
 		engines.ProfileID(dto.STTProfile),
@@ -102,6 +114,8 @@ func (s *Store) Load(_ context.Context) (settingsdomain.Settings, error) {
 		playbackVolume,
 		dto.TTSVoice,
 		dto.BargeIn,
+		noiseSuppression,
+		noiseSuppressionDb,
 		updatedAt,
 	)
 	if err != nil {
@@ -113,6 +127,8 @@ func (s *Store) Load(_ context.Context) (settingsdomain.Settings, error) {
 // Save writes settings atomically: temp file in the same directory, then rename.
 func (s *Store) Save(_ context.Context, settings settingsdomain.Settings) error {
 	playbackVolume := settings.PlaybackVolume()
+	noiseSuppression := settings.NoiseSuppression()
+	noiseSuppressionDb := settings.NoiseSuppressionDb()
 	dto := settingsDTO{
 		DefaultModel: modelProfileDTO{
 			LLMProfile:   string(settings.DefaultModel().LLMProfile),
@@ -127,6 +143,8 @@ func (s *Store) Save(_ context.Context, settings settingsdomain.Settings) error 
 		PlaybackVolume:      &playbackVolume,
 		TTSVoice:            settings.TTSVoice(),
 		BargeIn:             settings.BargeIn(),
+		NoiseSuppression:    &noiseSuppression,
+		NoiseSuppressionDb:  &noiseSuppressionDb,
 		UpdatedAt:           settings.UpdatedAt().UnixMilli(),
 	}
 	data, err := json.MarshalIndent(dto, "", "  ")

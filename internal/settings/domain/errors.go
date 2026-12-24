@@ -3,11 +3,12 @@ package domain
 import "errors"
 
 var (
-	ErrInvalidPlaybackVolume = errors.New("settings: invalid playback volume")
-	ErrInvalidTTSVoice       = errors.New("settings: invalid tts voice")
-	ErrInvalidArbiterPrompt  = errors.New("settings: invalid arbiter prompt")
-	ErrInvalidProfile        = errors.New("settings: invalid profile")
-	ErrInvalidSecretRef      = errors.New("settings: invalid secret ref")
-	ErrDuplicateProfile      = errors.New("settings: duplicate profile")
-	ErrProfileNotFound       = errors.New("settings: profile not found")
+	ErrInvalidPlaybackVolume     = errors.New("settings: invalid playback volume")
+	ErrInvalidTTSVoice           = errors.New("settings: invalid tts voice")
+	ErrInvalidNoiseSuppressionDb = errors.New("settings: invalid noise suppression db")
+	ErrInvalidArbiterPrompt      = errors.New("settings: invalid arbiter prompt")
+	ErrInvalidProfile            = errors.New("settings: invalid profile")
+	ErrInvalidSecretRef          = errors.New("settings: invalid secret ref")
+	ErrDuplicateProfile          = errors.New("settings: duplicate profile")
+	ErrProfileNotFound           = errors.New("settings: profile not found")
 )

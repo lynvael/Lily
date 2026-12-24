@@ -145,6 +145,10 @@ func (e2ePrefs) ArbiterConfig(context.Context) (voiceports.ArbiterConfig, error)
 	return voiceports.ArbiterConfig{}, nil
 }
 
+func (e2ePrefs) NoiseSuppression(context.Context) (voiceports.NoiseSuppression, error) {
+	return voiceports.NoiseSuppression{Enabled: true, Db: 15}, nil
+}
+
 type e2eSTTFactory struct {
 	mu    sync.Mutex
 	texts []string

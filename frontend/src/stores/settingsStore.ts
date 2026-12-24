@@ -18,6 +18,8 @@ interface PendingUpdates {
   arbiterRetortPrompt?: string;
   ttsVoice?: string;
   bargeIn?: boolean;
+  noiseSuppression?: boolean;
+  noiseSuppressionDb?: number;
   playbackVolume?: number;
 }
 
@@ -45,6 +47,8 @@ interface SettingsState {
   updateArbiterRetortPrompt: (prompt: string) => void;
   updateTTSVoice: (voice: string) => void;
   updateBargeIn: (enabled: boolean) => void;
+  updateNoiseSuppression: (enabled: boolean) => void;
+  updateNoiseSuppressionDb: (db: number) => void;
   updatePlaybackVolume: (volume: number) => void;
   retrySave: () => void;
   flushPending: () => Promise<void>;
@@ -145,6 +149,14 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
         const enabled = batch.bargeIn;
         await attempt(() => backend.updateBargeIn(enabled));
       }
+      if (batch.noiseSuppression !== undefined) {
+        const enabled = batch.noiseSuppression;
+        await attempt(() => backend.updateNoiseSuppression(enabled));
+      }
+      if (batch.noiseSuppressionDb !== undefined) {
+        const db = batch.noiseSuppressionDb;
+        await attempt(() => backend.updateNoiseSuppressionDb(db));
+      }
       if (batch.playbackVolume !== undefined) {
         const volume = batch.playbackVolume;
         await attempt(() => backend.updatePlaybackVolume(volume));
@@ -216,6 +228,8 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
     updateArbiterRetortPrompt: (prompt) => queue({ arbiterRetortPrompt: prompt }),
     updateTTSVoice: (voice) => queue({ ttsVoice: voice }),
     updateBargeIn: (enabled) => queue({ bargeIn: enabled }),
+    updateNoiseSuppression: (enabled) => queue({ noiseSuppression: enabled }),
+    updateNoiseSuppressionDb: (db) => queue({ noiseSuppressionDb: db }),
     updatePlaybackVolume: (volume) => queue({ playbackVolume: volume }),
 
     retrySave: () => {

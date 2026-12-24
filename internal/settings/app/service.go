@@ -202,6 +202,8 @@ func cleanupMissingReferences(
 		current.PlaybackVolume(),
 		current.TTSVoice(),
 		current.BargeIn(),
+		current.NoiseSuppression(),
+		current.NoiseSuppressionDb(),
 		current.UpdatedAt(),
 	)
 	if err != nil {
@@ -330,6 +332,20 @@ func (s *Service) UpdateTTSVoice(ctx context.Context, voice string) error {
 func (s *Service) UpdateBargeIn(ctx context.Context, enabled bool) error {
 	return s.updateVoiceSetting(ctx, "barge in", func(settings *domain.Settings, now time.Time) error {
 		return settings.UpdateBargeIn(enabled, now)
+	})
+}
+
+// UpdateNoiseSuppression enables or disables the preprocessor suppression.
+func (s *Service) UpdateNoiseSuppression(ctx context.Context, enabled bool) error {
+	return s.updateVoiceSetting(ctx, "noise suppression", func(settings *domain.Settings, now time.Time) error {
+		return settings.UpdateNoiseSuppression(enabled, now)
+	})
+}
+
+// UpdateNoiseSuppressionDb sets the suppression ceiling in dB (0..40).
+func (s *Service) UpdateNoiseSuppressionDb(ctx context.Context, db int) error {
+	return s.updateVoiceSetting(ctx, "noise suppression db", func(settings *domain.Settings, now time.Time) error {
+		return settings.UpdateNoiseSuppressionDb(db, now)
 	})
 }
 

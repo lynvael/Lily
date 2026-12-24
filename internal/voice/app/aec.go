@@ -84,6 +84,13 @@ func (c *captureFramer) write(mono []float32) {
 	}
 }
 
+// suppressionPollFrames polls the suppression preference every 10 echo frames
+// (~100 ms at 10 ms frames) on the capture reader goroutine.
+const (
+	suppressionPollFrames     = 10
+	defaultNoiseSuppressionDb = 15
+)
+
 // captureEchoStage runs on the capture-reader goroutine and owns the echo
 // canceller: it feeds the raw reference from the session ring, cancels echo on
 // 480-sample 48 kHz frames and forwards the cleaned stream to the shared
@@ -119,10 +126,25 @@ type captureEchoStage struct {
 	statsFrames      int
 	lastCalibrated   bool
 	lastRealignments int
+
+	suppression          ports.NoiseSuppression
+	suppressionFrames    int
+	suppressionErrLogged bool
 }
 
 func (s *Service) newEchoStage(p *capturePipeline, sink *captureFramer, bypassResampler *audio.Resampler) *captureEchoStage {
-	canceller, err := s.deps.Echo.New(p.ctx, ports.EchoOptions{})
+	suppression := ports.NoiseSuppression{Enabled: true, Db: defaultNoiseSuppressionDb}
+	suppressionErrLogged := false
+	pref, err := s.deps.Preferences.NoiseSuppression(p.ctx)
+	if err != nil {
+		suppressionErrLogged = true
+		if p.ctx.Err() == nil {
+			s.logger.Warn("voice: read noise suppression preference", "error", err)
+		}
+	} else {
+		suppression = pref
+	}
+	canceller, err := s.deps.Echo.New(p.ctx, ports.EchoOptions{Suppression: &suppression})
 	if err != nil {
 		if p.ctx.Err() == nil {
 			s.logger.Warn("voice: echo canceller unavailable, continuing without aec", "error", err)
@@ -143,12 +165,14 @@ func (s *Service) newEchoStage(p *capturePipeline, sink *captureFramer, bypassRe
 		return fail("voice: aec output resampler, continuing without aec", err)
 	}
 	stage := &captureEchoStage{
-		s:               s,
-		p:               p,
-		sink:            sink,
-		bypassResampler: bypassResampler,
-		canceller:       canceller,
-		ring:            p.ring,
+		s:                    s,
+		p:                    p,
+		sink:                 sink,
+		bypassResampler:      bypassResampler,
+		canceller:            canceller,
+		ring:                 p.ring,
+		suppression:          suppression,
+		suppressionErrLogged: suppressionErrLogged,
 	}
 	if p.info.SampleRate != ports.EchoSampleRate {
 		stage.up, err = audio.NewResampler(p.info.SampleRate, ports.EchoSampleRate)
@@ -229,6 +253,11 @@ func (st *captureEchoStage) processEchoFrame() {
 		return
 	}
 	st.resetTried = false
+	st.suppressionFrames++
+	if st.suppressionFrames >= suppressionPollFrames {
+		st.suppressionFrames = 0
+		st.refreshSuppression()
+	}
 	st.statsFrames++
 	if st.statsFrames < 100 {
 		return
@@ -241,6 +270,32 @@ func (st *captureEchoStage) processEchoFrame() {
 	st.lastCalibrated = stats.Calibrated
 	st.lastRealignments = stats.Realignments
 	st.logStats("voice: aec alignment", stats)
+}
+
+// refreshSuppression polls the current preference and applies it live only
+// when the enabled flag or dB ceiling changed; read errors keep the previous
+// configuration and are logged once until a read succeeds.
+func (st *captureEchoStage) refreshSuppression() {
+	if st.canceller == nil || st.p.ctx.Err() != nil {
+		return
+	}
+	pref, err := st.s.deps.Preferences.NoiseSuppression(st.p.ctx)
+	if err != nil {
+		if st.p.ctx.Err() != nil {
+			return
+		}
+		if !st.suppressionErrLogged {
+			st.suppressionErrLogged = true
+			st.s.logger.Warn("voice: read noise suppression preference", "error", err)
+		}
+		return
+	}
+	st.suppressionErrLogged = false
+	if pref == st.suppression {
+		return
+	}
+	st.suppression = pref
+	st.canceller.SetNoiseSuppression(pref)
 }
 
 // refreshReader rebuilds the reference reader whenever a playback stream has

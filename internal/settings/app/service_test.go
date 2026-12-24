@@ -990,6 +990,24 @@ func TestServiceUpdateVoiceSettings(t *testing.T) {
 				require.True(t, got.BargeIn())
 			},
 		},
+		{
+			name: "noise suppression",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdateNoiseSuppression(ctx, false)
+			},
+			check: func(t *testing.T, got settingsdomain.Settings) {
+				require.False(t, got.NoiseSuppression())
+			},
+		},
+		{
+			name: "noise suppression db",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdateNoiseSuppressionDb(ctx, 30)
+			},
+			check: func(t *testing.T, got settingsdomain.Settings) {
+				require.Equal(t, 30, got.NoiseSuppressionDb())
+			},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1044,6 +1062,20 @@ func TestServiceUpdateVoiceSettingsValidation(t *testing.T) {
 			},
 			wantErr: settingsdomain.ErrInvalidTTSVoice,
 		},
+		{
+			name: "noise suppression db below zero",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdateNoiseSuppressionDb(ctx, -1)
+			},
+			wantErr: settingsdomain.ErrInvalidNoiseSuppressionDb,
+		},
+		{
+			name: "noise suppression db above maximum",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdateNoiseSuppressionDb(ctx, 41)
+			},
+			wantErr: settingsdomain.ErrInvalidNoiseSuppressionDb,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1057,6 +1089,8 @@ func TestServiceUpdateVoiceSettingsValidation(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, 1.0, got.PlaybackVolume())
 			require.Empty(t, got.TTSVoice())
+			require.True(t, got.NoiseSuppression())
+			require.Equal(t, 15, got.NoiseSuppressionDb())
 		})
 	}
 }
@@ -1082,6 +1116,18 @@ func TestServiceUpdateVoiceSettingsSaveError(t *testing.T) {
 			name: "barge in",
 			apply: func(s *settingsapp.Service, ctx context.Context) error {
 				return s.UpdateBargeIn(ctx, true)
+			},
+		},
+		{
+			name: "noise suppression",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdateNoiseSuppression(ctx, false)
+			},
+		},
+		{
+			name: "noise suppression db",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdateNoiseSuppressionDb(ctx, 30)
 			},
 		},
 	}
@@ -1141,6 +1187,18 @@ func TestServiceSaveErrorPreservesState(t *testing.T) {
 				return svc.UpdateBargeIn(context.Background(), true)
 			},
 		},
+		{
+			name: "update noise suppression",
+			apply: func(svc *settingsapp.Service) error {
+				return svc.UpdateNoiseSuppression(context.Background(), false)
+			},
+		},
+		{
+			name: "update noise suppression db",
+			apply: func(svc *settingsapp.Service) error {
+				return svc.UpdateNoiseSuppressionDb(context.Background(), 30)
+			},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1162,6 +1220,8 @@ func TestServiceSaveErrorPreservesState(t *testing.T) {
 			require.Equal(t, base.PlaybackVolume(), got.PlaybackVolume())
 			require.Equal(t, base.TTSVoice(), got.TTSVoice())
 			require.Equal(t, base.BargeIn(), got.BargeIn())
+			require.Equal(t, base.NoiseSuppression(), got.NoiseSuppression())
+			require.Equal(t, base.NoiseSuppressionDb(), got.NoiseSuppressionDb())
 			require.True(t, got.UpdatedAt().Equal(now))
 		})
 	}

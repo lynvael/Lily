@@ -105,6 +105,7 @@ type AudioPreferences interface {
 	PlaybackVolume(ctx context.Context) (float64, error)
 	TTSVoice(ctx context.Context) (string, error)
 	ArbiterConfig(ctx context.Context) (ArbiterConfig, error)
+	NoiseSuppression(ctx context.Context) (NoiseSuppression, error)
 }
 
 type VoiceActivityDetector interface {

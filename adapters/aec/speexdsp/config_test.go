@@ -22,12 +22,68 @@ func TestFactoryConfigValidation(t *testing.T) {
 		{name: "guard above filter", opts: []Option{WithFilterMs(60), WithGuardMs(61)}, wantErr: ports.ErrInvalidRequest},
 		{name: "negative inactive suppression", opts: []Option{WithEchoSuppress(-1, 15)}, wantErr: ports.ErrInvalidRequest},
 		{name: "active suppression above maximum", opts: []Option{WithEchoSuppress(40, 101)}, wantErr: ports.ErrInvalidRequest},
+		{name: "noise suppression below zero", opts: []Option{WithNoiseSuppress(-1)}, wantErr: ports.ErrInvalidRequest},
+		{name: "noise suppression above maximum", opts: []Option{WithNoiseSuppress(41)}, wantErr: ports.ErrInvalidRequest},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			c, err := NewFactory(tc.opts...).New(context.Background(), ports.EchoOptions{})
 			require.ErrorIs(t, err, tc.wantErr)
 			require.Nil(t, c)
+		})
+	}
+}
+
+func TestFactoryDefaults(t *testing.T) {
+	f := NewFactory()
+	require.NoError(t, f.err)
+	require.Equal(t, 15.0, f.cfg.NoiseSuppressDB)
+	require.Equal(t, 40.0, f.cfg.EchoSuppressDB)
+	require.Equal(t, 15.0, f.cfg.EchoSuppressActiveDB)
+	require.True(t, f.cfg.Preprocess)
+	require.True(t, f.cfg.Denoise)
+}
+
+func TestSuppressionMapping(t *testing.T) {
+	tests := []struct {
+		name string
+		pref ports.NoiseSuppression
+		want suppressionSettings
+	}{
+		{
+			name: "default 15 dB maps to tuned 15/40/15",
+			pref: ports.NoiseSuppression{Enabled: true, Db: 15},
+			want: suppressionSettings{denoise: true, noiseDB: 15, echoDB: 40, echoActiveDB: 15},
+		},
+		{
+			name: "zero dB is valid",
+			pref: ports.NoiseSuppression{Enabled: true, Db: 0},
+			want: suppressionSettings{denoise: true, noiseDB: 0, echoDB: 25, echoActiveDB: 0},
+		},
+		{
+			name: "maximum 40 dB",
+			pref: ports.NoiseSuppression{Enabled: true, Db: 40},
+			want: suppressionSettings{denoise: true, noiseDB: 40, echoDB: 65, echoActiveDB: 40},
+		},
+		{
+			name: "disabled keeps mapped ceilings but turns denoise off",
+			pref: ports.NoiseSuppression{Enabled: false, Db: 15},
+			want: suppressionSettings{denoise: false, noiseDB: 15, echoDB: 40, echoActiveDB: 15},
+		},
+		{
+			name: "negative db clamps to zero",
+			pref: ports.NoiseSuppression{Enabled: true, Db: -5},
+			want: suppressionSettings{denoise: true, noiseDB: 0, echoDB: 25, echoActiveDB: 0},
+		},
+		{
+			name: "above maximum clamps to 40",
+			pref: ports.NoiseSuppression{Enabled: true, Db: 99},
+			want: suppressionSettings{denoise: true, noiseDB: 40, echoDB: 65, echoActiveDB: 40},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, suppressionFor(tc.pref))
 		})
 	}
 }

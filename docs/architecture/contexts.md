@@ -1,6 +1,6 @@
 # Bounded contexts and dependency map
 
-Status: up to date (agreed 2026-12-23; updated 2026-12-24 for streaming TTS, decision context budget, derived secret references, import-rule enforcement and echo cancellation)
+Status: up to date (agreed 2026-12-23; updated 2026-12-24 for streaming TTS, decision context budget, derived secret references, import-rule enforcement, echo cancellation and user-facing noise suppression toggle/dB level)
 Date: 2026-12-24
 
 ## Contexts
@@ -36,7 +36,7 @@ Terms are used in code and documents without synonyms.
 | `VoiceSession` | A voice loop session with state (`idle`/`listening`/`capturing`/`transcribing`/`arbitrating`/`thinking`/`speaking`) and microphone flag |
 | `App tool` | An application action exposed to the model via function calling (MVP: `create_conversation`); executed by `conversation/app` through a tool registry |
 | `Barge-in` | User speech during `speaking` (mic on, `bargeIn` setting); Lily's own voice is removed from capture by always-on echo cancellation; decision `yield`/`continue`/`retort` via the optional decision-model arbiter; outcomes become batch user messages and an ordinary reply |
-| `Echo cancellation (AEC)` | Always-on voice-pipeline stage that removes Lily's playback reference from the microphone before VAD (vendored SpeexDSP 1.2.1; `voice/ports.EchoCanceller`, reference ring/tap); no user setting ([ADR-0013](../decisions/0013-echo-cancellation.md)) |
+| `Echo cancellation (AEC)` | Always-on linear voice-pipeline stage that removes Lily's playback reference from the microphone before VAD (vendored SpeexDSP 1.2.1; `voice/ports.EchoCanceller`, reference ring/tap); the user-facing noise suppression toggle + 0–40 dB ceiling adjusts the Speex preprocessor live while linear AEC stays active ([ADR-0013](../decisions/0013-echo-cancellation.md), product decision 24) |
 | `Arbiter` | Optional decision-model call over the selected `decision` profile (`arbiterProfileId` in `settings.json`) deciding whether a barge-in yields, continues or retorts |
 | `DecisionModel` | Port for one choice question (`POST {endpoint}/decisions`) returning choice/confidence/probabilities; optionally implements the explicit optional `ContextWindowReporter` (`ContextWindowTokens() int`); implemented by `adapters/decision/decisions` |
 | `StreamingSynthesizer` | Optional `Synthesizer` extension (`SynthesizeStream` → `AudioClipStream` of `AudioChunk`s) streaming mono PCM chunks while generating; implemented by `omnivoice`, not required from one-shot adapters (`openai` TTS) ([ADR-0011](../decisions/0011-streaming-tts.md)) |
@@ -92,7 +92,7 @@ Note the direction: `ProfileProvider` is declared in `conversation/ports` and im
 | Data | Owner | Comment |
 |---|---|---|
 | `Conversation`, `Message` | `conversation` | Access only through `conversation/app` and `ConversationRepository`; storage — SQLite ([persistence.md](persistence.md)) |
-| `Settings`, `ModelProfile`, `GenerationParams` | `settings` | `ModelProfile` is a VO of the `conversation` domain, persisted by the `Settings` aggregate together with `sttProfile`, `ttsProfile`, `arbiterProfileId`, `arbiterSystemPrompt`, `arbiterRetortPrompt`, `playbackVolume`, `ttsVoice` and `bargeIn`; persistence — `settings.json` (`adapters/settings/file`) |
+| `Settings`, `ModelProfile`, `GenerationParams` | `settings` | `ModelProfile` is a VO of the `conversation` domain, persisted by the `Settings` aggregate together with `sttProfile`, `ttsProfile`, `arbiterProfileId`, `arbiterSystemPrompt`, `arbiterRetortPrompt`, `playbackVolume`, `ttsVoice`, `bargeIn`, `noiseSuppression` and `noiseSuppressionDb`; persistence — `settings.json` (`adapters/settings/file`) |
 | `ProfileCatalog`, `EngineProfile` | `settings` | Profiles (`llm`/`stt`/`tts`/`decision`) keyed by `(type, id)`, validated against the engine catalog; persistence — `profiles.json` v1 (`adapters/settings/file`), never SQLite ([ADR-0009](../decisions/0009-profiles-and-secrets.md)) |
 | Secrets | `settings` (port), `platform/secrets` (store) | Values live in the OS keyring (Windows Credential Manager) or env/`.env` fallback; precedence `process env > keyring > .env`; engine profile refs are derived `LILY_<TYPE>_<ID>` (not stored in profiles; missing derived secret → empty secret/no auth, old names not migrated); `KeyringAvailable` probes the backend independently of profiles; successful profile deletion best-effort removes its derived keyring credential; UI gets status only |
 | Retort directive | `settings` / `voice` | `arbiterRetortPrompt` setting (empty = `voice/ports.RetortPrompt`); the directive is transient and never stored in `Conversation` ([ADR-0010](../decisions/0010-decision-model-arbiter.md)) |

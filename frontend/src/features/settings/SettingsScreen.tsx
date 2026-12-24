@@ -73,6 +73,10 @@ export function SettingsScreen() {
   );
   const updateTTSVoice = useSettingsStore((state) => state.updateTTSVoice);
   const updateBargeIn = useSettingsStore((state) => state.updateBargeIn);
+  const updateNoiseSuppression = useSettingsStore((state) => state.updateNoiseSuppression);
+  const updateNoiseSuppressionDb = useSettingsStore(
+    (state) => state.updateNoiseSuppressionDb,
+  );
   const updatePlaybackVolume = useSettingsStore((state) => state.updatePlaybackVolume);
   const retrySave = useSettingsStore((state) => state.retrySave);
   const flushPending = useSettingsStore((state) => state.flushPending);
@@ -94,6 +98,8 @@ export function SettingsScreen() {
   const [arbiterRetortPrompt, setArbiterRetortPrompt] = useState("");
   const [ttsVoice, setTtsVoice] = useState("");
   const [bargeIn, setBargeIn] = useState(false);
+  const [noiseSuppression, setNoiseSuppression] = useState(true);
+  const [noiseSuppressionDb, setNoiseSuppressionDb] = useState(15);
   const [playbackVolume, setPlaybackVolume] = useState(1);
 
   const lastSyncedRef = useRef<Settings | null>(null);
@@ -164,6 +170,16 @@ export function SettingsScreen() {
     );
     setBargeIn((current) =>
       !previous || current === previous.bargeIn ? settings.bargeIn : current,
+    );
+    setNoiseSuppression((current) =>
+      !previous || current === previous.noiseSuppression
+        ? settings.noiseSuppression
+        : current,
+    );
+    setNoiseSuppressionDb((current) =>
+      !previous || current === previous.noiseSuppressionDb
+        ? settings.noiseSuppressionDb
+        : current,
     );
     setPlaybackVolume((current) =>
       !previous || current === previous.playbackVolume ? settings.playbackVolume : current,
@@ -287,6 +303,17 @@ export function SettingsScreen() {
   const onBargeInChange = (checked: boolean): void => {
     setBargeIn(checked);
     updateBargeIn(checked);
+  };
+
+  const onNoiseSuppressionChange = (checked: boolean): void => {
+    setNoiseSuppression(checked);
+    updateNoiseSuppression(checked);
+  };
+
+  const onNoiseSuppressionDbChange = (values: number[]): void => {
+    const db = values[0] ?? 0;
+    setNoiseSuppressionDb(db);
+    updateNoiseSuppressionDb(db);
   };
 
   const onPlaybackVolumeChange = (values: number[]): void => {
@@ -547,6 +574,47 @@ export function SettingsScreen() {
                 aria-describedby="barge-in-hint"
                 className="mt-0.5"
               />
+            </div>
+
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="noise-suppression">Noise suppression</Label>
+                <p id="noise-suppression-hint" className="text-xs text-muted-foreground">
+                  Suppresses background noise and Lily&apos;s residual echo from the microphone.
+                </p>
+              </div>
+              <Switch
+                id="noise-suppression"
+                checked={noiseSuppression}
+                onCheckedChange={onNoiseSuppressionChange}
+                aria-describedby="noise-suppression-hint"
+                className="mt-0.5"
+              />
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-4">
+                <Label id="noise-suppression-db-label" htmlFor="noise-suppression-db">
+                  Noise suppression level
+                </Label>
+                <span className="text-sm text-muted-foreground tabular-nums">
+                  {noiseSuppressionDb} dB
+                </span>
+              </div>
+              <Slider
+                id="noise-suppression-db"
+                aria-labelledby="noise-suppression-db-label"
+                min={0}
+                max={40}
+                step={1}
+                value={[noiseSuppressionDb]}
+                onValueChange={onNoiseSuppressionDbChange}
+                disabled={!noiseSuppression}
+              />
+              <p className="text-xs text-muted-foreground">
+                Maximum attenuation 0–40 dB; higher values suppress more but may make
+                interrupting harder.
+              </p>
             </div>
 
             <div className="flex flex-col gap-2">

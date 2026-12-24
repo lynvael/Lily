@@ -1,6 +1,6 @@
 # UI/UX Design
 
-Status: actual (MVP implemented: text chat, settings with auto-save, engine profiles with write-only secrets, arbiter/retort prompts, voice controls, streaming TTS backend, startup error screen; integrations — planned; updated 2026-12-24: profile-form descriptor guard, snapshot keyring availability, delete clears keyring, removed legacy barge-in event fields, hands-free barge-in copy with echo cancellation)
+Status: actual (MVP implemented: text chat, settings with auto-save, engine profiles with write-only secrets, arbiter/retort prompts, voice controls, noise suppression toggle + 0–40 dB level slider, streaming TTS backend, startup error screen; integrations — planned; updated 2026-12-24: profile-form descriptor guard, snapshot keyring availability, delete clears keyring, removed legacy barge-in event fields, hands-free barge-in copy with echo cancellation and noise suppression controls)
 Date: 2026-12-24
 
 This document describes the intended UI/UX of Lily: what is implemented in the MVP (text chat,
@@ -194,8 +194,16 @@ playback. Changes apply to the next voice turn; volume applies to playback immed
   smoke gate), hint "Lets you interrupt Lily while she is speaking — works with speakers or
   headphones. Lily cancels her own voice from the microphone; turn off for half-duplex if she
   still interrupts herself. A headset's hardware mute switch isn't visible to Lily, so barge-in
-  cannot work while muted.". There is no echo-cancellation control: AEC is always on with the
-  microphone ([ADR-0013](../decisions/0013-echo-cancellation.md)).
+  cannot work while muted.". Linear echo cancellation is always on with the microphone and has no
+  off switch ([ADR-0013](../decisions/0013-echo-cancellation.md)).
+- **Noise suppression**: `Switch` `noiseSuppression` (default on), hint "Suppresses background
+  noise and Lily's residual echo from the microphone."; right below it a `Slider` "Noise
+  suppression level" (`noiseSuppressionDb`, 0–40 dB, step 1, default 15) with the current value
+  shown as `<db> dB`, disabled while the switch is off, and hint "Maximum attenuation 0–40 dB;
+  higher values suppress more but may make interrupting harder.". Only these two controls exist
+  (no Auto mode, filter/guard or barge-in threshold tuning); changes auto-save with the same
+  300 ms debounce and apply live to the echo preprocessor; turning the switch off leaves linear
+  echo cancellation running.
 - **Decision model (interruption arbiter)**: `Select` over **decision** profiles only
   (`type: "decision"`); first item "None (no arbiter; yield immediately)". Helper text: "Optional
   decision model that picks yield, continue or retort when you speak during playback; retort
@@ -386,8 +394,11 @@ reference is the OpenAI voice mode (decision 10). Implemented in `frontend/src/f
 - **Barge-in (hands-free)**: the `bargeIn` setting (default off; label "Voice barge-in
   (hands-free)", hint explains speakers or headphones, half-duplex when off, and that a hardware
   mute switch is invisible) enables capture/VAD during `speaking`; Lily's own voice is removed
-  from the capture by always-on echo cancellation (no user setting, SpeexDSP 1.2.1 —
-  [ADR-0013](../decisions/0013-echo-cancellation.md)). Turning it off is the half-duplex fallback:
+  from the capture by always-on linear echo cancellation (no off switch, SpeexDSP 1.2.1 —
+  [ADR-0013](../decisions/0013-echo-cancellation.md)). The echo preprocessor noise suppression is
+  adjustable with the Settings → Voice toggle and 0–40 dB level slider; turning it off bypasses
+  the preprocessor suppression while linear echo cancellation keeps running. Turning barge-in off
+  is the half-duplex fallback:
   frames during `speaking` are dropped. When enabled, a user phrase during `speaking` is transcribed and either
   immediately interrupts Lily (no arbiter / arbiter error/timeout/low confidence/refusal →
   `yield`), or the optional decision-model arbiter decides: `yield` (cancel playback/TTS and the
@@ -414,7 +425,8 @@ reference is the OpenAI voice mode (decision 10). Implemented in `frontend/src/f
   with "Retry"), not a frontend build flag.
 - **Future**: wake-word, streaming STT, TTS voice picker when a provider exposes voices, device
   selection. No extra voice screens: controls live in chat and settings. (Streaming TTS and
-  always-on echo cancellation are implemented in the backend — no extra UI control for AEC.)
+  always-on linear echo cancellation are implemented in the backend with no off switch for AEC;
+  the noise suppression toggle and 0–40 dB level slider live in the voice settings card.)
 
 ## 9. Future screens and extensions (planned, not implemented)
 
@@ -461,15 +473,16 @@ events/`VoiceService` (§2–§4, §6, §8).
   the production bundle: production without generated bindings shows `Lily cannot start` with the
   `wails3 generate bindings` hint instead of falling back to the mock.
 - **Settings cover the default LLM model, the voice and speech card (STT/TTS/arbiter selects,
-  arbiter prompts, free-text TTS voice, barge-in toggle, playback volume; auto-save, no Save
-  button) and the engine profiles card (LLM/STT/TTS/decision CRUD, schema-driven params, write-only
+  arbiter prompts, free-text TTS voice, barge-in toggle, noise suppression toggle + 0–40 dB level
+  slider, playback volume; auto-save, no Save button) and the engine profiles card (LLM/STT/TTS/decision CRUD, schema-driven params, write-only
   keys; profile deletion clears the derived keyring key; immediate save)** (§4). No microphone/speaker device selection and no TTS voice list from
   the provider. There is no migration from the legacy `config.json` engine sections: profiles are
   created in the app (`profiles.json`); legacy keys are ignored. Settings/profile changes apply to
   the next message/turn (arbiter config to the next barge-in attempt); volume also applies
   immediately to playback and `bargeIn` to the next frame/speech decision.
-- **Voice limitations (implemented, hands-free with AEC)**: echo cancellation is always on with
-  the microphone in cgo builds, but `bargeIn` stays default off until the manual hardware smoke
+- **Voice limitations (implemented, hands-free with AEC)**: linear echo cancellation is always on with
+  the microphone in cgo builds, the noise suppression toggle + 0–40 dB ceiling adjust the
+  preprocessor live (default on/15 preserves the tuned 15/40/15 behavior), but `bargeIn` stays default off until the manual hardware smoke
   gate passes (turn it off for half-duplex if Lily still interrupts herself on some hardware;
   a headset's hardware mute switch is invisible to the backend — while muted there is no echo and
   no near-end speech). Calibration and tuning limits are listed in
@@ -509,7 +522,7 @@ events/`VoiceService` (§2–§4, §6, §8).
 ## Links
 
 - [frontend.md](../standards/frontend.md) — stack, structure, Wails contract, voice UX rules
-- [product-decisions.md](../product-decisions.md) — owner decisions (voice UX — items 10, 11, 12, 13)
+- [product-decisions.md](../product-decisions.md) — owner decisions (voice UX — items 10, 11, 12, 13; AEC — items 23, 24)
 - [audio-pipeline.md](../architecture/audio-pipeline.md) — voice states, half-duplex, cgo/VAD provisioning, barge-in/wake-word
 - [ADR-0005](../decisions/0005-cgo-audio-build.md) — cgo boundary, per-session VAD, provisioning, CI
 - [ADR-0006](../decisions/0006-app-tools.md), [ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md) — app tools, barge-in mechanics, playback/spool

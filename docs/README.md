@@ -1,6 +1,6 @@
 # Lily documentation
 
-Status: up to date (architecture agreed 2026-12-23; updated 2026-12-24: streaming PCM TTS, the decision-model context window budget, derived profile secret references, two-state boolean params, graceful shutdown, provider HTTP helper and timeout defaults, keyring availability/cleanup, audit-fix contracts, acoustic echo cancellation with vendored SpeexDSP, allocation-controlled audio hot paths, enable-superseded handling, and CGO-only build/CI contract; MVP implemented: text chat, settings with engine profiles and OS-keyring secrets, voice pipeline with AEC, decision-model arbiter and streaming TTS; server mode and integrations planned)
+Status: up to date (architecture agreed 2026-12-23; updated 2026-12-24: streaming PCM TTS, the decision-model context window budget, derived profile secret references, two-state boolean params, graceful shutdown, provider HTTP helper and timeout defaults, keyring availability/cleanup, audit-fix contracts, acoustic echo cancellation with vendored SpeexDSP and user-facing noise suppression toggle/dB level, allocation-controlled audio hot paths, enable-superseded handling, the voice/app internal split, and CGO-only build/CI contract; MVP implemented: text chat, settings with engine profiles and OS-keyring secrets, voice pipeline with AEC/noise suppression, decision-model arbiter and streaming TTS; server mode and integrations planned)
 Date: 2026-12-24
 
 Documentation language — English; code and identifiers — English. UI copy is English; Russian localization is planned as future i18n.
@@ -64,13 +64,13 @@ Owner decisions are in [product-decisions.md](product-decisions.md).
 | [0010-decision-model-arbiter.md](decisions/0010-decision-model-arbiter.md) | `decision` profile type over a `/decisions` choice API, optional decision-model arbiter, configurable decision/retort prompts, batch user messages, `yield`/`continue`/`retort` semantics, legacy interruption fields removed, event contract test | Accepted (state limits superseded by ADR-0012) |
 | [0011-streaming-tts.md](decisions/0011-streaming-tts.md) | streaming TTS is mandatory: `pcm` default (chunked s16le 24 kHz real-time stream), optional `StreamingSynthesizer` port extension, incremental `PlaybackConverter` playback, `omnivoice` `speed` param; provider timeout defaults (180 s one-shot, 60 s stream idle, optional `WithTimeout`) | Accepted (amended 2026-12-24: provider timeout defaults) |
 | [0012-decision-context-budget.md](decisions/0012-decision-context-budget.md) | decision-model `context_window` profile param, optional `ContextWindowReporter` port, arbiter state budget (reserves, shares, water-fill, truncation directions, `ErrInvalidConfig` fallback to yield) | Accepted |
-| [0013-echo-cancellation.md](decisions/0013-echo-cancellation.md) | acoustic echo cancellation: vendored SpeexDSP 1.2.1 compiled statically via cgo (no Go module/DLL), MDF + preprocessor, NCC alignment/calibration, reference ring/tap, always-on with the mic, `bargeIn` stays the user toggle (default false until the hardware smoke gate); amends ADR-0007 | Accepted (implemented; P6 hardware smoke pending) |
+| [0013-echo-cancellation.md](decisions/0013-echo-cancellation.md) | acoustic echo cancellation: vendored SpeexDSP 1.2.1 compiled statically via cgo (no Go module/DLL), MDF + preprocessor, NCC alignment/calibration, reference ring/tap, always-on linear AEC with the mic, `bargeIn` stays the user barge-in toggle (default false until the hardware smoke gate); user-facing noise suppression toggle + 0–40 dB ceiling slider live-applied to the preprocessor (item 24; toggle off leaves linear AEC active); amends ADR-0007 | Accepted (amended 2026-12-24: noise suppression controls; P6 hardware smoke pending) |
 
 ## Product decisions
 
 | Document | What it covers | Status |
 |---|---|---|
-| [product-decisions.md](product-decisions.md) | 23 owner decisions (2026-12-24; incl. OpenCode as a future subagent/tool, the final-audit decisions, profiles/secrets in the app, the decision-model arbiter, the scalar config, mandatory streaming TTS, derived profile secret references, two-state boolean params and always-on echo cancellation) and what is left for the future | Up to date |
+| [product-decisions.md](product-decisions.md) | 24 owner decisions (2026-12-24; incl. OpenCode as a future subagent/tool, the final-audit decisions, profiles/secrets in the app, the decision-model arbiter, the scalar config, mandatory streaming TTS, derived profile secret references, two-state boolean params, always-on echo cancellation and user-facing noise suppression toggle/dB level) and what is left for the future | Up to date |
 
 ## Reading order
 

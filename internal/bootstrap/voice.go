@@ -95,6 +95,17 @@ func (a *settingsAudioProfiles) TTSVoice(ctx context.Context) (string, error) {
 	return current.TTSVoice(), nil
 }
 
+func (a *settingsAudioProfiles) NoiseSuppression(ctx context.Context) (voiceports.NoiseSuppression, error) {
+	current, err := a.settings.Get(ctx)
+	if err != nil {
+		return voiceports.NoiseSuppression{}, fmt.Errorf("bootstrap: noise suppression preference: %w", err)
+	}
+	return voiceports.NoiseSuppression{
+		Enabled: current.NoiseSuppression(),
+		Db:      current.NoiseSuppressionDb(),
+	}, nil
+}
+
 func (a *settingsAudioProfiles) ArbiterConfig(ctx context.Context) (voiceports.ArbiterConfig, error) {
 	current, err := a.settings.Get(ctx)
 	if err != nil {

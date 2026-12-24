@@ -18,6 +18,9 @@ const (
 	maxTTSVoiceLength     = 100
 	maxArbiterPromptChars = 8000
 	defaultVolume         = 1.0
+	defaultNoiseSuppDb    = 15
+	minNoiseSuppDb        = 0
+	maxNoiseSuppDb        = 40
 )
 
 // Field names used in SettingsUpdated events.
@@ -31,6 +34,8 @@ const (
 	FieldPlaybackVolume      = "playbackVolume"
 	FieldTTSVoice            = "ttsVoice"
 	FieldBargeIn             = "bargeIn"
+	FieldNoiseSuppression    = "noiseSuppression"
+	FieldNoiseSuppressionDb  = "noiseSuppressionDb"
 )
 
 // Event is a settings domain fact.
@@ -57,18 +62,22 @@ type Settings struct {
 	playbackVolume      float64
 	ttsVoice            string
 	bargeIn             bool
+	noiseSuppression    bool
+	noiseSuppressionDb  int
 	updatedAt           time.Time
 	events              []Event
 }
 
 // NewSettings creates empty settings: no model profile, no audio profiles,
-// default generation params, full playback volume, default voice and
-// barge-in disabled.
+// default generation params, full playback volume, default voice, barge-in
+// disabled and noise suppression enabled at 15 dB.
 func NewSettings(now time.Time) Settings {
 	return Settings{
-		defaultModel:   convdomain.ModelProfile{Params: convdomain.DefaultGenerationParams()},
-		playbackVolume: defaultVolume,
-		updatedAt:      now,
+		defaultModel:       convdomain.ModelProfile{Params: convdomain.DefaultGenerationParams()},
+		playbackVolume:     defaultVolume,
+		noiseSuppression:   true,
+		noiseSuppressionDb: defaultNoiseSuppDb,
+		updatedAt:          now,
 	}
 }
 
@@ -83,6 +92,8 @@ func RestoreSettings(
 	playbackVolume float64,
 	ttsVoice string,
 	bargeIn bool,
+	noiseSuppression bool,
+	noiseSuppressionDb int,
 	updatedAt time.Time,
 ) (Settings, error) {
 	if defaultModel.LLMProfile != "" {
@@ -109,6 +120,9 @@ func RestoreSettings(
 	if err != nil {
 		return Settings{}, fmt.Errorf("settings: restore: %w", err)
 	}
+	if err := validateNoiseSuppressionDb(noiseSuppressionDb); err != nil {
+		return Settings{}, fmt.Errorf("settings: restore: %w", err)
+	}
 	return Settings{
 		defaultModel:        defaultModel,
 		sttProfile:          stt,
@@ -119,6 +133,8 @@ func RestoreSettings(
 		playbackVolume:      playbackVolume,
 		ttsVoice:            voice,
 		bargeIn:             bargeIn,
+		noiseSuppression:    noiseSuppression,
+		noiseSuppressionDb:  noiseSuppressionDb,
 		updatedAt:           updatedAt,
 	}, nil
 }
@@ -132,6 +148,8 @@ func (s *Settings) ArbiterRetortPrompt() string           { return s.arbiterReto
 func (s *Settings) PlaybackVolume() float64               { return s.playbackVolume }
 func (s *Settings) TTSVoice() string                      { return s.ttsVoice }
 func (s *Settings) BargeIn() bool                         { return s.bargeIn }
+func (s *Settings) NoiseSuppression() bool                { return s.noiseSuppression }
+func (s *Settings) NoiseSuppressionDb() int               { return s.noiseSuppressionDb }
 func (s *Settings) UpdatedAt() time.Time                  { return s.updatedAt }
 
 // UpdateDefaultModel validates and replaces the default model profile.
@@ -219,6 +237,24 @@ func (s *Settings) UpdateBargeIn(enabled bool, now time.Time) error {
 	return nil
 }
 
+// UpdateNoiseSuppression toggles the Speex preprocessor noise and residual
+// echo suppression; off leaves linear echo cancellation active.
+func (s *Settings) UpdateNoiseSuppression(enabled bool, now time.Time) error {
+	s.noiseSuppression = enabled
+	s.touch(FieldNoiseSuppression, now)
+	return nil
+}
+
+// UpdateNoiseSuppressionDb sets the maximum suppression ceiling in dB.
+func (s *Settings) UpdateNoiseSuppressionDb(db int, now time.Time) error {
+	if err := validateNoiseSuppressionDb(db); err != nil {
+		return fmt.Errorf("settings: update noise suppression db: %w", err)
+	}
+	s.noiseSuppressionDb = db
+	s.touch(FieldNoiseSuppressionDb, now)
+	return nil
+}
+
 // PullEvents returns accumulated events and clears them.
 func (s *Settings) PullEvents() []Event {
 	if len(s.events) == 0 {
@@ -248,6 +284,13 @@ func isZeroParams(p convdomain.GenerationParams) bool {
 func validatePlaybackVolume(volume float64) error {
 	if math.IsNaN(volume) || math.IsInf(volume, 0) || volume < 0 || volume > 1 {
 		return fmt.Errorf("%w: %v", ErrInvalidPlaybackVolume, volume)
+	}
+	return nil
+}
+
+func validateNoiseSuppressionDb(db int) error {
+	if db < minNoiseSuppDb || db > maxNoiseSuppDb {
+		return fmt.Errorf("%w: %d out of [%d,%d]", ErrInvalidNoiseSuppressionDb, db, minNoiseSuppDb, maxNoiseSuppDb)
 	}
 	return nil
 }

@@ -203,6 +203,8 @@ func TestSettingsAudioProfiles(t *testing.T) {
 		0.6,
 		"mita",
 		true,
+		false,
+		25,
 		time.Now(),
 	)
 	require.NoError(t, err)
@@ -238,6 +240,10 @@ func TestSettingsAudioProfiles(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, bargeIn)
 
+				noise, err := profiles.NoiseSuppression(ctx)
+				require.NoError(t, err)
+				require.Equal(t, voiceports.NoiseSuppression{Enabled: false, Db: 25}, noise)
+
 				arbiterCfg, err := profiles.ArbiterConfig(ctx)
 				require.NoError(t, err)
 				require.Equal(t, voiceports.ArbiterConfig{
@@ -272,6 +278,10 @@ func TestSettingsAudioProfiles(t *testing.T) {
 				require.NoError(t, err)
 				require.Zero(t, cfg.DecisionProfileID)
 				require.Equal(t, arbiterdecision.DefaultRetortPrompt, cfg.RetortPrompt)
+
+				noise, err := profiles.NoiseSuppression(context.Background())
+				require.NoError(t, err)
+				require.Equal(t, voiceports.NoiseSuppression{Enabled: true, Db: 15}, noise)
 			},
 		},
 		{
@@ -294,6 +304,9 @@ func TestSettingsAudioProfiles(t *testing.T) {
 
 				_, err = profiles.TTSVoice(ctx)
 				require.ErrorContains(t, err, "bootstrap: tts voice preference")
+
+				_, err = profiles.NoiseSuppression(ctx)
+				require.ErrorContains(t, err, "bootstrap: noise suppression preference")
 
 				_, err = profiles.ArbiterConfig(ctx)
 				require.ErrorContains(t, err, "bootstrap: arbiter config")

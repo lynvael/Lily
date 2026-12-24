@@ -22,6 +22,8 @@ type SettingsBackend interface {
 	UpdatePlaybackVolume(ctx context.Context, volume float64) error
 	UpdateTTSVoice(ctx context.Context, voice string) error
 	UpdateBargeIn(ctx context.Context, enabled bool) error
+	UpdateNoiseSuppression(ctx context.Context, enabled bool) error
+	UpdateNoiseSuppressionDb(ctx context.Context, db int) error
 }
 
 // SettingsOption configures optional SettingsService dependencies.
@@ -76,6 +78,8 @@ func (s *SettingsService) GetSettings() (Settings, error) {
 		PlaybackVolume:             current.PlaybackVolume(),
 		TTSVoice:                   current.TTSVoice(),
 		BargeIn:                    current.BargeIn(),
+		NoiseSuppression:           current.NoiseSuppression(),
+		NoiseSuppressionDb:         current.NoiseSuppressionDb(),
 	}, nil
 }
 
@@ -152,6 +156,20 @@ func (s *SettingsService) UpdateTTSVoice(voice string) error {
 func (s *SettingsService) UpdateBargeIn(enabled bool) error {
 	if err := s.settings.UpdateBargeIn(context.Background(), enabled); err != nil {
 		return fmt.Errorf("ui: update barge in: %w", err)
+	}
+	return nil
+}
+
+func (s *SettingsService) UpdateNoiseSuppression(enabled bool) error {
+	if err := s.settings.UpdateNoiseSuppression(context.Background(), enabled); err != nil {
+		return fmt.Errorf("ui: update noise suppression: %w", err)
+	}
+	return nil
+}
+
+func (s *SettingsService) UpdateNoiseSuppressionDb(db int) error {
+	if err := s.settings.UpdateNoiseSuppressionDb(context.Background(), db); err != nil {
+		return fmt.Errorf("ui: update noise suppression db: %w", err)
 	}
 	return nil
 }

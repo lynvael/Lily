@@ -81,6 +81,8 @@ type Settings struct {
 	PlaybackVolume             float64      `json:"playbackVolume"`
 	TTSVoice                   string       `json:"ttsVoice"`
 	BargeIn                    bool         `json:"bargeIn"`
+	NoiseSuppression           bool         `json:"noiseSuppression"`
+	NoiseSuppressionDb         int          `json:"noiseSuppressionDb"`
 }
 
 // ProfilesSnapshot is the profile catalog plus all registered engines.

@@ -1,6 +1,6 @@
 # Frontend
 
-Status: up to date (agreed 2026-12-23; updated 2026-12-24 for streaming TTS notes, capabilities/keyring DTOs, profile form robustness and removed legacy interruption fields)
+Status: up to date (agreed 2026-12-23; updated 2026-12-24 for streaming TTS notes, capabilities/keyring DTOs, profile form robustness, removed legacy interruption fields and user-facing noise suppression toggle/dB level controls)
 Date: 2026-12-24
 
 Owner decision: **TypeScript + React**; state — **Zustand**, components — **shadcn/ui**,
@@ -61,7 +61,7 @@ frontend/
 │   ├── features/
 │   │   ├── chat/             # chat: messages, input, cancelling generation
 │   │   ├── voice/            # voice: microphone button, state indicator
-│   │   ├── settings/         # model profile, sampling, prompt, devices
+│   │   ├── settings/         # model profile, sampling, prompt, devices, voice controls (barge-in, noise suppression toggle + dB slider)
 │   │   └── integrations/     # planned: Discord connection/bindings/status (OpenCode is a separate future window)
 │   ├── stores/               # Zustand: chatStore, voiceStore, settingsStore, integrationStore
 │   ├── lib/
@@ -128,7 +128,7 @@ Bound services in `internal/ui` (a thin presentation adapter — [project-struct
 | Service | UI scenarios |
 |---|---|
 | `ChatService` | sending a message, streamed reply, cancelling generation, conversation history; events `reply.*` and `conversation.created` (app tools) |
-| `SettingsService` | default LLM model profile (system prompt, sampling), STT/TTS/arbiter profile selects (`sttProfile`/`ttsProfile`/`arbiterProfileId`), arbiter prompts (custom + read-only built-in previews), playback volume, TTS voice, voice barge-in toggle; auto-save debounce (no Save button) |
+| `SettingsService` | default LLM model profile (system prompt, sampling), STT/TTS/arbiter profile selects (`sttProfile`/`ttsProfile`/`arbiterProfileId`), arbiter prompts (custom + read-only built-in previews), playback volume, TTS voice, voice barge-in toggle, noise suppression toggle + 0–40 dB level slider; auto-save debounce (no Save button) |
 | `ProfilesService` | engine profile catalog (LLM/STT/TTS/decision) CRUD, schema-driven parameter forms, read-only derived key name (`LILY_<TYPE>_<ID>`), write-only secret status/set/clear per profile, engine capabilities DTO (incl. sound tags) and snapshot keyring availability; profile deletion clears the derived keyring entry |
 | `VoiceService` | microphone on/off (transcription-only semantics), voice session state, barge-in decisions, volume |
 
@@ -139,7 +139,7 @@ Bound services in `internal/ui` (a thin presentation adapter — [project-struct
 | `IntegrationService` | Discord connection, channel bindings, status; OpenCode is a future separate dialogue window/app tool (not an in-chat integration screen) |
 | Streaming STT, wake-word, voice picker, device selection | separate future interfaces/screens — see "Future" |
 
-Not implemented in the frontend: i18n (UI copy is English), Discord UI (`features/integrations`), the future OpenCode separate window, streaming STT partial results. `features/voice`, `stores/voiceStore`, `VoiceService` bindings, the voice settings section (with the hands-free barge-in copy and hint), the profiles/secrets UI and the startup error screen are implemented. Streaming TTS and echo cancellation are backend capabilities (`StreamingSynthesizer`, [ADR-0011](../decisions/0011-streaming-tts.md); always-on SpeexDSP AEC, [ADR-0013](../decisions/0013-echo-cancellation.md)) and need no separate UI control.
+Not implemented in the frontend: i18n (UI copy is English), Discord UI (`features/integrations`), the future OpenCode separate window, streaming STT partial results. `features/voice`, `stores/voiceStore`, `VoiceService` bindings, the voice settings section (with the hands-free barge-in copy and hint, plus the noise suppression toggle and level slider), the profiles/secrets UI and the startup error screen are implemented. Streaming TTS is a backend capability (`StreamingSynthesizer`, [ADR-0011](../decisions/0011-streaming-tts.md)) and needs no separate UI control; linear echo cancellation is always on with the microphone (SpeexDSP, [ADR-0013](../decisions/0013-echo-cancellation.md)) and has no off switch, while its preprocessor noise suppression is user-configurable via the two voice settings controls.
 
 - Methods take primitives/DTOs and return DTOs/errors; domain types are not exposed outward
   (contracts — [ports.md](../architecture/ports.md)).
@@ -187,7 +187,10 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
 - `SettingsService`: `GetSettings()` returns `defaultModel { llmProfileId, systemPrompt, params }`,
   `sttProfile`, `ttsProfile`, `arbiterProfileId`, `arbiterSystemPrompt`, `arbiterDefaultPrompt`
   (read-only built-in), `arbiterRetortPrompt`, `arbiterRetortDefaultPrompt` (read-only built-in),
-  `playbackVolume` (0..1), `ttsVoice` (free text), `bargeIn` (bool, default false). There are no
+  `playbackVolume` (0..1), `ttsVoice` (free text), `bargeIn` (bool, default false),
+  `noiseSuppression` (bool, default true) and `noiseSuppressionDb` (integer 0..40 dB, default 15).
+  `wailsBackend.normalizeSettings` fills missing `noiseSuppression`/`noiseSuppressionDb` from
+  older generated bindings with `true`/15. There are no
   profile lists in the DTO anymore: profile options and schemas come from
   `ProfilesService.GetProfiles()`. `UpdateDefaultModel(args)` returns `void` (`Promise<void>`) —
   `SettingsService` only maps the DTO to `settings/app.DefaultModelPatch`; the domain merge lives in
@@ -198,7 +201,8 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
   yield); there are also `SelectSTTProfile(id)`, `SelectTTSProfile(id)`,
   `SelectArbiterProfile(id)` (decision profiles only), `UpdateArbiterSystemPrompt(prompt)`,
   `UpdateArbiterRetortPrompt(prompt)` (trimmed, ≤8000 runes, empty = built-in), `UpdatePlaybackVolume(v)`,
-  `UpdateTTSVoice(voice)`, `UpdateBargeIn(enabled)` — all return `void` (`Promise<void>`). Backend
+  `UpdateTTSVoice(voice)`, `UpdateBargeIn(enabled)`, `UpdateNoiseSuppression(enabled)`,
+  `UpdateNoiseSuppressionDb(db)` — all return `void` (`Promise<void>`). Backend
   methods are immediate (no server-side debounce). The frontend debounces **all** settings changes
   by 300 ms after the last edit (no Save button; Saving…/Saved statuses and a Retry button on error
   remain; invalid values are not saved and show an error under the field/footer; leaving Settings
@@ -210,9 +214,19 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
   until the manual hardware smoke gate; off = half-duplex fallback): hint "Lets you interrupt Lily
   while she is speaking — works with speakers or headphones. Lily cancels her own voice from the
   microphone; turn off for half-duplex if she still interrupts herself. A headset's hardware mute
-  switch isn't visible to Lily, so barge-in cannot work while muted.". Echo cancellation is always
-  on with the microphone ([ADR-0013](../decisions/0013-echo-cancellation.md)); there is no AEC
-  control. When off, frames during `speaking` are dropped; when on, barge-in can interrupt Lily
+  switch isn't visible to Lily, so barge-in cannot work while muted.". Linear echo cancellation is
+  always on with the microphone ([ADR-0013](../decisions/0013-echo-cancellation.md)) and has no
+  switch. The voice card also exposes the only user DSP controls: a `Switch` "Noise suppression"
+  (`noiseSuppression`, default on) with hint "Suppresses background noise and Lily's residual echo
+  from the microphone." and a `Slider` "Noise suppression level" (`noiseSuppressionDb`, min 0, max
+  40, step 1, showing `<db> dB`, default 15, disabled when the toggle is off) with hint "Maximum
+  attenuation 0–40 dB; higher values suppress more but may make interrupting harder.". Turning it
+  off leaves linear AEC running (only preprocessor suppression is bypassed; Speex estimates the
+  noise floor adaptively, so there is no separate Auto control); `db=15` preserves the tuned
+  15/40/15 behavior; changes are auto-saved with the same 300 ms debounce and applied live on the
+  backend's next ~100 ms poll. The mock applies both fields and rejects `noiseSuppressionDb` that
+  is not a finite integer in 0..40 ("Noise suppression level must be an integer between 0 and 40
+  dB"). When `bargeIn` is off, frames during `speaking` are dropped; when on, barge-in can interrupt Lily
   (optionally via the decision-model arbiter selected in Settings — only `decision` profiles are
   listed; helper text explains empty = yield immediately).
   The two arbiter prompts show the built-in text read-only (`<pre>`), a custom textarea and a
@@ -264,9 +278,10 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
 ## Voice UX (implemented)
 
 The reference is OpenAI's voice mode: one microphone button + an honest state indicator. The mic
-button controls capture/transcription only; barge-in is in scope (hands-free with always-on echo
+button controls capture/transcription only; barge-in is in scope (hands-free with always-on linear echo
 cancellation, `bargeIn` setting; the half-duplex fallback is `bargeIn=false`, default until the
-manual hardware smoke gate). Implemented in `features/voice` (`MicButton`, `VoiceIndicator`,
+manual hardware smoke gate; the noise suppression toggle/0–40 dB ceiling in Settings adjusts the
+AEC preprocessor). Implemented in `features/voice` (`MicButton`, `VoiceIndicator`,
 `useVoiceEvents`) and `stores/voiceStore`; details — [audio-pipeline.md](../architecture/audio-pipeline.md),
 [ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0013](../decisions/0013-echo-cancellation.md):
 
@@ -296,8 +311,9 @@ manual hardware smoke gate). Implemented in `features/voice` (`MicButton`, `Voic
   status request failed (then an alert with Retry).
 - Barge-in: with `bargeIn=true` and mic on, user speech during `speaking` is captured, transcribed
   and decided (`yield`/`continue`/`retort`; without an arbiter or on decision error it yields
-  immediately). AEC removes Lily's own voice from the capture (always on with the mic in cgo
-  builds; no UI control); the toggle label is "Voice barge-in (hands-free)" with the hint
+  immediately). AEC removes Lily's own voice from the capture (linear AEC is always on with the mic
+  in cgo builds and has no off switch; the noise suppression switch and 0–40 dB level in Settings
+  adjust preprocessor suppression); the toggle label is "Voice barge-in (hands-free)" with the hint
   describing speakers or headphones, half-duplex when off and the invisible hardware mute switch. The UI receives `voice.interruption {sessionId, conversationId, decision,
   transcript}` (legacy `emotion`/`style`/`retort` fields were removed; the Go event contract test
   pins the payload fields) and shows a subtle inline indicator ("Barge-in: Lily
@@ -324,8 +340,9 @@ manual hardware smoke gate). Implemented in `features/voice` (`MicButton`, `Voic
 No extra screens: chat + settings (+ voice controls). Wake-word is future; streaming
 STT is future (separate port interface; the current STT pipeline is one request per segment).
 Streaming TTS is implemented on the Go side (`StreamingSynthesizer`/`AudioClipStream`; no new UI
-state — the existing `speaking` indicator covers it); echo cancellation is always on with the
-microphone on the Go side (no UI control; `bargeIn` remains the user toggle).
+state — the existing `speaking` indicator covers it); linear echo cancellation is always on with the
+microphone on the Go side (no off switch; `bargeIn` remains the barge-in toggle) and the preprocessor
+noise suppression toggle + 0–40 dB level slider live in Settings → Voice.
 
 ## Tests and checks
 

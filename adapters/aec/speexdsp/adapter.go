@@ -30,6 +30,7 @@ func (f *Factory) New(ctx context.Context, opts ports.EchoOptions) (ports.EchoCa
 		FilterMs:             f.cfg.FilterMs,
 		Preprocess:           f.cfg.Preprocess,
 		Denoise:              f.cfg.Denoise,
+		NoiseSuppressDB:      f.cfg.NoiseSuppressDB,
 		EchoSuppressDB:       f.cfg.EchoSuppressDB,
 		EchoSuppressActiveDB: f.cfg.EchoSuppressActiveDB,
 	})
@@ -39,7 +40,11 @@ func (f *Factory) New(ctx context.Context, opts ports.EchoOptions) (ports.EchoCa
 	hintSamples := int(int64(opts.LatencyHint) * int64(sampleRate) / int64(time.Second))
 	guardSamples := f.cfg.GuardMs * sampleRate / 1000
 	align := newAligner(defaultAlignConfig(sampleRate, frameSize, guardSamples), hintSamples)
-	return &Canceller{engine: engine, align: align}, nil
+	c := &Canceller{engine: engine, align: align}
+	if opts.Suppression != nil {
+		c.applySuppression(*opts.Suppression)
+	}
+	return c, nil
 }
 
 // Process removes echo from mic in place using the raw reference frame ref.
@@ -69,6 +74,20 @@ func (c *Canceller) Reset() {
 	}
 	c.engine.Reset()
 	c.align.reset()
+}
+
+// SetNoiseSuppression applies the preprocessor suppression preference live.
+// The engine keeps it so later Reset calls rebuild the preprocessor with it.
+func (c *Canceller) SetNoiseSuppression(config ports.NoiseSuppression) {
+	if c.closed {
+		return
+	}
+	c.applySuppression(config)
+}
+
+func (c *Canceller) applySuppression(config ports.NoiseSuppression) {
+	mapped := suppressionFor(config)
+	c.engine.SetSuppression(mapped.denoise, mapped.noiseDB, mapped.echoDB, mapped.echoActiveDB)
 }
 
 // Stats reports the current alignment.

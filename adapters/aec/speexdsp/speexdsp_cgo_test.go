@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lynvael/Lily/internal/voice/ports"
+	speex "github.com/lynvael/Lily/third_party/speexdsp"
 )
 
 const convergeERLE = 20.0
@@ -272,11 +273,113 @@ func TestCancellerWithCustomOptions(t *testing.T) {
 		WithGuardMs(30),
 		WithPreprocess(true),
 		WithDenoise(false),
+		WithNoiseSuppress(20),
 		WithEchoSuppress(30, 10),
 	)
 	c, err := factory.New(context.Background(), echoOptions(48))
 	require.NoError(t, err)
 	c.Close()
+}
+
+func TestCancellerNoiseSuppressionLiveAndReset(t *testing.T) {
+	initial := ports.NoiseSuppression{Enabled: true, Db: 20}
+	c, err := NewFactory().New(context.Background(), ports.EchoOptions{Suppression: &initial})
+	require.NoError(t, err)
+	defer c.Close()
+	canceller, ok := c.(*Canceller)
+	require.True(t, ok)
+	suppression := func() speex.Suppression { return canceller.engine.Suppression() }
+
+	require.Equal(t, speex.Suppression{
+		Denoise:              true,
+		NoiseSuppressDB:      20,
+		EchoSuppressDB:       45,
+		EchoSuppressActiveDB: 20,
+	}, suppression())
+	require.Equal(t, ports.NoiseSuppression{Enabled: true, Db: 20}, initial)
+
+	micFrame := make([]float32, frameSize)
+	refFrame := make([]float32, frameSize)
+	for i := range micFrame {
+		micFrame[i] = 0.1
+		refFrame[i] = 0.05
+	}
+	require.NoError(t, c.Process(micFrame, refFrame))
+
+	off := ports.NoiseSuppression{Enabled: false, Db: 5}
+	c.SetNoiseSuppression(off)
+	require.Equal(t, speex.Suppression{
+		Denoise:              false,
+		NoiseSuppressDB:      5,
+		EchoSuppressDB:       30,
+		EchoSuppressActiveDB: 5,
+	}, suppression())
+
+	c.Reset()
+	require.Equal(t, speex.Suppression{
+		Denoise:              false,
+		NoiseSuppressDB:      5,
+		EchoSuppressDB:       30,
+		EchoSuppressActiveDB: 5,
+	}, suppression(), "Reset must preserve latest suppression")
+
+	c.SetNoiseSuppression(ports.NoiseSuppression{Enabled: true, Db: 40})
+	require.Equal(t, speex.Suppression{
+		Denoise:              true,
+		NoiseSuppressDB:      40,
+		EchoSuppressDB:       65,
+		EchoSuppressActiveDB: 40,
+	}, suppression())
+	require.NoError(t, c.Process(micFrame, refFrame))
+
+	c.Close()
+	require.NotPanics(t, func() { c.SetNoiseSuppression(ports.NoiseSuppression{Enabled: false, Db: 0}) })
+}
+
+func TestCancellerNoiseSuppressionDefaultsAndNoPreprocessor(t *testing.T) {
+	c, err := NewFactory().New(context.Background(), ports.EchoOptions{})
+	require.NoError(t, err)
+	canceller, ok := c.(*Canceller)
+	require.True(t, ok)
+	require.Equal(t, speex.Suppression{
+		Denoise:              true,
+		NoiseSuppressDB:      15,
+		EchoSuppressDB:       40,
+		EchoSuppressActiveDB: 15,
+	}, canceller.engine.Suppression())
+	c.Close()
+
+	linear, err := NewFactory(WithPreprocess(false)).New(context.Background(), ports.EchoOptions{
+		Suppression: &ports.NoiseSuppression{Enabled: true, Db: 25},
+	})
+	require.NoError(t, err)
+	defer linear.Close()
+	linear.SetNoiseSuppression(ports.NoiseSuppression{Enabled: false, Db: 0})
+	micFrame := make([]float32, frameSize)
+	refFrame := make([]float32, frameSize)
+	for i := range micFrame {
+		micFrame[i] = 0.1
+		refFrame[i] = 0.05
+	}
+	require.NoError(t, linear.Process(micFrame, refFrame))
+	linear.Reset()
+	require.NoError(t, linear.Process(micFrame, refFrame))
+}
+
+func TestCancellerNoiseSuppressionClampsRange(t *testing.T) {
+	c, err := NewFactory().New(context.Background(), ports.EchoOptions{
+		Suppression: &ports.NoiseSuppression{Enabled: true, Db: 100},
+	})
+	require.NoError(t, err)
+	defer c.Close()
+	canceller, ok := c.(*Canceller)
+	require.True(t, ok)
+	require.Equal(t, speex.Suppression{
+		Denoise:              true,
+		NoiseSuppressDB:      40,
+		EchoSuppressDB:       65,
+		EchoSuppressActiveDB: 40,
+	}, canceller.engine.Suppression())
 }
 
 func TestCalibrationStall(t *testing.T) {

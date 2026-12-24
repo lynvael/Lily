@@ -97,6 +97,8 @@ const DEFAULT_SETTINGS: Settings = {
   playbackVolume: 1,
   ttsVoice: "",
   bargeIn: false,
+  noiseSuppression: true,
+  noiseSuppressionDb: 15,
 };
 
 const DEFAULT_ENGINES: EngineDescriptor[] = [
@@ -779,6 +781,19 @@ class MockBackend implements Backend {
   async updateBargeIn(enabled: boolean): Promise<void> {
     await delay(LATENCY_MS);
     this.settings = { ...this.settings, bargeIn: enabled };
+  }
+
+  async updateNoiseSuppression(enabled: boolean): Promise<void> {
+    await delay(LATENCY_MS);
+    this.settings = { ...this.settings, noiseSuppression: enabled };
+  }
+
+  async updateNoiseSuppressionDb(db: number): Promise<void> {
+    await delay(LATENCY_MS);
+    if (!Number.isFinite(db) || !Number.isInteger(db) || db < 0 || db > 40) {
+      throw new Error("Noise suppression level must be an integer between 0 and 40 dB");
+    }
+    this.settings = { ...this.settings, noiseSuppressionDb: db };
   }
 
   async getProfiles(): Promise<ProfilesSnapshot> {

@@ -141,7 +141,8 @@ func TestAECCaptureRequest(t *testing.T) {
 			if tc.withEcho {
 				env.waitFor("canceller created", func() bool { return factory.cancellerCount() == 1 })
 				opts := factory.optionsSnapshot()
-				require.Equal(t, []ports.EchoOptions{{}}, opts)
+				suppression := ports.NoiseSuppression{Enabled: true, Db: 15}
+				require.Equal(t, []ports.EchoOptions{{Suppression: &suppression}}, opts)
 				env.disableMic()
 				require.Equal(t, 1, factory.firstCanceller().snapshot().closes)
 			}

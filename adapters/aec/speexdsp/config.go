@@ -13,11 +13,17 @@ const (
 	frameSize                = ports.EchoFrameSize
 	defaultFilterMs          = 60
 	defaultGuardMs           = 10
+	defaultNoiseSuppressDB   = 15
 	defaultEchoSuppressDB    = 40
 	defaultEchoSuppressActDB = 15
 	minFilterMs              = 10
 	maxFilterMs              = 500
+	minNoiseSuppressDB       = 0
+	maxNoiseSuppressDB       = 40
 	maxEchoSuppressDB        = 100
+	// Inactive-state residual echo suppression sits 25 dB above the noise
+	// ceiling so db=15 maps to the tuned 15/40/15 defaults.
+	echoSuppressInactiveOffsetDB = 25
 )
 
 // Config is the engine configuration shared by Factory and its cancellers.
@@ -26,6 +32,7 @@ type Config struct {
 	GuardMs              int     // reference alignment guard; default 10
 	Preprocess           bool    // attach the Speex preprocessor; default true
 	Denoise              bool    // preprocessor noise suppression; default true
+	NoiseSuppressDB      float64 // noise suppression ceiling in dB (0..40); default 15
 	EchoSuppressDB       float64 // inactive-state residual echo suppression; default 40
 	EchoSuppressActiveDB float64 // double-talk residual echo suppression; default 15
 }
@@ -47,6 +54,10 @@ func WithPreprocess(on bool) Option { return func(c *Config) { c.Preprocess = on
 // WithDenoise toggles the preprocessor's noise suppression.
 func WithDenoise(on bool) Option { return func(c *Config) { c.Denoise = on } }
 
+// WithNoiseSuppress sets the preprocessor's noise suppression ceiling in dB
+// (0..40). The user-facing dB setting drives the full mapping.
+func WithNoiseSuppress(db float64) Option { return func(c *Config) { c.NoiseSuppressDB = db } }
+
 // WithEchoSuppress sets the preprocessor residual echo suppression in dB for
 // the inactive state and for double-talk (both 0..100; 0 selects the default).
 func WithEchoSuppress(inactiveDB, activeDB float64) Option {
@@ -62,6 +73,7 @@ func defaultConfig() Config {
 		GuardMs:              defaultGuardMs,
 		Preprocess:           true,
 		Denoise:              true,
+		NoiseSuppressDB:      defaultNoiseSuppressDB,
 		EchoSuppressDB:       defaultEchoSuppressDB,
 		EchoSuppressActiveDB: defaultEchoSuppressActDB,
 	}
@@ -84,12 +96,45 @@ func (c Config) validate() error {
 	if c.GuardMs < 0 || c.GuardMs > c.FilterMs {
 		return fmt.Errorf("%w: speexdsp: guard %d ms out of [0,%d]", ports.ErrInvalidRequest, c.GuardMs, c.FilterMs)
 	}
+	if c.NoiseSuppressDB < minNoiseSuppressDB || c.NoiseSuppressDB > maxNoiseSuppressDB {
+		return fmt.Errorf("%w: speexdsp: noise suppression %v dB out of [%d,%d]", ports.ErrInvalidRequest, c.NoiseSuppressDB, minNoiseSuppressDB, maxNoiseSuppressDB)
+	}
 	for _, db := range []float64{c.EchoSuppressDB, c.EchoSuppressActiveDB} {
 		if db < 0 || db > maxEchoSuppressDB {
 			return fmt.Errorf("%w: speexdsp: echo suppression %v dB out of [0,%d]", ports.ErrInvalidRequest, db, maxEchoSuppressDB)
 		}
 	}
 	return nil
+}
+
+// suppressionSettings is the preprocessor configuration mapped from one
+// user-facing NoiseSuppression preference.
+type suppressionSettings struct {
+	denoise      bool
+	noiseDB      float64
+	echoDB       float64
+	echoActiveDB float64
+}
+
+// suppressionFor maps the user-facing preference to the Speex ceilings:
+// noise_suppress = db, echo_suppress(inactive) = db + 25 and
+// echo_suppress_active = db. db is clamped to 0..40; db=15 yields the tuned
+// 15/40/15 defaults. When disabled the ceilings are still carried so
+// re-enabling restores them; denoise=false bypasses preprocessor gain.
+func suppressionFor(pref ports.NoiseSuppression) suppressionSettings {
+	db := pref.Db
+	if db < minNoiseSuppressDB {
+		db = minNoiseSuppressDB
+	}
+	if db > maxNoiseSuppressDB {
+		db = maxNoiseSuppressDB
+	}
+	return suppressionSettings{
+		denoise:      pref.Enabled,
+		noiseDB:      float64(db),
+		echoDB:       float64(db) + echoSuppressInactiveOffsetDB,
+		echoActiveDB: float64(db),
+	}
 }
 
 // Factory creates cancellers with a shared configuration. It implements

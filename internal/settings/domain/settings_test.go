@@ -37,6 +37,8 @@ func TestNewSettingsDefaults(t *testing.T) {
 	require.Equal(t, 1.0, s.PlaybackVolume())
 	require.Empty(t, s.TTSVoice())
 	require.False(t, s.BargeIn())
+	require.True(t, s.NoiseSuppression())
+	require.Equal(t, 15, s.NoiseSuppressionDb())
 	require.True(t, s.UpdatedAt().Equal(testNow))
 	require.Empty(t, s.PullEvents())
 }
@@ -318,12 +320,80 @@ func TestSettingsUpdateBargeIn(t *testing.T) {
 	}
 }
 
+func TestSettingsUpdateNoiseSuppression(t *testing.T) {
+	tests := []struct {
+		name    string
+		enabled bool
+	}{
+		{name: "enable", enabled: true},
+		{name: "disable", enabled: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			later := testNow.Add(time.Hour)
+			s := settingsdomain.NewSettings(testNow)
+			require.NoError(t, s.UpdateNoiseSuppression(tc.enabled, later))
+			require.Equal(t, tc.enabled, s.NoiseSuppression())
+			require.True(t, s.UpdatedAt().Equal(later))
+
+			events := s.PullEvents()
+			require.Len(t, events, 1)
+			updated, ok := events[0].(settingsdomain.SettingsUpdated)
+			require.True(t, ok)
+			require.Equal(t, settingsdomain.FieldNoiseSuppression, updated.Field)
+			require.True(t, updated.OccurredAt.Equal(later))
+		})
+	}
+}
+
+func TestSettingsUpdateNoiseSuppressionDb(t *testing.T) {
+	later := testNow.Add(time.Hour)
+	tests := []struct {
+		name    string
+		db      int
+		wantErr error
+	}{
+		{name: "zero", db: 0},
+		{name: "default value", db: 15},
+		{name: "maximum", db: 40},
+		{name: "below zero rejected", db: -1, wantErr: settingsdomain.ErrInvalidNoiseSuppressionDb},
+		{name: "above maximum rejected", db: 41, wantErr: settingsdomain.ErrInvalidNoiseSuppressionDb},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := settingsdomain.NewSettings(testNow)
+			err := s.UpdateNoiseSuppressionDb(tc.db, later)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				require.Equal(t, 15, s.NoiseSuppressionDb())
+				require.True(t, s.UpdatedAt().Equal(testNow))
+				require.Empty(t, s.PullEvents())
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.db, s.NoiseSuppressionDb())
+			require.True(t, s.UpdatedAt().Equal(later))
+
+			events := s.PullEvents()
+			require.Len(t, events, 1)
+			updated, ok := events[0].(settingsdomain.SettingsUpdated)
+			require.True(t, ok)
+			require.Equal(t, settingsdomain.FieldNoiseSuppressionDb, updated.Field)
+			require.True(t, updated.OccurredAt.Equal(later))
+		})
+	}
+}
+
 func TestRestoreSettings(t *testing.T) {
 	customParams := convdomain.GenerationParams{
 		Temperature: 0.2,
 		TopP:        0.5,
 		MaxTokens:   64,
 	}
+	noiseOff := false
+	zeroDb := 0
+	belowDb := -1
+	aboveDb := 41
 	tests := []struct {
 		name             string
 		profile          convdomain.ModelProfile
@@ -333,6 +403,8 @@ func TestRestoreSettings(t *testing.T) {
 		volume           float64
 		voice            string
 		bargeIn          bool
+		noise            *bool
+		noiseDb          *int
 		wantArbiter      engines.ProfileID
 		wantPrompt       string
 		wantRetortPrompt string
@@ -450,9 +522,39 @@ func TestRestoreSettings(t *testing.T) {
 			voice:   strings.Repeat("a", 101),
 			wantErr: settingsdomain.ErrInvalidTTSVoice,
 		},
+		{
+			name:        "noise suppression disabled and zero db restored",
+			profile:     validProfile(),
+			volume:      1,
+			noise:       &noiseOff,
+			noiseDb:     &zeroDb,
+			wantProfile: validProfile(),
+		},
+		{
+			name:    "noise suppression db below range rejected",
+			profile: validProfile(),
+			volume:  1,
+			noiseDb: &belowDb,
+			wantErr: settingsdomain.ErrInvalidNoiseSuppressionDb,
+		},
+		{
+			name:    "noise suppression db above range rejected",
+			profile: validProfile(),
+			volume:  1,
+			noiseDb: &aboveDb,
+			wantErr: settingsdomain.ErrInvalidNoiseSuppressionDb,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			noiseSuppression := true
+			if tc.noise != nil {
+				noiseSuppression = *tc.noise
+			}
+			noiseSuppressionDb := 15
+			if tc.noiseDb != nil {
+				noiseSuppressionDb = *tc.noiseDb
+			}
 			s, err := settingsdomain.RestoreSettings(
 				tc.profile,
 				"stt-1",
@@ -463,6 +565,8 @@ func TestRestoreSettings(t *testing.T) {
 				tc.volume,
 				tc.voice,
 				tc.bargeIn,
+				noiseSuppression,
+				noiseSuppressionDb,
 				testNow,
 			)
 			if tc.wantErr != nil {
@@ -479,6 +583,8 @@ func TestRestoreSettings(t *testing.T) {
 			require.Equal(t, tc.volume, s.PlaybackVolume())
 			require.Equal(t, strings.TrimSpace(tc.voice), s.TTSVoice())
 			require.Equal(t, tc.bargeIn, s.BargeIn())
+			require.Equal(t, noiseSuppression, s.NoiseSuppression())
+			require.Equal(t, noiseSuppressionDb, s.NoiseSuppressionDb())
 			require.True(t, s.UpdatedAt().Equal(testNow))
 			require.Empty(t, s.PullEvents())
 			require.Equal(t, tc.wantProfile, s.DefaultModel())
