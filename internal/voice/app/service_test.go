@@ -142,6 +142,44 @@ func TestEnableMicSwitchConversation(t *testing.T) {
 	require.True(t, env.svc.GetVoiceStatus().MicEnabled)
 }
 
+func TestEnableMicSupersededBySecondEnable(t *testing.T) {
+	env := newTestEnv(t)
+	second := env.dialogue.createConversation("Second")
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	env.input.setOpenHook(func(_ context.Context, call int) error {
+		if call == 1 {
+			started <- struct{}{}
+			<-release
+		}
+		return nil
+	})
+	env.start()
+
+	first := make(chan error, 1)
+	go func() {
+		first <- env.svc.EnableMic(context.Background(), string(env.convID))
+	}()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first enable did not reach OpenCapture")
+	}
+
+	require.NoError(t, env.svc.EnableMic(context.Background(), second))
+	close(release)
+
+	select {
+	case err := <-first:
+		require.ErrorIs(t, err, ErrEnableSuperseded)
+	case <-time.After(3 * time.Second):
+		t.Fatal("superseded enable did not return")
+	}
+	require.Equal(t, 2, env.input.openCount())
+	require.True(t, env.svc.GetVoiceStatus().MicEnabled)
+	env.disableMic()
+}
+
 func TestHappyPathVoiceTurn(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setTTSVoice("alloy-x")

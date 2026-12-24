@@ -866,6 +866,104 @@ func TestStreamConcurrentCloseAndRecv(t *testing.T) {
 	require.ErrorIs(t, err, io.EOF)
 }
 
+func TestStreamIdleTimeout(t *testing.T) {
+	t.Parallel()
+
+	serverCanceled := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"start\"}}]}\n\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+			close(serverCanceled)
+		case <-release:
+		}
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+
+	model, err := openai.New(
+		testConfig(server.URL),
+		openai.WithStreamIdleTimeout(30*time.Millisecond),
+	)
+	require.NoError(t, err)
+
+	stream, err := model.Stream(context.Background(), sampleRequest())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = stream.Close() })
+
+	chunk, err := stream.Recv()
+	require.NoError(t, err)
+	require.Equal(t, "start", chunk.TextDelta)
+
+	_, err = stream.Recv()
+	require.ErrorIs(t, err, ports.ErrProviderUnavailable)
+	require.ErrorIs(t, err, httpx.ErrIdleTimeout)
+	require.Contains(t, err.Error(), "idle timeout")
+
+	select {
+	case <-serverCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server request was not canceled on idle timeout")
+	}
+}
+
+func TestStreamIdleTimeoutResetsOnChunks(t *testing.T) {
+	t.Parallel()
+
+	const (
+		chunks      = 12
+		interval    = 50 * time.Millisecond
+		idleTimeout = 500 * time.Millisecond
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher := w.(http.Flusher)
+		for range chunks {
+			_, _ = io.WriteString(
+				w,
+				"data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n",
+			)
+			flusher.Flush()
+			select {
+			case <-time.After(interval):
+			case <-r.Context().Done():
+				return
+			}
+		}
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+		flusher.Flush()
+	}))
+	t.Cleanup(server.Close)
+
+	model, err := openai.New(
+		testConfig(server.URL),
+		openai.WithStreamIdleTimeout(idleTimeout),
+	)
+	require.NoError(t, err)
+
+	stream, err := model.Stream(context.Background(), sampleRequest())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = stream.Close() })
+
+	started := time.Now()
+	var got strings.Builder
+	for {
+		chunk, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(t, err)
+		got.WriteString(chunk.TextDelta)
+	}
+	require.Greater(t, time.Since(started), idleTimeout)
+	require.Equal(t, strings.Repeat("x", chunks), got.String())
+}
+
 func TestWithTimeoutPreservesHTTPClient(t *testing.T) {
 	headerSeen := make(chan string, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

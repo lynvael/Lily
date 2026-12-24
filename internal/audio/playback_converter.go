@@ -3,6 +3,7 @@ package audio
 import (
 	"fmt"
 	"math"
+	"slices"
 )
 
 // PlaybackConverter incrementally converts mono stream chunks from inRate to
@@ -48,7 +49,7 @@ func (c *PlaybackConverter) appendInterleaved(dst, mono []float32) ([]float32, e
 		return nil, ErrTooLarge
 	}
 	base := len(dst)
-	dst = append(dst, make([]float32, total)...)
+	dst = slices.Grow(dst, total)[:base+total]
 	upmix(dst[base:], mono, c.channels)
 	return dst, nil
 }

@@ -957,6 +957,153 @@ func TestFactoryRegistryBuild(t *testing.T) {
 	})
 }
 
+func TestSynthesizeOneShotShortTimeout(t *testing.T) {
+	t.Parallel()
+
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+
+	synth, err := omnivoice.New(
+		omnivoice.Config{Endpoint: server.URL},
+		omnivoice.WithTimeout(30*time.Millisecond),
+	)
+	require.NoError(t, err)
+
+	started := time.Now()
+	_, err = synth.Synthesize(context.Background(), ports.SynthesizeRequest{Text: "Hello"})
+	require.ErrorIs(t, err, ports.ErrProviderUnavailable)
+	require.Less(t, time.Since(started), 2*time.Second)
+}
+
+func TestSynthesizeStreamWAVShortTimeout(t *testing.T) {
+	t.Parallel()
+
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+
+	synth, err := omnivoice.New(
+		omnivoice.Config{Endpoint: server.URL, Params: wavParams()},
+		omnivoice.WithTimeout(30*time.Millisecond),
+	)
+	require.NoError(t, err)
+
+	started := time.Now()
+	_, err = synth.SynthesizeStream(context.Background(), ports.SynthesizeRequest{Text: "Hello"})
+	require.ErrorIs(t, err, ports.ErrProviderUnavailable)
+	require.Less(t, time.Since(started), 2*time.Second)
+}
+
+func TestSynthesizeStreamPCMIdleTimeout(t *testing.T) {
+	t.Parallel()
+
+	chunk := encodePCMSamples([]float32{0.5, -0.5})
+	serverCanceled := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(chunk)
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+			close(serverCanceled)
+		case <-release:
+		}
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+
+	synth, err := omnivoice.New(
+		omnivoice.Config{Endpoint: server.URL},
+		omnivoice.WithStreamIdleTimeout(30*time.Millisecond),
+	)
+	require.NoError(t, err)
+	stream, err := synth.SynthesizeStream(
+		context.Background(),
+		ports.SynthesizeRequest{Text: "Hello"},
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = stream.Close() })
+
+	first, err := recvChunk(t, stream)
+	require.NoError(t, err)
+	require.Equal(t, []float32{0.5, -0.5}, first.Samples)
+
+	_, err = recvChunk(t, stream)
+	require.ErrorIs(t, err, ports.ErrProviderUnavailable)
+	require.ErrorIs(t, err, httpx.ErrIdleTimeout)
+	require.Contains(t, err.Error(), "idle timeout")
+
+	select {
+	case <-serverCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server request was not canceled on idle timeout")
+	}
+}
+
+func TestSynthesizeStreamPCMIdleTimeoutResetsOnChunks(t *testing.T) {
+	t.Parallel()
+
+	const (
+		chunks      = 12
+		interval    = 50 * time.Millisecond
+		idleTimeout = 500 * time.Millisecond
+	)
+	chunk := encodePCMSamples([]float32{0.5, -0.5})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		flusher := w.(http.Flusher)
+		for range chunks {
+			_, _ = w.Write(chunk)
+			flusher.Flush()
+			select {
+			case <-time.After(interval):
+			case <-r.Context().Done():
+				return
+			}
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	synth, err := omnivoice.New(
+		omnivoice.Config{Endpoint: server.URL},
+		omnivoice.WithStreamIdleTimeout(idleTimeout),
+	)
+	require.NoError(t, err)
+	stream, err := synth.SynthesizeStream(
+		context.Background(),
+		ports.SynthesizeRequest{Text: "Hello"},
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = stream.Close() })
+
+	started := time.Now()
+	total := 0
+	for {
+		chunk, err := recvChunk(t, stream)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(t, err)
+		total += len(chunk.Samples)
+	}
+	require.Greater(t, time.Since(started), idleTimeout)
+	require.Equal(t, chunks*2, total)
+}
+
 func TestWithTimeoutPreservesHTTPClient(t *testing.T) {
 	t.Parallel()
 

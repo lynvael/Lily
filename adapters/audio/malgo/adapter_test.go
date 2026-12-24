@@ -149,7 +149,7 @@ func TestOpenRejectsCancelledContext(t *testing.T) {
 }
 
 func TestFrameQueueDropsOnOverflow(t *testing.T) {
-	queue := newFrameQueue(2)
+	queue := newFrameQueue(2, 1)
 	for i := range 4 {
 		queue.push(ports.AudioFrame{Samples: []float32{float32(i)}})
 	}
@@ -301,6 +301,50 @@ func TestSampleQueueWaitEmptyAndContext(t *testing.T) {
 	}
 }
 
+func TestSampleQueueSteadyStateNoAllocs(t *testing.T) {
+	queue := newSampleQueue(8)
+	ctx := context.Background()
+	src := []float32{1, 2, 3, 4}
+	dst := make([]float32, 4)
+	// Warm up the queue and wake paths.
+	for range 2 {
+		require.NoError(t, queue.write(ctx, src))
+		require.Equal(t, len(dst), queue.read(dst))
+	}
+
+	allocs := testing.AllocsPerRun(100, func() {
+		if err := queue.write(ctx, src); err != nil {
+			panic(err)
+		}
+		if n := queue.read(dst); n != len(dst) {
+			panic(n)
+		}
+	})
+	require.Zero(t, allocs)
+}
+
+func TestSampleQueueWaitEmptyBroadcastsToAllWaiters(t *testing.T) {
+	queue := newSampleQueue(4)
+	require.NoError(t, queue.write(context.Background(), []float32{1, 2}))
+	const waiters = 3
+	errs := make(chan error, waiters)
+	for range waiters {
+		go func() { errs <- queue.waitEmpty(context.Background()) }()
+	}
+	time.Sleep(20 * time.Millisecond)
+
+	out := make([]float32, 2)
+	require.Equal(t, 2, queue.read(out))
+	for range waiters {
+		select {
+		case err := <-errs:
+			require.NoError(t, err)
+		case <-time.After(time.Second):
+			t.Fatal("waitEmpty did not return")
+		}
+	}
+}
+
 func TestPlaybackStreamSetVolumeValidation(t *testing.T) {
 	stream := newTestPlaybackStream()
 	t.Cleanup(func() { _ = stream.Close() })
@@ -410,11 +454,13 @@ func TestCaptureStreamQueueCapacityIsEight(t *testing.T) {
 }
 
 func TestCaptureDataProcUsesNegotiatedFormat(t *testing.T) {
-	queue := newFrameQueue(frameBufferCapacity)
+	queue := newFrameQueue(frameBufferCapacity, captureFrameCapacity(48000, 2))
+	source := &captureSource{}
+	source.queue.Store(queue)
 	var rate, channels atomic.Int64
 	rate.Store(48000)
 	channels.Store(2)
-	proc := captureDataProc(queue, &rate, &channels)
+	proc := captureDataProc(source, &rate, &channels)
 
 	input := make([]byte, 2*4) // two interleaved float32 samples (one frame of 1 channel pair)
 	binary.NativeEndian.PutUint32(input[0:4], math.Float32bits(0.25))
@@ -433,6 +479,124 @@ func TestCaptureDataProcUsesNegotiatedFormat(t *testing.T) {
 	frame = <-queue.frames
 	require.Equal(t, 44100, frame.SampleRate)
 	require.Equal(t, 1, frame.Channels)
+}
+
+func TestCaptureDataProcNoAllocs(t *testing.T) {
+	const (
+		rate      = 48000
+		channels  = 2
+		sampleCnt = 2 * rate * devicePeriodMilliseconds / 1000
+	)
+	queue := newFrameQueue(frameBufferCapacity, captureFrameCapacity(rate, channels))
+	source := &captureSource{}
+	source.queue.Store(queue)
+	var rateBits, channelBits atomic.Int64
+	rateBits.Store(rate)
+	channelBits.Store(channels)
+	proc := captureDataProc(source, &rateBits, &channelBits)
+
+	input := make([]byte, sampleCnt*4)
+	for i := range sampleCnt {
+		binary.NativeEndian.PutUint32(input[i*4:], math.Float32bits(float32(i%8)))
+	}
+	const batch = 4
+	// Warm up pooled buffers and the callback closure.
+	for range batch {
+		proc(nil, input, 0)
+	}
+	for range batch {
+		frame := <-queue.frames
+		queue.recycle(frame.Samples)
+	}
+	require.Zero(t, queue.droppedCount())
+
+	allocs := testing.AllocsPerRun(50, func() {
+		for range batch {
+			proc(nil, input, 0)
+		}
+		for range batch {
+			frame := <-queue.frames
+			queue.recycle(frame.Samples)
+		}
+	})
+	require.Zero(t, allocs)
+}
+
+func TestCaptureStreamFramePoolIsBoundedAndRecycles(t *testing.T) {
+	stream := newTestCaptureStream(ports.CaptureInfo{SampleRate: 16000, Channels: 1})
+	t.Cleanup(func() { _ = stream.Close() })
+	frameSize := captureFrameCapacity(16000, 1)
+	slots := captureFrameSlots(frameSize)
+	require.Equal(t, frameBufferCapacity, slots)
+	require.Equal(t, slots, cap(stream.queue.free))
+
+	inputA := make([]byte, 4)
+	binary.NativeEndian.PutUint32(inputA, math.Float32bits(0.25))
+	inputB := make([]byte, 4)
+	binary.NativeEndian.PutUint32(inputB, math.Float32bits(-0.5))
+	require.True(t, stream.queue.pushPCM(inputA, 16000, 1))
+	require.True(t, stream.queue.pushPCM(inputB, 16000, 1))
+
+	first, err := stream.Read(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, []float32{0.25}, first.Samples)
+	require.Equal(t, frameSize, cap(first.Samples))
+	firstPtr := &first.Samples[0]
+
+	second, err := stream.Read(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, []float32{-0.5}, second.Samples)
+	require.NotEqual(t, firstPtr, &second.Samples[0], "queued frames must use distinct pooled buffers")
+	// No producer has reused the recycled first buffer yet, so its contents
+	// stay intact until the next callback overwrites it.
+	require.Equal(t, float32(0.25), *firstPtr)
+
+	seen := make(map[*float32]struct{})
+	for range 3 * slots {
+		require.True(t, stream.queue.pushPCM(inputA, 16000, 1))
+		frame, readErr := stream.Read(context.Background())
+		require.NoError(t, readErr)
+		seen[&frame.Samples[0]] = struct{}{}
+	}
+	require.LessOrEqual(t, len(seen), slots, "buffers must be recycled within the bounded pool")
+}
+
+func TestCaptureFrameSlotsClamped(t *testing.T) {
+	tests := []struct {
+		name     string
+		rate     int
+		channels int
+		want     int
+	}{
+		{name: "16k mono keeps all slots", rate: 16000, channels: 1, want: frameBufferCapacity},
+		{name: "48k stereo keeps all slots", rate: 48000, channels: 2, want: frameBufferCapacity},
+		{name: "worst validated format clamped", rate: maxSampleRate, channels: maxChannels, want: 4},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			frameSamples := captureFrameCapacity(tc.rate, tc.channels)
+			slots := captureFrameSlots(frameSamples)
+			require.Equal(t, tc.want, slots)
+			require.GreaterOrEqual(t, slots, 1)
+			require.LessOrEqual(t, slots*frameSamples*4, maxCaptureBufferBytes)
+		})
+	}
+	t.Run("oversized frame keeps one slot", func(t *testing.T) {
+		require.Equal(t, 1, captureFrameSlots(maxCaptureBufferBytes/4+1))
+	})
+}
+
+func TestCaptureStreamCloseRecyclesBufferedFrames(t *testing.T) {
+	stream := newTestCaptureStream(ports.CaptureInfo{SampleRate: 16000, Channels: 1})
+	slots := cap(stream.queue.free)
+	input := make([]byte, 4)
+	require.True(t, stream.queue.pushPCM(input, 16000, 1))
+	require.True(t, stream.queue.pushPCM(input, 16000, 1))
+	require.Len(t, stream.queue.free, slots-2)
+
+	require.NoError(t, stream.Close())
+	require.Empty(t, stream.queue.frames)
+	require.Len(t, stream.queue.free, slots)
 }
 
 func TestPlaybackQueueCapacityClamped(t *testing.T) {
@@ -638,9 +802,10 @@ func newTestPlaybackStream() *playbackStream {
 }
 
 func newTestCaptureStream(info ports.CaptureInfo) *captureStream {
+	frameSamples := captureFrameCapacity(info.SampleRate, info.Channels)
 	return &captureStream{
 		info:  info,
-		queue: newFrameQueue(frameBufferCapacity),
+		queue: newFrameQueue(captureFrameSlots(frameSamples), frameSamples),
 		done:  make(chan struct{}),
 	}
 }

@@ -29,9 +29,10 @@ type Config struct {
 }
 
 type config struct {
-	httpClient *http.Client
-	logger     *slog.Logger
-	timeout    time.Duration
+	httpClient        *http.Client
+	logger            *slog.Logger
+	timeout           time.Duration
+	streamIdleTimeout time.Duration
 }
 
 // Option configures an OpenAI instance.
@@ -45,17 +46,25 @@ func WithLogger(logger *slog.Logger) Option {
 	return func(c *config) { c.logger = logger }
 }
 
-// WithTimeout caps the whole request; 0 (default) disables it because
-// streaming responses are governed by the request context.
+// WithTimeout caps the whole request, including the streamed body; 0 (the
+// default) disables it so streams are bounded by the request context and the
+// stream idle timeout.
 func WithTimeout(d time.Duration) Option {
 	return func(c *config) { c.timeout = d }
 }
 
+// WithStreamIdleTimeout bounds the gap between streamed body reads
+// (default 60 s; a non-positive value disables the idle timeout).
+func WithStreamIdleTimeout(d time.Duration) Option {
+	return func(c *config) { c.streamIdleTimeout = d }
+}
+
 // OpenAI is a ChatModel over an OpenAI-compatible endpoint.
 type OpenAI struct {
-	cfg    Config
-	client *http.Client
-	logger *slog.Logger
+	cfg               Config
+	client            *http.Client
+	streamIdleTimeout time.Duration
+	logger            *slog.Logger
 }
 
 var _ ports.ChatModel = (*OpenAI)(nil)
@@ -68,14 +77,19 @@ func New(cfg Config, opts ...Option) (*OpenAI, error) {
 		return nil, fmt.Errorf("%w: openai: empty model", ports.ErrInvalidRequest)
 	}
 	c := config{
-		httpClient: &http.Client{},
-		logger:     slog.Default(),
+		httpClient:        &http.Client{},
+		logger:            slog.Default(),
+		streamIdleTimeout: httpx.DefaultStreamIdleTimeout,
 	}
 	for _, opt := range opts {
 		opt(&c)
 	}
-	c.httpClient = httpx.ClientWithTimeout(c.httpClient, c.timeout)
-	return &OpenAI{cfg: cfg, client: c.httpClient, logger: c.logger}, nil
+	return &OpenAI{
+		cfg:               cfg,
+		client:            httpx.ClientWithTimeout(c.httpClient, c.timeout),
+		streamIdleTimeout: c.streamIdleTimeout,
+		logger:            c.logger,
+	}, nil
 }
 
 // Stream opens a chat completion request and returns an SSE-backed stream.
@@ -85,9 +99,11 @@ func (o *OpenAI) Stream(ctx context.Context, req ports.ChatRequest) (ports.ChatS
 		return nil, err
 	}
 
+	streamCtx, cancel := context.WithCancel(ctx)
 	url := strings.TrimRight(o.cfg.Endpoint, "/") + "/chat/completions"
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(streamCtx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
+		cancel()
 		return nil, fmt.Errorf("openai: new request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
@@ -98,12 +114,15 @@ func (o *OpenAI) Stream(ctx context.Context, req ports.ChatRequest) (ports.ChatS
 
 	resp, err := o.client.Do(httpReq)
 	if err != nil {
+		cancel()
 		return nil, httpx.RequestError("openai: stream", ctx, ports.ErrProviderUnavailable, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, mapStatusError(resp, o.cfg.Secret)
+		statusErr := mapStatusError(resp, o.cfg.Secret)
+		cancel()
+		return nil, statusErr
 	}
-	return newSSEStream(resp), nil
+	return newSSEStream(ctx, cancel, resp, o.streamIdleTimeout), nil
 }
 
 // Close is idempotent; the HTTP client holds no long-lived resources.

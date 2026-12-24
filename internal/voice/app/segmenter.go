@@ -15,6 +15,7 @@ import (
 var (
 	ErrUnavailable                = errors.New("voice: audio pipeline unavailable")
 	ErrStopped                    = errors.New("voice: service stopped")
+	ErrEnableSuperseded           = errors.New("voice: microphone enable superseded")
 	ErrInvalidConversationID      = errors.New("voice: invalid conversation id")
 	ErrInvalidSegmenterConfig     = errors.New("voice: invalid segmenter config")
 	ErrInvalidSentenceSplitConfig = errors.New("voice: invalid sentence splitter config")

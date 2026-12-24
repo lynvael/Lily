@@ -2,6 +2,7 @@ package openai
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,9 +11,11 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"github.com/lynvael/Lily/internal/conversation/ports"
+	"github.com/lynvael/Lily/internal/platform/httpx"
 )
 
 const (
@@ -22,7 +25,8 @@ const (
 
 // sseStream parses an OpenAI SSE response body into chat chunks.
 type sseStream struct {
-	resp      *http.Response
+	parent    context.Context
+	body      *httpx.IdleTimeoutReader
 	reader    *bufio.Reader
 	done      atomic.Bool
 	closed    atomic.Bool
@@ -30,10 +34,17 @@ type sseStream struct {
 	closeErr  error
 }
 
-func newSSEStream(resp *http.Response) *sseStream {
+func newSSEStream(
+	parent context.Context,
+	cancel context.CancelFunc,
+	resp *http.Response,
+	idleTimeout time.Duration,
+) *sseStream {
+	body := httpx.NewIdleTimeoutReader(parent, resp.Body, cancel, idleTimeout)
 	return &sseStream{
-		resp:   resp,
-		reader: bufio.NewReaderSize(resp.Body, sseInitialBufferBytes),
+		parent: parent,
+		body:   body,
+		reader: bufio.NewReaderSize(body, sseInitialBufferBytes),
 	}
 }
 
@@ -78,7 +89,12 @@ func (s *sseStream) Recv() (ports.ChatChunk, error) {
 			if errors.Is(err, io.EOF) {
 				return ports.ChatChunk{}, io.EOF
 			}
-			return ports.ChatChunk{}, fmt.Errorf("openai: read stream: %w", err)
+			return ports.ChatChunk{}, httpx.RequestError(
+				"openai: read stream",
+				s.parent,
+				ports.ErrProviderUnavailable,
+				err,
+			)
 		}
 		line = strings.TrimRight(line, "\r\n")
 		if line == "" || !strings.HasPrefix(line, "data:") {
@@ -110,10 +126,10 @@ func (s *sseStream) Close() error {
 	s.closed.Store(true)
 	s.done.Store(true)
 	s.closeOnce.Do(func() {
-		if s.resp == nil || s.resp.Body == nil {
+		if s.body == nil {
 			return
 		}
-		s.closeErr = s.resp.Body.Close()
+		s.closeErr = s.body.Close()
 	})
 	return s.closeErr
 }

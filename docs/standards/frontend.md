@@ -181,7 +181,9 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
   `conversationID` → switches the session target (the in-flight reply stays in the origin
   conversation and is not cancelled, an in-flight capture/STT/arbiter attempt is not cancelled,
   the pending queue is cleared, VAD/segmenter are reset, `voice.state` is emitted with the new
-  `conversationId`); `DisableMic` while already disabled is a no-op.
+  `conversationId`); `DisableMic` while already disabled is a no-op. A concurrent enable
+  superseded by a newer `EnableMic` returns `voice/app.ErrEnableSuperseded`, which `VoiceService`
+  treats as success (no UI error); other errors are wrapped as `ui: enable mic: %w`.
 - `SettingsService`: `GetSettings()` returns `defaultModel { llmProfileId, systemPrompt, params }`,
   `sttProfile`, `ttsProfile`, `arbiterProfileId`, `arbiterSystemPrompt`, `arbiterDefaultPrompt`
   (read-only built-in), `arbiterRetortPrompt`, `arbiterRetortDefaultPrompt` (read-only built-in),

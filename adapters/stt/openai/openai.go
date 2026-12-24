@@ -61,7 +61,7 @@ func WithLogger(logger *slog.Logger) Option {
 	return func(c *config) { c.logger = logger }
 }
 
-// WithTimeout caps the whole transcription request.
+// WithTimeout caps the whole transcription request (default 180 s; 0 disables).
 func WithTimeout(d time.Duration) Option {
 	return func(c *config) { c.timeout = d }
 }
@@ -85,6 +85,7 @@ func New(cfg Config, opts ...Option) (*Transcriber, error) {
 	c := config{
 		httpClient: &http.Client{},
 		logger:     slog.Default(),
+		timeout:    httpx.DefaultRequestTimeout,
 	}
 	for _, opt := range opts {
 		opt(&c)

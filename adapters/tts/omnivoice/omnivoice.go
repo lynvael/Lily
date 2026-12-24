@@ -87,9 +87,11 @@ type Params struct {
 }
 
 type config struct {
-	httpClient *http.Client
-	logger     *slog.Logger
-	timeout    time.Duration
+	httpClient        *http.Client
+	logger            *slog.Logger
+	timeout           time.Duration
+	streamTimeout     time.Duration
+	streamIdleTimeout time.Duration
 }
 
 // Option configures a Synthesizer.
@@ -103,17 +105,29 @@ func WithLogger(logger *slog.Logger) Option {
 	return func(c *config) { c.logger = logger }
 }
 
-// WithTimeout caps the whole HTTP request via the client timeout; for
-// streaming PCM this bounds the full streamed body, not only headers.
+// WithTimeout caps one-shot requests (default 180 s; 0 disables). A positive
+// value also bounds the whole streamed body; the default adds no cap to
+// streaming PCM, which uses the stream idle timeout instead.
 func WithTimeout(d time.Duration) Option {
-	return func(c *config) { c.timeout = d }
+	return func(c *config) {
+		c.timeout = d
+		c.streamTimeout = max(d, 0)
+	}
+}
+
+// WithStreamIdleTimeout bounds the gap between streaming PCM body reads
+// (default 60 s; a non-positive value disables the idle timeout).
+func WithStreamIdleTimeout(d time.Duration) Option {
+	return func(c *config) { c.streamIdleTimeout = d }
 }
 
 // Synthesizer is a ports.Synthesizer over an omnivoice server.
 type Synthesizer struct {
-	cfg    Config
-	client *http.Client
-	logger *slog.Logger
+	cfg               Config
+	client            *http.Client
+	streamClient      *http.Client
+	streamIdleTimeout time.Duration
+	logger            *slog.Logger
 }
 
 var (
@@ -132,14 +146,24 @@ func New(cfg Config, opts ...Option) (*Synthesizer, error) {
 	cfg.Params = params
 
 	c := config{
-		httpClient: &http.Client{},
-		logger:     slog.Default(),
+		httpClient:        &http.Client{},
+		logger:            slog.Default(),
+		timeout:           httpx.DefaultRequestTimeout,
+		streamIdleTimeout: httpx.DefaultStreamIdleTimeout,
 	}
 	for _, opt := range opts {
 		opt(&c)
 	}
-	c.httpClient = httpx.ClientWithTimeout(c.httpClient, c.timeout)
-	return &Synthesizer{cfg: cfg, client: c.httpClient, logger: c.logger}, nil
+	// streamClient inherits a caller-supplied client's own Timeout; the
+	// default client has Timeout 0, so streaming PCM has no whole-body cap
+	// unless WithTimeout or the caller caps the request.
+	return &Synthesizer{
+		cfg:               cfg,
+		client:            httpx.ClientWithTimeout(c.httpClient, c.timeout),
+		streamClient:      httpx.ClientWithTimeout(c.httpClient, c.streamTimeout),
+		streamIdleTimeout: c.streamIdleTimeout,
+		logger:            c.logger,
+	}, nil
 }
 
 // Synthesize requests one-shot synthesis: PCM s16le 24 kHz mono is decoded
@@ -271,7 +295,7 @@ func (s *Synthesizer) synthesizePCMStream(
 		httpReq.Header.Set("Authorization", "Bearer "+s.cfg.Secret)
 	}
 
-	resp, err := s.client.Do(httpReq)
+	resp, err := s.streamClient.Do(httpReq)
 	if err != nil {
 		cancel()
 		return nil, httpx.RequestError(
@@ -286,7 +310,8 @@ func (s *Synthesizer) synthesizePCMStream(
 		cancel()
 		return nil, statusErr
 	}
-	return newPCMStream(streamCtx, cancel, resp.Body), nil
+	streamBody := httpx.NewIdleTimeoutReader(ctx, resp.Body, cancel, s.streamIdleTimeout)
+	return newPCMStream(ctx, cancel, streamBody), nil
 }
 
 // Close is idempotent; the adapter holds no long-lived resources.
@@ -469,7 +494,8 @@ func newPCMStream(ctx context.Context, cancel context.CancelFunc, body io.ReadCl
 }
 
 // Recv returns the next decoded mono chunk. After Close or at stream end it
-// returns io.EOF; context cancellation returns the context error.
+// returns io.EOF; context cancellation returns the context error; an idle
+// timeout returns ErrProviderUnavailable wrapping httpx.ErrIdleTimeout.
 func (s *pcmStream) Recv() (ports.AudioChunk, error) {
 	for {
 		if s.closed.Load() || s.eof {
@@ -490,6 +516,13 @@ func (s *pcmStream) Recv() (ports.AudioChunk, error) {
 		if readErr != nil && !atEOF {
 			if ctxErr := s.ctx.Err(); ctxErr != nil {
 				return ports.AudioChunk{}, ctxErr
+			}
+			if errors.Is(readErr, httpx.ErrIdleTimeout) {
+				return ports.AudioChunk{}, fmt.Errorf(
+					"%w: omnivoice: pcm stream idle timeout: %w",
+					ports.ErrProviderUnavailable,
+					readErr,
+				)
 			}
 			return ports.AudioChunk{}, fmt.Errorf(
 				"%w: omnivoice: read pcm stream: %w",

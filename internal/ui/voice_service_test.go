@@ -54,6 +54,7 @@ func TestVoiceServiceEnableMic(t *testing.T) {
 		{name: "empty id is forwarded", id: ""},
 		{name: "backend error", id: "conv_1", err: voiceapp.ErrUnavailable, wantErr: "ui: enable mic: voice: audio pipeline unavailable"},
 		{name: "invalid conversation", id: "", err: voiceapp.ErrInvalidConversationID, wantErr: "ui: enable mic: voice: invalid conversation id"},
+		{name: "superseded enable is ignored", id: "conv_1", err: voiceapp.ErrEnableSuperseded},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

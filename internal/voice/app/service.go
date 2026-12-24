@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -639,7 +638,7 @@ func (s *Service) completeEnable(token uint64, conversationID string, opened *op
 		if s.stopping {
 			result <- ErrStopped
 		} else {
-			result <- errors.New("voice: microphone enable superseded")
+			result <- ErrEnableSuperseded
 		}
 		return
 	}

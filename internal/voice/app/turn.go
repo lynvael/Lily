@@ -781,6 +781,7 @@ func (s *Service) playStreamingPhrase(
 	var (
 		converter *audio.PlaybackConverter
 		chunkRate int
+		pcmBuf    []float32
 		opened    bool
 		gotAudio  bool
 	)
@@ -835,12 +836,12 @@ func (s *Service) playStreamingPhrase(
 			opened = true
 		}
 		gotAudio = true
-		pcm, err := converter.Process(nil, chunk.Samples)
+		pcmBuf, err = converter.Process(pcmBuf[:0], chunk.Samples)
 		if err != nil {
 			return stream, info, err
 		}
-		if len(pcm) > 0 {
-			if err := stream.Write(ctx, pcm); err != nil {
+		if len(pcmBuf) > 0 {
+			if err := stream.Write(ctx, pcmBuf); err != nil {
 				return stream, info, err
 			}
 		}
@@ -849,12 +850,12 @@ func (s *Service) playStreamingPhrase(
 		// No non-empty chunk would leave playback "speaking" silently.
 		return stream, info, fmt.Errorf("voice: empty synthesis stream")
 	}
-	tail, err := converter.Flush(nil)
+	pcmBuf, err = converter.Flush(pcmBuf[:0])
 	if err != nil {
 		return stream, info, err
 	}
-	if len(tail) > 0 {
-		if err := stream.Write(ctx, tail); err != nil {
+	if len(pcmBuf) > 0 {
+		if err := stream.Write(ctx, pcmBuf); err != nil {
 			return stream, info, err
 		}
 	}

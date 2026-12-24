@@ -24,7 +24,14 @@ const (
 	defaultCaptureChannels   = 1
 	devicePeriodMilliseconds = 20
 	frameBufferCapacity      = 8
-	playbackBufferSeconds    = 2
+	// captureFramePeriods gives each pooled capture frame headroom for backends
+	// that deliver more than one nominal device period per callback.
+	captureFramePeriods = 2
+	// maxCaptureBufferBytes caps the capture frame pool at 16 MiB, by analogy
+	// with maxPlaybackBufferBytes: extreme validated formats get fewer queued
+	// frames instead of an unbounded preallocation.
+	maxCaptureBufferBytes = 16 << 20
+	playbackBufferSeconds = 2
 	// maxPlaybackBufferBytes caps the playback queue at 16 MiB (~4.2M float32
 	// samples). The requested 2 seconds are clamped to this ceiling so extreme
 	// formats (e.g. 384 kHz x 64 channels) do not allocate hundreds of MiB.
@@ -43,6 +50,26 @@ func playbackQueueCapacity(rate, channels int) int {
 	maxSamples := maxPlaybackBufferBytes / 4
 	samples := rate * channels * playbackBufferSeconds
 	return max(min(samples, maxSamples), 1)
+}
+
+// captureFrameCapacity returns the interleaved sample capacity of one pooled
+// capture frame for the negotiated format and device callback period. Two
+// nominal 20 ms periods cover backends that coalesce periods; a callback buffer
+// larger than this is dropped and counted rather than allocated on the audio
+// thread.
+func captureFrameCapacity(rate, channels int) int {
+	samples := rate * channels * devicePeriodMilliseconds * captureFramePeriods / 1000
+	return max(samples, 1)
+}
+
+// captureFrameSlots bounds the pool byte budget while keeping full slot count
+// for real formats and at least one slot for extreme ones.
+func captureFrameSlots(frameSamples int) int {
+	if frameSamples < 1 {
+		frameSamples = 1
+	}
+	maxSamples := maxCaptureBufferBytes / 4
+	return max(1, min(frameBufferCapacity, maxSamples/frameSamples))
 }
 
 // Adapter opens malgo capture and playback streams. It implements both
@@ -150,12 +177,12 @@ func (a *Adapter) OpenCapture(ctx context.Context, req ports.CaptureRequest) (po
 		return nil, fmt.Errorf("malgo: init context: %w", err)
 	}
 
-	queue := newFrameQueue(frameBufferCapacity)
+	source := &captureSource{}
 	formatRate := &atomic.Int64{}
 	formatChannels := &atomic.Int64{}
 	formatRate.Store(int64(rate))
 	formatChannels.Store(int64(channels))
-	dataProc := captureDataProc(queue, formatRate, formatChannels)
+	dataProc := captureDataProc(source, formatRate, formatChannels)
 
 	dev, err := ma.InitDevice(
 		mctx.Context,
@@ -182,6 +209,12 @@ func (a *Adapter) OpenCapture(ctx context.Context, req ports.CaptureRequest) (po
 	formatRate.Store(int64(info.SampleRate))
 	formatChannels.Store(int64(info.Channels))
 
+	// The callback starts only after dev.Start(); publish the pool sized for
+	// the negotiated format before starting the device.
+	frameSamples := captureFrameCapacity(info.SampleRate, info.Channels)
+	queue := newFrameQueue(captureFrameSlots(frameSamples), frameSamples)
+	source.queue.Store(queue)
+
 	stream := &captureStream{
 		info:  info,
 		queue: queue,
@@ -203,21 +236,19 @@ func (a *Adapter) OpenCapture(ctx context.Context, req ports.CaptureRequest) (po
 	return stream, nil
 }
 
-func captureDataProc(queue *frameQueue, rate, channels *atomic.Int64) ma.DataProc {
+// captureSource holds the frame queue published before the capture device
+// starts; the audio callback loads it atomically.
+type captureSource struct {
+	queue atomic.Pointer[frameQueue]
+}
+
+func captureDataProc(source *captureSource, rate, channels *atomic.Int64) ma.DataProc {
 	return func(_, input []byte, _ uint32) {
-		if len(input) < 4 {
+		queue := source.queue.Load()
+		if queue == nil || len(input) < 4 {
 			return
 		}
-		sampleCount := len(input) / 4
-		samples := make([]float32, sampleCount)
-		for i := range samples {
-			samples[i] = math.Float32frombits(binary.NativeEndian.Uint32(input[i*4:]))
-		}
-		queue.push(ports.AudioFrame{
-			Samples:    samples,
-			SampleRate: int(rate.Load()),
-			Channels:   int(channels.Load()),
-		})
+		queue.pushPCM(input, int(rate.Load()), int(channels.Load()))
 	}
 }
 
@@ -230,6 +261,9 @@ type captureStream struct {
 	ctx   *ma.AllocatedContext
 	dev   *ma.Device
 	done  chan struct{}
+	// held is the frame returned by the last Read; it is recycled on the next
+	// Read per the single-consumer CaptureStream ownership contract.
+	held []float32
 }
 
 var _ ports.CaptureStream = (*captureStream)(nil)
@@ -237,6 +271,7 @@ var _ ports.CaptureStream = (*captureStream)(nil)
 func (s *captureStream) Info() ports.CaptureInfo { return s.info }
 
 func (s *captureStream) Read(ctx context.Context) (ports.AudioFrame, error) {
+	s.recycleHeld()
 	if err := ctx.Err(); err != nil {
 		return ports.AudioFrame{}, err
 	}
@@ -250,14 +285,29 @@ func (s *captureStream) Read(ctx context.Context) (ports.AudioFrame, error) {
 		// Close wins over a concurrently available buffered frame.
 		select {
 		case <-s.done:
+			if s.queue != nil {
+				s.queue.recycle(frame.Samples)
+			}
 			return ports.AudioFrame{}, ErrClosed
 		default:
+			s.held = frame.Samples
 			return frame, nil
 		}
 	case <-s.done:
 		return ports.AudioFrame{}, ErrClosed
 	case <-ctx.Done():
 		return ports.AudioFrame{}, ctx.Err()
+	}
+}
+
+func (s *captureStream) recycleHeld() {
+	if s.held == nil {
+		return
+	}
+	buf := s.held
+	s.held = nil
+	if s.queue != nil {
+		s.queue.recycle(buf)
 	}
 }
 
@@ -269,14 +319,14 @@ func (s *captureStream) Close() error {
 	}
 	s.closed = true
 	close(s.done)
-	if s.queue != nil {
-		s.queue.reset()
-	}
 
 	var errs []error
 	if s.dev != nil {
 		s.dev.Uninit()
 		s.dev = nil
+	}
+	if s.queue != nil {
+		s.queue.reset()
 	}
 	if s.ctx != nil {
 		if err := s.ctx.Uninit(); err != nil {

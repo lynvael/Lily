@@ -216,15 +216,25 @@ type CaptureInfo struct {
 	Channels   int
 }
 
+// AudioFrame is one captured device buffer. Samples is interleaved when
+// Channels > 1.
+//
+// Ownership: Samples of a frame returned by CaptureStream.Read belongs to the
+// caller only until the next Read or Close on that stream. Adapters may recycle
+// the backing array on the next Read, so callers must finish consuming or copy
+// the samples before calling Read again.
 type AudioFrame struct {
-	Samples    []float32 // interleaved when Channels > 1
+	Samples    []float32
 	SampleRate int
 	Channels   int
 }
 
 type CaptureStream interface {
 	Info() CaptureInfo // actual device configuration
-	// Read blocks until the next frame; Close unblocks Read.
+	// Read blocks until the next frame; Close unblocks Read. The returned
+	// frame's Samples is valid only until the next Read or Close (see
+	// AudioFrame). Read is for a single consumer; concurrent Read calls on the
+	// same stream are not supported.
 	Read(ctx context.Context) (AudioFrame, error)
 	Close() error
 }
@@ -254,7 +264,9 @@ type PlaybackStream interface {
 	// Info returns the negotiated format in which Write accepts samples.
 	// Write must always receive interleaved float32 samples in this format.
 	Info() PlaybackInfo
-	// Write blocks when the buffer overflows (backpressure) while the queue is playing.
+	// Write blocks when the buffer overflows (backpressure) while the queue is
+	// playing. Write must not retain samples past its return; callers may
+	// reuse the slice for the next call.
 	Write(ctx context.Context, samples []float32) error
 	// SetVolume sets the volume [0,1] and applies it to subsequent and already
 	// buffered samples at the adapter's discretion.

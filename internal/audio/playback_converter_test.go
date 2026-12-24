@@ -109,6 +109,23 @@ func TestPlaybackConverterValidation(t *testing.T) {
 	}
 }
 
+func TestPlaybackConverterReusedDstNoAllocs(t *testing.T) {
+	converter, err := audio.NewPlaybackConverter(24000, 48000, 2)
+	require.NoError(t, err)
+	mono := []float32{0.25, -0.5, 0.75, 0}
+	buf, err := converter.Process(make([]float32, 0, 32), mono)
+	require.NoError(t, err)
+
+	allocs := testing.AllocsPerRun(100, func() {
+		var processErr error
+		buf, processErr = converter.Process(buf[:0], mono)
+		if processErr != nil {
+			panic(processErr)
+		}
+	})
+	require.Zero(t, allocs)
+}
+
 func TestPlaybackConverterEmptyChunk(t *testing.T) {
 	converter, err := audio.NewPlaybackConverter(24000, 48000, 2)
 	require.NoError(t, err)

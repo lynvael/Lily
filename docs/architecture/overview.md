@@ -56,7 +56,7 @@ In the future Lily works with the screen and a webcam: VLLM is the "eyes" of the
 | Context `vision` (future) | Screen/webcam capture and frame description by a vision model; absent in the MVP | [features/vision.md](../features/vision.md) |
 | Engine Registry (generic) | Registration and construction of LLM/STT/TTS/decision engines by profiles, capabilities and parameter schemas | [engines.md](engines.md) |
 | Adapters (outbound) | HTTP providers (LLM, STT, TTS, decision), arbiter over the decision model, ONNX VAD, audio I/O, SQLite (conversations + event spool), JSON settings/profiles, OS keyring; OpenCode/Discord adapters planned | [project-structure.md](project-structure.md) |
-| Platform | Config (koanf, scalar JSON), secrets (env/.env/keyring with `KeyringAvailable` probe), shared HTTP provider helper (`httpx`: secret-safe error snippets, client/logger defaults, request-error mapping), logging | [project-structure.md](project-structure.md) |
+| Platform | Config (koanf, scalar JSON), secrets (env/.env/keyring with `KeyringAvailable` probe), shared HTTP provider helper (`httpx`: secret-safe error snippets, client/logger defaults, shared client/transport timeout defaults, stream idle timeout reader, request-error mapping), logging | [project-structure.md](project-structure.md) |
 
 ## Data flows
 

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	voiceapp "github.com/lynvael/Lily/internal/voice/app"
@@ -27,6 +28,9 @@ func NewVoiceService(voice VoiceBackend) *VoiceService {
 // EnableMic starts microphone capture for the given conversation.
 func (s *VoiceService) EnableMic(conversationID string) error {
 	if err := s.voice.EnableMic(context.Background(), conversationID); err != nil {
+		if errors.Is(err, voiceapp.ErrEnableSuperseded) {
+			return nil
+		}
 		return fmt.Errorf("ui: enable mic: %w", err)
 	}
 	return nil

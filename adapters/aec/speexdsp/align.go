@@ -121,6 +121,7 @@ type aligner struct {
 	micWindow []float32
 	refWindow []float32
 	aligned   []float32
+	scratch   estimateScratch
 
 	totalSamples int
 	sinceAttempt int // active far-end samples since the last attempt
@@ -143,6 +144,7 @@ func newAligner(cfg alignConfig, hintSamples int) *aligner {
 		micWindow: make([]float32, cfg.windowSamples),
 		refWindow: make([]float32, cfg.windowSamples+cfg.maxLagSamples),
 		aligned:   make([]float32, cfg.frameSize),
+		scratch:   newEstimateScratch(cfg.windowSamples, cfg.maxLagSamples),
 		lag:       hint,
 		shift:     shift,
 	}
@@ -178,7 +180,7 @@ func (a *aligner) process(mic, ref []float32) (aligned []float32, realigned bool
 func (a *aligner) calibrate() bool {
 	a.micHist.copyLast(a.micWindow)
 	a.refHist.copyLast(a.refWindow)
-	lag, corr := estimateLag(a.micWindow, a.refWindow, a.cfg.maxLagSamples)
+	lag, corr := estimateLag(a.micWindow, a.refWindow, a.cfg.maxLagSamples, &a.scratch)
 	if corr < a.cfg.minCorrelation {
 		return false
 	}
@@ -248,11 +250,39 @@ func frameRMS(frame []float32) float64 {
 	return math.Sqrt(sum / float64(len(frame)))
 }
 
+// estimateScratch holds the reusable buffers for one estimateLag call.
+type estimateScratch struct {
+	micDec []float64
+	refDec []float64
+	prefix []float64
+}
+
+func newEstimateScratch(window, maxLag int) estimateScratch {
+	const decim = 4
+	n := window / decim
+	base := maxLag / decim
+	return estimateScratch{
+		micDec: make([]float64, n),
+		refDec: make([]float64, base+n),
+		prefix: make([]float64, base+n+1),
+	}
+}
+
+func scratchBuffer(buf *[]float64, n int) []float64 {
+	if cap(*buf) < n {
+		*buf = make([]float64, n)
+	} else {
+		*buf = (*buf)[:n]
+	}
+	return *buf
+}
+
 // estimateLag finds the delay lag in [0, maxLag] that maximizes the absolute
 // normalized cross-correlation between mic[i] and ref[maxLag+i-lag]: mic has
 // window samples, ref has window+maxLag samples and ends at the same time as
 // mic. A coarse 4x decimated pass is refined at full rate around its peak.
-func estimateLag(mic, ref []float32, maxLag int) (lag int, corr float64) {
+// scratch reuses the decimated buffers across calls; nil allocates them once.
+func estimateLag(mic, ref []float32, maxLag int, scratch *estimateScratch) (lag int, corr float64) {
 	const decim = 4
 	window := len(mic)
 	if window < decim*64 || maxLag <= 0 || len(ref) != window+maxLag {
@@ -263,8 +293,11 @@ func estimateLag(mic, ref []float32, maxLag int) (lag int, corr float64) {
 	if base < 1 || n < 1 {
 		return 0, 0
 	}
+	if scratch == nil {
+		scratch = &estimateScratch{}
+	}
 
-	micDec := make([]float64, n)
+	micDec := scratchBuffer(&scratch.micDec, n)
 	var micEnergy float64
 	for i := range micDec {
 		v := float64(mic[i*decim])
@@ -274,11 +307,12 @@ func estimateLag(mic, ref []float32, maxLag int) (lag int, corr float64) {
 	if micEnergy <= 0 {
 		return 0, 0
 	}
-	refDec := make([]float64, base+n)
+	refDec := scratchBuffer(&scratch.refDec, base+n)
 	for j := range refDec {
 		refDec[j] = float64(ref[j*decim])
 	}
-	prefix := make([]float64, len(refDec)+1)
+	prefix := scratchBuffer(&scratch.prefix, len(refDec)+1)
+	prefix[0] = 0
 	for j, v := range refDec {
 		prefix[j+1] = prefix[j] + v*v
 	}

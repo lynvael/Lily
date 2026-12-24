@@ -621,6 +621,31 @@ func TestWithTimeoutPreservesHTTPClient(t *testing.T) {
 	require.Zero(t, base.Timeout)
 }
 
+func TestTranscribeShortTimeout(t *testing.T) {
+	t.Parallel()
+
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+
+	tr, err := openai.New(
+		openai.Config{Endpoint: server.URL, Model: "whisper-1"},
+		openai.WithTimeout(30*time.Millisecond),
+	)
+	require.NoError(t, err)
+
+	started := time.Now()
+	_, err = tr.Transcribe(context.Background(), validTranscribeRequest())
+	require.ErrorIs(t, err, ports.ErrProviderUnavailable)
+	require.Less(t, time.Since(started), 2*time.Second)
+}
+
 func TestWithTimeoutAndNilHTTPClient(t *testing.T) {
 	t.Parallel()
 

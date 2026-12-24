@@ -689,26 +689,45 @@ func (s *fakeCaptureStream) pushFrame(frame ports.AudioFrame) bool {
 func (s *fakeCaptureStream) pendingFrames() int { return len(s.frames) }
 
 type fakeAudioInput struct {
-	mu      sync.Mutex
-	info    ports.CaptureInfo
-	streams []*fakeCaptureStream
-	reqs    []ports.CaptureRequest
-	openErr error
+	mu       sync.Mutex
+	info     ports.CaptureInfo
+	streams  []*fakeCaptureStream
+	reqs     []ports.CaptureRequest
+	openErr  error
+	openHook func(ctx context.Context, call int) error
 }
 
 func newFakeAudioInput(rate, channels int) *fakeAudioInput {
 	return &fakeAudioInput{info: ports.CaptureInfo{SampleRate: rate, Channels: channels}}
 }
 
-func (f *fakeAudioInput) OpenCapture(_ context.Context, req ports.CaptureRequest) (ports.CaptureStream, error) {
+func (f *fakeAudioInput) setOpenHook(hook func(ctx context.Context, call int) error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.openHook = hook
+}
+
+func (f *fakeAudioInput) OpenCapture(ctx context.Context, req ports.CaptureRequest) (ports.CaptureStream, error) {
+	f.mu.Lock()
 	f.reqs = append(f.reqs, req)
-	if f.openErr != nil {
-		return nil, f.openErr
+	call := len(f.reqs)
+	openErr := f.openErr
+	hook := f.openHook
+	info := f.info
+	f.mu.Unlock()
+
+	if openErr != nil {
+		return nil, openErr
 	}
-	stream := newFakeCaptureStream(f.info)
+	if hook != nil {
+		if err := hook(ctx, call); err != nil {
+			return nil, err
+		}
+	}
+	stream := newFakeCaptureStream(info)
+	f.mu.Lock()
 	f.streams = append(f.streams, stream)
+	f.mu.Unlock()
 	return stream, nil
 }
 

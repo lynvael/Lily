@@ -39,7 +39,7 @@ func TestEstimateLag(t *testing.T) {
 				}
 				mic[i] = float32(v) + noise[i]
 			}
-			lag, corr := estimateLag(mic, ref, maxLag)
+			lag, corr := estimateLag(mic, ref, maxLag, nil)
 			t.Logf("lag %d samples (%.2f ms), corr %.3f", lag, float64(lag)*1000/sampleRate, corr)
 			require.InDelta(t, tc.wantLag, lag, 2)
 			require.GreaterOrEqual(t, corr, tc.minCorr)
@@ -49,14 +49,14 @@ func TestEstimateLag(t *testing.T) {
 	t.Run("invalid inputs", func(t *testing.T) {
 		zeros := make([]float32, window)
 		short := make([]float32, 40)
-		require.Equal(t, 0, func() int { l, _ := estimateLag(zeros, ref, maxLag); return l }())
-		lag, corr := estimateLag(zeros, ref, maxLag)
+		require.Equal(t, 0, func() int { l, _ := estimateLag(zeros, ref, maxLag, nil); return l }())
+		lag, corr := estimateLag(zeros, ref, maxLag, nil)
 		require.Zero(t, lag)
 		require.Zero(t, corr)
-		lag, corr = estimateLag(make([]float32, window), short, maxLag)
+		lag, corr = estimateLag(make([]float32, window), short, maxLag, nil)
 		require.Zero(t, lag)
 		require.Zero(t, corr)
-		lag, corr = estimateLag(short, ref, maxLag)
+		lag, corr = estimateLag(short, ref, maxLag, nil)
 		require.Zero(t, lag)
 		require.Zero(t, corr)
 	})
@@ -289,4 +289,41 @@ func TestAlignerRetriesAfterFailedCalibration(t *testing.T) {
 	require.InDelta(t, float64(lag), float64(stats.lag), float64(msToSamples(1)))
 	require.Equal(t, msToSamples(38), stats.shift)
 	require.Equal(t, 1, stats.realignments)
+}
+
+func TestAlignerCalibrationNoAllocs(t *testing.T) {
+	cfg := testAlignConfig()
+	n := sampleRate
+	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+	mic := echoMic(ref, msToSamples(48), echoGain(0.25), whiteNoise(n, 0.004, 11))
+
+	t.Run("calibrate", func(t *testing.T) {
+		a := newAligner(cfg, 0)
+		history := cfg.windowSamples + cfg.maxLagSamples
+		a.micHist.write(mic[:min(len(mic), history)])
+		a.refHist.write(ref[:min(len(ref), history)])
+		a.totalSamples = history
+		a.calibrate()
+		allocs := testing.AllocsPerRun(20, func() {
+			a.calibrate()
+		})
+		require.Zero(t, allocs)
+	})
+
+	t.Run("process with calibration", func(t *testing.T) {
+		cfg := cfg
+		cfg.retryInterval = frameSize
+		history := cfg.windowSamples + cfg.maxLagSamples
+		a := newAligner(cfg, 0)
+		a.micHist.write(mic[:min(len(mic), history)])
+		a.refHist.write(ref[:min(len(ref), history)])
+		a.totalSamples = history
+		micFrame := append([]float32(nil), mic[:frameSize]...)
+		refFrame := append([]float32(nil), ref[:frameSize]...)
+		a.process(micFrame, refFrame)
+		allocs := testing.AllocsPerRun(20, func() {
+			a.process(micFrame, refFrame)
+		})
+		require.Zero(t, allocs)
+	})
 }

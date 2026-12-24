@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"path/filepath"
 	"sync"
 	"time"
@@ -23,6 +22,7 @@ import (
 	convports "github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/engines"
 	"github.com/lynvael/Lily/internal/platform/config"
+	"github.com/lynvael/Lily/internal/platform/httpx"
 	"github.com/lynvael/Lily/internal/platform/logging"
 	settingsapp "github.com/lynvael/Lily/internal/settings/app"
 	"github.com/lynvael/Lily/internal/ui"
@@ -123,7 +123,7 @@ func Run(ctx context.Context) error {
 		decision: decisionRegistry,
 	}
 	buildDeps := engines.BuildDeps{
-		HTTPClient: &http.Client{},
+		HTTPClient: httpx.NewClient(),
 		Logger:     logger,
 		Secrets:    &engineSecretResolver{store: secretStore},
 	}
