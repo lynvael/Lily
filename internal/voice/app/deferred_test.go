@@ -877,16 +877,16 @@ func TestEventQueueIsBoundedAndDoesNotBlockCommandLoop(t *testing.T) {
 	}))
 	<-done
 
-	env.svc.eventMu.Lock()
-	queued := len(env.svc.eventQueue)
-	env.svc.eventMu.Unlock()
+	env.svc.events.mu.Lock()
+	queued := len(env.svc.events.queue)
+	env.svc.events.mu.Unlock()
 	require.LessOrEqual(t, queued, maxEventQueue)
-	require.Greater(t, env.svc.eventDropped.Load(), uint64(0))
+	require.Greater(t, env.svc.events.dropped.Load(), uint64(0))
 
 	close(sink.release)
 	env.waitFor("event queue drained", func() bool {
-		env.svc.eventMu.Lock()
-		defer env.svc.eventMu.Unlock()
-		return len(env.svc.eventQueue) == 0
+		env.svc.events.mu.Lock()
+		defer env.svc.events.mu.Unlock()
+		return len(env.svc.events.queue) == 0
 	})
 }

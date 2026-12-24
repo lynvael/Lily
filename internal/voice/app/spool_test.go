@@ -252,36 +252,36 @@ func TestEventQueueMemorySpillAndOverflow(t *testing.T) {
 	for i := range maxEventQueue {
 		svc.enqueueEvent(VoiceReplyDeltaEvent{Delta: deltaAt(i)})
 	}
-	svc.eventMu.Lock()
-	require.Len(t, svc.eventQueue, maxEventQueue)
-	require.Zero(t, svc.eventSpillCount)
-	svc.eventMu.Unlock()
+	svc.events.mu.Lock()
+	require.Len(t, svc.events.queue, maxEventQueue)
+	require.Zero(t, svc.events.spillCount)
+	svc.events.mu.Unlock()
 	require.Zero(t, spool.count())
 
 	for i := maxEventQueue; i < maxEventQueueTotal; i++ {
 		svc.enqueueEvent(VoiceReplyDeltaEvent{Delta: deltaAt(i)})
 	}
 	require.Equal(t, maxEventSpill, spool.count())
-	svc.eventMu.Lock()
-	require.Len(t, svc.eventQueue, maxEventQueue)
-	require.Equal(t, maxEventSpill, svc.eventSpillCount)
-	svc.eventMu.Unlock()
+	svc.events.mu.Lock()
+	require.Len(t, svc.events.queue, maxEventQueue)
+	require.Equal(t, maxEventSpill, svc.events.spillCount)
+	svc.events.mu.Unlock()
 
 	svc.enqueueEvent(VoiceReplyDeltaEvent{Delta: "dropped"})
-	require.Equal(t, uint64(1), svc.eventDropped.Load())
+	require.Equal(t, uint64(1), svc.events.dropped.Load())
 	require.Equal(t, maxEventSpill, spool.count())
 
-	svc.drainEvents()
+	svc.events.drain()
 	deltas := sink.replyDeltasSnapshot()
 	require.Len(t, deltas, maxEventQueueTotal)
 	for i, ev := range deltas {
 		require.Equal(t, deltaAt(i), ev.Delta, "event %d", i)
 	}
 	require.Zero(t, spool.count())
-	svc.eventMu.Lock()
-	require.Empty(t, svc.eventQueue)
-	require.Zero(t, svc.eventSpillCount)
-	svc.eventMu.Unlock()
+	svc.events.mu.Lock()
+	require.Empty(t, svc.events.queue)
+	require.Zero(t, svc.events.spillCount)
+	svc.events.mu.Unlock()
 }
 
 func TestEventQueuePriorityEviction(t *testing.T) {
@@ -294,9 +294,9 @@ func TestEventQueuePriorityEviction(t *testing.T) {
 		}
 		svc.enqueueEvent(VoiceReplyDoneEvent{MessageID: "msg_done", Text: "done"})
 
-		require.Equal(t, uint64(1), svc.eventDropped.Load())
+		require.Equal(t, uint64(1), svc.events.dropped.Load())
 		require.Equal(t, maxEventSpill, spool.count())
-		svc.drainEvents()
+		svc.events.drain()
 
 		events := sink.snapshot()
 		require.Len(t, events, maxEventQueueTotal)
@@ -318,9 +318,9 @@ func TestEventQueuePriorityEviction(t *testing.T) {
 
 		svc.enqueueEvent(VoiceReplyFailedEvent{MessageID: "msg_failed", Error: "x"})
 		require.Equal(t, 1, spool.evictCount())
-		require.Equal(t, uint64(1), svc.eventDropped.Load())
+		require.Equal(t, uint64(1), svc.events.dropped.Load())
 		require.Equal(t, maxEventSpill, spool.count())
-		svc.drainEvents()
+		svc.events.drain()
 
 		events := sink.snapshot()
 		require.Len(t, events, maxEventQueueTotal)
@@ -339,9 +339,9 @@ func TestEventQueuePriorityEviction(t *testing.T) {
 		}
 		svc.enqueueEvent(VoiceReplyDoneEvent{MessageID: "msg_new", Text: "new"})
 
-		require.Equal(t, uint64(1), svc.eventDropped.Load())
+		require.Equal(t, uint64(1), svc.events.dropped.Load())
 		require.Equal(t, maxEventSpill, spool.count())
-		svc.drainEvents()
+		svc.events.drain()
 
 		events := sink.snapshot()
 		require.Len(t, events, maxEventQueueTotal)
@@ -362,17 +362,17 @@ func TestEventQueueSpoolErrors(t *testing.T) {
 		spool.setPushErr(errors.New("spool down"))
 
 		svc.enqueueEvent(VoiceReplyDeltaEvent{Delta: "lost"})
-		require.Equal(t, uint64(1), svc.eventDropped.Load())
+		require.Equal(t, uint64(1), svc.events.dropped.Load())
 		require.Zero(t, spool.count())
-		svc.eventMu.Lock()
-		require.Len(t, svc.eventQueue, maxEventQueue)
-		require.Zero(t, svc.eventSpillCount)
-		svc.eventMu.Unlock()
+		svc.events.mu.Lock()
+		require.Len(t, svc.events.queue, maxEventQueue)
+		require.Zero(t, svc.events.spillCount)
+		svc.events.mu.Unlock()
 
 		spool.setPushErr(nil)
 		svc.enqueueEvent(VoiceReplyDeltaEvent{Delta: "kept"})
 		require.Equal(t, 1, spool.count())
-		svc.drainEvents()
+		svc.events.drain()
 		require.Len(t, sink.replyDeltasSnapshot(), maxEventQueue+1)
 	})
 
@@ -385,12 +385,12 @@ func TestEventQueueSpoolErrors(t *testing.T) {
 		spool.setEvictErr(errors.New("evict down"))
 
 		svc.enqueueEvent(VoiceStateEvent{SessionID: "lost"})
-		require.Equal(t, uint64(1), svc.eventDropped.Load())
+		require.Equal(t, uint64(1), svc.events.dropped.Load())
 		require.Equal(t, maxEventSpill, spool.count())
-		svc.eventMu.Lock()
-		require.Len(t, svc.eventQueue, maxEventQueue)
-		require.Equal(t, maxEventSpill, svc.eventSpillCount)
-		svc.eventMu.Unlock()
+		svc.events.mu.Lock()
+		require.Len(t, svc.events.queue, maxEventQueue)
+		require.Equal(t, maxEventSpill, svc.events.spillCount)
+		svc.events.mu.Unlock()
 	})
 
 	t.Run("pop error ends drain until next pass", func(t *testing.T) {
@@ -406,18 +406,18 @@ func TestEventQueueSpoolErrors(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			svc.drainEvents()
+			svc.events.drain()
 		}()
 		select {
 		case <-done:
 		case <-time.After(2 * time.Second):
-			t.Fatal("drainEvents did not return on spool pop error")
+			t.Fatal("svc.events.drain() did not return on spool pop error")
 		}
 		require.Len(t, sink.replyDeltasSnapshot(), maxEventQueue)
 		require.Equal(t, 5, spool.count())
 
 		spool.setPopErr(nil)
-		svc.drainEvents()
+		svc.events.drain()
 		deltas := sink.replyDeltasSnapshot()
 		require.Len(t, deltas, maxEventQueue+5)
 		for i, ev := range deltas {
@@ -433,12 +433,12 @@ func TestEventQueueNilSpoolFallback(t *testing.T) {
 	for i := range maxEventQueue + 50 {
 		svc.enqueueEvent(VoiceStateEvent{Error: fmt.Sprintf("s%d", i)})
 	}
-	svc.eventMu.Lock()
-	require.Len(t, svc.eventQueue, maxEventQueue)
-	svc.eventMu.Unlock()
-	require.Equal(t, uint64(50), svc.eventDropped.Load())
+	svc.events.mu.Lock()
+	require.Len(t, svc.events.queue, maxEventQueue)
+	svc.events.mu.Unlock()
+	require.Equal(t, uint64(50), svc.events.dropped.Load())
 
-	svc.drainEvents()
+	svc.events.drain()
 	states := sink.statesSnapshot()
 	require.Len(t, states, maxEventQueue)
 	require.Equal(t, "s50", states[0].Error)
@@ -464,7 +464,7 @@ func TestEventQueueConcurrentEnqueueDrain(t *testing.T) {
 				return
 			default:
 			}
-			svc.drainEvents()
+			svc.events.drain()
 			runtime.Gosched()
 		}
 	}()
@@ -487,21 +487,19 @@ func TestEventQueueConcurrentEnqueueDrain(t *testing.T) {
 	wg.Wait()
 	close(stop)
 	<-drainDone
-	svc.drainEvents()
+	svc.events.drain()
 
 	total := uint64(producers * perProducer)
-	require.Equal(t, total, uint64(sink.count())+svc.eventDropped.Load())
+	require.Equal(t, total, uint64(sink.count())+svc.events.dropped.Load())
 }
 
 func TestRunEventsFinalDrainIncludesSpill(t *testing.T) {
 	spool := &fakeEventSpool{}
 	sink := newGatedSink()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	svc := &Service{
-		deps:      Dependencies{Spool: spool},
-		logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
-		sink:      sink,
-		eventWake: make(chan struct{}, 1),
-		eventStop: make(chan struct{}),
+		logger: logger,
+		events: newEventBuffer(spool, logger, sink),
 	}
 	svc.wg.Add(1)
 	go svc.runEvents()
@@ -516,12 +514,12 @@ func TestRunEventsFinalDrainIncludesSpill(t *testing.T) {
 	for i := 1; i < total; i++ {
 		svc.enqueueEvent(VoiceReplyDeltaEvent{Delta: deltaAt(i)})
 	}
-	svc.eventMu.Lock()
-	require.Len(t, svc.eventQueue, maxEventQueue)
-	require.Equal(t, total-1-maxEventQueue, svc.eventSpillCount)
-	svc.eventMu.Unlock()
+	svc.events.mu.Lock()
+	require.Len(t, svc.events.queue, maxEventQueue)
+	require.Equal(t, total-1-maxEventQueue, svc.events.spillCount)
+	svc.events.mu.Unlock()
 
-	close(svc.eventStop)
+	svc.events.shutdown()
 	close(sink.release)
 
 	done := make(chan struct{})
@@ -532,7 +530,7 @@ func TestRunEventsFinalDrainIncludesSpill(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
-		t.Fatal("runEvents did not finish after eventStop")
+		t.Fatal("runEvents did not finish after events.shutdown()")
 	}
 	events := sink.snapshot()
 	require.Len(t, events, total)
@@ -546,12 +544,10 @@ func deltaAt(i int) string {
 }
 
 func newQueueService(_ *testing.T, sink EventSink, spool ports.EventSpool) *Service {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	return &Service{
-		deps:      Dependencies{Spool: spool},
-		logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
-		sink:      sink,
-		eventWake: make(chan struct{}, 1),
-		eventStop: make(chan struct{}),
+		logger: logger,
+		events: newEventBuffer(spool, logger, sink),
 	}
 }
 
