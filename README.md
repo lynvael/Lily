@@ -11,7 +11,9 @@ an LLM chat-history context-window budget), and the voice pipeline (mic capture 
 Silero VAD → STT → LLM → TTS → playback, microphone/speaker selection with a microphone level
 meter and output volume, hands-free barge-in with vendored SpeexDSP echo cancellation and
 user-facing noise suppression toggle/level, optional decision-model arbiter and context-window
-budget, OpenAI-compatible and streaming `omnivoice` PCM TTS adapters). OpenCode/Discord integrations are
+budget, OpenAI-compatible and streaming `omnivoice` PCM TTS adapters), dialogue statistics with a
+cost-estimate panel, and the Journal log-viewer window (a second window over the rotating JSON Lines
+`lily.log`, with a live recording-level control). OpenCode/Discord integrations are
 planned; server/headless mode is out of scope (dropped 2026-12-24). The build and CI contract is CGO-only (`CGO_ENABLED=1`).
 The repository contains code (`cmd/`, `internal/`, `adapters/`, `frontend/`), `docs/` (architecture, integrations, standards, ADRs, product decisions), `go.mod`, CI, `config.example.json` and tool configs.
 
@@ -42,9 +44,12 @@ commands are in [AGENTS.md](AGENTS.md).
 
 ## Logs
 
-Logs go to stderr at the configured `logLevel` (`config.json` / `LILY_LOG_LEVEL`) and always at
-Debug to `%APPDATA%\Lily\lily.log` (5 MiB cap, one `lily.log.1` backup). Voice diagnostics are
-numeric/boolean only — no transcript text, secrets or raw audio.
+One shared recording level (`logLevel` in `config.json`, default `debug` on a fresh install;
+`LILY_LOG_LEVEL` in `.env` or the process environment overrides and locks the in-app control)
+governs both sinks: stderr stays plain text while `%APPDATA%\Lily\lily.log` is written as JSON
+Lines (5 MiB cap, one `lily.log.1` backup). The level can be changed live in the Journal window
+(sidebar `Journal` or `Ctrl+Shift+L`); legacy text lines already in the file stay readable as raw
+lines. Voice diagnostics are numeric/boolean only — no transcript text, secrets or raw audio.
 
 ## Documentation
 

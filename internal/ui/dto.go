@@ -353,6 +353,71 @@ type VoiceMicLevelPayload struct {
 	Error string  `json:"error,omitempty"`
 }
 
+// JournalBounds is the requested journal window geometry; zero or negative
+// dimensions use the default size and zero position centers the window.
+type JournalBounds struct {
+	Width  int `json:"width"`
+	Height int `json:"height"`
+	X      int `json:"x"`
+	Y      int `json:"y"`
+}
+
+// JournalInfo describes the log files and the recording level.
+type JournalInfo struct {
+	LogPath           string `json:"logPath"`
+	BackupPath        string `json:"backupPath"`
+	FileSizeBytes     int64  `json:"fileSizeBytes"`
+	MaxFileSizeBytes  int64  `json:"maxFileSizeBytes"`
+	BackupAvailable   bool   `json:"backupAvailable"`
+	RecordingLevel    string `json:"recordingLevel"`
+	LevelEditable     bool   `json:"levelEditable"`
+	LevelLockedReason string `json:"levelLockedReason"`
+	AppliesLive       bool   `json:"appliesLive"`
+	RestartRequired   bool   `json:"restartRequired"`
+}
+
+// JournalTailRequest asks for the last lines of the current log or its backup.
+type JournalTailRequest struct {
+	Source   string `json:"source"`
+	MaxLines int    `json:"maxLines"`
+	MaxBytes int64  `json:"maxBytes"`
+}
+
+// JournalTail is the tail of a log source with the offset of the next unread
+// byte. Lines is always non-nil.
+type JournalTail struct {
+	Source        string   `json:"source"`
+	Generation    string   `json:"generation"`
+	FileSizeBytes int64    `json:"fileSizeBytes"`
+	Truncated     bool     `json:"truncated"`
+	Lines         []string `json:"lines"`
+	NextOffset    int64    `json:"nextOffset"`
+}
+
+// JournalSinceRequest asks for new complete lines after an offset.
+type JournalSinceRequest struct {
+	Source      string `json:"source"`
+	OffsetBytes int64  `json:"offsetBytes"`
+	Generation  string `json:"generation"`
+	MaxBytes    int64  `json:"maxBytes"`
+}
+
+// JournalBatch is an incremental read result. Lines is always non-nil.
+type JournalBatch struct {
+	Generation    string   `json:"generation"`
+	FileSizeBytes int64    `json:"fileSizeBytes"`
+	Lines         []string `json:"lines"`
+	NextOffset    int64    `json:"nextOffset"`
+	Rotated       bool     `json:"rotated"`
+}
+
+// RecordingLevelResult reports a persisted and live-applied level change.
+type RecordingLevelResult struct {
+	RecordingLevel string `json:"recordingLevel"`
+	Persisted      bool   `json:"persisted"`
+	AppliedLive    bool   `json:"appliedLive"`
+}
+
 // CostSummary aggregates estimated USD cost (micro-USD) over billable calls.
 type CostSummary struct {
 	CostMicros    *int64 `json:"costMicros,omitempty"`

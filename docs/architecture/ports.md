@@ -942,6 +942,8 @@ var (
 )
 ```
 
+Platform logging/config helpers consumed only by bootstrap (not ports): `logging.NewWithFile(level, path, opts...) (*slog.Logger, *Level, io.Closer, error)` returns one logger writing text to stderr and JSON Lines to the rotating file, a shared `*logging.Level` handle (`Set`/`String`; `CanonicalLevel`, `ErrInvalidLevel`) and a closer; `logging.NewReader(path)` returns a `*Reader` (`Stat`/`Tail`/`Since`/`Path`/`LogPath`/`BackupPath`) with transient retries and generation tokens; `config.Load()` reports `LogLevelSource` (`default`/`config`/`dotenv`/`env`) and `config.WriteLogLevel(level)` updates only `logLevel` in `config.json` (atomic, mutex; `ErrInvalidLogLevel`, `ErrLogLevelLocked`). Logging format/limits and the Journal contract — [ADR-0017](../decisions/0017-journal-window-and-jsonl-log.md).
+
 `ref` is the secret name (for example, an environment variable name matching `^[A-Za-z_][A-Za-z0-9_]{0,127}$`). Engine profiles use derived refs `LILY_<TYPE>_<ID>` (`Profile.SecretRef()` / `engines.SecretRefFor`); `SecretStatus`/`SetSecret`/`ClearSecret` remain ref-based and take that derived name. `.env` (gitignored; the repository only contains `.env.example`) and process environment stay as fallback/override; `Store` reads `.env` and env and consults the keyring between env and `.env`: `process env > keyring > .env`, empty values are treated as absent. A missing entry returns an error wrapping `ErrNotFound`; `bootstrap.engineSecretResolver` maps that to `engines.ErrSecretNotFound`, which `Registry.Build` treats as an empty secret (no `Authorization` header) — local/keyless engines work, remote endpoints fail auth at the provider; other resolver errors wrap `ErrSecretResolve`. Old generic names (`OPENAI_API_KEY`, `OPENROUTER_API_KEY`) and old keyring entries are not migrated or read for engine profiles. `Status` returns `SecretStatus{Ref, HasSecret, Source: env|keyring|dotenv|none, KeyringStored, KeyringAvailable}` without the value; an unavailable keyring is not an error (`KeyringAvailable=false`). `KeyringAvailable(ctx)` probes the backend with a valid reference (`LILY_KEYRING_PROBE`): a missing probe entry (`ErrNotFound`) means the keyring is reachable; a nil backend, `ErrUnavailable` or any other backend error reports `false`. `Set`/`Delete` operate on the keyring only, reject whitespace-only values and values over 2048 bytes, and never echo the value. The app never writes `.env` or environment variables (update the template `.env.example` when documenting names). Secret values are not logged and do not end up in profiles on disk; the UI receives statuses only. `internal/platform/secrets` does not import `engines` or any context: bootstrap's `engineSecretResolver` adapts `Resolve` to `engines.SecretResolver`, and `secretStoreAdapter` adapts `Status`/`KeyringAvailable`/`Set`/`Delete` to `settings/ports.SecretStore`. When a profile is deleted, `settings/app` best-effort deletes its derived keyring credential (2 s detached timeout, warning on failure). The keyring adapter is `adapters/secrets/keyring` (Windows Credential Manager via `golang.org/x/sys/windows`; non-Windows stub returns `ErrUnavailable`; smoke test `LILY_KEYRING_SMOKE=1`, skipped in CI) ([ADR-0009](../decisions/0009-profiles-and-secrets.md)).
 
 ## Cross-context contracts (app API)
@@ -1062,6 +1064,61 @@ func (s *UsageService) GetDialogueUsage(conversationID string) (DialogueUsage, e
 ```
 
 `GetDialogueUsage` parses the conversation id (`conversation/domain.ParseConversationID`; invalid id → wrapped `ui: get dialogue usage: …`), reads the summary from `usage/app`, and maps it to `DialogueUsage{overall OverallUsage, profiles []ProfileUsage}` (slices non-nil; unknown numbers pointer/`omitempty`; `CostSummary{costMicros *int64, pricedCalls, unpricedCalls}`; `OverallUsage` has separate LLM and decision token rows, per-kind counts/time/quantities, `models []ModelRef`, `cost`; `ProfileUsage` is single-kind with `calls/failedCalls/cancelledCalls`, tokens/known, decode rate, avg TTFT, time, audio in, chars/audio out, cost). Registered as a bound Wails service in bootstrap; the frontend mirror is `getDialogueUsage(conversationId)` with `usageservice.js` in the `import.meta.glob` masks (missing bindings throw an actionable error to run `wails3 generate bindings`).
+
+## `ui` — journal service contract
+
+`internal/ui.JournalService` is a thin bound service over the `JournalBackend` interface; `ui` declares the interface and DTOs and does not import `platform/logging` or `platform/config` — `internal/bootstrap/journal_adapter.go` implements it over `logging.Reader`, the shared `logging.Level`, `config.LogLevelSource`/`config.WriteLogLevel` and the window opener (`internal/bootstrap/journal_window.go`). `Source` is `current` (`lily.log`) or `previous` (`lily.log.1`); invalid sources are rejected.
+
+```go
+type JournalBackend interface {
+    OpenJournal(bounds *JournalBounds) error
+    GetJournalInfo() (JournalInfo, error)
+    ReadJournalTail(req JournalTailRequest) (JournalTail, error)
+    ReadJournalSince(req JournalSinceRequest) (JournalBatch, error)
+    SetRecordingLevel(level string) (RecordingLevelResult, error)
+    OpenJournalLocation(source string) error
+}
+
+func NewJournalService(backend JournalBackend) *JournalService
+func (s *JournalService) OpenJournal(bounds *JournalBounds) error
+func (s *JournalService) GetJournalInfo() (JournalInfo, error)
+func (s *JournalService) ReadJournalTail(req JournalTailRequest) (JournalTail, error)
+func (s *JournalService) ReadJournalSince(req JournalSinceRequest) (JournalBatch, error)
+func (s *JournalService) SetRecordingLevel(level string) (RecordingLevelResult, error)
+func (s *JournalService) OpenJournalLocation(source string) error
+
+type JournalBounds struct{ Width, Height, X, Y int } // zero size = default 1040×720; zero x/y = centered
+type JournalInfo struct {
+    LogPath, BackupPath           string
+    FileSizeBytes, MaxFileSizeBytes int64
+    BackupAvailable               bool
+    RecordingLevel               string // canonical debug|info|warn|error
+    LevelEditable                bool
+    LevelLockedReason            string // "" | "env" | "dotenv"
+    AppliesLive                  bool   // true in production
+    RestartRequired              bool   // false in production
+}
+type JournalTailRequest struct{ Source string; MaxLines int; MaxBytes int64 }
+type JournalTail struct {
+    Source string
+    Generation string // opaque file identity token
+    FileSizeBytes int64
+    Truncated bool
+    Lines []string // always non-nil
+    NextOffset int64
+}
+type JournalSinceRequest struct{ Source string; OffsetBytes int64; Generation string; MaxBytes int64 }
+type JournalBatch struct {
+    Generation string
+    FileSizeBytes int64
+    Lines []string // always non-nil
+    NextOffset int64
+    Rotated bool
+}
+type RecordingLevelResult struct{ RecordingLevel string; Persisted, AppliedLive bool }
+```
+
+Normalization (UI and reader both enforce): source must be `current`/`previous`; tail defaults 1000 lines / 1 MiB (max 5000 lines / 1 MiB); since default 256 KiB (max 1 MiB); negative offset → 0; nil `lines` → `[]`. Errors are wrapped with the operation (`ui: open journal: …`, `ui: read journal tail: …`, `ui: set recording level: …`). `SetRecordingLevel` canonicalizes the level (`warning` → `warn`), refuses when the level is locked by env/`.env` (`config.ErrLogLevelLocked`), persists first (`config.WriteLogLevel`) and then applies via the shared `logging.Level` handle — a persist failure leaves the running level unchanged — and returns `{recordingLevel, persisted: true, appliedLive: true}`. `OpenJournalLocation` reveals the file in Explorer on Windows (missing file or non-Windows → error). The frontend mirror is `getBackend().openJournal`/`getJournalInfo`/`readJournalTail`/`readJournalSince`/`setRecordingLevel`/`openJournalLocation` with the optional `journalservice.js` `import.meta.glob` mask (missing bindings throw an actionable error to run `wails3 generate bindings`; `normalizeJournalInfo` etc. fill missing/legacy fields). The window orchestration types (`journalWindowOrchestrator`, `wailsJournalHost`, `journalWindowHandle`, `journalWindowOpener`, `journalMainWindow`) live in `internal/bootstrap/journal_window.go` and are not UI ports. Platform logging/config types (`logging.Level`, `logging.Reader`, `config.WriteLogLevel`) are concrete `platform` APIs consumed only by bootstrap — see [ADR-0017](../decisions/0017-journal-window-and-jsonl-log.md).
 
 ## `ui` — profile service contract
 

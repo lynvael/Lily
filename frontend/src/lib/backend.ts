@@ -421,6 +421,70 @@ export interface DialogueUsage {
   profiles: ProfileUsage[];
 }
 
+export type JournalSource = "current" | "previous";
+
+export type RecordingLevel = "debug" | "info" | "warn" | "error";
+
+export interface JournalBounds {
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+}
+
+/** Log file paths and live logging-level state for the Journal window. */
+export interface JournalInfo {
+  logPath: string;
+  backupPath: string;
+  fileSizeBytes: number;
+  maxFileSizeBytes: number;
+  backupAvailable: boolean;
+  recordingLevel: RecordingLevel;
+  levelEditable: boolean;
+  /** Empty unless the level is locked; UI copy uses the fixed env message for any non-empty value. */
+  levelLockedReason: "" | "env" | "dotenv";
+  appliesLive: boolean;
+  restartRequired: boolean;
+}
+
+export interface JournalTailRequest {
+  source: JournalSource;
+  maxLines: number;
+  maxBytes: number;
+}
+
+/** Last complete lines of a log; `nextOffset` is the byte offset after them. */
+export interface JournalTail {
+  source: JournalSource;
+  /** Opaque file identity token; changes when the file is replaced/rotated. */
+  generation: string;
+  fileSizeBytes: number;
+  truncated: boolean;
+  lines: string[];
+  nextOffset: number;
+}
+
+export interface JournalSinceRequest {
+  source: JournalSource;
+  offsetBytes: number;
+  generation: string;
+  maxBytes: number;
+}
+
+export interface JournalBatch {
+  generation: string;
+  fileSizeBytes: number;
+  lines: string[];
+  nextOffset: number;
+  rotated: boolean;
+}
+
+export interface RecordingLevelResult {
+  recordingLevel: RecordingLevel;
+  persisted: boolean;
+  appliedLive: boolean;
+}
+
 export interface Backend {
   listConversations(): Promise<ConversationSummary[]>;
   createConversation(title: string): Promise<Conversation>;
@@ -468,6 +532,13 @@ export interface Backend {
   stopMicMonitor(): Promise<void>;
   /** Dialogue-wide usage summary (Overall + per-profile aggregates) for one conversation. */
   getDialogueUsage(conversationId: string): Promise<DialogueUsage>;
+  /** Opens the separate Journal (log viewer) window, optionally at the given bounds. */
+  openJournal(bounds?: JournalBounds): Promise<void>;
+  getJournalInfo(): Promise<JournalInfo>;
+  readJournalTail(req: JournalTailRequest): Promise<JournalTail>;
+  readJournalSince(req: JournalSinceRequest): Promise<JournalBatch>;
+  setRecordingLevel(level: RecordingLevel): Promise<RecordingLevelResult>;
+  openJournalLocation(source: JournalSource): Promise<void>;
   /** Subscribes to stream events; returns an unsubscribe function. */
   onReplyEvent(handler: (event: ReplyEventDTO) => void): () => void;
   onConversationCreated(handler: (event: ConversationCreatedEvent) => void): () => void;

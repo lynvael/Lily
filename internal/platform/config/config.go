@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	jsonparser "github.com/knadh/koanf/parsers/json"
 	env "github.com/knadh/koanf/providers/env/v2"
@@ -23,10 +24,21 @@ const (
 	appDirName     = "Lily"
 )
 
+// Log level sources reported by Load.
+const (
+	LogLevelSourceConfig  = "config"
+	LogLevelSourceDotEnv  = "dotenv"
+	LogLevelSourceEnv     = "env"
+	LogLevelSourceDefault = "default"
+)
+
+const defaultLogLevel = "debug"
+
 // Config is the loaded application configuration.
 type Config struct {
-	DBPath   string
-	LogLevel string
+	DBPath         string
+	LogLevel       string
+	LogLevelSource string
 }
 
 type scalarConfig struct {
@@ -98,10 +110,12 @@ func Load() (*Config, error) {
 func load(cfgPath, envFile string, environ []string) (*Config, error) {
 	k := koanf.New(".")
 
+	configLevel := ""
 	if _, err := os.Stat(cfgPath); err == nil {
 		if err := k.Load(file.Provider(cfgPath), jsonparser.Parser()); err != nil {
 			return nil, fmt.Errorf("config: load %s: %w", cfgPath, err)
 		}
+		configLevel = strings.TrimSpace(k.String("logLevel"))
 	}
 
 	envValues, err := secrets.LoadDotEnv(envFile)
@@ -109,9 +123,15 @@ func load(cfgPath, envFile string, environ []string) (*Config, error) {
 		return nil, fmt.Errorf("config: load env file %s: %w", envFile, err)
 	}
 	overrides := map[string]any{}
+	dotenvLevel := ""
 	for key, value := range envValues {
 		if mapped, mappedValue := transformEnvKey(key, value); mapped != "" {
 			overrides[mapped] = mappedValue
+			if mapped == "logLevel" {
+				if raw, ok := mappedValue.(string); ok && strings.TrimSpace(raw) != "" {
+					dotenvLevel = raw
+				}
+			}
 		}
 	}
 	if len(overrides) > 0 {
@@ -133,9 +153,22 @@ func load(cfgPath, envFile string, environ []string) (*Config, error) {
 		return nil, fmt.Errorf("config: unmarshal: %w", err)
 	}
 
+	rawLevel := ""
+	source := LogLevelSourceDefault
+	envLevel := envLogLevel(environ)
+	switch {
+	case envLevel != "":
+		rawLevel, source = envLevel, LogLevelSourceEnv
+	case dotenvLevel != "":
+		rawLevel, source = dotenvLevel, LogLevelSourceDotEnv
+	case configLevel != "":
+		rawLevel, source = configLevel, LogLevelSourceConfig
+	}
+
 	cfg := &Config{
-		DBPath:   scalars.DBPath,
-		LogLevel: scalars.LogLevel,
+		DBPath:         scalars.DBPath,
+		LogLevel:       normalizeLoadedLogLevel(rawLevel),
+		LogLevelSource: source,
 	}
 	if cfg.DBPath == "" {
 		dir, err := DefaultConfigDir()
@@ -145,6 +178,30 @@ func load(cfgPath, envFile string, environ []string) (*Config, error) {
 		cfg.DBPath = filepath.Join(dir, "lily.db")
 	}
 	return cfg, nil
+}
+
+func envLogLevel(environ []string) string {
+	level := ""
+	for _, entry := range environ {
+		key, value, found := strings.Cut(entry, "=")
+		if found && key == "LILY_LOG_LEVEL" && strings.TrimSpace(value) != "" {
+			level = value
+		}
+	}
+	return level
+}
+
+// normalizeLoadedLogLevel is tolerant on startup: empty uses the fresh-install
+// default, known names are canonical, other values fall back to info.
+func normalizeLoadedLogLevel(level string) string {
+	if strings.TrimSpace(level) == "" {
+		return defaultLogLevel
+	}
+	canonical, err := canonicalLogLevel(level)
+	if err != nil {
+		return "info"
+	}
+	return canonical
 }
 
 // transformEnvKey maps supported LILY_* variables to koanf keys; unknown

@@ -27,6 +27,13 @@ import type {
   EngineDescriptor,
   EngineProfile,
   GenerationParams,
+  JournalBatch,
+  JournalBounds,
+  JournalInfo,
+  JournalSinceRequest,
+  JournalSource,
+  JournalTail,
+  JournalTailRequest,
   Message,
   MessageStats,
   ModelRef,
@@ -35,6 +42,8 @@ import type {
   ProfileInput,
   ProfileUsage,
   ProfilesSnapshot,
+  RecordingLevel,
+  RecordingLevelResult,
   ReplyEventDTO,
   SecretStatus,
   Settings,
@@ -1059,6 +1068,253 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// ---------------------------------------------------------------------------
+// Journal mock: canned JSONL lines, a fake previous log, synthetic appends
+// every ~1 s, an in-memory recording level, and optional simulated states via
+// localStorage (`lily.journal.mockEnvLock=1`, `lily.journal.mockNoFile=1`,
+// `lily.journal.mockRestartRequired=1`, `lily.journal.mockLevelError=1`,
+// `lily.journal.mockRotateEvery=<n>`, `lily.journal.mockRotateOnce=1`).
+
+const MOCK_JOURNAL_LATENCY_MS = 40;
+const MOCK_JOURNAL_APPEND_MS = 1000;
+const MOCK_JOURNAL_MAX_BYTES = 5 * 1024 * 1024;
+const MOCK_LOG_PATH = "C:\\Users\\demo\\AppData\\Roaming\\Lily\\lily.log";
+const MOCK_BACKUP_PATH = "C:\\Users\\demo\\AppData\\Roaming\\Lily\\lily.log.1";
+const mockTextEncoder = new TextEncoder();
+
+function mockLineBytes(line: string): number {
+  return mockTextEncoder.encode(line).length + 1;
+}
+
+function mockJournalFlag(key: string): string | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function mockPositiveIntFlag(key: string): number | null {
+  const raw = mockJournalFlag(key);
+  if (raw === null) {
+    return null;
+  }
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : null;
+}
+
+function createMockJournalLines(): { current: string[]; previous: string[] } {
+  const line = (value: Record<string, unknown>): string => JSON.stringify(value);
+  const todayMidnight = new Date();
+  todayMidnight.setHours(0, 0, 0, 0);
+  const beforeMidnight = (seconds: number): string =>
+    new Date(todayMidnight.getTime() - seconds * 1000).toISOString();
+  const today = (seconds: number): string =>
+    new Date(todayMidnight.getTime() + seconds * 1000).toISOString();
+
+  const current = [
+    line({
+      time: beforeMidnight(5),
+      level: "INFO",
+      source: "voice",
+      msg: "voice: aec enabled",
+      filter_ms: 60,
+      guard_ms: 10,
+      denoise: true,
+    }),
+    line({
+      time: beforeMidnight(4),
+      level: "DEBUG",
+      source: "voice",
+      msg: "voice: aec levels",
+      raw_rms: 0.0123,
+      clean_rms: 0.0041,
+      calibrated: false,
+      suppression: 15,
+      aec: { lag_ms: 0, correlation: 0 },
+    }),
+    `time=${beforeMidnight(3)} level=INFO msg="voice: listening" source=voice`,
+    line({
+      time: today(1),
+      level: "INFO",
+      source: "voice",
+      msg: "voice: vad speech started",
+      speech_ms: 640,
+      segment: { frames: 32, ms: 640 },
+    }),
+    line({
+      time: today(2),
+      level: "DEBUG",
+      msg: "voice: stt result",
+      text_len: 42,
+      duration_ms: 812,
+      profile: "openai-stt",
+    }),
+    line({
+      time: today(3),
+      level: "INFO",
+      msg: "conversation: reply completed",
+      conversation_id: "conv_01",
+      profile: "openai-main",
+      model: "gpt-4o-mini",
+      tokens: { prompt: 1200, completion: 184, total: 1384 },
+      duration_ms: 4210,
+    }),
+    line({
+      time: today(4),
+      level: "WARN",
+      msg: "voice: barge-in speech ignored",
+      reason: "speaking",
+      barge_in: false,
+    }),
+    line({
+      time: today(5),
+      level: "DEBUG",
+      msg: "voice: vad segment",
+      speech_ms: 180,
+      discarded: true,
+    }),
+    line({
+      time: today(6),
+      level: "INFO",
+      msg: "settings: saved",
+      fields: ["bargeIn", "noiseSuppressionDb"],
+      seed: null,
+    }),
+    line({
+      time: today(7),
+      level: "ERROR",
+      msg: "voice: stt request failed",
+      error: "provider unavailable",
+      status: 503,
+    }),
+    line({
+      time: today(8),
+      level: "INFO",
+      msg: "voice: reply streaming",
+      tts_profile: "omnivoice-local",
+      chars: 420,
+      format: "pcm",
+    }),
+    line({
+      time: today(9),
+      level: "WARN",
+      msg: "http: retrying request",
+      attempt: 2,
+      retry_in_ms: 1500,
+    }),
+    line({ time: today(10), level: "TRACE", msg: "trace detail (unknown level)" }),
+    "not valid json — truncated write before restart",
+    line({
+      time: today(11),
+      level: "INFO",
+      msg: "conversation: created",
+      conversation_id: "conv_02",
+      title: "Evening notes",
+    }),
+    line({
+      time: today(12),
+      level: "DEBUG",
+      msg: "voice: aec levels",
+      raw_rms: 0.0102,
+      clean_rms: 0.0033,
+      calibrated: true,
+      suppression: 15,
+      aec: { lag_ms: 47, correlation: 0.42 },
+    }),
+    line({
+      time: today(13),
+      level: "INFO",
+      msg: "voice: vad speech started",
+      speech_ms: 520,
+    }),
+    line({
+      time: today(14),
+      level: "INFO",
+      msg: "voice: stt result",
+      text_len: 18,
+      duration_ms: 604,
+    }),
+    line({
+      time: today(15),
+      level: "INFO",
+      msg: "conversation: reply completed",
+      profile: "openai-main",
+      model: "gpt-4o-mini",
+      tokens: { prompt: 1310, completion: 96, total: 1406 },
+      duration_ms: 2080,
+    }),
+    line({
+      time: today(16),
+      level: "WARN",
+      msg: "http: retrying request",
+      attempt: 1,
+      retry_in_ms: 900,
+    }),
+  ];
+
+  const previous = [
+    line({
+      time: beforeMidnight(3608),
+      level: "INFO",
+      msg: "logging: file rotated",
+      max_file_size_bytes: MOCK_JOURNAL_MAX_BYTES,
+    }),
+    line({
+      time: beforeMidnight(3606),
+      level: "INFO",
+      source: "voice",
+      msg: "voice: listening",
+      conversation_id: "conv_00",
+    }),
+    line({
+      time: beforeMidnight(3604),
+      level: "DEBUG",
+      source: "voice",
+      msg: "voice: aec levels",
+      calibrated: true,
+      aec: { lag_ms: 46, correlation: 0.39 },
+    }),
+    line({
+      time: beforeMidnight(3602),
+      level: "INFO",
+      source: "voice",
+      msg: "voice: vad speech started",
+      speech_ms: 480,
+    }),
+    `time=${beforeMidnight(3601)} level=INFO msg="voice: stt result" text_len=12`,
+    line({
+      time: beforeMidnight(3600),
+      level: "WARN",
+      source: "http",
+      msg: "http: retrying request",
+      attempt: 1,
+      retry_in_ms: 900,
+    }),
+    line({
+      time: beforeMidnight(3598),
+      level: "ERROR",
+      source: "voice",
+      msg: "voice: tts request failed",
+      error: "upstream timeout",
+      status: 504,
+    }),
+    line({
+      time: beforeMidnight(3596),
+      level: "INFO",
+      msg: "voice: reply streaming",
+      tts_profile: "openai-tts",
+      chars: 88,
+      format: "wav",
+    }),
+  ];
+
+  return { current, previous };
+}
+
 function now(): string {
   return new Date().toISOString();
 }
@@ -1089,6 +1345,15 @@ class MockBackend implements Backend {
   private micMonitorTimer: ReturnType<typeof setInterval> | null = null;
   private micMonitorPhase = 0;
   private micMonitorGeneration = 0;
+
+  private journalReady = false;
+  private journalCurrentLines: string[] = [];
+  private journalPreviousLines: string[] = [];
+  private journalCurrentGeneration = "mock-gen-1";
+  private journalPreviousGeneration = "mock-gen-1";
+  private journalGenerationSeq = 1;
+  private journalLevel: RecordingLevel = "info";
+  private journalAppendCount = 0;
 
   constructor() {
     this.seed();
@@ -2010,6 +2275,317 @@ class MockBackend implements Backend {
         stats: structuredClone(stats),
       });
     }
+  }
+
+  private ensureJournalReady(): void {
+    if (this.journalReady) {
+      return;
+    }
+    this.journalReady = true;
+    const seed = createMockJournalLines();
+    this.journalCurrentLines = seed.current;
+    this.journalPreviousLines = seed.previous;
+    this.journalGenerationSeq = 1;
+    this.journalCurrentGeneration = "mock-gen-1";
+    this.journalPreviousGeneration = "mock-gen-1";
+    this.journalLevel = "info";
+    setInterval(() => this.appendMockJournalLine(), MOCK_JOURNAL_APPEND_MS);
+  }
+
+  private mockJournalNoFile(): boolean {
+    return mockJournalFlag("lily.journal.mockNoFile") === "1";
+  }
+
+  private mockJournalEnvLocked(): boolean {
+    return mockJournalFlag("lily.journal.mockEnvLock") === "1";
+  }
+
+  private mockJournalLines(source: JournalSource): string[] {
+    return source === "previous" ? this.journalPreviousLines : this.journalCurrentLines;
+  }
+
+  private mockJournalGeneration(source: JournalSource): string {
+    return source === "previous" ? this.journalPreviousGeneration : this.journalCurrentGeneration;
+  }
+
+  private nextMockGeneration(): string {
+    this.journalGenerationSeq += 1;
+    return `mock-gen-${this.journalGenerationSeq}`;
+  }
+
+  private mockJournalOffsets(lines: string[]): { starts: number[]; total: number } {
+    const starts: number[] = [];
+    let total = 0;
+    for (const line of lines) {
+      starts.push(total);
+      total += mockLineBytes(line);
+    }
+    return { starts, total };
+  }
+
+  private rotateMockJournal(): void {
+    this.journalPreviousLines = this.journalCurrentLines;
+    this.journalPreviousGeneration = this.journalCurrentGeneration;
+    this.journalCurrentLines = [];
+    this.journalCurrentGeneration = this.nextMockGeneration();
+  }
+
+  private appendMockJournalLine(): void {
+    const rotateOnce = mockJournalFlag("lily.journal.mockRotateOnce") === "1";
+    if (rotateOnce) {
+      try {
+        window.localStorage.removeItem("lily.journal.mockRotateOnce");
+      } catch {
+        // Storage unavailable: rotation still happens once.
+      }
+    }
+    const rotateEvery = mockPositiveIntFlag("lily.journal.mockRotateEvery");
+    if (rotateOnce || (rotateEvery !== null && this.journalCurrentLines.length >= rotateEvery)) {
+      this.rotateMockJournal();
+    }
+    this.journalCurrentLines.push(this.createSyntheticJournalLine());
+  }
+
+  private createSyntheticJournalLine(): string {
+    const index = this.journalAppendCount;
+    this.journalAppendCount += 1;
+    const time = new Date().toISOString();
+    const templates: Record<string, unknown>[] = [
+      {
+        level: "DEBUG",
+        source: "voice",
+        msg: "voice: aec levels",
+        raw_rms: 0.011,
+        clean_rms: 0.003,
+        calibrated: true,
+        suppression: 15,
+        aec: { lag_ms: 46 + (index % 3), correlation: 0.4 },
+      },
+      {
+        level: "INFO",
+        source: "voice",
+        msg: "voice: vad speech started",
+        speech_ms: 480 + (index % 7) * 30,
+      },
+      {
+        level: "INFO",
+        source: "voice",
+        msg: "voice: stt result",
+        text_len: 20 + (index % 9),
+        duration_ms: 600 + (index % 5) * 40,
+      },
+      {
+        level: "INFO",
+        source: "conversation",
+        msg: "conversation: reply completed",
+        profile: "openai-main",
+        model: "gpt-4o-mini",
+        duration_ms: 2400 + (index % 4) * 300,
+      },
+      {
+        level: "DEBUG",
+        source: "voice",
+        msg: "voice: vad segment",
+        speech_ms: 560,
+        discarded: false,
+      },
+      {
+        level: "WARN",
+        source: "voice",
+        msg: "voice: barge-in speech ignored",
+        reason: "speaking",
+        barge_in: false,
+      },
+      {
+        level: "INFO",
+        source: "settings",
+        msg: "settings: saved",
+        fields: ["bargeIn"],
+      },
+      {
+        level: "DEBUG",
+        source: "voice",
+        msg: "voice: aec levels",
+        calibrated: true,
+        suppression: 15,
+        aec: { lag_ms: 47, correlation: 0.41 },
+      },
+      {
+        level: "INFO",
+        source: "voice",
+        msg: "voice: vad speech started",
+        speech_ms: 640,
+      },
+      {
+        level: "ERROR",
+        source: "http",
+        msg: "http: request failed",
+        error: "context deadline exceeded",
+        attempt: 3,
+      },
+    ];
+    const template = templates[index % templates.length];
+    return JSON.stringify({ time, ...template });
+  }
+
+  async openJournal(bounds?: JournalBounds): Promise<void> {
+    void bounds;
+    if (typeof window !== "undefined") {
+      window.open("/journal.html");
+    }
+  }
+
+  async getJournalInfo(): Promise<JournalInfo> {
+    this.ensureJournalReady();
+    await delay(MOCK_JOURNAL_LATENCY_MS);
+    const noFile = this.mockJournalNoFile();
+    const envLocked = this.mockJournalEnvLocked();
+    const restartRequired = mockJournalFlag("lily.journal.mockRestartRequired") === "1";
+    const { total } = this.mockJournalOffsets(this.journalCurrentLines);
+    return {
+      logPath: MOCK_LOG_PATH,
+      backupPath: MOCK_BACKUP_PATH,
+      fileSizeBytes: noFile ? 0 : total,
+      maxFileSizeBytes: MOCK_JOURNAL_MAX_BYTES,
+      backupAvailable: !noFile && this.journalPreviousLines.length > 0,
+      recordingLevel: this.journalLevel,
+      levelEditable: !envLocked,
+      levelLockedReason: envLocked ? "env" : "",
+      appliesLive: !restartRequired,
+      restartRequired,
+    };
+  }
+
+  async readJournalTail(req: JournalTailRequest): Promise<JournalTail> {
+    this.ensureJournalReady();
+    await delay(MOCK_JOURNAL_LATENCY_MS);
+    if (this.mockJournalNoFile()) {
+      const path = req.source === "previous" ? MOCK_BACKUP_PATH : MOCK_LOG_PATH;
+      throw new Error(`open ${path}: no such file or directory`);
+    }
+    const lines = this.mockJournalLines(req.source);
+    const { total } = this.mockJournalOffsets(lines);
+    const maxLines =
+      Number.isFinite(req.maxLines) && req.maxLines > 0 ? Math.floor(req.maxLines) : 1;
+    const maxBytes =
+      Number.isFinite(req.maxBytes) && req.maxBytes > 0
+        ? Math.floor(req.maxBytes)
+        : Number.MAX_SAFE_INTEGER;
+    let startIndex = lines.length;
+    let bytes = 0;
+    while (startIndex > 0) {
+      if (lines.length - startIndex >= maxLines) {
+        break;
+      }
+      const len = mockLineBytes(lines[startIndex - 1]);
+      if (bytes > 0 && bytes + len > maxBytes) {
+        break;
+      }
+      startIndex -= 1;
+      bytes += len;
+      if (bytes >= maxBytes) {
+        break;
+      }
+    }
+    return {
+      source: req.source,
+      generation: this.mockJournalGeneration(req.source),
+      fileSizeBytes: total,
+      truncated: startIndex > 0,
+      lines: lines.slice(startIndex),
+      nextOffset: total,
+    };
+  }
+
+  async readJournalSince(req: JournalSinceRequest): Promise<JournalBatch> {
+    this.ensureJournalReady();
+    await delay(MOCK_JOURNAL_LATENCY_MS / 2);
+    if (this.mockJournalNoFile()) {
+      const path = req.source === "previous" ? MOCK_BACKUP_PATH : MOCK_LOG_PATH;
+      throw new Error(`open ${path}: no such file or directory`);
+    }
+    const lines = this.mockJournalLines(req.source);
+    const { starts, total } = this.mockJournalOffsets(lines);
+    const generation = this.mockJournalGeneration(req.source);
+    const requestedOffset =
+      Number.isFinite(req.offsetBytes) && req.offsetBytes > 0 ? Math.floor(req.offsetBytes) : 0;
+    const maxBytes =
+      Number.isFinite(req.maxBytes) && req.maxBytes > 0 ? Math.floor(req.maxBytes) : 1;
+    const rotated =
+      (req.generation !== "" && req.generation !== generation) ||
+      (req.generation === "" && requestedOffset > 0) ||
+      requestedOffset > total;
+    let responseGeneration = generation;
+    if (rotated && req.generation !== "" && req.generation === generation) {
+      responseGeneration = this.nextMockGeneration();
+      if (req.source === "previous") {
+        this.journalPreviousGeneration = responseGeneration;
+      } else {
+        this.journalCurrentGeneration = responseGeneration;
+      }
+    }
+    const startOffset = rotated ? 0 : Math.min(requestedOffset, total);
+
+    let firstIndex = lines.length;
+    for (let index = 0; index < lines.length; index += 1) {
+      const lineEnd = starts[index] + mockLineBytes(lines[index]);
+      if (lineEnd > startOffset) {
+        firstIndex = index;
+        break;
+      }
+    }
+
+    const selected: string[] = [];
+    let bytes = 0;
+    let nextOffset = startOffset;
+    for (let index = firstIndex; index < lines.length; index += 1) {
+      const len = mockLineBytes(lines[index]);
+      if (selected.length > 0 && bytes + len > maxBytes) {
+        break;
+      }
+      selected.push(lines[index]);
+      bytes += len;
+      nextOffset = starts[index] + len;
+      if (bytes >= maxBytes) {
+        break;
+      }
+    }
+
+    return {
+      generation: responseGeneration,
+      fileSizeBytes: total,
+      lines: selected,
+      nextOffset,
+      rotated,
+    };
+  }
+
+  async setRecordingLevel(level: RecordingLevel): Promise<RecordingLevelResult> {
+    this.ensureJournalReady();
+    await delay(MOCK_JOURNAL_LATENCY_MS * 2);
+    if (this.mockJournalEnvLocked()) {
+      throw new Error("logging level is controlled by the LILY_LOG_LEVEL environment variable");
+    }
+    if (mockJournalFlag("lily.journal.mockLevelError") === "1") {
+      throw new Error("config: could not write config.json (mock level error)");
+    }
+    if (level !== "debug" && level !== "info" && level !== "warn" && level !== "error") {
+      throw new Error(`unknown recording level: ${String(level)}`);
+    }
+    const restartRequired = mockJournalFlag("lily.journal.mockRestartRequired") === "1";
+    const appliedLive = !restartRequired;
+    if (appliedLive) {
+      this.journalLevel = level;
+    }
+    return {
+      recordingLevel: appliedLive ? level : this.journalLevel,
+      persisted: true,
+      appliedLive,
+    };
+  }
+
+  async openJournalLocation(source: JournalSource): Promise<void> {
+    void source;
   }
 
   private startStreaming(conversation: Conversation, messageID: string, userText: string): void {

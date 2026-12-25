@@ -1,7 +1,10 @@
-import { MessageSquareText, Settings } from "lucide-react";
+import { useState } from "react";
+import { AppWindow, MessageSquareText, ScrollText, Settings } from "lucide-react";
 import { ConversationList } from "../features/chat";
+import { openJournalWindow } from "../features/journal/openJournalWindow";
 import { useUiStore, type Screen } from "../stores/uiStore";
 import { ThemeToggle } from "../components/common/ThemeToggle";
+import { errorMessage } from "../lib/utils";
 import { cn } from "cn";
 
 const NAV_ITEMS: { screen: Screen; label: string; icon: typeof MessageSquareText }[] = [
@@ -12,6 +15,14 @@ const NAV_ITEMS: { screen: Screen; label: string; icon: typeof MessageSquareText
 export function AppSidebar() {
   const screen = useUiStore((state) => state.screen);
   const setScreen = useUiStore((state) => state.setScreen);
+  const [journalError, setJournalError] = useState<string | null>(null);
+
+  const handleOpenJournal = (): void => {
+    setJournalError(null);
+    void openJournalWindow().catch((error: unknown) => {
+      setJournalError(errorMessage(error));
+    });
+  };
 
   return (
     <aside className="flex h-full w-72 shrink-0 flex-col border-r bg-card/40">
@@ -43,6 +54,30 @@ export function AppSidebar() {
           </button>
         ))}
       </nav>
+
+      <div className="px-3 pb-2">
+        <div className="mx-3 mb-2 h-px bg-border" aria-hidden />
+        <button
+          type="button"
+          aria-label="Open journal window"
+          title="Journal — open log viewer (Ctrl+Shift+L)"
+          onClick={handleOpenJournal}
+          className={cn(
+            "flex w-full items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors",
+            "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          )}
+        >
+          <ScrollText className="size-4" aria-hidden />
+          Journal
+          <AppWindow className="ml-auto size-3.5 text-muted-foreground" aria-hidden />
+        </button>
+        {journalError !== null ? (
+          <p role="alert" className="mt-1 px-3 text-xs break-words text-destructive">
+            Could not open the journal window: {journalError}
+          </p>
+        ) : null}
+      </div>
 
       {screen === "chat" && <ConversationList />}
     </aside>

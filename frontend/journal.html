@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/lily.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Journal — Lily</title>
+    <script>
+      // Apply the theme before React mounts to avoid a flash: dark by default.
+      try {
+        if (localStorage.getItem("lily.theme") !== "light") {
+          document.documentElement.classList.add("dark");
+        }
+      } catch {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/journal/main.tsx"></script>
+  </body>
+</html>

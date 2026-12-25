@@ -1,10 +1,10 @@
 # UI/UX Design
 
-Status: actual (MVP implemented: text chat with sound tags hidden in assistant bubbles only, per-reply statistics (hover/focus meta line + expanded detail), composer context-occupancy ring + token count, lazy-loaded resizable right dialogue-statistics panel (chart-led Overall + per-profile views via shadcn Charts/Recharts; default 360 px, min 320, max 640, max container−360; session-only width), settings with auto-save in a tabbed layout — Model / Audio / Voice / Engine profiles, engine profiles with write-only secrets and optional USD price params, context-window row and `maxTokens` limit, audio device selects + microphone level meter + output volume, arbiter/retort prompts in a collapsed advanced section, voice controls, noise suppression toggle + 0–40 dB level slider, streaming TTS backend, startup error screen; integrations — planned; updated 2026-12-24: dialogue statistics UI, tabbed settings IA with `max-w-4xl` and sticky footer, context-window row, Audio tab with devices/meter/output volume, advanced prompts `Collapsible`, sound tags hidden in chat display only, stats-panel UI revamp — shadcn Charts + `recharts@^3.11.3` in the lazy chunk, per-reply activity histogram, profile rows click-to-select, resize handle with keyboard/double-click reset, `--chart-1..6` tokens)
-Date: 2026-12-24
+Status: actual (MVP implemented: text chat with sound tags hidden in assistant bubbles only, per-reply statistics (hover/focus meta line + expanded detail), composer context-occupancy ring + token count, lazy-loaded resizable right dialogue-statistics panel (chart-led Overall + per-profile views via shadcn Charts/Recharts; default 360 px, min 320, max 640, max container−360; session-only width), settings with auto-save in a tabbed layout — Model / Audio / Voice / Engine profiles, engine profiles with write-only secrets and optional USD price params, context-window row and `maxTokens` limit, audio device selects + microphone level meter + output volume, arbiter/retort prompts in a collapsed advanced section, voice controls, noise suppression toggle + 0–40 dB level slider, streaming TTS backend, startup error screen, Journal window (separate Wails window reading the rotating JSON Lines log file, recording level vs Show filter, legacy text rows, keyboard navigation, memory-bounded polling); integrations — planned; updated 2026-12-24: dialogue statistics UI, tabbed settings IA with `max-w-4xl` and sticky footer, context-window row, Audio tab with devices/meter/output volume, advanced prompts `Collapsible`, sound tags hidden in chat display only, stats-panel UI revamp — shadcn Charts + `recharts@^3.11.3` in the lazy chunk, per-reply activity histogram, profile rows click-to-select, resize handle with keyboard/double-click reset, `--chart-1..6` tokens; updated 2026-12-25: Journal window section, `--warning`/`--warning-foreground` tokens, sidebar `Journal` action + `Ctrl+Shift+L`, Journal state matrix and limitations)
+Date: 2026-12-25
 
 This document describes the intended UI/UX of Lily: what is implemented in the MVP (text chat,
-settings, voice controls, startup error screen) and the target UX for later stages (integrations).
+settings, voice controls, startup error screen, Journal window) and the target UX for later stages (integrations).
 It gathers UX decisions previously spread across [frontend.md](../standards/frontend.md),
 [product-decisions.md](../product-decisions.md) (decisions 10–15) and
 [audio-pipeline.md](../architecture/audio-pipeline.md). Implemented facts come from
@@ -13,14 +13,16 @@ future i18n, so UI strings are quoted verbatim as in the code. **implemented** =
 MVP; **planned** / **future** = agreed in docs, not built yet. Settings auto-save all edits
 (300 ms debounce, no Save button), the chat screen has the microphone button and voice state
 indicator, `conversation.created` is handled, dialogue statistics (per-message stats, context
-indicator, right statistics panel) are implemented, and a startup failure shows the
+indicator, right statistics panel) are implemented, the Journal is a separate log-viewer window,
+and a startup failure shows the
 `Lily cannot start` screen; only integrations (and OpenCode as a future separate dialogue window),
 Vitest tests and the items listed in §9–§10 remain planned/future.
 
 ## 1. UX principles
 
-- **Calm minimalism**: two screens (chat, settings), no dashboards or decorative chrome; one accent
-  colour (purple `primary`), neutral greys, thin scrollbars.
+- **Calm minimalism**: two screens (chat, settings) plus the separate Journal window, no
+  dashboards or decorative chrome; one accent colour (purple `primary`), neutral greys, thin
+  scrollbars.
 - **Answer-first**: chat is the landing screen; thread and composer dominate the viewport; settings
   are one nav click away.
 - **One attention stream**: one active generation per conversation; while streaming the composer is
@@ -43,17 +45,27 @@ Vitest tests and the items listed in §9–§10 remain planned/future.
 
 - **Sidebar** (`AppSidebar.tsx`, fixed `w-72`): logo (`/lily.svg`) + "Lily", theme toggle, nav
   (`aria-label="Main navigation"`) with two buttons — "Chat", "Settings" — lucide icons,
-  `aria-current="page"` when active. On the `chat` screen the conversation list is rendered below
-  the nav.
+  `aria-current="page"` when active. Below the nav, after a divider (`mx-3 … h-px bg-border`), a
+  separate **`Journal`** action button (`aria-label="Open journal window"`, title "Journal — open
+  log viewer (Ctrl+Shift+L)", `ScrollText` icon + `AppWindow` affordance) opens the separate Journal
+  window; an open failure shows inline `Could not open the journal window: …` (`role="alert"`).
+  `Ctrl+Shift+L` (`App.tsx`) opens it from anywhere in the main window. On the `chat` screen the
+  conversation list is rendered below the nav (and the Journal action).
 - **Main area**: `ChatScreen` when `screen === "chat"`, otherwise `SettingsScreen`
   (`uiStore.screen`, default `"chat"`). Screen switching is instant state change, no route/URL.
 - **Theme**: `uiStore.theme` (`"dark" | "light"`) in `localStorage` under `lily.theme`; anything but
   `"light"` means dark. `.dark` is toggled on `<html>`; `index.html` applies it inline before React
   mounts to avoid a flash. Toggle lives only in the sidebar header (Sun/Moon; `aria-label`
-  "Switch to light theme" / "Switch to dark theme").
+  "Switch to light theme" / "Switch to dark theme"). The Journal window follows the same
+  `lily.theme` value (applied inline in `journal.html` before mount and kept in sync through the
+  `storage` event) and has no toggle of its own.
 - **Window**: 1200×800, title "Lily" (`internal/bootstrap/app.go`); no minimum size and no full
   responsive layout (fixed `w-72` sidebar, narrow layouts not designed); only local `sm:` utilities
-  collapse two-column settings grids (and a few flex rows) below the breakpoint. The chat screen
+  collapse two-column settings grids (and a few flex rows) below the breakpoint. The separate
+  Journal window is a named Wails window `"journal"` (title `Journal — Lily`, URL `/journal.html`,
+  default 1040×720, min 640×420, clamped to the primary work area, centered unless saved bounds
+  have a position; remembered in `localStorage` `lily.journal.bounds`, below); closing it does not
+  quit Lily, while closing the main window quits the app even with the Journal open. The chat screen
   optionally adds a right statistics panel: **default 360 px** (`STATS_PANEL_DEFAULT_WIDTH`),
   resizable from its left edge between **min 320 px** and **max 640 px**, further capped at
   container width − 360 px (`STATS_PANEL_MIN_CHAT_WIDTH`) so the chat column stays usable in
@@ -92,6 +104,7 @@ Vitest tests and the items listed in §9–§10 remain planned/future.
 | Settings | implemented | tabbed screen (Model / Audio / Voice / Engine profiles), default LLM model card with context-window row, audio devices + mic meter + output volume, speech and interaction cards, collapsed advanced prompts, engine profiles card; auto-save debounce (no Save button) for settings, immediate save for profiles — §4 |
 | App tools | implemented | `conversation.created {conversationId, title}` from `create_conversation` refreshes the list and selects the new conversation — §9 |
 | Voice controls (chat) | implemented | mic button, state indicator, barge-in indicator; `EnableMic(conversationID)`/`DisableMic()`; device selection, mic level and volume live in Settings → Audio — §8 |
+| Journal window | implemented | separate Wails window (`/journal.html`; sidebar `Journal` + `Ctrl+Shift+L`): rotating `lily.log`/`.1` view, recording level (shared with stderr) vs `Show` display filter, search, follow/pause/rotation/snapshot states, keyboard listbox, detail pane, footer status — "Journal window (implemented)" |
 | Startup error screen | implemented | `Lily cannot start` with the backend-init error text when `initBackend()` fails (e.g. production without bindings) — §2, §6 |
 
 **Planned (not built yet):**
@@ -619,6 +632,73 @@ profile" button in the header. Content:
   is disabled unless `keyringStored`. Old generic names (`OPENAI_API_KEY`, `OPENROUTER_API_KEY`)
   are not read for profiles; users enter keys per profile or set the derived env/`.env` name.
 
+## Journal window (implemented)
+
+Grounded in [ADR-0017](../decisions/0017-journal-window-and-jsonl-log.md), [frontend.md](../standards/frontend.md) ("Journal window (implemented)") and product decision 33. Implemented in `frontend/journal.html`, `frontend/src/journal/main.tsx` and `frontend/src/features/journal/**`; it is a **separate window**, not a screen of the main app.
+
+**Window model and entry.** A named Wails window `"journal"` (`Title: "Journal — Lily"`, URL `/journal.html`, second Vite entry) opened idempotently: an already-open window is restored and focused; closing it destroys it and a later open creates a new one. Default 1040×720, minimum 640×420, clamped to the primary work area (centered unless saved bounds carry a position). Bounds are remembered in `localStorage` `lily.journal.bounds` by the window itself (debounced 300 ms on resize/focus/blur and flushed on `beforeunload`) and read by the main window before `OpenJournal`; the main window's `Journal` sidebar item (below a divider) and the global `Ctrl+Shift+L` shortcut are the only entry points. Closing the main window quits Lily even while the Journal is open; closing the Journal does not quit. Theme follows `lily.theme` (`dark` unless `"light"`), applied before mount in `journal.html` and kept in sync through the `storage` event; no theme toggle. The Journal adds no Wails events; it polls.
+
+**Layout** (`flex h-dvh flex-col overflow-hidden bg-background text-foreground`):
+1. **Header** (`JournalHeader`, `shrink-0 border-b bg-card/20 px-4 py-3`): `h1` "Journal" + size line (`X of Y` of the 5 MiB cap, e.g. `1.2 MiB of 5 MiB`; ` — rotates soon` at ≥ 95%), the log path in `font-mono text-xs` truncated in the middle to 72 characters (full path in `title`), the `Log file` select (`Current log (lily.log)` / `Previous log (lily.log.1)`, the previous option disabled when no backup exists), buttons `Copy` (visible raw records, disabled at 0, title `Copy N visible records`) and `Open file location` (title "Open the log file location"), and an inline copy notice (`role="status"` polite: `Copied N records` / `Copied record` / `Copied raw line`; `role="alert"` destructive: `Could not copy to clipboard.`, `Could not open the log file location: …`; copied notices clear after 2 s, errors after 5 s).
+2. **Controls** (`JournalControls`, `border-b bg-card/10 px-4 py-2.5`, labelled groups): **Recording level** (`Select` Debug/Info/Warn/Error with per-level help, e.g. Debug "Records Debug and above — everything, including voice diagnostics — to lily.log and stderr.", Info "Records Info, Warn and Error to lily.log and stderr.", Warn "Records Warn and Error only to lily.log and stderr.", Error "Records Error only to lily.log and stderr."; disabled with help "Controlled by the LILY_LOG_LEVEL environment variable." when `levelEditable` is false; `aria-describedby`, `aria-invalid` on error; inline `role="status"` `Saving…` or a 2 s `Saved` flash beside the select; note "Applies to records written from now on." after a live save or "Saved — applies from the next start (currently recording X)." if `appliedLive` were false — shown initially too when the info reports `restartRequired`/`!appliesLive` and editable, while production always applies live; error `role="alert"` "Could not change logging level: {error}" + `Retry`, which retries the attempted level and keeps the select on the current level until retried). **Show** (`Select`: `All levels (Debug)`, `Info and above`, `Warn and above`, `Error only`; a hint below with the level name, e.g. "Showing Info and above — lower-level records are hidden." — display only, the file is never filtered or rewritten). **Search** (`Input type="search"` placeholder "Search records…", `aria-label="Search log records"`, clear `X` button `aria-label="Clear search"`; case-insensitive substring over the raw line). **Live** (`Pause`/`Resume` with titles "Pause live updates"/"Resume live updates", `Following`/`Follow tail` with titles "Stop following the tail"/"Follow the tail"; changing-label action buttons without `aria-pressed`, disabled in the previous-log snapshot mode with title "Not available for a saved log"). A snapshot note (`role="status"`): "Previous log was replaced by a newer rotation.".
+3. **List** (`JournalList`, `min-h-0 flex-1`): the virtualized `role="listbox"` `aria-label="Log records"`; fixed 28 px rows with 10-row overscan (`journalVirtual.ts`) and top/bottom spacer divs, so the DOM stays bounded while the whole file (≤ 5 MiB) lives in memory. A floating button "↓ N new record(s)" appears over the list bottom-right when following is off and new lines arrived.
+4. **Detail** (`JournalDetail`, `shrink-0 border-t bg-card/40`, `max-h-[45%]`): `role="region"` `aria-label="Selected record"`; header shows local `YYYY-MM-DD HH:MM:SS.mmm` (or `—` for raw lines), the level chip (`—` for raw), the message (or the raw line), and buttons `Copy record` (pretty-printed JSON for records, raw text otherwise), `Copy raw line`, `Close record` (`aria-label="Close record"`); body is a scrollable `<pre>` with `whitespace-pre-wrap break-all font-mono text-xs`. A raw/unparsable line shows its raw text; a record shows pretty JSON including `time`/`level`/`msg`/`source`.
+5. **Footer** (`JournalFooter`, `border-t bg-card/20 px-4 py-1.5 text-xs`): a `role="status" aria-live="polite"` region (no `aria-atomic`) holding status segments separated by `·`, one of: **snapshot** `Snapshot · Previous log (lily.log.1) · N records`; **live error** `Live updates stopped — {error}` + `N shown of M records`; **paused** `Paused — N new records`, `Paused — 5,000+ new records` on buffer overflow (the number is `formatCount(JOURNAL_PAUSE_MAX_LINES)`), or `Paused — log rotated; resume to reload` when the log rotated while paused + counts; **rotating** `Log file is rotating…` + counts; **live** `● Live` + `Following`/`Not following` + `N shown of M records`. A trailing level-status segment reads `Saving…`, `Could not change logging level`, or `Saved` (2 s flash). The action controls are **outside** the status region, after a separator: `Back to current log` in snapshot mode, `Retry` on a live error. Counts are debounced 500 ms. In snapshot mode the counts show the total records of the previous log.
+
+**Row anatomy and level chips.** Each selectable row (`h-7`, mono `text-xs`, `border-l-2 border-transparent`, selected `bg-accent text-accent-foreground`, hover `bg-muted/50`, `focus-visible` inset ring) shows: local clock `HH:MM:SS.mmm` (`w-24`, `tabular-nums`, muted), a level chip (`w-14`, `h-5`, `rounded-sm border px-1.5 text-[11px] tracking-wide`, `DEBUG`/`INFO`/`WARN`/`ERROR`, or `—` for a raw line), and a truncated message line: for records `msg` followed by `key=value` attributes (muted); for raw lines the raw text. Error rows additionally carry a `border-destructive` left border. Chips are **solid** (opaque, independent of the row background): debug/raw neutral (`border-border bg-muted text-muted-foreground`), info secondary (`border-border bg-secondary text-secondary-foreground`), warn `border-warning bg-warning text-warning-foreground`, error `border-destructive bg-destructive text-destructive-foreground`. Token values in `styles/globals.css`: light `--warning: oklch(0.48 0.13 70)` / `--warning-foreground: oklch(0.98 0.01 70)`, `--destructive: oklch(0.55 0.22 27)` / `--destructive-foreground: oklch(0.98 0.01 27)`; dark `--warning: oklch(0.8 0.14 78)` / `--warning-foreground: oklch(0.2 0.03 78)`, `--destructive: oklch(0.64 0.19 25)` / `--destructive-foreground: oklch(0.17 0.02 25)`; mapped in `@theme inline` as `--color-warning`/`--color-warning-foreground` and `--color-destructive`/`--color-destructive-foreground`. Non-selectable **day separators** (`role="presentation" aria-hidden="true"`, `── YYYY-MM-DD ──`) appear only when the shown records span more than one local date. A non-selectable **rotation divider** (`role="presentation"` wrapper inside the listbox DOM containing the text and a native `View previous log` button) reads `Log rotated at HH:MM:SS — earlier records are in the previous log`; the button switches the source select to the previous log. Loading lines are rendered in 400-line slices with idle yields so large tails do not block input.
+
+**Recording level vs Show.** `Recording level` changes what Lily **records** (both `lily.log` JSON Lines and stderr; persisted in `config.json` `logLevel`; live via the shared level handle; disabled and explained when `LILY_LOG_LEVEL` comes from `.env` or the process environment). `Show` only filters what is **displayed** from lines already loaded (default `All levels (Debug)`); raw/legacy lines have no level and pass only `All levels`. The helper text under `Show` says lower-level records are hidden (e.g. "Showing Info and above — lower-level records are hidden."). Changing either never rewrites the log file; there is no clear/truncate control (rotation is the only lifecycle).
+
+**States matrix:**
+
+| State | UI |
+|---|---|
+| Journal window loading (first `getJournalInfo`) | full-window `role="status"` spinner + `Loading journal…` |
+| Journal unavailable (backend init before mount, or first info load failed; also full-window fallback) | heading `Journal unavailable` + error text + `Retry` (page reload) + `The main Lily window is still usable.` |
+| Loading log (tail read) | list area `role="status"` spinner + `Loading log…` (backfill continues silently on top) |
+| No log file yet (missing current file on first tail or live poll) | `No log file yet — records appear here as Lily writes them.` + full path in mono; polling continues every 750 ms and flips to the loaded list when the file appears |
+| Empty log file (exists, 0 bytes) | `The log file is empty — Lily writes records to this file as it runs.` |
+| File has bytes but no complete line yet (e.g. only a torn/unterminated line) | `The log file has no complete lines yet — records appear here once a line finishes writing.` |
+| Read error (tail/backfill read failure other than missing file) | `role="alert"` `Could not read the log file.` + error text + `Retry` (retry load) |
+| No matches (filters exclude every line, loaded lines > 0) | `No records match the current filters.` + `Reset filters` button (clears search and sets Show to All levels) |
+| Live stopped (poll error) | footer `Live updates stopped — {error}` + `Retry`; polling backs off 750 → 1500 → 3000 → 4000 ms; list stays usable |
+| Paused | footer `Paused — N new records`; incoming raw lines buffer up to 5000 lines / 512 KiB; overflow shows `Paused — 5,000+ new records` (`formatCount(JOURNAL_PAUSE_MAX_LINES)`); a rotation while paused shows `Paused — log rotated; resume to reload`; `Resume` reloads the tail on overflow/rotation, otherwise appends the buffered lines |
+| Snapshot (previous log selected) | footer `Snapshot · Previous log (lily.log.1) · N records · Back to current log`; pause/follow buttons disabled ("Not available for a saved log"); polled every 1500 ms; replaced backup → reload + `role="status"` "Previous log was replaced by a newer rotation." |
+| Rotating | rotation divider inserted (`Log rotated at HH:MM:SS …` + `View previous log`); footer `Log file is rotating…` for 700 ms; offset/generation reset |
+| Not following (user scrolled up) | footer `● Live · Not following`; floating `↓ N new record(s)` button; scroll to bottom, `End`, `Follow tail` or the button re-attaches |
+| Recording level saving | select disabled; `Saving…` beside the select and in the footer; `Saved` flash (2 s) both beside the select and in the footer + "Applies to records written from now on."; `getJournalInfo` is refreshed after the save |
+| Environment-locked level (`env`/`dotenv`) | select disabled; help `Controlled by the LILY_LOG_LEVEL environment variable.`; no save controls active |
+| Level not live (mock/legacy `appliedLive=false`; production always live) | note `Saved — applies from the next start (currently recording X).` |
+| Level save error | select re-enabled showing the current level; `role="alert"` `Could not change logging level: {error}` + `Retry` (retries the attempted level); footer `Could not change logging level`; the running level is unchanged when the persist step failed |
+| Level save refused because locked (race) | error alert with the backend message; select syncs to the state returned by `getJournalInfo` on next focus |
+| Copy notice | header `Copied …` (`role="status"`) or `Could not copy to clipboard.` / `Could not open the log file location: …` (`role="alert"`) |
+| Legacy/raw line | neutral `—` chip, raw text in the row and detail; hidden under `Info and above`/`Warn and above`/`Error only` |
+
+**Keyboard:**
+
+| Context | Key | Action |
+|---|---|---|
+| Main window | `Ctrl+Shift+L` | Open (or focus) the Journal window (ignores key repeat; no Alt/Meta) |
+| Journal search | `Ctrl+F` / `Cmd+F` | Focus and select the search input |
+| Search input | `Escape` | Clear the query; focus moves to the listbox (or the Recording level trigger when there are no records) |
+| Detail open | `Escape` | Close the detail pane; focus returns to the selected row (or the listbox/level trigger) |
+| Listbox / option | `ArrowDown` / `ArrowUp` | Move selection one selectable row (from none → first row); a non-End move landing away from the last row releases following |
+| Listbox / option | `PageDown` / `PageUp` | Move by visible rows − 1 |
+| Listbox / option | `Home` / `End` | First row / last row (End re-enables following) |
+| Listbox / option | `Enter` / `Space` | Open the detail pane for the selected row |
+| Rotation divider | `Tab` / `Enter` / `Space` | The `View previous log` button keeps its native behavior (listbox navigation keys are ignored for targets outside the listbox and `[data-journal-row]` options) |
+| Anywhere (no text selected, not in an input) | `c` or `Ctrl+C` / `Cmd+C` | Copy the selected raw line ("Copied raw line") |
+| List | scroll up / back to bottom | Detach / re-attach following (within one row height of the bottom) |
+| Native controls | Tab/Shift+Tab, Enter/Space on buttons, arrows in `Select` | Standard focus order; focus rings on all controls |
+
+**Accessibility.** The list is a `role="listbox"` (`aria-label="Log records"`, `tabIndex={-1}`) with `role="option"` rows carrying `aria-selected`, 1-based `aria-posinset` among selectable filtered rows and `aria-setsize` = the selectable count; roving `tabIndex` is `0` on the selected row when rendered, otherwise on the first rendered line row. Day separators are `role="presentation" aria-hidden="true"`; the rotation divider is a `role="presentation"` wrapper containing the text and the native `View previous log` button. List navigation keys (Arrow/Page/Home/End/Enter/Space) are handled only when the event target is the listbox itself or inside a `[data-journal-row]` option, so `Enter`/`Space` on `View previous log` works natively; list navigation moves DOM focus to the newly selected rendered row once it exists (`preventScroll`, then `revealRowScrollTop` scrolls minimally). Known non-blocking nit: the rotation divider (`role="presentation"`) and its button remain inside the `role="listbox"` DOM. Status text lives outside action buttons: the footer's status segments sit in one `role="status" aria-live="polite"` region while `Back to current log` / `Retry` render outside it after a separator; header copy notices are `role="status"` or `role="alert"`; `Saving…`/`Saved` are `role="status"` next to the level select (and repeated in the footer — two status nodes, a minor duplicate-announcement nit); the loading screens are `role="status"`; the read error is `role="alert"`. Search has a visible `<Label>` and `aria-label`; the Recording level select is described by its help paragraph and marked `aria-invalid` on error; the chip labels are text (`DEBUG`/`INFO`/`WARN`/`ERROR`/`—`), not color-only (error rows also have a destructive left border). Focus rules: on first settled load focus goes to the selected/listbox row when selectable rows exist, else to `Retry` on a read error, else to the Recording level trigger when editable; closing the detail returns focus to the selected row (or the listbox, else the level trigger); Esc from search returns focus to the listbox (or the level trigger); "Reset filters" stays focusable in the no-matches state. Contrast (solid chips, opaque, independent of normal/selected row background; OKLCH→sRGB→WCAG): `WARN` 6.32:1 light / 9.56:1 dark, `ERROR` 5.11:1 / 5.21:1, `DEBUG` 4.84:1 / 5.55:1, `INFO` 12.81:1 / 12.66:1 — all ≥ 4.5:1 on normal and selected rows. No animations beyond the existing spinner.
+
+**Narrow layout.** The window minimum is 640×420, so the Journal is designed for narrow widths: header and controls are `flex-wrap` rows (path block `basis-[280px]`, controls groups `basis-[220px]`); below 880 px the search group becomes full-width on its own row (order 4) and the Live group moves up (order 3); the list fills the remaining height (`min-h-0 flex-1`) and the detail pane is capped at 45% of the window height with internal scrolling; the footer wraps with `gap-y-1`. The window is not resizable below the minimum.
+
+**Polling, live updates, follow, pause.** The client loads the newest 1000 lines / at most 1 MiB of the source; if truncated it backfills older lines in 256 KiB chunks from offset 0 (`JOURNAL_BACKFILL_CHUNK_BYTES`), then polls `readJournalSince` every 750 ms (`JOURNAL_POLL_INTERVAL_MS`; live chunk 256 KiB) with one in-flight request; after a live error the delay doubles from 750 ms to 1500, 3000, 4000 ms (`JOURNAL_POLL_MAX_BACKOFF_MS`) and resets on success; polling is suspended while the window is hidden and resumes immediately on visibility. The previous log is polled every 1500 ms with a 1-byte lookahead at the end offset to detect replacement. Pause buffers raw lines up to 5000 lines / 512 KiB (`JOURNAL_PAUSE_MAX_LINES`/`JOURNAL_PAUSE_MAX_BYTES`); overflow drops the buffer and sets `bufferOverflow`; a rotation observed while paused sets `pausedRotation` and stops polling; resume reloads the tail on overflow or `pausedRotation`, otherwise appends the buffered lines. Following pins the list to the bottom; any non-End keyboard move (Arrow/Page/Home) that lands away from the last row releases following (`onFollowChange(false)`), and `End` re-enables it; the pin effect skips only while the detail pane is open and the selected record is more than a viewport above the bottom (so the selected record stays visible), and the next appended batch pins to bottom again when following is on; scrolling up detaches following and counting new records shows the floating button. Rotation resets the offset/generation, inserts the rotation divider, shows the rotation footer notice for 700 ms, keeps reading the new file from the start, and refreshes `getJournalInfo` (backup availability/size). There is no server push and no new Wails event.
+
+**Mock flags** (`mockBackend.ts`, browser development): `lily.journal.mockEnvLock=1` locks the level (`levelLockedReason: "env"`, `setRecordingLevel` throws), `lily.journal.mockNoFile=1` makes reads fail with a no-such-file error (no-file state), `lily.journal.mockRestartRequired=1` returns `appliedLive: false` (restart note; the mock level is not changed until restart), `lily.journal.mockLevelError=1` makes `setRecordingLevel` throw a config-write error (save error state), `lily.journal.mockRotateEvery=<n>` rotates after n synthetic appends, `lily.journal.mockRotateOnce=1` forces one rotation on the next append. The mock seeds JSON Lines records (with nested attrs and unknown `TRACE`/legacy lines rendered raw), a previous log, in-memory level (`info` initially), and appends a synthetic record every ~1 s; `openJournal` opens `/journal.html` in a browser tab.
+
 ## 5. State matrix
 
 **Implemented (MVP):**
@@ -665,6 +745,11 @@ profile" button in the header. Content:
 | Settings / secrets | derived key source env/.env/keyring/none | status pill and key name read-only (derived `LILY_<TYPE>_<ID>`); env/.env override warning; keyring-unavailable notice (snapshot-level `keyringAvailable` probe, independent of profile count) with disabled controls |
 | Settings / secrets | set/replace/clear | inline "Key stored."/"Key cleared." or error; input cleared after save; key value never shown |
 | Startup | backend init failure | full-screen `Lily cannot start` heading + error text (e.g. `wails3 generate bindings` hint) |
+| Journal | loading / unavailable | `Loading journal…` (`role="status"`) / `Journal unavailable` + error + `Retry` + "The main Lily window is still usable." |
+| Journal | no file / empty / read error / no matches | "No log file yet — records appear here as Lily writes them." + path / "The log file is empty — Lily writes records to this file as it runs." (0 bytes) or "The log file has no complete lines yet — records appear here once a line finishes writing." (bytes but no complete line) / `role="alert"` "Could not read the log file." + `Retry` / "No records match the current filters." + `Reset filters` |
+| Journal | live / live stopped / paused / rotating / snapshot | footer `● Live · Following|Not following · N shown of M records` / `Live updates stopped — {error}` + `Retry` / `Paused — N new records`, `Paused — 5,000+ new records` or `Paused — log rotated; resume to reload` / `Log file is rotating…` / `Snapshot · Previous log (lily.log.1) · N records` + `Back to current log`; rotation divider + "View previous log" in the list; replacement note "Previous log was replaced by a newer rotation." |
+| Journal | level saving / saved / env-locked / restart-required / save error | `Saving…` → `Saved` flash (2 s, beside the select and in the footer) + "Applies to records written from now on." / select disabled with "Controlled by the LILY_LOG_LEVEL environment variable." / mock `appliedLive: false` "Saved — applies from the next start (currently recording X)." (production always live) / `role="alert"` "Could not change logging level: {error}" + `Retry` (retries the attempted level), select shows the current level |
+| Journal | legacy text lines | neutral chip `—`, raw text in row and detail; hidden under `Show` filters other than `All levels (Debug)` |
 
 **Planned (not implemented):** Discord integration screens (`IntegrationService`); OpenCode as a separate future dialogue window (app tool/subagent) — §9.
 
@@ -706,7 +791,19 @@ profile" button in the header. Content:
   derived `sm/md/lg/xl`. Light background slightly warm, dark deep neutral. Chart series palette:
   `--chart-1..6` (lavender, teal, amber, blue, rose, slate; separate light `:root` and `.dark`
   values), mapped in `@theme inline` as `--color-chart-N`; consumed by the statistics charts via
-  `var(--chart-N)` (`statsTheme.TONE_CSS` → `ChartConfig`).
+  `var(--chart-N)` (`statsTheme.TONE_CSS` → `ChartConfig`). Journal level chips are **solid**
+  (opaque, independent of row background): warn `bg-warning text-warning-foreground`, error
+  `bg-destructive text-destructive-foreground`, info `bg-secondary text-secondary-foreground`,
+  debug/raw `bg-muted text-muted-foreground`. Token values: light `--warning`/`--warning-foreground`
+  `oklch(0.48 0.13 70)` / `oklch(0.98 0.01 70)`, `--destructive`/`--destructive-foreground`
+  `oklch(0.55 0.22 27)` / `oklch(0.98 0.01 27)`; dark `--warning`/`--warning-foreground`
+  `oklch(0.8 0.14 78)` / `oklch(0.2 0.03 78)`, `--destructive`/`--destructive-foreground`
+  `oklch(0.64 0.19 25)` / `oklch(0.17 0.02 25)`; mapped in `@theme inline` as
+  `--color-warning`/`--color-warning-foreground` and
+  `--color-destructive`/`--color-destructive-foreground`. Solid-chip contrast (OKLCH→sRGB→WCAG):
+  `WARN` 6.32:1 light / 9.56:1 dark, `ERROR` 5.11:1 / 5.21:1, `DEBUG` 4.84:1 / 5.55:1, `INFO`
+  12.81:1 / 12.66:1 — all ≥ 4.5:1 on normal and selected rows (see the Journal accessibility
+  note).
 - **Typography**: sans stack starting with "Segoe UI", system fallbacks, emoji fonts; body
   `antialiased`; `text-sm` body, `text-xs` captions/hints, `text-base`/`text-xl` headers.
 - **Details**: thin scrollbars globally (`scrollbar-width: thin`, thumb `--border`); streaming dots
@@ -745,7 +842,27 @@ profile" button in the header. Content:
   selection (`autoFocusBack` gating), to the scope trigger on back, and to the header toggle on
   close; in overlay mode the chat body is `inert` while the header stays above (`z-40`) and focus
   inside the body/`body` moves to the header toggle when overlay turns on; em
-  dashes (`—`) and muted "not reported" stubs mark unknown values.
+  dashes (`—`) and muted "not reported" stubs mark unknown values. Journal window: the list is a
+  `role="listbox"` (`aria-label="Log records"`) of `role="option"` rows with `aria-selected`,
+  `aria-posinset`/`aria-setsize` and roving `tabIndex`; day separators are
+  `role="presentation" aria-hidden="true"`; the rotation divider is a `role="presentation"`
+  wrapper with its native `View previous log` button, and list navigation keys are handled only
+  on the listbox or `[data-journal-row]` options (known non-blocking nit: the divider sits inside
+  the listbox DOM); the
+  footer's status segments are a polite `role="status"` region (no `aria-atomic`) with its action controls
+  (`Back to current log`, `Retry`) outside it after a separator, header copy notices
+  are `role="status"`/`role="alert"`, `Saving…`/`Saved` are statuses beside the level select (also
+  repeated in the footer — a minor duplicate-announcement nit), read errors
+  are `role="alert"`, the window's loading screens are statuses, and the unavailable fallback is a
+  full-window `main` with a heading, error text and `Retry`; the Recording level select
+  is described by its help text and `aria-invalid` on error; sidebar `Journal` has
+  `aria-label="Open journal window"` and title with the shortcut; keyboard: listbox
+  Arrow/Page/Home/End/Enter/Space, `Ctrl+F` search, `Esc` (search clear → listbox / detail close →
+  selected row), `c`/`Ctrl+C` copy raw line, `Ctrl+Shift+L` open from the main window; focus on
+  first load goes to the list row, else `Retry` on error, else the level trigger; contrast
+  (solid opaque chips; computed from tokens): `WARN` 6.32:1 light / 9.56:1 dark, `ERROR` 5.11:1 /
+  5.21:1, `DEBUG` 4.84:1 / 5.55:1, `INFO` 12.81:1 / 12.66:1 — all ≥ 4.5:1 on normal and selected
+  rows (chip labels are text, not color-only; error rows also have a destructive left border).
 
 ## 8. Voice UX (implemented)
 
@@ -843,8 +960,10 @@ From [frontend.md](../standards/frontend.md), [audio-pipeline.md](../architectur
 Implemented and therefore no longer in this list: voice controls in chat, settings voice additions
 and auto-save, `conversation.created` handling, the startup error screen, the `voice.*`
 events/`VoiceService`, sound-tag hiding in chat bubbles, the tabbed settings IA with the
-context-window row, audio devices, microphone meter and output volume, and dialogue statistics
-(per-reply meta/detail, context-occupancy ring, right statistics panel; §2–§4, §6, §8).
+context-window row, audio devices, microphone meter and output volume, dialogue statistics
+(per-reply meta/detail, context-occupancy ring, right statistics panel; §2–§4, §6, §8), and the
+Journal log-viewer window (separate window, recording level + `Show` filter, keyboard listbox;
+"Journal window (implemented)").
 
 ## 10. Known limitations and UX backlog of the MVP
 
@@ -950,6 +1069,7 @@ context-window row, audio devices, microphone meter and output volume, and dialo
   while Lily is speaking (barge-in applies when `bargeIn` is enabled). Switching the active
   conversation while the mic is on re-targets the session; clearing the active conversation turns
   the mic off.
+- **Journal window limits (implemented)**: the Journal reads files only — there is no clear, truncate or export action (rotation by the logging subsystem is the only lifecycle); updates are polled (no push), so new records appear with up to ~750 ms latency, and polling pauses while the window is hidden; the whole current or previous file (≤ 5 MiB cap) is loaded in memory and the list is a fixed-row (28 px) virtual window, not a table with column resizing or sorting; legacy/unparsable text lines have no level and are hidden under `Show` filters other than `All levels (Debug)` while remaining in the file (and visible in the file opened from OS); there is no regex search, no structured attribute filter and no per-level highlight beyond the chips; there is no level control when `LILY_LOG_LEVEL` comes from `.env` or the process environment (it overrides `config.json` and locks the select); "Open file location" is Windows-only; the theme has no toggle in the window (it follows `lily.theme` and relies on the `storage` event); the log path is fixed (`<configDir>/lily.log`); the recording-level status (`Saving…`/`Saved`/error) is rendered both beside the select and in the footer (two status nodes; a screen reader may announce it twice); the rotation divider lives inside the `role="listbox"` DOM (non-blocking conformance nit); frontend Journal modules have no unit tests yet (Vitest planned).
 - **Frontend tests are planned**: no Vitest/test files exist yet (pure logic only when added, see
   [frontend.md](../standards/frontend.md)); `npm run lint` and `npm run build` are in CI.
 
@@ -973,7 +1093,7 @@ context-window row, audio devices, microphone meter and output volume, and dialo
 - [ADR-0005](../decisions/0005-cgo-audio-build.md) — cgo boundary, per-session VAD, provisioning, CI
 - [ADR-0006](../decisions/0006-app-tools.md), [ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md) — app tools, barge-in mechanics, playback/spool
 - [ADR-0009](../decisions/0009-profiles-and-secrets.md), [ADR-0010](../decisions/0010-decision-model-arbiter.md), [ADR-0011](../decisions/0011-streaming-tts.md), [ADR-0012](../decisions/0012-decision-context-budget.md) — engine profiles/keyring secrets, decision-model arbiter and outcome prompts, streaming TTS, decision context-window budget
-- [ADR-0014](../decisions/0014-llm-context-budget.md), [ADR-0015](../decisions/0015-audio-devices-and-mic-monitor.md) — LLM chat-history context budget, audio devices + microphone monitor
+- [ADR-0014](../decisions/0014-llm-context-budget.md), [ADR-0015](../decisions/0015-audio-devices-and-mic-monitor.md), [ADR-0016](../decisions/0016-dialogue-statistics.md), [ADR-0017](../decisions/0017-journal-window-and-jsonl-log.md) — LLM chat-history context budget, audio devices + microphone monitor, dialogue statistics, Journal window and JSON Lines logging
 - [overview.md](../architecture/overview.md) — runtime mode (desktop), MVP boundaries
 - [opencode.md](../integrations/opencode.md), [discord.md](../integrations/discord.md) — future integrations
 - [vision.md](../features/vision.md) — future vision feature

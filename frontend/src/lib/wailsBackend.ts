@@ -29,6 +29,12 @@ import type {
   EngineDescriptor,
   EngineProfile,
   InterruptionDecision,
+  JournalBatch,
+  JournalInfo,
+  JournalSinceRequest,
+  JournalSource,
+  JournalTail,
+  JournalTailRequest,
   Message,
   MessageStats,
   ModelRef,
@@ -37,6 +43,8 @@ import type {
   ProfileInput,
   ProfileUsage,
   ProfilesSnapshot,
+  RecordingLevel,
+  RecordingLevelResult,
   ReplyStepStats,
   SecretStatus,
   Settings,
@@ -101,6 +109,15 @@ interface UsageServiceModule {
   GetDialogueUsage(conversationID: string): Promise<unknown>;
 }
 
+interface JournalServiceModule {
+  OpenJournal(bounds?: unknown): Promise<void>;
+  GetJournalInfo(): Promise<unknown>;
+  ReadJournalTail(req: JournalTailRequest): Promise<unknown>;
+  ReadJournalSince(req: JournalSinceRequest): Promise<unknown>;
+  SetRecordingLevel(level: string): Promise<unknown>;
+  OpenJournalLocation(source: string): Promise<void>;
+}
+
 const chatServiceModules = import.meta.glob<ChatServiceModule>(
   "../../bindings/**/chatservice.js",
 );
@@ -117,6 +134,10 @@ const voiceServiceModules = import.meta.glob<VoiceServiceModule>(
 // before the dialogue-statistics feature.
 const usageServiceModules = import.meta.glob<UsageServiceModule>(
   "../../bindings/**/usageservice.js",
+);
+// Optional: the journal service is present only after its bindings are generated.
+const journalServiceModules = import.meta.glob<JournalServiceModule>(
+  "../../bindings/**/journalservice.js",
 );
 
 export function wailsBindingsAvailable(): boolean {
@@ -136,6 +157,7 @@ let settingsServicePromise: Promise<SettingsServiceModule> | null = null;
 let profilesServicePromise: Promise<ProfilesServiceModule> | null = null;
 let voiceServicePromise: Promise<VoiceServiceModule> | null = null;
 let usageServicePromise: Promise<UsageServiceModule> | null = null;
+let journalServicePromise: Promise<JournalServiceModule> | null = null;
 
 // Loader from import.meta.glob — already a dynamic import of the generated module.
 function firstLoader<T>(modules: Record<string, () => Promise<T>>, name: string): () => Promise<T> {
@@ -200,6 +222,105 @@ function loadUsageService(): Promise<UsageServiceModule> {
   }
   usageServicePromise ??= firstLoader(usageServiceModules, "UsageService")();
   return usageServicePromise;
+}
+
+const MISSING_JOURNAL_BINDINGS =
+  "JournalService bindings not found in frontend/bindings: run `wails3 generate bindings`";
+
+function journalBindingsAvailable(): boolean {
+  return Object.keys(journalServiceModules).length > 0;
+}
+
+function loadJournalService(): Promise<JournalServiceModule> {
+  if (!journalBindingsAvailable()) {
+    return Promise.reject(new Error(MISSING_JOURNAL_BINDINGS));
+  }
+  journalServicePromise ??= firstLoader(journalServiceModules, "JournalService")();
+  return journalServicePromise;
+}
+
+async function journalCall<T>(method: keyof JournalServiceModule, ...args: unknown[]): Promise<T> {
+  const service = await loadJournalService();
+  const fn = (service as unknown as Record<string, unknown>)[method as string];
+  if (typeof fn !== "function") {
+    throw new Error(
+      `JournalService.${String(method)} is missing from generated bindings: run \`wails3 generate bindings\``,
+    );
+  }
+  return await (fn as (...callArgs: unknown[]) => Promise<T>).call(service, ...args);
+}
+
+function normalizeJournalSource(value: unknown, fallback: JournalSource = "current"): JournalSource {
+  return value === "previous" || value === "current" ? value : fallback;
+}
+
+function normalizeRecordingLevel(value: unknown, fallback: RecordingLevel = "info"): RecordingLevel {
+  return value === "debug" || value === "info" || value === "warn" || value === "error"
+    ? value
+    : fallback;
+}
+
+function nonNegativeNumberOr(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+function stringArrayOf(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string")
+    : [];
+}
+
+function normalizeJournalInfo(raw: unknown): JournalInfo {
+  const object = isRecord(raw) ? raw : {};
+  const levelLockedReason =
+    object.levelLockedReason === "env" || object.levelLockedReason === "dotenv"
+      ? object.levelLockedReason
+      : "";
+  return {
+    logPath: stringOr(object.logPath),
+    backupPath: stringOr(object.backupPath),
+    fileSizeBytes: nonNegativeNumberOr(object.fileSizeBytes, 0),
+    maxFileSizeBytes: nonNegativeNumberOr(object.maxFileSizeBytes, 0),
+    backupAvailable: booleanOr(object.backupAvailable, false),
+    recordingLevel: normalizeRecordingLevel(object.recordingLevel, "info"),
+    levelEditable: booleanOr(object.levelEditable, levelLockedReason === ""),
+    levelLockedReason,
+    appliesLive: booleanOr(object.appliesLive, true),
+    restartRequired: booleanOr(object.restartRequired, false),
+  };
+}
+
+function normalizeJournalTail(raw: unknown, fallbackSource: JournalSource): JournalTail {
+  const object = isRecord(raw) ? raw : {};
+  const fileSizeBytes = nonNegativeNumberOr(object.fileSizeBytes, 0);
+  return {
+    source: normalizeJournalSource(object.source, fallbackSource),
+    generation: stringOr(object.generation),
+    fileSizeBytes,
+    truncated: booleanOr(object.truncated, false),
+    lines: stringArrayOf(object.lines),
+    nextOffset: nonNegativeNumberOr(object.nextOffset, fileSizeBytes),
+  };
+}
+
+function normalizeJournalBatch(raw: unknown): JournalBatch {
+  const object = isRecord(raw) ? raw : {};
+  return {
+    generation: stringOr(object.generation),
+    fileSizeBytes: nonNegativeNumberOr(object.fileSizeBytes, 0),
+    lines: stringArrayOf(object.lines),
+    nextOffset: nonNegativeNumberOr(object.nextOffset, 0),
+    rotated: booleanOr(object.rotated, false),
+  };
+}
+
+function normalizeRecordingLevelResult(raw: unknown, requested: RecordingLevel): RecordingLevelResult {
+  const object = isRecord(raw) ? raw : {};
+  return {
+    recordingLevel: normalizeRecordingLevel(object.recordingLevel, requested),
+    persisted: booleanOr(object.persisted, true),
+    appliedLive: booleanOr(object.appliedLive, true),
+  };
 }
 
 const UNAVAILABLE_VOICE_STATUS: VoiceStatus = {
@@ -891,6 +1012,33 @@ export function createWailsBackend(): Backend {
       }
       const raw = await (fn as (id: string) => Promise<unknown>).call(service, conversationId);
       return normalizeDialogueUsage(raw);
+    },
+
+    async openJournal(bounds) {
+      await journalCall<void>("OpenJournal", bounds ?? null);
+    },
+
+    async getJournalInfo() {
+      return normalizeJournalInfo(await journalCall<unknown>("GetJournalInfo"));
+    },
+
+    async readJournalTail(req) {
+      return normalizeJournalTail(await journalCall<unknown>("ReadJournalTail", req), req.source);
+    },
+
+    async readJournalSince(req) {
+      return normalizeJournalBatch(await journalCall<unknown>("ReadJournalSince", req));
+    },
+
+    async setRecordingLevel(level) {
+      return normalizeRecordingLevelResult(
+        await journalCall<unknown>("SetRecordingLevel", level),
+        level,
+      );
+    },
+
+    async openJournalLocation(source) {
+      await journalCall<void>("OpenJournalLocation", source);
     },
 
     onReplyEvent(handler) {

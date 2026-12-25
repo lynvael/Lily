@@ -1,6 +1,7 @@
 package logging_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -46,23 +48,57 @@ func readLogFile(t *testing.T, path string) string {
 	return string(data)
 }
 
+// readJSONRecords parses a JSON Lines log file and returns the records keyed
+// by nothing; every line must be a valid JSON object.
+func readJSONRecords(t *testing.T, path string) []map[string]any {
+	t.Helper()
+	content := readLogFile(t, path)
+	if content == "" {
+		return []map[string]any{}
+	}
+	trimmed := strings.TrimSuffix(content, "\n")
+	if strings.HasSuffix(content, "\n\n") {
+		t.Fatalf("unexpected blank line in %s", path)
+	}
+	lines := strings.Split(trimmed, "\n")
+	records := make([]map[string]any, 0, len(lines))
+	for i, line := range lines {
+		var record map[string]any
+		err := json.Unmarshal([]byte(line), &record)
+		require.NoErrorf(t, err, "line %d is not valid JSON: %q", i+1, line)
+		records = append(records, record)
+	}
+	return records
+}
+
+func recordMessages(records []map[string]any) []string {
+	out := make([]string, 0, len(records))
+	for _, record := range records {
+		out = append(out, fmt.Sprint(record["msg"]))
+	}
+	return out
+}
+
 func TestNew(t *testing.T) {
 	tests := []struct {
-		name  string
-		level string
+		name      string
+		level     string
+		wantCanon string
 	}{
-		{name: "debug", level: "debug"},
-		{name: "info", level: "info"},
-		{name: "warn", level: "warn"},
-		{name: "error", level: "error"},
-		{name: "unknown falls back to info", level: "bogus"},
-		{name: "empty falls back to info", level: ""},
+		{name: "debug", level: "debug", wantCanon: "debug"},
+		{name: "info", level: "info", wantCanon: "info"},
+		{name: "warn", level: "warn", wantCanon: "warn"},
+		{name: "error", level: "error", wantCanon: "error"},
+		{name: "unknown falls back to info", level: "bogus", wantCanon: "info"},
+		{name: "empty falls back to info", level: "", wantCanon: "info"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			logger := logging.New(tc.level)
+			logger, level := logging.New(tc.level)
 			require.NotNil(t, logger)
 			require.IsType(t, &slog.Logger{}, logger)
+			require.NotNil(t, level)
+			require.Equal(t, tc.wantCanon, level.String())
 		})
 	}
 }
@@ -108,7 +144,8 @@ func TestNewStderrLevels(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			output := captureStderr(t, func() {
-				logAllLevels(logging.New(tc.level))
+				logger, _ := logging.New(tc.level)
+				logAllLevels(logger)
 			})
 			for _, marker := range tc.want {
 				require.Contains(t, output, marker)
@@ -121,41 +158,40 @@ func TestNewStderrLevels(t *testing.T) {
 }
 
 func TestNewWithFileFanout(t *testing.T) {
-	allMarkers := []string{"msg=debug-msg", "msg=info-msg", "msg=warn-msg", "msg=error-msg"}
 	tests := []struct {
-		name  string
-		level string
-		want  []string
-		deny  []string
+		name     string
+		level    string
+		wantMsgs []string
+		denyMsgs []string
 	}{
 		{
-			name:  "debug gets all levels on both sinks",
-			level: "debug",
-			want:  allMarkers,
+			name:     "debug gets all levels on both sinks",
+			level:    "debug",
+			wantMsgs: []string{"debug-msg", "info-msg", "warn-msg", "error-msg"},
 		},
 		{
-			name:  "info hides debug on stderr but not in file",
-			level: "info",
-			want:  []string{"msg=info-msg", "msg=warn-msg", "msg=error-msg"},
-			deny:  []string{"msg=debug-msg"},
+			name:     "info hides debug on both sinks",
+			level:    "info",
+			wantMsgs: []string{"info-msg", "warn-msg", "error-msg"},
+			denyMsgs: []string{"debug-msg"},
 		},
 		{
-			name:  "warn hides debug and info on stderr",
-			level: "warn",
-			want:  []string{"msg=warn-msg", "msg=error-msg"},
-			deny:  []string{"msg=debug-msg", "msg=info-msg"},
+			name:     "warn hides debug and info on both sinks",
+			level:    "warn",
+			wantMsgs: []string{"warn-msg", "error-msg"},
+			denyMsgs: []string{"debug-msg", "info-msg"},
 		},
 		{
-			name:  "error hides lower levels on stderr",
-			level: "error",
-			want:  []string{"msg=error-msg"},
-			deny:  []string{"msg=debug-msg", "msg=info-msg", "msg=warn-msg"},
+			name:     "error hides lower levels on both sinks",
+			level:    "error",
+			wantMsgs: []string{"error-msg"},
+			denyMsgs: []string{"debug-msg", "info-msg", "warn-msg"},
 		},
 		{
-			name:  "unknown falls back to info on stderr",
-			level: "bogus",
-			want:  []string{"msg=info-msg", "msg=warn-msg", "msg=error-msg"},
-			deny:  []string{"msg=debug-msg"},
+			name:     "unknown falls back to info on both sinks",
+			level:    "bogus",
+			wantMsgs: []string{"info-msg", "warn-msg", "error-msg"},
+			denyMsgs: []string{"debug-msg"},
 		},
 	}
 	for _, tc := range tests {
@@ -167,43 +203,170 @@ func TestNewWithFileFanout(t *testing.T) {
 				err    error
 			)
 			output := captureStderr(t, func() {
-				logger, closer, err = logging.NewWithFile(tc.level, path)
+				logger, _, closer, err = logging.NewWithFile(tc.level, path)
 				require.NoError(t, err)
 				require.NotNil(t, closer)
 				logAllLevels(logger)
 			})
 			require.NoError(t, closer.Close())
 
-			content := readLogFile(t, path)
-			for _, marker := range allMarkers {
-				require.Contains(t, content, marker)
+			records := readJSONRecords(t, path)
+			fileMsgs := recordMessages(records)
+			fileMarkers := strings.Join(fileMsgs, " ")
+			stderrMarkers := output
+			for _, msg := range tc.wantMsgs {
+				require.Contains(t, fileMarkers, msg)
+				require.Contains(t, stderrMarkers, "msg="+msg)
 			}
-			for _, marker := range tc.want {
-				require.Contains(t, output, marker)
-			}
-			for _, marker := range tc.deny {
-				require.NotContains(t, output, marker)
+			for _, msg := range tc.denyMsgs {
+				require.NotContains(t, fileMarkers, msg)
+				require.NotContains(t, stderrMarkers, "msg="+msg)
 			}
 		})
 	}
 }
 
+func TestNewWithFileWritesJSONLines(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lily.log")
+	logger, level, closer, err := logging.NewWithFile("debug", path)
+	require.NoError(t, err)
+	require.Equal(t, "debug", level.String())
+
+	before := time.Now().Add(-time.Second)
+	logger.Info("first", "count", 2)
+	logger.Warn("second\nwith newline", "flag", true)
+	require.NoError(t, closer.Close())
+	after := time.Now().Add(time.Second)
+
+	content := readLogFile(t, path)
+	require.True(t, strings.HasSuffix(content, "\n"))
+	records := readJSONRecords(t, path)
+	require.Len(t, records, 2)
+
+	first := records[0]
+	require.Equal(t, "first", first["msg"])
+	require.Equal(t, "INFO", first["level"])
+	require.NotContains(t, first, "source")
+	require.EqualValues(t, 2, first["count"])
+	rawTime, ok := first["time"].(string)
+	require.True(t, ok)
+	parsed, err := time.Parse(time.RFC3339Nano, rawTime)
+	require.NoError(t, err)
+	require.True(t, parsed.After(before) && parsed.Before(after))
+
+	second := records[1]
+	require.Equal(t, "second\nwith newline", second["msg"])
+	require.Equal(t, "WARN", second["level"])
+	require.Equal(t, true, second["flag"])
+}
+
+func TestNewWithFileStderrStaysText(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lily.log")
+	var (
+		logger *slog.Logger
+		closer io.Closer
+		err    error
+	)
+	output := captureStderr(t, func() {
+		logger, _, closer, err = logging.NewWithFile("info", path)
+		require.NoError(t, err)
+		logger.Info("text-msg", "k", "v")
+	})
+	require.NoError(t, closer.Close())
+
+	require.Contains(t, output, "msg=text-msg")
+	require.Contains(t, output, "level=INFO")
+	require.Contains(t, output, "k=v")
+	require.NotContains(t, output, `"msg"`)
+
+	records := readJSONRecords(t, path)
+	require.Len(t, records, 1)
+	require.Equal(t, "text-msg", records[0]["msg"])
+	require.Equal(t, "v", records[0]["k"])
+}
+
+func TestLevelHandleSharedLive(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lily.log")
+	var (
+		logger *slog.Logger
+		level  *logging.Level
+		closer io.Closer
+		err    error
+	)
+	output := captureStderr(t, func() {
+		logger, level, closer, err = logging.NewWithFile("debug", path)
+		require.NoError(t, err)
+		logger.Debug("before-debug")
+		require.NoError(t, level.Set("WARNING"))
+		require.Equal(t, "warn", level.String())
+		logAllLevels(logger)
+		require.NoError(t, closer.Close())
+	})
+
+	require.Contains(t, output, "msg=before-debug")
+	require.Contains(t, output, "msg=warn-msg")
+	require.Contains(t, output, "msg=error-msg")
+	require.NotContains(t, output, "msg=debug-msg")
+	require.NotContains(t, output, "msg=info-msg")
+
+	msgs := recordMessages(readJSONRecords(t, path))
+	require.Contains(t, msgs, "before-debug")
+	require.Contains(t, msgs, "warn-msg")
+	require.Contains(t, msgs, "error-msg")
+	require.NotContains(t, msgs, "debug-msg")
+	require.NotContains(t, msgs, "info-msg")
+}
+
+func TestLevelSetterAcceptsCanonicalForms(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{input: "debug", want: "debug"},
+		{input: "INFO", want: "info"},
+		{input: "Warning", want: "warn"},
+		{input: "  error  ", want: "error"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.input, func(t *testing.T) {
+			_, level := logging.New("info")
+			require.NoError(t, level.Set(tc.input))
+			require.Equal(t, tc.want, level.String())
+		})
+	}
+}
+
+func TestLevelSetterRejectsInvalidAndLeavesLevelUnchanged(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lily.log")
+	logger, level, closer, err := logging.NewWithFile("debug", path)
+	require.NoError(t, err)
+
+	for _, bad := range []string{"", "bogus", "trace", "warning2"} {
+		err := level.Set(bad)
+		require.ErrorIs(t, err, logging.ErrInvalidLevel)
+		require.Equal(t, "debug", level.String())
+	}
+	logger.Debug("still-debug")
+	require.NoError(t, closer.Close())
+	require.Contains(t, recordMessages(readJSONRecords(t, path)), "still-debug")
+}
+
 func TestNewWithFileAppendsAcrossReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "lily.log")
 
-	first, firstCloser, err := logging.NewWithFile("info", path)
+	first, _, firstCloser, err := logging.NewWithFile("debug", path)
 	require.NoError(t, err)
 	first.Debug("first-run-msg")
 	require.NoError(t, firstCloser.Close())
 
-	second, secondCloser, err := logging.NewWithFile("info", path)
+	second, _, secondCloser, err := logging.NewWithFile("debug", path)
 	require.NoError(t, err)
 	second.Debug("second-run-msg")
 	require.NoError(t, secondCloser.Close())
 
 	content := readLogFile(t, path)
-	require.Contains(t, content, "msg=first-run-msg")
-	require.Contains(t, content, "msg=second-run-msg")
+	require.Contains(t, content, `"msg":"first-run-msg"`)
+	require.Contains(t, content, `"msg":"second-run-msg"`)
 	require.Less(t, strings.Index(content, "first-run-msg"), strings.Index(content, "second-run-msg"))
 	_, statErr := os.Stat(path + ".1")
 	require.ErrorIs(t, statErr, os.ErrNotExist)
@@ -226,8 +389,8 @@ func TestNewWithFileRotatesAtOpen(t *testing.T) {
 			existing := strings.Repeat("o", tc.size)
 			require.NoError(t, os.WriteFile(path, []byte(existing), 0o600))
 
-			logger, closer, err := logging.NewWithFile(
-				"info",
+			logger, _, closer, err := logging.NewWithFile(
+				"debug",
 				path,
 				logging.WithMaxFileSize(maxBytes),
 			)
@@ -236,7 +399,7 @@ func TestNewWithFileRotatesAtOpen(t *testing.T) {
 			require.NoError(t, closer.Close())
 
 			current := readLogFile(t, path)
-			require.Contains(t, current, "msg=fresh-msg")
+			require.Contains(t, current, `"msg":"fresh-msg"`)
 			if tc.wantRotated {
 				require.Equal(t, existing, readLogFile(t, path+".1"))
 				require.False(t, strings.HasPrefix(current, existing))
@@ -252,8 +415,8 @@ func TestNewWithFileRotatesAtOpen(t *testing.T) {
 func TestNewWithFileRotatesMidRun(t *testing.T) {
 	const maxBytes = int64(256)
 	path := filepath.Join(t.TempDir(), "lily.log")
-	logger, closer, err := logging.NewWithFile(
-		"info",
+	logger, _, closer, err := logging.NewWithFile(
+		"debug",
 		path,
 		logging.WithMaxFileSize(maxBytes),
 	)
@@ -273,9 +436,9 @@ func TestNewWithFileRotatesMidRun(t *testing.T) {
 
 	current := readLogFile(t, path)
 	backup := readLogFile(t, path+".1")
-	require.Contains(t, current, "msg=record-19")
-	require.NotContains(t, current, "msg=record-00")
-	require.NotContains(t, backup, "msg=record-00")
+	require.Contains(t, current, `"msg":"record-19"`)
+	require.NotContains(t, current, `"msg":"record-00"`)
+	require.NotContains(t, backup, `"msg":"record-00"`)
 	_, statErr := os.Stat(path + ".2")
 	require.ErrorIs(t, statErr, os.ErrNotExist)
 }
@@ -283,8 +446,8 @@ func TestNewWithFileRotatesMidRun(t *testing.T) {
 func TestNewWithFileWritesOversizedRecord(t *testing.T) {
 	const maxBytes = int64(512)
 	path := filepath.Join(t.TempDir(), "lily.log")
-	logger, closer, err := logging.NewWithFile(
-		"info",
+	logger, _, closer, err := logging.NewWithFile(
+		"debug",
 		path,
 		logging.WithMaxFileSize(maxBytes),
 	)
@@ -296,10 +459,10 @@ func TestNewWithFileWritesOversizedRecord(t *testing.T) {
 	require.NoError(t, closer.Close())
 
 	current := readLogFile(t, path)
-	require.Contains(t, current, "msg=big-msg")
+	require.Contains(t, current, `"msg":"big-msg"`)
 	require.Contains(t, current, largePayload)
-	require.NotContains(t, current, "msg=small-msg")
-	require.Contains(t, readLogFile(t, path+".1"), "msg=small-msg")
+	require.NotContains(t, current, `"msg":"small-msg"`)
+	require.Contains(t, readLogFile(t, path+".1"), `"msg":"small-msg"`)
 	require.Greater(t, len(current), int(maxBytes))
 }
 
@@ -307,8 +470,8 @@ func TestNewWithFileRotationErrorDoesNotPanic(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "lily.log")
 	require.NoError(t, os.MkdirAll(filepath.Join(path+".1", "blocked"), 0o755))
 
-	logger, closer, err := logging.NewWithFile(
-		"info",
+	logger, _, closer, err := logging.NewWithFile(
+		"debug",
 		path,
 		logging.WithMaxFileSize(128),
 	)
@@ -320,7 +483,7 @@ func TestNewWithFileRotationErrorDoesNotPanic(t *testing.T) {
 		logger.Debug("large-msg", "payload", strings.Repeat("z", 256))
 	})
 	require.NoError(t, closer.Close())
-	require.Contains(t, readLogFile(t, path), "msg=large-msg")
+	require.Contains(t, readLogFile(t, path), `"msg":"large-msg"`)
 }
 
 func TestNewWithFileOpenFailureFallsBackToStderr(t *testing.T) {
@@ -331,24 +494,32 @@ func TestNewWithFileOpenFailureFallsBackToStderr(t *testing.T) {
 
 	var (
 		logger *slog.Logger
+		level  *logging.Level
 		closer io.Closer
 		err    error
 	)
 	output := captureStderr(t, func() {
-		logger, closer, err = logging.NewWithFile("info", path)
+		logger, level, closer, err = logging.NewWithFile("info", path)
 		require.Error(t, err)
 		require.Nil(t, closer)
 		require.NotNil(t, logger)
+		require.NotNil(t, level)
 		logger.Info("fallback-stderr-msg")
 		logger.Debug("hidden-debug-msg")
+		require.NoError(t, level.Set("error"))
+		require.Equal(t, "error", level.String())
+		logger.Warn("hidden-warn-msg")
+		logger.Error("visible-error-msg")
 	})
 	require.Contains(t, output, "msg=fallback-stderr-msg")
 	require.NotContains(t, output, "msg=hidden-debug-msg")
+	require.NotContains(t, output, "msg=hidden-warn-msg")
+	require.Contains(t, output, "msg=visible-error-msg")
 }
 
 func TestNewWithFileCloseIsIdempotent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "lily.log")
-	logger, closer, err := logging.NewWithFile("info", path)
+	logger, _, closer, err := logging.NewWithFile("debug", path)
 	require.NoError(t, err)
 	logger.Debug("before-close-msg")
 	require.NoError(t, closer.Close())
@@ -358,21 +529,21 @@ func TestNewWithFileCloseIsIdempotent(t *testing.T) {
 		logger.Debug("after-close-msg")
 	})
 	content := readLogFile(t, path)
-	require.Contains(t, content, "msg=before-close-msg")
-	require.NotContains(t, content, "msg=after-close-msg")
+	require.Contains(t, content, `"msg":"before-close-msg"`)
+	require.NotContains(t, content, `"msg":"after-close-msg"`)
 }
 
 func TestNewWithFileWithAttrsAndGroup(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "lily.log")
-	logger, closer, err := logging.NewWithFile("info", path)
+	logger, _, closer, err := logging.NewWithFile("debug", path)
 	require.NoError(t, err)
 	logger.With("attr", "value").WithGroup("grp").Debug("grouped-msg", "inner", "x")
 	require.NoError(t, closer.Close())
 
 	content := readLogFile(t, path)
-	require.Contains(t, content, "msg=grouped-msg")
-	require.Contains(t, content, "attr=value")
-	require.Contains(t, content, "grp.inner=x")
+	require.Contains(t, content, `"msg":"grouped-msg"`)
+	require.Contains(t, content, `"attr":"value"`)
+	require.Contains(t, content, `"grp":{"inner":"x"}`)
 }
 
 func TestNewWithFileConcurrentWrites(t *testing.T) {
@@ -383,8 +554,8 @@ func TestNewWithFileConcurrentWrites(t *testing.T) {
 		expectedLines = workers * perWorker
 	)
 	path := filepath.Join(t.TempDir(), "lily.log")
-	logger, closer, err := logging.NewWithFile(
-		"info",
+	logger, _, closer, err := logging.NewWithFile(
+		"debug",
 		path,
 		logging.WithMaxFileSize(maxBytes),
 	)
@@ -404,8 +575,13 @@ func TestNewWithFileConcurrentWrites(t *testing.T) {
 	wg.Wait()
 	require.NoError(t, closer.Close())
 
-	content := readLogFile(t, path)
-	lines := strings.Split(strings.TrimSuffix(content, "\n"), "\n")
-	require.Len(t, lines, expectedLines)
-	require.Equal(t, expectedLines, strings.Count(content, "msg=concurrent-"))
+	records := readJSONRecords(t, path)
+	require.Len(t, records, expectedLines)
+	count := 0
+	for _, record := range records {
+		if strings.HasPrefix(fmt.Sprint(record["msg"]), "concurrent-") {
+			count++
+		}
+	}
+	require.Equal(t, expectedLines, count)
 }

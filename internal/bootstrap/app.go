@@ -46,15 +46,17 @@ func Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("bootstrap: config: %w", err)
 	}
-	stderrLogger := logging.New(cfg.LogLevel)
+	stderrLogger, level := logging.New(cfg.LogLevel)
 	logger := stderrLogger
 	var logCloser io.Closer
-	if logPath, err := config.LogFilePath(); err != nil {
-		stderrLogger.Warn("bootstrap: resolve log file path", "error", err)
-	} else if fileLogger, closer, err := logging.NewWithFile(cfg.LogLevel, logPath); err != nil {
+	logPath, logPathErr := config.LogFilePath()
+	if logPathErr != nil {
+		stderrLogger.Warn("bootstrap: resolve log file path", "error", logPathErr)
+	} else if fileLogger, fileLevel, closer, err := logging.NewWithFile(cfg.LogLevel, logPath); err != nil {
 		stderrLogger.Warn("bootstrap: open log file, using stderr only", "path", logPath, "error", err)
 	} else {
 		logger = fileLogger
+		level = fileLevel
 		logCloser = closer
 	}
 	slog.SetDefault(logger)
@@ -226,6 +228,15 @@ func Run(ctx context.Context) error {
 	voiceService := ui.NewVoiceService(voiceBackend)
 	usageService := ui.NewUsageService(usageSvc)
 
+	var journalReader *logging.Reader
+	if logPathErr == nil {
+		journalReader = logging.NewReader(logPath)
+	}
+	journalHost := &wailsJournalHost{}
+	journalOrchestrator := newJournalWindowOrchestrator(journalHost, journalHost, journalHost.Quit)
+	journalBackend := newJournalAdapter(journalReader, level, cfg.LogLevelSource, journalOrchestrator)
+	journalService := ui.NewJournalService(journalBackend)
+
 	registerEvents()
 
 	if ctx.Err() != nil {
@@ -244,6 +255,7 @@ func Run(ctx context.Context) error {
 			application.NewService(profilesService),
 			application.NewService(voiceService),
 			application.NewService(usageService),
+			application.NewService(journalService),
 			application.NewService(watcher),
 		},
 		Assets: application.AssetOptions{
@@ -257,12 +269,14 @@ func Run(ctx context.Context) error {
 	})
 	watcher.app = wailsApp
 	emitter.setApp(wailsApp)
+	journalHost.setApp(wailsApp)
 
-	wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
+	mainWindow := wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:  "Lily",
 		Width:  1200,
 		Height: 800,
 	})
+	journalOrchestrator.AttachMainWindow(&wailsMainWindow{window: mainWindow})
 
 	logger.Info("lily starting", "db", cfg.DBPath)
 	return wailsApp.Run()

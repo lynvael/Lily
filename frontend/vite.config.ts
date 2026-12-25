@@ -29,6 +29,14 @@ export default defineConfig({
     port: Number(process.env.WAILS_VITE_PORT) || 5173,
     strictPort: true,
   },
+  build: {
+    rollupOptions: {
+      input: {
+        main: fileURLToPath(new URL("./index.html", import.meta.url)),
+        journal: fileURLToPath(new URL("./journal.html", import.meta.url)),
+      },
+    },
+  },
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),

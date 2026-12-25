@@ -10,6 +10,7 @@ and write-only OS-keyring secrets, an LLM context-window budget for chat history
 hands-free barge-in, vendored SpeexDSP echo cancellation and user-facing noise suppression toggle/dB level,
 audio device selection, microphone level monitor and output volume, a decision-model arbiter with a context-window budget and streaming PCM TTS,
 dialogue statistics with a `usage` metering ledger, per-reply stats, USD cost estimates and a chart-led lazy-loaded resizable statistics panel (shadcn Charts + `recharts@^3.11.3`),
+the Journal log-viewer window (second Wails window, rotating JSON Lines log file + text stderr at one shared live recording level editable in the Journal, env-locked),
 STT/TTS/VAD/audio adapters, graceful shutdown and shared provider HTTP helpers; build and CI contract is CGO-only). OpenCode/Discord
 integrations are planned; server/headless mode is out of scope (dropped 2026-12-24). Code — `cmd/`, `internal/`, `adapters/`, `frontend/`; the rest —
 documentation (`docs/`), `config.example.json`, `.env.example`, CI and tool configs.
@@ -44,7 +45,7 @@ documentation (`docs/`), `config.example.json`, `.env.example`, CI and tool conf
 - Features: [vision](docs/features/vision.md) (future, not MVP)
 - Integrations (planned): [opencode](docs/integrations/opencode.md), [discord](docs/integrations/discord.md)
 - Standards: [libraries](docs/standards/libraries.md), [testing](docs/standards/testing.md),
-  [frontend](docs/standards/frontend.md), [ui-ux](docs/design/ui-ux.md)
+  [frontend](docs/standards/frontend.md), [ui-ux](docs/design/ui-ux.md) (incl. the Journal window section)
 - Decisions: [ADR-0001 Wails v3](docs/decisions/0001-wails-v3.md),
   [ADR-0002 modular monolith](docs/decisions/0002-modular-monolith-ddd.md),
   [ADR-0003 engine registry](docs/decisions/0003-engine-registry.md),
@@ -60,8 +61,9 @@ documentation (`docs/`), `config.example.json`, `.env.example`, CI and tool conf
   [ADR-0013 echo cancellation](docs/decisions/0013-echo-cancellation.md),
   [ADR-0014 LLM context budget](docs/decisions/0014-llm-context-budget.md),
   [ADR-0015 audio devices and mic monitor](docs/decisions/0015-audio-devices-and-mic-monitor.md),
-  [ADR-0016 dialogue statistics](docs/decisions/0016-dialogue-statistics.md) — all Accepted and implemented
-- Product decisions: [product-decisions](docs/product-decisions.md) — 32 owner decisions
+  [ADR-0016 dialogue statistics](docs/decisions/0016-dialogue-statistics.md),
+  [ADR-0017 journal window and JSONL log](docs/decisions/0017-journal-window-and-jsonl-log.md) — all Accepted and implemented
+- Product decisions: [product-decisions](docs/product-decisions.md) — 33 owner decisions
 
 Full index with descriptions and statuses: [docs/README.md](docs/README.md).
 
