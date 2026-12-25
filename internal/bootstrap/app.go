@@ -33,6 +33,10 @@ import (
 
 const shutdownTimeout = 5 * time.Second
 
+// wailsAssetRequestLogMessage is Wails' per-request info line from
+// AssetFileServerFS; one record per asset request would flood the log.
+const wailsAssetRequestLogMessage = "[AssetFileServerFS] Handling request"
+
 // Run builds the application graph, starts the Wails desktop app and blocks
 // until shutdown. Canceling ctx requests a graceful application quit.
 func Run(ctx context.Context) error {
@@ -261,7 +265,7 @@ func Run(ctx context.Context) error {
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(lily.Assets),
 		},
-		Logger:                      logger,
+		Logger:                      logging.ExcludeMessages(logger, wailsAssetRequestLogMessage),
 		DisableDefaultSignalHandler: true,
 		OnShutdown: func() {
 			_ = shutdown()
