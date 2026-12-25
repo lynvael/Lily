@@ -1,7 +1,6 @@
 package app
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -13,144 +12,153 @@ func TestSentenceSplitterConfigValidate(t *testing.T) {
 	require.ErrorIs(t, (SentenceSplitterConfig{SoftLimitRunes: -1}).Validate(), ErrInvalidSentenceSplitConfig)
 }
 
+type splitterWrite struct {
+	delta string
+	want  []string
+}
+
 func TestSentenceSplitter(t *testing.T) {
 	tests := []struct {
 		name      string
 		limit     int
-		deltas    []string
-		want      []string
+		writes    []splitterWrite
 		wantFlush []string
 	}{
 		{
-			name:   "two sentences in one delta",
-			limit:  40,
-			deltas: []string{"Hello! How are you?"},
-			want:   []string{"Hello!", "How are you?"},
-		},
-		{
-			name:   "ellipsis and grouped punctuation",
-			limit:  40,
-			deltas: []string{"Wait... what? Yes."},
-			want:   []string{"Wait...", "what?", "Yes."},
-		},
-		{
-			name:   "closing quote stays with sentence",
-			limit:  40,
-			deltas: []string{`He said "Hi!" Then left.`},
-			want:   []string{`He said "Hi!"`, "Then left."},
-		},
-		{
-			name:   "newline boundary",
-			limit:  40,
-			deltas: []string{"Line one\nLine two"},
-			want:   []string{"Line one"},
-			wantFlush: []string{
-				"Line two",
+			name:  "below limit accumulates short sentences",
+			limit: 20,
+			writes: []splitterWrite{
+				{delta: "Hi! ", want: nil},
+				{delta: "Are you there? ", want: nil},
+				{delta: "Yes.", want: []string{"Hi! Are you there? Yes."}},
 			},
 		},
 		{
-			name:   "repeated newlines skip empty fragments",
-			limit:  40,
-			deltas: []string{"A\n\n\nB"},
-			want:   []string{"A"},
-			wantFlush: []string{
-				"B",
+			name:  "boundary before limit does not emit at buffered length",
+			limit: 10,
+			writes: []splitterWrite{
+				{delta: "One. ", want: nil},
+				{delta: "Two. ", want: nil},
+				{delta: "Three.", want: []string{"One. Two. Three."}},
 			},
 		},
 		{
-			name:      "whitespace only is not emitted",
-			limit:     40,
-			deltas:    []string{"   \n  "},
-			want:      nil,
+			name:      "boundary exactly at limit emits",
+			limit:     12,
+			writes:    []splitterWrite{{delta: "Hello world!", want: []string{"Hello world!"}}},
 			wantFlush: nil,
 		},
 		{
-			name:   "unicode sentence",
-			limit:  40,
-			deltas: []string{"Привет, мир! Как дела?"},
-			want:   []string{"Привет, мир!", "Как дела?"},
+			name:      "boundary below limit stays buffered",
+			limit:     13,
+			writes:    []splitterWrite{{delta: "Hello world!", want: nil}},
+			wantFlush: []string{"Hello world!"},
 		},
 		{
-			name:      "unicode rune soft limit",
-			limit:     7,
-			deltas:    []string{"привет", " мир"},
-			want:      []string{"привет"},
-			wantFlush: []string{"мир"},
-		},
-		{
-			name:   "soft limit comma",
-			limit:  10,
-			deltas: []string{"abcd,efghij"},
-			want:   []string{"abcd,"},
-			wantFlush: []string{
-				"efghij",
-			},
-		},
-		{
-			name:   "soft limit space",
-			limit:  10,
-			deltas: []string{"hello world"},
-			want:   []string{"hello"},
-			wantFlush: []string{
-				"world",
-			},
-		},
-		{
-			name:   "soft limit hard cut without separator",
-			limit:  10,
-			deltas: []string{"abcdefghijklmnopqrstuvwxyz"},
-			want:   []string{"abcdefghij", "klmnopqrst"},
-			wantFlush: []string{
-				"uvwxyz",
-			},
-		},
-		{
-			name:   "closing brackets and quotes stay grouped",
-			limit:  40,
-			deltas: []string{`Is it (ready?) "Yes!" Done.`},
-			want:   []string{"Is it (ready?)", `"Yes!"`, "Done."},
-		},
-		{
-			name:   "official bracket after ellipsis",
-			limit:  40,
-			deltas: []string{"Wait[...] Next."},
-			want:   []string{"Wait[...]", "Next."},
-		},
-		{
-			name:      "soft limit boundary keeps terminator at limit edge",
-			limit:     5,
-			deltas:    []string{"Hello!"},
-			want:      []string{"Hello!"},
+			name:      "sentence crossing limit is included whole",
+			limit:     10,
+			writes:    []splitterWrite{{delta: "Short. A much longer sentence.", want: []string{"Short. A much longer sentence."}}},
 			wantFlush: nil,
 		},
 		{
-			name:      "soft limit comma at boundary",
+			name:      "large delta emits multiple phrases and flush tail",
 			limit:     5,
-			deltas:    []string{"abcd,ef"},
-			want:      []string{"abcd,"},
-			wantFlush: []string{"ef"},
+			writes:    []splitterWrite{{delta: "Hello! Hi. See you later! Ok.", want: []string{"Hello!", "Hi. See you later!"}}},
+			wantFlush: []string{"Ok."},
 		},
 		{
-			name:      "flush remaining after boundary",
-			limit:     40,
-			deltas:    []string{"First. tail"},
-			want:      []string{"First."},
-			wantFlush: []string{"tail"},
+			name:      "newline boundary",
+			limit:     6,
+			writes:    []splitterWrite{{delta: "Line one\nLine two", want: []string{"Line one"}}},
+			wantFlush: []string{"Line two"},
+		},
+		{
+			name:      "repeated newlines skip empty fragments",
+			limit:     2,
+			writes:    []splitterWrite{{delta: "A\n\n\nB", want: []string{"A"}}},
+			wantFlush: []string{"B"},
+		},
+		{
+			name:      "grouped ellipsis and repeated terminators",
+			limit:     4,
+			writes:    []splitterWrite{{delta: "Wait... what? Yes.", want: []string{"Wait...", "what?", "Yes."}}},
+			wantFlush: nil,
+		},
+		{
+			name:      "closing quotes and brackets stay with sentence",
+			limit:     4,
+			writes:    []splitterWrite{{delta: `Is it (ready?) "Yes!" Done.`, want: []string{"Is it (ready?)", `"Yes!"`, "Done."}}},
+			wantFlush: nil,
+		},
+		{
+			name:      "closing bracket after ellipsis reaches limit",
+			limit:     9,
+			writes:    []splitterWrite{{delta: "Wait[...] Next.", want: []string{"Wait[...]"}}},
+			wantFlush: []string{"Next."},
+		},
+		{
+			name:  "unicode rune counting",
+			limit: 8,
+			writes: []splitterWrite{
+				{delta: "Привет, ", want: nil},
+				{delta: "мир! Как дела?", want: []string{"Привет, мир!", "Как дела?"}},
+			},
+		},
+		{
+			name:  "boundary-less long fragment has no soft cut",
+			limit: 10,
+			writes: []splitterWrite{
+				{delta: "one, two, three, ", want: nil},
+				{delta: "four, five, six, seven, eight, nine, ten", want: nil},
+			},
+			wantFlush: []string{"one, two, three, four, five, six, seven, eight, nine, ten"},
+		},
+		{
+			name:  "empty and whitespace-only fragments are not emitted",
+			limit: 3,
+			writes: []splitterWrite{
+				{delta: "", want: nil},
+				{delta: "   ", want: nil},
+				{delta: "\n  ", want: nil},
+			},
+			wantFlush: nil,
+		},
+		{
+			name:      "flush emits short remainder below limit",
+			limit:     20,
+			writes:    []splitterWrite{{delta: "Hi there", want: nil}},
+			wantFlush: []string{"Hi there"},
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			splitter, err := NewSentenceSplitter(SentenceSplitterConfig{SoftLimitRunes: tc.limit})
 			require.NoError(t, err)
-			var got []string
-			for _, delta := range tc.deltas {
-				got = append(got, splitter.Write(delta)...)
+			for i, w := range tc.writes {
+				require.Equal(t, w.want, splitter.Write(w.delta), "write %d", i)
 			}
-			require.Equal(t, tc.want, got)
 			require.Equal(t, tc.wantFlush, splitter.Flush())
 			require.Nil(t, splitter.Flush())
 		})
 	}
+}
+
+func TestDefaultSentenceSplitterLimit(t *testing.T) {
+	require.Equal(t, 120, DefaultSentenceSplitterConfig().SoftLimitRunes)
+}
+
+func TestDefaultSentenceSplitterBuffersShortReply(t *testing.T) {
+	splitter, err := NewSentenceSplitter(DefaultSentenceSplitterConfig())
+	require.NoError(t, err)
+	reply := "Двадцать? Ну ты и льстец! Хотя... приятно, не скрою."
+	require.Less(t, len([]rune(reply)), 120)
+	var got []string
+	for _, r := range reply {
+		got = append(got, splitter.Write(string(r))...)
+	}
+	require.Empty(t, got)
+	require.Equal(t, []string{reply}, splitter.Flush())
+	require.Nil(t, splitter.Flush())
 }
 
 func TestSentenceSplitterEmptyDelta(t *testing.T) {
@@ -160,16 +168,8 @@ func TestSentenceSplitterEmptyDelta(t *testing.T) {
 	require.Nil(t, splitter.Flush())
 }
 
-func TestSentenceSplitterFirstPhraseImmediate(t *testing.T) {
-	splitter, err := NewSentenceSplitter(DefaultSentenceSplitterConfig())
-	require.NoError(t, err)
-	require.Equal(t, []string{"Hi!"}, splitter.Write("Hi!"))
-	require.Nil(t, splitter.Write(" Still"))
-	require.Equal(t, []string{"Still"}, splitter.Flush())
-}
-
 func TestSentenceSplitterStreamRuneByRune(t *testing.T) {
-	splitter, err := NewSentenceSplitter(DefaultSentenceSplitterConfig())
+	splitter, err := NewSentenceSplitter(SentenceSplitterConfig{SoftLimitRunes: 1})
 	require.NoError(t, err)
 	input := "Hi! Ok."
 	var got []string
@@ -178,23 +178,4 @@ func TestSentenceSplitterStreamRuneByRune(t *testing.T) {
 	}
 	got = append(got, splitter.Flush()...)
 	require.Equal(t, []string{"Hi!", "Ok."}, got)
-}
-
-func TestSentenceSplitterLongStreamIsBounded(t *testing.T) {
-	splitter, err := NewSentenceSplitter(SentenceSplitterConfig{SoftLimitRunes: 40})
-	require.NoError(t, err)
-	input := strings.Repeat("abcd ", 200)
-	var got []string
-	for _, r := range input {
-		got = append(got, splitter.Write(string(r))...)
-	}
-	got = append(got, splitter.Flush()...)
-	require.NotEmpty(t, got)
-	words := 0
-	for _, phrase := range got {
-		require.NotEmpty(t, phrase)
-		require.LessOrEqual(t, len([]rune(phrase)), 40)
-		words += len(strings.Fields(phrase))
-	}
-	require.Equal(t, 200, words)
 }

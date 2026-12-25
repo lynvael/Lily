@@ -187,7 +187,7 @@ func TestHappyPathVoiceTurn(t *testing.T) {
 		return ports.Transcript{Text: "  hello there  "}, nil
 	})
 	env.dialogue.addReply("Hi.", " How are you?")
-	env.start()
+	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 
 	mark := env.stateMark()
@@ -300,7 +300,7 @@ func TestFirstPhraseStartsBeforeReplyDone(t *testing.T) {
 	env := newTestEnv(t)
 	release := make(chan struct{})
 	env.dialogue.addBlockingReply(release, "First phrase.")
-	env.start()
+	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 
 	mark := env.stateMark()

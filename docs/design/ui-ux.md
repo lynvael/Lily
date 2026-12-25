@@ -1,7 +1,7 @@
 # UI/UX Design
 
-Status: actual (MVP implemented: text chat with sound tags hidden in assistant bubbles only, per-reply statistics (hover/focus meta line + expanded detail), composer context-occupancy ring + token count, lazy-loaded resizable right dialogue-statistics panel (chart-led Overall + per-profile views via shadcn Charts/Recharts; default 360 px, min 320, max 640, max container−360; session-only width), settings with auto-save in a tabbed layout — Model / Audio / Voice / Engine profiles, engine profiles with write-only secrets and optional USD price params, context-window row and `maxTokens` limit, audio device selects + microphone level meter + output volume, arbiter/retort prompts in a collapsed advanced section, voice controls, noise suppression toggle + 0–40 dB level slider, streaming TTS backend, startup error screen, Journal window (separate Wails window reading the rotating JSON Lines log file, recording level vs Show filter, legacy text rows, keyboard navigation, memory-bounded polling); integrations — planned; updated 2026-12-24: dialogue statistics UI, tabbed settings IA with `max-w-4xl` and sticky footer, context-window row, Audio tab with devices/meter/output volume, advanced prompts `Collapsible`, sound tags hidden in chat display only, stats-panel UI revamp — shadcn Charts + `recharts@^3.11.3` in the lazy chunk, per-reply activity histogram, profile rows click-to-select, resize handle with keyboard/double-click reset, `--chart-1..6` tokens; updated 2026-12-25: Journal window section, `--warning`/`--warning-foreground` tokens, sidebar `Journal` action + `Ctrl+Shift+L`, Journal state matrix and limitations)
-Date: 2026-12-25
+Status: actual (MVP implemented: text chat with sound tags hidden in assistant bubbles only, per-reply statistics (hover/focus meta line + expanded detail), composer context-occupancy ring + token count, lazy-loaded resizable right dialogue-statistics panel (chart-led Overall + per-profile views via shadcn Charts/Recharts; default 360 px, min 320, max 640, max container−360; session-only width), settings with auto-save in a tabbed layout — Model / Audio / Voice / Engine profiles, engine profiles with write-only secrets and optional USD price params, context-window row and `maxTokens` limit, audio device selects + microphone level meter + output volume, arbiter/retort prompts in a collapsed advanced section, voice controls, noise suppression toggle + 0–40 dB level slider, phrase length limit slider, streaming TTS backend, startup error screen, Journal window (separate Wails window reading the rotating JSON Lines log file, recording level vs Show filter, legacy text rows, keyboard navigation, memory-bounded polling); integrations — planned; updated 2026-12-24: dialogue statistics UI, tabbed settings IA with `max-w-4xl` and sticky footer, context-window row, Audio tab with devices/meter/output volume, advanced prompts `Collapsible`, sound tags hidden in chat display only, stats-panel UI revamp — shadcn Charts + `recharts@^3.11.3` in the lazy chunk, per-reply activity histogram, profile rows click-to-select, resize handle with keyboard/double-click reset, `--chart-1..6` tokens; updated 2026-12-25: Journal window section, `--warning`/`--warning-foreground` tokens, sidebar `Journal` action + `Ctrl+Shift+L`, Journal state matrix and limitations; updated 2026-12-26: Settings → Voice phrase length limit slider in the Speech card, [ADR-0018](../decisions/0018-tts-phrase-limit.md))
+Date: 2026-12-26
 
 This document describes the intended UI/UX of Lily: what is implemented in the MVP (text chat,
 settings, voice controls, startup error screen, Journal window) and the target UX for later stages (integrations).
@@ -529,6 +529,14 @@ voice turn.". Fields:
 - **TTS voice**: free-text input `ttsVoice` (placeholder "Engine default", max 100 characters,
   validation "At most 100 characters"; hint "Free-text voice name for the TTS provider; leave
   empty to use the engine or profile default."). No voice list from the provider yet.
+- **Phrase length limit**: directly after the TTS voice field, a `Slider` `ttsPhraseLimitRunes`
+  (label "Phrase length limit", min 20, max 1000, step 10, default 120) with a live readout
+  `<N> characters`; hint "Soft limit: Lily waits until at least this many characters of a reply
+  are buffered, then speaks up to the next sentence boundary. Lower speaks sooner in shorter
+  phrases; higher gives longer phrases with more delay. Applies from the next reply." The hint is
+  linked with `aria-describedby`, and the shared `Slider` primitive forwards `aria-describedby` to
+  its Thumb. It auto-saves through the existing 300 ms debounce/batch (no Save button) and applies
+  from the next voice reply (an in-flight reply keeps its splitter) ([ADR-0018](../decisions/0018-tts-phrase-limit.md)).
 
 **Interaction** — description "Voice barge-in, noise suppression and the interruption decision
 model.". Fields:
@@ -923,7 +931,7 @@ From [frontend.md](../standards/frontend.md), [audio-pipeline.md](../architectur
   open; the monitor taps the active capture stream when the mic is on and otherwise opens its own
   capture stream on the selected input. Output volume (`Slider` 0–100%) calls
   `VoiceService.SetVolume` immediately for current playback and persists via the debounced save;
-  the free-text `ttsVoice` field stays on the Voice tab (Speech card).
+  the free-text `ttsVoice` field and the phrase length limit slider stay on the Voice tab (Speech card).
 - **Mic monitor errors**: the monitor start and `voice.micLevel {level, error?}` errors surface in
   the Audio card (`voiceStore.monitorError`) as an alert with "Retry"; a capture `Read` error on
   the live mic turns the mic off and reports `microphone is unavailable: <cause>` in
@@ -943,8 +951,8 @@ From [frontend.md](../standards/frontend.md), [audio-pipeline.md](../architectur
 - **Future**: wake-word, streaming STT, TTS voice picker when a provider exposes voices. No extra
   voice screens: controls live in chat and settings. (Streaming TTS and always-on linear echo
   cancellation are implemented in the backend with no off switch for AEC; the noise suppression
-  toggle and 0–40 dB level slider live in the Voice tab, device selection/meter/volume in the
-  Audio tab.)
+  toggle and 0–40 dB level slider and the phrase length limit slider live in the Voice tab, device
+  selection/meter/volume in the Audio tab.)
 
 ## 9. Future screens and extensions (planned, not implemented)
 
@@ -1016,15 +1024,17 @@ Journal log-viewer window (separate window, recording level + `Show` filter, key
 - **Settings cover the tabbed Model / Audio / Voice / Engine profiles layout** (§4): default LLM
   model (LLM profile, system prompt, sampling params, read-only context-window row, `maxTokens`
   limit), Audio (device selects, microphone level meter, output volume), Voice (STT/TTS selects,
-  free-text TTS voice, barge-in toggle, noise suppression toggle + 0–40 dB level slider, decision
-  model, advanced arbiter/retort prompts in a collapsed section; auto-save, no Save button) and
+  free-text TTS voice, phrase length limit slider 20–1000 step 10 default 120, barge-in toggle,
+  noise suppression toggle + 0–40 dB level slider, decision model, advanced arbiter/retort
+  prompts in a collapsed section; auto-save, no Save button) and
   Engine profiles (LLM/STT/TTS/decision CRUD, schema-driven params, write-only keys; profile
   deletion clears the derived keyring key; immediate save). No TTS voice list from the provider.
   There is no migration from the legacy `config.json` engine sections: profiles are
   created in the app (`profiles.json`); legacy keys are ignored. Settings/profile changes apply to
   the next message/turn (arbiter config to the next barge-in attempt); volume also applies
   immediately to playback, `bargeIn` to the next frame/speech decision, input device to the next
-  `EnableMic` and output device to the next playback stream.
+  `EnableMic`, output device to the next playback stream and the TTS phrase limit from the next
+  reply.
 - **Context-window limits (implemented)**: the "Context window" row is read-only and reflects the
   selected LLM profile's `context_window` param; "Not set — conversation history is not trimmed"
   appears for profiles saved without the param (the profile form prefills the schema default

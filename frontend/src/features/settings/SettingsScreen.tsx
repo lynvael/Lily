@@ -30,8 +30,12 @@ import type { Settings, UpdateDefaultModelArgs } from "../../lib/backend";
 import {
   DEFAULT_NOISE_SUPPRESSION,
   DEFAULT_NOISE_SUPPRESSION_DB,
+  DEFAULT_TTS_PHRASE_LIMIT_RUNES,
   MAX_ARBITER_PROMPT_LENGTH,
+  MAX_TTS_PHRASE_LIMIT_RUNES,
   MAX_TTS_VOICE_LENGTH,
+  MIN_TTS_PHRASE_LIMIT_RUNES,
+  TTS_PHRASE_LIMIT_STEP_RUNES,
 } from "../../lib/defaults";
 import { useProfilesStore } from "../../stores/profilesStore";
 import { useSettingsStore } from "../../stores/settingsStore";
@@ -123,6 +127,9 @@ export function SettingsScreen() {
   const updateNoiseSuppressionDb = useSettingsStore(
     (state) => state.updateNoiseSuppressionDb,
   );
+  const updateTTSPhraseLimitRunes = useSettingsStore(
+    (state) => state.updateTTSPhraseLimitRunes,
+  );
   const updatePlaybackVolume = useSettingsStore((state) => state.updatePlaybackVolume);
   const updateAudioInputDevice = useSettingsStore((state) => state.updateAudioInputDevice);
   const updateAudioOutputDevice = useSettingsStore((state) => state.updateAudioOutputDevice);
@@ -148,6 +155,9 @@ export function SettingsScreen() {
   const [noiseSuppression, setNoiseSuppression] = useState(DEFAULT_NOISE_SUPPRESSION);
   const [noiseSuppressionDb, setNoiseSuppressionDb] = useState(
     DEFAULT_NOISE_SUPPRESSION_DB,
+  );
+  const [ttsPhraseLimitRunes, setTtsPhraseLimitRunes] = useState(
+    DEFAULT_TTS_PHRASE_LIMIT_RUNES,
   );
   const [playbackVolume, setPlaybackVolume] = useState(1);
   const [audioInputDevice, setAudioInputDevice] = useState("");
@@ -230,6 +240,11 @@ export function SettingsScreen() {
     setNoiseSuppressionDb((current) =>
       !previous || current === previous.noiseSuppressionDb
         ? settings.noiseSuppressionDb
+        : current,
+    );
+    setTtsPhraseLimitRunes((current) =>
+      !previous || current === previous.ttsPhraseLimitRunes
+        ? settings.ttsPhraseLimitRunes
         : current,
     );
     setPlaybackVolume((current) =>
@@ -397,6 +412,12 @@ export function SettingsScreen() {
     const db = values[0] ?? 0;
     setNoiseSuppressionDb(db);
     updateNoiseSuppressionDb(db);
+  };
+
+  const onTtsPhraseLimitRunesChange = (values: number[]): void => {
+    const runes = values[0] ?? DEFAULT_TTS_PHRASE_LIMIT_RUNES;
+    setTtsPhraseLimitRunes(runes);
+    updateTTSPhraseLimitRunes(runes);
   };
 
   const onPlaybackVolumeChange = (values: number[]): void => {
@@ -740,6 +761,33 @@ export function SettingsScreen() {
                         or profile default.
                       </p>
                     )}
+                  </div>
+
+                  <div className="flex flex-col gap-2">
+                    <div className="flex items-center justify-between gap-4">
+                      <Label id="tts-phrase-limit-label" htmlFor="tts-phrase-limit">
+                        Phrase length limit
+                      </Label>
+                      <span className="text-sm text-muted-foreground tabular-nums">
+                        {ttsPhraseLimitRunes} characters
+                      </span>
+                    </div>
+                    <Slider
+                      id="tts-phrase-limit"
+                      aria-labelledby="tts-phrase-limit-label"
+                      aria-describedby="tts-phrase-limit-hint"
+                      min={MIN_TTS_PHRASE_LIMIT_RUNES}
+                      max={MAX_TTS_PHRASE_LIMIT_RUNES}
+                      step={TTS_PHRASE_LIMIT_STEP_RUNES}
+                      value={[ttsPhraseLimitRunes]}
+                      onValueChange={onTtsPhraseLimitRunesChange}
+                    />
+                    <p id="tts-phrase-limit-hint" className="text-xs text-muted-foreground">
+                      Soft limit: Lily waits until at least this many characters of a reply are
+                      buffered, then speaks up to the next sentence boundary. Lower speaks sooner
+                      in shorter phrases; higher gives longer phrases with more delay. Applies
+                      from the next reply.
+                    </p>
                   </div>
                 </CardContent>
               </Card>

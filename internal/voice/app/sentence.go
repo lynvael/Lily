@@ -3,7 +3,6 @@ package app
 import (
 	"fmt"
 	"strings"
-	"unicode"
 )
 
 // SentenceSplitterConfig configures phrase splitting for TTS.
@@ -13,7 +12,7 @@ type SentenceSplitterConfig struct {
 
 // DefaultSentenceSplitterConfig returns the default soft limit.
 func DefaultSentenceSplitterConfig() SentenceSplitterConfig {
-	return SentenceSplitterConfig{SoftLimitRunes: 40}
+	return SentenceSplitterConfig{SoftLimitRunes: 120}
 }
 
 // Validate checks the configured limit.
@@ -24,10 +23,11 @@ func (c SentenceSplitterConfig) Validate() error {
 	return nil
 }
 
-// SentenceSplitter accumulates streamed reply text and yields phrases at
-// sentence boundaries (., !, ?, …, newline) or at comma/space once a fragment
-// reaches the soft limit. Empty and whitespace-only fragments are never
-// returned.
+// SentenceSplitter accumulates streamed reply text and yields phrases only once
+// the buffered text reaches the soft limit: a phrase ends at the first sentence
+// boundary (., !, ?, …, newline) whose end position is at or beyond the limit.
+// Text below the limit stays buffered; Flush emits whatever remains. Empty and
+// whitespace-only fragments are never returned.
 type SentenceSplitter struct {
 	limit int
 	buf   []rune
@@ -50,41 +50,25 @@ func (s *SentenceSplitter) Write(delta string) []string {
 	return s.extract()
 }
 
-// Flush returns any remaining buffered text as a phrase and resets the buffer.
+// Flush returns all remaining buffered text as one phrase and resets the buffer.
 func (s *SentenceSplitter) Flush() []string {
-	out := s.extract()
 	rest := strings.TrimSpace(string(s.buf))
 	s.buf = s.buf[:0]
-	if rest != "" {
-		out = append(out, rest)
+	if rest == "" {
+		return nil
 	}
-	return out
+	return []string{rest}
 }
 
 func (s *SentenceSplitter) extract() []string {
 	var out []string
 	for len(s.buf) > 0 {
-		boundary := firstBoundary(s.buf)
-		if boundary >= 0 && (len(s.buf) < s.limit || boundary <= s.limit) {
-			end := boundary + 1
-			if s.buf[boundary] != '\n' {
-				for end < len(s.buf) && (isTerminator(s.buf[end]) || isClosingRune(s.buf[end])) {
-					end++
-				}
-			}
-			fragment := strings.TrimSpace(string(s.buf[:end]))
-			s.buf = cloneRunes(s.buf[end:])
-			if fragment != "" {
-				out = append(out, fragment)
-			}
-			continue
-		}
-		if len(s.buf) < s.limit {
+		end := phraseEnd(s.buf, s.limit)
+		if end < 0 {
 			break
 		}
-		cut := softCut(s.buf, s.limit)
-		fragment := strings.TrimSpace(string(s.buf[:cut]))
-		s.buf = cloneRunes(s.buf[cut:])
+		fragment := strings.TrimSpace(string(s.buf[:end]))
+		s.buf = cloneRunes(s.buf[end:])
 		if fragment != "" {
 			out = append(out, fragment)
 		}
@@ -92,25 +76,25 @@ func (s *SentenceSplitter) extract() []string {
 	return out
 }
 
-func firstBoundary(buf []rune) int {
-	for i, r := range buf {
-		if isTerminator(r) || r == '\n' {
-			return i
+// phraseEnd returns the end index of the first sentence boundary whose end
+// position reaches limit, or -1 when no boundary qualifies.
+func phraseEnd(buf []rune, limit int) int {
+	for i := 0; i < len(buf); i++ {
+		r := buf[i]
+		if r != '\n' && !isTerminator(r) {
+			continue
+		}
+		end := i + 1
+		if r != '\n' {
+			for end < len(buf) && (isTerminator(buf[end]) || isClosingRune(buf[end])) {
+				end++
+			}
+		}
+		if end >= limit {
+			return end
 		}
 	}
 	return -1
-}
-
-func softCut(buf []rune, limit int) int {
-	if limit > len(buf) {
-		limit = len(buf)
-	}
-	for i := limit - 1; i > 0; i-- {
-		if buf[i] == ',' || unicode.IsSpace(buf[i]) {
-			return i + 1
-		}
-	}
-	return limit
 }
 
 func cloneRunes(src []rune) []rune {

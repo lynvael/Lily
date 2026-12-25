@@ -39,6 +39,7 @@ func TestNewSettingsDefaults(t *testing.T) {
 	require.False(t, s.BargeIn())
 	require.True(t, s.NoiseSuppression())
 	require.Equal(t, 15, s.NoiseSuppressionDb())
+	require.Equal(t, 120, s.TTSPhraseLimitRunes())
 	require.Empty(t, s.AudioInputDevice())
 	require.Empty(t, s.AudioOutputDevice())
 	require.True(t, s.UpdatedAt().Equal(testNow))
@@ -386,6 +387,46 @@ func TestSettingsUpdateNoiseSuppressionDb(t *testing.T) {
 	}
 }
 
+func TestSettingsUpdateTTSPhraseLimitRunes(t *testing.T) {
+	later := testNow.Add(time.Hour)
+	tests := []struct {
+		name    string
+		runes   int
+		wantErr error
+	}{
+		{name: "minimum", runes: 20},
+		{name: "default value", runes: 120},
+		{name: "maximum", runes: 1000},
+		{name: "below minimum rejected", runes: 19, wantErr: settingsdomain.ErrInvalidTTSPhraseLimitRunes},
+		{name: "above maximum rejected", runes: 1001, wantErr: settingsdomain.ErrInvalidTTSPhraseLimitRunes},
+		{name: "zero rejected", runes: 0, wantErr: settingsdomain.ErrInvalidTTSPhraseLimitRunes},
+		{name: "negative rejected", runes: -1, wantErr: settingsdomain.ErrInvalidTTSPhraseLimitRunes},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := settingsdomain.NewSettings(testNow)
+			err := s.UpdateTTSPhraseLimitRunes(tc.runes, later)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				require.Equal(t, 120, s.TTSPhraseLimitRunes())
+				require.True(t, s.UpdatedAt().Equal(testNow))
+				require.Empty(t, s.PullEvents())
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.runes, s.TTSPhraseLimitRunes())
+			require.True(t, s.UpdatedAt().Equal(later))
+
+			events := s.PullEvents()
+			require.Len(t, events, 1)
+			updated, ok := events[0].(settingsdomain.SettingsUpdated)
+			require.True(t, ok)
+			require.Equal(t, settingsdomain.FieldTTSPhraseLimitRunes, updated.Field)
+			require.True(t, updated.OccurredAt.Equal(later))
+		})
+	}
+}
+
 func TestSettingsSelectAudioDevices(t *testing.T) {
 	later := testNow.Add(time.Hour)
 	tests := []struct {
@@ -489,6 +530,11 @@ func TestRestoreSettings(t *testing.T) {
 	zeroDb := 0
 	belowDb := -1
 	aboveDb := 41
+	minLimit := 20
+	maxLimit := 1000
+	belowLimit := 19
+	zeroLimit := 0
+	aboveLimit := 1001
 	tests := []struct {
 		name             string
 		profile          convdomain.ModelProfile
@@ -500,6 +546,7 @@ func TestRestoreSettings(t *testing.T) {
 		bargeIn          bool
 		noise            *bool
 		noiseDb          *int
+		phraseLimit      *int
 		inputDevice      string
 		outputDevice     string
 		wantArbiter      engines.ProfileID
@@ -642,6 +689,41 @@ func TestRestoreSettings(t *testing.T) {
 			wantErr: settingsdomain.ErrInvalidNoiseSuppressionDb,
 		},
 		{
+			name:        "tts phrase limit minimum restored",
+			profile:     validProfile(),
+			volume:      1,
+			phraseLimit: &minLimit,
+			wantProfile: validProfile(),
+		},
+		{
+			name:        "tts phrase limit maximum restored",
+			profile:     validProfile(),
+			volume:      1,
+			phraseLimit: &maxLimit,
+			wantProfile: validProfile(),
+		},
+		{
+			name:        "tts phrase limit below range rejected",
+			profile:     validProfile(),
+			volume:      1,
+			phraseLimit: &belowLimit,
+			wantErr:     settingsdomain.ErrInvalidTTSPhraseLimitRunes,
+		},
+		{
+			name:        "tts phrase limit above range rejected",
+			profile:     validProfile(),
+			volume:      1,
+			phraseLimit: &aboveLimit,
+			wantErr:     settingsdomain.ErrInvalidTTSPhraseLimitRunes,
+		},
+		{
+			name:        "tts phrase limit zero rejected",
+			profile:     validProfile(),
+			volume:      1,
+			phraseLimit: &zeroLimit,
+			wantErr:     settingsdomain.ErrInvalidTTSPhraseLimitRunes,
+		},
+		{
 			name:         "audio devices trimmed restored",
 			profile:      validProfile(),
 			volume:       1,
@@ -674,6 +756,10 @@ func TestRestoreSettings(t *testing.T) {
 			if tc.noiseDb != nil {
 				noiseSuppressionDb = *tc.noiseDb
 			}
+			phraseLimit := 120
+			if tc.phraseLimit != nil {
+				phraseLimit = *tc.phraseLimit
+			}
 			s, err := settingsdomain.RestoreSettings(
 				tc.profile,
 				"stt-1",
@@ -686,6 +772,7 @@ func TestRestoreSettings(t *testing.T) {
 				tc.bargeIn,
 				noiseSuppression,
 				noiseSuppressionDb,
+				phraseLimit,
 				tc.inputDevice,
 				tc.outputDevice,
 				testNow,
@@ -706,6 +793,7 @@ func TestRestoreSettings(t *testing.T) {
 			require.Equal(t, tc.bargeIn, s.BargeIn())
 			require.Equal(t, noiseSuppression, s.NoiseSuppression())
 			require.Equal(t, noiseSuppressionDb, s.NoiseSuppressionDb())
+			require.Equal(t, phraseLimit, s.TTSPhraseLimitRunes())
 			require.Equal(t, strings.TrimSpace(tc.inputDevice), s.AudioInputDevice())
 			require.Equal(t, strings.TrimSpace(tc.outputDevice), s.AudioOutputDevice())
 			require.True(t, s.UpdatedAt().Equal(testNow))

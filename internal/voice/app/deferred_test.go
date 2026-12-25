@@ -217,7 +217,7 @@ func runDeferredFailureCase(
 	}
 	env.dialogue.addReply("After.")
 
-	env.start(WithArbiter(env.arbiter))
+	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
@@ -347,7 +347,7 @@ func TestBargeInInRetortGapIsIgnored(t *testing.T) {
 		},
 	}
 
-	env.start(WithArbiter(env.arbiter))
+	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
@@ -546,7 +546,7 @@ func TestEnableMicDuringThinkingAndSpeaking(t *testing.T) {
 		env.prefs.setBargeIn(true)
 		env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "interrupt").fn)
 		release := make(chan struct{})
-		env.start()
+		env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 		startSpeakingTurn(t, env, release, "First.")
 		env.dialogue.addReply("Second.")
 
@@ -594,7 +594,7 @@ func TestConversationSwitchDuringBargeInArbitrating(t *testing.T) {
 		return ports.ArbiterResult{Decision: ports.ArbiterContinue}, nil
 	})
 	release := make(chan struct{})
-	env.start(WithArbiter(env.arbiter))
+	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	startSpeakingTurn(t, env, release, "First.")
 	env.dialogue.addReply("Second.")
 
@@ -656,7 +656,7 @@ func TestDisableMicDuringRetortPlayback(t *testing.T) {
 	releaseOld := make(chan struct{})
 	env.dialogue.addBlockingReply(releaseOld, "Long answer.")
 	env.dialogue.addReply("Retort reply.")
-	env.start(WithArbiter(env.arbiter))
+	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
@@ -708,7 +708,7 @@ func TestRetortBatchSendFailure(t *testing.T) {
 			return env.dialogue.SendMessages(ctx, conversationID, texts, directive)
 		},
 	}
-	env.start(WithArbiter(env.arbiter))
+	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
@@ -800,7 +800,7 @@ func TestPlaybackFailureDuringBargeInDoesNotReopenPlayback(t *testing.T) {
 	})
 	controlled := env.addControlledReply()
 	env.dialogue.addReply("After.")
-	env.start(WithArbiter(env.arbiter))
+	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)

@@ -58,7 +58,11 @@ import type {
   VoiceStatus,
   VoiceTranscriptEvent,
 } from "./backend";
-import { DEFAULT_NOISE_SUPPRESSION, DEFAULT_NOISE_SUPPRESSION_DB } from "./defaults";
+import {
+  DEFAULT_NOISE_SUPPRESSION,
+  DEFAULT_NOISE_SUPPRESSION_DB,
+  DEFAULT_TTS_PHRASE_LIMIT_RUNES,
+} from "./defaults";
 
 interface ChatServiceModule {
   ListConversations(): Promise<ConversationSummary[]>;
@@ -82,6 +86,7 @@ interface SettingsServiceModule {
   UpdateBargeIn(enabled: boolean): Promise<void>;
   UpdateNoiseSuppression(enabled: boolean): Promise<void>;
   UpdateNoiseSuppressionDb(db: number): Promise<void>;
+  UpdateTTSPhraseLimitRunes(runes: number): Promise<void>;
   SelectAudioInputDevice(id: string): Promise<void>;
   SelectAudioOutputDevice(id: string): Promise<void>;
 }
@@ -385,6 +390,10 @@ function normalizeSettings(raw: Settings): Settings {
       typeof partial.noiseSuppressionDb === "number"
         ? partial.noiseSuppressionDb
         : DEFAULT_NOISE_SUPPRESSION_DB,
+    ttsPhraseLimitRunes:
+      typeof partial.ttsPhraseLimitRunes === "number"
+        ? partial.ttsPhraseLimitRunes
+        : DEFAULT_TTS_PHRASE_LIMIT_RUNES,
     audioInputDevice: partial.audioInputDevice ?? "",
     audioOutputDevice: partial.audioOutputDevice ?? "",
   };
@@ -885,6 +894,10 @@ export function createWailsBackend(): Backend {
 
     async updateNoiseSuppressionDb(db) {
       await settingsCall("UpdateNoiseSuppressionDb", db);
+    },
+
+    async updateTTSPhraseLimitRunes(runes) {
+      await settingsCall("UpdateTTSPhraseLimitRunes", runes);
     },
 
     async selectAudioInputDevice(id) {

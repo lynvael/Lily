@@ -48,6 +48,7 @@ func sampleSettings(t *testing.T, now time.Time) settingsdomain.Settings {
 		true,
 		true,
 		25,
+		300,
 		"  mic-1  ",
 		"spk-2",
 		now,
@@ -68,6 +69,7 @@ func TestStoreLoadMissingFile(t *testing.T) {
 	require.False(t, settings.BargeIn())
 	require.True(t, settings.NoiseSuppression())
 	require.Equal(t, 15, settings.NoiseSuppressionDb())
+	require.Equal(t, 120, settings.TTSPhraseLimitRunes())
 
 	_, err = os.Stat(path)
 	require.True(t, os.IsNotExist(err))
@@ -98,6 +100,7 @@ func TestStoreSaveLoadRoundTrip(t *testing.T) {
 	require.True(t, loaded.BargeIn())
 	require.True(t, loaded.NoiseSuppression())
 	require.Equal(t, 25, loaded.NoiseSuppressionDb())
+	require.Equal(t, 300, loaded.TTSPhraseLimitRunes())
 	require.Equal(t, "mic-1", loaded.AudioInputDevice())
 	require.Equal(t, "spk-2", loaded.AudioOutputDevice())
 	require.True(t, loaded.UpdatedAt().Equal(now))
@@ -123,6 +126,7 @@ func TestStoreSaveWritesVoiceFields(t *testing.T) {
 		true,
 		false,
 		0,
+		40,
 		"",
 		"",
 		now,
@@ -140,6 +144,7 @@ func TestStoreSaveWritesVoiceFields(t *testing.T) {
 		"bargeIn",
 		"noiseSuppression",
 		"noiseSuppressionDb",
+		"ttsPhraseLimitRunes",
 		"arbiterProfileId",
 		"arbiterSystemPrompt",
 		"arbiterRetortPrompt",
@@ -151,6 +156,7 @@ func TestStoreSaveWritesVoiceFields(t *testing.T) {
 	}
 	require.Equal(t, "false", string(raw["noiseSuppression"]))
 	require.Equal(t, "0", string(raw["noiseSuppressionDb"]))
+	require.Equal(t, "40", string(raw["ttsPhraseLimitRunes"]))
 }
 
 func TestStoreLoadLegacyFileDefaults(t *testing.T) {
@@ -185,8 +191,30 @@ func TestStoreLoadLegacyFileDefaults(t *testing.T) {
 	require.False(t, loaded.BargeIn())
 	require.True(t, loaded.NoiseSuppression())
 	require.Equal(t, 15, loaded.NoiseSuppressionDb())
+	require.Equal(t, 120, loaded.TTSPhraseLimitRunes())
 	require.Empty(t, loaded.AudioInputDevice())
 	require.Empty(t, loaded.AudioOutputDevice())
+}
+
+func TestStoreLoadExplicitTTSPhraseLimitKept(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want int
+	}{
+		{name: "minimum", raw: `{"ttsPhraseLimitRunes":20}`, want: 20},
+		{name: "maximum", raw: `{"ttsPhraseLimitRunes":1000}`, want: 1000},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store, path := testStore(t)
+			require.NoError(t, os.WriteFile(path, []byte(tc.raw), 0o600))
+
+			loaded, err := store.Load(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, tc.want, loaded.TTSPhraseLimitRunes())
+		})
+	}
 }
 
 func TestStoreLoadLegacyFileZeroVolumeKept(t *testing.T) {
@@ -259,6 +287,7 @@ func TestStoreSaveOverwrites(t *testing.T) {
 		false,
 		true,
 		15,
+		120,
 		"",
 		"",
 		now.Add(time.Hour),
@@ -278,6 +307,7 @@ func TestStoreSaveOverwrites(t *testing.T) {
 	require.False(t, loaded.BargeIn())
 	require.True(t, loaded.NoiseSuppression())
 	require.Equal(t, 15, loaded.NoiseSuppressionDb())
+	require.Equal(t, 120, loaded.TTSPhraseLimitRunes())
 }
 
 func TestStoreLoadInvalidJSON(t *testing.T) {
@@ -343,6 +373,21 @@ func TestStoreLoadInvalidVoiceFields(t *testing.T) {
 			name:    "noise suppression db above range",
 			payload: map[string]any{"noiseSuppressionDb": 41},
 			wantErr: settingsdomain.ErrInvalidNoiseSuppressionDb,
+		},
+		{
+			name:    "tts phrase limit below range",
+			payload: map[string]any{"ttsPhraseLimitRunes": 19},
+			wantErr: settingsdomain.ErrInvalidTTSPhraseLimitRunes,
+		},
+		{
+			name:    "tts phrase limit above range",
+			payload: map[string]any{"ttsPhraseLimitRunes": 1001},
+			wantErr: settingsdomain.ErrInvalidTTSPhraseLimitRunes,
+		},
+		{
+			name:    "tts phrase limit zero",
+			payload: map[string]any{"ttsPhraseLimitRunes": 0},
+			wantErr: settingsdomain.ErrInvalidTTSPhraseLimitRunes,
 		},
 	}
 	for _, tc := range tests {

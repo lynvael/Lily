@@ -118,12 +118,14 @@ type AudioDeviceLister interface {
 }
 
 // AudioPreferences exposes the voice-related settings without importing
-// settings: barge-in toggle, startup playback volume, TTS voice, the selected
-// input/output devices and the arbiter snapshot read at barge-in start.
+// settings: barge-in toggle, startup playback volume, TTS voice, the TTS
+// phrase split limit read per reply, the selected input/output devices and the
+// arbiter snapshot read at barge-in start.
 type AudioPreferences interface {
 	BargeInEnabled(ctx context.Context) (bool, error)
 	PlaybackVolume(ctx context.Context) (float64, error)
 	TTSVoice(ctx context.Context) (string, error)
+	TTSPhraseLimitRunes(ctx context.Context) (int, error)
 	ArbiterConfig(ctx context.Context) (ArbiterConfig, error)
 	NoiseSuppression(ctx context.Context) (NoiseSuppression, error)
 	AudioInputDevice(ctx context.Context) (string, error)

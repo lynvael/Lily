@@ -24,6 +24,7 @@ type SettingsBackend interface {
 	UpdateBargeIn(ctx context.Context, enabled bool) error
 	UpdateNoiseSuppression(ctx context.Context, enabled bool) error
 	UpdateNoiseSuppressionDb(ctx context.Context, db int) error
+	UpdateTTSPhraseLimitRunes(ctx context.Context, runes int) error
 	UpdateAudioInputDevice(ctx context.Context, id string) error
 	UpdateAudioOutputDevice(ctx context.Context, id string) error
 }
@@ -82,6 +83,7 @@ func (s *SettingsService) GetSettings() (Settings, error) {
 		BargeIn:                    current.BargeIn(),
 		NoiseSuppression:           current.NoiseSuppression(),
 		NoiseSuppressionDb:         current.NoiseSuppressionDb(),
+		TTSPhraseLimitRunes:        current.TTSPhraseLimitRunes(),
 		AudioInputDevice:           current.AudioInputDevice(),
 		AudioOutputDevice:          current.AudioOutputDevice(),
 	}, nil
@@ -174,6 +176,13 @@ func (s *SettingsService) UpdateNoiseSuppression(enabled bool) error {
 func (s *SettingsService) UpdateNoiseSuppressionDb(db int) error {
 	if err := s.settings.UpdateNoiseSuppressionDb(context.Background(), db); err != nil {
 		return fmt.Errorf("ui: update noise suppression db: %w", err)
+	}
+	return nil
+}
+
+func (s *SettingsService) UpdateTTSPhraseLimitRunes(runes int) error {
+	if err := s.settings.UpdateTTSPhraseLimitRunes(context.Background(), runes); err != nil {
+		return fmt.Errorf("ui: update tts phrase limit runes: %w", err)
 	}
 	return nil
 }

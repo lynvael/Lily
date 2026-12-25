@@ -433,6 +433,7 @@ type fakeSettingsBackend struct {
 	bargeIns            []bool
 	noiseSuppressions   []bool
 	noiseSuppressionDbs []int
+	ttsPhraseLimits     []int
 	audioInputs         []string
 	audioOutputs        []string
 	err                 error
@@ -534,6 +535,14 @@ func (f *fakeSettingsBackend) UpdateNoiseSuppressionDb(_ context.Context, db int
 	return nil
 }
 
+func (f *fakeSettingsBackend) UpdateTTSPhraseLimitRunes(_ context.Context, runes int) error {
+	if f.updateErr != nil {
+		return f.updateErr
+	}
+	f.ttsPhraseLimits = append(f.ttsPhraseLimits, runes)
+	return nil
+}
+
 func (f *fakeSettingsBackend) UpdateAudioInputDevice(_ context.Context, id string) error {
 	if f.updateErr != nil {
 		return f.updateErr
@@ -568,6 +577,7 @@ func TestSettingsServiceGetSettings(t *testing.T) {
 		true,
 		false,
 		25,
+		300,
 		"mic-1",
 		"spk-2",
 		now,
@@ -597,6 +607,7 @@ func TestSettingsServiceGetSettings(t *testing.T) {
 	require.True(t, settings.BargeIn)
 	require.False(t, settings.NoiseSuppression)
 	require.Equal(t, 25, settings.NoiseSuppressionDb)
+	require.Equal(t, 300, settings.TTSPhraseLimitRunes)
 	require.Equal(t, "mic-1", settings.AudioInputDevice)
 	require.Equal(t, "spk-2", settings.AudioOutputDevice)
 
@@ -616,6 +627,7 @@ func TestSettingsServiceGetSettings(t *testing.T) {
 		"bargeIn":true,
 		"noiseSuppression":false,
 		"noiseSuppressionDb":25,
+		"ttsPhraseLimitRunes":300,
 		"audioInputDevice":"mic-1",
 		"audioOutputDevice":"spk-2"
 	}`, string(payload))
@@ -633,6 +645,7 @@ func TestSettingsServiceGetSettingsDefaults(t *testing.T) {
 	require.False(t, settings.BargeIn)
 	require.True(t, settings.NoiseSuppression)
 	require.Equal(t, 15, settings.NoiseSuppressionDb)
+	require.Equal(t, 120, settings.TTSPhraseLimitRunes)
 	require.Empty(t, settings.AudioInputDevice)
 	require.Empty(t, settings.AudioOutputDevice)
 	require.Empty(t, settings.ArbiterProfileID)
@@ -660,6 +673,7 @@ func TestSettingsServiceGetSettingsDefaults(t *testing.T) {
 		"bargeIn":false,
 		"noiseSuppression":true,
 		"noiseSuppressionDb":15,
+		"ttsPhraseLimitRunes":120,
 		"audioInputDevice":"",
 		"audioOutputDevice":""
 	}`, string(payload))
@@ -719,6 +733,13 @@ func TestSettingsServiceUpdateVoiceSettings(t *testing.T) {
 			},
 		},
 		{
+			name: "tts phrase limit runes",
+			call: func(svc *ui.SettingsService) error { return svc.UpdateTTSPhraseLimitRunes(40) },
+			check: func(t *testing.T, backend *fakeSettingsBackend) {
+				require.Equal(t, []int{40}, backend.ttsPhraseLimits)
+			},
+		},
+		{
 			name: "audio input device",
 			call: func(svc *ui.SettingsService) error { return svc.SelectAudioInputDevice("mic-1") },
 			check: func(t *testing.T, backend *fakeSettingsBackend) {
@@ -761,6 +782,12 @@ func TestSettingsServiceUpdateVoiceSettings(t *testing.T) {
 			updateErr: boom,
 			call:      func(svc *ui.SettingsService) error { return svc.UpdateNoiseSuppressionDb(30) },
 			wantErr:   "ui: update noise suppression db: save failed",
+		},
+		{
+			name:      "tts phrase limit runes error",
+			updateErr: boom,
+			call:      func(svc *ui.SettingsService) error { return svc.UpdateTTSPhraseLimitRunes(40) },
+			wantErr:   "ui: update tts phrase limit runes: save failed",
 		},
 		{
 			name:      "audio input device error",

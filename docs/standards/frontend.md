@@ -1,7 +1,7 @@
 # Frontend
 
-Status: up to date (agreed 2026-12-23; updated 2026-12-24 for streaming TTS notes, capabilities/keyring DTOs, profile form robustness, removed legacy interruption fields, user-facing noise suppression toggle/dB level controls, the tabbed Settings screen, LLM context-window row/validation, audio device selects + microphone level meter + output volume, sound tags hidden in the chat display only, the dialogue-statistics UI — per-message stats, context-occupancy ring, right statistics panel — and the stats-panel UI revamp: shadcn Charts + Recharts (`^3.11.3`, lazy-loaded `StatsPanel` chunk) and a resizable session-only panel width; updated 2026-12-25 for the Journal window — second Vite entry, polling client, mock flags, entry points, bounds/theme sync)
-Date: 2026-12-25
+Status: up to date (agreed 2026-12-23; updated 2026-12-24 for streaming TTS notes, capabilities/keyring DTOs, profile form robustness, removed legacy interruption fields, user-facing noise suppression toggle/dB level controls, the tabbed Settings screen, LLM context-window row/validation, audio device selects + microphone level meter + output volume, sound tags hidden in the chat display only, the dialogue-statistics UI — per-message stats, context-occupancy ring, right statistics panel — and the stats-panel UI revamp: shadcn Charts + Recharts (`^3.11.3`, lazy-loaded `StatsPanel` chunk) and a resizable session-only panel width; updated 2026-12-25 for the Journal window — second Vite entry, polling client, mock flags, entry points, bounds/theme sync; updated 2026-12-26 for the Settings → Voice phrase length limit slider and `ttsPhraseLimitRunes`, [ADR-0018](../decisions/0018-tts-phrase-limit.md))
+Date: 2026-12-26
 
 Owner decision: **TypeScript + React**; state — **Zustand**, components — **shadcn/ui**,
 styles — **Tailwind CSS**. The frontend is presentation and local UI state; business logic, data
@@ -70,7 +70,7 @@ frontend/
 │   │   ├── chat/             # chat: messages (soundTags.ts hides known TTS tags in assistant bubbles; MessageStats.tsx; ContextIndicator.tsx; StatsPanel.tsx + StatsPanelFallback.tsx + useStatsPanelLayout.ts + stats components; statsFormat.ts, statsSeries.ts, statsTheme.ts), input, cancelling generation
 │   │   ├── journal/          # Journal window: JournalApp/View/Header/Controls/List/Detail/Footer/Unavailable; journalParse.ts, journalFormat.ts, journalRows.ts, journalVirtual.ts, journalStream.ts, journalBounds.ts, journalCopy.ts; useJournalStream.ts, useVirtualWindow.ts, useJournalWindowBounds.ts, openJournalWindow.ts
 │   │   ├── voice/            # voice: microphone button, state indicator
-│   │   ├── settings/         # model profile + context-window row, sampling, prompt, AudioSettingsSection (devices, mic meter, output volume), voice controls (barge-in, noise suppression toggle + dB slider, arbiter prompts Collapsible) in a tabbed SettingsScreen
+│   │   ├── settings/         # model profile + context-window row, sampling, prompt, AudioSettingsSection (devices, mic meter, output volume), voice controls (barge-in, noise suppression toggle + dB slider, phrase length limit slider, arbiter prompts Collapsible) in a tabbed SettingsScreen
 │   │   └── integrations/     # planned: Discord connection/bindings/status (OpenCode is a separate future window)
 │   ├── stores/               # Zustand: chatStore, voiceStore, settingsStore, profilesStore, uiStore (screen/theme + session-only stats panel state and width), integrationStore (planned)
 │   ├── lib/
@@ -157,7 +157,7 @@ Bound services in `internal/ui` (a thin presentation adapter — [project-struct
 |---|---|
 | `ChatService` | sending a message, streamed reply, cancelling generation, conversation history; events `reply.*` (terminal payloads carry optional `stats`) and `conversation.created` (app tools); `Message.stats` (incl. `costMicros`/`costBreakdown` from the ledger) and `Conversation.context` |
 | `UsageService` | dialogue usage summary `GetDialogueUsage(conversationId)` → `DialogueUsage{overall, profiles}` (Overall + per-profile aggregates for the right statistics panel) |
-| `SettingsService` | default LLM model profile (system prompt, sampling), STT/TTS/arbiter profile selects (`sttProfile`/`ttsProfile`/`arbiterProfileId`), arbiter prompts (custom + read-only built-in previews), audio input/output device IDs (`audioInputDevice`/`audioOutputDevice`, empty = system default), playback volume, TTS voice, voice barge-in toggle, noise suppression toggle + 0–40 dB level slider; auto-save debounce (no Save button) |
+| `SettingsService` | default LLM model profile (system prompt, sampling), STT/TTS/arbiter profile selects (`sttProfile`/`ttsProfile`/`arbiterProfileId`), arbiter prompts (custom + read-only built-in previews), audio input/output device IDs (`audioInputDevice`/`audioOutputDevice`, empty = system default), playback volume, TTS voice, voice barge-in toggle, noise suppression toggle + 0–40 dB level slider, phrase length limit slider (`ttsPhraseLimitRunes`, 20–1000, step 10, default 120); auto-save debounce (no Save button) |
 | `ProfilesService` | engine profile catalog (LLM/STT/TTS/decision) CRUD, schema-driven parameter forms (incl. optional USD price params), read-only derived key name (`LILY_<TYPE>_<ID>`), write-only secret status/set/clear per profile, engine capabilities DTO (incl. sound tags) and snapshot keyring availability; profile deletion clears the derived keyring entry |
 | `VoiceService` | microphone on/off (transcription-only semantics), voice session state, barge-in decisions, volume, audio device listing (`GetAudioDevices`), microphone level monitor (`StartMicMonitor`/`StopMicMonitor`, ephemeral `voice.micLevel`) |
 | `JournalService` | separate Journal window: `OpenJournal(bounds?)` (idempotent, restores+focuses), `GetJournalInfo` (paths, size/cap, backup availability, recording level, editable/locked reason, live flags), `ReadJournalTail`/`ReadJournalSince` (raw lines + generation/offset/rotated/truncated), `SetRecordingLevel(level)` (persist + live apply, env lock error), `OpenJournalLocation(source)` (reveal in Explorer); no Wails events — the window polls |
@@ -233,9 +233,11 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
   (read-only built-in), `arbiterRetortPrompt`, `arbiterRetortDefaultPrompt` (read-only built-in),
   `playbackVolume` (0..1), `ttsVoice` (free text), `bargeIn` (bool, default false),
   `noiseSuppression` (bool, default true), `noiseSuppressionDb` (integer 0..40 dB, default 15),
+  `ttsPhraseLimitRunes` (integer 20..1000 runes, default 120),
   `audioInputDevice` and `audioOutputDevice` (opaque device IDs, `""` = system default).
   `wailsBackend.normalizeSettings` fills missing `noiseSuppression`/`noiseSuppressionDb` from
-  older generated bindings with `true`/15 and missing `audioInputDevice`/`audioOutputDevice` with
+  older generated bindings with `true`/15, missing `ttsPhraseLimitRunes` with 120 and missing
+  `audioInputDevice`/`audioOutputDevice` with
   `""`. There are no
   profile lists in the DTO anymore: profile options and schemas come from
   `ProfilesService.GetProfiles()`. `UpdateDefaultModel(args)` returns `void` (`Promise<void>`) —
@@ -248,7 +250,8 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
   `SelectArbiterProfile(id)` (decision profiles only), `UpdateArbiterSystemPrompt(prompt)`,
   `UpdateArbiterRetortPrompt(prompt)` (trimmed, ≤8000 runes, empty = built-in), `UpdatePlaybackVolume(v)`,
   `UpdateTTSVoice(voice)`, `UpdateBargeIn(enabled)`, `UpdateNoiseSuppression(enabled)`,
-  `UpdateNoiseSuppressionDb(db)`, `SelectAudioInputDevice(id)`, `SelectAudioOutputDevice(id)` —
+  `UpdateNoiseSuppressionDb(db)`, `UpdateTTSPhraseLimitRunes(runes)`, `SelectAudioInputDevice(id)`,
+  `SelectAudioOutputDevice(id)` —
   all return `void` (`Promise<void>`). Backend
   methods are immediate (no server-side debounce). The frontend debounces **all** settings changes
   by 300 ms after the last edit (no Save button; Saving…/Saved statuses and a Retry button on error
@@ -264,8 +267,9 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
   `validateParamsDraft(draft, contextWindow)` adds the rule `maxTokens <= floor(contextWindow/4)`
   using `DEFAULT_MAX_TOKENS = 2048` when the Max tokens field is empty; the message is
   `At most N (a quarter of the W-token context window)` and blocks saving. Voice tab: Speech card
-  (STT/TTS selects with "None (not selected)" and empty-profile link hints, free-text TTS voice)
-  and Interaction card (barge-in, noise suppression + dB slider, decision model select,
+  (STT/TTS selects with "None (not selected)" and empty-profile link hints, free-text TTS voice,
+  phrase length limit slider `ttsPhraseLimitRunes`) and Interaction card (barge-in, noise
+  suppression + dB slider, decision model select,
   `Collapsible` "Decision and retort prompts (advanced)" — collapsed by default with both built-in
   prompts read-only, custom textareas and Reset to default). Audio tab:
   `AudioSettingsSection` (see "Voice UX" below).
@@ -273,7 +277,17 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
   `VoiceService.SetVolume` while `playbackVolume` is persisted through the debounced settings
   update. `ttsVoice` is a free-text field (empty = engine/profile default; max 100 characters);
   there is no voice list from the provider in the MVP — a picker replaces it when a provider
-  exposes a voice endpoint. `bargeIn` is a "Voice barge-in (hands-free)" toggle (default off
+  exposes a voice endpoint. The Speech card also has the phrase length limit `Slider`
+  (`ttsPhraseLimitRunes`: min `MIN_TTS_PHRASE_LIMIT_RUNES` 20, max `MAX_TTS_PHRASE_LIMIT_RUNES`
+  1000, step `TTS_PHRASE_LIMIT_STEP_RUNES` 10, default `DEFAULT_TTS_PHRASE_LIMIT_RUNES` 120, label
+  "Phrase length limit", live readout `<N> characters`, hint "Soft limit: Lily waits until at
+  least this many characters of a reply are buffered, then speaks up to the next sentence
+  boundary. Lower speaks sooner in shorter phrases; higher gives longer phrases with more delay.
+  Applies from the next reply."); the hint is linked via `aria-describedby` and the shared
+  `Slider` primitive forwards `aria-describedby` to its Thumb; changes auto-save with the same
+  300 ms debounce and apply from the next voice reply (an in-flight reply keeps its splitter);
+  the mock validates an integer 20..1000 ("Phrase length limit must be an integer between 20 and
+  1000 characters") and `normalizeSettings` defaults a missing value to 120. `bargeIn` is a "Voice barge-in (hands-free)" toggle (default off
   until the manual hardware smoke gate; off = half-duplex fallback): hint "Lets you interrupt Lily
   while she is speaking — works with speakers or headphones. Lily cancels her own voice from the
   microphone; turn off for half-duplex if she still interrupts herself. A headset's hardware mute
@@ -458,6 +472,11 @@ AEC preprocessor). Implemented in `features/voice` (`MicButton`, `VoiceIndicator
 - TTS voice: `ttsVoice` is a free-text field in settings in the MVP (empty = engine/profile
   default; max 100 characters, placeholder "Engine default"); there is no voice list from the
   provider yet — a select replaces it when the provider exposes voices.
+- TTS phrase length limit: `ttsPhraseLimitRunes` (`Slider` in the Voice tab Speech card, 20–1000
+  runes, step 10, default 120, readout `<N> characters`, hint describing the soft limit and
+  next-reply application; `aria-describedby` forwarded to the Thumb). It auto-saves through the
+  300 ms debounce; the backend reads it once per reply, so a change applies from the next reply
+  ([ADR-0018](../decisions/0018-tts-phrase-limit.md)).
 - The UI does not block the stream: deltas render incrementally, voice status is a separate
   indicator, the chat stays scrollable.
 - Errors (no active STT/TTS profile, provider failure, empty LLM reply, TTS/synthesis failure,
@@ -492,8 +511,9 @@ STT is future (separate port interface; the current STT pipeline is one request 
 Streaming TTS is implemented on the Go side (`StreamingSynthesizer`/`AudioClipStream`; no new UI
 state — the existing `speaking` indicator covers it); linear echo cancellation is always on with the
 microphone on the Go side (no off switch; `bargeIn` remains the barge-in toggle) and the preprocessor
-noise suppression toggle + 0–40 dB level slider live in Settings → Voice (Voice tab);
-microphone/speaker selection, the microphone level meter and output volume live in Settings → Audio.
+noise suppression toggle + 0–40 dB level slider and the phrase length limit slider live in
+Settings → Voice (Voice tab); microphone/speaker selection, the microphone level meter and output
+volume live in Settings → Audio.
 
 ## Tests and checks
 

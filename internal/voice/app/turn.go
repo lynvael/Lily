@@ -359,6 +359,27 @@ func (s *Service) sendVoiceTurn(texts []string, directive string) {
 	}()
 }
 
+// sentenceSplitterConfig resolves the splitter config for one reply: a static
+// override wins, otherwise the live preference is read with fallback to default.
+func (s *Service) sentenceSplitterConfig() SentenceSplitterConfig {
+	if s.cfg.haveSplitCfg {
+		return s.cfg.splitCfg
+	}
+	readCtx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
+	limit, err := s.deps.Preferences.TTSPhraseLimitRunes(readCtx)
+	cancel()
+	switch {
+	case err != nil:
+		s.logger.Warn("voice: read tts phrase limit preference, using default", "error", err)
+		return DefaultSentenceSplitterConfig()
+	case limit <= 0:
+		s.logger.Warn("voice: tts phrase limit preference out of range, using default", "limit", limit)
+		return DefaultSentenceSplitterConfig()
+	default:
+		return SentenceSplitterConfig{SoftLimitRunes: limit}
+	}
+}
+
 func (s *Service) completeSend(convID string, texts []string, stream ports.DialogueStream, sendErr error) {
 	if s.stopping {
 		drainReplyStream(stream)
@@ -380,7 +401,7 @@ func (s *Service) completeSend(convID string, texts []string, stream ports.Dialo
 		drainReplyStream(stream)
 		return
 	}
-	splitter, err := NewSentenceSplitter(s.cfg.splitCfg)
+	splitter, err := NewSentenceSplitter(s.sentenceSplitterConfig())
 	if err != nil {
 		s.logger.Warn("voice: sentence splitter", "error", err)
 		drainReplyStream(stream)

@@ -96,6 +96,14 @@ func (a *settingsAudioProfiles) TTSVoice(ctx context.Context) (string, error) {
 	return current.TTSVoice(), nil
 }
 
+func (a *settingsAudioProfiles) TTSPhraseLimitRunes(ctx context.Context) (int, error) {
+	current, err := a.settings.Get(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("bootstrap: tts phrase limit preference: %w", err)
+	}
+	return current.TTSPhraseLimitRunes(), nil
+}
+
 func (a *settingsAudioProfiles) NoiseSuppression(ctx context.Context) (voiceports.NoiseSuppression, error) {
 	current, err := a.settings.Get(ctx)
 	if err != nil {

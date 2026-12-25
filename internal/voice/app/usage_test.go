@@ -290,7 +290,7 @@ func TestArbiterDecisionUsage(t *testing.T) {
 			env.dialogue.addBlockingReply(release, "Long answer.")
 			env.dialogue.addReply("After.")
 			rec := &recordingVoiceUsage{}
-			env.start(WithArbiter(env.arbiter), WithUsageRecorder(rec))
+			env.start(WithArbiter(env.arbiter), WithUsageRecorder(rec), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 			env.enableMic()
 			mark := env.stateMark()
 			env.feedSegment(8)

@@ -214,6 +214,7 @@ func TestSettingsAudioProfiles(t *testing.T) {
 		true,
 		false,
 		25,
+		350,
 		"mic-1",
 		"spk-2",
 		time.Now(),
@@ -246,6 +247,10 @@ func TestSettingsAudioProfiles(t *testing.T) {
 				voice, err := profiles.TTSVoice(ctx)
 				require.NoError(t, err)
 				require.Equal(t, "mita", voice)
+
+				phraseLimit, err := profiles.TTSPhraseLimitRunes(ctx)
+				require.NoError(t, err)
+				require.Equal(t, 350, phraseLimit)
 
 				bargeIn, err := profiles.BargeInEnabled(ctx)
 				require.NoError(t, err)
@@ -302,6 +307,10 @@ func TestSettingsAudioProfiles(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, voiceports.NoiseSuppression{Enabled: true, Db: 15}, noise)
 
+				phraseLimit, err := profiles.TTSPhraseLimitRunes(context.Background())
+				require.NoError(t, err)
+				require.Equal(t, 120, phraseLimit)
+
 				inputDevice, err := profiles.AudioInputDevice(context.Background())
 				require.NoError(t, err)
 				require.Empty(t, inputDevice)
@@ -334,6 +343,9 @@ func TestSettingsAudioProfiles(t *testing.T) {
 
 				_, err = profiles.NoiseSuppression(ctx)
 				require.ErrorContains(t, err, "bootstrap: noise suppression preference")
+
+				_, err = profiles.TTSPhraseLimitRunes(ctx)
+				require.ErrorContains(t, err, "bootstrap: tts phrase limit preference")
 
 				_, err = profiles.AudioInputDevice(ctx)
 				require.ErrorContains(t, err, "bootstrap: audio input device preference")

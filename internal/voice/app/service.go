@@ -67,6 +67,7 @@ type serviceOptions struct {
 	arbiterTimeout        time.Duration
 	segCfg                SegmenterConfig
 	splitCfg              SentenceSplitterConfig
+	haveSplitCfg          bool
 	playbackSampleRate    int
 	playbackChannels      int
 	phraseQueueCapacity   int
@@ -112,8 +113,13 @@ func WithSegmenterConfig(cfg SegmenterConfig) Option {
 	return func(o *serviceOptions) { o.segCfg = cfg }
 }
 
+// WithSentenceSplitterConfig sets a static sentence splitter config and skips
+// reading the TTS phrase limit preference.
 func WithSentenceSplitterConfig(cfg SentenceSplitterConfig) Option {
-	return func(o *serviceOptions) { o.splitCfg = cfg }
+	return func(o *serviceOptions) {
+		o.splitCfg = cfg
+		o.haveSplitCfg = true
+	}
 }
 
 // WithPlaybackFormat sets the desired playback format requested from

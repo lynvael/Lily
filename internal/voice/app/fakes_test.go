@@ -1493,27 +1493,31 @@ func (p *fakeProfiles) setTTS(id engines.ProfileID, err error) {
 }
 
 type fakePreferences struct {
-	mu            sync.Mutex
-	bargeIn       bool
-	bargeInErr    error
-	volume        float64
-	volumeErr     error
-	ttsVoice      string
-	ttsVoiceErr   error
-	playbackErr   error
-	arbiterCfg    ports.ArbiterConfig
-	arbiterCfgErr error
-	noise         ports.NoiseSuppression
-	noiseErr      error
-	inputDevice   string
-	inputDevErr   error
-	outputDevice  string
-	outputDevErr  error
+	mu             sync.Mutex
+	bargeIn        bool
+	bargeInErr     error
+	volume         float64
+	volumeErr      error
+	ttsVoice       string
+	ttsVoiceErr    error
+	phraseLimit    int
+	phraseLimitErr error
+	phraseCalls    int
+	playbackErr    error
+	arbiterCfg     ports.ArbiterConfig
+	arbiterCfgErr  error
+	noise          ports.NoiseSuppression
+	noiseErr       error
+	inputDevice    string
+	inputDevErr    error
+	outputDevice   string
+	outputDevErr   error
 }
 
 func newFakePreferences() *fakePreferences {
 	return &fakePreferences{
-		volume: 1.0,
+		volume:      1.0,
+		phraseLimit: 120,
 		arbiterCfg: ports.ArbiterConfig{
 			DecisionProfileID: "decision-1",
 			RetortPrompt:      ports.RetortPrompt,
@@ -1553,6 +1557,34 @@ func (p *fakePreferences) setTTSVoice(v string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.ttsVoice = v
+}
+
+func (p *fakePreferences) TTSPhraseLimitRunes(_ context.Context) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.phraseCalls++
+	if p.phraseLimitErr != nil {
+		return 0, p.phraseLimitErr
+	}
+	return p.phraseLimit, nil
+}
+
+func (p *fakePreferences) setTTSPhraseLimit(limit int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.phraseLimit = limit
+}
+
+func (p *fakePreferences) setTTSPhraseLimitErr(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.phraseLimitErr = err
+}
+
+func (p *fakePreferences) phraseLimitCalls() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.phraseCalls
 }
 
 func (p *fakePreferences) setVolume(v float64) {

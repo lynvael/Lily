@@ -88,7 +88,7 @@ func newUsageAdapterFixture(t *testing.T, repo *recordingUsageRepo) (*usageAdapt
 			Params:     convdomain.DefaultGenerationParams(),
 		},
 		"stt-1", "tts-1", "dec-1", "", "",
-		1, "", false, true, 15, "", "", now,
+		1, "", false, true, 15, 120, "", "", now,
 	)
 	require.NoError(t, err)
 	settingsSvc := settingsapp.New(

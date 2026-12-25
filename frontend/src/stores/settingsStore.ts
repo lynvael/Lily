@@ -20,6 +20,7 @@ interface PendingUpdates {
   bargeIn?: boolean;
   noiseSuppression?: boolean;
   noiseSuppressionDb?: number;
+  ttsPhraseLimitRunes?: number;
   playbackVolume?: number;
   audioInputDevice?: string;
   audioOutputDevice?: string;
@@ -51,6 +52,7 @@ interface SettingsState {
   updateBargeIn: (enabled: boolean) => void;
   updateNoiseSuppression: (enabled: boolean) => void;
   updateNoiseSuppressionDb: (db: number) => void;
+  updateTTSPhraseLimitRunes: (runes: number) => void;
   updatePlaybackVolume: (volume: number) => void;
   updateAudioInputDevice: (id: string) => void;
   updateAudioOutputDevice: (id: string) => void;
@@ -161,6 +163,10 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
         const db = batch.noiseSuppressionDb;
         await attempt(() => backend.updateNoiseSuppressionDb(db));
       }
+      if (batch.ttsPhraseLimitRunes !== undefined) {
+        const runes = batch.ttsPhraseLimitRunes;
+        await attempt(() => backend.updateTTSPhraseLimitRunes(runes));
+      }
       if (batch.playbackVolume !== undefined) {
         const volume = batch.playbackVolume;
         await attempt(() => backend.updatePlaybackVolume(volume));
@@ -242,6 +248,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
     updateBargeIn: (enabled) => queue({ bargeIn: enabled }),
     updateNoiseSuppression: (enabled) => queue({ noiseSuppression: enabled }),
     updateNoiseSuppressionDb: (db) => queue({ noiseSuppressionDb: db }),
+    updateTTSPhraseLimitRunes: (runes) => queue({ ttsPhraseLimitRunes: runes }),
     updatePlaybackVolume: (volume) => queue({ playbackVolume: volume }),
     updateAudioInputDevice: (id) => queue({ audioInputDevice: id }),
     updateAudioOutputDevice: (id) => queue({ audioOutputDevice: id }),

@@ -241,7 +241,7 @@ func TestPlaybackStreamingBargeInCancelsStream(t *testing.T) {
 	env.dialogue.addBlockingReply(release, "Long answer.")
 	env.dialogue.addReply("After.")
 
-	env.start(WithArbiter(env.arbiter))
+	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
@@ -308,7 +308,7 @@ func TestPlaybackStreamingMultiplePhrases(t *testing.T) {
 		return stream, nil
 	})
 
-	env.start()
+	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 	env.feedSegment(8)
 	env.waitListeningClean(1)

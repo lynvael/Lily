@@ -60,8 +60,11 @@ import {
   DEFAULT_MAX_TOKENS,
   DEFAULT_NOISE_SUPPRESSION,
   DEFAULT_NOISE_SUPPRESSION_DB,
+  DEFAULT_TTS_PHRASE_LIMIT_RUNES,
   MAX_ARBITER_PROMPT_LENGTH,
+  MAX_TTS_PHRASE_LIMIT_RUNES,
   MAX_TTS_VOICE_LENGTH,
+  MIN_TTS_PHRASE_LIMIT_RUNES,
 } from "./defaults";
 
 const LATENCY_MS = 180;
@@ -666,6 +669,7 @@ const DEFAULT_SETTINGS: Settings = {
   bargeIn: false,
   noiseSuppression: DEFAULT_NOISE_SUPPRESSION,
   noiseSuppressionDb: DEFAULT_NOISE_SUPPRESSION_DB,
+  ttsPhraseLimitRunes: DEFAULT_TTS_PHRASE_LIMIT_RUNES,
   audioInputDevice: "",
   audioOutputDevice: "",
 };
@@ -1727,6 +1731,21 @@ class MockBackend implements Backend {
       throw new Error("Noise suppression level must be an integer between 0 and 40 dB");
     }
     this.settings = { ...this.settings, noiseSuppressionDb: db };
+  }
+
+  async updateTTSPhraseLimitRunes(runes: number): Promise<void> {
+    await delay(LATENCY_MS);
+    if (
+      !Number.isFinite(runes) ||
+      !Number.isInteger(runes) ||
+      runes < MIN_TTS_PHRASE_LIMIT_RUNES ||
+      runes > MAX_TTS_PHRASE_LIMIT_RUNES
+    ) {
+      throw new Error(
+        `Phrase length limit must be an integer between ${MIN_TTS_PHRASE_LIMIT_RUNES} and ${MAX_TTS_PHRASE_LIMIT_RUNES} characters`,
+      );
+    }
+    this.settings = { ...this.settings, ttsPhraseLimitRunes: runes };
   }
 
   async selectAudioInputDevice(id: string): Promise<void> {

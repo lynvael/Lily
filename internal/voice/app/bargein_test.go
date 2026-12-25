@@ -61,7 +61,7 @@ func TestBargeInContinueQueuesPendingTurn(t *testing.T) {
 	release := make(chan struct{})
 	env.dialogue.addBlockingReply(release, "Long answer.")
 	env.dialogue.addReply("Queued answer.")
-	env.start(WithArbiter(env.arbiter))
+	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 
 	mark := env.stateMark()
@@ -140,7 +140,7 @@ func TestBargeInRetortFlushesBatchWithRetortPrompt(t *testing.T) {
 	defer close(release)
 	env.dialogue.addBlockingReply(release, "Long answer.")
 	env.dialogue.addReply("Okay.")
-	env.start(WithArbiter(env.arbiter))
+	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 
 	mark := env.stateMark()
@@ -200,7 +200,7 @@ func TestBargeInWithoutArbiterImmediateYield(t *testing.T) {
 	defer close(release)
 	env.dialogue.addBlockingReply(release, "First reply.")
 	env.dialogue.addReply("New reply.")
-	env.start()
+	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 
 	mark := env.stateMark()
@@ -277,7 +277,7 @@ func TestArbiterFallbacksYield(t *testing.T) {
 			defer close(release)
 			env.dialogue.addBlockingReply(release, "First.")
 			env.dialogue.addReply("Second.")
-			opts := []Option{WithArbiter(env.arbiter)}
+			opts := []Option{WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1})}
 			if tc.timeout > 0 {
 				opts = append(opts, WithArbiterTimeout(tc.timeout))
 			}
@@ -310,7 +310,7 @@ func TestBargeInSpeechDiscardedKeepsReply(t *testing.T) {
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello").fn)
 	release := make(chan struct{})
 	env.dialogue.addBlockingReply(release, "First.")
-	env.start(WithArbiter(env.arbiter))
+	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 
 	mark := env.stateMark()
@@ -364,7 +364,7 @@ func TestBargeInArbiterConfigSnapshot(t *testing.T) {
 	env.dialogue.addBlockingReply(release, "First answer.")
 	env.dialogue.addBlockingReply(release, "Second answer.")
 	env.dialogue.addReply("Third answer.")
-	env.start(WithArbiter(env.arbiter))
+	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 
 	mark := env.stateMark()
@@ -407,7 +407,7 @@ func TestBargeInArbiterConfigReadErrorImmediateYield(t *testing.T) {
 	defer close(release)
 	env.dialogue.addBlockingReply(release, "First answer.")
 	env.dialogue.addReply("Second answer.")
-	env.start(WithArbiter(env.arbiter))
+	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 
 	mark := env.stateMark()
@@ -436,7 +436,7 @@ func TestBargeInEmptyDecisionProfileImmediateYield(t *testing.T) {
 	defer close(release)
 	env.dialogue.addBlockingReply(release, "First answer.")
 	env.dialogue.addReply("Second answer.")
-	env.start(WithArbiter(env.arbiter))
+	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 
 	mark := env.stateMark()
@@ -461,7 +461,7 @@ func TestBargeInMissingArbiterFallsBackToYield(t *testing.T) {
 	defer close(release)
 	env.dialogue.addBlockingReply(release, "First answer.")
 	env.dialogue.addReply("Second answer.")
-	env.start()
+	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 
 	mark := env.stateMark()
@@ -517,7 +517,7 @@ func TestBargeInRetortUsesConfiguredRetortPrompt(t *testing.T) {
 			defer close(release)
 			env.dialogue.addBlockingReply(release, "Long answer.")
 			env.dialogue.addReply("Okay.")
-			env.start(WithArbiter(env.arbiter))
+			env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 			env.enableMic()
 
 			mark := env.stateMark()
@@ -573,7 +573,7 @@ func TestBargeInContinueFlushesPendingBatchOnNaturalEnd(t *testing.T) {
 	release := make(chan struct{})
 	env.dialogue.addBlockingReply(release, "Long answer.")
 	env.dialogue.addReply("Batch answer.")
-	env.start(WithArbiter(env.arbiter))
+	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 
 	mark := env.stateMark()
@@ -625,7 +625,7 @@ func TestBargeInYieldFlushesPendingAndCurrent(t *testing.T) {
 	defer close(release)
 	env.dialogue.addBlockingReply(release, "Long answer.")
 	env.dialogue.addReply("After yield.")
-	env.start(WithArbiter(env.arbiter))
+	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 
 	mark := env.stateMark()
@@ -675,7 +675,7 @@ func TestBargeInRetortFlushesPendingAndCurrentWithConfiguredPrompt(t *testing.T)
 	defer close(release)
 	env.dialogue.addBlockingReply(release, "Long answer.")
 	env.dialogue.addReply("After retort.")
-	env.start(WithArbiter(env.arbiter))
+	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 
 	mark := env.stateMark()
@@ -742,7 +742,7 @@ func TestBargeInArbiterConfigSnapshotWhileDeciding(t *testing.T) {
 	defer close(replyRelease)
 	env.dialogue.addBlockingReply(replyRelease, "Long answer.")
 	env.dialogue.addReply("After.")
-	env.start(WithArbiter(env.arbiter))
+	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 
 	mark := env.stateMark()

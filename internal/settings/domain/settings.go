@@ -30,6 +30,11 @@ const (
 	// MinNoiseSuppressionDb and MaxNoiseSuppressionDb bound the ceiling in dB.
 	MinNoiseSuppressionDb = 0
 	MaxNoiseSuppressionDb = 40
+	// DefaultTTSPhraseLimitRunes is the default TTS phrase split soft limit.
+	DefaultTTSPhraseLimitRunes = 120
+	// MinTTSPhraseLimitRunes and MaxTTSPhraseLimitRunes bound the phrase limit.
+	MinTTSPhraseLimitRunes = 20
+	MaxTTSPhraseLimitRunes = 1000
 )
 
 // Field names used in SettingsUpdated events.
@@ -45,6 +50,7 @@ const (
 	FieldBargeIn             = "bargeIn"
 	FieldNoiseSuppression    = "noiseSuppression"
 	FieldNoiseSuppressionDb  = "noiseSuppressionDb"
+	FieldTTSPhraseLimitRunes = "ttsPhraseLimitRunes"
 	FieldAudioInputDevice    = "audioInputDevice"
 	FieldAudioOutputDevice   = "audioOutputDevice"
 )
@@ -75,6 +81,7 @@ type Settings struct {
 	bargeIn             bool
 	noiseSuppression    bool
 	noiseSuppressionDb  int
+	ttsPhraseLimitRunes int
 	audioInputDevice    string
 	audioOutputDevice   string
 	updatedAt           time.Time
@@ -83,15 +90,16 @@ type Settings struct {
 
 // NewSettings creates empty settings: no model profile, no audio profiles,
 // default generation params, full playback volume, default voice, barge-in
-// disabled, noise suppression enabled at 15 dB and the system default audio
-// devices.
+// disabled, noise suppression enabled at 15 dB, the default TTS phrase limit
+// and the system default audio devices.
 func NewSettings(now time.Time) Settings {
 	return Settings{
-		defaultModel:       convdomain.ModelProfile{Params: convdomain.DefaultGenerationParams()},
-		playbackVolume:     DefaultPlaybackVolume,
-		noiseSuppression:   DefaultNoiseSuppression,
-		noiseSuppressionDb: DefaultNoiseSuppressionDb,
-		updatedAt:          now,
+		defaultModel:        convdomain.ModelProfile{Params: convdomain.DefaultGenerationParams()},
+		playbackVolume:      DefaultPlaybackVolume,
+		noiseSuppression:    DefaultNoiseSuppression,
+		noiseSuppressionDb:  DefaultNoiseSuppressionDb,
+		ttsPhraseLimitRunes: DefaultTTSPhraseLimitRunes,
+		updatedAt:           now,
 	}
 }
 
@@ -108,6 +116,7 @@ func RestoreSettings(
 	bargeIn bool,
 	noiseSuppression bool,
 	noiseSuppressionDb int,
+	ttsPhraseLimitRunes int,
 	audioInputDevice string,
 	audioOutputDevice string,
 	updatedAt time.Time,
@@ -139,6 +148,9 @@ func RestoreSettings(
 	if err := validateNoiseSuppressionDb(noiseSuppressionDb); err != nil {
 		return Settings{}, fmt.Errorf("settings: restore: %w", err)
 	}
+	if err := validateTTSPhraseLimitRunes(ttsPhraseLimitRunes); err != nil {
+		return Settings{}, fmt.Errorf("settings: restore: %w", err)
+	}
 	inputDevice, err := normalizeAudioDevice(audioInputDevice)
 	if err != nil {
 		return Settings{}, fmt.Errorf("settings: restore: %w", err)
@@ -159,6 +171,7 @@ func RestoreSettings(
 		bargeIn:             bargeIn,
 		noiseSuppression:    noiseSuppression,
 		noiseSuppressionDb:  noiseSuppressionDb,
+		ttsPhraseLimitRunes: ttsPhraseLimitRunes,
 		audioInputDevice:    inputDevice,
 		audioOutputDevice:   outputDevice,
 		updatedAt:           updatedAt,
@@ -176,6 +189,7 @@ func (s *Settings) TTSVoice() string                      { return s.ttsVoice }
 func (s *Settings) BargeIn() bool                         { return s.bargeIn }
 func (s *Settings) NoiseSuppression() bool                { return s.noiseSuppression }
 func (s *Settings) NoiseSuppressionDb() int               { return s.noiseSuppressionDb }
+func (s *Settings) TTSPhraseLimitRunes() int              { return s.ttsPhraseLimitRunes }
 func (s *Settings) AudioInputDevice() string              { return s.audioInputDevice }
 func (s *Settings) AudioOutputDevice() string             { return s.audioOutputDevice }
 func (s *Settings) UpdatedAt() time.Time                  { return s.updatedAt }
@@ -283,6 +297,16 @@ func (s *Settings) UpdateNoiseSuppressionDb(db int, now time.Time) error {
 	return nil
 }
 
+// UpdateTTSPhraseLimitRunes sets the TTS phrase split soft limit in runes.
+func (s *Settings) UpdateTTSPhraseLimitRunes(runes int, now time.Time) error {
+	if err := validateTTSPhraseLimitRunes(runes); err != nil {
+		return fmt.Errorf("settings: update tts phrase limit runes: %w", err)
+	}
+	s.ttsPhraseLimitRunes = runes
+	s.touch(FieldTTSPhraseLimitRunes, now)
+	return nil
+}
+
 // SelectAudioInputDevice stores the trimmed opaque capture device ID; empty
 // selects the system default.
 func (s *Settings) SelectAudioInputDevice(id string, now time.Time) error {
@@ -348,6 +372,19 @@ func validateNoiseSuppressionDb(db int) error {
 			db,
 			MinNoiseSuppressionDb,
 			MaxNoiseSuppressionDb,
+		)
+	}
+	return nil
+}
+
+func validateTTSPhraseLimitRunes(runes int) error {
+	if runes < MinTTSPhraseLimitRunes || runes > MaxTTSPhraseLimitRunes {
+		return fmt.Errorf(
+			"%w: %d out of [%d,%d]",
+			ErrInvalidTTSPhraseLimitRunes,
+			runes,
+			MinTTSPhraseLimitRunes,
+			MaxTTSPhraseLimitRunes,
 		)
 	}
 	return nil

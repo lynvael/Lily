@@ -8,6 +8,7 @@ Status: architecture agreed 2026-12-23; the MVP is implemented (text chat, setti
 and a tabbed IA — Model / Audio / Voice / Engine profiles — chat display hides TTS sound tags, engine profiles with derived per-profile secret references
 and write-only OS-keyring secrets, an LLM context-window budget for chat history, voice pipeline with
 hands-free barge-in, vendored SpeexDSP echo cancellation and user-facing noise suppression toggle/dB level,
+speech phrase length limit `ttsPhraseLimitRunes` (20–1000 runes, default 120) with single-limit phrase splitting,
 audio device selection, microphone level monitor and output volume, a decision-model arbiter with a context-window budget and streaming PCM TTS,
 dialogue statistics with a `usage` metering ledger, per-reply stats, USD cost estimates and a chart-led lazy-loaded resizable statistics panel (shadcn Charts + `recharts@^3.11.3`),
 the Journal log-viewer window (second Wails window, rotating JSON Lines log file + text stderr at one shared live recording level editable in the Journal, env-locked),
@@ -62,8 +63,9 @@ documentation (`docs/`), `config.example.json`, `.env.example`, CI and tool conf
   [ADR-0014 LLM context budget](docs/decisions/0014-llm-context-budget.md),
   [ADR-0015 audio devices and mic monitor](docs/decisions/0015-audio-devices-and-mic-monitor.md),
   [ADR-0016 dialogue statistics](docs/decisions/0016-dialogue-statistics.md),
-  [ADR-0017 journal window and JSONL log](docs/decisions/0017-journal-window-and-jsonl-log.md) — all Accepted and implemented
-- Product decisions: [product-decisions](docs/product-decisions.md) — 33 owner decisions
+  [ADR-0017 journal window and JSONL log](docs/decisions/0017-journal-window-and-jsonl-log.md),
+  [ADR-0018 TTS phrase length limit](docs/decisions/0018-tts-phrase-limit.md) — all Accepted and implemented
+- Product decisions: [product-decisions](docs/product-decisions.md) — 34 owner decisions
 
 Full index with descriptions and statuses: [docs/README.md](docs/README.md).
 

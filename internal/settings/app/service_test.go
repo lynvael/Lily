@@ -1009,6 +1009,15 @@ func TestServiceUpdateVoiceSettings(t *testing.T) {
 			},
 		},
 		{
+			name: "tts phrase limit runes",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdateTTSPhraseLimitRunes(ctx, 40)
+			},
+			check: func(t *testing.T, got settingsdomain.Settings) {
+				require.Equal(t, 40, got.TTSPhraseLimitRunes())
+			},
+		},
+		{
 			name: "audio input device",
 			apply: func(s *settingsapp.Service, ctx context.Context) error {
 				return s.UpdateAudioInputDevice(ctx, "  mic-1  ")
@@ -1095,6 +1104,20 @@ func TestServiceUpdateVoiceSettingsValidation(t *testing.T) {
 			wantErr: settingsdomain.ErrInvalidNoiseSuppressionDb,
 		},
 		{
+			name: "tts phrase limit below minimum",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdateTTSPhraseLimitRunes(ctx, 19)
+			},
+			wantErr: settingsdomain.ErrInvalidTTSPhraseLimitRunes,
+		},
+		{
+			name: "tts phrase limit above maximum",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdateTTSPhraseLimitRunes(ctx, 1001)
+			},
+			wantErr: settingsdomain.ErrInvalidTTSPhraseLimitRunes,
+		},
+		{
 			name: "audio input device too long",
 			apply: func(s *settingsapp.Service, ctx context.Context) error {
 				return s.UpdateAudioInputDevice(ctx, strings.Repeat("a", 257))
@@ -1123,6 +1146,7 @@ func TestServiceUpdateVoiceSettingsValidation(t *testing.T) {
 			require.Empty(t, got.TTSVoice())
 			require.True(t, got.NoiseSuppression())
 			require.Equal(t, 15, got.NoiseSuppressionDb())
+			require.Equal(t, 120, got.TTSPhraseLimitRunes())
 			require.Empty(t, got.AudioInputDevice())
 			require.Empty(t, got.AudioOutputDevice())
 		})
@@ -1162,6 +1186,12 @@ func TestServiceUpdateVoiceSettingsSaveError(t *testing.T) {
 			name: "noise suppression db",
 			apply: func(s *settingsapp.Service, ctx context.Context) error {
 				return s.UpdateNoiseSuppressionDb(ctx, 30)
+			},
+		},
+		{
+			name: "tts phrase limit runes",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdateTTSPhraseLimitRunes(ctx, 40)
 			},
 		},
 		{
@@ -1246,6 +1276,12 @@ func TestServiceSaveErrorPreservesState(t *testing.T) {
 			},
 		},
 		{
+			name: "update tts phrase limit runes",
+			apply: func(svc *settingsapp.Service) error {
+				return svc.UpdateTTSPhraseLimitRunes(context.Background(), 40)
+			},
+		},
+		{
 			name: "update audio input device",
 			apply: func(svc *settingsapp.Service) error {
 				return svc.UpdateAudioInputDevice(context.Background(), "mic-1")
@@ -1280,6 +1316,7 @@ func TestServiceSaveErrorPreservesState(t *testing.T) {
 			require.Equal(t, base.BargeIn(), got.BargeIn())
 			require.Equal(t, base.NoiseSuppression(), got.NoiseSuppression())
 			require.Equal(t, base.NoiseSuppressionDb(), got.NoiseSuppressionDb())
+			require.Equal(t, base.TTSPhraseLimitRunes(), got.TTSPhraseLimitRunes())
 			require.Equal(t, base.AudioInputDevice(), got.AudioInputDevice())
 			require.Equal(t, base.AudioOutputDevice(), got.AudioOutputDevice())
 			require.True(t, got.UpdatedAt().Equal(now))
@@ -1860,4 +1897,18 @@ func TestServiceLoadCleanupPreservesRetortPrompt(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, got.STTProfile())
 	require.Equal(t, "Snap back.", got.ArbiterRetortPrompt())
+}
+
+func TestServiceLoadCleanupPreservesTTSPhraseLimitRunes(t *testing.T) {
+	ts := newTestService(t)
+	stored := settingsdomain.NewSettings(time.Now())
+	require.NoError(t, stored.SelectSTTProfile("gone", time.Now()))
+	require.NoError(t, stored.UpdateTTSPhraseLimitRunes(40, time.Now()))
+	ts.store.setSettings(stored)
+
+	require.NoError(t, ts.svc.Load(context.Background()))
+	got, err := ts.svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Empty(t, got.STTProfile())
+	require.Equal(t, 40, got.TTSPhraseLimitRunes())
 }

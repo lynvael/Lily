@@ -152,6 +152,7 @@ type Settings struct {
 	BargeIn                    bool         `json:"bargeIn"`
 	NoiseSuppression           bool         `json:"noiseSuppression"`
 	NoiseSuppressionDb         int          `json:"noiseSuppressionDb"`
+	TTSPhraseLimitRunes        int          `json:"ttsPhraseLimitRunes"`
 	AudioInputDevice           string       `json:"audioInputDevice"`
 	AudioOutputDevice          string       `json:"audioOutputDevice"`
 }

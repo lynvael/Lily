@@ -24,7 +24,7 @@ func TestSwitchConversationWhileReplyActive(t *testing.T) {
 	second := env.dialogue.createConversation("Second")
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "next").fn)
 	release := make(chan struct{})
-	env.start()
+	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 
 	mark := env.stateMark()
@@ -219,7 +219,7 @@ func TestPhraseQueueBackpressure(t *testing.T) {
 			return counted, nil
 		},
 	}
-	env.start(WithPhraseQueueCapacity(1))
+	env.start(WithPhraseQueueCapacity(1), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
@@ -338,7 +338,7 @@ func TestInitialVolumeAndLiveSetVolume(t *testing.T) {
 		env.prefs.setVolume(0.25)
 		release := make(chan struct{})
 		env.dialogue.addBlockingReply(release, "Hello.")
-		env.start()
+		env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 		require.Equal(t, 0.25, env.svc.GetVoiceStatus().Volume)
 		env.enableMic()
 		mark := env.stateMark()
@@ -457,7 +457,7 @@ func TestStopTearsDownActiveTurn(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
 	env.dialogue.addBlockingReply(release, "Hello.")
-	env.start()
+	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)

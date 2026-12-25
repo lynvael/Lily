@@ -12,6 +12,7 @@ function Slider({
   max = 100,
   "aria-label": ariaLabel,
   "aria-labelledby": ariaLabelledBy,
+  "aria-describedby": ariaDescribedBy,
   ...props
 }: React.ComponentProps<typeof SliderPrimitive.Root>) {
   const values = React.useMemo(
@@ -56,6 +57,9 @@ function Slider({
           data-slot="slider-thumb"
           aria-label={typeof ariaLabel === "string" ? ariaLabel : undefined}
           aria-labelledby={typeof ariaLabelledBy === "string" ? ariaLabelledBy : undefined}
+          aria-describedby={
+            typeof ariaDescribedBy === "string" ? ariaDescribedBy : undefined
+          }
           className="block size-4 shrink-0 rounded-full border border-primary bg-background shadow-sm ring-ring/50 transition-[color,box-shadow] hover:ring-4 focus-visible:ring-4 focus-visible:outline-hidden disabled:pointer-events-none disabled:opacity-50"
         />
       ))}

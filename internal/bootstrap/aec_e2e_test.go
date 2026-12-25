@@ -141,6 +141,8 @@ func (e2ePrefs) PlaybackVolume(context.Context) (float64, error) { return 1, nil
 
 func (e2ePrefs) TTSVoice(context.Context) (string, error) { return "", nil }
 
+func (e2ePrefs) TTSPhraseLimitRunes(context.Context) (int, error) { return 120, nil }
+
 func (e2ePrefs) ArbiterConfig(context.Context) (voiceports.ArbiterConfig, error) {
 	return voiceports.ArbiterConfig{}, nil
 }

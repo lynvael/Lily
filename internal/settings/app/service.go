@@ -204,6 +204,7 @@ func cleanupMissingReferences(
 		current.BargeIn(),
 		current.NoiseSuppression(),
 		current.NoiseSuppressionDb(),
+		current.TTSPhraseLimitRunes(),
 		current.AudioInputDevice(),
 		current.AudioOutputDevice(),
 		current.UpdatedAt(),
@@ -348,6 +349,13 @@ func (s *Service) UpdateNoiseSuppression(ctx context.Context, enabled bool) erro
 func (s *Service) UpdateNoiseSuppressionDb(ctx context.Context, db int) error {
 	return s.updateVoiceSetting(ctx, "noise suppression db", func(settings *domain.Settings, now time.Time) error {
 		return settings.UpdateNoiseSuppressionDb(db, now)
+	})
+}
+
+// UpdateTTSPhraseLimitRunes sets the TTS phrase split soft limit in runes (20..1000).
+func (s *Service) UpdateTTSPhraseLimitRunes(ctx context.Context, runes int) error {
+	return s.updateVoiceSetting(ctx, "tts phrase limit runes", func(settings *domain.Settings, now time.Time) error {
+		return settings.UpdateTTSPhraseLimitRunes(runes, now)
 	})
 }
 

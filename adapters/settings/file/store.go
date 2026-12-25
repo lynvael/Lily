@@ -52,6 +52,7 @@ type settingsDTO struct {
 	BargeIn             bool            `json:"bargeIn"`
 	NoiseSuppression    *bool           `json:"noiseSuppression"`
 	NoiseSuppressionDb  *int            `json:"noiseSuppressionDb"`
+	TTSPhraseLimitRunes *int            `json:"ttsPhraseLimitRunes"`
 	AudioInputDevice    string          `json:"audioInputDevice"`
 	AudioOutputDevice   string          `json:"audioOutputDevice"`
 	UpdatedAt           int64           `json:"updatedAt"`
@@ -106,6 +107,11 @@ func (s *Store) Load(_ context.Context) (settingsdomain.Settings, error) {
 	if dto.NoiseSuppressionDb != nil {
 		noiseSuppressionDb = *dto.NoiseSuppressionDb
 	}
+	// Older files lack the phrase limit: keep the default soft limit.
+	ttsPhraseLimitRunes := settingsdomain.DefaultTTSPhraseLimitRunes
+	if dto.TTSPhraseLimitRunes != nil {
+		ttsPhraseLimitRunes = *dto.TTSPhraseLimitRunes
+	}
 	settings, err := settingsdomain.RestoreSettings(
 		profile,
 		engines.ProfileID(dto.STTProfile),
@@ -118,6 +124,7 @@ func (s *Store) Load(_ context.Context) (settingsdomain.Settings, error) {
 		dto.BargeIn,
 		noiseSuppression,
 		noiseSuppressionDb,
+		ttsPhraseLimitRunes,
 		dto.AudioInputDevice,
 		dto.AudioOutputDevice,
 		updatedAt,
@@ -133,6 +140,7 @@ func (s *Store) Save(_ context.Context, settings settingsdomain.Settings) error 
 	playbackVolume := settings.PlaybackVolume()
 	noiseSuppression := settings.NoiseSuppression()
 	noiseSuppressionDb := settings.NoiseSuppressionDb()
+	ttsPhraseLimitRunes := settings.TTSPhraseLimitRunes()
 	dto := settingsDTO{
 		DefaultModel: modelProfileDTO{
 			LLMProfile:   string(settings.DefaultModel().LLMProfile),
@@ -149,6 +157,7 @@ func (s *Store) Save(_ context.Context, settings settingsdomain.Settings) error 
 		BargeIn:             settings.BargeIn(),
 		NoiseSuppression:    &noiseSuppression,
 		NoiseSuppressionDb:  &noiseSuppressionDb,
+		TTSPhraseLimitRunes: &ttsPhraseLimitRunes,
 		AudioInputDevice:    settings.AudioInputDevice(),
 		AudioOutputDevice:   settings.AudioOutputDevice(),
 		UpdatedAt:           settings.UpdatedAt().UnixMilli(),

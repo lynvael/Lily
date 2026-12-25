@@ -168,6 +168,8 @@ export interface Settings {
   noiseSuppression: boolean;
   /** Noise suppression level in dB (integer 0–40, default 15); higher = stronger. */
   noiseSuppressionDb: number;
+  /** TTS phrase soft limit in runes (integer 20–1000, default 120). */
+  ttsPhraseLimitRunes: number;
   /** Audio input device ID; empty = system default. */
   audioInputDevice: string;
   /** Audio output device ID; empty = system default. */
@@ -508,6 +510,7 @@ export interface Backend {
   updateBargeIn(enabled: boolean): Promise<void>;
   updateNoiseSuppression(enabled: boolean): Promise<void>;
   updateNoiseSuppressionDb(db: number): Promise<void>;
+  updateTTSPhraseLimitRunes(runes: number): Promise<void>;
   /** Empty string selects the system default input device. */
   selectAudioInputDevice(id: string): Promise<void>;
   /** Empty string selects the system default output device. */
