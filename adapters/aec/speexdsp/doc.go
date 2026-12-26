@@ -26,9 +26,26 @@
 // retry after another second of active far-end.
 //
 // Threading: a Canceller is owned by one worker goroutine that calls Process,
-// Reset, Stats and Close; it is not safe for concurrent use. The playback
-// callback reaches only ports.RenderReference.PushRender on the reference
-// ring, never the canceller.
+// Reset, InvalidateEvidence, Stats and Close; it is not safe for concurrent
+// use. The playback callback reaches only
+// ports.RenderReference.PushRender on the reference ring, never the canceller.
+//
+// Process returns per-frame echo evidence only when EchoOptions.Evidence is
+// set: a rolling normalized correlation between the cleaned output and the
+// reference delayed by the measured lag plus the one-frame WOLA output delay
+// of the attached Speex preprocessor. Supported evidence requires a complete
+// continuous window under confirmed calibration; Fresh marks a frame whose
+// coherence was measured on that call (held values are Supported but not
+// Fresh and never authorize a gate). InvalidateEvidence (called by the
+// consumer on reference continuity gaps or generation changes) also untrusts
+// the aligned lag once calibration exists; Supported returns only after
+// post-gap raw correlation confirms the anchored lag, while Fresh diagnostic
+// coherence observations remain distinguishable with LagConfirmed=false. Lag
+// confirmation only reads aligner history and never resets the adaptive
+// filter, shift or calibration pacing. Evidence is also invalidated by resets,
+// realignments and calibration changes; the window and update cadence are
+// developer options (WithEvidenceWindow / WithEvidenceInterval), not gate
+// thresholds.
 //
 // Without cgo New returns ErrUnavailable (the binding's NewEngine stub); the
 // package still builds and its alignment logic stays testable.

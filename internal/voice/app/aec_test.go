@@ -505,6 +505,12 @@ func (h *captureLogHandler) find(msg string, level slog.Level) (capturedLogRecor
 	return capturedLogRecord{}, false
 }
 
+func (h *captureLogHandler) recordsSnapshot() []capturedLogRecord {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]capturedLogRecord(nil), h.records...)
+}
+
 func TestAECStatsLogging(t *testing.T) {
 	handler := &captureLogHandler{}
 	logger := slog.New(handler)

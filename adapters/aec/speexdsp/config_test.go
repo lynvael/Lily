@@ -24,6 +24,10 @@ func TestFactoryConfigValidation(t *testing.T) {
 		{name: "active suppression above maximum", opts: []Option{WithEchoSuppress(40, 101)}, wantErr: ports.ErrInvalidRequest},
 		{name: "noise suppression below zero", opts: []Option{WithNoiseSuppress(-1)}, wantErr: ports.ErrInvalidRequest},
 		{name: "noise suppression above maximum", opts: []Option{WithNoiseSuppress(41)}, wantErr: ports.ErrInvalidRequest},
+		{name: "evidence window below minimum", opts: []Option{WithEvidenceWindow(9)}, wantErr: ports.ErrInvalidRequest},
+		{name: "evidence window above maximum", opts: []Option{WithEvidenceWindow(1001)}, wantErr: ports.ErrInvalidRequest},
+		{name: "evidence interval below minimum", opts: []Option{WithEvidenceInterval(9)}, wantErr: ports.ErrInvalidRequest},
+		{name: "evidence interval above maximum", opts: []Option{WithEvidenceInterval(1001)}, wantErr: ports.ErrInvalidRequest},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -42,6 +46,8 @@ func TestFactoryDefaults(t *testing.T) {
 	require.Equal(t, 15.0, f.cfg.EchoSuppressActiveDB)
 	require.True(t, f.cfg.Preprocess)
 	require.True(t, f.cfg.Denoise)
+	require.Equal(t, defaultEvidenceWindowMs, f.cfg.EvidenceWindowMs)
+	require.Equal(t, defaultEvidenceIntervalMs, f.cfg.EvidenceIntervalMs)
 }
 
 func TestSuppressionMapping(t *testing.T) {

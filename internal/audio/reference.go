@@ -90,17 +90,26 @@ func (r *ReferenceRing) PushRender(samples []float32) {
 // overwrote unread samples the consumer skips ahead on an align boundary.
 // Samples requested but not available are not written and count as underrun.
 func (r *ReferenceRing) Read(dst []float32, align int) int {
+	n, _ := r.ReadTracked(dst, align)
+	return n
+}
+
+// ReadTracked is Read and also returns the number of unread samples skipped
+// because the producer overwrote them before this read. A call with skipped > 0
+// is a timeline discontinuity even when dst is filled completely.
+func (r *ReferenceRing) ReadTracked(dst []float32, align int) (int, uint64) {
 	if align < 1 {
 		align = 1
 	}
 	capN := uint64(len(r.data))
 	if capN == 0 || len(dst) == 0 {
-		return 0
+		return 0, 0
 	}
 	w := r.written.Load()
 	rd := r.read.Load()
+	var skipped uint64
 	if w-rd > capN {
-		skipped := w - rd - capN
+		skipped = w - rd - capN
 		if rem := skipped % uint64(align); rem != 0 {
 			skipped += uint64(align) - rem
 		}
@@ -119,7 +128,7 @@ func (r *ReferenceRing) Read(dst []float32, align int) int {
 	if missing := uint64(len(dst)) - n; missing > 0 {
 		r.missing.Add(missing)
 	}
-	return int(n)
+	return int(n), skipped
 }
 
 // Stats returns the dropped/underrun counters and current occupancy.
@@ -151,6 +160,21 @@ type ReferenceReader struct {
 	raw       []float32
 	mono      []float32
 	pending   []float32
+	started   bool
+}
+
+// ReferenceReadStatus reports the continuity of one ReferenceReader read.
+// UnderrunSamples counts ring input samples replaced by silence that were
+// needed to produce the requested output; LookaheadSamples counts missing
+// trailing resampler lookahead samples that the output did not depend on.
+// DroppedSamples counts ring samples skipped by producer overwrite. The first
+// read of a reader (for example after a playback format generation change) is
+// always discontinuous.
+type ReferenceReadStatus struct {
+	UnderrunSamples  int
+	LookaheadSamples int
+	DroppedSamples   uint64
+	Discontinuous    bool
 }
 
 // NewReferenceReader builds a reader for the given negotiated playback format
@@ -184,36 +208,68 @@ func NewReferenceReader(ring *ReferenceRing, inRate, channels, outRate int) (*Re
 // Read fills dst with mono samples at the output rate, oldest first. Underrun
 // and startup samples are silence, never a short write.
 func (r *ReferenceReader) Read(dst []float32) {
+	r.ReadWithStatus(dst)
+}
+
+// ReadWithStatus is Read and reports whether the returned samples continue
+// the previous reference timeline. Any ring underrun, producer overwrite or
+// first read after construction reports Discontinuous.
+func (r *ReferenceReader) ReadWithStatus(dst []float32) ReferenceReadStatus {
 	if len(dst) == 0 {
-		return
+		return ReferenceReadStatus{}
 	}
-	if r.resampler == nil && r.channels == 1 {
-		n := r.ring.Read(dst, 1)
+	var status ReferenceReadStatus
+	switch {
+	case r.resampler == nil && r.channels == 1:
+		n, skipped := r.ring.ReadTracked(dst, 1)
 		clear(dst[n:])
-		return
-	}
-	if r.resampler == nil {
+		status.UnderrunSamples = len(dst) - n
+		status.DroppedSamples = skipped
+	case r.resampler == nil:
 		frames := len(dst)
 		r.raw = slices.Grow(r.raw[:0], frames*r.channels)
 		r.raw = r.raw[:frames*r.channels]
-		n := r.ring.Read(r.raw, r.channels)
+		n, skipped := r.ring.ReadTracked(r.raw, r.channels)
+		status.UnderrunSamples = len(r.raw) - n
+		status.DroppedSamples = skipped
 		clear(r.raw[n:])
 		downmix(dst, r.raw, r.channels)
-		return
+	default:
+		r.pending = slices.Grow(r.pending, len(dst)+16)
+		baseInFrames := int(math.Ceil(float64(len(dst)) * float64(r.inRate) / float64(r.outRate)))
+		for len(r.pending) < len(dst) {
+			inFrames := baseInFrames + 1
+			rawLen := inFrames * r.channels
+			r.raw = slices.Grow(r.raw[:0], rawLen)
+			r.raw = r.raw[:rawLen]
+			n, skipped := r.ring.ReadTracked(r.raw, r.channels)
+			status.DroppedSamples += skipped
+			clear(r.raw[n:])
+			r.mono = slices.Grow(r.mono[:0], inFrames)
+			r.mono = r.mono[:inFrames]
+			downmix(r.mono, r.raw, r.channels)
+			realFrames := n / r.channels
+			// Split real input from zero padding so continuity can tell whether
+			// missing trailing samples were needed for the output (underrun) or
+			// were only resampler lookahead. Streaming Resampler state/output is
+			// identical to one Process call over the concatenated samples.
+			r.pending = r.resampler.Process(r.pending, r.mono[:realFrames])
+			outputReady := len(r.pending) >= len(dst)
+			if realFrames < inFrames {
+				r.pending = r.resampler.Process(r.pending, r.mono[realFrames:])
+			}
+			if realFrames < inFrames {
+				if outputReady {
+					status.LookaheadSamples += rawLen - n
+				} else {
+					status.UnderrunSamples += rawLen - n
+				}
+			}
+		}
+		copy(dst, r.pending[:len(dst)])
+		r.pending = r.pending[:copy(r.pending, r.pending[len(dst):])]
 	}
-	r.pending = slices.Grow(r.pending, len(dst)+16)
-	for len(r.pending) < len(dst) {
-		inFrames := int(math.Ceil(float64(len(dst))*float64(r.inRate)/float64(r.outRate))) + 1
-		rawLen := inFrames * r.channels
-		r.raw = slices.Grow(r.raw[:0], rawLen)
-		r.raw = r.raw[:rawLen]
-		n := r.ring.Read(r.raw, r.channels)
-		clear(r.raw[n:])
-		r.mono = slices.Grow(r.mono[:0], inFrames)
-		r.mono = r.mono[:inFrames]
-		downmix(r.mono, r.raw, r.channels)
-		r.pending = r.resampler.Process(r.pending, r.mono)
-	}
-	copy(dst, r.pending[:len(dst)])
-	r.pending = r.pending[:copy(r.pending, r.pending[len(dst):])]
+	status.Discontinuous = !r.started || status.UnderrunSamples > 0 || status.DroppedSamples > 0
+	r.started = true
+	return status
 }

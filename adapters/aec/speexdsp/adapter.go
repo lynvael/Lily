@@ -12,9 +12,19 @@ import (
 // Canceller implements ports.EchoCanceller: alignment (lag estimation and
 // reference delay) feeds the vendored SpeexDSP engine. Owned by one goroutine.
 type Canceller struct {
-	engine *speex.Engine
-	align  *aligner
-	closed bool
+	engine   *speex.Engine
+	align    *aligner
+	evidence *evidenceEstimator
+	// outputDelay is the preprocessor WOLA analysis/synthesis delay (one
+	// echo frame when the preprocessor is attached) relative to microphone
+	// time; the cleaned output lags raw mic and ref by this many samples.
+	outputDelay int
+	// lagConfirmed is false after a reference continuity gap/generation until
+	// post-gap raw correlation confirms the aligned lag; confirmSamples counts
+	// samples seen since that invalidation.
+	lagConfirmed   bool
+	confirmSamples int
+	closed         bool
 }
 
 var _ ports.EchoCanceller = (*Canceller)(nil)
@@ -42,17 +52,33 @@ func (f *Factory) New(ctx context.Context, opts ports.EchoOptions) (ports.EchoCa
 	filterSamples := f.cfg.FilterMs * sampleRate / 1000
 	filterSamples = ((filterSamples + frameSize - 1) / frameSize) * frameSize
 	align := newAligner(defaultAlignConfig(sampleRate, frameSize, guardSamples, filterSamples), hintSamples)
-	c := &Canceller{engine: engine, align: align}
+	outputDelay := 0
+	if f.cfg.Preprocess {
+		outputDelay = frameSize
+	}
+	var evidence *evidenceEstimator
+	if opts.Evidence {
+		evidence = newEvidenceEstimator(f.cfg.EvidenceWindowMs, f.cfg.EvidenceIntervalMs,
+			sampleRate, frameSize, align.cfg.maxLagSamples, outputDelay)
+	}
+	c := &Canceller{
+		engine:       engine,
+		align:        align,
+		evidence:     evidence,
+		outputDelay:  outputDelay,
+		lagConfirmed: true,
+	}
 	if opts.Suppression != nil {
 		c.applySuppression(*opts.Suppression)
 	}
 	return c, nil
 }
 
-// Process removes echo from mic in place using the raw reference frame ref.
-// Both slices must be frameSize samples; a mismatch panics. The vendored
-// engine itself has no runtime error surface, so this returns nil.
-func (c *Canceller) Process(mic, ref []float32) error {
+// Process removes echo from mic in place using the raw reference frame ref
+// and returns per-frame echo evidence. Both slices must be frameSize samples; a
+// mismatch panics. The vendored engine itself has no runtime error surface, so
+// this returns nil error and zero evidence only on error paths.
+func (c *Canceller) Process(mic, ref []float32) (ports.EchoEvidence, error) {
 	if c.closed {
 		panic("speexdsp: Process after Close")
 	}
@@ -60,22 +86,64 @@ func (c *Canceller) Process(mic, ref []float32) error {
 		panic(fmt.Sprintf("speexdsp: Process frame length mismatch: mic %d, ref %d, want %d",
 			len(mic), len(ref), frameSize))
 	}
+	prevCalibrated := c.align.calibrated
+	prevLag := c.align.lag
+	prevRefLag := c.align.refLag
+	prevShift := c.align.shift
 	aligned, realigned := c.align.process(mic, ref)
 	if realigned {
 		c.engine.Reset()
 	}
+	if c.evidence != nil && (c.align.calibrated != prevCalibrated || c.align.lag != prevLag ||
+		c.align.refLag != prevRefLag || c.align.shift != prevShift || realigned) {
+		c.evidence.invalidate()
+		if !c.lagConfirmed && (c.align.refLag != prevRefLag || c.align.shift != prevShift || c.align.calibrated != prevCalibrated) {
+			c.confirmSamples = 0
+		}
+	}
 	c.engine.Process(mic, aligned)
-	return nil
+	if c.evidence == nil {
+		return ports.EchoEvidence{}, nil
+	}
+	if !c.lagConfirmed {
+		c.confirmSamples += len(mic)
+		need := c.align.cfg.windowSamples + c.align.cfg.maxLagSamples
+		if c.confirmSamples >= need {
+			if corr, ready := c.align.anchorCorrelation(); ready && corr >= c.align.cfg.minCorrelation {
+				c.lagConfirmed = true
+			}
+		}
+	}
+	ev := c.evidence.observe(mic, ref, c.align.refLag+c.outputDelay, c.align.calibrated, c.lagConfirmed)
+	return ev, nil
+}
+
+// InvalidateEvidence clears the rolling echo-evidence window and, once
+// calibration exists, untrusts the old aligned lag until post-gap data
+// confirms it. It never changes alignment, the adaptive filter or suppression.
+func (c *Canceller) InvalidateEvidence() {
+	if c.closed || c.evidence == nil {
+		return
+	}
+	c.evidence.invalidate()
+	if c.align.calibrated {
+		c.lagConfirmed = false
+		c.confirmSamples = 0
+	}
 }
 
 // Reset clears the adaptive filter and calibration history; the current
-// alignment stays as the starting point.
+// alignment stays as the starting point. Echo evidence requires a fresh window.
 func (c *Canceller) Reset() {
 	if c.closed {
 		return
 	}
 	c.engine.Reset()
 	c.align.reset()
+	if c.evidence != nil {
+		c.evidence.invalidate()
+		c.confirmSamples = 0
+	}
 }
 
 // SetNoiseSuppression applies the preprocessor suppression preference live.

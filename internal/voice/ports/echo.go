@@ -9,6 +9,9 @@ import (
 const (
 	EchoSampleRate = 48000
 	EchoFrameSize  = 480
+	// EchoRefActiveRMS is the frame-RMS activity threshold (about -80 dBFS)
+	// above which a reference frame counts as active playback.
+	EchoRefActiveRMS = 1e-4
 	// DefaultNoiseSuppressionEnabled and DefaultNoiseSuppressionDb are the
 	// consumer-side fallback preference when settings cannot be read; they
 	// mirror the settings domain defaults.
@@ -43,6 +46,9 @@ type EchoOptions struct {
 	// Suppression is the optional initial preprocessor suppression; nil uses
 	// the factory's configured defaults.
 	Suppression *NoiseSuppression
+	// Evidence requests per-frame echo evidence from Process. False (the
+	// production default) returns the zero evidence without computing it.
+	Evidence bool
 }
 
 // EchoStats is the canceller's current alignment report for logging.
@@ -54,17 +60,57 @@ type EchoStats struct {
 	Realignments int           // reference shift changes applied by calibration
 }
 
+// EchoEvidence is the per-frame echo evidence returned alongside Process.
+// The zero value means "no evidence" and must never gate a frame. Supported
+// separates an unsupported or stale measurement from a genuinely low
+// Coherence: when Supported is false the caller must pass the frame. Fresh
+// separates a newly measured rolling observation from a held value: a held
+// Coherence may remain Supported but must never authorize a gate.
+type EchoEvidence struct {
+	// RefActive reports that the reference frame passed to Process was active
+	// playback (port EchoRefActiveRMS), not underrun/stale silence.
+	RefActive bool
+	// Supported reports that Coherence comes from a complete continuous window
+	// under the current alignment and a lag confirmed since the last reference
+	// discontinuity/generation change.
+	Supported bool
+	// Fresh reports that Coherence was measured on this Process call. False
+	// means the value is held from an earlier update (or unavailable) and
+	// cannot authorize a gate.
+	Fresh bool
+	// LagConfirmed reports whether the aligned echo delay is trusted for this
+	// frame; after a reference discontinuity the old lag is not trusted until
+	// post-gap correlation confirms it.
+	LagConfirmed bool
+	// Coherence is 0..1, the energy-normalized correlation between the cleaned
+	// output and the reference delayed by the measured echo lag.
+	Coherence float64
+	// CleanRMS is the RMS level of the cleaned output frame.
+	CleanRMS float64
+	// WindowSamples and IntervalFrames report the configured evidence window
+	// and update cadence for diagnostics (zero when evidence is disabled).
+	WindowSamples  int
+	IntervalFrames int
+}
+
 // EchoCanceller removes the far-end reference echo from microphone frames in
 // place. mic and ref are mono 48 kHz slices of EchoFrameSize samples; Process
-// writes the cleaned signal to mic. A returned error leaves the frame
-// unreliable: the caller may Reset and retry once, then bypass. Panics (frame
-// length mismatch, Process after Close) are programmer errors and are not
-// recovered by callers.
+// writes the cleaned signal to mic and returns per-frame echo evidence. On a
+// returned error the evidence is zero and the frame is unreliable: the caller
+// may Reset and retry once, then bypass. Panics (frame length mismatch, Process
+// after Close) are programmer errors and are not recovered by callers.
 //
 // One owner goroutine calls Process, Reset, Stats and Close; the type is not
 // safe for concurrent use.
 type EchoCanceller interface {
-	Process(mic, ref []float32) error
+	Process(mic, ref []float32) (EchoEvidence, error)
+	// InvalidateEvidence clears the rolling echo-evidence window and marks the
+	// currently aligned lag untrusted (if calibration had completed) without
+	// changing alignment, the adaptive filter or suppression. The caller
+	// invokes it after a reference continuity gap or playback generation
+	// change; evidence must not report Supported again until post-gap data
+	// confirms the lag.
+	InvalidateEvidence()
 	// Reset clears the adaptive filter and calibration history while keeping
 	// the current alignment as the starting point and preserving the latest
 	// noise suppression configuration.

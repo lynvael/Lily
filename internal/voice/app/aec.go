@@ -130,6 +130,8 @@ type captureEchoStage struct {
 	suppression          ports.NoiseSuppression
 	suppressionFrames    int
 	suppressionErrLogged bool
+
+	gate echoGate
 }
 
 func (s *Service) newEchoStage(p *capturePipeline, sink *captureFramer, bypassResampler *audio.Resampler) *captureEchoStage {
@@ -147,7 +149,10 @@ func (s *Service) newEchoStage(p *capturePipeline, sink *captureFramer, bypassRe
 	} else {
 		suppression = pref
 	}
-	canceller, err := s.deps.Echo.New(p.ctx, ports.EchoOptions{Suppression: &suppression})
+	canceller, err := s.deps.Echo.New(p.ctx, ports.EchoOptions{
+		Suppression: &suppression,
+		Evidence:    s.cfg.echoGate.active(),
+	})
 	if err != nil {
 		if p.ctx.Err() == nil {
 			s.logger.Warn("voice: echo canceller unavailable, continuing without aec", "error", err)
@@ -176,6 +181,7 @@ func (s *Service) newEchoStage(p *capturePipeline, sink *captureFramer, bypassRe
 		ring:                 p.ring,
 		suppression:          suppression,
 		suppressionErrLogged: suppressionErrLogged,
+		gate:                 newEchoGate(s.cfg.echoGate),
 	}
 	if p.info.SampleRate != ports.EchoSampleRate {
 		stage.up, err = audio.NewResampler(p.info.SampleRate, ports.EchoSampleRate)
@@ -190,6 +196,17 @@ func (s *Service) newEchoStage(p *capturePipeline, sink *captureFramer, bypassRe
 		"suppression_enabled", suppression.Enabled,
 		"suppression_db", suppression.Db,
 	)
+	if stage.gate.active() {
+		s.logger.Debug("voice: aec gate configured",
+			"mode", stage.gate.cfg.Mode.String(),
+			"shadow_only", true,
+			"threshold", stage.gate.cfg.CoherenceThreshold,
+			"release_threshold", stage.gate.cfg.CoherenceReleaseThreshold,
+			"silence_floor", stage.gate.cfg.SilenceFloorRMS,
+			"onset_frames", stage.gate.cfg.OnsetFrames,
+			"hold_frames", stage.gate.cfg.HoldFrames,
+		)
+	}
 	return stage
 }
 
@@ -242,40 +259,71 @@ func (st *captureEchoStage) flushBypassRemainder() {
 
 func (st *captureEchoStage) processEchoFrame() {
 	st.refreshReader()
+	var refContinuous bool
 	if st.reader != nil {
-		st.reader.Read(st.ref[:])
+		status := st.reader.ReadWithStatus(st.ref[:])
+		refContinuous = !status.Discontinuous
 	} else {
 		clear(st.ref[:])
 	}
 	st.orig = st.frameBuf
-	err := st.canceller.Process(st.frameBuf[:], st.ref[:])
+	resetAttempted := false
+	ev, err := st.canceller.Process(st.frameBuf[:], st.ref[:])
 	if err != nil && !st.resetTried {
 		st.resetTried = true
+		resetAttempted = true
 		st.s.logger.Warn("voice: aec process failed, resetting", "error", err)
 		st.canceller.Reset()
 		st.frameBuf = st.orig
-		err = st.canceller.Process(st.frameBuf[:], st.ref[:])
+		ev, err = st.canceller.Process(st.frameBuf[:], st.ref[:])
 	}
 	if err != nil {
 		st.frameBuf = st.orig
+		st.gate.resetState()
 		st.disable(err)
 		return
 	}
 	st.resetTried = false
+	if resetAttempted {
+		// The reset invalidates previous echo evidence: this frame passes.
+		ev = ports.EchoEvidence{}
+		st.gate.resetState()
+	}
+	if !refContinuous {
+		// Reference gaps, overruns and generation changes invalidate both the
+		// gate and the adapter's evidence window without resetting AEC.
+		ev = ports.EchoEvidence{}
+		st.gate.resetState()
+		st.canceller.InvalidateEvidence()
+	}
+	gateActive := st.gate.active()
+	boundary := st.statsFrames+1 >= aecStatsIntervalFrames
+	var rawRMS, cleanRMS, refRMS float64
+	if boundary {
+		rawRMS, _ = segmentLevel(st.orig[:])
+		cleanRMS, _ = segmentLevel(st.frameBuf[:])
+		refRMS, _ = segmentLevel(st.ref[:])
+	} else if gateActive {
+		rawRMS, _ = segmentLevel(st.orig[:])
+		cleanRMS, _ = segmentLevel(st.frameBuf[:])
+		refRMS, _ = segmentLevel(st.ref[:])
+	}
+	var gated bool
+	if gateActive {
+		// Shadow-only: gated is always false and the frame is never mutated.
+		_, gated = st.gate.evaluate(ev, refRMS, rawRMS, cleanRMS, refContinuous)
+	}
 	st.suppressionFrames++
 	if st.suppressionFrames >= suppressionPollFrames {
 		st.suppressionFrames = 0
 		st.refreshSuppression()
 	}
 	st.statsFrames++
-	if st.statsFrames < aecStatsIntervalFrames {
+	if !boundary {
 		return
 	}
 	st.statsFrames = 0
 	stats := st.canceller.Stats()
-	rawRMS, _ := segmentLevel(st.orig[:])
-	cleanRMS, _ := segmentLevel(st.frameBuf[:])
-	refRMS, _ := segmentLevel(st.ref[:])
 	st.s.logger.Debug("voice: aec levels",
 		"raw_rms", rawRMS,
 		"clean_rms", cleanRMS,
@@ -286,7 +334,15 @@ func (st *captureEchoStage) processEchoFrame() {
 		"realignments", stats.Realignments,
 		"suppression_enabled", st.suppression.Enabled,
 		"suppression_db", st.suppression.Db,
+		"echo_coherence", ev.Coherence,
+		"echo_supported", ev.Supported,
+		"echo_fresh", ev.Fresh,
+		"echo_lag_confirmed", ev.LagConfirmed,
+		"echo_ref_active", ev.RefActive,
+		"gated", gated,
+		"gate_engaged", st.gate.engaged,
 	)
+	st.gate.report(st.s.logger, false)
 	if stats.Calibrated == st.lastCalibrated && stats.Realignments == st.lastRealignments {
 		return
 	}
@@ -344,6 +400,10 @@ func (st *captureEchoStage) refreshReader() {
 	st.readerRing = format.ring
 	st.readerGen = format.generation
 	st.readerErrLogged = false
+	st.gate.resetState()
+	if st.canceller != nil {
+		st.canceller.InvalidateEvidence()
+	}
 }
 
 func (st *captureEchoStage) logStats(msg string, stats ports.EchoStats) {
@@ -366,8 +426,10 @@ func (st *captureEchoStage) disable(err error) {
 	if st.bypassed {
 		return
 	}
+	st.gate.report(st.s.logger, true)
 	st.bypassed = true
 	st.closed = true
+	st.gate.resetState()
 	if st.canceller != nil {
 		stats := st.canceller.Stats()
 		ringStats := st.ring.Stats()
@@ -394,6 +456,7 @@ func (st *captureEchoStage) close() {
 	if st.closed {
 		return
 	}
+	st.gate.report(st.s.logger, true)
 	st.closed = true
 	if st.canceller != nil {
 		st.logStats("voice: aec stopped", st.canceller.Stats())

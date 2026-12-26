@@ -3,6 +3,8 @@ package speexdsp
 import (
 	"math"
 	"time"
+
+	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
 // Alignment defaults, in time units (converted to samples by the rate).
@@ -21,7 +23,7 @@ const (
 	defaultCorrMargin = 0.1
 	// refActiveRMS is the far-end frame level (-80 dBFS) above which a frame
 	// counts as playback activity for calibration pacing.
-	refActiveRMS = 1e-4
+	refActiveRMS = ports.EchoRefActiveRMS
 )
 
 // alignConfig is the sample-domain alignment configuration.
@@ -90,6 +92,11 @@ func newSampleHistory(capacity int) *sampleHistory {
 		capacity = 1
 	}
 	return &sampleHistory{buf: make([]float32, capacity)}
+}
+
+func (h *sampleHistory) reset() {
+	h.pos = 0
+	h.n = 0
 }
 
 func (h *sampleHistory) write(p []float32) {
@@ -306,6 +313,21 @@ func (a *aligner) reset() {
 	a.refHist.pos, a.refHist.n = 0, 0
 	a.totalSamples = 0
 	a.sinceAttempt = 0
+}
+
+// anchorCorrelation reports the raw mic/reference correlation at the anchored
+// lag over the last full calibration window. ready is false until the aligner
+// has collected a complete window of history. It uses the aligner's reusable
+// scratch buffers and never changes alignment, shift or filter state.
+func (a *aligner) anchorCorrelation() (corr float64, ready bool) {
+	need := a.cfg.windowSamples + a.cfg.maxLagSamples
+	if a.totalSamples < need || len(a.micWindow) != a.cfg.windowSamples || len(a.refWindow) != need {
+		return 0, false
+	}
+	a.micHist.copyLast(a.micWindow)
+	a.refHist.copyLast(a.refWindow)
+	lag := clampInt(a.refLag, 0, a.cfg.maxLagSamples)
+	return correlationAt(a.micWindow, a.refWindow, a.cfg.maxLagSamples, lag), true
 }
 
 func (a *aligner) stats() (lag, shift time.Duration, corr float64, calibrated bool, realignments int) {

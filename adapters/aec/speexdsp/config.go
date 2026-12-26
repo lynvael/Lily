@@ -24,6 +24,15 @@ const (
 	// Inactive-state residual echo suppression sits 25 dB above the noise
 	// ceiling so db=15 maps to the tuned 15/40/15 defaults.
 	echoSuppressInactiveOffsetDB = 25
+	// defaultEvidenceWindowMs and defaultEvidenceIntervalMs size the short
+	// coherence evidence window and its update cadence. They are algorithmic
+	// defaults, not gate thresholds.
+	defaultEvidenceWindowMs   = 250
+	defaultEvidenceIntervalMs = 10
+	minEvidenceWindowMs       = 10
+	maxEvidenceWindowMs       = 1000
+	minEvidenceIntervalMs     = 10
+	maxEvidenceIntervalMs     = 1000
 )
 
 // Config is the engine configuration shared by Factory and its cancellers.
@@ -35,6 +44,8 @@ type Config struct {
 	NoiseSuppressDB      float64 // noise suppression ceiling in dB (0..40); default 15
 	EchoSuppressDB       float64 // inactive-state residual echo suppression; default 40
 	EchoSuppressActiveDB float64 // double-talk residual echo suppression; default 15
+	EvidenceWindowMs     int     // coherence evidence window; default 250
+	EvidenceIntervalMs   int     // coherence evidence update cadence; default 10
 }
 
 // Option customizes a Factory. Options with out-of-range values make New fail
@@ -70,6 +81,16 @@ func WithEchoSuppress(inactiveDB, activeDB float64) Option {
 	}
 }
 
+// WithEvidenceWindow sets the coherence evidence window in milliseconds
+// (10..1000, bounded by the alignment history). It is a developer/measurement
+// knob, not a user DSP control.
+func WithEvidenceWindow(ms int) Option { return func(c *Config) { c.EvidenceWindowMs = ms } }
+
+// WithEvidenceInterval sets the coherence evidence update cadence in
+// milliseconds (10..1000). It is a developer/measurement knob, not a user DSP
+// control.
+func WithEvidenceInterval(ms int) Option { return func(c *Config) { c.EvidenceIntervalMs = ms } }
+
 func defaultConfig() Config {
 	return Config{
 		FilterMs:             defaultFilterMs,
@@ -79,6 +100,8 @@ func defaultConfig() Config {
 		NoiseSuppressDB:      defaultNoiseSuppressDB,
 		EchoSuppressDB:       defaultEchoSuppressDB,
 		EchoSuppressActiveDB: defaultEchoSuppressActDB,
+		EvidenceWindowMs:     defaultEvidenceWindowMs,
+		EvidenceIntervalMs:   defaultEvidenceIntervalMs,
 	}
 }
 
@@ -106,6 +129,12 @@ func (c Config) validate() error {
 		if db < 0 || db > maxEchoSuppressDB {
 			return fmt.Errorf("%w: speexdsp: echo suppression %v dB out of [0,%d]", ports.ErrInvalidRequest, db, maxEchoSuppressDB)
 		}
+	}
+	if c.EvidenceWindowMs < minEvidenceWindowMs || c.EvidenceWindowMs > maxEvidenceWindowMs {
+		return fmt.Errorf("%w: speexdsp: evidence window %d ms out of [%d,%d]", ports.ErrInvalidRequest, c.EvidenceWindowMs, minEvidenceWindowMs, maxEvidenceWindowMs)
+	}
+	if c.EvidenceIntervalMs < minEvidenceIntervalMs || c.EvidenceIntervalMs > maxEvidenceIntervalMs {
+		return fmt.Errorf("%w: speexdsp: evidence interval %d ms out of [%d,%d]", ports.ErrInvalidRequest, c.EvidenceIntervalMs, minEvidenceIntervalMs, maxEvidenceIntervalMs)
 	}
 	return nil
 }

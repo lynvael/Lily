@@ -1,12 +1,51 @@
 package audio
 
 import (
+	"math"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
+
+// legacyReferenceRead is the pre-continuity ReferenceReader.Read sample path,
+// used by tests to prove ReadWithStatus keeps it bit-exact.
+func legacyReferenceRead(r *ReferenceReader, dst []float32) {
+	if len(dst) == 0 {
+		return
+	}
+	if r.resampler == nil && r.channels == 1 {
+		n := r.ring.Read(dst, 1)
+		clear(dst[n:])
+		return
+	}
+	if r.resampler == nil {
+		frames := len(dst)
+		r.raw = slices.Grow(r.raw[:0], frames*r.channels)
+		r.raw = r.raw[:frames*r.channels]
+		n := r.ring.Read(r.raw, r.channels)
+		clear(r.raw[n:])
+		downmix(dst, r.raw, r.channels)
+		return
+	}
+	r.pending = slices.Grow(r.pending, len(dst)+16)
+	for len(r.pending) < len(dst) {
+		inFrames := int(math.Ceil(float64(len(dst))*float64(r.inRate)/float64(r.outRate))) + 1
+		rawLen := inFrames * r.channels
+		r.raw = slices.Grow(r.raw[:0], rawLen)
+		r.raw = r.raw[:rawLen]
+		n := r.ring.Read(r.raw, r.channels)
+		clear(r.raw[n:])
+		r.mono = slices.Grow(r.mono[:0], inFrames)
+		r.mono = r.mono[:inFrames]
+		downmix(r.mono, r.raw, r.channels)
+		r.pending = r.resampler.Process(r.pending, r.mono)
+	}
+	copy(dst, r.pending[:len(dst)])
+	r.pending = r.pending[:copy(r.pending, r.pending[len(dst):])]
+}
 
 func TestReferenceRingCapacity(t *testing.T) {
 	tests := []struct {
@@ -263,6 +302,189 @@ func TestReferenceReaderUnderrunIsSilence(t *testing.T) {
 			require.Positive(t, ring.Stats().Underrun)
 		})
 	}
+}
+
+func TestReferenceReaderReadStatus(t *testing.T) {
+	t.Run("first read discontinuous then continuous", func(t *testing.T) {
+		ring := NewReferenceRing(64)
+		ring.PushRender([]float32{1, 3, 2, 4, 5, 7, 6, 8}) // four stereo frames
+		reader, err := NewReferenceReader(ring, 48000, 2, 48000)
+		require.NoError(t, err)
+		dst := make([]float32, 2)
+		status := reader.ReadWithStatus(dst)
+		require.True(t, status.Discontinuous)
+		require.Zero(t, status.UnderrunSamples)
+		require.Zero(t, status.DroppedSamples)
+		require.InDeltaSlice(t, []float32{2, 3}, dst, 1e-6)
+
+		status = reader.ReadWithStatus(dst)
+		require.False(t, status.Discontinuous, "continuous full reads are not a discontinuity")
+		require.Zero(t, status.UnderrunSamples)
+		require.Zero(t, status.DroppedSamples)
+		require.InDeltaSlice(t, []float32{6, 7}, dst, 1e-6)
+	})
+
+	t.Run("partial underrun is discontinuous", func(t *testing.T) {
+		ring := NewReferenceRing(64)
+		ring.PushRender([]float32{4, 4, 6, 6}) // two stereo frames, request four mono samples
+		reader, err := NewReferenceReader(ring, 48000, 2, 48000)
+		require.NoError(t, err)
+		dst := make([]float32, 4)
+		status := reader.ReadWithStatus(dst)
+		require.True(t, status.Discontinuous)
+		require.Positive(t, status.UnderrunSamples)
+		require.Zero(t, status.DroppedSamples)
+		require.InDeltaSlice(t, []float32{4, 6, 0, 0}, dst, 1e-6)
+	})
+
+	t.Run("resampled partial underrun is discontinuous", func(t *testing.T) {
+		ring := NewReferenceRing(1024)
+		interleaved := make([]float32, 200) // 100 stereo frames at 24 kHz
+		for i := range interleaved {
+			interleaved[i] = 0.5
+		}
+		ring.PushRender(interleaved)
+		reader, err := NewReferenceReader(ring, 24000, 2, 48000)
+		require.NoError(t, err)
+		dst := make([]float32, 480)
+		status := reader.ReadWithStatus(dst)
+		require.True(t, status.Discontinuous)
+		require.Positive(t, status.UnderrunSamples)
+		require.Positive(t, dst[0], "available reference samples are still returned")
+
+		// A continuous read after the gap must not contain pending samples
+		// from before the underrun and is reported as continuous.
+		ring.PushRender(interleaved)
+		ring.PushRender(interleaved)
+		ring.PushRender(interleaved)
+		status = reader.ReadWithStatus(dst)
+		require.False(t, status.Discontinuous)
+		require.Zero(t, status.UnderrunSamples)
+		require.InDelta(t, 0.5, dst[len(dst)-1], 1e-6)
+	})
+
+	t.Run("producer overwrite is discontinuous even with a full read", func(t *testing.T) {
+		ring := NewReferenceRing(8) // 4 stereo frames
+		ring.PushRender([]float32{0, 0, 1, 1, 2, 2, 3, 3})
+		reader, err := NewReferenceReader(ring, 48000, 2, 48000)
+		require.NoError(t, err)
+		// Overwrite three older frames before reading: 7 frames pushed total, 4 kept.
+		ring.PushRender([]float32{4, 4, 5, 5, 6, 6})
+		dst := make([]float32, 4)
+		status := reader.ReadWithStatus(dst)
+		require.True(t, status.Discontinuous)
+		require.Positive(t, status.DroppedSamples)
+		require.Zero(t, status.UnderrunSamples, "the read itself is full but the timeline jumped")
+		require.InDeltaSlice(t, []float32{3, 4, 5, 6}, dst, 1e-6)
+	})
+}
+
+func TestReferenceReaderLegacySamplePathAndLookahead(t *testing.T) {
+	t.Run("consecutive 441-sample 44.1k blocks treat missing lookahead as benign", func(t *testing.T) {
+		const blockFrames = 441
+		ringA := NewReferenceRing(4096)
+		ringB := NewReferenceRing(4096)
+		readerA, err := NewReferenceReader(ringA, 44100, 2, 48000)
+		require.NoError(t, err)
+		readerB, err := NewReferenceReader(ringB, 44100, 2, 48000)
+		require.NoError(t, err)
+		block := make([]float32, blockFrames*2)
+		for i := range block {
+			block[i] = float32((i%200)-100) / 100
+		}
+		dstA := make([]float32, 480)
+		dstB := make([]float32, 480)
+		lookaheadSeen := false
+		for i := range 20 {
+			ringA.PushRender(block)
+			ringB.PushRender(block)
+			status := readerA.ReadWithStatus(dstA)
+			legacyReferenceRead(readerB, dstB)
+			require.Equal(t, dstB, dstA, "block %d sample path", i)
+			if i == 0 {
+				require.True(t, status.Discontinuous, "first read")
+				continue
+			}
+			require.False(t, status.Discontinuous, "block %d must not be a discontinuity: %+v", i, status)
+			require.Zero(t, status.UnderrunSamples, "block %d missing output: %+v", i, status)
+			if status.LookaheadSamples > 0 {
+				lookaheadSeen = true
+			}
+		}
+		require.True(t, lookaheadSeen, "consecutive 441 blocks exercise benign lookahead shortage")
+	})
+
+	t.Run("missing output is discontinuous and matches legacy", func(t *testing.T) {
+		ringA := NewReferenceRing(4096)
+		ringB := NewReferenceRing(4096)
+		short := make([]float32, 200*2) // 200 frames at 44.1k < needed
+		for i := range short {
+			short[i] = 0.25
+		}
+		ringA.PushRender(short)
+		ringB.PushRender(short)
+		dstA := make([]float32, 480)
+		dstB := make([]float32, 480)
+		status := readerForTest(t, ringA).ReadWithStatus(dstA)
+		legacyReferenceRead(readerForTest(t, ringB), dstB)
+		require.Equal(t, dstB, dstA)
+		require.True(t, status.Discontinuous)
+		require.Positive(t, status.UnderrunSamples)
+	})
+
+	t.Run("downsample missing output matches legacy and stays discontinuous", func(t *testing.T) {
+		ringA := NewReferenceRing(4096)
+		ringB := NewReferenceRing(4096)
+		short := make([]float32, 500*2) // 500 stereo frames at 96k; output needs ~961
+		for i := range short {
+			short[i] = float32(i%13) / 13
+		}
+		ringA.PushRender(short)
+		ringB.PushRender(short)
+		readerA, err := NewReferenceReader(ringA, 96000, 2, 48000)
+		require.NoError(t, err)
+		readerB, err := NewReferenceReader(ringB, 96000, 2, 48000)
+		require.NoError(t, err)
+		dstA := make([]float32, 480)
+		dstB := make([]float32, 480)
+		status := readerA.ReadWithStatus(dstA)
+		legacyReferenceRead(readerB, dstB)
+		require.Equal(t, dstB, dstA)
+		require.True(t, status.Discontinuous)
+		require.Positive(t, status.UnderrunSamples)
+	})
+
+	t.Run("overwrite is discontinuous and matches legacy", func(t *testing.T) {
+		const capacity = 16
+		ringA := NewReferenceRing(capacity)
+		ringB := NewReferenceRing(capacity)
+		first := make([]float32, 10)
+		second := make([]float32, 12)
+		for i := range first {
+			first[i] = float32(i)
+		}
+		for i := range second {
+			second[i] = float32(i + 100)
+		}
+		ringA.PushRender(first)
+		ringB.PushRender(first)
+		ringA.PushRender(second)
+		ringB.PushRender(second)
+		dstA := make([]float32, 6)
+		dstB := make([]float32, 6)
+		status := readerForTest(t, ringA).ReadWithStatus(dstA)
+		legacyReferenceRead(readerForTest(t, ringB), dstB)
+		require.Equal(t, dstB, dstA)
+		require.True(t, status.Discontinuous)
+		require.Positive(t, status.DroppedSamples)
+	})
+}
+
+func readerForTest(t *testing.T, ring *ReferenceRing) *ReferenceReader {
+	t.Helper()
+	reader, err := NewReferenceReader(ring, 48000, 2, 48000)
+	require.NoError(t, err)
+	return reader
 }
 
 func TestReferenceReaderValidation(t *testing.T) {

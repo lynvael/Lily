@@ -155,7 +155,8 @@ func TestRecalibrationNearEqualSidePeakDoesNotReset(t *testing.T) {
 	for i := 0; i < len(out); i += frameSize {
 		copy(micFrame, out[i:i+frameSize])
 		copy(refFrame, ref[i:i+frameSize])
-		require.NoError(t, c.Process(micFrame, refFrame))
+		_, err := c.Process(micFrame, refFrame)
+		require.NoError(t, err)
 		copy(out[i:i+frameSize], micFrame)
 		if r := c.Stats().Realignments; r != prev {
 			prev = r
@@ -322,7 +323,8 @@ func TestCancellerResetAndClose(t *testing.T) {
 			clear(refFrame)
 			copy(micFrame, out[i:i+n])
 			copy(refFrame, ref[i:min(i+frameSize, len(ref))])
-			require.NoError(t, c.Process(micFrame, refFrame))
+			_, err := c.Process(micFrame, refFrame)
+			require.NoError(t, err)
 			copy(out[i:i+n], micFrame[:n])
 		}
 		return out
@@ -340,14 +342,14 @@ func TestCancellerResetAndClose(t *testing.T) {
 	require.GreaterOrEqual(t, erleDB(mic[4*sampleRate:], second[4*sampleRate:]), convergeERLE)
 
 	require.Panics(t, func() {
-		_ = c.Process(make([]float32, frameSize), make([]float32, frameSize-1))
+		_, _ = c.Process(make([]float32, frameSize), make([]float32, frameSize-1))
 	})
 
 	require.NotPanics(t, func() { c.Close() })
 	require.NotPanics(t, func() { c.Close() })
 	require.NotPanics(t, func() { c.Reset() })
 	require.Panics(t, func() {
-		_ = c.Process(make([]float32, frameSize), make([]float32, frameSize))
+		_, _ = c.Process(make([]float32, frameSize), make([]float32, frameSize))
 	})
 }
 
@@ -379,7 +381,8 @@ func TestStatsFromLatencyHint(t *testing.T) {
 			micFrame := make([]float32, frameSize)
 			refFrame := make([]float32, frameSize)
 			for range 10 {
-				require.NoError(t, c.Process(micFrame, refFrame))
+				_, err := c.Process(micFrame, refFrame)
+				require.NoError(t, err)
 			}
 			stats = c.Stats()
 			require.False(t, stats.Calibrated, "silence must not calibrate")
@@ -425,7 +428,8 @@ func TestCancellerNoiseSuppressionLiveAndReset(t *testing.T) {
 		micFrame[i] = 0.1
 		refFrame[i] = 0.05
 	}
-	require.NoError(t, c.Process(micFrame, refFrame))
+	_, err = c.Process(micFrame, refFrame)
+	require.NoError(t, err)
 
 	off := ports.NoiseSuppression{Enabled: false, Db: 5}
 	c.SetNoiseSuppression(off)
@@ -451,7 +455,8 @@ func TestCancellerNoiseSuppressionLiveAndReset(t *testing.T) {
 		EchoSuppressDB:       65,
 		EchoSuppressActiveDB: 40,
 	}, suppression())
-	require.NoError(t, c.Process(micFrame, refFrame))
+	_, err = c.Process(micFrame, refFrame)
+	require.NoError(t, err)
 
 	c.Close()
 	require.NotPanics(t, func() { c.SetNoiseSuppression(ports.NoiseSuppression{Enabled: false, Db: 0}) })
@@ -482,9 +487,11 @@ func TestCancellerNoiseSuppressionDefaultsAndNoPreprocessor(t *testing.T) {
 		micFrame[i] = 0.1
 		refFrame[i] = 0.05
 	}
-	require.NoError(t, linear.Process(micFrame, refFrame))
+	_, err = linear.Process(micFrame, refFrame)
+	require.NoError(t, err)
 	linear.Reset()
-	require.NoError(t, linear.Process(micFrame, refFrame))
+	_, err = linear.Process(micFrame, refFrame)
+	require.NoError(t, err)
 }
 
 func TestCancellerNoiseSuppressionClampsRange(t *testing.T) {
@@ -519,7 +526,8 @@ func TestCalibrationStall(t *testing.T) {
 		copy(micFrame, mic[i:i+frameSize])
 		copy(refFrame, ref[i:i+frameSize])
 		start := time.Now()
-		require.NoError(t, c.Process(micFrame, refFrame))
+		_, err := c.Process(micFrame, refFrame)
+		require.NoError(t, err)
 		elapsed := time.Since(start)
 		frame := i / frameSize
 		if elapsed > maxElapsed {

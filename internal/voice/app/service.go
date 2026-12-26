@@ -75,6 +75,7 @@ type serviceOptions struct {
 	initialVolume         float64
 	haveInitialVolume     bool
 	usage                 ports.UsageRecorder
+	echoGate              EchoGateConfig
 }
 
 // Option configures Service at construction.
@@ -156,6 +157,13 @@ func WithMicLevelInterval(interval time.Duration) Option {
 // TTS and decision calls.
 func WithUsageRecorder(recorder ports.UsageRecorder) Option {
 	return func(o *serviceOptions) { o.usage = recorder }
+}
+
+// WithEchoGate configures the experimental pre-VAD echo-dominance gate
+// (ADR-0019). The zero config (EchoGateOff) keeps it inactive; Shadow and
+// Enforce require explicit developer thresholds.
+func WithEchoGate(cfg EchoGateConfig) Option {
+	return func(o *serviceOptions) { o.echoGate = cfg }
 }
 
 // Concurrency and ownership:
@@ -270,6 +278,9 @@ func NewService(ctx context.Context, deps Dependencies, opts ...Option) (*Servic
 		return nil, err
 	}
 	if err := o.splitCfg.Validate(); err != nil {
+		return nil, err
+	}
+	if err := o.echoGate.Validate(); err != nil {
 		return nil, err
 	}
 	if o.playbackSampleRate < audio.MinSampleRate || o.playbackSampleRate > audio.MaxSampleRate {

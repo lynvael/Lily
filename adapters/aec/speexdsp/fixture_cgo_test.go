@@ -95,7 +95,8 @@ func runCanceller(t *testing.T, factoryOpts []Option, echoOpts ports.EchoOptions
 		if i < len(ref) {
 			copy(refFrame[:min(frameSize, len(ref)-i)], ref[i:])
 		}
-		require.NoError(t, c.Process(micFrame, refFrame))
+		_, err := c.Process(micFrame, refFrame)
+		require.NoError(t, err)
 		copy(out[i:i+n], micFrame[:n])
 	}
 	return out, c.Stats()
