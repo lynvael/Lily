@@ -4,22 +4,27 @@ Lily — an AI chat application: text and voice conversation with pluggable LLM,
 local Silero VAD (ONNX Runtime), a desktop app on Wails v3; server/headless mode is out of scope
 (dropped by the owner 2026-12-24).
 
-Status: architecture agreed 2026-12-23; the MVP is implemented (text chat, settings with auto-save
-and a tabbed IA — Model / Audio / Voice / Engine profiles — chat display hides TTS sound tags, engine profiles with derived per-profile secret references
-and write-only OS-keyring secrets, an LLM context-window budget for chat history, voice pipeline with
-hands-free barge-in, vendored SpeexDSP echo cancellation (NCC alignment with first-calibration recentering and covered-window hysteresis) and user-facing noise suppression toggle/dB level, the Shadow-only echo-dominance gate developer instrumentation (off by default, no muting, `EchoGateEnforce` rejected; P3/P6 hardware measurement pending),
-speech phrase length limit `ttsPhraseLimitRunes` (20–1000 runes, default 120) with single-limit phrase splitting,
-audio device selection, microphone level monitor and output volume, a decision-model arbiter with a context-window budget and streaming PCM TTS,
-dialogue statistics with a `usage` metering ledger, per-reply stats, per-message statistics in the statistics panel (Messages block, decision response JSON in `usage_records.detail_json`, `message_id` for all kinds), USD cost estimates and a chart-led lazy-loaded resizable statistics panel (shadcn Charts + `recharts@^3.11.3`),
-the Journal log-viewer window (second Wails window, rotating JSON Lines log file with a 25 MiB cap + text stderr at one shared live recording level editable in the Journal, env-locked; Wails' own logger is discarded so Wails emits no logs),
-STT/TTS/VAD/audio adapters, graceful shutdown and shared provider HTTP helpers; build and CI contract is CGO-only). OpenCode/Discord
-integrations are planned; server/headless mode is out of scope (dropped 2026-12-24). Code — `cmd/`, `internal/`, `adapters/`, `frontend/`; the rest —
-documentation (`docs/`), `config.example.json`, `.env.example`, CI and tool configs.
+Status: architecture agreed 2026-12-23; the MVP desktop app is implemented — text chat, tabbed
+settings (Model / Audio / Voice / Engine profiles) with auto-save, engine profiles with derived
+secret references and write-only OS-keyring secrets, LLM and decision context-window budgets,
+voice pipeline with streaming PCM TTS, optional decision-model arbiter, always-on SpeexDSP echo
+cancellation with noise suppression controls and barge-in (`bargeIn` default `false`), audio
+devices/mic monitor/volume, TTS phrase length limit, dialogue statistics with the `usage`
+metering ledger and per-message stats, the Journal log-viewer window, assistant reasoning and
+tool-call artifacts (persisted per message, reasoning replay `preserveThinking` default true) with
+Markdown reply rendering (GFM, highlighted code blocks), STT/TTS/VAD/audio adapters,
+graceful shutdown, shared provider HTTP helpers. ADR-0019 is Shadow-only developer
+instrumentation (off by default, no muting, `EchoGateEnforce` rejected); P3/P6 hardware
+measurement pending. Build and CI contract is CGO-only (`CGO_ENABLED=1`). OpenCode/Discord
+integrations are planned; server/headless mode is out of scope (dropped 2026-12-24). Current-state
+index and decisions: [docs/README.md](docs/README.md). Code — `cmd/`, `internal/`, `adapters/`,
+`frontend/`; the rest — documentation (`docs/`), `config.example.json`, `.env.example`, CI and
+tool configs.
 
 ## Stack
 
 - Go 1.27.5, module `github.com/lynvael/Lily`.
-- Desktop: Wails v3 + TypeScript/React frontend; builds and CI are CGO-only (`CGO_ENABLED=1` always; a C compiler is required and ONNX Runtime is provisioned for voice/CI). `!cgo` stubs remain in code for cross-platform compilation/unit tests, but `CGO_ENABLED=0` is not a supported build contract. Server/headless mode is out of scope (owner decision 2026-12-24); current code has only `cgo`/`!cgo` tags.
+- Desktop: Wails v3 + TypeScript/React frontend; builds and CI are CGO-only (`CGO_ENABLED=1` always; a C compiler is required and ONNX Runtime is provisioned for voice/CI). `!cgo` stubs remain in code for cross-platform compilation/unit tests, but `CGO_ENABLED=0` is not a supported build contract. Server/headless mode is out of scope (owner decision 2026-12-24); there is no `server` build tag.
 - Storage: SQLite (sqlx + modernc.org/sqlite + goose); settings and engine profiles — JSON (`settings.json`, `profiles.json`); secrets — OS keyring (Windows Credential Manager) with `.env`/env fallback.
 - Target OS: Windows-first, Linux later.
 - Documentation language — English; code and identifiers — English. UI copy is English; Russian localization is planned as future i18n.
@@ -66,7 +71,8 @@ documentation (`docs/`), `config.example.json`, `.env.example`, CI and tool conf
   [ADR-0017 journal window and JSONL log](docs/decisions/0017-journal-window-and-jsonl-log.md),
   [ADR-0018 TTS phrase length limit](docs/decisions/0018-tts-phrase-limit.md),
   [ADR-0019 echo-dominance gate](docs/decisions/0019-echo-dominance-gate.md),
-  [ADR-0020 per-message statistics](docs/decisions/0020-per-message-statistics.md) — all Accepted and implemented (ADR-0019 implemented as Shadow-only developer instrumentation; P3/P6 owner-hardware measurement pending)
+  [ADR-0020 per-message statistics](docs/decisions/0020-per-message-statistics.md),
+  [ADR-0021 real-provider integration tests](docs/decisions/0021-real-provider-integration-tests.md) — ADR-0021 Proposed (wiring pending owner approval; not implemented); ADR-0001–0020 Accepted and implemented, ADR-0019 as Shadow-only developer instrumentation (P3/P6 owner-hardware measurement pending)
 - Product decisions: [product-decisions](docs/product-decisions.md) — 35 owner decisions
 
 Full index with descriptions and statuses: [docs/README.md](docs/README.md).
