@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "re
 import { ChartColumn } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "../../components/ui/button";
-import { useChatStore } from "../../stores/chatStore";
+import { useChatStore, selectActiveConversationLocked } from "../../stores/chatStore";
 import { STATS_OVERALL_SELECTION, useUiStore } from "../../stores/uiStore";
 import { VoiceIndicator } from "../voice";
 import { Composer } from "./Composer";
@@ -18,6 +18,7 @@ const StatsPanel = lazy(() =>
 
 function StreamingIndicator() {
   const cancelling = useChatStore((state) => state.cancelling);
+  const activeLocked = useChatStore(selectActiveConversationLocked);
   const cancelGeneration = useChatStore((state) => state.cancelGeneration);
 
   return (
@@ -38,7 +39,7 @@ function StreamingIndicator() {
         variant="outline"
         size="sm"
         onClick={() => void cancelGeneration()}
-        disabled={cancelling}
+        disabled={cancelling || activeLocked}
       >
         {cancelling ? "Stopping…" : "Stop"}
       </Button>

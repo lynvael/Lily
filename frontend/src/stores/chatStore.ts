@@ -48,10 +48,19 @@ function contextAfterTerminal(
   return { usedTokens: stats.contextTokens, windowTokens: stats.contextWindow };
 }
 
+/** A send whose RPC failed after the user left (or while deleting) its conversation. */
+export interface FailedSend {
+  conversationId: string;
+  text: string;
+  error: string;
+}
+
 interface ChatState {
   conversations: ConversationSummary[];
   /** Conversations whose deletion is in flight; selection is blocked meanwhile. */
   deletingConversationIds: string[];
+  /** Conversations whose deletion succeeded (tombstoned); actions and late events are refused. */
+  deletedConversationIds: string[];
   activeConversationId: string | null;
   /** Conversation waiting on a guarded voice target before it can be shown. */
   pendingConversationId: string | null;
@@ -61,6 +70,8 @@ interface ChatState {
   context: ContextOccupancy | null;
   loadingList: boolean;
   loadingMessages: boolean;
+  /** True while a history load or reconcile fetch is in flight for the active conversation. */
+  historyFetching: boolean;
   /** True once the active conversation's stored messages were loaded. */
   messagesLoaded: boolean;
   /** Failure of the last history load for the active conversation. */
@@ -72,6 +83,8 @@ interface ChatState {
   /** Conversation of the active voice turn (for transcript/reply reconcile). */
   voiceTurnConversationId: string | null;
   error: string | null;
+  /** Failed sends retained per conversation until restored, dismissed or resubmitted. */
+  failedSends: Record<string, FailedSend>;
 
   loadConversations: () => Promise<void>;
   selectConversation: (
@@ -81,18 +94,19 @@ interface ChatState {
   retryLoadMessages: () => Promise<void>;
   createConversation: () => Promise<void>;
   deleteConversation: (id: string) => Promise<void>;
-  sendMessage: (text: string) => Promise<void>;
+  /** Resolves false when the send is refused (locked conversation, busy, not loaded). */
+  sendMessage: (text: string) => Promise<boolean>;
   cancelGeneration: () => Promise<void>;
   applyReplyEvent: (event: ReplyEventDTO) => void;
   applyVoiceTranscript: (event: VoiceTranscriptEvent) => void;
   reconcileConversation: (conversationId: string) => Promise<void>;
   handleConversationCreated: (event: ConversationCreatedEvent) => Promise<void>;
   dismissError: () => void;
+  clearFailedSend: (conversationId: string) => void;
 }
 
 export const useChatStore = create<ChatState>()((set, get) => {
   let listRequestSeq = 0;
-  let messagesRequestSeq = 0;
   let selectionRequestSeq = 0;
   let selectionTargetId: string | null = null;
   let voiceTempSeq = 0;
@@ -101,17 +115,32 @@ export const useChatStore = create<ChatState>()((set, get) => {
   // Assistant streams that overlapped a history load/switch; their merged live
   // copy can lack earlier reasoning/tool artifacts, so the terminal reconciles.
   const overlappedStreamMessageIds = new Set<string>();
-  let pendingReconcileConversationId: string | null = null;
-  // Coalesces reconcile retries: one fetch at a time per conversation, with at
-  // most one queued follow-up when a retry is requested while it is in flight.
-  let reconcileInFlightConversationId: string | null = null;
-  let reconcileInFlightToken = 0;
-  let reconcileFollowUpRequested = false;
+  // Scheduler: one authoritative snapshot fetch at a time (initial load or
+  // reconcile) plus one pending refresh marker. Switching invalidates the
+  // in-flight fetch and may start a new RPC while the invalidated one settles.
+  let fetchSeq = 0;
+  let inFlight: { conversationId: string; seq: number } | null = null;
+  let pendingReconcileId: string | null = null;
   const deletingIds = new Set<string>();
   // Deleted conversations stay tombstoned so a stale list response cannot resurrect them.
   const deletedIds = new Set<string>();
   // Dedupe repeated voice.transcript events for the same utterance.
   let lastVoiceTranscriptKey: string | null = null;
+  // Identity of the current error banner: reconcile success clears only the
+  // history-failure banner it recovered from, never a newer unrelated error.
+  let errorBannerSeq = 0;
+  let historyBannerSeq: number | null = null;
+  const errorBanner = (
+    message: string | null,
+    history = false,
+  ): { error: string | null } => {
+    errorBannerSeq += 1;
+    historyBannerSeq = history && message !== null ? errorBannerSeq : null;
+    return { error: message };
+  };
+
+  const isInactive = (conversationId: string): boolean =>
+    get().activeConversationId !== conversationId || deletedIds.has(conversationId);
 
   const markLiveMessage = (id: string): void => {
     liveMessagesVersion += 1;
@@ -170,129 +199,116 @@ export const useChatStore = create<ChatState>()((set, get) => {
     return result;
   };
 
-  const performReconcile = async (conversationId: string): Promise<void> => {
+  const pumpPending = (): Promise<void> | null => {
+    const conversationId = pendingReconcileId;
+    if (!conversationId) {
+      return null;
+    }
+    if (isInactive(conversationId)) {
+      pendingReconcileId = null;
+      return null;
+    }
+    if (deletingIds.has(conversationId)) {
+      return null;
+    }
+    const state = get();
+    if (state.loadingMessages) {
+      return null;
+    }
+    if (inFlight) {
+      // Pending stays armed until the in-flight fetch settles.
+      return null;
+    }
     if (
-      get().activeConversationId !== conversationId ||
-      deletingIds.has(conversationId) ||
-      deletedIds.has(conversationId)
+      state.sending ||
+      state.streamingMessageId !== null ||
+      state.voiceTurnConversationId === conversationId
     ) {
+      return null;
+    }
+    pendingReconcileId = null;
+    return fetchSnapshot(conversationId, "reconcile");
+  };
+
+  const requestReconcile = (conversationId: string): Promise<void> | null => {
+    if (isInactive(conversationId)) {
+      return null;
+    }
+    pendingReconcileId = conversationId;
+    return pumpPending();
+  };
+
+  const invalidateConversation = (conversationId: string): void => {
+    if (pendingReconcileId === conversationId) {
+      pendingReconcileId = null;
+    }
+    if (inFlight?.conversationId === conversationId) {
+      fetchSeq += 1;
+      inFlight = null;
+      set({ historyFetching: false });
+    }
+  };
+
+  type FetchKind = "load" | "reconcile";
+
+  const fetchSnapshot = async (
+    conversationId: string,
+    kind: FetchKind,
+  ): Promise<void> => {
+    if (isInactive(conversationId)) {
       return;
     }
-    const requestSeq = ++messagesRequestSeq;
-    reconcileInFlightConversationId = conversationId;
-    reconcileInFlightToken = requestSeq;
-    reconcileFollowUpRequested = false;
+    const seq = ++fetchSeq;
+    inFlight = { conversationId, seq };
+    set({ historyFetching: true });
     const startVersion = liveMessagesVersion;
     try {
       const conversation = await getBackend().getConversation(conversationId);
-      if (messagesRequestSeq !== requestSeq || get().activeConversationId !== conversationId) {
+      if (fetchSeq !== seq || isInactive(conversationId)) {
         return;
       }
       const current = get();
-      // A newer optimistic send, stream or voice turn must not be overwritten by
-      // this reconciliation snapshot; keep it scheduled for a safe terminal.
-      if (
-        current.sending ||
-        current.streamingMessageId !== null ||
-        current.voiceTurnConversationId === conversationId
-      ) {
-        pendingReconcileConversationId = conversationId;
-        set((state) => (state.loadingMessages ? { loadingMessages: false } : {}));
-        return;
-      }
       const snapshotMessages = conversation.messages.filter(
         (message) => message.role !== "system",
       );
-      const liveChanged = liveMessagesVersion !== startVersion;
-      const messages = liveChanged
-        ? mergeSnapshotMessages(snapshotMessages, current.messages, startVersion)
-        : snapshotMessages;
-      liveMessagesVersion += 1;
-      liveMessageVersions.clear();
-      overlappedStreamMessageIds.clear();
-      if (
-        pendingReconcileConversationId === conversationId &&
-        !reconcileFollowUpRequested &&
-        !deletingIds.has(conversationId)
-      ) {
-        pendingReconcileConversationId = null;
-      }
-      set({
-        messages,
-        context: liveChanged
-          ? current.context ?? conversation.context ?? null
-          : conversation.context ?? null,
-        loadingMessages: false,
-        messagesLoaded: true,
-        historyError: null,
-      });
-    } catch (error) {
-      if (messagesRequestSeq !== requestSeq || get().activeConversationId !== conversationId) {
-        return;
-      }
-      const message = errorMessage(error);
-      set((state) => ({
-        loadingMessages: false,
-        error: message,
-        ...(state.messagesLoaded ? {} : { historyError: message }),
-      }));
-    } finally {
-      if (reconcileInFlightToken === requestSeq) {
-        reconcileInFlightConversationId = null;
-        reconcileInFlightToken = 0;
-        const followUp = reconcileFollowUpRequested;
-        reconcileFollowUpRequested = false;
-        if (followUp && pendingReconcileConversationId === conversationId) {
-          retryPendingReconcile(conversationId);
+      if (kind === "reconcile") {
+        // A newer optimistic send, stream or voice turn must not be overwritten by
+        // this reconciliation snapshot; keep it scheduled for a safe terminal.
+        if (
+          current.sending ||
+          current.streamingMessageId !== null ||
+          current.voiceTurnConversationId === conversationId
+        ) {
+          pendingReconcileId = conversationId;
+          set((state) => (state.loadingMessages ? { loadingMessages: false } : {}));
+          return;
         }
-      }
-    }
-  };
-
-  const retryPendingReconcile = (conversationId: string | null): void => {
-    if (!conversationId || pendingReconcileConversationId !== conversationId) {
-      return;
-    }
-    if (
-      get().activeConversationId !== conversationId ||
-      deletingIds.has(conversationId) ||
-      deletedIds.has(conversationId)
-    ) {
-      return;
-    }
-    if (!get().messagesLoaded || get().loadingMessages) {
-      return;
-    }
-    if (
-      get().sending ||
-      get().streamingMessageId !== null ||
-      get().voiceTurnConversationId === conversationId
-    ) {
-      return;
-    }
-    if (reconcileInFlightConversationId === conversationId) {
-      reconcileFollowUpRequested = true;
-      return;
-    }
-    void performReconcile(conversationId);
-  };
-
-  const loadMessagesFor = async (id: string): Promise<void> => {
-    const requestSeq = ++messagesRequestSeq;
-    const startVersion = liveMessagesVersion;
-    try {
-      const conversation = await getBackend().getConversation(id);
-      // The user could have switched while the request was in flight.
-      if (messagesRequestSeq !== requestSeq || get().activeConversationId !== id) {
+        const liveChanged = liveMessagesVersion !== startVersion;
+        const messages = liveChanged
+          ? mergeSnapshotMessages(snapshotMessages, current.messages, startVersion)
+          : snapshotMessages;
+        liveMessagesVersion += 1;
+        liveMessageVersions.clear();
+        overlappedStreamMessageIds.clear();
+        markOverlappedStreams(messages);
+        const clearsHistoryBanner =
+          historyBannerSeq !== null && historyBannerSeq === errorBannerSeq;
+        set({
+          messages,
+          context: liveChanged
+            ? current.context ?? conversation.context ?? null
+            : conversation.context ?? null,
+          loadingMessages: false,
+          historyFetching: false,
+          messagesLoaded: true,
+          historyError: null,
+          ...(clearsHistoryBanner ? errorBanner(null) : {}),
+        });
         return;
       }
-      const snapshotMessages = conversation.messages.filter(
-        (message) => message.role !== "system",
-      );
       const liveChanged = liveMessagesVersion !== startVersion;
-      const pendingForId = pendingReconcileConversationId === id;
+      const pendingForId = pendingReconcileId === conversationId;
       if (liveChanged || pendingForId) {
-        const current = get();
         const messages = mergeSnapshotMessages(
           snapshotMessages,
           current.messages,
@@ -305,12 +321,10 @@ export const useChatStore = create<ChatState>()((set, get) => {
           messages,
           context: current.context ?? conversation.context ?? null,
           loadingMessages: false,
+          historyFetching: false,
           messagesLoaded: true,
           historyError: null,
         });
-        if (pendingForId) {
-          void performReconcile(id);
-        }
         return;
       }
       markOverlappedStreams(snapshotMessages);
@@ -320,32 +334,59 @@ export const useChatStore = create<ChatState>()((set, get) => {
         messages: snapshotMessages,
         context: conversation.context ?? null,
         loadingMessages: false,
+        historyFetching: false,
         messagesLoaded: true,
         historyError: null,
       });
     } catch (error) {
-      if (messagesRequestSeq !== requestSeq || get().activeConversationId !== id) {
+      if (fetchSeq !== seq || isInactive(conversationId)) {
         return;
       }
       const message = errorMessage(error);
-      set({
-        loadingMessages: false,
-        messagesLoaded: false,
-        historyError: message,
-        error: message,
-      });
+      if (kind === "reconcile") {
+        if (get().messagesLoaded) {
+          set({
+            loadingMessages: false,
+            historyFetching: false,
+            ...errorBanner(message),
+          });
+        } else {
+          set({
+            loadingMessages: false,
+            historyFetching: false,
+            ...errorBanner(message, true),
+            historyError: message,
+          });
+        }
+      } else {
+        set({
+          loadingMessages: false,
+          historyFetching: false,
+          messagesLoaded: false,
+          ...errorBanner(message, true),
+          historyError: message,
+        });
+      }
+    } finally {
+      if (inFlight?.seq === seq) {
+        inFlight = null;
+        set({ historyFetching: false });
+        void pumpPending();
+      }
     }
   };
 
   return {
     conversations: [],
     deletingConversationIds: [],
+    deletedConversationIds: [],
     activeConversationId: null,
     pendingConversationId: null,
     messages: [],
     context: null,
     loadingList: false,
     loadingMessages: false,
+    historyFetching: false,
     messagesLoaded: false,
     historyError: null,
     sending: false,
@@ -353,6 +394,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
     streamingMessageId: null,
     voiceTurnConversationId: null,
     error: null,
+    failedSends: {},
 
     loadConversations: async () => {
       const requestSeq = ++listRequestSeq;
@@ -378,12 +420,12 @@ export const useChatStore = create<ChatState>()((set, get) => {
         if (listRequestSeq !== requestSeq) {
           return;
         }
-        set({ loadingList: false, error: errorMessage(error) });
+        set({ loadingList: false, ...errorBanner(errorMessage(error)) });
       }
     },
 
     selectConversation: async (id, options) => {
-      if (deletingIds.has(id)) {
+      if (deletingIds.has(id) || deletedIds.has(id)) {
         return;
       }
       const selectionSeq = ++selectionRequestSeq;
@@ -401,11 +443,20 @@ export const useChatStore = create<ChatState>()((set, get) => {
             try {
               ok = await guard;
             } catch (error) {
-              if (selectionRequestSeq === selectionSeq) {
-                set({ error: errorMessage(error) });
+              if (
+                selectionRequestSeq === selectionSeq &&
+                !deletingIds.has(id) &&
+                !deletedIds.has(id)
+              ) {
+                set({ ...errorBanner(errorMessage(error)) });
               }
             }
-            if (selectionRequestSeq !== selectionSeq || deletingIds.has(id) || !ok) {
+            if (
+              selectionRequestSeq !== selectionSeq ||
+              deletingIds.has(id) ||
+              deletedIds.has(id) ||
+              !ok
+            ) {
               return;
             }
           }
@@ -418,7 +469,11 @@ export const useChatStore = create<ChatState>()((set, get) => {
       if (!skipVoiceSync) {
         const guard = useVoiceStore.getState().guardConversationTarget(id);
         if (guard) {
-          if (deletingIds.has(id) || selectionRequestSeq !== selectionSeq) {
+          if (
+            deletingIds.has(id) ||
+            deletedIds.has(id) ||
+            selectionRequestSeq !== selectionSeq
+          ) {
             return;
           }
           set({ pendingConversationId: id });
@@ -426,8 +481,12 @@ export const useChatStore = create<ChatState>()((set, get) => {
           try {
             ok = await guard;
           } catch (error) {
-            if (selectionRequestSeq === selectionSeq) {
-              set({ error: errorMessage(error) });
+            if (
+              selectionRequestSeq === selectionSeq &&
+              !deletingIds.has(id) &&
+              !deletedIds.has(id)
+            ) {
+              set({ ...errorBanner(errorMessage(error)) });
             }
           }
           if (
@@ -436,18 +495,26 @@ export const useChatStore = create<ChatState>()((set, get) => {
           ) {
             set({ pendingConversationId: null });
           }
-          if (selectionRequestSeq !== selectionSeq || deletingIds.has(id) || !ok) {
+          if (
+            selectionRequestSeq !== selectionSeq ||
+            deletingIds.has(id) ||
+            deletedIds.has(id) ||
+            !ok
+          ) {
             return;
           }
         }
       }
-      if (selectionRequestSeq !== selectionSeq || deletingIds.has(id)) {
+      if (
+        selectionRequestSeq !== selectionSeq ||
+        deletingIds.has(id) ||
+        deletedIds.has(id)
+      ) {
         return;
       }
-      pendingReconcileConversationId = null;
-      reconcileInFlightConversationId = null;
-      reconcileInFlightToken = 0;
-      reconcileFollowUpRequested = false;
+      fetchSeq += 1;
+      inFlight = null;
+      pendingReconcileId = null;
       liveMessagesVersion += 1;
       liveMessageVersions.clear();
       overlappedStreamMessageIds.clear();
@@ -460,11 +527,12 @@ export const useChatStore = create<ChatState>()((set, get) => {
         historyError: null,
         context: null,
         loadingMessages: true,
+        historyFetching: false,
         streamingMessageId: null,
         voiceTurnConversationId: null,
-        error: null,
+        ...errorBanner(null),
       });
-      await loadMessagesFor(id);
+      await fetchSnapshot(id, "load");
     },
 
     retryLoadMessages: async () => {
@@ -472,12 +540,14 @@ export const useChatStore = create<ChatState>()((set, get) => {
       if (
         !activeConversationId ||
         loadingMessages ||
-        deletingIds.has(activeConversationId)
+        inFlight !== null ||
+        deletingIds.has(activeConversationId) ||
+        deletedIds.has(activeConversationId)
       ) {
         return;
       }
-      set({ loadingMessages: true, historyError: null, error: null });
-      await loadMessagesFor(activeConversationId);
+      set({ loadingMessages: true, historyError: null, ...errorBanner(null) });
+      await fetchSnapshot(activeConversationId, "load");
     },
 
     createConversation: async () => {
@@ -495,7 +565,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         }));
         await get().selectConversation(conversation.id);
       } catch (error) {
-        set({ error: errorMessage(error) });
+        set({ ...errorBanner(errorMessage(error)) });
       }
     },
 
@@ -555,13 +625,14 @@ export const useChatStore = create<ChatState>()((set, get) => {
       }
       if (deleteResult.status === "rejected") {
         deletingIds.delete(id);
+        const banner = errorBanner(errorMessage(deleteResult.reason));
         set((state) => ({
           deletingConversationIds: state.deletingConversationIds.filter(
             (deletingId) => deletingId !== id,
           ),
-          error: errorMessage(deleteResult.reason),
+          ...banner,
         }));
-        retryPendingReconcile(id);
+        void pumpPending();
         return;
       }
 
@@ -569,21 +640,22 @@ export const useChatStore = create<ChatState>()((set, get) => {
       listRequestSeq += 1;
       deletedIds.add(id);
       deletingIds.delete(id);
-      if (pendingReconcileConversationId === id) {
-        pendingReconcileConversationId = null;
-      }
-      if (reconcileInFlightConversationId === id) {
-        reconcileInFlightConversationId = null;
-        reconcileInFlightToken = 0;
-        reconcileFollowUpRequested = false;
-      }
-      set((state) => ({
-        conversations: state.conversations.filter((conversation) => conversation.id !== id),
-        loadingList: false,
-        deletingConversationIds: state.deletingConversationIds.filter(
-          (deletingId) => deletingId !== id,
-        ),
-      }));
+      invalidateConversation(id);
+      set((state) => {
+        const failedSends = { ...state.failedSends };
+        delete failedSends[id];
+        return {
+          conversations: state.conversations.filter((conversation) => conversation.id !== id),
+          loadingList: false,
+          deletingConversationIds: state.deletingConversationIds.filter(
+            (deletingId) => deletingId !== id,
+          ),
+          failedSends,
+          ...(state.deletedConversationIds.includes(id)
+            ? {}
+            : { deletedConversationIds: [...state.deletedConversationIds, id] }),
+        };
+      });
 
       if (get().activeConversationId === id) {
         const voice = useVoiceStore.getState();
@@ -605,8 +677,9 @@ export const useChatStore = create<ChatState>()((set, get) => {
             selectionRequestSeq += 1;
             selectionTargetId = null;
           }
-          messagesRequestSeq += 1;
-          pendingReconcileConversationId = null;
+          fetchSeq += 1;
+          inFlight = null;
+          pendingReconcileId = null;
           liveMessagesVersion += 1;
           liveMessageVersions.clear();
           overlappedStreamMessageIds.clear();
@@ -619,6 +692,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
             historyError: null,
             context: null,
             loadingMessages: false,
+            historyFetching: false,
             streamingMessageId: null,
             voiceTurnConversationId: null,
           });
@@ -646,9 +720,10 @@ export const useChatStore = create<ChatState>()((set, get) => {
         !activeConversationId ||
         sending ||
         !messagesLoaded ||
-        deletingIds.has(activeConversationId)
+        deletingIds.has(activeConversationId) ||
+        deletedIds.has(activeConversationId)
       ) {
-        return;
+        return false;
       }
 
       const tempId = `temp_${Date.now()}`;
@@ -663,29 +738,66 @@ export const useChatStore = create<ChatState>()((set, get) => {
         stats: null,
       };
       markLiveMessage(tempId);
-      set((state) => ({ messages: [...state.messages, optimistic], sending: true, error: null }));
+      const clearBanner = errorBanner(null);
+      set((state) => {
+        const failedSends = { ...state.failedSends };
+        delete failedSends[activeConversationId];
+        return {
+          messages: [...state.messages, optimistic],
+          sending: true,
+          failedSends,
+          ...clearBanner,
+        };
+      });
 
       try {
         await getBackend().sendMessage(activeConversationId, trimmed);
         set({ sending: false });
         void get().loadConversations();
-        retryPendingReconcile(get().activeConversationId);
+        void pumpPending();
+        return true;
       } catch (error) {
         // The message was not stored by the backend — drop the optimistic copy.
         liveMessagesVersion += 1;
         liveMessageVersions.delete(tempId);
-        set((state) => ({
-          sending: false,
-          messages: state.messages.filter((message) => message.id !== tempId),
-          error: errorMessage(error),
-        }));
-        retryPendingReconcile(get().activeConversationId);
+        const message = errorMessage(error);
+        if (isInactive(activeConversationId)) {
+          if (deletedIds.has(activeConversationId)) {
+            set({ sending: false });
+          } else {
+            set((state) => ({
+              sending: false,
+              failedSends: {
+                ...state.failedSends,
+                [activeConversationId]: {
+                  conversationId: activeConversationId,
+                  text: trimmed,
+                  error: message,
+                },
+              },
+            }));
+          }
+        } else {
+          const banner = errorBanner(message);
+          set((state) => ({
+            sending: false,
+            messages: state.messages.filter((entry) => entry.id !== tempId),
+            ...banner,
+          }));
+        }
+        void pumpPending();
+        return true;
       }
     },
 
     cancelGeneration: async () => {
       const { activeConversationId, cancelling } = get();
-      if (!activeConversationId || cancelling) {
+      if (
+        !activeConversationId ||
+        cancelling ||
+        deletingIds.has(activeConversationId) ||
+        deletedIds.has(activeConversationId)
+      ) {
         return;
       }
       set({ cancelling: true });
@@ -693,14 +805,17 @@ export const useChatStore = create<ChatState>()((set, get) => {
         // The terminal UI state waits for reply.cancelled instead of assuming it.
         await getBackend().cancelGeneration(activeConversationId);
       } catch (error) {
-        set({ error: errorMessage(error) });
+        if (!isInactive(activeConversationId)) {
+          set({ ...errorBanner(errorMessage(error)) });
+        }
       } finally {
         set({ cancelling: false });
+        void pumpPending();
       }
     },
 
     applyReplyEvent: (event) => {
-      if (event.conversationId !== get().activeConversationId) {
+      if (isInactive(event.conversationId)) {
         return;
       }
 
@@ -714,7 +829,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         }
         lastVoiceTranscriptKey = null;
         set({ voiceTurnConversationId: null });
-        void get().reconcileConversation(event.conversationId);
+        void requestReconcile(event.conversationId);
       };
 
       const scheduleTerminalReconcile = (): void => {
@@ -725,18 +840,18 @@ export const useChatStore = create<ChatState>()((set, get) => {
           finishVoiceTurn();
           return;
         }
-        retryPendingReconcile(event.conversationId);
+        void pumpPending();
       };
 
-      const markTerminalWhileLoading = (): void => {
-        if (terminal && !get().messagesLoaded && get().loadingMessages) {
-          pendingReconcileConversationId = event.conversationId;
+      const reconcileTerminalIfUnloaded = (): void => {
+        if (terminal && !get().messagesLoaded) {
+          void requestReconcile(event.conversationId);
         }
       };
 
       const markOverlappedTerminal = (id: string): void => {
         if (overlappedStreamMessageIds.delete(id)) {
-          pendingReconcileConversationId = event.conversationId;
+          void requestReconcile(event.conversationId);
         }
       };
 
@@ -745,9 +860,9 @@ export const useChatStore = create<ChatState>()((set, get) => {
       if (!event.messageId) {
         set({
           streamingMessageId: null,
-          ...(event.kind === "failed" ? { error: event.error } : {}),
+          ...(event.kind === "failed" ? errorBanner(event.error) : {}),
         });
-        markTerminalWhileLoading();
+        reconcileTerminalIfUnloaded();
         scheduleTerminalReconcile();
         return;
       }
@@ -839,13 +954,14 @@ export const useChatStore = create<ChatState>()((set, get) => {
             context: contextAfterTerminal(state.context, event.stats),
             streamingMessageId: null,
           }));
-          markTerminalWhileLoading();
+          reconcileTerminalIfUnloaded();
           markOverlappedTerminal(messageId);
           void get().loadConversations();
           scheduleTerminalReconcile();
           break;
 
-        case "failed":
+        case "failed": {
+          const banner = errorBanner(event.error);
           set((state) => ({
             messages: ensureMessage(state.messages).map((message) =>
               message.id === messageId
@@ -859,13 +975,14 @@ export const useChatStore = create<ChatState>()((set, get) => {
             ),
             context: contextAfterTerminal(state.context, event.stats),
             streamingMessageId: null,
-            error: event.error,
+            ...banner,
           }));
-          markTerminalWhileLoading();
+          reconcileTerminalIfUnloaded();
           markOverlappedTerminal(messageId);
           void get().loadConversations();
           scheduleTerminalReconcile();
           break;
+        }
 
         case "cancelled":
           set((state) => ({
@@ -882,7 +999,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
             context: contextAfterTerminal(state.context, event.stats),
             streamingMessageId: null,
           }));
-          markTerminalWhileLoading();
+          reconcileTerminalIfUnloaded();
           markOverlappedTerminal(messageId);
           void get().loadConversations();
           scheduleTerminalReconcile();
@@ -891,7 +1008,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
     },
 
     applyVoiceTranscript: (event) => {
-      if (event.conversationId !== get().activeConversationId) {
+      if (isInactive(event.conversationId)) {
         return;
       }
       const text = event.text.trim();
@@ -928,31 +1045,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
     },
 
     reconcileConversation: async (conversationId) => {
-      if (
-        get().activeConversationId !== conversationId ||
-        deletedIds.has(conversationId)
-      ) {
-        return;
-      }
-      // A terminal voice reply that finishes during deletion must still be
-      // remembered, so a failed delete resumes it and a successful delete
-      // clears it.
-      if (deletingIds.has(conversationId)) {
-        pendingReconcileConversationId = conversationId;
-        return;
-      }
-      // Keep the authoritative initial fetch in charge, but remember the
-      // terminal voice reconciliation so it runs after that fetch settles.
-      if (!get().messagesLoaded && get().loadingMessages) {
-        pendingReconcileConversationId = conversationId;
-        return;
-      }
-      if (reconcileInFlightConversationId === conversationId) {
-        pendingReconcileConversationId = conversationId;
-        reconcileFollowUpRequested = true;
-        return;
-      }
-      await performReconcile(conversationId);
+      await requestReconcile(conversationId);
     },
 
     handleConversationCreated: async (event) => {
@@ -963,6 +1056,28 @@ export const useChatStore = create<ChatState>()((set, get) => {
       await selection;
     },
 
-    dismissError: () => set({ error: null }),
+    dismissError: () => set({ ...errorBanner(null) }),
+
+    clearFailedSend: (conversationId) => {
+      if (!get().failedSends[conversationId]) {
+        return;
+      }
+      set((state) => {
+        const failedSends = { ...state.failedSends };
+        delete failedSends[conversationId];
+        return { failedSends };
+      });
+    },
   };
 });
+
+export function selectActiveConversationLocked(state: ChatState): boolean {
+  const activeId = state.activeConversationId;
+  if (!activeId) {
+    return false;
+  }
+  return (
+    state.deletingConversationIds.includes(activeId) ||
+    state.deletedConversationIds.includes(activeId)
+  );
+}

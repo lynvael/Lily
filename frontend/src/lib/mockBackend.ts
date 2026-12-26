@@ -3243,22 +3243,27 @@ class MockBackend implements Backend {
       if (!base) {
         return;
       }
-      const created: Conversation = {
-        id: this.nextId("conv"),
-        title: toolTitle,
-        createdAt: now(),
-        updatedAt: now(),
-        messages: [],
-        context: null,
-      };
-      this.conversations.set(created.id, created);
+      let conversationId: string;
       if (toolDemo) {
+        const created: Conversation = {
+          id: this.nextId("conv"),
+          title: toolTitle,
+          createdAt: now(),
+          updatedAt: now(),
+          messages: [],
+          context: null,
+        };
+        this.conversations.set(created.id, created);
         this.emitConversationCreated({ conversationId: created.id, title: created.title });
+        conversationId = created.id;
+      } else {
+        // `/slow` has no real create_conversation side effect; synthesize the result only.
+        conversationId = `conv_synthetic_${toolCallId}`;
       }
       const completed: MessageToolCall = {
         ...base,
         status: "completed",
-        result: JSON.stringify({ conversationId: created.id, title: created.title }),
+        result: JSON.stringify({ conversationId, title: toolTitle }),
         durationMs: Math.max(0, Date.now() - generation.toolStartedAt),
       };
       generation.runningToolCall = null;

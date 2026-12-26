@@ -190,7 +190,7 @@
 @keyframes collapsible-up {
   from {
     height: var(--radix-collapsible-content-height);
-    opacity: 0;
+    opacity: 1;
   }
   to {
     height: 0;

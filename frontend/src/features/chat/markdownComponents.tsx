@@ -1,4 +1,12 @@
-import { Children, isValidElement, type ComponentProps, type MouseEvent, type ReactNode } from "react";
+import {
+  Children,
+  createContext,
+  isValidElement,
+  useContext,
+  type ComponentProps,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { Image as ImageIcon } from "lucide-react";
 import { cn } from "cn";
 import type { ExtraProps } from "react-markdown";
@@ -78,12 +86,30 @@ export function MarkdownOrderedList({
   );
 }
 
-export function MarkdownListItem({ node: _node, className, ...props }: ComponentProps<"li"> & ExtraProps) {
-  return (
+const TaskItemLabelContext = createContext<string | null>(null);
+
+export function MarkdownListItem({
+  node: _node,
+  className,
+  children,
+  ...props
+}: ComponentProps<"li"> & ExtraProps) {
+  const item = (
     <li
       className={cn("pl-0.5 [&>ol]:my-1 [&>ul]:my-1", className)}
       {...props}
-    />
+    >
+      {children}
+    </li>
+  );
+  if (!className?.split(/\s+/).includes("task-list-item")) {
+    return item;
+  }
+  const label = reactNodeToText(children).replace(/\s+/g, " ").trim();
+  return (
+    <TaskItemLabelContext.Provider value={label || null}>
+      {item}
+    </TaskItemLabelContext.Provider>
   );
 }
 
@@ -231,6 +257,7 @@ export function MarkdownTableCell({ node: _node, className, ...props }: Componen
 }
 
 export function MarkdownInput({ node: _node, type, checked }: ComponentProps<"input"> & ExtraProps) {
+  const taskLabel = useContext(TaskItemLabelContext);
   if (type !== "checkbox") {
     return null;
   }
@@ -240,6 +267,7 @@ export function MarkdownInput({ node: _node, type, checked }: ComponentProps<"in
       checked={Boolean(checked)}
       readOnly
       disabled
+      aria-label={taskLabel ?? "Task item"}
       className="mr-1.5 translate-y-px accent-primary"
     />
   );

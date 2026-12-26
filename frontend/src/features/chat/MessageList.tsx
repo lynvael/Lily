@@ -3,6 +3,9 @@ import { Button } from "../../components/ui/button";
 import { useChatStore } from "../../stores/chatStore";
 import { MessageBubble } from "./MessageBubble";
 
+// Slightly longer than the 180ms message-in animation so the class stays for the full fade.
+const ENTERING_CLEAR_MS = 200;
+
 interface SeenMessages {
   conversationKey: string;
   seeded: boolean;
@@ -17,6 +20,7 @@ function createSeen(conversationKey: string): SeenMessages {
 export function MessageList() {
   const messages = useChatStore((state) => state.messages);
   const loadingMessages = useChatStore((state) => state.loadingMessages);
+  const historyFetching = useChatStore((state) => state.historyFetching);
   const messagesLoaded = useChatStore((state) => state.messagesLoaded);
   const historyError = useChatStore((state) => state.historyError);
   const retryLoadMessages = useChatStore((state) => state.retryLoadMessages);
@@ -58,6 +62,21 @@ export function MessageList() {
   }
   const entering = current.entering;
 
+  useEffect(() => {
+    if (entering.size === 0) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setSeen((previous) => {
+        if (previous.conversationKey !== conversationKey || previous.entering.size === 0) {
+          return previous;
+        }
+        return { ...previous, entering: new Set() };
+      });
+    }, ENTERING_CLEAR_MS);
+    return () => window.clearTimeout(timer);
+  }, [entering, conversationKey]);
+
   // Auto-scroll only if the user has not scrolled up.
   useEffect(() => {
     const container = containerRef.current;
@@ -93,9 +112,10 @@ export function MessageList() {
             type="button"
             variant="outline"
             size="sm"
+            disabled={historyFetching}
             onClick={() => void retryLoadMessages()}
           >
-            Retry
+            {historyFetching ? "Loading history…" : "Retry"}
           </Button>
         </div>
       ) : messages.length === 0 ? (
