@@ -18,8 +18,8 @@ instrumentation (off by default, no muting, `EchoGateEnforce` rejected); P3/P6 h
 measurement pending. Build and CI contract is CGO-only (`CGO_ENABLED=1`). OpenCode/Discord
 integrations are planned; server/headless mode is out of scope (dropped 2026-12-24). Current-state
 index and decisions: [docs/README.md](docs/README.md). Code — `cmd/`, `internal/`, `adapters/`,
-`frontend/`; the rest — documentation (`docs/`), `config.example.json`, `.env.example`, CI and
-tool configs.
+`frontend/`; the rest — documentation (`docs/`), `config.example.json`,
+`integration.example.json`, `.env.example`, CI and tool configs.
 
 ## Stack
 
@@ -34,9 +34,8 @@ tool configs.
 1. We use DDD and OOP; functional style — where it removes boilerplate.
    Example: Functional Options for constructors/configuration is better than OOP boilerplate.
 2. Comments do NOT retell the code. Comments are short and only where the code is complex or non-obvious.
-3. Go tests use table-driven cases with testify for multi-case behavior; a single-scenario behavior test may be a plain `Test*`; `testcontainers` is planned for future integration tests
-   under the build tag `integration` (no integration tests yet; details in
-   [docs/standards/testing.md](docs/standards/testing.md)).
+3. Go tests use table-driven cases with testify for multi-case behavior; a single-scenario behavior test may be a plain `Test*`. The manual real-provider integration suite lives in `internal/bootstrap/*_integration_test.go` under the build tag `integration` (`integration && cgo` for the voice pipeline), configured by untracked `local/integration.json` or `LILY_INTEGRATION_CONFIG` (placeholder `integration.example.json`); it never runs in CI. `testcontainers` stays planned for future containerized external services only. Details in
+   [docs/standards/testing.md](docs/standards/testing.md).
 4. The domain does not depend on infrastructure; import rules — [docs/architecture/contexts.md](docs/architecture/contexts.md).
 5. New dependencies — deliberately, via [docs/standards/libraries.md](docs/standards/libraries.md).
 6. Architectural decisions with trade-offs are recorded as short ADRs in [docs/decisions/](docs/decisions/).
@@ -72,8 +71,9 @@ tool configs.
   [ADR-0018 TTS phrase length limit](docs/decisions/0018-tts-phrase-limit.md),
   [ADR-0019 echo-dominance gate](docs/decisions/0019-echo-dominance-gate.md),
   [ADR-0020 per-message statistics](docs/decisions/0020-per-message-statistics.md),
-  [ADR-0021 real-provider integration tests](docs/decisions/0021-real-provider-integration-tests.md) — ADR-0021 Proposed (wiring pending owner approval; not implemented); ADR-0001–0020 Accepted and implemented, ADR-0019 as Shadow-only developer instrumentation (P3/P6 owner-hardware measurement pending)
-- Product decisions: [product-decisions](docs/product-decisions.md) — 35 owner decisions
+  [ADR-0021 real-provider integration tests](docs/decisions/0021-real-provider-integration-tests.md),
+  [ADR-0022 lively chat rendering](docs/decisions/0022-lively-chat-rendering.md) — ADR-0001–0022 Accepted and implemented, ADR-0019 as Shadow-only developer instrumentation (P3/P6 owner-hardware measurement pending)
+- Product decisions: [product-decisions](docs/product-decisions.md) — 36 owner decisions
 
 Full index with descriptions and statuses: [docs/README.md](docs/README.md).
 
