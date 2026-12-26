@@ -51,6 +51,8 @@ There are no open blocking questions: the owner agreed on the architecture and a
 ## Left for the future (not blocking)
 
 - **Vision (VLLM)**: screen and webcam capture, choice of technologies and dependencies — [features/vision.md](features/vision.md); not implemented in the MVP.
+- **Silent reply (Lily may choose not to answer)**: the decision-model arbiter gets a silent outcome; a prompt decides when the user phrase needs no reply — [features/silent-replies.md](features/silent-replies.md); not implemented.
+- **Name trigger ("Лили", "Лилия" and derivatives)**: Lily always answers when called by name; no trigger-word feature exists yet (wake-word is a separate mic-open trigger) — [features/name-trigger.md](features/name-trigger.md); not implemented.
 - **Wake-word** in voice mode — a future trigger for enabling the microphone (target behavior is described in [audio-pipeline.md](architecture/audio-pipeline.md)). Echo cancellation is implemented (item 23); the AEC hardware smoke pass (P6) is the remaining gate before `bargeIn` default can flip.
 - **Future app tools** beyond `create_conversation` — only the registry/architecture is fixed; no concrete tools are invented yet ([ADR-0006](decisions/0006-app-tools.md)).
 - **Temporary audio spool in `Temp`** when memory is tight — an optional mechanism with deletion/encryption/tests.

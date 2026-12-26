@@ -26,6 +26,8 @@ Owner decisions are in [product-decisions.md](product-decisions.md).
 | Document | What it covers | Status |
 |---|---|---|
 | [vision.md](features/vision.md) | VLLM as the "eyes" of the text-only main LLM: screen and webcam; not MVP | Future / backlog |
+| [silent-replies.md](features/silent-replies.md) | Lily may choose not to reply: arbiter silent outcome + prompt; not MVP | Future / backlog |
+| [name-trigger.md](features/name-trigger.md) | Name trigger ("Лили", "Лилия" and derivatives): Lily always answers when called; not MVP | Future / backlog |
 
 ## Integrations
 
