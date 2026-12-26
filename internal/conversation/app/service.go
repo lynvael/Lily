@@ -107,7 +107,15 @@ func WithReplyPreferences(prefs ports.ReplyPreferences) Option {
 var ErrStopped = errors.New("conversation: service stopped")
 
 type generation struct {
-	cancel context.CancelFunc
+	cancelFunc context.CancelFunc
+	stream     *replyStream
+}
+
+// cancel records the cancellation request before stopping the generation so
+// the terminal claim observes it when the generation has not settled yet.
+func (g *generation) cancel() {
+	g.stream.claim.requestCancel()
+	g.cancelFunc()
 }
 
 type conversationLock struct {
@@ -126,6 +134,10 @@ type Service struct {
 	usage       ports.UsageRecorder
 	prefs       ports.ReplyPreferences
 	tools       ToolRegistry
+
+	// beforeTerminalClaim is a test seam invoked just before a reply claims its
+	// terminal outcome.
+	beforeTerminalClaim func()
 
 	mu           sync.Mutex
 	locks        map[domain.ConversationID]*conversationLock
@@ -368,15 +380,16 @@ func (s *Service) sendUserTexts(
 	}
 
 	genCtx, cancel := context.WithCancel(context.Background())
+	stream := newReplyStream(genCtx, cancel)
 	s.mu.Lock()
 	if s.closed {
+		stream.claim.requestCancel()
 		cancel()
 	}
 	s.active++
-	s.gens[conversationID] = &generation{cancel: cancel}
+	s.gens[conversationID] = &generation{cancelFunc: cancel, stream: stream}
 	s.mu.Unlock()
 
-	stream := newReplyStream(genCtx, cancel)
 	handedOff = true
 	go s.runGeneration(stream, conv, replyID, userMessageIDs, model, profile, directive, lock)
 	return stream, nil
@@ -498,7 +511,7 @@ func (s *Service) runGeneration(
 		s.logger,
 	)
 	if err != nil {
-		s.finalizeFailure(stream, conv, replyID, nil, err, nil, nil)
+		s.finalize(stream, conv, replyID, terminalFailed, nil, err, nil, nil)
 		return
 	}
 
@@ -517,7 +530,7 @@ func (s *Service) runGeneration(
 
 	for toolRounds := 0; ; {
 		if err := budget.checkTransient(transient); err != nil {
-			s.finalizeFailure(stream, conv, replyID, pendingFinals, err, buildStats(), entries)
+			s.finalize(stream, conv, replyID, terminalFailed, pendingFinals, err, buildStats(), entries)
 			return
 		}
 		messages := budget.messages
@@ -551,11 +564,7 @@ func (s *Service) runGeneration(
 			TokensKnown: result.usageKnown,
 		})
 		if roundErr != nil {
-			if stream.ctx.Err() != nil {
-				s.finalizeCancel(stream, conv, replyID, pendingFinals, buildStats(), entries)
-				return
-			}
-			s.finalizeFailure(stream, conv, replyID, pendingFinals, roundErr, buildStats(), entries)
+			s.finalize(stream, conv, replyID, terminalFailed, pendingFinals, roundErr, buildStats(), entries)
 			return
 		}
 
@@ -563,10 +572,11 @@ func (s *Service) runGeneration(
 			// Tool-call fragments without a tool_calls finish reason mean the
 			// stream ended mid-round; completing silently would drop the calls.
 			if len(result.toolCalls) > 0 {
-				s.finalizeFailure(
+				s.finalize(
 					stream,
 					conv,
 					replyID,
+					terminalFailed,
 					pendingFinals,
 					errors.New("conversation: stream ended before tool call round completed"),
 					buildStats(),
@@ -574,14 +584,15 @@ func (s *Service) runGeneration(
 				)
 				return
 			}
-			s.finalizeComplete(stream, conv, replyID, buildStats(), entries)
+			s.finalize(stream, conv, replyID, terminalComplete, pendingFinals, nil, buildStats(), entries)
 			return
 		}
 		if len(result.toolCalls) == 0 {
-			s.finalizeFailure(
+			s.finalize(
 				stream,
 				conv,
 				replyID,
+				terminalFailed,
 				pendingFinals,
 				errors.New("conversation: model requested tool calls without returning any"),
 				buildStats(),
@@ -590,10 +601,11 @@ func (s *Service) runGeneration(
 			return
 		}
 		if toolRounds >= maxToolRounds {
-			s.finalizeFailure(
+			s.finalize(
 				stream,
 				conv,
 				replyID,
+				terminalFailed,
 				pendingFinals,
 				fmt.Errorf("conversation: tool loop exceeded %d rounds", maxToolRounds),
 				buildStats(),
@@ -622,7 +634,7 @@ func (s *Service) runGeneration(
 		for _, roundCall := range roundCalls {
 			call := roundCall.call
 			if stream.ctx.Err() != nil {
-				s.finalizeCancel(stream, conv, replyID, pendingFinals, buildStats(), entries)
+				s.finalize(stream, conv, replyID, terminalCancelled, pendingFinals, nil, buildStats(), entries)
 				return
 			}
 			index, startErr := conv.StartToolCall(replyID, domain.ToolCallRecord{
@@ -631,17 +643,17 @@ func (s *Service) runGeneration(
 				Arguments: call.Arguments,
 			}, s.clock())
 			if startErr != nil {
-				s.finalizeFailure(stream, conv, replyID, pendingFinals, startErr, buildStats(), entries)
+				s.finalize(stream, conv, replyID, terminalFailed, pendingFinals, startErr, buildStats(), entries)
 				return
 			}
 			pendingFinals = append(pendingFinals, index)
 			if saveErr := s.store.Save(stream.ctx, conv); saveErr != nil {
-				s.failToolSave(stream, conv, replyID, pendingFinals, saveErr, buildStats(), entries)
+				s.finalize(stream, conv, replyID, terminalFailed, pendingFinals, saveErr, buildStats(), entries)
 				return
 			}
 			emitToolCall(stream, conv, replyID, index)
 			if stream.ctx.Err() != nil {
-				s.finalizeCancel(stream, conv, replyID, pendingFinals, buildStats(), entries)
+				s.finalize(stream, conv, replyID, terminalCancelled, pendingFinals, nil, buildStats(), entries)
 				return
 			}
 			toolResult, exec := s.executeTool(stream.ctx, tools, call)
@@ -669,7 +681,7 @@ func (s *Service) runGeneration(
 				stream.emit(event)
 			}
 			if stream.ctx.Err() != nil {
-				s.finalizeCancel(stream, conv, replyID, pendingFinals, buildStats(), entries)
+				s.finalize(stream, conv, replyID, terminalCancelled, pendingFinals, nil, buildStats(), entries)
 				return
 			}
 			status := domain.ToolCallCompleted
@@ -687,11 +699,11 @@ func (s *Service) runGeneration(
 				s.clock(),
 			)
 			if finishErr != nil {
-				s.finalizeFailure(stream, conv, replyID, pendingFinals, finishErr, buildStats(), entries)
+				s.finalize(stream, conv, replyID, terminalFailed, pendingFinals, finishErr, buildStats(), entries)
 				return
 			}
 			if saveErr := s.store.Save(stream.ctx, conv); saveErr != nil {
-				s.failToolSave(stream, conv, replyID, pendingFinals, saveErr, buildStats(), entries)
+				s.finalize(stream, conv, replyID, terminalFailed, pendingFinals, saveErr, buildStats(), entries)
 				return
 			}
 			emitToolCall(stream, conv, replyID, index)
@@ -792,17 +804,30 @@ func (s *Service) streamRound(
 	var reasoning strings.Builder
 	var calls toolCallAccumulator
 	firstSeen := false
+	abort := func(err error) (roundResult, error) {
+		result.text = text.String()
+		result.reasoning = reasoning.String()
+		result.toolCalls = calls.result()
+		return finish(), err
+	}
 	for {
+		// A cancelled generation must not consume or process more provider
+		// chunks, and EOF after cancellation is not a successful completion.
+		if cerr := stream.ctx.Err(); cerr != nil {
+			return abort(cerr)
+		}
 		chunk, err := chatStream.Recv()
 		if err != nil {
-			result.text = text.String()
-			result.reasoning = reasoning.String()
-			result.toolCalls = calls.result()
-			res := finish()
-			if errors.Is(err, io.EOF) {
-				return res, nil
+			if cerr := stream.ctx.Err(); cerr != nil {
+				return abort(cerr)
 			}
-			return res, err
+			if errors.Is(err, io.EOF) {
+				return abort(nil)
+			}
+			return abort(err)
+		}
+		if cerr := stream.ctx.Err(); cerr != nil {
+			return abort(cerr)
 		}
 		if chunk.FinishReason != "" {
 			result.finishReason = chunk.FinishReason
@@ -828,10 +853,7 @@ func (s *Service) streamRound(
 			// provider replay keeps the full stream.
 			accepted, aerr := conv.AppendAssistantReasoning(replyID, chunk.ReasoningDelta, s.clock())
 			if aerr != nil {
-				result.text = text.String()
-				result.reasoning = reasoning.String()
-				result.toolCalls = calls.result()
-				return finish(), aerr
+				return abort(aerr)
 			}
 			if accepted != "" {
 				stream.emit(ReplyEvent{
@@ -846,16 +868,10 @@ func (s *Service) streamRound(
 			continue
 		}
 		if aerr := conv.AppendAssistantDelta(replyID, chunk.TextDelta, s.clock()); aerr != nil {
-			result.text = text.String()
-			result.reasoning = reasoning.String()
-			result.toolCalls = calls.result()
-			return finish(), aerr
+			return abort(aerr)
 		}
 		if serr := s.store.Save(stream.ctx, conv); serr != nil {
-			result.text = text.String()
-			result.reasoning = reasoning.String()
-			result.toolCalls = calls.result()
-			return finish(), serr
+			return abort(serr)
 		}
 		stream.emit(ReplyEvent{Kind: ReplyDelta, MessageID: replyID, Delta: chunk.TextDelta})
 		text.WriteString(chunk.TextDelta)
@@ -982,24 +998,6 @@ func emitToolCall(
 	stream.emitCritical(ev)
 }
 
-// failToolSave finalizes the reply after the aggregate could not be saved
-// around a tool call; a cancelled generation settles as cancelled.
-func (s *Service) failToolSave(
-	stream *replyStream,
-	conv *domain.Conversation,
-	replyID domain.MessageID,
-	pendingFinals []int,
-	cause error,
-	stats *domain.ReplyStats,
-	entries []ports.UsageEntry,
-) {
-	if stream.ctx.Err() != nil {
-		s.finalizeCancel(stream, conv, replyID, pendingFinals, stats, entries)
-		return
-	}
-	s.finalizeFailure(stream, conv, replyID, pendingFinals, cause, stats, entries)
-}
-
 type toolExec struct {
 	duration time.Duration
 	failed   bool
@@ -1084,7 +1082,38 @@ func (a *toolCallAccumulator) result() []ports.ToolCall {
 	return calls
 }
 
-func (s *Service) finalizeComplete(
+// finalize claims the reply's single terminal outcome before mutating the
+// aggregate. A cancellation requested before the claim wins over the desired
+// outcome; a claim made first makes later cancellation requests no-ops. The
+// claimed decision drives both persistence and the terminal event.
+func (s *Service) finalize(
+	stream *replyStream,
+	conv *domain.Conversation,
+	replyID domain.MessageID,
+	desired terminalOutcome,
+	pendingFinals []int,
+	cause error,
+	stats *domain.ReplyStats,
+	entries []ports.UsageEntry,
+) {
+	if s.beforeTerminalClaim != nil {
+		s.beforeTerminalClaim()
+	}
+	outcome, claimed := stream.claim.claim(desired)
+	if !claimed {
+		return
+	}
+	switch outcome {
+	case terminalCancelled:
+		s.finishCancelled(stream, conv, replyID, pendingFinals, stats, entries)
+	case terminalFailed:
+		s.finishFailed(stream, conv, replyID, pendingFinals, cause, stats, entries)
+	default:
+		s.finishCompleted(stream, conv, replyID, stats, entries)
+	}
+}
+
+func (s *Service) finishCompleted(
 	stream *replyStream,
 	conv *domain.Conversation,
 	replyID domain.MessageID,
@@ -1092,7 +1121,7 @@ func (s *Service) finalizeComplete(
 	entries []ports.UsageEntry,
 ) {
 	if err := conv.CompleteAssistantReply(replyID, s.clock(), stats); err != nil {
-		s.finalizeFailure(stream, conv, replyID, nil, err, nil, entries)
+		s.finishFailed(stream, conv, replyID, nil, err, nil, entries)
 		return
 	}
 	if err := s.store.Save(context.WithoutCancel(stream.ctx), conv); err != nil {
@@ -1106,7 +1135,7 @@ func (s *Service) finalizeComplete(
 	stream.emitCritical(ReplyEvent{Kind: ReplyDone, MessageID: replyID, Text: messageText(conv, replyID), Stats: stats})
 }
 
-func (s *Service) finalizeFailure(
+func (s *Service) finishFailed(
 	stream *replyStream,
 	conv *domain.Conversation,
 	replyID domain.MessageID,
@@ -1161,7 +1190,7 @@ func (s *Service) finalizePersistedFailure(
 	stream.emitCritical(ReplyEvent{Kind: ReplyFailed, MessageID: replyID, Err: cause, Stats: stats})
 }
 
-func (s *Service) finalizeCancel(
+func (s *Service) finishCancelled(
 	stream *replyStream,
 	conv *domain.Conversation,
 	replyID domain.MessageID,
@@ -1170,7 +1199,7 @@ func (s *Service) finalizeCancel(
 	entries []ports.UsageEntry,
 ) {
 	if err := conv.CancelAssistantReply(replyID, s.clock(), stats); err != nil {
-		s.finalizeFailure(stream, conv, replyID, pendingFinals, err, nil, entries)
+		s.finishFailed(stream, conv, replyID, pendingFinals, err, nil, entries)
 		return
 	}
 	localFinal := toolCallRecords(conv, replyID, pendingFinals)

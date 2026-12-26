@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"errors"
+	"io"
 	"testing"
 	"time"
 
@@ -68,5 +70,63 @@ func TestReplyStreamCloseCancelsBeforeReleasingBlockedSender(t *testing.T) {
 	case <-closed:
 	case <-time.After(time.Second):
 		t.Fatal("Close did not return")
+	}
+}
+
+func TestReplyStreamDropsLaterOrdinaryEventsAfterFirstPostCancelDrop(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	stream := newReplyStream(ctx, cancel)
+	prefix := []ReplyEvent{
+		{Kind: ReplyReasoning, Reasoning: "r1"},
+		{Kind: ReplyReasoning, Reasoning: "r2"},
+		{Kind: ReplyReasoning, Reasoning: "r3"},
+		{Kind: ReplyDelta, Delta: "t1"},
+		{Kind: ReplyDelta, Delta: "t2"},
+		{Kind: ReplyDelta, Delta: "t3"},
+		{Kind: ReplyDelta, Delta: "t4"},
+		{Kind: ReplyDelta, Delta: "t5"},
+	}
+	for _, ev := range prefix {
+		stream.emit(ev)
+	}
+	require.NoError(t, stream.Close())
+
+	// The queue is full, so the first ordinary event after cancellation drops.
+	stream.emit(ReplyEvent{Kind: ReplyDelta, Delta: "dropped"})
+	first, err := stream.Recv()
+	require.NoError(t, err)
+	require.Equal(t, prefix[0], first)
+
+	// Draining a slot must not reopen the stream to ordinary events.
+	stream.emit(ReplyEvent{Kind: ReplyReasoning, Reasoning: "late-reasoning"})
+	stream.emit(ReplyEvent{Kind: ReplyDelta, Delta: "late-delta"})
+
+	final := domain.ToolCallRecord{ID: "call_1", Name: "tool", Status: domain.ToolCallCancelled}
+	stream.emitCritical(ReplyEvent{Kind: ReplyToolCall, MessageID: "msg_1", ToolCall: &final})
+	stream.emitCritical(ReplyEvent{Kind: ReplyCancelled, MessageID: "msg_1"})
+	stream.finish()
+
+	var rest []ReplyEvent
+	for {
+		ev, recvErr := stream.Recv()
+		if errors.Is(recvErr, io.EOF) {
+			break
+		}
+		require.NoError(t, recvErr)
+		rest = append(rest, ev)
+	}
+
+	require.Len(t, rest, len(prefix)-1+2)
+	require.Equal(t, prefix[1:], rest[:len(prefix)-1])
+	require.Equal(t, ReplyToolCall, rest[len(prefix)-1].Kind)
+	require.NotNil(t, rest[len(prefix)-1].ToolCall)
+	require.Equal(t, "call_1", rest[len(prefix)-1].ToolCall.ID)
+	require.Equal(t, domain.ToolCallCancelled, rest[len(prefix)-1].ToolCall.Status)
+	require.Equal(t, ReplyCancelled, rest[len(prefix)].Kind)
+	for _, ev := range rest {
+		require.NotEqual(t, ReplyDone, ev.Kind)
+		require.NotEqual(t, "dropped", ev.Delta)
+		require.NotEqual(t, "late-reasoning", ev.Reasoning)
+		require.NotEqual(t, "late-delta", ev.Delta)
 	}
 }

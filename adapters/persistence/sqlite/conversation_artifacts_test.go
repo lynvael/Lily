@@ -214,6 +214,8 @@ func TestConversationRepositoryMessageArtifactsCorruptData(t *testing.T) {
 		{name: "duration overflows int64 nanoseconds", raw: `[{"id":"call_1","name":"t","arguments":"{}","result":"","status":"completed","durationMs":9223372036855}]`},
 		{name: "running call on completed message", raw: `[{"id":"call_1","name":"t","arguments":"{}","result":"","status":"running","durationMs":1}]`},
 		{name: "missing id", raw: `[{"name":"t","arguments":"{}","result":"","status":"completed","durationMs":1}]`},
+		{name: "empty id", raw: `[{"id":"","name":"t","arguments":"{}","result":"","status":"completed","durationMs":1}]`},
+		{name: "duplicate ids", raw: `[{"id":"call_1","name":"t","arguments":"{}","result":"","status":"completed","durationMs":1},{"id":"call_1","name":"t2","arguments":"{}","result":"","status":"completed","durationMs":1}]`},
 		{name: "missing name", raw: `[{"id":"call_1","arguments":"{}","result":"","status":"completed","durationMs":1}]`},
 		{name: "empty name", raw: `[{"id":"call_1","name":"","arguments":"{}","result":"","status":"completed","durationMs":1}]`},
 		{name: "missing arguments", raw: `[{"id":"call_1","name":"t","result":"","status":"completed","durationMs":1}]`},

@@ -807,6 +807,27 @@ func TestRestoreMessageArtifacts(t *testing.T) {
 			wantErr: domain.ErrInvalidToolCall,
 		},
 		{
+			name: "empty tool id rejected",
+			role: domain.RoleAssistant,
+			artifacts: domain.RestoredArtifacts{
+				ToolCalls: []domain.ToolCallRecord{
+					{Name: "clock", Status: domain.ToolCallCompleted},
+				},
+			},
+			wantErr: domain.ErrInvalidMessageArtifacts,
+		},
+		{
+			name: "duplicate tool id rejected",
+			role: domain.RoleAssistant,
+			artifacts: domain.RestoredArtifacts{
+				ToolCalls: []domain.ToolCallRecord{
+					{ID: "call_1", Name: "clock", Status: domain.ToolCallCompleted},
+					{ID: "call_1", Name: "web_search", Status: domain.ToolCallFailed},
+				},
+			},
+			wantErr: domain.ErrInvalidMessageArtifacts,
+		},
+		{
 			name:   "running tool call on completed message rejected",
 			role:   domain.RoleAssistant,
 			status: domain.MessageCompleted,

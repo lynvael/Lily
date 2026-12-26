@@ -204,7 +204,20 @@ func RestoreMessage(
 		)
 	}
 	terminal := status == MessageCompleted || status == MessageFailed || status == MessageCancelled
+	seenIDs := make(map[string]struct{}, len(artifacts.ToolCalls))
 	for i, call := range artifacts.ToolCalls {
+		if call.ID == "" {
+			return Message{}, fmt.Errorf("tool call %d: %w: id is empty", i, ErrInvalidMessageArtifacts)
+		}
+		if _, duplicate := seenIDs[call.ID]; duplicate {
+			return Message{}, fmt.Errorf(
+				"tool call %d: %w: duplicate id %q",
+				i,
+				ErrInvalidMessageArtifacts,
+				call.ID,
+			)
+		}
+		seenIDs[call.ID] = struct{}{}
 		if err := validateToolCallRecord(call); err != nil {
 			return Message{}, fmt.Errorf("tool call %d: %w", i, err)
 		}

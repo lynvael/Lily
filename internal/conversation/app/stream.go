@@ -8,21 +8,68 @@ import (
 
 const eventBufferSize = 8 // mirrored by streamBuffer in stream_test.go
 
+// terminalOutcome is the single terminal decision of a generation.
+type terminalOutcome int
+
+const (
+	terminalComplete terminalOutcome = iota + 1
+	terminalFailed
+	terminalCancelled
+)
+
+// terminalClaim arbitrates the terminal decision between cancellation
+// requests and the generation. A cancellation recorded before the decision
+// forces the cancelled outcome; a decision recorded first wins and turns
+// later cancellation requests into no-ops.
+type terminalClaim struct {
+	mu        sync.Mutex
+	decided   bool
+	cancelled bool
+	outcome   terminalOutcome
+}
+
+func (c *terminalClaim) requestCancel() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.decided {
+		c.cancelled = true
+	}
+}
+
+func (c *terminalClaim) claim(desired terminalOutcome) (terminalOutcome, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.decided {
+		return c.outcome, false
+	}
+	c.decided = true
+	if c.cancelled || desired == terminalCancelled {
+		c.outcome = terminalCancelled
+	} else {
+		c.outcome = desired
+	}
+	return c.outcome, true
+}
+
 // replyStream bridges the generation goroutine and the caller. While the
 // generation is active it applies backpressure: the queue holds at most
 // eventBufferSize events and emit blocks when it is full. Once the stream is
 // cancelled or closed emit never blocks: ordinary events are dropped when the
 // queue is full, while critical events (final tool-call snapshots and terminal
-// events) are always appended. Queued events are never evicted, so a reader
-// that saw a delta prefix never observes a gap before the terminal event.
-// Terminal events are preserved when the caller drains the stream.
+// events) are always appended. Queued events are never evicted, and once an
+// ordinary event is dropped after cancellation no later ordinary event is
+// accepted, so a reader that saw a delta prefix never observes a gap before
+// the terminal event. Terminal events are preserved when the caller drains the
+// stream.
 type replyStream struct {
 	ctx    context.Context
 	cancel context.CancelFunc
+	claim  terminalClaim
 
 	mu       sync.Mutex
 	events   []ReplyEvent
 	finished bool
+	dropped  bool
 	changed  chan struct{}
 	once     sync.Once
 }
@@ -64,11 +111,13 @@ func (s *replyStream) Recv() (ReplyEvent, error) {
 	}
 }
 
-// Close cancels the generation before releasing blocked senders, so a sender
-// that observes the closure always observes ctx.Err() as well; the generation
-// goroutine settles the aggregate and finishes the stream.
+// Close records the cancellation request before cancelling the generation and
+// releasing blocked senders, so a sender that observes the closure always
+// observes ctx.Err() as well; the generation goroutine settles the aggregate
+// and finishes the stream.
 func (s *replyStream) Close() error {
 	s.once.Do(func() {
+		s.claim.requestCancel()
 		s.cancel()
 		s.mu.Lock()
 		s.wakeLocked()
@@ -79,7 +128,8 @@ func (s *replyStream) Close() error {
 
 // emit delivers an ordinary event to the consumer. While the stream is open it
 // blocks when the queue is full; after cancellation it never blocks and is
-// dropped when the queue is full.
+// dropped when the queue is full. Once one ordinary event is dropped after
+// cancellation, later ordinary events are dropped too.
 func (s *replyStream) emit(ev ReplyEvent) {
 	s.send(ev, false)
 }
@@ -99,7 +149,8 @@ func (s *replyStream) send(ev ReplyEvent, critical bool) {
 			s.mu.Unlock()
 			return
 		}
-		if s.ctx.Err() == nil && len(s.events) >= eventBufferSize {
+		cancelled := s.ctx.Err() != nil
+		if !cancelled && len(s.events) >= eventBufferSize {
 			wait := s.changed
 			s.mu.Unlock()
 			select {
@@ -108,9 +159,18 @@ func (s *replyStream) send(ev ReplyEvent, critical bool) {
 			}
 			continue
 		}
-		if critical || len(s.events) < eventBufferSize {
+		switch {
+		case critical:
 			s.events = append(s.events, ev)
 			s.wakeLocked()
+		case !cancelled:
+			s.events = append(s.events, ev)
+			s.wakeLocked()
+		case !s.dropped && len(s.events) < eventBufferSize:
+			s.events = append(s.events, ev)
+			s.wakeLocked()
+		default:
+			s.dropped = true
 		}
 		s.mu.Unlock()
 		return

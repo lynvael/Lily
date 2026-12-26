@@ -432,6 +432,112 @@ func TestReplyStreamCancelPreservesQueuedDeltasAndFinalToolSnapshot(t *testing.T
 	}
 }
 
+func TestReplyStreamCancelStopsBeforeBufferedChunks(t *testing.T) {
+	const rounds = 6
+	chunks := make([]ports.ChatChunk, 0, rounds+1)
+	for i := 1; i <= rounds; i++ {
+		chunks = append(chunks, ports.ChatChunk{
+			ReasoningDelta: fmt.Sprintf("r%d", i),
+			TextDelta:      fmt.Sprintf("t%d", i),
+		})
+	}
+	chunks = append(chunks, ports.ChatChunk{FinishReason: ports.FinishStop})
+	var calls atomic.Int32
+	model := &fakeChatModel{streamFn: func(_ context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {
+		if calls.Add(1) == 1 {
+			return &ignoreCancelStream{chunks: chunks}, nil
+		}
+		return &scriptedStream{chunks: []ports.ChatChunk{{TextDelta: "next", FinishReason: ports.FinishStop}}}, nil
+	}}
+	svc, store, _ := setup(t, model)
+	id := createConversation(t, svc)
+
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+	require.NoError(t, err)
+
+	// Started, r1, t1, r2, t2, r3, t3, r4 fill the queue; t4 is saved and
+	// blocked on emit while chunks 5..6 stay buffered in the provider stream.
+	require.Eventually(t, func() bool {
+		stored, getErr := store.Get(context.Background(), id)
+		if getErr != nil || len(stored.Messages()) != 2 {
+			return false
+		}
+		return stored.Messages()[1].Text() == "t1t2t3t4"
+	}, 2*time.Second, time.Millisecond)
+
+	require.NoError(t, stream.Close())
+	// Wait for the generation to settle before draining so the blocked t4
+	// delta drops against the still-full queue.
+	require.Eventually(t, func() bool {
+		stored, getErr := store.Get(context.Background(), id)
+		if getErr != nil || len(stored.Messages()) != 2 {
+			return false
+		}
+		return stored.Messages()[1].Status() == domain.MessageCancelled
+	}, 2*time.Second, time.Millisecond)
+
+	events := collect(t, stream)
+	require.Equal(t, []app.ReplyEventKind{
+		app.ReplyStarted,
+		app.ReplyReasoning, app.ReplyDelta,
+		app.ReplyReasoning, app.ReplyDelta,
+		app.ReplyReasoning, app.ReplyDelta,
+		app.ReplyReasoning,
+		app.ReplyCancelled,
+	}, kinds(events))
+	var reasoning, text []string
+	for _, ev := range events {
+		switch ev.Kind {
+		case app.ReplyReasoning:
+			reasoning = append(reasoning, ev.Reasoning)
+		case app.ReplyDelta:
+			text = append(text, ev.Delta)
+		}
+	}
+	require.Equal(t, []string{"r1", "r2", "r3", "r4"}, reasoning)
+	require.Equal(t, []string{"t1", "t2", "t3"}, text)
+
+	stored, err := store.Get(context.Background(), id)
+	require.NoError(t, err)
+	require.Equal(t, domain.MessageCancelled, stored.Messages()[1].Status())
+	require.Equal(t, "t1t2t3t4", stored.Messages()[1].Text())
+}
+
+func TestReplyStreamCancelBeforeEOFDoesNotComplete(t *testing.T) {
+	modelStream := &eofAfterCancelStream{
+		chunk:   ports.ChatChunk{TextDelta: "hello", FinishReason: ports.FinishStop},
+		waiting: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	model := &fakeChatModel{streamFn: func(_ context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {
+		return modelStream, nil
+	}}
+	svc, store, _ := setup(t, model)
+	id := createConversation(t, svc)
+
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+	require.NoError(t, err)
+
+	select {
+	case <-modelStream.waiting:
+	case <-time.After(2 * time.Second):
+		t.Fatal("generation did not reach the EOF wait")
+	}
+	require.NoError(t, stream.Close())
+	close(modelStream.release)
+
+	events := collect(t, stream)
+	require.Equal(t, []app.ReplyEventKind{
+		app.ReplyStarted,
+		app.ReplyDelta,
+		app.ReplyCancelled,
+	}, kinds(events))
+
+	stored, err := store.Get(context.Background(), id)
+	require.NoError(t, err)
+	require.Equal(t, domain.MessageCancelled, stored.Messages()[1].Status())
+}
+
 type ignoreCancelStream struct {
 	chunks []ports.ChatChunk
 	idx    int
@@ -447,3 +553,25 @@ func (s *ignoreCancelStream) Recv() (ports.ChatChunk, error) {
 }
 
 func (s *ignoreCancelStream) Close() error { return nil }
+
+// eofAfterCancelStream emits one chunk, then blocks in Recv until released and
+// returns io.EOF regardless of cancellation, mimicking a provider stream that
+// ends normally after the turn was cancelled.
+type eofAfterCancelStream struct {
+	chunk   ports.ChatChunk
+	sent    bool
+	waiting chan struct{}
+	release chan struct{}
+}
+
+func (s *eofAfterCancelStream) Recv() (ports.ChatChunk, error) {
+	if !s.sent {
+		s.sent = true
+		return s.chunk, nil
+	}
+	close(s.waiting)
+	<-s.release
+	return ports.ChatChunk{}, io.EOF
+}
+
+func (s *eofAfterCancelStream) Close() error { return nil }

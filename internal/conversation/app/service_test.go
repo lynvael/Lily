@@ -633,6 +633,77 @@ func TestSendMessageCancelSaveFailureReportsFailure(t *testing.T) {
 	require.Equal(t, domain.MessageStreaming, stored.Messages()[1].Status())
 }
 
+func TestSendMessageCancelAfterRoundBeforeCompletionClaim(t *testing.T) {
+	tests := []struct {
+		name   string
+		cancel func(svc *app.Service, id domain.ConversationID, stream app.ReplyStream) error
+	}{
+		{
+			name: "stream close",
+			cancel: func(_ *app.Service, _ domain.ConversationID, stream app.ReplyStream) error {
+				return stream.Close()
+			},
+		},
+		{
+			name: "cancel generation",
+			cancel: func(svc *app.Service, id domain.ConversationID, _ app.ReplyStream) error {
+				return svc.CancelGeneration(context.Background(), id)
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			model := &fakeChatModel{streamFn: func(context.Context, ports.ChatRequest) (ports.ChatStream, error) {
+				return &scriptedStream{chunks: []ports.ChatChunk{
+					{TextDelta: "done"},
+					{FinishReason: ports.FinishStop},
+				}}, nil
+			}}
+			svc, store, _ := setup(t, model)
+			id := createConversation(t, svc)
+
+			claimReached := make(chan struct{})
+			release := make(chan struct{})
+			var releaseOnce sync.Once
+			unblock := func() {
+				releaseOnce.Do(func() { close(release) })
+			}
+			t.Cleanup(unblock)
+			app.SetBeforeTerminalClaimHookForTest(svc, func() {
+				close(claimReached)
+				<-release
+			})
+
+			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+			require.NoError(t, err)
+
+			// The round succeeded and the generation is parked before claiming
+			// its terminal outcome.
+			select {
+			case <-claimReached:
+			case <-time.After(5 * time.Second):
+				t.Fatal("generation did not reach the terminal claim")
+			}
+			require.NoError(t, tc.cancel(svc, id, stream))
+			unblock()
+
+			events := collect(t, stream)
+			require.Equal(
+				t,
+				[]app.ReplyEventKind{app.ReplyStarted, app.ReplyDelta, app.ReplyCancelled},
+				kinds(events),
+			)
+
+			stored, err := store.Get(context.Background(), id)
+			require.NoError(t, err)
+			messages := stored.Messages()
+			require.Len(t, messages, 2)
+			require.Equal(t, domain.MessageCancelled, messages[1].Status())
+			require.Equal(t, "done", messages[1].Text())
+		})
+	}
+}
+
 func hasAssistantStatus(conv *domain.Conversation, status domain.MessageStatus) bool {
 	for _, m := range conv.Messages() {
 		if m.Role() == domain.RoleAssistant && m.Status() == status {
