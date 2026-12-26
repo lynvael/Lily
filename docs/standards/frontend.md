@@ -1,6 +1,6 @@
 # Frontend
 
-Status: up to date (agreed 2026-12-23; updated 2026-12-24 for streaming TTS notes, capabilities/keyring DTOs, profile form robustness, removed legacy interruption fields, user-facing noise suppression toggle/dB level controls, the tabbed Settings screen, LLM context-window row/validation, audio device selects + microphone level meter + output volume, sound tags hidden in the chat display only, the dialogue-statistics UI — per-message stats, context-occupancy ring, right statistics panel — and the stats-panel UI revamp: shadcn Charts + Recharts (`^3.11.3`, lazy-loaded `StatsPanel` chunk) and a resizable session-only panel width; updated 2026-12-25 for the Journal window — second Vite entry, polling client, mock flags, entry points, bounds/theme sync; updated 2026-12-26 for the Settings → Voice phrase length limit slider and `ttsPhraseLimitRunes`, [ADR-0018](../decisions/0018-tts-phrase-limit.md), the statistics panel Messages block (`StatsMessagesBlock.tsx`, `getDialogueMessages`, decision JSON), [ADR-0020](../decisions/0020-per-message-statistics.md), and markdown reply rendering — `react-markdown`/`remark-gfm`/`rehype-highlight`, `MarkdownMessage`/`markdownComponents`/`CodeBlock`/`markdownStream`/`useThrottledValue`, external-link allowlist (`lib/openExternal.ts`), Onest Variable font (`@fontsource-variable/onest`, `LICENSE-fonts.md`) and motion tokens, and lively chat rendering — [ADR-0022](../decisions/0022-lively-chat-rendering.md), and failed-send retention — per-conversation `failedSends` with an inline "Message not sent" alert and empty-draft restore)
+Status: up to date (agreed 2026-12-23; updated 2026-12-24 for streaming TTS notes, capabilities/keyring DTOs, profile form robustness, removed legacy interruption fields, user-facing noise suppression toggle/dB level controls, the tabbed Settings screen, LLM context-window row/validation, audio device selects + microphone level meter + output volume, sound tags hidden in the chat display only, the dialogue-statistics UI — per-message stats, context-occupancy ring, right statistics panel — and the stats-panel UI revamp: shadcn Charts + Recharts (`^3.11.3`, lazy-loaded `StatsPanel` chunk) and a resizable session-only panel width; updated 2026-12-25 for the Journal window — second Vite entry, polling client, mock flags, entry points, bounds/theme sync; updated 2026-12-26 for the Settings → Voice phrase length limit slider and `ttsPhraseLimitRunes`, [ADR-0018](../decisions/0018-tts-phrase-limit.md), the statistics panel Messages block (`StatsMessagesBlock.tsx`, `getDialogueMessages`, decision JSON), [ADR-0020](../decisions/0020-per-message-statistics.md), and markdown reply rendering — `react-markdown`/`remark-gfm`/`rehype-highlight`, `MarkdownMessage`/`markdownComponents`/`CodeBlock`/`markdownStream`/`useThrottledValue`, external-link allowlist (`lib/openExternal.ts`), Onest Variable font (`@fontsource-variable/onest`, `LICENSE-fonts.md`) and motion tokens, and lively chat rendering — [ADR-0022](../decisions/0022-lively-chat-rendering.md), and failed-send retention — per-conversation `failedSends` with an inline "Message not sent" alert and empty-draft restore; P0 hygiene sync (2026-12-26): shared `atomicfile` writer, `httpx` status helpers (`ClassifyStatus`/`StatusError`/`ReadErrorSnippet`), `MessageUsageDetails` single ledger read for `GetDialogueMessages`, failed-fields-only settings retry, `stores/settingsSave.ts` `node:test` run, FSD-lite model note, removed unused `TONE_STROKE`/`levelRank` exports; P0'–P2 refactor sync (2026-12-26): save states `idle`/`pending`/`saving`/`write-failed`/`refresh-failed`/`saved` with dismissed-error retention, typed `SETTINGS_FIELD_MAP`, pure `replyEvent.ts` reducer, `chatVoiceCoordinator.ts`/`chatVoice.ts` as the single `chatStore`↔`voiceStore` binding, `statsResource.ts`/`useStatsResource.ts` per-panel resources, settings draft/section split (`settingsDraft.ts`, `useSettingsDraft.ts`, `ModelSettingsSection`, `VoiceSettingsSection`, `Profile*` components), expanded `node:test` suite in CI)
 Date: 2026-12-26
 
 Owner decision: **TypeScript + React**; state — **Zustand**, components — **shadcn/ui**,
@@ -38,7 +38,7 @@ actual installed ranges — `frontend/package.json` and `frontend/package-lock.j
 | @fontsource-variable/onest | `^6.0.0` | bundled Onest variable font (wght 100–900, SIL OFL 1.1) imported as `@fontsource-variable/onest/wght.css`; `--font-sans` starts with "Onest Variable"; license in `frontend/LICENSE-fonts.md` |
 | @wailsio/runtime | `3.1.0` | pinned by the generator in lockstep with the Wails CLI (v3.1.0 — [libraries.md](libraries.md)) |
 | ESLint | `^10.17.0` | flat config (`eslint.config.js`): `@eslint/js ^10.0.1`, `typescript-eslint ^8.77.0`, `eslint-plugin-react-hooks ^7.1.1`, `eslint-plugin-react-refresh ^0.5.8`, `globals ^17.15.1`; ignores `dist`, `node_modules`, `bindings`; scripts `lint` (`eslint .`) and `lint:fix` |
-| Vitest | **planned** (not installed) | no `vitest` in `package.json`/lock and no frontend test files; pure store/util logic only when added |
+| Vitest | **planned** (not installed) | no `vitest` in `package.json`/lock; pure-module tests run with the built-in Node runner (`npm test` → `node --test tests/`, `frontend/tests/`) |
 
 ## Wails v3: template and build
 
@@ -77,12 +77,12 @@ frontend/
 │   │   ├── ui/               # shadcn/ui primitives (copied by CLI, committed; incl. tabs.tsx, collapsible.tsx (Radix), chart.tsx — shadcn Charts over Recharts)
 │   │   └── common/           # shared presentational components
 │   ├── features/
-│   │   ├── chat/             # messages (soundTags.ts, MessageBubble.tsx — ReasoningBlock + ToolCallCard list + assistant Markdown, streaming throttle + closeOpenFence), ReasoningBlock.tsx (collapsible reasoning: auto-open while streaming, collapsed when settled, aria-live off; manual toggle overrides), ToolCallCard.tsx (collapsible per-call card: name/icon, duration, Running/Completed/Failed/Cancelled status, pretty arguments/result, neutral "Tool payload truncated" note), MarkdownMessage.tsx (react-markdown + remark-gfm + rehype-highlight), markdownComponents.tsx (headings as paragraphs, links via openExternal, inert image chips, scrolling tables), CodeBlock.tsx (language label, Copy code/Copied/Copy failed), markdownStream.ts (markdownUrlTransform, languageFromClassName, closeOpenFence), useThrottledValue.ts, MessageStats.tsx (incl. exported MessageStatsDetail), ContextIndicator.tsx), input/composer, cancelling, StatsPanel.tsx + StatsPanelFallback.tsx + useStatsPanelLayout.ts + stats components (StatsCharts/StatsCommon/StatsBreakdownCards/StatsActivityCard/StatsListCards/StatsMessagesBlock/StatsOverallView/StatsProfileView/StatsResizeHandle), statsFormat.ts, statsSeries.ts, statsTheme.ts
+│   │   ├── chat/             # messages (soundTags.ts, MessageBubble.tsx — ReasoningBlock + ToolCallCard list + assistant Markdown, streaming throttle + closeOpenFence), ReasoningBlock.tsx (collapsible reasoning: auto-open while streaming, collapsed when settled, aria-live off; manual toggle overrides), ToolCallCard.tsx (collapsible per-call card: name/icon, duration, Running/Completed/Failed/Cancelled status, pretty arguments/result, neutral "Tool payload truncated" note), MarkdownMessage.tsx (react-markdown + remark-gfm + rehype-highlight), markdownComponents.tsx (headings as paragraphs, links via openExternal, inert image chips, scrolling tables), CodeBlock.tsx (language label, Copy code/Copied/Copy failed), markdownStream.ts (markdownUrlTransform, languageFromClassName, closeOpenFence), useThrottledValue.ts, MessageStats.tsx (incl. exported MessageStatsDetail), ContextIndicator.tsx), input/composer, cancelling, statsResource.ts + useStatsResource.ts (latest-request-wins resource with own sequence/invalidate; StatsPanel runs two independent instances for usage and messages), StatsPanel.tsx + StatsPanelFallback.tsx + useStatsPanelLayout.ts + stats components (StatsCharts/StatsCommon/StatsBreakdownCards/StatsActivityCard/StatsListCards/StatsMessagesBlock/StatsOverallView/StatsProfileView/StatsResizeHandle), statsFormat.ts, statsSeries.ts, statsTheme.ts
 │   │   ├── journal/          # Journal window: JournalApp/View/Header/Controls/List/Detail/Footer/Unavailable; journalParse.ts, journalFormat.ts, journalRows.ts, journalVirtual.ts, journalStream.ts, journalBounds.ts, journalCopy.ts; useJournalStream.ts, useVirtualWindow.ts, useJournalWindowBounds.ts, openJournalWindow.ts
 │   │   ├── voice/            # voice: microphone button, state indicator
-│   │   ├── settings/         # SettingsScreen.tsx (tabs; Model tab: LLM profile, context-window row, Preserve reasoning switch, system prompt, params), AudioSettingsSection.tsx, EngineProfilesCard.tsx, ProfileForm.tsx, profileParams.ts, profileSecrets.ts, sampling.ts
+│   │   ├── settings/         # SettingsScreen.tsx (tabs, sticky footer, useSettingsDraft), ModelSettingsSection.tsx, VoiceSettingsSection.tsx, AudioSettingsSection.tsx, ProfileForm.tsx (identity/params subcomponents: ProfileIdentityFields.tsx, ProfileParamsSection.tsx, ProfileParamField.tsx), ProfilesEmptyHint.tsx, EngineProfilesCard.tsx, settingsDraft.ts (pure defaults/mapping/sync/validators/contextWindowFor), useSettingsDraft.ts, profileParams.ts, profileSecrets.ts, sampling.ts (imports lib/defaults.ts with an explicit .ts extension so the pure chain runs under node:test)
 │   │   └── integrations/     # planned: Discord connection/bindings/status (OpenCode is a separate future window)
-│   ├── stores/               # Zustand: chatStore, voiceStore, settingsStore, profilesStore, uiStore (screen/theme + session-only stats panel state and width), integrationStore (planned)
+│   ├── stores/               # Zustand: chatStore, voiceStore, settingsStore (+ settingsSave.ts pure save-queue logic), profilesStore, uiStore (screen/theme + session-only stats panel state and width), integrationStore (planned); pure modules: replyEvent.ts (reply-event reducer used by chatStore), chatVoiceCoordinator.ts + chatVoice.ts (single chatStore↔voiceStore binding)
 │   ├── lib/                  # backend.ts (DTO mirrors, initBackend/getBackend), defaults.ts (Go-mirror defaults/limits: noise suppression, tts phrase limit, preserveThinking, max tokens), openExternal.ts (isSafeHref allowlist + Wails Browser.OpenURL / window.open fallback), wailsBackend.ts, mockBackend.ts, utils.ts; planned separate lib/wails/ typed-wrapper layer
 │   ├── hooks/                # shared hooks planned; event subscriptions currently live in feature hooks (features/chat/useReplyEvents.ts, features/voice/useVoiceEvents.ts)
 │   └── styles/               # Tailwind entry point (globals.css), theme tokens (incl. --warning/--warning-foreground, --chart-1..6), Onest font import, motion tokens + keyframes, highlight.js token colors, prefers-reduced-motion reset
@@ -92,6 +92,7 @@ frontend/
 ├── index.html
 ├── journal.html              # second Vite entry for the Journal window
 ├── LICENSE-fonts.md          # bundled Onest font license (SIL OFL 1.1)
+├── tests/                    # node:test suite (`npm test`): settingsSave.test.ts, settingsDraft.test.ts, statsResource.test.ts, replyEvent.test.ts, chatVoiceCoordinator.test.ts — pure modules only; no DOM/React runner
 ├── package.json / package-lock.json
 ├── vite.config.ts
 └── tsconfig.json
@@ -103,6 +104,10 @@ Rules:
 
 - Import direction: `app` → `features` → `components` → `components/ui`; `stores` and `lib`
   do not depend on `features`/`components`.
+- **FSD-lite (owner decision, 2026-12-26):** the import model above is kept as is and full FSD is
+  not introduced; cross-feature composition is allowed only through a feature's public
+  `index.ts` (currently `features/chat` imports `MicButton`/`VoiceIndicator` from `../voice` —
+  2 imports).
 - Bindings are generated as JS modules with JSDoc and are not committed, so TS DTO types are currently
   mirrored manually in `src/lib/backend.ts` (checked against `internal/ui/dto.go`), and service modules
   are connected dynamically via `import.meta.glob` in `src/lib/wailsBackend.ts` using the masks
@@ -140,10 +145,15 @@ Rules:
   persist data and is never used in a production bundle.
 - A store is a slice of feature state (selectors, no business rules); settings are persisted only
   through Go (`SettingsService`), not in localStorage. Settings edits are auto-saved after a 300 ms
-  debounce (`SETTINGS_SAVE_DEBOUNCE_MS` in `settingsStore.ts`): there is no Save button; pending
+  debounce (`SETTINGS_SAVE_DEBOUNCE_MS` in `settingsStore.ts`; pure queue helpers in
+  `stores/settingsSave.ts` keyed by a typed `SETTINGS_FIELD_MAP` whose keys derive `SETTINGS_FIELDS`): there is no Save button; pending
   edits flush on leaving the settings screen/`beforeunload`; saves are serialized (one batch at a
-  time, latest value wins), a failed batch is retried together with the next edit or by "Retry",
-  and invalid values are not sent (`Fix invalid fields to save`); Saving…/Saved statuses remain;
+  time, latest value wins); on a partial failure only the failed fields are retried, together
+  with the next edit or by "Retry"; a failed `getSettings()` re-read after successful writes
+  shows the error and Retry repeats only the refresh (no writes are resent);
+  and invalid values are not sent (`Fix invalid fields to save`); Saving…/Saved statuses remain,
+  and a failed write or failed post-write reload keeps its non-Saved status and Retry even after
+  the error text is dismissed (`deriveSaveStatus`/`isRetryAvailable` in `settingsSave.ts`);
   backend methods stay immediate.
 - `components/ui` — shadcn primitives only; custom components go in `components/common`
   or inside a feature.
@@ -170,7 +180,7 @@ Bound services in `internal/ui` (a thin presentation adapter — [project-struct
 | `IntegrationService` | Discord connection, channel bindings, status; OpenCode is a future separate dialogue window/app tool (not an in-chat integration screen) |
 | Streaming STT, wake-word, voice picker | separate future interfaces/screens — see "Future" |
 
-Not implemented in the frontend: i18n (UI copy is English), Discord UI (`features/integrations`), the future OpenCode separate window, streaming STT partial results, Vitest tests. Streaming TTS is a backend capability (`StreamingSynthesizer`, [ADR-0011](../decisions/0011-streaming-tts.md)) and needs no separate UI control; linear echo cancellation is always on with the microphone (SpeexDSP, [ADR-0013](../decisions/0013-echo-cancellation.md)) and has no off switch, while its preprocessor noise suppression and the phrase length limit are configurable voice settings.
+Not implemented in the frontend: i18n (UI copy is English), Discord UI (`features/integrations`), the future OpenCode separate window, streaming STT partial results, Vitest component/browser tests (pure store modules have a `node:test` run in `frontend/tests/`). Streaming TTS is a backend capability (`StreamingSynthesizer`, [ADR-0011](../decisions/0011-streaming-tts.md)) and needs no separate UI control; linear echo cancellation is always on with the microphone (SpeexDSP, [ADR-0013](../decisions/0013-echo-cancellation.md)) and has no off switch, while its preprocessor noise suppression and the phrase length limit are configurable voice settings.
 
 - Methods take primitives/DTOs and return DTOs/errors; domain types are not exposed outward
   (contracts — [ports.md](../architecture/ports.md)).
@@ -251,7 +261,7 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
   command loop and again before application; superseded intents return `false` (no
   `ErrEnableSuperseded` reaches the UI), and an intent whose capture open fails returns the
   error.
-- `voiceStore` and `chatStore` guards: `voiceStore` keeps the actual `micEnabled`/`conversationId`
+- `voiceStore` and `chatStore` guards: `chatStore` does not import `voiceStore`; `chatVoiceCoordinator.ts` holds the pure voice-guard orchestration over a narrow snapshot (`busy`, `micActive`, `conversationId`, `desiredConversationId`, `guardConversationTarget`, `disableMic`), and `chatVoice.ts` is the single binding that reads `voiceStore`. `voiceStore` keeps the actual `micEnabled`/`conversationId`
   (from `GetVoiceStatus`/`voice.state`) separate from the logical `micDesired`/
   `desiredConversationId` (true while the user wants the mic on, including while an open is
   pending). Intent sequences come from `nextMicIntentSequence()` (positive safe high-water
@@ -261,7 +271,8 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
   `voice.state` event with an error and `micEnabled=false` clears the desired on state (capture
   auto-off). `MicButton` treats `micDesired || micEnabled` as on, so Off stays reachable while an
   enable is pending, and a pending disable keeps it disabled via `busy`.
-  `chatStore.selectConversation` calls `voiceStore.guardConversationTarget(id)` before switching:
+  `chatStore.selectConversation` calls `chatVoice.guardConversationTarget(id)` (the coordinator bound to
+  `voiceStore`) before switching:
   when a guard promise is needed it sets `pendingConversationId` (the `ConversationList` row shows
   a `Loader2` spinner, `aria-busy`, and sr-only "Switching…"), awaits the guard and commits only
   if this selection is still current and the guard resolved `true`; `guardConversationTarget`
@@ -332,12 +343,20 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
   `UpdateTTSPhraseLimitRunes(runes)`, `UpdatePreserveThinking(enabled)`, `SelectAudioInputDevice(id)`, `SelectAudioOutputDevice(id)`
   — all return `void` (`Promise<void>`). Backend methods are immediate (no server-side debounce).
   The frontend debounces **all** settings changes by 300 ms after the last edit (no Save button;
-  Saving…/Saved statuses and a Retry button on error remain; invalid values are not saved and
-  show an error under the field/footer; leaving Settings or `beforeunload` flushes pending edits).
+  Saving…/Saved statuses and a Retry button on error remain, and dismissing the error text only
+  hides it — failed writes/reloads stay not-Saved with Retry available; invalid values are not
+  saved and show an error under the field/footer; leaving Settings or `beforeunload` flushes
+  pending edits).
   The Settings screen is tabbed — Model / Audio / Voice / Engine profiles — with a sticky footer
   status on every tab and a `max-w-4xl` column; the Engine profiles tab stays mounted
   (`forceMount`, `hidden`) so profile form drafts survive tab switches; Model and Voice tab
   triggers show an error dot while invalid (`TabErrorDot`, sr-only "(has validation errors)").
+  Composition: `SettingsScreen.tsx` owns tabs, validation and footer status, draft/sync state
+  comes from `useSettingsDraft.ts` over the pure `settingsDraft.ts` (`emptySettingsDraft`,
+  `draftValuesFromSettings`, `syncSettingsDraft`, `validateTTSVoice`, `validateArbiterPrompt`,
+  `contextWindowFor`), and the tabs are rendered by `ModelSettingsSection.tsx` and
+  `VoiceSettingsSection.tsx` (both with `ProfilesEmptyHint.tsx`); the Engine profiles form is
+  split into `ProfileIdentityFields.tsx`, `ProfileParamsSection.tsx` and `ProfileParamField.tsx`.
   The Model tab has the LLM profile select, a read-only context-window row, the "Preserve reasoning" `Switch` (label "Preserve reasoning", hint "Send saved reasoning back to the model in the conversation history. Applies from the next reply.", `aria-describedby`, saved through the debounced update `updatePreserveThinking`), system prompt and
   generation params in a 2-column grid; `validateParamsDraft(draft, contextWindow)` adds
   `maxTokens <= floor(contextWindow/4)` using `DEFAULT_MAX_TOKENS = 2048` when Max tokens is empty
@@ -418,7 +437,7 @@ Not implemented in the frontend: i18n (UI copy is English), Discord UI (`feature
 
 ### Chat statistics (implemented)
 
-All components live in `features/chat` and derive/format through the pure modules `statsFormat.ts`, `statsSeries.ts`, `statsTheme.ts` (no React/store access; display-only rounding; storage integer micro-USD/ms; unknown → `—` or hidden, never `0`; future Vitest surface). Per-message stats (`MessageStats.tsx` incl. the exported `MessageStatsDetail` reused by the Messages block), the composer `ContextIndicator.tsx`, the lazy loaded `StatsPanel.tsx` + `StatsPanelFallback.tsx` + `useStatsPanelLayout.ts` + `StatsResizeHandle.tsx` + `StatsCharts`/`StatsCommon`/`StatsBreakdownCards`/`StatsActivityCard`/`StatsListCards`/`StatsMessagesBlock`/`StatsOverallView`/`StatsProfileView`, `chatStore` context merging and `uiStore` session panel state/width. UI behaviour, copy, layout modes, focus restoration and accessibility are owned by [ui-ux.md](../design/ui-ux.md) §3 "Chat statistics"; the decisions by [ADR-0016](../decisions/0016-dialogue-statistics.md) (incl. 2026-12-24 Amendment) and [ADR-0020](../decisions/0020-per-message-statistics.md). Pure-module contract: `statsFormat.ts` formats tokens (`formatTokens`), durations, speed, percent (precise), USD/cost, cost summary/breakdown, unpriced note, kind/model labels, message meta/date-time, pretty JSON, decision call meta, cache hit ratio, token buckets, time split rows; `statsSeries.ts` builds `replySeries(messages, ordinals?)` (one point per assistant message with stats; `ordinals` maps every assistant message id to its 1-based assistant-reply index so `Reply #N` is the true ordinal) and `aggregateToolUsage(messages)`; `statsTheme.ts` maps kinds to `--chart-N` tones (`TONE_BG`/`TONE_STROKE`/`TONE_TEXT`/`TONE_CSS`, icons: llm→Cpu, stt→Mic, tts→Volume2, decision→GitBranch, tool→Wrench). Recharts lives only in the lazy panel chunk; latest production build (2026-12-26, `npm run build` / `vite build --mode production`): main JS chunk 140.40 kB gzip, lazy `StatsPanel` chunk 143.87 kB gzip, Journal entry 13.42 kB gzip, CSS 15.10 kB gzip (fonts are separate woff2 files).
+All components live in `features/chat` and derive/format through the pure modules `statsFormat.ts`, `statsSeries.ts`, `statsTheme.ts` (no React/store access; display-only rounding; storage integer micro-USD/ms; unknown → `—` or hidden, never `0`; future Vitest surface). Loading is driven by `statsResource.ts` + `useStatsResource.ts` (a pure latest-request-wins resource with its own sequence, stale-response/failure ignore and `invalidate`; `StatsPanel` runs two independent instances — `getDialogueUsage` for the summary and `getDialogueMessages` for the Messages block — so one failure/stale response never crosses resources). Per-message stats (`MessageStats.tsx` incl. the exported `MessageStatsDetail` reused by the Messages block), the composer `ContextIndicator.tsx`, the lazy loaded `StatsPanel.tsx` + `StatsPanelFallback.tsx` + `useStatsPanelLayout.ts` + `StatsResizeHandle.tsx` + `StatsCharts`/`StatsCommon`/`StatsBreakdownCards`/`StatsActivityCard`/`StatsListCards`/`StatsMessagesBlock`/`StatsOverallView`/`StatsProfileView`, `chatStore` context merging and `uiStore` session panel state/width. The reply-event reducer lives in `stores/replyEvent.ts` (`applyReplyEventToMessages`, `applyReplyEventToMessage`, `settleRunningToolCalls`, `contextAfterTerminal`, `ensureAssistantMessage`, `emptyMessageFields`); `chatStore.applyReplyEvent` delegates the message transitions to it. UI behaviour, copy, layout modes, focus restoration and accessibility are owned by [ui-ux.md](../design/ui-ux.md) §3 "Chat statistics"; the decisions by [ADR-0016](../decisions/0016-dialogue-statistics.md) (incl. 2026-12-24 Amendment) and [ADR-0020](../decisions/0020-per-message-statistics.md). Pure-module contract: `statsFormat.ts` formats tokens (`formatTokens`), durations, speed, percent (precise), USD/cost, cost summary/breakdown, unpriced note, kind/model labels, message meta/date-time, pretty JSON, decision call meta, cache hit ratio, token buckets, time split rows; `statsSeries.ts` builds `replySeries(messages, ordinals?)` (one point per assistant message with stats; `ordinals` maps every assistant message id to its 1-based assistant-reply index so `Reply #N` is the true ordinal) and `aggregateToolUsage(messages)`; `statsTheme.ts` maps kinds to `--chart-N` tones (`TONE_BG`/`TONE_TEXT`/`TONE_CSS`, icons: llm→Cpu, stt→Mic, tts→Volume2, decision→GitBranch, tool→Wrench). Recharts lives only in the lazy panel chunk; latest production build (2026-12-26, `npm run build` / `vite build --mode production`): main JS chunk 140.40 kB gzip, lazy `StatsPanel` chunk 143.87 kB gzip, Journal entry 13.42 kB gzip, CSS 15.10 kB gzip (fonts are separate woff2 files).
 
 ### Journal window (implemented)
 
@@ -448,16 +467,17 @@ No extra screens: chat + settings (+ voice controls) + the separate Journal wind
 ## Tests and checks
 
 - Mandatory: `tsc --noEmit` (types), `npm run lint` (`eslint .`, flat config), `vite build` (build).
-- Vitest and frontend tests are **planned**: there is no `vitest` in `package.json`/lock and no test files yet. Pure modules ready for unit tests: `statsFormat.ts`, `statsSeries.ts`, `statsTheme.ts`, `journalParse.ts`, `journalFormat.ts`, `journalRows.ts`, `journalVirtual.ts`, `journalBounds.ts`, `markdownStream.ts` (`markdownUrlTransform`, `languageFromClassName`, `closeOpenFence`), `lib/openExternal.ts` (`isSafeHref`) and `useThrottledValue.ts`. When added — pure logic only: store selectors/reducers, `lib/` utilities, event parsing. No component or browser e2e tests in the MVP — see [testing.md](testing.md).
+- Frontend tests use the built-in Node runner (`npm test` → `node --test tests/`): `frontend/tests/settingsSave.test.ts` covers the pure save-queue module `stores/settingsSave.ts` (`hasUpdates`/`mergeUpdates`/`mergeDraftField`/`runSettingsOperations`/`planAfterFlush`/`deriveSaveStatus`/`isRetryAvailable`: failed-fields-only retry, refresh-only retry after a failed `getSettings()`, no requeue of successful writes, in-flight edit protection, failure state after error dismissal); `settingsDraft.test.ts` covers `features/settings/settingsDraft.ts` (defaults, settings→draft mapping, `syncSettingsDraft`, validators, `contextWindowFor`); `statsResource.test.ts` covers `features/chat/statsResource.ts` (stale-ignore, invalidate, independent instances); `replyEvent.test.ts` covers `stores/replyEvent.ts` (reply-event reducer transitions, tool-call settle, context after terminal); `chatVoiceCoordinator.test.ts` covers `stores/chatVoiceCoordinator.ts` (guard skip/restore/stray-mic/shutdown decisions). No DOM/React environment and no Vitest in `package.json`/lock yet; Vitest and component tests are **planned**. Pure modules still ready for unit tests: `statsFormat.ts`, `statsSeries.ts`, `statsTheme.ts`, `journalParse.ts`, `journalFormat.ts`, `journalRows.ts`, `journalVirtual.ts`, `journalBounds.ts`, `markdownStream.ts` (`markdownUrlTransform`, `languageFromClassName`, `closeOpenFence`), `lib/openExternal.ts` (`isSafeHref`) and `useThrottledValue.ts`. When added — pure logic only: store selectors/reducers, `lib/` utilities, event parsing. No component or browser e2e tests in the MVP — see [testing.md](testing.md).
 - The table-driven Go test conventions (multi-case tables; single-scenario tests may be plain `Test*`; testify; testcontainers planned) apply to Go; we do not bloat frontend tests.
-- CI builds and lints the frontend in the single Windows CGO-only job `windows-cgo` (`npm ci`, `npm run build`, `npm run lint` on Node 26, after generated bindings and alongside Go build/test/lint). Other typecheck/test scripts run when they exist in `frontend/package.json`.
+- CI builds, lints and tests the pure modules of the frontend in the single Windows CGO-only job `windows-cgo` (`npm ci`, `npm run build`, `npm run lint`, `npm test` on Node 26, after generated bindings and alongside Go build/test/lint). `npm run typecheck` exists in `frontend/package.json` but is not run separately in CI (`npm run build` runs `tsc`).
 
 ```bash
 npm run typecheck   # tsc --noEmit
 npm run lint        # eslint .
 npm run lint:fix    # eslint . --fix
 npm run build       # tsc && vite build --mode production
-# npm run test      # vitest run — planned, no test runner installed yet
+npm run test        # node --test tests/ (pure modules; runs in CI)
+# Vitest/browser runner — planned (not installed)
 ```
 
 ## Security and UX basics
@@ -470,7 +490,7 @@ npm run build       # tsc && vite build --mode production
 
 ## Future
 
-- Wake-word, streaming STT, TTS voice picker (free-text `ttsVoice` in the MVP; list when a provider exposes voices); i18n; Discord UI (`IntegrationService`, `features/integrations`); OpenCode as a future app tool/subagent with its own separate dialogue window (claudian-like; not an in-chat screen); Vitest/frontend tests; Journal extras not in the MVP (regex search, structured attribute filters, log export/clear); moving to TypeScript 7 (native compiler) after checking the toolchain.
+- Wake-word, streaming STT, TTS voice picker (free-text `ttsVoice` in the MVP; list when a provider exposes voices); i18n; Discord UI (`IntegrationService`, `features/integrations`); OpenCode as a future app tool/subagent with its own separate dialogue window (claudian-like; not an in-chat screen); Vitest/component frontend tests; Journal extras not in the MVP (regex search, structured attribute filters, log export/clear); moving to TypeScript 7 (native compiler) after checking the toolchain.
 
 ## Links
 

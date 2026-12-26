@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/engines"
@@ -50,18 +49,18 @@ func parseContextWindow(raw json.RawMessage) (int, error) {
 	return *params.ContextWindow, nil
 }
 
+// ValidateLLMProfileRules checks the LLM profile fields beyond the params
+// schema; Registry.ValidateProfile checks the schema before calling it.
+func ValidateLLMProfileRules(p engines.Profile) error {
+	return engines.ValidateEndpointAndModel(p)
+}
+
 // ValidateLLMProfile checks the LLM profile fields and params without a network call.
 func ValidateLLMProfile(p engines.Profile) error {
 	if err := engines.ValidateParams(LLMDescriptor().Params, p.Params); err != nil {
 		return err
 	}
-	if strings.TrimSpace(p.Endpoint) == "" {
-		return fmt.Errorf("%w: endpoint is required", engines.ErrInvalidProfileParams)
-	}
-	if strings.TrimSpace(p.Model) == "" {
-		return fmt.Errorf("%w: model is required", engines.ErrInvalidProfileParams)
-	}
-	return nil
+	return ValidateLLMProfileRules(p)
 }
 
 func floatPtr(v float64) *float64 { return &v }

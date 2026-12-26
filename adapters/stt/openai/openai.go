@@ -25,6 +25,13 @@ import (
 // EngineID is the registration id of this adapter.
 const EngineID = engines.EngineID("openai")
 
+var statusErrors = httpx.StatusErrors{
+	InvalidRequest:      ports.ErrInvalidRequest,
+	Unauthorized:        ports.ErrProviderUnauthorized,
+	RateLimited:         ports.ErrRateLimited,
+	ProviderUnavailable: ports.ErrProviderUnavailable,
+}
+
 const (
 	requiredSampleRate = 16000
 	responseFormat     = "json"
@@ -148,7 +155,11 @@ func (t *Transcriber) Transcribe(ctx context.Context, req ports.TranscribeReques
 			"status", resp.StatusCode,
 			"latency_ms", latency.Milliseconds(),
 		)
-		return ports.Transcript{}, mapStatusError(resp, t.cfg.Secret)
+		return ports.Transcript{}, httpx.StatusError(
+			resp.StatusCode,
+			httpx.ErrorSnippet(resp, t.cfg.Secret),
+			statusErrors,
+		)
 	}
 	defer resp.Body.Close()
 
@@ -300,18 +311,4 @@ func parseParams(raw json.RawMessage) (Params, error) {
 	}
 	params.Language = strings.TrimSpace(params.Language)
 	return params, nil
-}
-
-func mapStatusError(resp *http.Response, secret string) error {
-	snippet := httpx.ErrorSnippet(resp, secret)
-	switch {
-	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return fmt.Errorf("%w: status %d: %s", ports.ErrProviderUnauthorized, resp.StatusCode, snippet)
-	case resp.StatusCode == http.StatusTooManyRequests:
-		return fmt.Errorf("%w: status %d: %s", ports.ErrRateLimited, resp.StatusCode, snippet)
-	case resp.StatusCode >= http.StatusInternalServerError:
-		return fmt.Errorf("%w: status %d: %s", ports.ErrProviderUnavailable, resp.StatusCode, snippet)
-	default:
-		return fmt.Errorf("%w: status %d: %s", ports.ErrInvalidRequest, resp.StatusCode, snippet)
-	}
 }

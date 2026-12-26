@@ -13,6 +13,7 @@ import (
 	"github.com/lynvael/Lily/internal/conversation/domain"
 	convports "github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/ui"
+	usageapp "github.com/lynvael/Lily/internal/usage/app"
 	usagedomain "github.com/lynvael/Lily/internal/usage/domain"
 )
 
@@ -343,11 +344,10 @@ type fakeUsageBackend struct {
 	report       usagedomain.MessageUsageReport
 	costs        map[string]usagedomain.MessageCost
 	err          error
-	reportErr    error
-	costsErr     error
+	detailsErr   error
 	lastID       string
 	lastKnownIDs []string
-	lastCostsID  string
+	detailsCalls int
 }
 
 func (f *fakeUsageBackend) DialogueSummary(_ context.Context, conversationID string) (usagedomain.DialogueSummary, error) {
@@ -358,28 +358,18 @@ func (f *fakeUsageBackend) DialogueSummary(_ context.Context, conversationID str
 	return f.summary, nil
 }
 
-func (f *fakeUsageBackend) MessageUsagesForConversation(
+func (f *fakeUsageBackend) MessageUsageDetails(
 	_ context.Context,
 	conversationID string,
 	knownMessageIDs []string,
-) (usagedomain.MessageUsageReport, error) {
+) (usageapp.MessageUsageDetails, error) {
 	f.lastID = conversationID
 	f.lastKnownIDs = append([]string(nil), knownMessageIDs...)
-	if f.reportErr != nil {
-		return usagedomain.MessageUsageReport{}, f.reportErr
+	f.detailsCalls++
+	if f.detailsErr != nil {
+		return usageapp.MessageUsageDetails{}, f.detailsErr
 	}
-	return f.report, nil
-}
-
-func (f *fakeUsageBackend) MessageCosts(
-	_ context.Context,
-	conversationID string,
-) (map[string]usagedomain.MessageCost, error) {
-	f.lastCostsID = conversationID
-	if f.costsErr != nil {
-		return nil, f.costsErr
-	}
-	return f.costs, nil
+	return usageapp.MessageUsageDetails{Report: f.report, Costs: f.costs}, nil
 }
 
 func TestUsageServiceGetDialogueUsage(t *testing.T) {
@@ -657,6 +647,7 @@ func TestUsageServiceGetDialogueMessages(t *testing.T) {
 	got, err := svc.GetDialogueMessages(string(conv.ID()))
 	require.NoError(t, err)
 	require.Equal(t, string(conv.ID()), backend.lastID)
+	require.Equal(t, 1, backend.detailsCalls)
 	wantKnown := make([]string, 0, len(conv.Messages()))
 	for _, message := range conv.Messages() {
 		wantKnown = append(wantKnown, string(message.ID()))
@@ -801,14 +792,18 @@ type domainUsageBackend struct {
 	records []usagedomain.Record
 }
 
-func (f *domainUsageBackend) MessageUsagesForConversation(
+func (f *domainUsageBackend) MessageUsageDetails(
 	_ context.Context,
 	conversationID string,
 	knownMessageIDs []string,
-) (usagedomain.MessageUsageReport, error) {
+) (usageapp.MessageUsageDetails, error) {
 	f.lastID = conversationID
 	f.lastKnownIDs = append([]string(nil), knownMessageIDs...)
-	return usagedomain.MessageUsagesForConversation(f.records, knownMessageIDs), nil
+	f.detailsCalls++
+	return usageapp.MessageUsageDetails{
+		Report: usagedomain.MessageUsagesForConversation(f.records, knownMessageIDs),
+		Costs:  usagedomain.MessageCosts(f.records),
+	}, nil
 }
 
 func uiMustUsageRecord(t *testing.T, rec usagedomain.Record) usagedomain.Record {
@@ -891,6 +886,36 @@ func TestUsageServiceGetDialogueMessagesMovesOrphanToUnattributed(t *testing.T) 
 	require.Equal(t, int64(750), *unattributed.Cost.CostMicros)
 }
 
+func TestUsageServiceGetDialogueMessagesSingleReadSnapshot(t *testing.T) {
+	stats := uiFixtureStats(t)
+	conv, assistantID := uiFixtureConversation(t, stats)
+	records := []usagedomain.Record{
+		uiMustUsageRecord(t, usagedomain.Record{
+			ID: "use_llm", ConversationID: string(conv.ID()), MessageID: string(assistantID),
+			Kind: usagedomain.KindLLM, ProfileID: "openai-main", Model: "gpt-test",
+			Outcome: usagedomain.OutcomeOK, DurationMs: 500,
+			TokensKnown: true,
+			Tokens:      usagedomain.TokenUsage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15},
+			Pricing:     &usagedomain.Pricing{InputPerMTok: floatPtr(1), OutputPerMTok: floatPtr(2)},
+		}),
+	}
+	backend := &domainUsageBackend{records: records}
+	reader := &fakeChatBackend{conversations: map[domain.ConversationID]domain.Conversation{conv.ID(): conv}}
+	svc := ui.NewUsageService(backend, ui.WithConversationReader(reader))
+
+	got, err := svc.GetDialogueMessages(string(conv.ID()))
+	require.NoError(t, err)
+	require.Equal(t, 1, backend.detailsCalls)
+	require.Len(t, got.Messages, 1)
+	require.Equal(t, string(assistantID), got.Messages[0].MessageID)
+	require.NotNil(t, got.Messages[0].Reply)
+	require.NotNil(t, got.Messages[0].Reply.CostMicros)
+	require.Equal(t, int64(20), *got.Messages[0].Reply.CostMicros)
+	require.Len(t, got.Messages[0].Groups, 1)
+	require.NotNil(t, got.Messages[0].Groups[0].Cost.CostMicros)
+	require.Equal(t, int64(20), *got.Messages[0].Groups[0].Cost.CostMicros)
+}
+
 func TestUsageServiceGetDialogueMessagesEmptyAndErrors(t *testing.T) {
 	t.Run("empty report without stats", func(t *testing.T) {
 		conv, _ := uiFixtureConversation(t, nil)
@@ -951,26 +976,13 @@ func TestUsageServiceGetDialogueMessagesEmptyAndErrors(t *testing.T) {
 	t.Run("message usages error", func(t *testing.T) {
 		conv, _ := uiFixtureConversation(t, nil)
 		boom := errors.New("ledger down")
-		backend := &fakeUsageBackend{reportErr: boom}
+		backend := &fakeUsageBackend{detailsErr: boom}
 		reader := &fakeChatBackend{conversations: map[domain.ConversationID]domain.Conversation{conv.ID(): conv}}
 		svc := ui.NewUsageService(backend, ui.WithConversationReader(reader))
 		_, err := svc.GetDialogueMessages(string(conv.ID()))
 		require.ErrorIs(t, err, boom)
 		require.Contains(t, err.Error(), "ui: get dialogue messages "+string(conv.ID()))
-	})
-
-	t.Run("cost backend failure is best effort", func(t *testing.T) {
-		stats := uiFixtureStats(t)
-		conv, _ := uiFixtureConversation(t, stats)
-		backend := &fakeUsageBackend{costsErr: errors.New("boom")}
-		reader := &fakeChatBackend{conversations: map[domain.ConversationID]domain.Conversation{conv.ID(): conv}}
-		svc := ui.NewUsageService(backend, ui.WithConversationReader(reader))
-		got, err := svc.GetDialogueMessages(string(conv.ID()))
-		require.NoError(t, err)
-		require.Len(t, got.Messages, 1)
-		require.NotNil(t, got.Messages[0].Reply)
-		require.Nil(t, got.Messages[0].Reply.CostMicros)
-		require.Nil(t, got.Messages[0].Reply.CostBreakdown)
+		require.Equal(t, 1, backend.detailsCalls)
 	})
 
 	t.Run("missing conversation reader", func(t *testing.T) {

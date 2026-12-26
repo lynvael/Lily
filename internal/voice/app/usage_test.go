@@ -269,6 +269,61 @@ func TestTTSStreamingUsage(t *testing.T) {
 	}
 }
 
+func TestNewTTSUsageEntry(t *testing.T) {
+	tests := []struct {
+		name           string
+		conversationID string
+		messageID      string
+		sessionID      string
+		profileID      engines.ProfileID
+		expected       ports.SpeechUsageEntry
+	}{
+		{
+			name:           "attributed base record",
+			conversationID: "conv_1",
+			messageID:      "msg_1",
+			sessionID:      "sess_1",
+			profileID:      "tts-profile",
+			expected: ports.SpeechUsageEntry{
+				Kind:           ports.UsageKindTTS,
+				ConversationID: "conv_1",
+				MessageID:      "msg_1",
+				SessionID:      "sess_1",
+				ProfileID:      "tts-profile",
+			},
+		},
+		{
+			name: "unattributed record without profile",
+			expected: ports.SpeechUsageEntry{
+				Kind: ports.UsageKindTTS,
+			},
+		},
+		{
+			name:           "attributed profile with empty message id",
+			conversationID: "conv_1",
+			sessionID:      "sess_1",
+			profileID:      "tts-profile",
+			expected: ports.SpeechUsageEntry{
+				Kind:           ports.UsageKindTTS,
+				ConversationID: "conv_1",
+				SessionID:      "sess_1",
+				ProfileID:      "tts-profile",
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := newTTSUsageEntry(
+				tc.conversationID,
+				tc.messageID,
+				tc.sessionID,
+				tc.profileID,
+			)
+			require.Equal(t, tc.expected, entry)
+		})
+	}
+}
+
 func TestArbiterDecisionUsage(t *testing.T) {
 	usage := &ports.DecisionTokenUsage{
 		PromptTokens: 90, CompletionTokens: 3, TotalTokens: 93, CachedPromptTokens: 20,

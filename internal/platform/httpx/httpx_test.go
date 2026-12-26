@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -105,6 +106,177 @@ func TestErrorSnippet(t *testing.T) {
 		require.Empty(t, httpx.ErrorSnippet(nil, "sk-secret"))
 		require.Empty(t, httpx.ErrorSnippet(&http.Response{}, "sk-secret"))
 	})
+
+	t.Run("closes body on read error", func(t *testing.T) {
+		t.Parallel()
+		body := &trackingBody{
+			Reader: io.MultiReader(strings.NewReader("partial"), iotest.ErrReader(context.Canceled)),
+		}
+		got := httpx.ErrorSnippet(&http.Response{Body: body}, "")
+		require.Equal(t, "partial", got)
+		require.True(t, body.closed)
+	})
+}
+
+func TestReadErrorSnippet(t *testing.T) {
+	t.Parallel()
+
+	longRunes := strings.Repeat("ж", httpx.MaxSnippetRunes+25)
+	tests := []struct {
+		name   string
+		raw    string
+		secret string
+		want   string
+	}{
+		{name: "empty body", raw: "  \n\t ", secret: "sk-secret", want: ""},
+		{name: "trims and redacts", raw: "  bad sk-secret \n", secret: "sk-secret", want: "bad [redacted]"},
+		{name: "caps runes", raw: longRunes, secret: "", want: strings.Repeat("ж", httpx.MaxSnippetRunes)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := httpx.ReadErrorSnippet(strings.NewReader(tc.raw), tc.secret)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+
+	t.Run("caps read at error window", func(t *testing.T) {
+		t.Parallel()
+		const secret = "sk-secret"
+		reader := &countingReader{r: strings.NewReader(strings.Repeat("a", httpx.MaxErrorSnippetBytes*2))}
+		got, err := httpx.ReadErrorSnippet(reader, secret)
+		require.NoError(t, err)
+		require.Len(t, got, httpx.MaxSnippetRunes)
+		require.Equal(t, httpx.MaxErrorSnippetBytes+len(secret), reader.n)
+	})
+
+	t.Run("redacts secret spanning read boundary", func(t *testing.T) {
+		t.Parallel()
+		const secret = "sk-boundary-secret-0123456789"
+		const boundaryPrefix = 8
+		filler := strings.Repeat(" ", httpx.MaxErrorSnippetBytes-boundaryPrefix)
+		got, err := httpx.ReadErrorSnippet(strings.NewReader(filler+secret), secret)
+		require.NoError(t, err)
+		require.Equal(t, "[redacted]", got)
+	})
+
+	t.Run("returns partial snippet with read error", func(t *testing.T) {
+		t.Parallel()
+		reader := io.MultiReader(
+			strings.NewReader("partial sk-secret"),
+			iotest.ErrReader(context.Canceled),
+		)
+		got, err := httpx.ReadErrorSnippet(reader, "sk-secret")
+		require.ErrorIs(t, err, context.Canceled)
+		require.Equal(t, "partial [redacted]", got)
+	})
+
+	t.Run("leaves body open for caller", func(t *testing.T) {
+		t.Parallel()
+		body := &trackingBody{Reader: strings.NewReader("bad")}
+		got, err := httpx.ReadErrorSnippet(body, "")
+		require.NoError(t, err)
+		require.Equal(t, "bad", got)
+		require.False(t, body.closed)
+	})
+}
+
+func TestClassifyStatus(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		status int
+		want   httpx.StatusClass
+	}{
+		{name: "unauthorized", status: http.StatusUnauthorized, want: httpx.StatusUnauthorized},
+		{name: "forbidden", status: http.StatusForbidden, want: httpx.StatusUnauthorized},
+		{name: "rate limited", status: http.StatusTooManyRequests, want: httpx.StatusRateLimited},
+		{name: "internal server error", status: http.StatusInternalServerError, want: httpx.StatusProviderUnavailable},
+		{name: "service unavailable", status: http.StatusServiceUnavailable, want: httpx.StatusProviderUnavailable},
+		{name: "bad request", status: http.StatusBadRequest, want: httpx.StatusInvalidRequest},
+		{name: "not found", status: http.StatusNotFound, want: httpx.StatusInvalidRequest},
+		{name: "redirect", status: http.StatusFound, want: httpx.StatusInvalidRequest},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tc.want, httpx.ClassifyStatus(tc.status))
+		})
+	}
+}
+
+func TestStatusError(t *testing.T) {
+	t.Parallel()
+
+	sentinels := httpx.StatusErrors{
+		InvalidRequest:      errors.New("invalid"),
+		Unauthorized:        errors.New("unauthorized"),
+		RateLimited:         errors.New("rate limited"),
+		ProviderUnavailable: errors.New("unavailable"),
+	}
+	tests := []struct {
+		name     string
+		status   int
+		snippet  string
+		wantErr  error
+		wantText string
+	}{
+		{
+			name: "unauthorized", status: http.StatusUnauthorized, snippet: "bad key",
+			wantErr: sentinels.Unauthorized, wantText: "unauthorized: status 401: bad key",
+		},
+		{
+			name: "forbidden", status: http.StatusForbidden, snippet: "forbidden",
+			wantErr: sentinels.Unauthorized, wantText: "unauthorized: status 403: forbidden",
+		},
+		{
+			name: "rate limited", status: http.StatusTooManyRequests, snippet: "slow down",
+			wantErr: sentinels.RateLimited, wantText: "rate limited: status 429: slow down",
+		},
+		{
+			name: "provider unavailable", status: http.StatusBadGateway, snippet: "oops",
+			wantErr: sentinels.ProviderUnavailable, wantText: "unavailable: status 502: oops",
+		},
+		{
+			name: "invalid request", status: http.StatusBadRequest, snippet: "bad",
+			wantErr: sentinels.InvalidRequest, wantText: "invalid: status 400: bad",
+		},
+		{
+			name: "empty snippet keeps format", status: http.StatusNotFound, snippet: "",
+			wantErr: sentinels.InvalidRequest, wantText: "invalid: status 404: ",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := httpx.StatusError(tc.status, tc.snippet, sentinels)
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Equal(t, tc.wantText, err.Error())
+		})
+	}
+}
+
+type trackingBody struct {
+	io.Reader
+	closed bool
+}
+
+func (b *trackingBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+type countingReader struct {
+	r io.Reader
+	n int
+}
+
+func (r *countingReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	r.n += n
+	return n, err
 }
 
 func TestRedactSecret(t *testing.T) {

@@ -24,6 +24,13 @@ import (
 // EngineID is the registration id of this adapter.
 const EngineID = engines.EngineID("openai")
 
+var statusErrors = httpx.StatusErrors{
+	InvalidRequest:      ports.ErrInvalidRequest,
+	Unauthorized:        ports.ErrProviderUnauthorized,
+	RateLimited:         ports.ErrRateLimited,
+	ProviderUnavailable: ports.ErrProviderUnavailable,
+}
+
 const (
 	defaultVoice     = "alloy"
 	responseFormat   = "wav"
@@ -155,7 +162,11 @@ func (s *Synthesizer) Synthesize(ctx context.Context, req ports.SynthesizeReques
 			"status", resp.StatusCode,
 			"latency_ms", latency.Milliseconds(),
 		)
-		return ports.AudioClip{}, mapStatusError(resp, s.cfg.Secret)
+		return ports.AudioClip{}, httpx.StatusError(
+			resp.StatusCode,
+			httpx.ErrorSnippet(resp, s.cfg.Secret),
+			statusErrors,
+		)
 	}
 	defer resp.Body.Close()
 
@@ -293,18 +304,4 @@ func parseParams(raw json.RawMessage) (Params, error) {
 		return Params{}, fmt.Errorf("%w: openai tts: profile params: %w", ports.ErrInvalidRequest, err)
 	}
 	return params, nil
-}
-
-func mapStatusError(resp *http.Response, secret string) error {
-	snippet := httpx.ErrorSnippet(resp, secret)
-	switch {
-	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return fmt.Errorf("%w: status %d: %s", ports.ErrProviderUnauthorized, resp.StatusCode, snippet)
-	case resp.StatusCode == http.StatusTooManyRequests:
-		return fmt.Errorf("%w: status %d: %s", ports.ErrRateLimited, resp.StatusCode, snippet)
-	case resp.StatusCode >= http.StatusInternalServerError:
-		return fmt.Errorf("%w: status %d: %s", ports.ErrProviderUnavailable, resp.StatusCode, snippet)
-	default:
-		return fmt.Errorf("%w: status %d: %s", ports.ErrInvalidRequest, resp.StatusCode, snippet)
-	}
 }

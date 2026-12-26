@@ -798,15 +798,15 @@ func (s *Service) runPlaybackWorker(turn *turnState, pb *playbackRun) {
 			var err error
 			synth, voice, profileID, err = s.buildSynthesizer(pb.ctx)
 			if err != nil {
-				s.recordSpeechUsage(ports.SpeechUsageEntry{
-					Kind:           ports.UsageKindTTS,
-					ConversationID: turn.conversationID,
-					MessageID:      pb.messageID,
-					SessionID:      sessionID,
-					ProfileID:      profileID,
-					Outcome:        speechOutcome(pb.ctx, err),
-					CharsIn:        chars,
-				})
+				entry := newTTSUsageEntry(
+					turn.conversationID,
+					pb.messageID,
+					sessionID,
+					profileID,
+				)
+				entry.Outcome = speechOutcome(pb.ctx, err)
+				entry.CharsIn = chars
+				s.recordSpeechUsage(entry)
 				cleanup()
 				s.postPlaybackError(turn, pb, err)
 				return
@@ -841,33 +841,33 @@ func (s *Service) runPlaybackWorker(turn *turnState, pb *playbackRun) {
 		clip, err := synth.Synthesize(pb.ctx, req)
 		duration := time.Since(started)
 		if err != nil {
-			s.recordSpeechUsage(ports.SpeechUsageEntry{
-				Kind:           ports.UsageKindTTS,
-				ConversationID: turn.conversationID,
-				MessageID:      pb.messageID,
-				SessionID:      sessionID,
-				ProfileID:      profileID,
-				Outcome:        speechOutcome(pb.ctx, err),
-				Duration:       duration,
-				CharsIn:        chars,
-			})
+			entry := newTTSUsageEntry(
+				turn.conversationID,
+				pb.messageID,
+				sessionID,
+				profileID,
+			)
+			entry.Outcome = speechOutcome(pb.ctx, err)
+			entry.Duration = duration
+			entry.CharsIn = chars
+			s.recordSpeechUsage(entry)
 			cleanup()
 			s.postPlaybackError(turn, pb, err)
 			return
 		}
-		s.recordSpeechUsage(ports.SpeechUsageEntry{
-			Kind:           ports.UsageKindTTS,
-			ConversationID: turn.conversationID,
-			MessageID:      pb.messageID,
-			SessionID:      sessionID,
-			ProfileID:      profileID,
-			Outcome:        ports.UsageOutcomeOK,
-			Duration:       duration,
-			TTFT:           duration,
-			TTFTKnown:      true,
-			CharsIn:        chars,
-			AudioOut:       pcmDuration(len(clip.Samples), clip.SampleRate),
-		})
+		entry := newTTSUsageEntry(
+			turn.conversationID,
+			pb.messageID,
+			sessionID,
+			profileID,
+		)
+		entry.Outcome = ports.UsageOutcomeOK
+		entry.Duration = duration
+		entry.TTFT = duration
+		entry.TTFTKnown = true
+		entry.CharsIn = chars
+		entry.AudioOut = pcmDuration(len(clip.Samples), clip.SampleRate)
+		s.recordSpeechUsage(entry)
 		if clip.Channels != 0 && clip.Channels != 1 {
 			cleanup()
 			s.postPlaybackError(turn, pb, fmt.Errorf("voice: unexpected clip channels %d", clip.Channels))
@@ -933,18 +933,18 @@ func (s *Service) playStreamingPhrase(
 		gotFirstAudio bool
 	)
 	defer func() {
-		s.recordSpeechUsage(ports.SpeechUsageEntry{
-			Kind:           ports.UsageKindTTS,
-			ConversationID: turn.conversationID,
-			MessageID:      pb.messageID,
-			SessionID:      sessionID,
-			ProfileID:      profileID,
-			Outcome:        speechOutcome(ctx, errOut),
-			TTFT:           ttft,
-			TTFTKnown:      ttftKnown,
-			CharsIn:        chars,
-			AudioOut:       audioOut,
-		})
+		entry := newTTSUsageEntry(
+			turn.conversationID,
+			pb.messageID,
+			sessionID,
+			profileID,
+		)
+		entry.Outcome = speechOutcome(ctx, errOut)
+		entry.TTFT = ttft
+		entry.TTFTKnown = ttftKnown
+		entry.CharsIn = chars
+		entry.AudioOut = audioOut
+		s.recordSpeechUsage(entry)
 	}()
 
 	clipStream, err := synth.SynthesizeStream(ctx, req)

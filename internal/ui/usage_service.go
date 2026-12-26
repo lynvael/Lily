@@ -5,18 +5,18 @@ import (
 	"fmt"
 
 	"github.com/lynvael/Lily/internal/conversation/domain"
+	usageapp "github.com/lynvael/Lily/internal/usage/app"
 	usagedomain "github.com/lynvael/Lily/internal/usage/domain"
 )
 
 // UsageBackend is the usage app API consumed by UsageService.
 type UsageBackend interface {
 	DialogueSummary(ctx context.Context, conversationID string) (usagedomain.DialogueSummary, error)
-	MessageUsagesForConversation(
+	MessageUsageDetails(
 		ctx context.Context,
 		conversationID string,
 		knownMessageIDs []string,
-	) (usagedomain.MessageUsageReport, error)
-	MessageCosts(ctx context.Context, conversationID string) (map[string]usagedomain.MessageCost, error)
+	) (usageapp.MessageUsageDetails, error)
 }
 
 // ConversationReader reads the conversation aggregate needed to join messages
@@ -87,7 +87,7 @@ func (s *UsageService) GetDialogueMessages(conversationID string) (DialogueMessa
 	for _, message := range messages {
 		knownIDs = append(knownIDs, string(message.ID()))
 	}
-	report, err := s.usage.MessageUsagesForConversation(
+	details, err := s.usage.MessageUsageDetails(
 		context.Background(),
 		string(id),
 		knownIDs,
@@ -95,7 +95,8 @@ func (s *UsageService) GetDialogueMessages(conversationID string) (DialogueMessa
 	if err != nil {
 		return DialogueMessages{}, fmt.Errorf("ui: get dialogue messages %s: %w", conversationID, err)
 	}
-	costs := loadMessageCosts(s.usage, id)
+	report := details.Report
+	costs := details.Costs
 	groupsByMessage := make(map[string][]usagedomain.MessageKindUsage, len(report.Messages))
 	for _, usageMessage := range report.Messages {
 		groupsByMessage[usageMessage.MessageID] = usageMessage.Groups

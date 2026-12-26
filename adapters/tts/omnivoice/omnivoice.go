@@ -6,18 +6,12 @@ package omnivoice
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -29,6 +23,13 @@ import (
 
 // EngineID is the registration id of this adapter.
 const EngineID = engines.EngineID("omnivoice")
+
+var statusErrors = httpx.StatusErrors{
+	InvalidRequest:      ports.ErrInvalidRequest,
+	Unauthorized:        ports.ErrProviderUnauthorized,
+	RateLimited:         ports.ErrRateLimited,
+	ProviderUnavailable: ports.ErrProviderUnavailable,
+}
 
 const (
 	defaultInstructions = "mita"
@@ -66,25 +67,6 @@ type Config struct {
 	Endpoint string
 	Secret   string
 	Params   Params
-}
-
-// Params are the engine-specific settings from engines.Profile.Params.
-type Params struct {
-	Instructions     string   `json:"instructions,omitempty"`
-	Language         string   `json:"language,omitempty"`
-	ResponseFormat   string   `json:"response_format,omitempty"`
-	Voice            string   `json:"voice,omitempty"`
-	Seed             *int64   `json:"seed,omitempty"`
-	NumStep          *int     `json:"num_step,omitempty"`
-	Steps            *int     `json:"steps,omitempty"` // alias for num_step
-	GuidanceScale    *float64 `json:"guidance_scale,omitempty"`
-	TShift           *float64 `json:"t_shift,omitempty"`
-	Denoise          bool     `json:"denoise"`
-	PreprocessPrompt bool     `json:"preprocess_prompt"`
-	ChunkDuration    *float64 `json:"chunk_duration,omitempty"`
-	ChunkThreshold   *float64 `json:"chunk_threshold,omitempty"`
-	Speed            *float64 `json:"speed,omitempty"`
-	Duration         *float64 `json:"duration,omitempty"`
 }
 
 type config struct {
@@ -224,7 +206,11 @@ func (s *Synthesizer) Synthesize(ctx context.Context, req ports.SynthesizeReques
 			"status", resp.StatusCode,
 			"latency_ms", latency.Milliseconds(),
 		)
-		return ports.AudioClip{}, mapStatusError(resp, s.cfg.Secret)
+		return ports.AudioClip{}, httpx.StatusError(
+			resp.StatusCode,
+			httpx.ErrorSnippet(resp, s.cfg.Secret),
+			statusErrors,
+		)
 	}
 	defer resp.Body.Close()
 
@@ -355,7 +341,11 @@ func (s *Synthesizer) synthesizePCMStream(
 			"status", resp.StatusCode,
 			"latency_ms", latency.Milliseconds(),
 		)
-		statusErr := mapStatusError(resp, s.cfg.Secret)
+		statusErr := httpx.StatusError(
+			resp.StatusCode,
+			httpx.ErrorSnippet(resp, s.cfg.Secret),
+			statusErrors,
+		)
 		cancel()
 		return nil, statusErr
 	}
@@ -411,353 +401,4 @@ func NewSynthesizer(_ context.Context, cfg engines.BuildConfig) (ports.Synthesiz
 		return nil, err
 	}
 	return synthesizer, nil
-}
-
-type speechRequest struct {
-	Input            string   `json:"input"`
-	Language         string   `json:"language,omitempty"`
-	Instructions     string   `json:"instructions,omitempty"`
-	Voice            string   `json:"voice,omitempty"`
-	Seed             *int64   `json:"seed,omitempty"`
-	ResponseFormat   string   `json:"response_format,omitempty"`
-	Speed            float64  `json:"speed,omitempty"`
-	Duration         *float64 `json:"duration,omitempty"`
-	NumStep          *int     `json:"num_step,omitempty"`
-	GuidanceScale    *float64 `json:"guidance_scale,omitempty"`
-	TShift           *float64 `json:"t_shift,omitempty"`
-	Denoise          bool     `json:"denoise"`
-	PreprocessPrompt bool     `json:"preprocess_prompt"`
-	ChunkDuration    *float64 `json:"chunk_duration,omitempty"`
-	ChunkThreshold   *float64 `json:"chunk_threshold,omitempty"`
-}
-
-func buildRequestBody(params Params, req ports.SynthesizeRequest) ([]byte, error) {
-	language := normalizeLanguage(req.Language)
-	if language == "" {
-		language = params.Language
-	}
-	voice := strings.TrimSpace(req.Voice)
-	if voice == "" {
-		voice = params.Voice
-	}
-	speed := req.Speed
-	if speed == 0 && params.Speed != nil {
-		speed = *params.Speed
-	}
-	if err := validateSpeed(speed); err != nil {
-		return nil, err
-	}
-	dto := speechRequest{
-		Input:            req.Text,
-		Language:         language,
-		Instructions:     params.Instructions,
-		Voice:            voice,
-		Seed:             params.Seed,
-		ResponseFormat:   responseFormatOrDefault(params.ResponseFormat),
-		Speed:            speed,
-		Duration:         params.Duration,
-		NumStep:          params.NumStep,
-		GuidanceScale:    params.GuidanceScale,
-		TShift:           params.TShift,
-		Denoise:          params.Denoise,
-		PreprocessPrompt: params.PreprocessPrompt,
-		ChunkDuration:    params.ChunkDuration,
-		ChunkThreshold:   params.ChunkThreshold,
-	}
-	data, err := json.Marshal(dto)
-	if err != nil {
-		return nil, fmt.Errorf("omnivoice: encode request: %w", err)
-	}
-	return data, nil
-}
-
-func resolveFormat(raw string) (string, error) {
-	format := strings.ToLower(strings.TrimSpace(raw))
-	if format == "" {
-		format = defaultFormat
-	}
-	switch format {
-	case formatPCM, formatWAV:
-		return format, nil
-	default:
-		return "", fmt.Errorf(
-			"%w: omnivoice: response_format %q is not supported, use %q or %q",
-			ports.ErrUnsupportedCapability,
-			raw,
-			formatPCM,
-			formatWAV,
-		)
-	}
-}
-
-func responseFormatOrDefault(format string) string {
-	if format == "" {
-		return defaultFormat
-	}
-	return format
-}
-
-func acceptForFormat(format string) string {
-	if format == formatWAV {
-		return "audio/wav"
-	}
-	return "audio/pcm"
-}
-
-func decodePCM16Mono(data []byte) ([]float32, error) {
-	if len(data)%2 != 0 {
-		return nil, fmt.Errorf(
-			"%w: omnivoice: odd pcm payload length %d",
-			ports.ErrProviderUnavailable,
-			len(data),
-		)
-	}
-	return pcmBytesToSamples(data), nil
-}
-
-func pcmBytesToSamples(data []byte) []float32 {
-	samples := make([]float32, len(data)/2)
-	for i := range samples {
-		value := int16(binary.LittleEndian.Uint16(data[2*i : 2*i+2]))
-		samples[i] = float32(value) / 32768
-	}
-	return samples
-}
-
-type pcmStream struct {
-	ctx        context.Context
-	cancel     context.CancelFunc
-	body       io.ReadCloser
-	closed     atomic.Bool
-	closeOnce  sync.Once
-	buf        []byte
-	pending    byte
-	hasPending bool
-	eof        bool
-}
-
-var _ ports.AudioClipStream = (*pcmStream)(nil)
-
-func newPCMStream(ctx context.Context, cancel context.CancelFunc, body io.ReadCloser) *pcmStream {
-	return &pcmStream{
-		ctx:    ctx,
-		cancel: cancel,
-		body:   body,
-		buf:    make([]byte, streamReadBuffer),
-	}
-}
-
-// Recv returns the next decoded mono chunk. After Close or at stream end it
-// returns io.EOF; context cancellation returns the context error; an idle
-// timeout returns ErrProviderUnavailable wrapping httpx.ErrIdleTimeout.
-func (s *pcmStream) Recv() (ports.AudioChunk, error) {
-	for {
-		if s.closed.Load() || s.eof {
-			return ports.AudioChunk{}, io.EOF
-		}
-		start := 0
-		if s.hasPending {
-			s.buf[0] = s.pending
-			s.hasPending = false
-			start = 1
-		}
-		n, readErr := s.body.Read(s.buf[start:])
-		total := start + n
-		if s.closed.Load() {
-			return ports.AudioChunk{}, io.EOF
-		}
-		atEOF := errors.Is(readErr, io.EOF)
-		if readErr != nil && !atEOF {
-			if ctxErr := s.ctx.Err(); ctxErr != nil {
-				return ports.AudioChunk{}, ctxErr
-			}
-			if errors.Is(readErr, httpx.ErrIdleTimeout) {
-				return ports.AudioChunk{}, fmt.Errorf(
-					"%w: omnivoice: pcm stream idle timeout: %w",
-					ports.ErrProviderUnavailable,
-					readErr,
-				)
-			}
-			return ports.AudioChunk{}, fmt.Errorf(
-				"%w: omnivoice: read pcm stream: %w",
-				ports.ErrProviderUnavailable,
-				readErr,
-			)
-		}
-		raw := s.buf[:total]
-		if total%2 == 1 {
-			if atEOF {
-				return ports.AudioChunk{}, fmt.Errorf(
-					"%w: omnivoice: odd pcm payload length",
-					ports.ErrProviderUnavailable,
-				)
-			}
-			s.pending = raw[total-1]
-			s.hasPending = true
-			raw = raw[:total-1]
-		}
-		if atEOF {
-			s.eof = true
-		}
-		if len(raw) == 0 {
-			if atEOF {
-				return ports.AudioChunk{}, io.EOF
-			}
-			continue
-		}
-		return ports.AudioChunk{Samples: pcmBytesToSamples(raw), SampleRate: pcmSampleRate}, nil
-	}
-}
-
-// Close is idempotent: it cancels the request context, closes the response
-// body and unblocks Recv (which then returns io.EOF).
-func (s *pcmStream) Close() error {
-	s.closeOnce.Do(func() {
-		s.closed.Store(true)
-		s.cancel()
-		if s.body != nil {
-			_ = s.body.Close()
-		}
-	})
-	return nil
-}
-
-type clipStream struct {
-	mu     sync.Mutex
-	clip   ports.AudioClip
-	sent   bool
-	closed bool
-}
-
-var _ ports.AudioClipStream = (*clipStream)(nil)
-
-func newClipStream(clip ports.AudioClip) *clipStream {
-	return &clipStream{clip: clip}
-}
-
-func (s *clipStream) Recv() (ports.AudioChunk, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.sent {
-		return ports.AudioChunk{}, io.EOF
-	}
-	s.sent = true
-	return ports.AudioChunk{
-		Samples:    append([]float32(nil), s.clip.Samples...),
-		SampleRate: s.clip.SampleRate,
-	}, nil
-}
-
-func (s *clipStream) Close() error {
-	s.mu.Lock()
-	s.closed = true
-	s.mu.Unlock()
-	return nil
-}
-
-func validateSpeed(speed float64) error {
-	if speed == 0 {
-		return nil
-	}
-	if math.IsNaN(speed) || speed < minSpeed || speed > maxSpeed {
-		return fmt.Errorf(
-			"%w: omnivoice: speed %v outside [%v, %v]",
-			ports.ErrInvalidRequest,
-			speed,
-			minSpeed,
-			maxSpeed,
-		)
-	}
-	return nil
-}
-
-func normalizeLanguage(tag string) string {
-	tag = strings.TrimSpace(tag)
-	if tag == "" {
-		return ""
-	}
-	if i := strings.IndexAny(tag, "-_"); i >= 0 {
-		tag = tag[:i]
-	}
-	return strings.ToLower(tag)
-}
-
-func parseParams(raw json.RawMessage) (Params, error) {
-	var params Params
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return params, nil
-	}
-	if err := json.Unmarshal(raw, &params); err != nil {
-		return Params{}, fmt.Errorf("%w: omnivoice: profile params: %w", ports.ErrInvalidRequest, err)
-	}
-	return params, nil
-}
-
-func normalizeParams(params Params) (Params, error) {
-	params.Instructions = strings.TrimSpace(params.Instructions)
-	if params.Instructions == "" {
-		params.Instructions = defaultInstructions
-	}
-
-	language := normalizeLanguage(params.Language)
-	if language == "" {
-		language = defaultLanguage
-	}
-	params.Language = language
-
-	format, err := resolveFormat(params.ResponseFormat)
-	if err != nil {
-		return Params{}, err
-	}
-	params.ResponseFormat = format
-
-	params.Voice = strings.TrimSpace(params.Voice)
-
-	if params.NumStep == nil && params.Steps != nil {
-		params.NumStep = params.Steps
-	}
-	params.Steps = nil
-
-	if params.Speed != nil {
-		speed := *params.Speed
-		invalid := math.IsNaN(speed) || math.IsInf(speed, 0) ||
-			speed < minSpeed || speed > maxSpeed
-		if invalid {
-			return Params{}, fmt.Errorf(
-				"%w: omnivoice: speed %v outside [%v, %v]",
-				ports.ErrInvalidRequest,
-				speed,
-				minSpeed,
-				maxSpeed,
-			)
-		}
-	}
-	if params.Duration != nil {
-		invalid := math.IsNaN(*params.Duration) ||
-			*params.Duration <= 0 ||
-			*params.Duration > maxDurationSeconds
-		if invalid {
-			return Params{}, fmt.Errorf(
-				"%w: omnivoice: duration %v outside (0, %d]",
-				ports.ErrInvalidRequest,
-				*params.Duration,
-				maxDurationSeconds,
-			)
-		}
-	}
-	return params, nil
-}
-
-func mapStatusError(resp *http.Response, secret string) error {
-	snippet := httpx.ErrorSnippet(resp, secret)
-	switch {
-	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return fmt.Errorf("%w: status %d: %s", ports.ErrProviderUnauthorized, resp.StatusCode, snippet)
-	case resp.StatusCode == http.StatusTooManyRequests:
-		return fmt.Errorf("%w: status %d: %s", ports.ErrRateLimited, resp.StatusCode, snippet)
-	case resp.StatusCode >= http.StatusInternalServerError:
-		return fmt.Errorf("%w: status %d: %s", ports.ErrProviderUnavailable, resp.StatusCode, snippet)
-	default:
-		return fmt.Errorf("%w: status %d: %s", ports.ErrInvalidRequest, resp.StatusCode, snippet)
-	}
 }

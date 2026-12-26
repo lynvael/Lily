@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lynvael/Lily/internal/engines"
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
@@ -166,6 +167,23 @@ func speechOutcome(ctx context.Context, err error) ports.UsageOutcome {
 		return ports.UsageOutcomeCancelled
 	}
 	return ports.UsageOutcomeFailed
+}
+
+// newTTSUsageEntry builds the attribution fields shared by every TTS branch;
+// callers fill Outcome and the measured quantities.
+func newTTSUsageEntry(
+	conversationID string,
+	messageID string,
+	sessionID string,
+	profileID engines.ProfileID,
+) ports.SpeechUsageEntry {
+	return ports.SpeechUsageEntry{
+		Kind:           ports.UsageKindTTS,
+		ConversationID: conversationID,
+		MessageID:      messageID,
+		SessionID:      sessionID,
+		ProfileID:      profileID,
+	}
 }
 
 func pcmDuration(samples, sampleRate int) time.Duration {

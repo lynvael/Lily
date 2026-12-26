@@ -25,35 +25,7 @@ func NewUsageRepository(db *DB) *UsageRepository {
 	return &UsageRepository{db: db}
 }
 
-type usageInsertRow struct {
-	ID                 string         `db:"id"`
-	ConversationID     string         `db:"conversation_id"`
-	MessageID          string         `db:"message_id"`
-	SessionID          string         `db:"session_id"`
-	Kind               string         `db:"kind"`
-	ProfileID          string         `db:"profile_id"`
-	Model              string         `db:"model"`
-	Tool               string         `db:"tool"`
-	Outcome            string         `db:"outcome"`
-	OccurredAt         int64          `db:"occurred_at"`
-	DurationMs         int64          `db:"duration_ms"`
-	TTFTMs             sql.NullInt64  `db:"ttft_ms"`
-	TokensKnown        int64          `db:"tokens_known"`
-	PromptTokens       int64          `db:"prompt_tokens"`
-	CompletionTokens   int64          `db:"completion_tokens"`
-	TotalTokens        int64          `db:"total_tokens"`
-	CachedPromptTokens int64          `db:"cached_prompt_tokens"`
-	CacheWriteTokens   int64          `db:"cache_write_tokens"`
-	ReasoningTokens    int64          `db:"reasoning_tokens"`
-	AudioInMs          int64          `db:"audio_in_ms"`
-	CharsIn            int64          `db:"chars_in"`
-	AudioOutMs         int64          `db:"audio_out_ms"`
-	PricingJSON        sql.NullString `db:"pricing_json"`
-	CostMicros         sql.NullInt64  `db:"cost_micros"`
-	DetailJSON         sql.NullString `db:"detail_json"`
-}
-
-type usageRecordRow struct {
+type usageRow struct {
 	ID                 string         `db:"id"`
 	ConversationID     string         `db:"conversation_id"`
 	MessageID          string         `db:"message_id"`
@@ -92,9 +64,9 @@ func (r *UsageRepository) Append(ctx context.Context, records []usagedomain.Reco
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	rows := make([]usageInsertRow, 0, len(records))
+	rows := make([]usageRow, 0, len(records))
 	for _, rec := range records {
-		row, err := toUsageInsertRow(rec)
+		row, err := toUsageRow(rec)
 		if err != nil {
 			return fmt.Errorf("sqlite: append usage: %w", err)
 		}
@@ -124,8 +96,8 @@ func (r *UsageRepository) Append(ctx context.Context, records []usagedomain.Reco
 	return nil
 }
 
-func toUsageInsertRow(rec usagedomain.Record) (usageInsertRow, error) {
-	row := usageInsertRow{
+func toUsageRow(rec usagedomain.Record) (usageRow, error) {
+	row := usageRow{
 		ID:                 rec.ID,
 		ConversationID:     rec.ConversationID,
 		MessageID:          rec.MessageID,
@@ -154,7 +126,7 @@ func toUsageInsertRow(rec usagedomain.Record) (usageInsertRow, error) {
 	if rec.Pricing != nil {
 		raw, err := json.Marshal(rec.Pricing)
 		if err != nil {
-			return usageInsertRow{}, fmt.Errorf("encode pricing %s: %w", rec.ID, err)
+			return usageRow{}, fmt.Errorf("encode pricing %s: %w", rec.ID, err)
 		}
 		row.PricingJSON = sql.NullString{String: string(raw), Valid: true}
 	}
@@ -164,7 +136,7 @@ func toUsageInsertRow(rec usagedomain.Record) (usageInsertRow, error) {
 	if rec.Detail != nil {
 		raw, err := json.Marshal(rec.Detail)
 		if err != nil {
-			return usageInsertRow{}, fmt.Errorf("encode decision detail %s: %w", rec.ID, err)
+			return usageRow{}, fmt.Errorf("encode decision detail %s: %w", rec.ID, err)
 		}
 		row.DetailJSON = sql.NullString{String: string(raw), Valid: true}
 	}
@@ -183,7 +155,7 @@ func (r *UsageRepository) ListByConversation(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var rows []usageRecordRow
+	var rows []usageRow
 	if err := sqlx.SelectContext(ctx, tx, &rows,
 		`SELECT id, conversation_id, message_id, session_id, kind, profile_id, model, tool,
 		        outcome, occurred_at, duration_ms, ttft_ms, tokens_known,
@@ -199,7 +171,7 @@ func (r *UsageRepository) ListByConversation(
 	}
 	records := make([]usagedomain.Record, 0, len(rows))
 	for _, row := range rows {
-		rec, err := fromUsageRecordRow(row)
+		rec, err := fromUsageRow(row)
 		if err != nil {
 			return nil, fmt.Errorf("sqlite: list usage %s: %w: %w", conversationID, ErrCorruptData, err)
 		}
@@ -211,7 +183,7 @@ func (r *UsageRepository) ListByConversation(
 	return records, nil
 }
 
-func fromUsageRecordRow(row usageRecordRow) (usagedomain.Record, error) {
+func fromUsageRow(row usageRow) (usagedomain.Record, error) {
 	if row.TokensKnown != 0 && row.TokensKnown != 1 {
 		return usagedomain.Record{}, fmt.Errorf("tokens_known %d is invalid", row.TokensKnown)
 	}

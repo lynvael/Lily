@@ -216,24 +216,23 @@ func validateRequest(req ports.DecisionRequest) error {
 }
 
 func (m *DecisionModel) statusError(ctx context.Context, resp *http.Response) error {
-	switch {
-	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+	switch httpx.ClassifyStatus(resp.StatusCode) {
+	case httpx.StatusUnauthorized:
 		return fmt.Errorf("%w: decisions: status %d", ports.ErrProviderUnauthorized, resp.StatusCode)
-	case resp.StatusCode == http.StatusTooManyRequests:
+	case httpx.StatusRateLimited:
 		return fmt.Errorf("%w: decisions: status %d", ports.ErrRateLimited, resp.StatusCode)
-	case resp.StatusCode >= 500:
+	case httpx.StatusProviderUnavailable:
 		return fmt.Errorf("%w: decisions: status %d", ports.ErrProviderUnavailable, resp.StatusCode)
 	}
 	snippet := ""
 	if resp.Body != nil {
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, httpx.MaxErrorSnippetBytes))
-		switch {
-		case err != nil:
+		got, err := httpx.ReadErrorSnippet(resp.Body, m.secret)
+		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return fmt.Errorf("decisions: decide: %w: %w", ports.ErrProviderUnavailable, ctxErr)
 			}
-		default:
-			snippet = httpx.SafeSnippet(string(raw), m.secret)
+		} else {
+			snippet = got
 		}
 	}
 	if snippet == "" {

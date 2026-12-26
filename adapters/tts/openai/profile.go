@@ -1,9 +1,6 @@
 package openai
 
 import (
-	"fmt"
-	"strings"
-
 	"github.com/lynvael/Lily/internal/engines"
 )
 
@@ -27,16 +24,16 @@ func paramSpecs() []engines.ParamSpec {
 	return append(specs, engines.TextPriceSpecs()...)
 }
 
+// ValidateTTSProfileRules checks the TTS profile fields beyond the params
+// schema; Registry.ValidateProfile checks the schema before calling it.
+func ValidateTTSProfileRules(p engines.Profile) error {
+	return engines.ValidateEndpointAndModel(p)
+}
+
 // ValidateTTSProfile checks the TTS profile fields and params without a network call.
 func ValidateTTSProfile(p engines.Profile) error {
 	if err := engines.ValidateParams(TTSDescriptor().Params, p.Params); err != nil {
 		return err
 	}
-	if strings.TrimSpace(p.Endpoint) == "" {
-		return fmt.Errorf("%w: endpoint is required", engines.ErrInvalidProfileParams)
-	}
-	if strings.TrimSpace(p.Model) == "" {
-		return fmt.Errorf("%w: model is required", engines.ErrInvalidProfileParams)
-	}
-	return nil
+	return ValidateTTSProfileRules(p)
 }

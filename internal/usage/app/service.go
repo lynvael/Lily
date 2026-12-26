@@ -88,18 +88,29 @@ func (s *Service) MessageCosts(ctx context.Context, conversationID string) (map[
 	return domain.MessageCosts(records), nil
 }
 
-// MessageUsagesForConversation returns the per-message report with records
-// whose message id is not among knownMessageIDs folded into Unattributed.
-func (s *Service) MessageUsagesForConversation(
+// MessageUsageDetails is the per-message report and cost breakdown of one
+// dialogue taken from the same ledger read.
+type MessageUsageDetails struct {
+	Report domain.MessageUsageReport
+	Costs  map[string]domain.MessageCost
+}
+
+// MessageUsageDetails returns the per-message report (records whose message id
+// is not among knownMessageIDs are folded into Unattributed) and the cost
+// breakdown computed from one ledger read.
+func (s *Service) MessageUsageDetails(
 	ctx context.Context,
 	conversationID string,
 	knownMessageIDs []string,
-) (domain.MessageUsageReport, error) {
+) (MessageUsageDetails, error) {
 	records, err := s.messageUsageRecords(ctx, conversationID)
 	if err != nil {
-		return domain.MessageUsageReport{}, err
+		return MessageUsageDetails{}, err
 	}
-	return domain.MessageUsagesForConversation(records, knownMessageIDs), nil
+	return MessageUsageDetails{
+		Report: domain.MessageUsagesForConversation(records, knownMessageIDs),
+		Costs:  domain.MessageCosts(records),
+	}, nil
 }
 
 func (s *Service) messageUsageRecords(ctx context.Context, conversationID string) ([]domain.Record, error) {

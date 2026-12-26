@@ -5,48 +5,18 @@ import {
   type ConversationCreatedEvent,
   type ConversationSummary,
   type Message,
-  type MessageStats,
-  type MessageToolCall,
   type ReplyEventDTO,
   type VoiceTranscriptEvent,
 } from "../lib/backend";
 import { errorMessage } from "../lib/utils";
-import { useVoiceStore } from "./voiceStore";
+import {
+  applyReplyEventToMessages,
+  contextAfterTerminal,
+  emptyMessageFields,
+} from "./replyEvent";
+import { chatVoice } from "./chatVoice";
 
 const VOICE_TEMP_PREFIX = "temp_voice_";
-
-function emptyMessageFields(): Pick<Message, "reasoning" | "toolCalls"> {
-  return { reasoning: "", toolCalls: [] };
-}
-
-// Mirrors the backend rule: a failed or cancelled reply settles tool calls
-// left running (no per-call event is emitted on terminal transitions).
-function settleRunningToolCalls(
-  toolCalls: MessageToolCall[],
-  status: "failed" | "cancelled",
-): MessageToolCall[] {
-  if (!toolCalls.some((call) => call.status === "running")) {
-    return toolCalls;
-  }
-  return toolCalls.map((call) =>
-    call.status === "running"
-      ? { ...call, status, ...(status === "failed" ? { isError: true } : {}) }
-      : call,
-  );
-}
-
-function contextAfterTerminal(
-  current: ContextOccupancy | null,
-  stats: MessageStats | null | undefined,
-): ContextOccupancy | null {
-  if (!stats) {
-    return current;
-  }
-  if (stats.contextTokens == null) {
-    return null;
-  }
-  return { usedTokens: stats.contextTokens, windowTokens: stats.contextWindow };
-}
 
 /** A send whose RPC failed after the user left (or while deleting) its conversation. */
 export interface FailedSend {
@@ -430,14 +400,15 @@ export const useChatStore = create<ChatState>()((set, get) => {
       }
       const selectionSeq = ++selectionRequestSeq;
       selectionTargetId = id;
-      const skipVoiceSync =
-        Boolean(options?.skipVoiceSync) && !useVoiceStore.getState().busy;
+      const skipVoiceSync = chatVoice.shouldSkipGuard(
+        Boolean(options?.skipVoiceSync),
+      );
       if (get().activeConversationId === id) {
         if (get().pendingConversationId !== null) {
           set({ pendingConversationId: null });
         }
         if (!skipVoiceSync) {
-          const guard = useVoiceStore.getState().guardConversationTarget(id);
+          const guard = chatVoice.guardConversationTarget(id);
           if (guard) {
             let ok = false;
             try {
@@ -467,7 +438,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         return;
       }
       if (!skipVoiceSync) {
-        const guard = useVoiceStore.getState().guardConversationTarget(id);
+        const guard = chatVoice.guardConversationTarget(id);
         if (guard) {
           if (
             deletingIds.has(id) ||
@@ -593,14 +564,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         set({ pendingConversationId: null });
       }
       if (selectionWasTarget || pendingWasTarget) {
-        const voice = useVoiceStore.getState();
-        if (activeAtStart && activeAtStart !== id) {
-          if (voice.micDesired || voice.micEnabled) {
-            restorePromise = voice.guardConversationTarget(activeAtStart);
-          }
-        } else if (!activeAtStart && (voice.micDesired || voice.micEnabled)) {
-          restorePromise = voice.disableMic();
-        }
+        restorePromise = chatVoice.restoreDeletedTarget(activeAtStart, id);
       }
       const [deleteResult, restoreResult] = await Promise.allSettled([
         getBackend().deleteConversation(id),
@@ -611,15 +575,14 @@ export const useChatStore = create<ChatState>()((set, get) => {
           restoreResult.status === "fulfilled" ? restoreResult.value : false;
         if (!restoreOk) {
           const current = get();
-          const voice = useVoiceStore.getState();
           if (
             !current.pendingConversationId &&
-            current.activeConversationId === activeAtStart &&
-            (voice.micDesired || voice.micEnabled) &&
-            voice.conversationId !== activeAtStart &&
-            voice.desiredConversationId !== activeAtStart
+            current.activeConversationId === activeAtStart
           ) {
-            await voice.disableMic();
+            const compensation = chatVoice.disableStrayMic(activeAtStart);
+            if (compensation) {
+              await compensation;
+            }
           }
         }
       }
@@ -658,9 +621,9 @@ export const useChatStore = create<ChatState>()((set, get) => {
       });
 
       if (get().activeConversationId === id) {
-        const voice = useVoiceStore.getState();
-        if (voice.micDesired || voice.micEnabled) {
-          await voice.disableMic();
+        const shutdown = chatVoice.shutdownMic();
+        if (shutdown) {
+          await shutdown;
         }
         // A switch started while the mic was turning off owns the target.
         if (get().activeConversationId === id) {
@@ -868,111 +831,25 @@ export const useChatStore = create<ChatState>()((set, get) => {
       }
 
       const messageId = event.messageId;
-      const ensureMessage = (messages: Message[]): Message[] =>
-        messages.some((message) => message.id === messageId)
-          ? messages
-          : [
-              ...messages,
-              {
-                id: messageId,
-                role: "assistant",
-                content: "",
-                ...emptyMessageFields(),
-                status: "streaming",
-                createdAt: new Date().toISOString(),
-                updatedAt: new Date().toISOString(),
-                stats: null,
-              },
-            ];
+      const timestamp = new Date().toISOString();
 
       markLiveMessage(messageId);
       switch (event.kind) {
         case "delta":
-          set((state) => ({
-            messages: ensureMessage(state.messages).map((message) =>
-              message.id === messageId
-                ? {
-                    ...message,
-                    content: message.content + event.delta,
-                    status: "streaming",
-                    updatedAt: new Date().toISOString(),
-                  }
-                : message,
-            ),
-            streamingMessageId: messageId,
-          }));
-          break;
-
         case "reasoning":
-          set((state) => ({
-            messages: ensureMessage(state.messages).map((message) =>
-              message.id === messageId
-                ? {
-                    ...message,
-                    reasoning: message.reasoning + event.delta,
-                    status: "streaming",
-                    updatedAt: new Date().toISOString(),
-                  }
-                : message,
-            ),
-            streamingMessageId: messageId,
-          }));
-          break;
-
         case "tool":
           set((state) => ({
-            messages: ensureMessage(state.messages).map((message) =>
-              message.id === messageId
-                ? {
-                    ...message,
-                    toolCalls: message.toolCalls.some((call) => call.id === event.call.id)
-                      ? message.toolCalls.map((call) =>
-                          call.id === event.call.id ? event.call : call,
-                        )
-                      : [...message.toolCalls, event.call],
-                    status: "streaming",
-                    updatedAt: new Date().toISOString(),
-                  }
-                : message,
-            ),
+            messages: applyReplyEventToMessages(state.messages, event, timestamp),
             streamingMessageId: messageId,
           }));
           break;
 
         case "done":
+        case "failed":
+        case "cancelled": {
+          const banner = event.kind === "failed" ? errorBanner(event.error) : {};
           set((state) => ({
-            messages: ensureMessage(state.messages).map((message) =>
-              message.id === messageId
-                ? {
-                    ...message,
-                    content: event.text,
-                    status: "completed",
-                    stats: event.stats ?? message.stats ?? null,
-                  }
-                : message,
-            ),
-            context: contextAfterTerminal(state.context, event.stats),
-            streamingMessageId: null,
-          }));
-          reconcileTerminalIfUnloaded();
-          markOverlappedTerminal(messageId);
-          void get().loadConversations();
-          scheduleTerminalReconcile();
-          break;
-
-        case "failed": {
-          const banner = errorBanner(event.error);
-          set((state) => ({
-            messages: ensureMessage(state.messages).map((message) =>
-              message.id === messageId
-                ? {
-                    ...message,
-                    toolCalls: settleRunningToolCalls(message.toolCalls, "failed"),
-                    status: "failed",
-                    stats: event.stats ?? message.stats ?? null,
-                  }
-                : message,
-            ),
+            messages: applyReplyEventToMessages(state.messages, event, timestamp),
             context: contextAfterTerminal(state.context, event.stats),
             streamingMessageId: null,
             ...banner,
@@ -983,27 +860,6 @@ export const useChatStore = create<ChatState>()((set, get) => {
           scheduleTerminalReconcile();
           break;
         }
-
-        case "cancelled":
-          set((state) => ({
-            messages: ensureMessage(state.messages).map((message) =>
-              message.id === messageId
-                ? {
-                    ...message,
-                    toolCalls: settleRunningToolCalls(message.toolCalls, "cancelled"),
-                    status: "cancelled",
-                    stats: event.stats ?? message.stats ?? null,
-                  }
-                : message,
-            ),
-            context: contextAfterTerminal(state.context, event.stats),
-            streamingMessageId: null,
-          }));
-          reconcileTerminalIfUnloaded();
-          markOverlappedTerminal(messageId);
-          void get().loadConversations();
-          scheduleTerminalReconcile();
-          break;
       }
     },
 

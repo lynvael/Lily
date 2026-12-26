@@ -87,6 +87,7 @@ go test -race ./...   # tests with race detector
 golangci-lint run     # linters (config: .golangci.yml)
 cd frontend && npm run build   # tsc + vite build
 cd frontend && npm run lint    # eslint (flat config)
+cd frontend && npm test        # node --test tests/ (pure modules, no DOM)
 scripts/build.sh      # desktop build -> bin/lily.exe + bin/onnxruntime.dll
 ```
 
@@ -104,7 +105,7 @@ CI: [.github/workflows/ci.yml](.github/workflows/ci.yml) — one Windows job `wi
 (`Build & test (Windows, cgo)`, timeout 30 min) under the CGO-only contract per
 [ADR-0005](docs/decisions/0005-cgo-audio-build.md): MinGW-w64 GCC (image `C:\mingw64\bin`, MSYS2
 `ucrt64`/`mingw64` fallback, fail loudly if absent), Wails CLI v3.1.0, generated bindings, Node 26
-frontend `npm ci` + `npm run build` + `npm run lint`, ONNX Runtime `1.31.1` zip cache and fetch,
+frontend `npm ci` + `npm run build` + `npm run lint` + `npm test`, ONNX Runtime `1.31.1` zip cache and fetch,
 `go build ./...`, `go test -race -timeout 10m ./...`, golangci-lint v2.16.0. The `windows-nocgo`
 job was removed; `!cgo` stubs still compile for cross-platform unit tests but are not a CI/build
 contract. A Linux job with `go test -race` will return when we move to Linux.

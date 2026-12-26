@@ -1,5 +1,5 @@
 import type { GenerationParams, UpdateParams } from "../../lib/backend";
-import { DEFAULT_MAX_TOKENS } from "../../lib/defaults";
+import { DEFAULT_MAX_TOKENS } from "../../lib/defaults.ts";
 
 /**
  * Generation params form draft: values are strings.

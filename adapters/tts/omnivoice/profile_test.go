@@ -1,6 +1,7 @@
 package omnivoice_test
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
@@ -277,4 +278,106 @@ func TestValidateProfile(t *testing.T) {
 			require.ErrorIs(t, err, engines.ErrInvalidProfileParams)
 		})
 	}
+}
+
+func TestProfileRulesDoNotRepeatSchemaValidation(t *testing.T) {
+	with := func(mutate func(*engines.Profile)) engines.Profile {
+		p := validOmnivoiceProfile()
+		mutate(&p)
+		return p
+	}
+	tests := []struct {
+		name        string
+		profile     engines.Profile
+		validateErr string
+		rulesErr    string
+		registryErr string
+	}{
+		{name: "valid profile", profile: validOmnivoiceProfile()},
+		{
+			name: "schema enum error only is not rechecked by rules",
+			profile: with(func(p *engines.Profile) {
+				p.Params = json.RawMessage(`{"response_format":"mp3"}`)
+			}),
+			validateErr: "is not an allowed option",
+			registryErr: "is not an allowed option",
+		},
+		{
+			name: "schema type error only is not rechecked by rules",
+			profile: with(func(p *engines.Profile) {
+				p.Params = json.RawMessage(`{"seed":"42"}`)
+			}),
+			validateErr: "expected integer",
+			registryErr: "expected integer",
+		},
+		{
+			name: "malformed params only is not rechecked by rules",
+			profile: with(func(p *engines.Profile) {
+				p.Params = json.RawMessage(`{`)
+			}),
+			validateErr: "parse params",
+			registryErr: "parse params",
+		},
+		{
+			name: "missing endpoint",
+			profile: with(func(p *engines.Profile) {
+				p.Endpoint = " "
+			}),
+			validateErr: "endpoint is required",
+			rulesErr:    "endpoint is required",
+			registryErr: "endpoint is required",
+		},
+		{
+			name: "endpoint with /v1",
+			profile: with(func(p *engines.Profile) {
+				p.Endpoint = "http://127.0.0.1:8080/v1"
+			}),
+			validateErr: "endpoint must not include /v1",
+			rulesErr:    "endpoint must not include /v1",
+			registryErr: "endpoint must not include /v1",
+		},
+		{
+			name: "duration out of range",
+			profile: with(func(p *engines.Profile) {
+				p.Params = json.RawMessage(`{"duration":301}`)
+			}),
+			validateErr: "must be in (0, 300]",
+			rulesErr:    "must be in (0, 300]",
+			registryErr: "must be in (0, 300]",
+		},
+		{
+			name: "schema error wins over extra error",
+			profile: with(func(p *engines.Profile) {
+				p.Endpoint = ""
+				p.Params = json.RawMessage(`{"response_format":"mp3"}`)
+			}),
+			validateErr: "is not an allowed option",
+			rulesErr:    "endpoint is required",
+			registryErr: "is not an allowed option",
+		},
+	}
+
+	registry := engines.NewRegistry[struct{}](engines.EngineTTS)
+	require.NoError(t, registry.Register(
+		omnivoice.TTSDescriptor(),
+		func(context.Context, engines.BuildConfig) (struct{}, error) { return struct{}{}, nil },
+		engines.WithProfileValidator(omnivoice.ValidateProfileRules),
+	))
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			checkProfileErr(t, omnivoice.ValidateProfile(tc.profile), tc.validateErr)
+			checkProfileErr(t, omnivoice.ValidateProfileRules(tc.profile), tc.rulesErr)
+			checkProfileErr(t, registry.ValidateProfile(tc.profile), tc.registryErr)
+		})
+	}
+}
+
+func checkProfileErr(t *testing.T, err error, wantText string) {
+	t.Helper()
+	if wantText == "" {
+		require.NoError(t, err)
+		return
+	}
+	require.ErrorIs(t, err, engines.ErrInvalidProfileParams)
+	require.Contains(t, err.Error(), wantText)
 }

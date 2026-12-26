@@ -3,19 +3,12 @@ import { Check, KeyRound, Loader2, X } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../../components/ui/select";
-import { Switch } from "../../components/ui/switch";
 import type { EngineProfile, ProfileInput } from "../../lib/backend";
 import { errorMessage } from "../../lib/utils";
 import { useProfilesStore } from "../../stores/profilesStore";
+import { ProfileIdentityFields } from "./ProfileIdentityFields";
+import { ProfileParamsSection } from "./ProfileParamsSection";
 import {
-  ENUM_UNSET_VALUE,
   buildProfileParams,
   defaultsDraft,
   descriptorsForType,
@@ -40,13 +33,6 @@ export interface ProfileFormProps {
   onSaved: (profile: EngineProfile) => void;
   onCancel: () => void;
 }
-
-const PROFILE_TYPES: { value: string; label: string }[] = [
-  { value: "llm", label: "LLM" },
-  { value: "stt", label: "STT" },
-  { value: "tts", label: "TTS" },
-  { value: "decision", label: "Decision" },
-];
 
 interface SecretSectionProps {
   secretRef: string;
@@ -233,7 +219,6 @@ export function ProfileForm({ mode, profile, onSaved, onCancel }: ProfileFormPro
       ? `Engine descriptor unavailable for "${engine}"; existing parameters are preserved and saving is disabled.`
       : `Engine descriptor unavailable for "${engine}"; select a registered engine.`
     : null;
-  const isDecision = type === "decision";
   const derivedKeyRef = idProblem === null ? deriveSecretRef(type, id) : "";
   const keyRef = editing?.secretRef.trim() || derivedKeyRef;
 
@@ -316,144 +301,33 @@ export function ProfileForm({ mode, profile, onSaved, onCancel }: ProfileFormPro
         </Button>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="profile-type">Type</Label>
-          <Select value={type} onValueChange={onTypeChange} disabled={mode === "edit"}>
-            <SelectTrigger id="profile-type" className="w-full">
-              <SelectValue placeholder="Select type" />
-            </SelectTrigger>
-            <SelectContent>
-              {PROFILE_TYPES.map((item) => (
-                <SelectItem key={item.value} value={item.value}>
-                  {item.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          {mode === "edit" && (
-            <p className="text-xs text-muted-foreground">
-              Type and ID cannot be changed after creation.
-            </p>
-          )}
-        </div>
-
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="profile-id">Profile ID</Label>
-          <Input
-            id="profile-id"
-            value={id}
-            onChange={(event) => {
-              setId(event.target.value);
-              clearFeedback();
-            }}
-            disabled={mode === "edit"}
-            placeholder={isDecision ? "jev-arbiter" : "openai-main"}
-            aria-invalid={idError ? true : undefined}
-            aria-describedby={idError ? "profile-id-error" : "profile-id-hint"}
-          />
-          {idError ? (
-            <p id="profile-id-error" className="text-xs text-destructive">
-              {idError}
-            </p>
-          ) : (
-            <p id="profile-id-hint" className="text-xs text-muted-foreground">
-              Unique within the profile type. Letters, digits, '-' or '_'; 1–64 characters.
-            </p>
-          )}
-        </div>
-      </div>
-
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor="profile-engine">Engine</Label>
-        <Select
-          value={engine}
-          onValueChange={onEngineChange}
-          disabled={typeEngines.length === 0}
-        >
-          <SelectTrigger
-            id="profile-engine"
-            className="w-full"
-            aria-invalid={engineError || descriptorError ? true : undefined}
-            aria-describedby="profile-engine-hint"
-          >
-            <SelectValue placeholder="Select engine" />
-          </SelectTrigger>
-          <SelectContent>
-            {typeEngines.map((item) => (
-              <SelectItem key={`${item.type}:${item.id}`} value={item.id}>
-                {item.displayName || item.id}
-              </SelectItem>
-            ))}
-            {engine !== "" && !typeEngines.some((item) => item.id === engine) && (
-              <SelectItem value={engine}>{engine} (not registered)</SelectItem>
-            )}
-          </SelectContent>
-        </Select>
-        {descriptorError ? (
-          <p id="profile-engine-hint" className="text-xs text-destructive">
-            {descriptorError}
-          </p>
-        ) : engineError ? (
-          <p id="profile-engine-hint" className="text-xs text-destructive">
-            {engineError}
-          </p>
-        ) : (
-          <p
-            id="profile-engine-hint"
-            className="text-xs text-muted-foreground"
-            title={descriptor ? `${descriptor.displayName} — ${descriptor.description}` : undefined}
-          >
-            {descriptor
-              ? `${descriptor.displayName} (${descriptor.id}): ${descriptor.description}`
-              : "No engines are registered for this profile type."}
-          </p>
-        )}
-      </div>
-
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="profile-endpoint">Endpoint</Label>
-          <Input
-            id="profile-endpoint"
-            value={endpoint}
-            onChange={(event) => {
-              setEndpoint(event.target.value);
-              clearFeedback();
-            }}
-            placeholder={
-              isDecision ? "https://openrouter.ai/api/v1" : "https://api.openai.com/v1"
-            }
-            autoComplete="off"
-            spellCheck={false}
-          />
-          <p className="text-xs text-muted-foreground">
-            {isDecision
-              ? "Base URL, e.g. https://openrouter.ai/api/v1 or http://127.0.0.1:8088 (POST {endpoint}/decisions)."
-              : "Base URL of the provider endpoint."}
-          </p>
-        </div>
-
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="profile-model">Model</Label>
-          <Input
-            id="profile-model"
-            value={model}
-            onChange={(event) => {
-              setModel(event.target.value);
-              clearFeedback();
-            }}
-            placeholder={isDecision ? "typesafe/jev-1.14" : "Model name"}
-            autoComplete="off"
-            spellCheck={false}
-          />
-          <p className="text-xs text-muted-foreground">
-            {isDecision
-              ? "Decision model name, e.g. typesafe/jev-1.14."
-              : "Model or deployment name; may be empty for engines that fix it."}
-          </p>
-        </div>
-      </div>
+      <ProfileIdentityFields
+        mode={mode}
+        type={type}
+        onTypeChange={onTypeChange}
+        id={id}
+        onIdChange={(nextId) => {
+          setId(nextId);
+          clearFeedback();
+        }}
+        idError={idError}
+        engine={engine}
+        onEngineChange={onEngineChange}
+        typeEngines={typeEngines}
+        engineError={engineError}
+        descriptor={descriptor}
+        descriptorError={descriptorError}
+        endpoint={endpoint}
+        onEndpointChange={(nextEndpoint) => {
+          setEndpoint(nextEndpoint);
+          clearFeedback();
+        }}
+        model={model}
+        onModelChange={(nextModel) => {
+          setModel(nextModel);
+          clearFeedback();
+        }}
+      />
 
       <div className="flex flex-col gap-1.5">
         <Label>Key name</Label>
@@ -484,133 +358,12 @@ export function ProfileForm({ mode, profile, onSaved, onCancel }: ProfileFormPro
         </p>
       )}
 
-      {specs.length > 0 && (
-        <fieldset className="flex flex-col gap-3">
-          <legend className="mb-1 text-sm font-medium">Engine parameters</legend>
-          <p className="-mt-1 text-xs text-muted-foreground">
-            Defaults are filled in from the engine schema; the backend validates the final values.
-          </p>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            {specs.map((spec) => {
-              const inputId = `profile-param-${spec.key}`;
-              const fieldError = paramsErrors[spec.key];
-              const draftValue = params[spec.key];
-              const label = (
-                <>
-                  {spec.label || spec.key}
-                  {spec.required && (
-                    <span className="text-destructive" aria-hidden>
-                      *
-                    </span>
-                  )}
-                </>
-              );
-              const describedBy = fieldError ? `${inputId}-error` : `${inputId}-hint`;
-              const hint = spec.help ? (
-                <p id={`${inputId}-hint`} className="text-xs text-muted-foreground">
-                  {spec.help}
-                </p>
-              ) : null;
-              const error = fieldError ? (
-                <p id={`${inputId}-error`} className="text-xs text-destructive">
-                  {fieldError}
-                </p>
-              ) : null;
-
-              if (spec.kind === "boolean") {
-                return (
-                  <div key={spec.key} className="flex flex-col gap-1.5">
-                    <div className="flex items-start justify-between gap-4">
-                      <div className="flex flex-col gap-1.5">
-                        <Label htmlFor={inputId}>{label}</Label>
-                        {hint}
-                      </div>
-                      <Switch
-                        id={inputId}
-                        checked={draftValue === true}
-                        onCheckedChange={(checked) => onParamChange(spec.key, checked)}
-                        aria-describedby={spec.help ? `${inputId}-hint` : undefined}
-                        className="mt-0.5"
-                      />
-                    </div>
-                  </div>
-                );
-              }
-
-              if (spec.kind === "enum") {
-                const current = typeof draftValue === "string" ? draftValue : "";
-                return (
-                  <div key={spec.key} className="flex flex-col gap-1.5">
-                    <Label htmlFor={inputId}>{label}</Label>
-                    <Select
-                      value={current === "" ? ENUM_UNSET_VALUE : current}
-                      onValueChange={(value) =>
-                        onParamChange(spec.key, value === ENUM_UNSET_VALUE ? "" : value)
-                      }
-                    >
-                      <SelectTrigger
-                        id={inputId}
-                        className="w-full"
-                        aria-invalid={fieldError ? true : undefined}
-                        aria-describedby={spec.help || fieldError ? describedBy : undefined}
-                      >
-                        <SelectValue placeholder="Select value" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {!spec.required && (
-                          <SelectItem value={ENUM_UNSET_VALUE}>
-                            {spec.default !== undefined && spec.default !== null
-                              ? `Default (${String(spec.default)})`
-                              : "Not set"}
-                          </SelectItem>
-                        )}
-                        {(spec.enum ?? []).map((option) => (
-                          <SelectItem key={option.value} value={option.value}>
-                            {option.label || option.value}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    {error ?? hint}
-                  </div>
-                );
-              }
-
-              const isNumber = spec.kind === "number" || spec.kind === "integer";
-              const textValue = typeof draftValue === "string" ? draftValue : "";
-              return (
-                <div key={spec.key} className="flex flex-col gap-1.5">
-                  <Label htmlFor={inputId}>{label}</Label>
-                  <Input
-                    id={inputId}
-                    type={isNumber ? "number" : "text"}
-                    inputMode={
-                      isNumber ? (spec.kind === "integer" ? "numeric" : "decimal") : undefined
-                    }
-                    value={textValue}
-                    min={isNumber ? spec.min : undefined}
-                    max={isNumber ? spec.max : undefined}
-                    step={
-                      isNumber
-                        ? spec.kind === "integer"
-                          ? spec.step ?? 1
-                          : spec.step ?? "any"
-                        : undefined
-                    }
-                    placeholder={isNumber ? "—" : spec.help || undefined}
-                    autoComplete="off"
-                    spellCheck={false}
-                    onChange={(event) => onParamChange(spec.key, event.target.value)}
-                    aria-invalid={fieldError ? true : undefined}
-                    aria-describedby={spec.help || fieldError ? describedBy : undefined}
-                  />
-                  {error ?? hint}
-                </div>
-              );
-            })}
-          </div>
-        </fieldset>
-      )}
+      <ProfileParamsSection
+        specs={specs}
+        params={params}
+        errors={paramsErrors}
+        onParamChange={onParamChange}
+      />
 
       {savedMessage && (
         <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">

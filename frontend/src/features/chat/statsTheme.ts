@@ -13,17 +13,6 @@ export const TONE_BG: Record<Tone, string> = {
   danger: "bg-destructive",
 };
 
-export const TONE_STROKE: Record<Tone, string> = {
-  1: "stroke-chart-1",
-  2: "stroke-chart-2",
-  3: "stroke-chart-3",
-  4: "stroke-chart-4",
-  5: "stroke-chart-5",
-  6: "stroke-chart-6",
-  neutral: "stroke-muted",
-  danger: "stroke-destructive",
-};
-
 export const TONE_TEXT: Record<Tone, string> = {
   1: "text-chart-1",
   2: "text-chart-2",

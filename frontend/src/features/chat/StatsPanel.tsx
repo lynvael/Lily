@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChartColumn, Loader2, X } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "../../components/ui/button";
@@ -10,7 +10,6 @@ import {
   SelectValue,
 } from "../../components/ui/select";
 import { getBackend, type DialogueMessages, type DialogueUsage } from "../../lib/backend";
-import { errorMessage } from "../../lib/utils";
 import { useChatStore } from "../../stores/chatStore";
 import {
   STATS_OVERALL_SELECTION,
@@ -22,8 +21,14 @@ import { ProfileView } from "./StatsProfileView";
 import { StatsResizeHandle } from "./StatsResizeHandle";
 import { formatModelRef, hasDialogueUsage, profileKey } from "./statsFormat";
 import type { StatsPanelLayout } from "./useStatsPanelLayout";
+import { useStatsResource } from "./useStatsResource";
 
 const REFRESH_DEBOUNCE_MS = 500;
+
+const fetchDialogueUsage = (conversationId: string) =>
+  getBackend().getDialogueUsage(conversationId);
+const fetchDialogueMessages = (conversationId: string) =>
+  getBackend().getDialogueMessages(conversationId);
 
 export function StatsPanel({
   layout,
@@ -39,69 +44,23 @@ export function StatsPanel({
   const closeStatsPanel = useUiStore((state) => state.closeStatsPanel);
   const setStatsPanelWidth = useUiStore((state) => state.setStatsPanelWidth);
 
-  const [usage, setUsage] = useState<DialogueUsage | null>(null);
-  const [loading, setLoading] = useState(activeConversationId !== null);
-  const [error, setError] = useState<string | null>(null);
-  const [messages, setMessages] = useState<DialogueMessages | null>(null);
-  const [messagesLoading, setMessagesLoading] = useState(activeConversationId !== null);
-  const [messagesError, setMessagesError] = useState<string | null>(null);
-  const requestSeqRef = useRef(0);
-  const messagesRequestSeqRef = useRef(0);
+  const {
+    data: usage,
+    loading,
+    error,
+    load: loadUsage,
+    invalidate: invalidateUsage,
+  } = useStatsResource<DialogueUsage>(activeConversationId !== null, fetchDialogueUsage);
+  const {
+    data: messages,
+    loading: messagesLoading,
+    error: messagesError,
+    load: loadMessages,
+    invalidate: invalidateMessages,
+  } = useStatsResource<DialogueMessages>(activeConversationId !== null, fetchDialogueMessages);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scopeTriggerRef = useRef<HTMLButtonElement>(null);
   const [autoFocusProfileBack, setAutoFocusProfileBack] = useState(false);
-
-  const loadUsage = useCallback(async (conversationId: string | null) => {
-    const seq = ++requestSeqRef.current;
-    if (!conversationId) {
-      setUsage(null);
-      setError(null);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    try {
-      const result = await getBackend().getDialogueUsage(conversationId);
-      if (requestSeqRef.current !== seq) {
-        return;
-      }
-      setUsage(result);
-      setLoading(false);
-    } catch (caught) {
-      if (requestSeqRef.current !== seq) {
-        return;
-      }
-      setError(errorMessage(caught));
-      setLoading(false);
-    }
-  }, []);
-
-  const loadMessages = useCallback(async (conversationId: string | null) => {
-    const seq = ++messagesRequestSeqRef.current;
-    if (!conversationId) {
-      setMessages(null);
-      setMessagesError(null);
-      setMessagesLoading(false);
-      return;
-    }
-    setMessagesLoading(true);
-    setMessagesError(null);
-    try {
-      const result = await getBackend().getDialogueMessages(conversationId);
-      if (messagesRequestSeqRef.current !== seq) {
-        return;
-      }
-      setMessages(result);
-      setMessagesLoading(false);
-    } catch (caught) {
-      if (messagesRequestSeqRef.current !== seq) {
-        return;
-      }
-      setMessagesError(errorMessage(caught));
-      setMessagesLoading(false);
-    }
-  }, []);
 
   // Load on open and whenever the active conversation changes (the panel is
   // remounted per conversation by ChatScreen, so local state starts empty).
@@ -112,10 +71,10 @@ export function StatsPanel({
     }, 0);
     return () => {
       clearTimeout(timer);
-      requestSeqRef.current += 1;
-      messagesRequestSeqRef.current += 1;
+      invalidateUsage();
+      invalidateMessages();
     };
-  }, [activeConversationId, loadUsage, loadMessages]);
+  }, [activeConversationId, loadUsage, loadMessages, invalidateUsage, invalidateMessages]);
 
   // Refresh (debounced) while open on terminal reply events and when voice
   // calls finish (voice.state transitions to listening/idle).

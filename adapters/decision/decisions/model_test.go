@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -189,6 +190,79 @@ func TestValidateDecisionProfile(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+func TestDecisionProfileRulesDoNotRepeatSchemaValidation(t *testing.T) {
+	tests := []struct {
+		name        string
+		profile     engines.Profile
+		validateErr string
+		rulesErr    string
+		registryErr string
+	}{
+		{name: "valid profile", profile: testProfile("http://127.0.0.1:8088", `{}`)},
+		{
+			name:        "schema error only is not rechecked by rules",
+			profile:     testProfile("http://127.0.0.1:8088", `{"other":1}`),
+			validateErr: "unknown parameter",
+			registryErr: "unknown parameter",
+		},
+		{
+			name:        "schema range error only is not rechecked by rules",
+			profile:     testProfile("http://127.0.0.1:8088", `{"confidence_threshold":1.1}`),
+			validateErr: "above maximum",
+			registryErr: "above maximum",
+		},
+		{
+			name:        "missing endpoint",
+			profile:     testProfile("   ", `{}`),
+			validateErr: "endpoint is required",
+			rulesErr:    "endpoint is required",
+			registryErr: "endpoint is required",
+		},
+		{
+			name: "missing model",
+			profile: func() engines.Profile {
+				p := testProfile("http://127.0.0.1:8088", `{}`)
+				p.Model = " "
+				return p
+			}(),
+			validateErr: "model is required",
+			rulesErr:    "model is required",
+			registryErr: "model is required",
+		},
+		{
+			name:        "schema error wins over extra error",
+			profile:     testProfile("", `{"other":1}`),
+			validateErr: "unknown parameter",
+			rulesErr:    "endpoint is required",
+			registryErr: "unknown parameter",
+		},
+	}
+
+	registry := engines.NewRegistry[struct{}](engines.EngineDecision)
+	require.NoError(t, registry.Register(
+		decisions.DecisionDescriptor(),
+		func(context.Context, engines.BuildConfig) (struct{}, error) { return struct{}{}, nil },
+		engines.WithProfileValidator(decisions.ValidateDecisionProfileRules),
+	))
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			checkProfileErr(t, decisions.ValidateDecisionProfile(tc.profile), tc.validateErr)
+			checkProfileErr(t, decisions.ValidateDecisionProfileRules(tc.profile), tc.rulesErr)
+			checkProfileErr(t, registry.ValidateProfile(tc.profile), tc.registryErr)
+		})
+	}
+}
+
+func checkProfileErr(t *testing.T, err error, wantText string) {
+	t.Helper()
+	if wantText == "" {
+		require.NoError(t, err)
+		return
+	}
+	require.ErrorIs(t, err, engines.ErrInvalidProfileParams)
+	require.Contains(t, err.Error(), wantText)
 }
 
 func TestDecisionModelContextWindow(t *testing.T) {
@@ -655,6 +729,41 @@ func TestDecisionModelStatusMapping(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDecisionModelStatusBodyReadCancellation(t *testing.T) {
+	t.Parallel()
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		w.(http.Flusher).Flush()
+		close(started)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	model := buildModel(t, testConfig(server.URL, `{}`))
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	go func() {
+		<-started
+		cancel()
+	}()
+
+	_, err := model.Decide(ctx, validRequest())
+	require.ErrorIs(t, err, ports.ErrProviderUnavailable)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotErrorIs(t, err, ports.ErrInvalidRequest)
 }
 
 func TestDecisionModelStatusSnippetRedactsAndCaps(t *testing.T) {

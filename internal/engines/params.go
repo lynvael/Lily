@@ -8,6 +8,7 @@ import (
 	"math"
 	"sort"
 	"strconv"
+	"strings"
 )
 
 // ParamKind is the value type of an engine profile parameter.
@@ -46,6 +47,18 @@ type ProfileValidator func(Profile) error
 
 // ErrInvalidProfileParams wraps every profile params validation failure.
 var ErrInvalidProfileParams = errors.New("engines: invalid profile params")
+
+// ValidateEndpointAndModel checks the fields every HTTP provider profile
+// requires: a non-blank endpoint and model.
+func ValidateEndpointAndModel(p Profile) error {
+	if strings.TrimSpace(p.Endpoint) == "" {
+		return fmt.Errorf("%w: endpoint is required", ErrInvalidProfileParams)
+	}
+	if strings.TrimSpace(p.Model) == "" {
+		return fmt.Errorf("%w: model is required", ErrInvalidProfileParams)
+	}
+	return nil
+}
 
 // ValidateParams checks raw JSON params against specs. Empty, nil or null params
 // are treated as an empty object; unknown keys, missing required keys and type

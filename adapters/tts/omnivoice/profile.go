@@ -68,11 +68,10 @@ func paramSpecs() []engines.ParamSpec {
 
 func floatSpecPtr(v float64) *float64 { return &v }
 
-// ValidateProfile checks the omnivoice profile fields and params without a network call.
-func ValidateProfile(p engines.Profile) error {
-	if err := engines.ValidateParams(TTSDescriptor().Params, p.Params); err != nil {
-		return err
-	}
+// ValidateProfileRules checks the omnivoice profile fields and params rules
+// beyond the params schema; Registry.ValidateProfile checks the schema before
+// calling it.
+func ValidateProfileRules(p engines.Profile) error {
 	endpoint := strings.TrimSpace(p.Endpoint)
 	if endpoint == "" {
 		return fmt.Errorf("%w: endpoint is required", engines.ErrInvalidProfileParams)
@@ -81,6 +80,14 @@ func ValidateProfile(p engines.Profile) error {
 		return fmt.Errorf("%w: endpoint must not include /v1", engines.ErrInvalidProfileParams)
 	}
 	return validateDuration(p.Params)
+}
+
+// ValidateProfile checks the omnivoice profile fields and params without a network call.
+func ValidateProfile(p engines.Profile) error {
+	if err := engines.ValidateParams(TTSDescriptor().Params, p.Params); err != nil {
+		return err
+	}
+	return ValidateProfileRules(p)
 }
 
 func validateDuration(raw json.RawMessage) error {

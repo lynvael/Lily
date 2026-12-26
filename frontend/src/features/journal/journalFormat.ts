@@ -156,10 +156,6 @@ export function detailHeaderMessage(line: ParsedJournalLine): string {
   return line.kind === "record" ? line.msg : line.raw;
 }
 
-export function levelRank(level: JournalLevel): number {
-  return LEVEL_RANK[level];
-}
-
 /** Raw lines carry no level: they pass only the "All levels" filter. */
 export function passesShowFilter(line: ParsedJournalLine, show: JournalShowFilter): boolean {
   if (line.kind !== "record") {

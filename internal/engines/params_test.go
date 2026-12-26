@@ -243,6 +243,45 @@ func TestValidateParams(t *testing.T) {
 	}
 }
 
+func TestValidateEndpointAndModel(t *testing.T) {
+	tests := []struct {
+		name    string
+		profile engines.Profile
+		wantErr string
+	}{
+		{
+			name:    "valid",
+			profile: engines.Profile{Endpoint: "https://example.test", Model: "m"},
+		},
+		{
+			name:    "blank endpoint",
+			profile: engines.Profile{Endpoint: "  ", Model: "m"},
+			wantErr: "endpoint is required",
+		},
+		{
+			name:    "blank model",
+			profile: engines.Profile{Endpoint: "https://example.test", Model: " "},
+			wantErr: "model is required",
+		},
+		{
+			name:    "both blank reports endpoint first",
+			profile: engines.Profile{},
+			wantErr: "endpoint is required",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := engines.ValidateEndpointAndModel(tc.profile)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, engines.ErrInvalidProfileParams)
+			require.Contains(t, err.Error(), tc.wantErr)
+		})
+	}
+}
+
 func TestRegistryValidateProfile(t *testing.T) {
 	validatorErr := errors.New("custom profile rule failed")
 	specs := []engines.ParamSpec{

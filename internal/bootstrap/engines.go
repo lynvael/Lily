@@ -21,7 +21,7 @@ func newLLMRegistry() (*engines.Registry[convports.ChatModel], error) {
 	if err := registry.Register(
 		openai.LLMDescriptor(),
 		openai.NewChatModel,
-		engines.WithProfileValidator(openai.ValidateLLMProfile),
+		engines.WithProfileValidator(openai.ValidateLLMProfileRules),
 	); err != nil {
 		return nil, fmt.Errorf("bootstrap: register openai llm: %w", err)
 	}
@@ -33,7 +33,7 @@ func newSTTRegistry() (*engines.Registry[voiceports.Transcriber], error) {
 	if err := registry.Register(
 		sttopenai.STTDescriptor(),
 		sttopenai.NewTranscriber,
-		engines.WithProfileValidator(sttopenai.ValidateSTTProfile),
+		engines.WithProfileValidator(sttopenai.ValidateSTTProfileRules),
 	); err != nil {
 		return nil, fmt.Errorf("bootstrap: register openai stt: %w", err)
 	}
@@ -45,14 +45,14 @@ func newTTSRegistry() (*engines.Registry[voiceports.Synthesizer], error) {
 	if err := registry.Register(
 		ttsopenai.TTSDescriptor(),
 		ttsopenai.NewSynthesizer,
-		engines.WithProfileValidator(ttsopenai.ValidateTTSProfile),
+		engines.WithProfileValidator(ttsopenai.ValidateTTSProfileRules),
 	); err != nil {
 		return nil, fmt.Errorf("bootstrap: register openai tts: %w", err)
 	}
 	if err := registry.Register(
 		ttsomnivoice.TTSDescriptor(),
 		ttsomnivoice.NewSynthesizer,
-		engines.WithProfileValidator(ttsomnivoice.ValidateProfile),
+		engines.WithProfileValidator(ttsomnivoice.ValidateProfileRules),
 	); err != nil {
 		return nil, fmt.Errorf("bootstrap: register omnivoice tts: %w", err)
 	}
@@ -64,7 +64,7 @@ func newDecisionRegistry() (*engines.Registry[voiceports.DecisionModel], error) 
 	if err := registry.Register(
 		decisions.DecisionDescriptor(),
 		decisions.NewDecisionModel,
-		engines.WithProfileValidator(decisions.ValidateDecisionProfile),
+		engines.WithProfileValidator(decisions.ValidateDecisionProfileRules),
 	); err != nil {
 		return nil, fmt.Errorf("bootstrap: register decisions engine: %w", err)
 	}

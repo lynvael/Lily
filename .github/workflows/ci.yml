@@ -17,7 +17,7 @@ concurrency:
 #
 # Order matters: the root Go package embeds frontend/dist (assets.go), and the
 # frontend build type-checks generated Wails bindings. So bindings are generated
-# first, then the frontend is built and linted, and only then build/test/lint run.
+# first, then the frontend is built, linted and tested, and only then build/test/lint run.
 #
 # One job (ADR-0005): builds and tests are CGO-only. windows-cgo provisions the
 # MinGW-w64 GCC toolchain and the ONNX Runtime DLL (version-keyed cache), sets
@@ -96,6 +96,10 @@ jobs:
       - name: Lint frontend
         working-directory: frontend
         run: npm run lint
+
+      - name: Test frontend
+        working-directory: frontend
+        run: npm test
 
       # fetch-onnxruntime.ps1 caches the release zip under -CacheDir and
       # verifies its pinned SHA-256 on every run (including cache hits).

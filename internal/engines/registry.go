@@ -56,12 +56,14 @@ func (r *Registry[T]) Register(desc Descriptor, factory Factory[T], opts ...Regi
 		}
 	}
 
+	stored := desc.Clone()
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, exists := r.items[desc.EngineID]; exists {
 		return fmt.Errorf("%w: engine %q", ErrDuplicateEngine, desc.EngineID)
 	}
-	r.items[desc.EngineID] = entry[T]{desc: desc, factory: factory, validator: options.validator}
+	r.items[desc.EngineID] = entry[T]{desc: stored, factory: factory, validator: options.validator}
 	return nil
 }
 
@@ -95,7 +97,7 @@ func (r *Registry[T]) List() []Descriptor {
 	defer r.mu.RUnlock()
 	out := make([]Descriptor, 0, len(r.items))
 	for _, e := range r.items {
-		out = append(out, e.desc)
+		out = append(out, e.desc.Clone())
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].EngineID < out[j].EngineID })
 	return out

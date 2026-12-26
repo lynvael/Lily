@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -58,6 +59,58 @@ type Descriptor struct {
 	Description  string
 	Capabilities Capabilities
 	Params       []ParamSpec
+}
+
+// Clone returns a deep copy: capability slices, params, enum options and
+// numeric bounds are independent of the original; nil stays nil.
+func (d Descriptor) Clone() Descriptor {
+	cloned := d
+	cloned.Capabilities.Languages = slices.Clone(d.Capabilities.Languages)
+	cloned.Capabilities.Voices = slices.Clone(d.Capabilities.Voices)
+	cloned.Capabilities.SampleRates = slices.Clone(d.Capabilities.SampleRates)
+	cloned.Capabilities.Formats = slices.Clone(d.Capabilities.Formats)
+	cloned.Capabilities.SoundTags = slices.Clone(d.Capabilities.SoundTags)
+	cloned.Params = cloneParamSpecs(d.Params)
+	return cloned
+}
+
+func cloneParamSpecs(specs []ParamSpec) []ParamSpec {
+	if specs == nil {
+		return nil
+	}
+	cloned := make([]ParamSpec, len(specs))
+	for i, spec := range specs {
+		cloned[i] = cloneParamSpec(spec)
+	}
+	return cloned
+}
+
+func cloneParamSpec(spec ParamSpec) ParamSpec {
+	spec.Enum = slices.Clone(spec.Enum)
+	spec.Min = cloneFloat(spec.Min)
+	spec.Max = cloneFloat(spec.Max)
+	spec.Step = cloneFloat(spec.Step)
+	spec.Default = cloneParamDefault(spec.Default)
+	return spec
+}
+
+func cloneParamDefault(value any) any {
+	switch typed := value.(type) {
+	case nil:
+		return nil
+	case string:
+		return typed
+	case bool:
+		return typed
+	case int:
+		return typed
+	case int64:
+		return typed
+	case float64:
+		return typed
+	default:
+		return value
+	}
 }
 
 // Profile is a configured engine instance. Secret references are derived
