@@ -78,7 +78,7 @@ func TestMigrateFreshAndIdempotent(t *testing.T) {
 	require.Equal(t, 1, tableCount(t, db, "usage_records"))
 	require.Equal(t, 1, indexCount(t, db, "idx_channel_bindings_conversation_id"))
 	require.Equal(t, 1, indexCount(t, db, "idx_usage_records_conversation_id"))
-	require.Equal(t, int64(4), appliedVersion(t, db))
+	require.Equal(t, int64(5), appliedVersion(t, db))
 
 	require.NoError(t, db.Migrate(ctx))
 
@@ -86,7 +86,8 @@ func TestMigrateFreshAndIdempotent(t *testing.T) {
 	require.Equal(t, 1, appliedRows(t, db, 2))
 	require.Equal(t, 1, appliedRows(t, db, 3))
 	require.Equal(t, 1, appliedRows(t, db, 4))
-	require.Equal(t, int64(4), appliedVersion(t, db))
+	require.Equal(t, 1, appliedRows(t, db, 5))
+	require.Equal(t, int64(5), appliedVersion(t, db))
 	for _, table := range []string{"conversations", "messages", "channel_bindings", "voice_event_spool", "message_stats", "usage_records"} {
 		require.Equal(t, 1, tableCount(t, db, table), "table %s", table)
 	}
@@ -123,7 +124,7 @@ func TestMigrateDownAndUpAgain(t *testing.T) {
 	for _, table := range []string{"conversations", "messages", "channel_bindings", "voice_event_spool", "message_stats", "usage_records"} {
 		require.Equal(t, 1, tableCount(t, db, table), "table %s", table)
 	}
-	require.Equal(t, int64(4), appliedVersion(t, db))
+	require.Equal(t, int64(5), appliedVersion(t, db))
 }
 
 func TestSchemaConstraints(t *testing.T) {

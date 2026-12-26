@@ -32,7 +32,7 @@ func mustMessage(
 	createdAt, updatedAt time.Time,
 ) convdomain.Message {
 	t.Helper()
-	m, err := convdomain.RestoreMessage(id, role, content, status, createdAt, updatedAt, nil)
+	m, err := convdomain.RestoreMessage(id, role, content, status, createdAt, updatedAt, convdomain.RestoredArtifacts{}, nil)
 	require.NoError(t, err)
 	return m
 }
@@ -76,6 +76,8 @@ func assertConversationStored(t *testing.T, want, got *convdomain.Conversation) 
 		require.Equal(t, w.Role(), g.Role(), "message %d role", i)
 		require.Equal(t, w.Text(), g.Text(), "message %d text", i)
 		require.Equal(t, w.Status(), g.Status(), "message %d status", i)
+		require.Equal(t, w.Reasoning(), g.Reasoning(), "message %d reasoning", i)
+		require.Equal(t, w.ToolCalls(), g.ToolCalls(), "message %d tool calls", i)
 		assertTimeMillis(t, w.CreatedAt(), g.CreatedAt())
 		assertTimeMillis(t, w.UpdatedAt(), g.UpdatedAt())
 	}

@@ -342,7 +342,7 @@ func TestConversationAppendAssistantMessage(t *testing.T) {
 func TestRestoreConversation(t *testing.T) {
 	t.Run("restores without events", func(t *testing.T) {
 		msgID := mustMessageID(t)
-		msg, err := domain.RestoreMessage(msgID, domain.RoleUser, "hi", domain.MessageCompleted, testNow, testNow, nil)
+		msg, err := domain.RestoreMessage(msgID, domain.RoleUser, "hi", domain.MessageCompleted, testNow, testNow, domain.RestoredArtifacts{}, nil)
 		require.NoError(t, err)
 
 		conv, err := domain.RestoreConversation(mustConversationID(t), "Restored", testNow, testNow, []domain.Message{msg})
@@ -354,9 +354,9 @@ func TestRestoreConversation(t *testing.T) {
 
 	t.Run("two active generations rejected", func(t *testing.T) {
 		id := mustMessageID(t)
-		first, err := domain.RestoreMessage(id, domain.RoleAssistant, "", domain.MessagePending, testNow, testNow, nil)
+		first, err := domain.RestoreMessage(id, domain.RoleAssistant, "", domain.MessagePending, testNow, testNow, domain.RestoredArtifacts{}, nil)
 		require.NoError(t, err)
-		second, err := domain.RestoreMessage(mustMessageID(t), domain.RoleAssistant, "", domain.MessageStreaming, testNow, testNow, nil)
+		second, err := domain.RestoreMessage(mustMessageID(t), domain.RoleAssistant, "", domain.MessageStreaming, testNow, testNow, domain.RestoredArtifacts{}, nil)
 		require.NoError(t, err)
 
 		_, err = domain.RestoreConversation(mustConversationID(t), "x", testNow, testNow, []domain.Message{first, second})
@@ -383,7 +383,7 @@ func TestRestoreConversation(t *testing.T) {
 		}
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
-				_, err := domain.RestoreMessage(mustMessageID(t), tc.role, "", tc.status, testNow, testNow, nil)
+				_, err := domain.RestoreMessage(mustMessageID(t), tc.role, "", tc.status, testNow, testNow, domain.RestoredArtifacts{}, nil)
 				if tc.wantErr {
 					require.Error(t, err)
 					return

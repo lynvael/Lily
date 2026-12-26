@@ -46,7 +46,7 @@ func TestMigrateFromV2ToV3PreservesData(t *testing.T) {
 		string(legacyMsgID), string(legacyID), created.UnixMilli(), created.UnixMilli())
 
 	require.NoError(t, db.Migrate(ctx))
-	require.Equal(t, int64(4), appliedVersion(t, db))
+	require.Equal(t, int64(5), appliedVersion(t, db))
 	for _, table := range []string{"message_stats", "usage_records"} {
 		require.Equal(t, 1, tableCount(t, db, table), "table %s", table)
 	}

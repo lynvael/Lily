@@ -49,12 +49,14 @@ func conversationWithStats(t *testing.T, id convdomain.ConversationID, stats *co
 	user, err := convdomain.RestoreMessage(
 		msgID(1), convdomain.RoleUser, "hi", convdomain.MessageCompleted,
 		base, base,
+		convdomain.RestoredArtifacts{},
 		nil,
 	)
 	require.NoError(t, err)
 	assistant, err := convdomain.RestoreMessage(
 		msgID(2), convdomain.RoleAssistant, "hello", status,
 		base.Add(time.Second), base.Add(3*time.Second),
+		convdomain.RestoredArtifacts{},
 		stats,
 	)
 	require.NoError(t, err)
@@ -146,9 +148,9 @@ func TestConversationRepositoryMessageStatsAddedAtTerminalAndOrphanDeleted(t *te
 	repo := NewConversationRepository(db)
 	base := testBaseTime
 
-	user, err := convdomain.RestoreMessage(msgID(1), convdomain.RoleUser, "hi", convdomain.MessageCompleted, base, base, nil)
+	user, err := convdomain.RestoreMessage(msgID(1), convdomain.RoleUser, "hi", convdomain.MessageCompleted, base, base, convdomain.RestoredArtifacts{}, nil)
 	require.NoError(t, err)
-	streaming, err := convdomain.RestoreMessage(msgID(2), convdomain.RoleAssistant, "hel", convdomain.MessageStreaming, base.Add(time.Second), base.Add(time.Second), nil)
+	streaming, err := convdomain.RestoreMessage(msgID(2), convdomain.RoleAssistant, "hel", convdomain.MessageStreaming, base.Add(time.Second), base.Add(time.Second), convdomain.RestoredArtifacts{}, nil)
 	require.NoError(t, err)
 	conv, err := convdomain.RestoreConversation(convID(1), "Chat", base, base.Add(time.Second), []convdomain.Message{user, streaming})
 	require.NoError(t, err)

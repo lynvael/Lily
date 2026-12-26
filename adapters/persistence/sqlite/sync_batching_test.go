@@ -40,6 +40,7 @@ func messageWithStats(t *testing.T, id convdomain.MessageID, stats *convdomain.R
 		convdomain.MessageCompleted,
 		testBaseTime,
 		testBaseTime,
+		convdomain.RestoredArtifacts{},
 		stats,
 	)
 	require.NoError(t, err)

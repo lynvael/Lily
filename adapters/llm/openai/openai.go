@@ -239,10 +239,11 @@ func NewChatModel(ctx context.Context, cfg engines.BuildConfig) (ports.ChatModel
 }
 
 type messageDTO struct {
-	Role       string        `json:"role"`
-	Content    string        `json:"content"`
-	ToolCallID string        `json:"tool_call_id,omitempty"`
-	ToolCalls  []toolCallDTO `json:"tool_calls,omitempty"`
+	Role             string        `json:"role"`
+	Content          string        `json:"content"`
+	ReasoningContent string        `json:"reasoning_content,omitempty"`
+	ToolCallID       string        `json:"tool_call_id,omitempty"`
+	ToolCalls        []toolCallDTO `json:"tool_calls,omitempty"`
 }
 
 type toolCallDTO struct {
@@ -331,9 +332,10 @@ func buildRequestBody(model string, req ports.ChatRequest, includeUsage bool) ([
 
 func toMessageDTO(m ports.ChatMessage) messageDTO {
 	dto := messageDTO{
-		Role:       string(m.Role),
-		Content:    m.Content,
-		ToolCallID: m.ToolCallID,
+		Role:             string(m.Role),
+		Content:          m.Content,
+		ReasoningContent: m.ReasoningContent,
+		ToolCallID:       m.ToolCallID,
 	}
 	if len(m.ToolCalls) == 0 {
 		return dto

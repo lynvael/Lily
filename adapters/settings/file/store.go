@@ -53,6 +53,7 @@ type settingsDTO struct {
 	NoiseSuppression    *bool           `json:"noiseSuppression"`
 	NoiseSuppressionDb  *int            `json:"noiseSuppressionDb"`
 	TTSPhraseLimitRunes *int            `json:"ttsPhraseLimitRunes"`
+	PreserveThinking    *bool           `json:"preserveThinking"`
 	AudioInputDevice    string          `json:"audioInputDevice"`
 	AudioOutputDevice   string          `json:"audioOutputDevice"`
 	UpdatedAt           int64           `json:"updatedAt"`
@@ -112,6 +113,11 @@ func (s *Store) Load(_ context.Context) (settingsdomain.Settings, error) {
 	if dto.TTSPhraseLimitRunes != nil {
 		ttsPhraseLimitRunes = *dto.TTSPhraseLimitRunes
 	}
+	// Older files lack the preserve-thinking toggle: keep reasoning replay on.
+	preserveThinking := settingsdomain.DefaultPreserveThinking
+	if dto.PreserveThinking != nil {
+		preserveThinking = *dto.PreserveThinking
+	}
 	settings, err := settingsdomain.RestoreSettings(
 		profile,
 		engines.ProfileID(dto.STTProfile),
@@ -125,6 +131,7 @@ func (s *Store) Load(_ context.Context) (settingsdomain.Settings, error) {
 		noiseSuppression,
 		noiseSuppressionDb,
 		ttsPhraseLimitRunes,
+		preserveThinking,
 		dto.AudioInputDevice,
 		dto.AudioOutputDevice,
 		updatedAt,
@@ -141,6 +148,7 @@ func (s *Store) Save(_ context.Context, settings settingsdomain.Settings) error 
 	noiseSuppression := settings.NoiseSuppression()
 	noiseSuppressionDb := settings.NoiseSuppressionDb()
 	ttsPhraseLimitRunes := settings.TTSPhraseLimitRunes()
+	preserveThinking := settings.PreserveThinking()
 	dto := settingsDTO{
 		DefaultModel: modelProfileDTO{
 			LLMProfile:   string(settings.DefaultModel().LLMProfile),
@@ -158,6 +166,7 @@ func (s *Store) Save(_ context.Context, settings settingsdomain.Settings) error 
 		NoiseSuppression:    &noiseSuppression,
 		NoiseSuppressionDb:  &noiseSuppressionDb,
 		TTSPhraseLimitRunes: &ttsPhraseLimitRunes,
+		PreserveThinking:    &preserveThinking,
 		AudioInputDevice:    settings.AudioInputDevice(),
 		AudioOutputDevice:   settings.AudioOutputDevice(),
 		UpdatedAt:           settings.UpdatedAt().UnixMilli(),

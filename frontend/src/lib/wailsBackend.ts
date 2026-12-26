@@ -42,6 +42,7 @@ import type {
   Message,
   MessageKindUsage,
   MessageStats,
+  MessageToolCall,
   ModelRef,
   OverallUsage,
   ParamSpec,
@@ -55,6 +56,7 @@ import type {
   Settings,
   TokenStats,
   ToolCallStats,
+  ToolCallStatus,
   UpdateDefaultModelArgs,
   VoiceInterruptionEvent,
   VoiceMicLevelEvent,
@@ -66,6 +68,7 @@ import type {
 import {
   DEFAULT_NOISE_SUPPRESSION,
   DEFAULT_NOISE_SUPPRESSION_DB,
+  DEFAULT_PRESERVE_THINKING,
   DEFAULT_TTS_PHRASE_LIMIT_RUNES,
 } from "./defaults";
 
@@ -92,6 +95,7 @@ interface SettingsServiceModule {
   UpdateNoiseSuppression(enabled: boolean): Promise<void>;
   UpdateNoiseSuppressionDb(db: number): Promise<void>;
   UpdateTTSPhraseLimitRunes(runes: number): Promise<void>;
+  UpdatePreserveThinking(enabled: boolean): Promise<void>;
   SelectAudioInputDevice(id: string): Promise<void>;
   SelectAudioOutputDevice(id: string): Promise<void>;
 }
@@ -396,6 +400,10 @@ function normalizeSettings(raw: Settings): Settings {
       typeof partial.ttsPhraseLimitRunes === "number"
         ? partial.ttsPhraseLimitRunes
         : DEFAULT_TTS_PHRASE_LIMIT_RUNES,
+    preserveThinking:
+      typeof partial.preserveThinking === "boolean"
+        ? partial.preserveThinking
+        : DEFAULT_PRESERVE_THINKING,
     audioInputDevice: partial.audioInputDevice ?? "",
     audioOutputDevice: partial.audioOutputDevice ?? "",
   };
@@ -492,6 +500,16 @@ interface ReplyDeltaPayload {
   conversationId: string;
   messageId: string;
   delta: string;
+}
+interface ReplyReasoningPayload {
+  conversationId: string;
+  messageId: string;
+  delta: string;
+}
+interface ReplyToolCallPayload {
+  conversationId: string;
+  messageId: string;
+  call: unknown;
 }
 interface ReplyDonePayload {
   conversationId: string;
@@ -687,10 +705,47 @@ function normalizeContext(raw: unknown): ContextOccupancy | null {
   };
 }
 
+function normalizeToolCallStatus(value: unknown): ToolCallStatus {
+  return value === "running" ||
+    value === "completed" ||
+    value === "failed" ||
+    value === "cancelled"
+    ? value
+    : "failed";
+}
+
+function normalizeMessageToolCall(raw: unknown): MessageToolCall {
+  const object = isRecord(raw) ? raw : {};
+  const call: MessageToolCall = {
+    id: stringOr(object.id),
+    name: stringOr(object.name),
+    arguments: stringOr(object.arguments),
+    status: normalizeToolCallStatus(object.status),
+    durationMs: numberOr(object.durationMs, 0),
+  };
+  const result = stringOr(object.result);
+  if (result !== "") {
+    call.result = result;
+  }
+  if (booleanOr(object.isError, false)) {
+    call.isError = true;
+  }
+  if (booleanOr(object.truncated, false)) {
+    call.truncated = true;
+  }
+  return call;
+}
+
+function normalizeMessageToolCalls(raw: unknown): MessageToolCall[] {
+  return Array.isArray(raw) ? raw.map(normalizeMessageToolCall) : [];
+}
+
 function normalizeMessage(raw: Message): Message {
-  const partial = raw as Message & { stats?: unknown };
+  const partial = raw as Message & { stats?: unknown; reasoning?: unknown; toolCalls?: unknown };
   return {
     ...raw,
+    reasoning: stringOr(partial.reasoning),
+    toolCalls: normalizeMessageToolCalls(partial.toolCalls),
     stats: normalizeMessageStats(partial.stats),
   };
 }
@@ -1040,6 +1095,10 @@ export function createWailsBackend(): Backend {
       await settingsCall("UpdateTTSPhraseLimitRunes", runes);
     },
 
+    async updatePreserveThinking(enabled) {
+      await settingsCall("UpdatePreserveThinking", enabled);
+    },
+
     async selectAudioInputDevice(id) {
       await settingsCall("SelectAudioInputDevice", id);
     },
@@ -1221,6 +1280,24 @@ export function createWailsBackend(): Backend {
           delta: data.delta,
         });
       });
+      const offReasoning = Events.On("reply.reasoning", (ev) => {
+        const data = ev.data as ReplyReasoningPayload;
+        handler({
+          kind: "reasoning",
+          conversationId: data.conversationId,
+          messageId: data.messageId,
+          delta: data.delta,
+        });
+      });
+      const offTool = Events.On("reply.tool", (ev) => {
+        const data = ev.data as ReplyToolCallPayload;
+        handler({
+          kind: "tool",
+          conversationId: data.conversationId,
+          messageId: data.messageId,
+          call: normalizeMessageToolCall(data.call),
+        });
+      });
       const offDone = Events.On("reply.done", (ev) => {
         const data = ev.data as ReplyDonePayload;
         const stats = normalizeMessageStats(data.stats);
@@ -1256,6 +1333,8 @@ export function createWailsBackend(): Backend {
 
       return () => {
         offDelta();
+        offReasoning();
+        offTool();
         offDone();
         offFailed();
         offCancelled();

@@ -826,11 +826,17 @@ func TestSendMessageToolLoopCreatesConversation(t *testing.T) {
 	events := collect(t, stream)
 
 	require.Equal(t, []app.ReplyEventKind{
-		app.ReplyStarted, app.ReplyConversationCreated, app.ReplyDelta, app.ReplyDelta, app.ReplyDone,
+		app.ReplyStarted,
+		app.ReplyToolCall,
+		app.ReplyConversationCreated,
+		app.ReplyToolCall,
+		app.ReplyDelta,
+		app.ReplyDelta,
+		app.ReplyDone,
 	}, kinds(events))
 	require.Equal(t, "Started a new chat.", events[len(events)-1].Text)
 
-	created := events[1]
+	created := events[2]
 	require.NoError(t, created.ConversationID.Validate())
 	require.NotEqual(t, id, created.ConversationID)
 	require.Equal(t, "New topic", created.Title)
@@ -979,7 +985,9 @@ func TestSendMessageToolLoopReturnsToolErrorsToModel(t *testing.T) {
 			require.NoError(t, err)
 			events := collect(t, stream)
 
-			require.Equal(t, []app.ReplyEventKind{app.ReplyStarted, app.ReplyDelta, app.ReplyDone}, kinds(events))
+			require.Equal(t, []app.ReplyEventKind{
+				app.ReplyStarted, app.ReplyToolCall, app.ReplyToolCall, app.ReplyDelta, app.ReplyDone,
+			}, kinds(events))
 			require.Equal(t, "Recovered", events[len(events)-1].Text)
 			require.Len(t, *requests, 2)
 
@@ -1029,7 +1037,15 @@ func TestSendMessageToolLoopAccumulatesMultipleCalls(t *testing.T) {
 	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
 	require.NoError(t, err)
 	events := collect(t, stream)
-	require.Equal(t, []app.ReplyEventKind{app.ReplyStarted, app.ReplyDelta, app.ReplyDone}, kinds(events))
+	require.Equal(t, []app.ReplyEventKind{
+		app.ReplyStarted,
+		app.ReplyToolCall,
+		app.ReplyToolCall,
+		app.ReplyToolCall,
+		app.ReplyToolCall,
+		app.ReplyDelta,
+		app.ReplyDone,
+	}, kinds(events))
 
 	wantCalls := []ports.ToolCall{
 		{ID: "call_a", Name: "echo", Arguments: `{"v":"one"}`},
@@ -1068,8 +1084,15 @@ func TestSendMessageToolLoopRoundLimit(t *testing.T) {
 	require.NoError(t, err)
 	events := collect(t, stream)
 
-	require.Equal(t, []app.ReplyEventKind{app.ReplyStarted, app.ReplyFailed}, kinds(events))
-	require.ErrorContains(t, events[1].Err, "exceeded 4 rounds")
+	require.Equal(t, []app.ReplyEventKind{
+		app.ReplyStarted,
+		app.ReplyToolCall, app.ReplyToolCall,
+		app.ReplyToolCall, app.ReplyToolCall,
+		app.ReplyToolCall, app.ReplyToolCall,
+		app.ReplyToolCall, app.ReplyToolCall,
+		app.ReplyFailed,
+	}, kinds(events))
+	require.ErrorContains(t, events[len(events)-1].Err, "exceeded 4 rounds")
 	require.Equal(t, 5, streamCalls)
 	require.Len(t, tool.recordedCalls(), 4)
 
@@ -1116,7 +1139,9 @@ func TestSendMessageToolLoopEmptyFinalText(t *testing.T) {
 	require.NoError(t, err)
 	events := collect(t, stream)
 
-	require.Equal(t, []app.ReplyEventKind{app.ReplyStarted, app.ReplyDone}, kinds(events))
+	require.Equal(t, []app.ReplyEventKind{
+		app.ReplyStarted, app.ReplyToolCall, app.ReplyToolCall, app.ReplyDone,
+	}, kinds(events))
 	require.Empty(t, events[len(events)-1].Text)
 	require.Len(t, *requests, 2)
 
@@ -1152,7 +1177,13 @@ func TestSendMessageToolLoopMixedContent(t *testing.T) {
 	events := collect(t, stream)
 
 	require.Equal(t, []app.ReplyEventKind{
-		app.ReplyStarted, app.ReplyDelta, app.ReplyDelta, app.ReplyDelta, app.ReplyDone,
+		app.ReplyStarted,
+		app.ReplyDelta,
+		app.ReplyDelta,
+		app.ReplyToolCall,
+		app.ReplyToolCall,
+		app.ReplyDelta,
+		app.ReplyDone,
 	}, kinds(events))
 	deltas := make([]string, 0, 3)
 	for _, ev := range events {
@@ -1324,7 +1355,10 @@ func TestSendMessageToolLoopCancelDuringToolExecute(t *testing.T) {
 	require.NoError(t, stream.Close())
 
 	events := collect(t, stream)
-	require.Equal(t, []app.ReplyEventKind{app.ReplyCancelled}, kinds(events))
+	require.Equal(t, []app.ReplyEventKind{app.ReplyToolCall, app.ReplyToolCall, app.ReplyCancelled}, kinds(events))
+	require.Equal(t, domain.ToolCallRunning, events[0].ToolCall.Status)
+	require.Equal(t, domain.ToolCallCancelled, events[1].ToolCall.Status)
+	require.False(t, events[1].ToolCall.IsError)
 	require.Equal(t, 1, streamCalls)
 	require.True(t, roundStream.wasClosed())
 	require.Len(t, tool.recordedCalls(), 1)
@@ -1334,6 +1368,8 @@ func TestSendMessageToolLoopCancelDuringToolExecute(t *testing.T) {
 	messages := conv.Messages()
 	require.Len(t, messages, 2)
 	require.Equal(t, domain.MessageCancelled, messages[1].Status())
+	require.Len(t, messages[1].ToolCalls(), 1)
+	require.Equal(t, domain.ToolCallCancelled, messages[1].ToolCalls()[0].Status)
 }
 
 func TestSendMessageToolLoopUnfinishedToolCalls(t *testing.T) {

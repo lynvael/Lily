@@ -25,6 +25,7 @@ type SettingsBackend interface {
 	UpdateNoiseSuppression(ctx context.Context, enabled bool) error
 	UpdateNoiseSuppressionDb(ctx context.Context, db int) error
 	UpdateTTSPhraseLimitRunes(ctx context.Context, runes int) error
+	UpdatePreserveThinking(ctx context.Context, enabled bool) error
 	UpdateAudioInputDevice(ctx context.Context, id string) error
 	UpdateAudioOutputDevice(ctx context.Context, id string) error
 }
@@ -84,6 +85,7 @@ func (s *SettingsService) GetSettings() (Settings, error) {
 		NoiseSuppression:           current.NoiseSuppression(),
 		NoiseSuppressionDb:         current.NoiseSuppressionDb(),
 		TTSPhraseLimitRunes:        current.TTSPhraseLimitRunes(),
+		PreserveThinking:           current.PreserveThinking(),
 		AudioInputDevice:           current.AudioInputDevice(),
 		AudioOutputDevice:          current.AudioOutputDevice(),
 	}, nil
@@ -183,6 +185,13 @@ func (s *SettingsService) UpdateNoiseSuppressionDb(db int) error {
 func (s *SettingsService) UpdateTTSPhraseLimitRunes(runes int) error {
 	if err := s.settings.UpdateTTSPhraseLimitRunes(context.Background(), runes); err != nil {
 		return fmt.Errorf("ui: update tts phrase limit runes: %w", err)
+	}
+	return nil
+}
+
+func (s *SettingsService) UpdatePreserveThinking(enabled bool) error {
+	if err := s.settings.UpdatePreserveThinking(context.Background(), enabled); err != nil {
+		return fmt.Errorf("ui: update preserve thinking: %w", err)
 	}
 	return nil
 }

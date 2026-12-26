@@ -1,7 +1,15 @@
+import { useState } from "react";
 import { Loader2, Plus, Trash2 } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { useChatStore } from "../../stores/chatStore";
 import { cn } from "cn";
+
+interface SeenConversations {
+  sawLoading: boolean;
+  settled: boolean;
+  ids: Set<string>;
+  entering: Set<string>;
+}
 
 export function ConversationList() {
   const conversations = useChatStore((state) => state.conversations);
@@ -12,6 +20,44 @@ export function ConversationList() {
   const selectConversation = useChatStore((state) => state.selectConversation);
   const createConversation = useChatStore((state) => state.createConversation);
   const deleteConversation = useChatStore((state) => state.deleteConversation);
+  const [seen, setSeen] = useState<SeenConversations>(() => ({
+    sawLoading: false,
+    settled: false,
+    ids: new Set(),
+    entering: new Set(),
+  }));
+
+  // Rows added after the first settled list fade in; existing rows do not.
+  let current = seen;
+  if (loadingList) {
+    if (!current.sawLoading) {
+      current = { ...current, sawLoading: true };
+      setSeen(current);
+    }
+  } else if (current.sawLoading) {
+    if (!current.settled) {
+      current = {
+        sawLoading: true,
+        settled: true,
+        ids: new Set(conversations.map((conversation) => conversation.id)),
+        entering: new Set(),
+      };
+      setSeen(current);
+    } else {
+      const fresh = conversations.filter((conversation) => !current.ids.has(conversation.id));
+      if (fresh.length > 0) {
+        const freshIds = fresh.map((conversation) => conversation.id);
+        current = {
+          sawLoading: true,
+          settled: true,
+          ids: new Set([...current.ids, ...freshIds]),
+          entering: new Set([...current.entering, ...freshIds]),
+        };
+        setSeen(current);
+      }
+    }
+  }
+  const entering = current.entering;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col border-t">
@@ -50,7 +96,13 @@ export function ConversationList() {
             const isDeleting = deletingConversationIds.includes(conversation.id);
             const isBusy = isPending || isDeleting;
             return (
-              <li key={conversation.id} className="group relative">
+              <li
+                key={conversation.id}
+                className={cn(
+                  "group relative",
+                  entering.has(conversation.id) && "motion-safe:animate-fade-in",
+                )}
+              >
                 <button
                   type="button"
                   aria-current={isActive ? "true" : undefined}

@@ -2,6 +2,8 @@ package app_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"sync/atomic"
 	"testing"
@@ -210,9 +212,224 @@ func TestReplyStreamCloseDropsNonTerminalWhenFull(t *testing.T) {
 
 	drained := collect(t, stream)
 	require.NotEmpty(t, drained)
-	require.LessOrEqual(t, len(drained), streamBuffer)
+	// The terminal event is appended past the ordinary buffer.
+	require.LessOrEqual(t, len(drained), streamBuffer+1)
 	last := drained[len(drained)-1]
 	require.Contains(t, []app.ReplyEventKind{app.ReplyDone, app.ReplyCancelled}, last.Kind)
+}
+
+func TestSendMessageCancelWhileFinalToolSnapshotBlocked(t *testing.T) {
+	tests := []struct {
+		name   string
+		cancel func(svc *app.Service, id domain.ConversationID, stream app.ReplyStream) error
+	}{
+		{
+			name: "stream close",
+			cancel: func(_ *app.Service, _ domain.ConversationID, stream app.ReplyStream) error {
+				return stream.Close()
+			},
+		},
+		{
+			name: "cancel generation",
+			cancel: func(svc *app.Service, id domain.ConversationID, _ app.ReplyStream) error {
+				return svc.CancelGeneration(context.Background(), id)
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sideEvents := make([]app.ReplyEvent, 0, 6)
+			for i := range 6 {
+				sideEvents = append(sideEvents, app.ReplyEvent{
+					Kind:           app.ReplyConversationCreated,
+					ConversationID: domain.ConversationID(fmt.Sprintf("conv_side_%d", i)),
+					Title:          "Side",
+				})
+			}
+			var executed atomic.Int32
+			tool := &fakeTool{
+				definition: ports.ToolDefinition{
+					Name:       "custom",
+					Parameters: json.RawMessage(`{"type":"object"}`),
+				},
+				execute: func(_ context.Context, _ ports.ToolCall) (app.ToolResult, error) {
+					executed.Add(1)
+					return app.ToolResult{Content: `{"ok":true}`, Events: sideEvents}, nil
+				},
+			}
+			roundStream := &scriptedStream{chunks: []ports.ChatChunk{
+				scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls),
+			}}
+			streamCalls := 0
+			model := &fakeChatModel{streamFn: func(_ context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {
+				streamCalls++
+				if streamCalls == 1 {
+					return roundStream, nil
+				}
+				return &scriptedStream{chunks: []ports.ChatChunk{
+					{TextDelta: "late", FinishReason: ports.FinishStop},
+				}}, nil
+			}}
+			svc, store, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+			id := createConversation(t, svc)
+
+			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+			require.NoError(t, err)
+
+			// The queue fills with started, the running snapshot and the side
+			// events; the completed snapshot then blocks on the full queue.
+			require.Eventually(t, func() bool {
+				conv, getErr := store.Get(context.Background(), id)
+				if getErr != nil || len(conv.Messages()) != 2 {
+					return false
+				}
+				calls := conv.Messages()[1].ToolCalls()
+				return len(calls) == 1 && calls[0].Status == domain.ToolCallCompleted
+			}, 2*time.Second, time.Millisecond)
+
+			require.NoError(t, tc.cancel(svc, id, stream))
+
+			events := collect(t, stream)
+			require.Equal(t, int32(1), executed.Load())
+			require.Equal(t, []app.ReplyEventKind{
+				app.ReplyStarted,
+				app.ReplyToolCall,
+				app.ReplyConversationCreated,
+				app.ReplyConversationCreated,
+				app.ReplyConversationCreated,
+				app.ReplyConversationCreated,
+				app.ReplyConversationCreated,
+				app.ReplyConversationCreated,
+				app.ReplyToolCall,
+				app.ReplyCancelled,
+			}, kinds(events))
+			require.Equal(t, domain.ToolCallRunning, events[1].ToolCall.Status)
+			final := events[len(events)-2].ToolCall
+			require.NotNil(t, final)
+			require.Equal(t, "call_1", final.ID)
+			require.Equal(t, domain.ToolCallCompleted, final.Status)
+			require.Equal(t, `{"ok":true}`, final.Result)
+		})
+	}
+}
+
+func TestReplyStreamCancelPreservesQueuedDeltasAndFinalToolSnapshot(t *testing.T) {
+	tests := []struct {
+		name   string
+		cancel func(svc *app.Service, id domain.ConversationID, stream app.ReplyStream) error
+	}{
+		{
+			name: "stream close",
+			cancel: func(_ *app.Service, _ domain.ConversationID, stream app.ReplyStream) error {
+				return stream.Close()
+			},
+		},
+		{
+			name: "cancel generation",
+			cancel: func(svc *app.Service, id domain.ConversationID, _ app.ReplyStream) error {
+				return svc.CancelGeneration(context.Background(), id)
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var executed atomic.Int32
+			tool := &fakeTool{
+				definition: ports.ToolDefinition{
+					Name:       "custom",
+					Parameters: json.RawMessage(`{"type":"object"}`),
+				},
+				execute: func(_ context.Context, _ ports.ToolCall) (app.ToolResult, error) {
+					executed.Add(1)
+					return app.ToolResult{Content: `{"ok":true}`}, nil
+				},
+			}
+			roundStream := &scriptedStream{chunks: []ports.ChatChunk{
+				{ReasoningDelta: "r1"},
+				{ReasoningDelta: "r2"},
+				{ReasoningDelta: "r3"},
+				{TextDelta: "t1"},
+				{TextDelta: "t2"},
+				{TextDelta: "t3"},
+				{TextDelta: "t4"},
+				{
+					ToolCalls: []ports.ToolCallDelta{{
+						Index: 0, ID: "call_1", Name: "custom", ArgumentsDelta: `{}`,
+					}},
+					FinishReason: ports.FinishToolCalls,
+				},
+			}}
+			streamCalls := 0
+			model := &fakeChatModel{streamFn: func(_ context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {
+				streamCalls++
+				if streamCalls == 1 {
+					return roundStream, nil
+				}
+				return &scriptedStream{chunks: []ports.ChatChunk{
+					{TextDelta: "late", FinishReason: ports.FinishStop},
+				}}, nil
+			}}
+			svc, store, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+			id := createConversation(t, svc)
+
+			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+			require.NoError(t, err)
+
+			// The queue fills with started plus the seven deltas; the running
+			// tool snapshot blocks on the full queue.
+			require.Eventually(t, func() bool {
+				conv, getErr := store.Get(context.Background(), id)
+				if getErr != nil || len(conv.Messages()) != 2 {
+					return false
+				}
+				return len(conv.Messages()[1].ToolCalls()) == 1
+			}, 2*time.Second, time.Millisecond)
+
+			require.NoError(t, tc.cancel(svc, id, stream))
+			// Wait for the generation to settle before draining so the queue
+			// stays full while the final snapshot and terminal are emitted.
+			require.Eventually(t, func() bool {
+				conv, getErr := store.Get(context.Background(), id)
+				if getErr != nil || len(conv.Messages()) != 2 {
+					return false
+				}
+				msg := conv.Messages()[1]
+				return msg.Status() == domain.MessageCancelled && len(msg.ToolCalls()) == 1
+			}, 2*time.Second, time.Millisecond)
+
+			events := collect(t, stream)
+			require.Equal(t, int32(0), executed.Load())
+			require.Equal(t, []app.ReplyEventKind{
+				app.ReplyStarted,
+				app.ReplyReasoning,
+				app.ReplyReasoning,
+				app.ReplyReasoning,
+				app.ReplyDelta,
+				app.ReplyDelta,
+				app.ReplyDelta,
+				app.ReplyDelta,
+				app.ReplyToolCall,
+				app.ReplyCancelled,
+			}, kinds(events))
+
+			var reasoning, text []string
+			for _, ev := range events {
+				switch ev.Kind {
+				case app.ReplyReasoning:
+					reasoning = append(reasoning, ev.Reasoning)
+				case app.ReplyDelta:
+					text = append(text, ev.Delta)
+				}
+			}
+			require.Equal(t, []string{"r1", "r2", "r3"}, reasoning)
+			require.Equal(t, []string{"t1", "t2", "t3", "t4"}, text)
+
+			final := events[len(events)-2].ToolCall
+			require.NotNil(t, final)
+			require.Equal(t, "call_1", final.ID)
+			require.Equal(t, domain.ToolCallCancelled, final.Status)
+		})
+	}
 }
 
 type ignoreCancelStream struct {

@@ -196,7 +196,7 @@ func estimateTokens(text string) int {
 }
 
 func messageTokens(msg ports.ChatMessage) int {
-	cost := estimateTokens(msg.Content) + messageOverheadTokens
+	cost := estimateTokens(msg.Content) + estimateTokens(msg.ReasoningContent) + messageOverheadTokens
 	for _, call := range msg.ToolCalls {
 		cost += estimateTokens(call.Name) + estimateTokens(call.Arguments)
 	}

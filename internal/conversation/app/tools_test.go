@@ -76,7 +76,9 @@ func TestCreateConversationTool(t *testing.T) {
 			toolMsg := lastToolMessage(t, *requests)
 
 			if !tc.wantCreated {
-				require.Equal(t, []app.ReplyEventKind{app.ReplyStarted, app.ReplyDelta, app.ReplyDone}, kinds(events))
+				require.Equal(t, []app.ReplyEventKind{
+					app.ReplyStarted, app.ReplyToolCall, app.ReplyToolCall, app.ReplyDelta, app.ReplyDone,
+				}, kinds(events))
 				var errPayload struct {
 					Error string `json:"error"`
 				}
@@ -90,9 +92,14 @@ func TestCreateConversationTool(t *testing.T) {
 			}
 
 			require.Equal(t, []app.ReplyEventKind{
-				app.ReplyStarted, app.ReplyConversationCreated, app.ReplyDelta, app.ReplyDone,
+				app.ReplyStarted,
+				app.ReplyToolCall,
+				app.ReplyConversationCreated,
+				app.ReplyToolCall,
+				app.ReplyDelta,
+				app.ReplyDone,
 			}, kinds(events))
-			created := events[1]
+			created := events[2]
 			require.Equal(t, tc.wantTitle, created.Title)
 			require.NoError(t, created.ConversationID.Validate())
 			require.NotEqual(t, id, created.ConversationID)
@@ -131,7 +138,9 @@ func TestWithToolsShadowsBuiltinCreateConversation(t *testing.T) {
 	require.NoError(t, err)
 	events := collect(t, stream)
 
-	require.Equal(t, []app.ReplyEventKind{app.ReplyStarted, app.ReplyDelta, app.ReplyDone}, kinds(events))
+	require.Equal(t, []app.ReplyEventKind{
+		app.ReplyStarted, app.ReplyToolCall, app.ReplyToolCall, app.ReplyDelta, app.ReplyDone,
+	}, kinds(events))
 	require.Len(t, custom.recordedCalls(), 1)
 	require.Len(t, (*requests)[0].Tools, 1)
 	require.Equal(t, "custom", (*requests)[0].Tools[0].Description)
@@ -172,7 +181,12 @@ func TestToolTerminalEventsAreSkipped(t *testing.T) {
 	events := collect(t, stream)
 
 	require.Equal(t, []app.ReplyEventKind{
-		app.ReplyStarted, app.ReplyConversationCreated, app.ReplyDelta, app.ReplyDone,
+		app.ReplyStarted,
+		app.ReplyToolCall,
+		app.ReplyConversationCreated,
+		app.ReplyToolCall,
+		app.ReplyDelta,
+		app.ReplyDone,
 	}, kinds(events))
 	terminals := 0
 	for _, ev := range events {

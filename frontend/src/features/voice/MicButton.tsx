@@ -58,7 +58,10 @@ export function MicButton() {
       aria-pressed={micOn}
       aria-label={label}
       title={title}
-      className={cn("size-10 shrink-0 p-0", micOn && "ring-2 ring-primary/40")}
+      className={cn(
+        "size-10 shrink-0 p-0 transition-transform active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100",
+        micOn && "ring-2 ring-primary/40",
+      )}
     >
       {micOn ? (
         <Mic className="size-4" aria-hidden />

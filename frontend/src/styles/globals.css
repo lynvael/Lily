@@ -1,3 +1,4 @@
+@import "@fontsource-variable/onest/wght.css";
 @import "tailwindcss";
 
 @custom-variant dark (&:is(.dark *));
@@ -34,6 +35,15 @@
   --chart-4: oklch(0.54 0.16 252);
   --chart-5: oklch(0.58 0.18 16);
   --chart-6: oklch(0.55 0.03 262);
+
+  /* Code highlighting tokens: darkened for >= 4.5:1 on the light code surface. */
+  --hljs-keyword: oklch(0.54 0.18 16);
+  --hljs-title: var(--primary);
+  --hljs-number: oklch(0.52 0.16 252);
+  --hljs-string: oklch(0.52 0.1 178);
+  --hljs-built-in: oklch(0.54 0.13 72);
+  --hljs-comment: oklch(0.5 0.015 285);
+  --hljs-deletion: var(--destructive);
 }
 
 .dark {
@@ -67,11 +77,21 @@
   --chart-4: oklch(0.7 0.14 252);
   --chart-5: oklch(0.72 0.15 16);
   --chart-6: oklch(0.7 0.03 262);
+
+  /* Code highlighting keeps the chart-derived palette in dark mode. */
+  --hljs-keyword: var(--chart-5);
+  --hljs-title: var(--primary);
+  --hljs-number: var(--chart-4);
+  --hljs-string: var(--chart-2);
+  --hljs-built-in: var(--chart-3);
+  --hljs-comment: var(--muted-foreground);
+  --hljs-deletion: var(--destructive);
 }
 
 @theme inline {
-  --font-sans: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial,
+  --font-sans: "Onest Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
     sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+  --font-mono: ui-monospace, "Cascadia Mono", Consolas, "Liberation Mono", monospace;
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -123,6 +143,16 @@
   }
 }
 
+/* Motion tokens (CSS only, no animation library). */
+@theme {
+  --ease-soft: cubic-bezier(0.22, 1, 0.36, 1);
+  --animate-message-in: message-in 180ms var(--ease-soft) both;
+  --animate-collapsible-down: collapsible-down 200ms var(--ease-soft);
+  --animate-collapsible-up: collapsible-up 200ms var(--ease-soft);
+  --animate-panel-in: panel-in 200ms var(--ease-soft) both;
+  --animate-fade-in: fade-in 120ms var(--ease-soft) both;
+}
+
 @keyframes pulse-dot {
   0%,
   100% {
@@ -135,6 +165,155 @@
   }
 }
 
+@keyframes message-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes collapsible-down {
+  from {
+    height: 0;
+    opacity: 0;
+  }
+  to {
+    height: var(--radix-collapsible-content-height);
+    opacity: 1;
+  }
+}
+
+@keyframes collapsible-up {
+  from {
+    height: var(--radix-collapsible-content-height);
+    opacity: 0;
+  }
+  to {
+    height: 0;
+    opacity: 0;
+  }
+}
+
+@keyframes panel-in {
+  from {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 .streaming-dot {
   animation: pulse-dot 1.2s ease-in-out infinite;
+}
+
+/* highlight.js tokens (rehype-highlight `hljs-*` classes) mapped to theme tokens. */
+.hljs-keyword,
+.hljs-doctag,
+.hljs-meta .hljs-keyword,
+.hljs-template-tag,
+.hljs-template-variable,
+.hljs-type,
+.hljs-variable.language_ {
+  color: var(--hljs-keyword);
+}
+
+.hljs-title,
+.hljs-title.class_,
+.hljs-title.class_.inherited__,
+.hljs-title.function_ {
+  color: var(--hljs-title);
+}
+
+.hljs-attr,
+.hljs-attribute,
+.hljs-literal,
+.hljs-meta,
+.hljs-number,
+.hljs-operator,
+.hljs-variable,
+.hljs-selector-attr,
+.hljs-selector-class,
+.hljs-selector-id {
+  color: var(--hljs-number);
+}
+
+.hljs-regexp,
+.hljs-string,
+.hljs-meta .hljs-string {
+  color: var(--hljs-string);
+}
+
+.hljs-built_in,
+.hljs-symbol {
+  color: var(--hljs-built-in);
+}
+
+.hljs-comment,
+.hljs-code,
+.hljs-formula {
+  color: var(--hljs-comment);
+  font-style: italic;
+}
+
+.hljs-name,
+.hljs-quote,
+.hljs-selector-tag,
+.hljs-selector-pseudo {
+  color: var(--hljs-string);
+}
+
+.hljs-section {
+  color: var(--hljs-number);
+  font-weight: 600;
+}
+
+.hljs-bullet {
+  color: var(--hljs-built-in);
+}
+
+.hljs-addition {
+  color: var(--hljs-string);
+}
+
+.hljs-deletion {
+  color: var(--hljs-deletion);
+}
+
+.hljs-emphasis {
+  font-style: italic;
+}
+
+.hljs-strong {
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .streaming-dot {
+    animation: none;
+  }
 }

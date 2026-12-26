@@ -81,6 +81,45 @@ func TestStreamSSE(t *testing.T) {
 			},
 		},
 		{
+			name: "reasoning_content delta",
+			events: []string{
+				"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"think\"}}]}\n\n",
+				"data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\n",
+				"data: [DONE]\n\n",
+			},
+			want: []ports.ChatChunk{
+				{ReasoningDelta: "think"},
+				{TextDelta: "answer"},
+			},
+		},
+		{
+			name: "reasoning alias delta",
+			events: []string{
+				"data: {\"choices\":[{\"delta\":{\"reasoning\":\"plan\"}}]}\n\n",
+				"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+			},
+			want: []ports.ChatChunk{
+				{ReasoningDelta: "plan"},
+				{FinishReason: ports.FinishStop},
+			},
+		},
+		{
+			name: "both reasoning fields prefer reasoning_content",
+			events: []string{
+				"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"primary\",\"reasoning\":\"alias\"}}]}\n\n",
+				"data: [DONE]\n\n",
+			},
+			want: []ports.ChatChunk{{ReasoningDelta: "primary"}},
+		},
+		{
+			name: "no reasoning fields leave reasoning empty",
+			events: []string{
+				"data: {\"choices\":[{\"delta\":{\"content\":\"plain\"}}]}\n\n",
+				"data: [DONE]\n\n",
+			},
+			want: []ports.ChatChunk{{TextDelta: "plain"}},
+		},
+		{
 			name: "usage reported",
 			events: []string{
 				"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1,\"total_tokens\":4}}\n\n",
@@ -473,6 +512,88 @@ func TestStreamRequestBodyToolMessages(t *testing.T) {
 	require.Equal(t, "Done.", reply["content"])
 	require.NotContains(t, reply, "tool_calls")
 }
+
+func TestStreamRequestBodyReasoningContent(t *testing.T) {
+	tests := []struct {
+		name          string
+		messages      []ports.ChatMessage
+		wantReason    *string
+		wantToolCalls bool
+	}{
+		{
+			name: "assistant reasoning included",
+			messages: []ports.ChatMessage{
+				{Role: domain.RoleUser, Content: "hi"},
+				{Role: domain.RoleAssistant, Content: "hello", ReasoningContent: "chain"},
+			},
+			wantReason: ptrString("chain"),
+		},
+		{
+			name: "assistant tool call message keeps reasoning",
+			messages: []ports.ChatMessage{
+				{Role: domain.RoleUser, Content: "hi"},
+				{
+					Role:             domain.RoleAssistant,
+					ReasoningContent: "need tool",
+					ToolCalls: []ports.ToolCall{{
+						ID:        "call_1",
+						Name:      "custom",
+						Arguments: `{}`,
+					}},
+				},
+				{Role: domain.RoleTool, Content: `{"ok":true}`, ToolCallID: "call_1"},
+			},
+			wantReason:    ptrString("need tool"),
+			wantToolCalls: true,
+		},
+		{
+			name: "empty reasoning omitted",
+			messages: []ports.ChatMessage{
+				{Role: domain.RoleUser, Content: "hi"},
+				{Role: domain.RoleAssistant, Content: "hello"},
+			},
+			wantReason: nil,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotBody map[string]any
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				data, _ := io.ReadAll(r.Body)
+				require.NoError(t, json.Unmarshal(data, &gotBody))
+				_, _ = io.WriteString(w, "data: [DONE]\n\n")
+			}))
+			t.Cleanup(server.Close)
+
+			model, err := openai.New(testConfig(server.URL))
+			require.NoError(t, err)
+			req := sampleRequest()
+			req.Messages = tc.messages
+			stream, err := model.Stream(context.Background(), req)
+			require.NoError(t, err)
+			_, _ = stream.Recv()
+			require.NoError(t, stream.Close())
+
+			messages := gotBody["messages"].([]any)
+			// messages[0] is the system prompt.
+			assistant := messages[2].(map[string]any)
+			if tc.wantReason == nil {
+				for _, raw := range messages[1:] {
+					require.NotContains(t, raw.(map[string]any), "reasoning_content")
+				}
+			} else {
+				require.Equal(t, *tc.wantReason, assistant["reasoning_content"])
+			}
+			if tc.wantToolCalls {
+				require.Contains(t, assistant, "tool_calls")
+			} else {
+				require.NotContains(t, assistant, "tool_calls")
+			}
+		})
+	}
+}
+
+func ptrString(v string) *string { return &v }
 
 func TestStreamRequestBodyTopKAndNoSecret(t *testing.T) {
 	var gotBody map[string]any

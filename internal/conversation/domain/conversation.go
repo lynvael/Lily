@@ -9,6 +9,13 @@ import (
 
 const maxTitleLength = 200
 
+// Storage caps in bytes; stored text is clipped at a rune boundary.
+const (
+	MaxReasoningBytes    = 128 << 10
+	MaxToolArgumentBytes = 16 << 10
+	MaxToolResultBytes   = 16 << 10
+)
+
 // Role of a conversation message participant.
 type Role string
 
@@ -32,15 +39,52 @@ const (
 	MessageCancelled MessageStatus = "cancelled"
 )
 
+// ToolCallStatus is the lifecycle state of one recorded tool call.
+type ToolCallStatus string
+
+const (
+	ToolCallRunning   ToolCallStatus = "running"
+	ToolCallCompleted ToolCallStatus = "completed"
+	ToolCallFailed    ToolCallStatus = "failed"
+	ToolCallCancelled ToolCallStatus = "cancelled"
+)
+
+// ToolCallRecord is one tool call requested by the model during an assistant
+// reply, in call order.
+type ToolCallRecord struct {
+	ID        string
+	Name      string
+	Arguments string // raw JSON arguments text
+	Result    string // raw tool result; empty while running
+	Status    ToolCallStatus
+	IsError   bool
+	Duration  time.Duration
+	Truncated bool // arguments and/or result were clipped for storage
+
+	// startedAt measures elapsed time when an active call is finalized without
+	// a reported duration; zero after restore or once finished.
+	startedAt time.Time
+}
+
+// RestoredArtifacts groups the optional assistant artifacts restored with a
+// message: reasoning text and ordered tool-call records.
+type RestoredArtifacts struct {
+	Reasoning string
+	ToolCalls []ToolCallRecord
+}
+
 // Message is an immutable-except-via-aggregate conversation message.
 type Message struct {
-	id        MessageID
-	role      Role
-	content   string
-	status    MessageStatus
-	createdAt time.Time
-	updatedAt time.Time
-	stats     *ReplyStats
+	id               MessageID
+	role             Role
+	content          string
+	status           MessageStatus
+	createdAt        time.Time
+	updatedAt        time.Time
+	stats            *ReplyStats
+	reasoning        string
+	reasoningClipped bool
+	toolCalls        []ToolCallRecord
 }
 
 func (m Message) ID() MessageID         { return m.id }
@@ -52,6 +96,12 @@ func (m Message) UpdatedAt() time.Time  { return m.updatedAt }
 
 // Stats returns a copy of the reply statistics snapshot (nil = unknown/legacy).
 func (m Message) Stats() *ReplyStats { return cloneReplyStats(m.stats) }
+
+// Reasoning returns the assistant reasoning text (empty = none).
+func (m Message) Reasoning() string { return m.reasoning }
+
+// ToolCalls returns a copy of the tool-call records in call order (nil = none).
+func (m Message) ToolCalls() []ToolCallRecord { return cloneToolCallRecords(m.toolCalls) }
 
 // Conversation is the aggregate root: title plus an ordered, append-only
 // message history with at most one active generation.
@@ -116,6 +166,7 @@ func RestoreMessage(
 	content string,
 	status MessageStatus,
 	createdAt, updatedAt time.Time,
+	artifacts RestoredArtifacts,
 	stats *ReplyStats,
 ) (Message, error) {
 	if err := id.Validate(); err != nil {
@@ -145,6 +196,27 @@ func RestoreMessage(
 			return Message{}, err
 		}
 	}
+	hasArtifacts := artifacts.Reasoning != "" || len(artifacts.ToolCalls) > 0
+	if hasArtifacts && role != RoleAssistant {
+		return Message{}, fmt.Errorf(
+			"%w: reasoning and tool calls are only allowed on assistant messages",
+			ErrInvalidMessageArtifacts,
+		)
+	}
+	terminal := status == MessageCompleted || status == MessageFailed || status == MessageCancelled
+	for i, call := range artifacts.ToolCalls {
+		if err := validateToolCallRecord(call); err != nil {
+			return Message{}, fmt.Errorf("tool call %d: %w", i, err)
+		}
+		if terminal && call.Status == ToolCallRunning {
+			return Message{}, fmt.Errorf(
+				"tool call %d: %w: running tool call on %s message",
+				i,
+				ErrInvalidToolCall,
+				status,
+			)
+		}
+	}
 	return Message{
 		id:        id,
 		role:      role,
@@ -153,6 +225,8 @@ func RestoreMessage(
 		createdAt: createdAt,
 		updatedAt: updatedAt,
 		stats:     cloneReplyStats(stats),
+		reasoning: artifacts.Reasoning,
+		toolCalls: cloneToolCallRecords(artifacts.ToolCalls),
 	}, nil
 }
 
@@ -161,21 +235,28 @@ func (c *Conversation) Title() string        { return c.title }
 func (c *Conversation) CreatedAt() time.Time { return c.createdAt }
 func (c *Conversation) UpdatedAt() time.Time { return c.updatedAt }
 
-// Messages returns a copy of the message slice.
+// Messages returns copies of the messages, including their tool-call slices.
 func (c *Conversation) Messages() []Message {
 	out := make([]Message, len(c.messages))
-	copy(out, c.messages)
+	for i := range c.messages {
+		out[i] = snapshotMessage(c.messages[i])
+	}
 	return out
 }
 
 // Message returns a copy of the message with the given id.
 func (c *Conversation) Message(id MessageID) (Message, bool) {
-	for _, m := range c.messages {
-		if m.id == id {
-			return m, true
+	for i := range c.messages {
+		if c.messages[i].id == id {
+			return snapshotMessage(c.messages[i]), true
 		}
 	}
 	return Message{}, false
+}
+
+func snapshotMessage(m Message) Message {
+	m.toolCalls = cloneToolCallRecords(m.toolCalls)
+	return m
 }
 
 func (c *Conversation) AppendUserMessage(id MessageID, text string, now time.Time) (Message, error) {
@@ -296,6 +377,152 @@ func (c *Conversation) AppendAssistantDelta(id MessageID, delta string, now time
 	return nil
 }
 
+// AppendAssistantReasoning accumulates streaming reasoning text and returns the
+// fragment that was accepted into storage. Empty deltas are ignored; the first
+// delta past MaxReasoningBytes clips at a rune boundary and latches clipping,
+// so later deltas are rejected and cannot refill the clipped tail.
+func (c *Conversation) AppendAssistantReasoning(id MessageID, delta string, now time.Time) (string, error) {
+	if delta == "" {
+		return "", nil
+	}
+	msg, err := c.message(id)
+	if err != nil {
+		return "", err
+	}
+	if msg.status != MessageStreaming {
+		return "", fmt.Errorf("%w: message %s in state %q, expected streaming", ErrInvalidMessageState, id, msg.status)
+	}
+	if msg.reasoningClipped {
+		return "", nil
+	}
+	accepted := delta
+	if len(msg.reasoning)+len(delta) > MaxReasoningBytes {
+		combined, _ := clipToBytes(msg.reasoning+delta, MaxReasoningBytes)
+		accepted = combined[len(msg.reasoning):]
+		msg.reasoning = combined
+		msg.reasoningClipped = true
+	} else {
+		msg.reasoning += delta
+	}
+	msg.updatedAt = now
+	c.touch(now)
+	return accepted, nil
+}
+
+// UniqueToolCallID returns a deterministic record ID not present in used. An
+// empty id is synthesized as tc_<position>, skipping used IDs; a colliding id
+// gets a numeric suffix.
+func UniqueToolCallID(used []string, id string, position int) string {
+	contains := func(candidate string) bool {
+		for _, existing := range used {
+			if existing == candidate {
+				return true
+			}
+		}
+		return false
+	}
+	if id == "" {
+		for n := position; ; n++ {
+			candidate := fmt.Sprintf("tc_%d", n)
+			if !contains(candidate) {
+				return candidate
+			}
+		}
+	}
+	if !contains(id) {
+		return id
+	}
+	for n := 2; ; n++ {
+		candidate := fmt.Sprintf("%s_%d", id, n)
+		if !contains(candidate) {
+			return candidate
+		}
+	}
+}
+
+// StartToolCall appends a running tool-call record to a streaming assistant
+// message and returns its index. An empty ID is synthesized as tc_<n> from the
+// 1-based position; colliding IDs are deduplicated. Arguments past
+// MaxToolArgumentBytes are clipped at a rune boundary and mark the record
+// truncated.
+func (c *Conversation) StartToolCall(id MessageID, rec ToolCallRecord, now time.Time) (int, error) {
+	msg, err := c.message(id)
+	if err != nil {
+		return 0, err
+	}
+	if msg.status != MessageStreaming {
+		return 0, fmt.Errorf("%w: message %s in state %q, expected streaming", ErrInvalidMessageState, id, msg.status)
+	}
+	if rec.Name == "" {
+		return 0, fmt.Errorf("%w: name is empty", ErrInvalidToolCall)
+	}
+	index := len(msg.toolCalls)
+	used := make([]string, 0, len(msg.toolCalls))
+	for _, existing := range msg.toolCalls {
+		used = append(used, existing.ID)
+	}
+	rec.ID = UniqueToolCallID(used, rec.ID, index+1)
+	arguments, clipped := clipToBytes(rec.Arguments, MaxToolArgumentBytes)
+	rec.Arguments = arguments
+	rec.Result = ""
+	rec.Status = ToolCallRunning
+	rec.IsError = false
+	rec.Duration = 0
+	rec.Truncated = clipped
+	rec.startedAt = now
+	msg.toolCalls = append(msg.toolCalls, rec)
+	msg.updatedAt = now
+	c.touch(now)
+	return index, nil
+}
+
+// FinishToolCall finalizes the running tool-call record at index with a terminal
+// status. Results past MaxToolResultBytes are clipped at a rune boundary and
+// mark the record truncated; a negative duration is rejected.
+func (c *Conversation) FinishToolCall(
+	id MessageID,
+	index int,
+	result string,
+	status ToolCallStatus,
+	isError bool,
+	duration time.Duration,
+	truncated bool,
+	now time.Time,
+) error {
+	msg, err := c.message(id)
+	if err != nil {
+		return err
+	}
+	if msg.status != MessageStreaming {
+		return fmt.Errorf("%w: message %s in state %q, expected streaming", ErrInvalidMessageState, id, msg.status)
+	}
+	if index < 0 || index >= len(msg.toolCalls) {
+		return fmt.Errorf("%w: index %d out of range [0,%d)", ErrInvalidToolCall, index, len(msg.toolCalls))
+	}
+	switch status {
+	case ToolCallCompleted, ToolCallFailed, ToolCallCancelled:
+	default:
+		return fmt.Errorf("%w: terminal status required, got %q", ErrInvalidToolCall, status)
+	}
+	if duration < 0 {
+		return fmt.Errorf("%w: duration %s must be >= 0", ErrInvalidToolCall, duration)
+	}
+	rec := &msg.toolCalls[index]
+	if rec.Status != ToolCallRunning {
+		return fmt.Errorf("%w: tool call %d in status %q, expected running", ErrInvalidToolCall, index, rec.Status)
+	}
+	clippedResult, clipped := clipToBytes(result, MaxToolResultBytes)
+	rec.Result = clippedResult
+	rec.Status = status
+	rec.IsError = isError
+	rec.Duration = duration
+	rec.Truncated = rec.Truncated || truncated || clipped
+	rec.startedAt = time.Time{}
+	msg.updatedAt = now
+	c.touch(now)
+	return nil
+}
+
 func (c *Conversation) CompleteAssistantReply(id MessageID, now time.Time, stats *ReplyStats) error {
 	msg, err := c.message(id)
 	if err != nil {
@@ -303,6 +530,11 @@ func (c *Conversation) CompleteAssistantReply(id MessageID, now time.Time, stats
 	}
 	if msg.status != MessageStreaming {
 		return fmt.Errorf("%w: message %s in state %q, expected streaming", ErrInvalidMessageState, id, msg.status)
+	}
+	for _, call := range msg.toolCalls {
+		if call.Status == ToolCallRunning {
+			return fmt.Errorf("%w: message %s has a running tool call", ErrInvalidToolCall, id)
+		}
 	}
 	if err := validateReplyStatsForMessage(msg.role, stats); err != nil {
 		return err
@@ -333,6 +565,7 @@ func (c *Conversation) FailAssistantReply(id MessageID, reason string, now time.
 	if err := validateReplyStatsForMessage(msg.role, stats); err != nil {
 		return err
 	}
+	finalizeRunningToolCalls(msg, ToolCallFailed, now)
 	msg.status = MessageFailed
 	msg.updatedAt = now
 	msg.stats = cloneReplyStats(stats)
@@ -357,6 +590,7 @@ func (c *Conversation) CancelAssistantReply(id MessageID, now time.Time, stats *
 	if err := validateReplyStatsForMessage(msg.role, stats); err != nil {
 		return err
 	}
+	finalizeRunningToolCalls(msg, ToolCallCancelled, now)
 	msg.status = MessageCancelled
 	msg.updatedAt = now
 	msg.stats = cloneReplyStats(stats)
@@ -377,6 +611,44 @@ func validateReplyStatsForMessage(role Role, stats *ReplyStats) error {
 		return fmt.Errorf("%w: stats are only allowed on assistant messages", ErrInvalidReplyStats)
 	}
 	return stats.Validate()
+}
+
+func validateToolCallRecord(rec ToolCallRecord) error {
+	switch rec.Status {
+	case ToolCallRunning, ToolCallCompleted, ToolCallFailed, ToolCallCancelled:
+	default:
+		return fmt.Errorf("%w: unknown status %q", ErrInvalidToolCall, rec.Status)
+	}
+	if rec.Name == "" {
+		return fmt.Errorf("%w: name is empty", ErrInvalidToolCall)
+	}
+	if rec.Duration < 0 {
+		return fmt.Errorf("%w: duration %s must be >= 0", ErrInvalidToolCall, rec.Duration)
+	}
+	return nil
+}
+
+// finalizeRunningToolCalls closes tool calls left running by a reply that
+// failed or was cancelled; elapsed time is only known for calls started in
+// this process.
+func finalizeRunningToolCalls(msg *Message, status ToolCallStatus, now time.Time) {
+	failed := status == ToolCallFailed
+	for i := range msg.toolCalls {
+		rec := &msg.toolCalls[i]
+		if rec.Status != ToolCallRunning {
+			continue
+		}
+		rec.Status = status
+		rec.IsError = failed
+		if !rec.startedAt.IsZero() {
+			elapsed := now.Sub(rec.startedAt)
+			if elapsed < 0 {
+				elapsed = 0
+			}
+			rec.Duration = elapsed
+		}
+		rec.startedAt = time.Time{}
+	}
 }
 
 func (c *Conversation) Rename(title string, now time.Time) error {
@@ -430,6 +702,28 @@ func normalizeTitle(title string) (string, error) {
 		return "", fmt.Errorf("%w: title longer than %d characters", ErrInvalidTitle, maxTitleLength)
 	}
 	return normalized, nil
+}
+
+// clipToBytes truncates s to at most limit bytes without splitting a UTF-8
+// rune; the bool reports whether clipping happened.
+func clipToBytes(s string, limit int) (string, bool) {
+	if len(s) <= limit {
+		return s, false
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut], true
+}
+
+func cloneToolCallRecords(records []ToolCallRecord) []ToolCallRecord {
+	if len(records) == 0 {
+		return nil
+	}
+	out := make([]ToolCallRecord, len(records))
+	copy(out, records)
+	return out
 }
 
 func validateActiveGeneration(messages []Message) error {

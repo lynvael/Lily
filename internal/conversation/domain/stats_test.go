@@ -294,7 +294,16 @@ func TestRestoreMessageStatsRules(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			msg, err := domain.RestoreMessage(mustMessageID(t), tc.role, "text", tc.status, testNow, testNow, tc.stats)
+			msg, err := domain.RestoreMessage(
+				mustMessageID(t),
+				tc.role,
+				"text",
+				tc.status,
+				testNow,
+				testNow,
+				domain.RestoredArtifacts{},
+				tc.stats,
+			)
 			if tc.wantErr {
 				require.Error(t, err)
 				return

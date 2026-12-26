@@ -40,6 +40,7 @@ func TestNewSettingsDefaults(t *testing.T) {
 	require.True(t, s.NoiseSuppression())
 	require.Equal(t, 15, s.NoiseSuppressionDb())
 	require.Equal(t, 120, s.TTSPhraseLimitRunes())
+	require.True(t, s.PreserveThinking())
 	require.Empty(t, s.AudioInputDevice())
 	require.Empty(t, s.AudioOutputDevice())
 	require.True(t, s.UpdatedAt().Equal(testNow))
@@ -427,6 +428,32 @@ func TestSettingsUpdateTTSPhraseLimitRunes(t *testing.T) {
 	}
 }
 
+func TestSettingsUpdatePreserveThinking(t *testing.T) {
+	tests := []struct {
+		name    string
+		enabled bool
+	}{
+		{name: "enable", enabled: true},
+		{name: "disable", enabled: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			later := testNow.Add(time.Hour)
+			s := settingsdomain.NewSettings(testNow)
+			require.NoError(t, s.UpdatePreserveThinking(tc.enabled, later))
+			require.Equal(t, tc.enabled, s.PreserveThinking())
+			require.True(t, s.UpdatedAt().Equal(later))
+
+			events := s.PullEvents()
+			require.Len(t, events, 1)
+			updated, ok := events[0].(settingsdomain.SettingsUpdated)
+			require.True(t, ok)
+			require.Equal(t, settingsdomain.FieldPreserveThinking, updated.Field)
+			require.True(t, updated.OccurredAt.Equal(later))
+		})
+	}
+}
+
 func TestSettingsSelectAudioDevices(t *testing.T) {
 	later := testNow.Add(time.Hour)
 	tests := []struct {
@@ -535,6 +562,8 @@ func TestRestoreSettings(t *testing.T) {
 	belowLimit := 19
 	zeroLimit := 0
 	aboveLimit := 1001
+	preserveOff := false
+	preserveOn := true
 	tests := []struct {
 		name             string
 		profile          convdomain.ModelProfile
@@ -547,6 +576,7 @@ func TestRestoreSettings(t *testing.T) {
 		noise            *bool
 		noiseDb          *int
 		phraseLimit      *int
+		preserveThinking *bool
 		inputDevice      string
 		outputDevice     string
 		wantArbiter      engines.ProfileID
@@ -724,6 +754,20 @@ func TestRestoreSettings(t *testing.T) {
 			wantErr:     settingsdomain.ErrInvalidTTSPhraseLimitRunes,
 		},
 		{
+			name:             "preserve thinking disabled restored",
+			profile:          validProfile(),
+			volume:           1,
+			preserveThinking: &preserveOff,
+			wantProfile:      validProfile(),
+		},
+		{
+			name:             "preserve thinking enabled restored",
+			profile:          validProfile(),
+			volume:           1,
+			preserveThinking: &preserveOn,
+			wantProfile:      validProfile(),
+		},
+		{
 			name:         "audio devices trimmed restored",
 			profile:      validProfile(),
 			volume:       1,
@@ -760,6 +804,10 @@ func TestRestoreSettings(t *testing.T) {
 			if tc.phraseLimit != nil {
 				phraseLimit = *tc.phraseLimit
 			}
+			preserveThinking := true
+			if tc.preserveThinking != nil {
+				preserveThinking = *tc.preserveThinking
+			}
 			s, err := settingsdomain.RestoreSettings(
 				tc.profile,
 				"stt-1",
@@ -773,6 +821,7 @@ func TestRestoreSettings(t *testing.T) {
 				noiseSuppression,
 				noiseSuppressionDb,
 				phraseLimit,
+				preserveThinking,
 				tc.inputDevice,
 				tc.outputDevice,
 				testNow,
@@ -794,6 +843,7 @@ func TestRestoreSettings(t *testing.T) {
 			require.Equal(t, noiseSuppression, s.NoiseSuppression())
 			require.Equal(t, noiseSuppressionDb, s.NoiseSuppressionDb())
 			require.Equal(t, phraseLimit, s.TTSPhraseLimitRunes())
+			require.Equal(t, preserveThinking, s.PreserveThinking())
 			require.Equal(t, strings.TrimSpace(tc.inputDevice), s.AudioInputDevice())
 			require.Equal(t, strings.TrimSpace(tc.outputDevice), s.AudioOutputDevice())
 			require.True(t, s.UpdatedAt().Equal(testNow))

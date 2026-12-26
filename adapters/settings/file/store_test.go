@@ -49,6 +49,7 @@ func sampleSettings(t *testing.T, now time.Time) settingsdomain.Settings {
 		true,
 		25,
 		300,
+		false,
 		"  mic-1  ",
 		"spk-2",
 		now,
@@ -70,6 +71,7 @@ func TestStoreLoadMissingFile(t *testing.T) {
 	require.True(t, settings.NoiseSuppression())
 	require.Equal(t, 15, settings.NoiseSuppressionDb())
 	require.Equal(t, 120, settings.TTSPhraseLimitRunes())
+	require.True(t, settings.PreserveThinking())
 
 	_, err = os.Stat(path)
 	require.True(t, os.IsNotExist(err))
@@ -101,6 +103,7 @@ func TestStoreSaveLoadRoundTrip(t *testing.T) {
 	require.True(t, loaded.NoiseSuppression())
 	require.Equal(t, 25, loaded.NoiseSuppressionDb())
 	require.Equal(t, 300, loaded.TTSPhraseLimitRunes())
+	require.False(t, loaded.PreserveThinking())
 	require.Equal(t, "mic-1", loaded.AudioInputDevice())
 	require.Equal(t, "spk-2", loaded.AudioOutputDevice())
 	require.True(t, loaded.UpdatedAt().Equal(now))
@@ -127,6 +130,7 @@ func TestStoreSaveWritesVoiceFields(t *testing.T) {
 		false,
 		0,
 		40,
+		false,
 		"",
 		"",
 		now,
@@ -145,6 +149,7 @@ func TestStoreSaveWritesVoiceFields(t *testing.T) {
 		"noiseSuppression",
 		"noiseSuppressionDb",
 		"ttsPhraseLimitRunes",
+		"preserveThinking",
 		"arbiterProfileId",
 		"arbiterSystemPrompt",
 		"arbiterRetortPrompt",
@@ -157,6 +162,7 @@ func TestStoreSaveWritesVoiceFields(t *testing.T) {
 	require.Equal(t, "false", string(raw["noiseSuppression"]))
 	require.Equal(t, "0", string(raw["noiseSuppressionDb"]))
 	require.Equal(t, "40", string(raw["ttsPhraseLimitRunes"]))
+	require.Equal(t, "false", string(raw["preserveThinking"]))
 }
 
 func TestStoreLoadLegacyFileDefaults(t *testing.T) {
@@ -192,6 +198,7 @@ func TestStoreLoadLegacyFileDefaults(t *testing.T) {
 	require.True(t, loaded.NoiseSuppression())
 	require.Equal(t, 15, loaded.NoiseSuppressionDb())
 	require.Equal(t, 120, loaded.TTSPhraseLimitRunes())
+	require.True(t, loaded.PreserveThinking())
 	require.Empty(t, loaded.AudioInputDevice())
 	require.Empty(t, loaded.AudioOutputDevice())
 }
@@ -241,6 +248,27 @@ func TestStoreLoadExplicitNoiseSuppressionFalseZeroKept(t *testing.T) {
 	require.Equal(t, 0, loaded.NoiseSuppressionDb())
 }
 
+func TestStoreLoadExplicitPreserveThinkingKept(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{name: "enabled", raw: `{"preserveThinking":true}`, want: true},
+		{name: "explicit false", raw: `{"preserveThinking":false}`, want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store, path := testStore(t)
+			require.NoError(t, os.WriteFile(path, []byte(tc.raw), 0o600))
+
+			loaded, err := store.Load(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, tc.want, loaded.PreserveThinking())
+		})
+	}
+}
+
 func TestStoreLoadLegacyFileZeroParamsMaterializesDefaults(t *testing.T) {
 	store, path := testStore(t)
 	legacy := map[string]any{
@@ -288,6 +316,7 @@ func TestStoreSaveOverwrites(t *testing.T) {
 		true,
 		15,
 		120,
+		true,
 		"",
 		"",
 		now.Add(time.Hour),
@@ -308,6 +337,7 @@ func TestStoreSaveOverwrites(t *testing.T) {
 	require.True(t, loaded.NoiseSuppression())
 	require.Equal(t, 15, loaded.NoiseSuppressionDb())
 	require.Equal(t, 120, loaded.TTSPhraseLimitRunes())
+	require.True(t, loaded.PreserveThinking())
 }
 
 func TestStoreLoadInvalidJSON(t *testing.T) {

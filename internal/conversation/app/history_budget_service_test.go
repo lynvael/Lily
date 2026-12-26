@@ -287,7 +287,7 @@ func TestSendMessageContextBudgetDropsTools(t *testing.T) {
 	require.NoError(t, err)
 	events := collect(t, stream)
 	require.Equal(t, []app.ReplyEventKind{
-		app.ReplyStarted, app.ReplyDelta, app.ReplyDone,
+		app.ReplyStarted, app.ReplyToolCall, app.ReplyToolCall, app.ReplyDelta, app.ReplyDone,
 	}, kinds(events))
 	require.Len(t, hugeTool.recordedCalls(), 1)
 	require.Equal(t, 1, model.closeCount())
@@ -371,13 +371,16 @@ func TestSendMessageContextBudgetToolLoopTransientTail(t *testing.T) {
 
 			require.Equal(t, tc.wantStreams, streamCall.Load())
 			if tc.wantErr {
-				require.Equal(t, []app.ReplyEventKind{app.ReplyStarted, app.ReplyFailed}, kinds(events))
-				require.ErrorIs(t, events[1].Err, domain.ErrContextBudgetExhausted)
-				require.ErrorContains(t, events[1].Err, "context window 1024 tokens")
+				require.Equal(t, []app.ReplyEventKind{
+					app.ReplyStarted, app.ReplyToolCall, app.ReplyToolCall, app.ReplyFailed,
+				}, kinds(events))
+				last := events[len(events)-1]
+				require.ErrorIs(t, last.Err, domain.ErrContextBudgetExhausted)
+				require.ErrorContains(t, last.Err, "context window 1024 tokens")
 				return
 			}
 			require.Equal(t, []app.ReplyEventKind{
-				app.ReplyStarted, app.ReplyDelta, app.ReplyDone,
+				app.ReplyStarted, app.ReplyToolCall, app.ReplyToolCall, app.ReplyDelta, app.ReplyDone,
 			}, kinds(events))
 
 			all := reqs.all()

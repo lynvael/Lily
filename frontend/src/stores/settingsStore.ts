@@ -4,6 +4,7 @@ import {
   type Settings,
   type UpdateDefaultModelArgs,
 } from "../lib/backend";
+import { DEFAULT_PRESERVE_THINKING } from "../lib/defaults";
 import { errorMessage } from "../lib/utils";
 
 /** All settings edits are debounced 300 ms after the last change (no Save button). */
@@ -21,6 +22,7 @@ interface PendingUpdates {
   noiseSuppression?: boolean;
   noiseSuppressionDb?: number;
   ttsPhraseLimitRunes?: number;
+  preserveThinking?: boolean;
   playbackVolume?: number;
   audioInputDevice?: string;
   audioOutputDevice?: string;
@@ -28,6 +30,12 @@ interface PendingUpdates {
 
 function hasUpdates(updates: PendingUpdates | null): updates is PendingUpdates {
   return updates !== null && Object.keys(updates).length > 0;
+}
+
+function normalizeSettings(settings: Settings): Settings {
+  return typeof settings.preserveThinking === "boolean"
+    ? settings
+    : { ...settings, preserveThinking: DEFAULT_PRESERVE_THINKING };
 }
 
 interface SettingsState {
@@ -53,6 +61,7 @@ interface SettingsState {
   updateNoiseSuppression: (enabled: boolean) => void;
   updateNoiseSuppressionDb: (db: number) => void;
   updateTTSPhraseLimitRunes: (runes: number) => void;
+  updatePreserveThinking: (enabled: boolean) => void;
   updatePlaybackVolume: (volume: number) => void;
   updateAudioInputDevice: (id: string) => void;
   updateAudioOutputDevice: (id: string) => void;
@@ -167,6 +176,10 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
         const runes = batch.ttsPhraseLimitRunes;
         await attempt(() => backend.updateTTSPhraseLimitRunes(runes));
       }
+      if (batch.preserveThinking !== undefined) {
+        const enabled = batch.preserveThinking;
+        await attempt(() => backend.updatePreserveThinking(enabled));
+      }
       if (batch.playbackVolume !== undefined) {
         const volume = batch.playbackVolume;
         await attempt(() => backend.updatePlaybackVolume(volume));
@@ -184,7 +197,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
         try {
           // Bound updates return void: re-read so normalized backend values
           // (e.g. materialized generation params) reach the UI.
-          set({ settings: await backend.getSettings() });
+          set({ settings: normalizeSettings(await backend.getSettings()) });
         } catch (error) {
           firstError ??= errorMessage(error);
         }
@@ -232,7 +245,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
       }
       set({ loading: true, error: null });
       try {
-        set({ settings: await getBackend().getSettings(), loading: false });
+        set({ settings: normalizeSettings(await getBackend().getSettings()), loading: false });
       } catch (error) {
         set({ loading: false, error: errorMessage(error) });
       }
@@ -249,6 +262,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
     updateNoiseSuppression: (enabled) => queue({ noiseSuppression: enabled }),
     updateNoiseSuppressionDb: (db) => queue({ noiseSuppressionDb: db }),
     updateTTSPhraseLimitRunes: (runes) => queue({ ttsPhraseLimitRunes: runes }),
+    updatePreserveThinking: (enabled) => queue({ preserveThinking: enabled }),
     updatePlaybackVolume: (volume) => queue({ playbackVolume: volume }),
     updateAudioInputDevice: (id) => queue({ audioInputDevice: id }),
     updateAudioOutputDevice: (id) => queue({ audioOutputDevice: id }),

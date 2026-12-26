@@ -27,7 +27,7 @@ function StreamingIndicator() {
           {[0, 1, 2].map((index) => (
             <span
               key={index}
-              className="streaming-dot size-1.5 rounded-full bg-primary"
+              className="streaming-dot size-1.5 rounded-full bg-primary motion-reduce:animate-none"
               style={{ animationDelay: `${index * 0.2}s` }}
             />
           ))}

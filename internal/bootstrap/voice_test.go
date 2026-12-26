@@ -217,6 +217,7 @@ func TestSettingsAudioProfiles(t *testing.T) {
 		false,
 		25,
 		350,
+		true,
 		"mic-1",
 		"spk-2",
 		time.Now(),

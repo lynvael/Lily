@@ -9,9 +9,12 @@ import (
 const eventBufferSize = 8 // mirrored by streamBuffer in stream_test.go
 
 // replyStream bridges the generation goroutine and the caller. While the
-// generation is active it applies backpressure (bounded queue); once the
-// stream is closed or its context is cancelled emit never blocks, so a caller
-// that stops reading cannot pin the generation or the conversation lock.
+// generation is active it applies backpressure: the queue holds at most
+// eventBufferSize events and emit blocks when it is full. Once the stream is
+// cancelled or closed emit never blocks: ordinary events are dropped when the
+// queue is full, while critical events (final tool-call snapshots and terminal
+// events) are always appended. Queued events are never evicted, so a reader
+// that saw a delta prefix never observes a gap before the terminal event.
 // Terminal events are preserved when the caller drains the stream.
 type replyStream struct {
 	ctx    context.Context
@@ -19,7 +22,6 @@ type replyStream struct {
 
 	mu       sync.Mutex
 	events   []ReplyEvent
-	closing  bool
 	finished bool
 	changed  chan struct{}
 	once     sync.Once
@@ -62,55 +64,56 @@ func (s *replyStream) Recv() (ReplyEvent, error) {
 	}
 }
 
-// Close cancels the generation; the goroutine settles the aggregate and
-// finishes the stream.
+// Close cancels the generation before releasing blocked senders, so a sender
+// that observes the closure always observes ctx.Err() as well; the generation
+// goroutine settles the aggregate and finishes the stream.
 func (s *replyStream) Close() error {
 	s.once.Do(func() {
+		s.cancel()
 		s.mu.Lock()
-		s.closing = true
 		s.wakeLocked()
 		s.mu.Unlock()
-		s.cancel()
 	})
 	return nil
 }
 
-// emit delivers an event to the consumer. While the stream is open and not
-// cancelled it blocks when the queue is full; after Close or cancellation it
-// never blocks: non-terminal events are dropped when the queue is full and a
-// terminal event replaces the oldest queued one.
+// emit delivers an ordinary event to the consumer. While the stream is open it
+// blocks when the queue is full; after cancellation it never blocks and is
+// dropped when the queue is full.
 func (s *replyStream) emit(ev ReplyEvent) {
+	s.send(ev, false)
+}
+
+// emitCritical delivers an event that must survive cancellation backpressure:
+// final tool-call snapshots and terminal events. It applies backpressure while
+// the stream is open and is always appended after cancellation, keeping its
+// order relative to queued events.
+func (s *replyStream) emitCritical(ev ReplyEvent) {
+	s.send(ev, true)
+}
+
+func (s *replyStream) send(ev ReplyEvent, critical bool) {
 	for {
 		s.mu.Lock()
 		if s.finished {
 			s.mu.Unlock()
 			return
 		}
-		if s.closing || s.ctx.Err() != nil {
-			if len(s.events) >= eventBufferSize {
-				if !isTerminalReplyEvent(ev.Kind) {
-					s.mu.Unlock()
-					return
-				}
-				s.events = s.events[1:]
+		if s.ctx.Err() == nil && len(s.events) >= eventBufferSize {
+			wait := s.changed
+			s.mu.Unlock()
+			select {
+			case <-wait:
+			case <-s.ctx.Done():
 			}
+			continue
+		}
+		if critical || len(s.events) < eventBufferSize {
 			s.events = append(s.events, ev)
 			s.wakeLocked()
-			s.mu.Unlock()
-			return
 		}
-		if len(s.events) < eventBufferSize {
-			s.events = append(s.events, ev)
-			s.wakeLocked()
-			s.mu.Unlock()
-			return
-		}
-		wait := s.changed
 		s.mu.Unlock()
-		select {
-		case <-wait:
-		case <-s.ctx.Done():
-		}
+		return
 	}
 }
 

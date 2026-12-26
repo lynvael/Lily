@@ -326,7 +326,7 @@ export function StatsPanel({
           </Select>
         </header>
 
-        <div className="flex min-w-0 flex-col gap-3 px-3.5 py-3.5">{body}</div>
+        <div className="flex min-w-0 flex-col gap-3 px-3.5 py-3.5 motion-safe:animate-panel-in">{body}</div>
       </div>
     </aside>
   );

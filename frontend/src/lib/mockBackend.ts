@@ -4,12 +4,19 @@
 // Mirrors the real bindings contract (see lib/backend.ts).
 //
 // Demo triggers in message text:
-//   "/fail ..." — the reply ends with an error (checks error UI);
-//   "/slow ..." — a slow stream (checks the indicator and cancellation);
+//   "/fail ..." — streams reasoning and a failed tool call, then ends with an
+//                 error (checks error UI and a failed card that stays open);
+//   "/slow ..." — a slow stream with reasoning and a running tool call (checks
+//                 the indicator, the running card and cancellation: cancelling
+//                 marks the call cancelled and keeps the reasoning);
 //   "/new [title]" — creates a conversation and emits conversation.created
 //                    (the origin reply keeps streaming in its conversation);
 //   "/tags ..." — streams a reply with TTS sound tags (including a tag split
-//                 across deltas and bracket text that must stay visible).
+//                 across deltas and bracket text that must stay visible);
+//   "/think ..." — streams reasoning deltas, then an answer (no tool calls);
+//   "/tool [title]" — streams reasoning, then a create_conversation tool call
+//                     running → completed with arguments/result JSON/duration,
+//                     then the answer.
 //
 // Voice is simulated while the microphone is on: a timer-driven loop walks
 // listening → capturing → transcribing → thinking → speaking → listening and
@@ -41,6 +48,7 @@ import type {
   Message,
   MessageKindUsage,
   MessageStats,
+  MessageToolCall,
   ModelRef,
   OverallUsage,
   ParamSpec,
@@ -65,6 +73,7 @@ import {
   DEFAULT_MAX_TOKENS,
   DEFAULT_NOISE_SUPPRESSION,
   DEFAULT_NOISE_SUPPRESSION_DB,
+  DEFAULT_PRESERVE_THINKING,
   DEFAULT_TTS_PHRASE_LIMIT_RUNES,
   MAX_ARBITER_PROMPT_LENGTH,
   MAX_TTS_PHRASE_LIMIT_RUNES,
@@ -865,6 +874,7 @@ const DEFAULT_SETTINGS: Settings = {
   noiseSuppression: DEFAULT_NOISE_SUPPRESSION,
   noiseSuppressionDb: DEFAULT_NOISE_SUPPRESSION_DB,
   ttsPhraseLimitRunes: DEFAULT_TTS_PHRASE_LIMIT_RUNES,
+  preserveThinking: DEFAULT_PRESERVE_THINKING,
   audioInputDevice: "",
   audioOutputDevice: "",
 };
@@ -1261,6 +1271,8 @@ function validateParamsAgainstSpecs(specs: ParamSpec[], raw: Record<string, unkn
 interface Generation {
   cancelled: boolean;
   timer: ReturnType<typeof setTimeout> | null;
+  runningToolCall: MessageToolCall | null;
+  toolStartedAt: number;
 }
 
 function delay(ms: number): Promise<void> {
@@ -1570,17 +1582,20 @@ class MockBackend implements Backend {
     const assistantMessageId = this.nextId("msg");
     const interruptMessageId = this.nextId("msg");
     const interruptedAssistantId = this.nextId("msg");
+    const artifactsAssistantId = this.nextId("msg");
     const conversation: Conversation = {
       id: conversationId,
       title: "First conversation",
       createdAt: at(0),
-      updatedAt: at(17200),
+      updatedAt: at(17900),
       context: null,
       messages: [
         {
           id: userMessageId,
           role: "user",
           content: "Hi, Lily!",
+          reasoning: "",
+          toolCalls: [],
           status: "completed",
           createdAt: at(0),
           updatedAt: at(0),
@@ -1591,6 +1606,8 @@ class MockBackend implements Backend {
           role: "assistant",
           content:
             "Hello! I'm Lily. This is a demo conversation on the mock backend — you can send messages, create and delete conversations and try cancelling a reply.",
+          reasoning: "",
+          toolCalls: [],
           status: "completed",
           createdAt: at(800),
           updatedAt: at(1200),
@@ -1600,6 +1617,8 @@ class MockBackend implements Backend {
           id: interruptMessageId,
           role: "user",
           content: "Wait, tell me more!",
+          reasoning: "",
+          toolCalls: [],
           status: "completed",
           createdAt: at(15000),
           updatedAt: at(15000),
@@ -1609,9 +1628,58 @@ class MockBackend implements Backend {
           id: interruptedAssistantId,
           role: "assistant",
           content: "The mock backend can do text and voice —",
+          reasoning: "",
+          toolCalls: [],
           status: "cancelled",
           createdAt: at(15600),
           updatedAt: at(17200),
+          stats: null,
+        },
+        {
+          id: artifactsAssistantId,
+          role: "assistant",
+          content: "I checked the workspace and created a notes conversation for you.",
+          reasoning:
+            "The user asked me to set up a notes conversation. I'll call create_conversation first, then check the result. One follow-up call fails, and a long listing is truncated, so the cards show every tool-call state.",
+          toolCalls: [
+            {
+              id: "tool_seed_1",
+              name: "create_conversation",
+              arguments: '{"title":"Evening notes"}',
+              result: '{"conversationId":"conv_notes","title":"Evening notes"}',
+              status: "completed",
+              durationMs: 42,
+            },
+            {
+              id: "tool_seed_2",
+              name: "create_conversation",
+              arguments: '{"title":""}',
+              result: '{"error":"conversation title is required"}',
+              status: "failed",
+              isError: true,
+              durationMs: 118,
+            },
+            {
+              id: "tool_seed_3",
+              name: "list_conversations",
+              arguments: "{}",
+              result:
+                '{"conversations":[{"id":"conv_notes","title":"Evening notes"},{"id":"conv_archive","title":"Archive"}]}',
+              status: "completed",
+              durationMs: 27,
+              truncated: true,
+            },
+            {
+              id: "tool_seed_4",
+              name: "search_history",
+              arguments: '{"query":"notes"}',
+              status: "running",
+              durationMs: 0,
+            },
+          ],
+          status: "completed",
+          createdAt: at(17600),
+          updatedAt: at(17900),
           stats: null,
         },
       ],
@@ -1941,6 +2009,8 @@ class MockBackend implements Backend {
       id: this.nextId("msg"),
       role: "user",
       content: text,
+      reasoning: "",
+      toolCalls: [],
       status: "completed",
       createdAt: timestamp,
       updatedAt: timestamp,
@@ -1950,6 +2020,8 @@ class MockBackend implements Backend {
       id: this.nextId("msg"),
       role: "assistant",
       content: "",
+      reasoning: "",
+      toolCalls: [],
       status: "pending",
       createdAt: timestamp,
       updatedAt: timestamp,
@@ -2104,6 +2176,14 @@ class MockBackend implements Backend {
       );
     }
     this.settings = { ...this.settings, ttsPhraseLimitRunes: runes };
+  }
+
+  async updatePreserveThinking(enabled: boolean): Promise<void> {
+    await delay(LATENCY_MS);
+    if (typeof enabled !== "boolean") {
+      throw new Error("preserveThinking must be a boolean");
+    }
+    this.settings = { ...this.settings, preserveThinking: enabled };
   }
 
   async selectAudioInputDevice(id: string): Promise<void> {
@@ -2622,6 +2702,8 @@ class MockBackend implements Backend {
       id: this.nextId("msg"),
       role: "user",
       content: text,
+      reasoning: "",
+      toolCalls: [],
       status: "completed",
       createdAt: timestamp,
       updatedAt: timestamp,
@@ -2631,6 +2713,8 @@ class MockBackend implements Backend {
       id: this.nextId("msg"),
       role: "assistant",
       content: "",
+      reasoning: "",
+      toolCalls: [],
       status: "pending",
       createdAt: timestamp,
       updatedAt: timestamp,
@@ -2679,6 +2763,25 @@ class MockBackend implements Backend {
         (message.status === "pending" || message.status === "streaming"),
     );
     if (conversation && pending) {
+      if (generation.runningToolCall) {
+        const cancelledCall: MessageToolCall = {
+          ...generation.runningToolCall,
+          status: "cancelled",
+          durationMs: Math.max(0, Date.now() - generation.toolStartedAt),
+        };
+        const index = pending.toolCalls.findIndex((call) => call.id === cancelledCall.id);
+        if (index >= 0) {
+          pending.toolCalls[index] = cancelledCall;
+        } else {
+          pending.toolCalls.push(cancelledCall);
+        }
+        this.emit({
+          kind: "tool",
+          conversationId: conversationID,
+          messageId: pending.id,
+          call: structuredClone(cancelledCall),
+        });
+      }
       const stats = mockCancelledStats();
       this.recordReplyUsage(conversationID, stats, "cancelled", pending.id);
       pending.status = "cancelled";
@@ -3007,21 +3110,33 @@ class MockBackend implements Backend {
 
   private startStreaming(conversation: Conversation, messageID: string, userText: string): void {
     const trimmed = userText.trim();
-    const fails = trimmed.startsWith("/fail");
-    const slow = trimmed.startsWith("/slow");
-    const createsConversation = trimmed.startsWith("/new");
-    const tagsDemo = trimmed.startsWith("/tags");
-    const body = trimmed.replace(/^\/(fail|slow|new|tags)\s*/, "");
+    const command = trimmed.match(/^\/(fail|slow|new|tags|think|tool)\b/)?.[1] ?? "";
+    const fails = command === "fail";
+    const slow = command === "slow";
+    const createsConversation = command === "new";
+    const tagsDemo = command === "tags";
+    const thinkDemo = command === "think";
+    const toolDemo = command === "tool";
+    const body = trimmed.replace(/^\/(fail|slow|new|tags|think|tool)\s*/, "");
+    const toolTitle = body || "New conversation";
+    const canned = CANNED_REPLIES[this.seq % CANNED_REPLIES.length];
 
     const reply = fails
       ? ""
       : tagsDemo
         ? TAGS_DEMO_REPLY
         : createsConversation
-          ? `Started a new conversation: "${body || "New conversation"}".\n\n${CANNED_REPLIES[this.seq % CANNED_REPLIES.length]}`
-          : `You wrote: "${body || "…"}".\n\n${CANNED_REPLIES[this.seq % CANNED_REPLIES.length]}`;
+          ? `Started a new conversation: "${toolTitle}".\n\n${canned}`
+          : toolDemo
+            ? `Created a new conversation: "${toolTitle}".\n\n${canned}`
+            : `You wrote: "${body || "…"}".\n\n${canned}`;
 
-    const generation: Generation = { cancelled: false, timer: null };
+    const generation: Generation = {
+      cancelled: false,
+      timer: null,
+      runningToolCall: null,
+      toolStartedAt: 0,
+    };
     this.generations.set(conversation.id, generation);
 
     const assistant = conversation.messages.find((message) => message.id === messageID);
@@ -3030,75 +3145,212 @@ class MockBackend implements Backend {
       return;
     }
 
-    const chunks = reply.match(/[\s\S]{1,7}/g) ?? [];
-    let index = 0;
     const statsForReply = (): MessageStats =>
       fails
         ? mockFailStats()
         : tagsDemo
           ? mockTagsStats()
-          : slow || createsConversation
+          : slow || createsConversation || toolDemo
             ? mockToolStats()
             : mockNormalStats();
 
-    const tick = (): void => {
-      if (generation.cancelled) {
-        return;
-      }
-      if (fails && index === 0) {
-        generation.timer = setTimeout(() => {
-          this.generations.delete(conversation.id);
-          const stats = statsForReply();
-          this.recordReplyUsage(conversation.id, stats, "failed", messageID);
-          assistant.status = "failed";
-          assistant.stats = stats;
-          assistant.updatedAt = now();
-          conversation.updatedAt = now();
-          this.emit({
-            kind: "failed",
-            conversationId: conversation.id,
-            messageId: messageID,
-            error: "Provider unavailable (demo error from the /fail trigger)",
-            stats: structuredClone(stats),
-          });
-        }, 400);
-        return;
-      }
-      if (index >= chunks.length) {
-        generation.timer = setTimeout(() => {
-          this.generations.delete(conversation.id);
-          const stats = statsForReply();
-          this.recordReplyUsage(conversation.id, stats, "ok", messageID);
-          assistant.status = "completed";
-          assistant.stats = stats;
-          assistant.updatedAt = now();
-          conversation.updatedAt = now();
-          this.emit({
-            kind: "done",
-            conversationId: conversation.id,
-            messageId: messageID,
-            text: reply,
-            stats: structuredClone(stats),
-          });
-        }, 120);
-        return;
-      }
+    const reasoningChunks = thinkDemo
+      ? [
+          "The user wants to see live reasoning. ",
+          "I'll read the request, ",
+          "weigh two possible answers and pick the clearer one. ",
+          "The reply itself can stay short.",
+        ]
+      : toolDemo
+        ? [
+            "The user asked for a tool-call demo. ",
+            "I'll create a conversation titled ",
+            `"${toolTitle}" `,
+            "with create_conversation, then answer.",
+          ]
+        : slow
+          ? [
+              "This is a slow demo reply. ",
+              "I'll start a tool call, then stream the answer gradually so cancellation can be tested.",
+            ]
+          : fails
+            ? [
+                "I'll call a tool before answering. ",
+                "If the tool fails, I'll report the error.",
+              ]
+            : [];
 
-      const delta = chunks[index];
-      index += 1;
+    const appendReasoning = (delta: string): void => {
+      assistant.reasoning += delta;
       assistant.status = "streaming";
-      assistant.content += delta;
       assistant.updatedAt = now();
       this.emit({
-        kind: "delta",
+        kind: "reasoning",
         conversationId: conversation.id,
         messageId: messageID,
         delta,
       });
-      generation.timer = setTimeout(tick, slow ? 220 : 65);
     };
 
-    generation.timer = setTimeout(tick, slow ? 600 : 250);
+    const upsertToolCall = (call: MessageToolCall): void => {
+      const index = assistant.toolCalls.findIndex((item) => item.id === call.id);
+      if (index >= 0) {
+        assistant.toolCalls[index] = call;
+      } else {
+        assistant.toolCalls.push(call);
+      }
+      assistant.status = "streaming";
+      assistant.updatedAt = now();
+      this.emit({
+        kind: "tool",
+        conversationId: conversation.id,
+        messageId: messageID,
+        call: structuredClone(call),
+      });
+    };
+
+    const script: Array<{ delay: number; run: () => void }> = [];
+    const push = (delay: number, run: () => void): void => {
+      script.push({ delay, run });
+    };
+
+    reasoningChunks.forEach((chunk, chunkIndex) => {
+      push(chunkIndex === 0 ? (slow ? 400 : 220) : 140, () => appendReasoning(chunk));
+    });
+
+    const usesTool = fails || slow || toolDemo;
+    const toolCallId = this.nextId("tool");
+    const toolArgs = JSON.stringify({ title: fails ? "Broken experiment" : toolTitle });
+    let runningTool: MessageToolCall | null = null;
+    if (usesTool) {
+      push(0, () => {
+        const call: MessageToolCall = {
+          id: toolCallId,
+          name: "create_conversation",
+          arguments: toolArgs,
+          status: "running",
+          durationMs: 0,
+        };
+        runningTool = call;
+        generation.runningToolCall = call;
+        generation.toolStartedAt = Date.now();
+        upsertToolCall(call);
+      });
+    }
+
+    const completeToolCall = (): void => {
+      const base = runningTool;
+      if (!base) {
+        return;
+      }
+      const created: Conversation = {
+        id: this.nextId("conv"),
+        title: toolTitle,
+        createdAt: now(),
+        updatedAt: now(),
+        messages: [],
+        context: null,
+      };
+      this.conversations.set(created.id, created);
+      if (toolDemo) {
+        this.emitConversationCreated({ conversationId: created.id, title: created.title });
+      }
+      const completed: MessageToolCall = {
+        ...base,
+        status: "completed",
+        result: JSON.stringify({ conversationId: created.id, title: created.title }),
+        durationMs: Math.max(0, Date.now() - generation.toolStartedAt),
+      };
+      generation.runningToolCall = null;
+      upsertToolCall(completed);
+    };
+
+    if (fails) {
+      push(400, () => {
+        const base = runningTool;
+        if (base) {
+          const failedCall: MessageToolCall = {
+            ...base,
+            status: "failed",
+            isError: true,
+            result: JSON.stringify({ error: "conversation title is required" }),
+            durationMs: Math.max(0, Date.now() - generation.toolStartedAt),
+          };
+          generation.runningToolCall = null;
+          upsertToolCall(failedCall);
+        }
+        this.generations.delete(conversation.id);
+        const stats = statsForReply();
+        this.recordReplyUsage(conversation.id, stats, "failed", messageID);
+        assistant.status = "failed";
+        assistant.stats = stats;
+        assistant.updatedAt = now();
+        conversation.updatedAt = now();
+        this.emit({
+          kind: "failed",
+          conversationId: conversation.id,
+          messageId: messageID,
+          error: "Provider unavailable (demo error from the /fail trigger)",
+          stats: structuredClone(stats),
+        });
+      });
+    } else {
+      if (toolDemo) {
+        push(650, completeToolCall);
+      }
+      const chunks = reply.match(/[\s\S]{1,7}/g) ?? [];
+      chunks.forEach((chunk, chunkIndex) => {
+        push(chunkIndex === 0 ? (slow ? 250 : 65) : slow ? 220 : 65, () => {
+          assistant.status = "streaming";
+          assistant.content += chunk;
+          assistant.updatedAt = now();
+          this.emit({
+            kind: "delta",
+            conversationId: conversation.id,
+            messageId: messageID,
+            delta: chunk,
+          });
+        });
+      });
+      if (slow) {
+        push(60, completeToolCall);
+      }
+      push(120, () => {
+        this.generations.delete(conversation.id);
+        const stats = statsForReply();
+        this.recordReplyUsage(conversation.id, stats, "ok", messageID);
+        assistant.status = "completed";
+        assistant.stats = stats;
+        assistant.updatedAt = now();
+        conversation.updatedAt = now();
+        this.emit({
+          kind: "done",
+          conversationId: conversation.id,
+          messageId: messageID,
+          text: reply,
+          stats: structuredClone(stats),
+        });
+      });
+    }
+
+    const runAt = (index: number): void => {
+      if (generation.cancelled || index >= script.length) {
+        return;
+      }
+      const step = script[index];
+      generation.timer = setTimeout(() => {
+        generation.timer = null;
+        if (generation.cancelled) {
+          return;
+        }
+        step.run();
+        if (generation.cancelled) {
+          return;
+        }
+        runAt(index + 1);
+      }, step.delay);
+    };
+    runAt(0);
   }
 }
 

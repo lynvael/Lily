@@ -1,6 +1,7 @@
 // Package ports declares the conversation context's outbound contracts:
-// the LLM chat port, the profile provider and the conversation repository.
-// Adapters implement these interfaces; the context never imports adapters.
+// the LLM chat port, the profile and preference providers and the conversation
+// repository. Adapters implement these interfaces; the context never imports
+// adapters.
 package ports
 
 import (
@@ -20,6 +21,9 @@ type ChatMessage struct {
 	ToolCallID string     // tool result messages (RoleTool): ID of the call being answered
 	Name       string     // optional tool-name metadata; not serialized in provider requests
 	ToolCalls  []ToolCall // assistant message that requested tool calls
+	// ReasoningContent is assistant only; replayed to the provider as
+	// reasoning_content when history replay is enabled.
+	ReasoningContent string
 }
 
 // ToolDefinition describes an app tool offered to the model.
@@ -73,13 +77,16 @@ type TokenUsage struct {
 	ReasoningTokens    int // subset of completion; 0 = not reported
 }
 
-// ChatChunk is one streamed chunk. TextDelta and ToolCalls may be empty;
-// FinishReason is filled only in the terminating chunk.
+// ChatChunk is one streamed chunk. TextDelta, ReasoningDelta and ToolCalls may
+// be empty; FinishReason is filled only in the terminating chunk.
 type ChatChunk struct {
 	TextDelta    string
 	ToolCalls    []ToolCallDelta
 	FinishReason FinishReason
 	Usage        *TokenUsage
+	// ReasoningDelta carries a reasoning_content/reasoning fragment when the
+	// provider sends one.
+	ReasoningDelta string
 }
 
 // ChatStream delivers chunks as they arrive. Recv returns io.EOF on normal
@@ -139,6 +146,13 @@ type ChatModelFactory interface {
 // ProfileProvider supplies the active model profile for a new turn.
 type ProfileProvider interface {
 	ActiveModelProfile(ctx context.Context) (domain.ModelProfile, error)
+}
+
+// ReplyPreferences exposes settings that shape how a reply is built without
+// importing settings. A nil or missing implementation defaults PreserveThinking
+// to true.
+type ReplyPreferences interface {
+	PreserveThinking(ctx context.Context) (bool, error)
 }
 
 // ConversationSummary is a list projection of a conversation.

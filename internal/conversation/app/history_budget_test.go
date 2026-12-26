@@ -70,6 +70,40 @@ func TestEstimateTokens(t *testing.T) {
 	}
 }
 
+func TestMessageTokensCountReasoning(t *testing.T) {
+	tests := []struct {
+		name string
+		msg  ports.ChatMessage
+		want int
+	}{
+		{
+			name: "text only",
+			msg:  budgetAssistant("abcd"),
+			want: 2 + messageOverheadTokens,
+		},
+		{
+			name: "reasoning only",
+			msg:  ports.ChatMessage{Role: domain.RoleAssistant, ReasoningContent: "abcd"},
+			want: 2 + messageOverheadTokens,
+		},
+		{
+			name: "text and reasoning add up",
+			msg:  ports.ChatMessage{Role: domain.RoleAssistant, Content: "abcd", ReasoningContent: "efgh"},
+			want: 4 + messageOverheadTokens,
+		},
+		{
+			name: "empty message",
+			msg:  budgetAssistant(""),
+			want: messageOverheadTokens,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, messageTokens(tc.msg))
+		})
+	}
+}
+
 func TestOutputReserve(t *testing.T) {
 	tests := []struct {
 		name      string

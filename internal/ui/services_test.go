@@ -359,6 +359,165 @@ func TestChatServiceSendMessageFailed(t *testing.T) {
 	require.Equal(t, "provider down", failed.Error)
 }
 
+func TestChatServiceSendMessageReasoningAndToolEvents(t *testing.T) {
+	msgID, err := domain.NewMessageID()
+	require.NoError(t, err)
+
+	stream := &scriptedReplyStream{events: []conversationapp.ReplyEvent{
+		{Kind: conversationapp.ReplyStarted, MessageID: msgID},
+		{Kind: conversationapp.ReplyReasoning, MessageID: msgID, Reasoning: "think"},
+		{
+			Kind:      conversationapp.ReplyToolCall,
+			MessageID: msgID,
+			ToolCall: &domain.ToolCallRecord{
+				ID:        "call_1",
+				Name:      "custom",
+				Arguments: `{"v":1}`,
+				Result:    `{"ok":true}`,
+				Status:    domain.ToolCallCompleted,
+				Duration:  1500 * time.Millisecond,
+			},
+		},
+		{Kind: conversationapp.ReplyDone, MessageID: msgID, Text: "Hi"},
+	}}
+	backend := &fakeChatBackend{conversations: map[domain.ConversationID]domain.Conversation{}, stream: stream}
+	emitter := &fakeEmitter{}
+	svc := ui.NewChatService(backend, emitter)
+
+	convID, err := domain.NewConversationID()
+	require.NoError(t, err)
+	_, err = svc.SendMessage(string(convID), "hello")
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool { return len(emitter.snapshot()) == 3 }, time.Second, 10*time.Millisecond)
+	events := emitter.snapshot()
+
+	require.Equal(t, ui.EventReplyReasoning, events[0].Name)
+	reasoning, ok := events[0].Data.(ui.ReplyReasoningPayload)
+	require.True(t, ok)
+	require.Equal(t, string(convID), reasoning.ConversationID)
+	require.Equal(t, string(msgID), reasoning.MessageID)
+	require.Equal(t, "think", reasoning.Delta)
+
+	require.Equal(t, ui.EventReplyTool, events[1].Name)
+	toolCall, ok := events[1].Data.(ui.ReplyToolCallPayload)
+	require.True(t, ok)
+	require.Equal(t, string(convID), toolCall.ConversationID)
+	require.Equal(t, string(msgID), toolCall.MessageID)
+	require.Equal(t, ui.MessageToolCall{
+		ID:         "call_1",
+		Name:       "custom",
+		Arguments:  `{"v":1}`,
+		Result:     `{"ok":true}`,
+		Status:     "completed",
+		DurationMs: 1500,
+	}, toolCall.Call)
+
+	payload, err := json.Marshal(toolCall)
+	require.NoError(t, err)
+	require.JSONEq(t, `{
+		"conversationId":"`+string(convID)+`",
+		"messageId":"`+string(msgID)+`",
+		"call":{
+			"id":"call_1",
+			"name":"custom",
+			"arguments":"{\"v\":1}",
+			"result":"{\"ok\":true}",
+			"status":"completed",
+			"durationMs":1500
+		}
+	}`, string(payload))
+
+	require.Equal(t, ui.EventReplyDone, events[2].Name)
+}
+
+func TestChatServiceGetConversationArtifacts(t *testing.T) {
+	convID, err := domain.NewConversationID()
+	require.NoError(t, err)
+	userID, err := domain.NewMessageID()
+	require.NoError(t, err)
+	assistantID, err := domain.NewMessageID()
+	require.NoError(t, err)
+
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	user, err := domain.RestoreMessage(
+		userID, domain.RoleUser, "hi", domain.MessageCompleted,
+		now, now, domain.RestoredArtifacts{}, nil,
+	)
+	require.NoError(t, err)
+	assistant, err := domain.RestoreMessage(
+		assistantID, domain.RoleAssistant, "hello", domain.MessageCompleted,
+		now, now, domain.RestoredArtifacts{
+			Reasoning: "plan",
+			ToolCalls: []domain.ToolCallRecord{{
+				ID:        "call_1",
+				Name:      "custom",
+				Arguments: `{"v":1}`,
+				Result:    `{"ok":true}`,
+				Status:    domain.ToolCallCompleted,
+				Duration:  1200 * time.Millisecond,
+				Truncated: true,
+			}},
+		}, nil,
+	)
+	require.NoError(t, err)
+	conv, err := domain.RestoreConversation(convID, "Chat", now, now, []domain.Message{user, assistant})
+	require.NoError(t, err)
+
+	backend := &fakeChatBackend{
+		conversations: map[domain.ConversationID]domain.Conversation{convID: *conv},
+	}
+	svc := ui.NewChatService(backend, &fakeEmitter{})
+
+	got, err := svc.GetConversation(string(convID))
+	require.NoError(t, err)
+	require.Len(t, got.Messages, 2)
+
+	userDTO := got.Messages[0]
+	require.Empty(t, userDTO.Reasoning)
+	require.NotNil(t, userDTO.ToolCalls)
+	require.Empty(t, userDTO.ToolCalls)
+
+	assistantDTO := got.Messages[1]
+	require.Equal(t, "plan", assistantDTO.Reasoning)
+	require.Equal(t, []ui.MessageToolCall{{
+		ID:         "call_1",
+		Name:       "custom",
+		Arguments:  `{"v":1}`,
+		Result:     `{"ok":true}`,
+		Status:     "completed",
+		DurationMs: 1200,
+		Truncated:  true,
+	}}, assistantDTO.ToolCalls)
+
+	userPayload, err := json.Marshal(userDTO)
+	require.NoError(t, err)
+	require.NotContains(t, string(userPayload), `"reasoning"`)
+	require.Contains(t, string(userPayload), `"toolCalls":[]`)
+
+	assistantPayload, err := json.Marshal(assistantDTO)
+	require.NoError(t, err)
+	require.JSONEq(t, `{
+		"id":"`+string(assistantID)+`",
+		"role":"assistant",
+		"content":"hello",
+		"reasoning":"plan",
+		"toolCalls":[{
+			"id":"call_1",
+			"name":"custom",
+			"arguments":"{\"v\":1}",
+			"result":"{\"ok\":true}",
+			"status":"completed",
+			"durationMs":1200,
+			"truncated":true
+		}],
+		"status":"completed",
+		"createdAt":"`+now.Format(time.RFC3339)+`",
+		"updatedAt":"`+now.Format(time.RFC3339)+`",
+		"stats":null
+	}`, string(assistantPayload))
+}
+
 func TestChatServiceSendMessageInvalidID(t *testing.T) {
 	backend := &fakeChatBackend{conversations: map[domain.ConversationID]domain.Conversation{}}
 	svc := ui.NewChatService(backend, &fakeEmitter{})
@@ -434,6 +593,7 @@ type fakeSettingsBackend struct {
 	noiseSuppressions   []bool
 	noiseSuppressionDbs []int
 	ttsPhraseLimits     []int
+	preserveThinkings   []bool
 	audioInputs         []string
 	audioOutputs        []string
 	err                 error
@@ -543,6 +703,14 @@ func (f *fakeSettingsBackend) UpdateTTSPhraseLimitRunes(_ context.Context, runes
 	return nil
 }
 
+func (f *fakeSettingsBackend) UpdatePreserveThinking(_ context.Context, enabled bool) error {
+	if f.updateErr != nil {
+		return f.updateErr
+	}
+	f.preserveThinkings = append(f.preserveThinkings, enabled)
+	return nil
+}
+
 func (f *fakeSettingsBackend) UpdateAudioInputDevice(_ context.Context, id string) error {
 	if f.updateErr != nil {
 		return f.updateErr
@@ -578,6 +746,7 @@ func TestSettingsServiceGetSettings(t *testing.T) {
 		false,
 		25,
 		300,
+		false,
 		"mic-1",
 		"spk-2",
 		now,
@@ -608,6 +777,7 @@ func TestSettingsServiceGetSettings(t *testing.T) {
 	require.False(t, settings.NoiseSuppression)
 	require.Equal(t, 25, settings.NoiseSuppressionDb)
 	require.Equal(t, 300, settings.TTSPhraseLimitRunes)
+	require.False(t, settings.PreserveThinking)
 	require.Equal(t, "mic-1", settings.AudioInputDevice)
 	require.Equal(t, "spk-2", settings.AudioOutputDevice)
 
@@ -628,6 +798,7 @@ func TestSettingsServiceGetSettings(t *testing.T) {
 		"noiseSuppression":false,
 		"noiseSuppressionDb":25,
 		"ttsPhraseLimitRunes":300,
+		"preserveThinking":false,
 		"audioInputDevice":"mic-1",
 		"audioOutputDevice":"spk-2"
 	}`, string(payload))
@@ -646,6 +817,7 @@ func TestSettingsServiceGetSettingsDefaults(t *testing.T) {
 	require.True(t, settings.NoiseSuppression)
 	require.Equal(t, 15, settings.NoiseSuppressionDb)
 	require.Equal(t, 120, settings.TTSPhraseLimitRunes)
+	require.True(t, settings.PreserveThinking)
 	require.Empty(t, settings.AudioInputDevice)
 	require.Empty(t, settings.AudioOutputDevice)
 	require.Empty(t, settings.ArbiterProfileID)
@@ -674,6 +846,7 @@ func TestSettingsServiceGetSettingsDefaults(t *testing.T) {
 		"noiseSuppression":true,
 		"noiseSuppressionDb":15,
 		"ttsPhraseLimitRunes":120,
+		"preserveThinking":true,
 		"audioInputDevice":"",
 		"audioOutputDevice":""
 	}`, string(payload))
@@ -740,6 +913,13 @@ func TestSettingsServiceUpdateVoiceSettings(t *testing.T) {
 			},
 		},
 		{
+			name: "preserve thinking",
+			call: func(svc *ui.SettingsService) error { return svc.UpdatePreserveThinking(false) },
+			check: func(t *testing.T, backend *fakeSettingsBackend) {
+				require.Equal(t, []bool{false}, backend.preserveThinkings)
+			},
+		},
+		{
 			name: "audio input device",
 			call: func(svc *ui.SettingsService) error { return svc.SelectAudioInputDevice("mic-1") },
 			check: func(t *testing.T, backend *fakeSettingsBackend) {
@@ -788,6 +968,12 @@ func TestSettingsServiceUpdateVoiceSettings(t *testing.T) {
 			updateErr: boom,
 			call:      func(svc *ui.SettingsService) error { return svc.UpdateTTSPhraseLimitRunes(40) },
 			wantErr:   "ui: update tts phrase limit runes: save failed",
+		},
+		{
+			name:      "preserve thinking error",
+			updateErr: boom,
+			call:      func(svc *ui.SettingsService) error { return svc.UpdatePreserveThinking(false) },
+			wantErr:   "ui: update preserve thinking: save failed",
 		},
 		{
 			name:      "audio input device error",

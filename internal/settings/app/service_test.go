@@ -22,12 +22,14 @@ import (
 )
 
 type fakeStore struct {
-	mu       sync.Mutex
-	settings settingsdomain.Settings
-	loaded   int
-	saved    int
-	loadErr  error
-	saveErr  error
+	mu          sync.Mutex
+	settings    settingsdomain.Settings
+	loaded      int
+	saved       int
+	loadErr     error
+	saveErr     error
+	saveStarted chan struct{}
+	saveRelease chan struct{}
 }
 
 func (f *fakeStore) Load(_ context.Context) (settingsdomain.Settings, error) {
@@ -41,6 +43,13 @@ func (f *fakeStore) Load(_ context.Context) (settingsdomain.Settings, error) {
 }
 
 func (f *fakeStore) Save(_ context.Context, s settingsdomain.Settings) error {
+	if f.saveStarted != nil {
+		select {
+		case f.saveStarted <- struct{}{}:
+		default:
+		}
+		<-f.saveRelease
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.saved++
@@ -316,6 +325,49 @@ func storedSettings(t *testing.T, mutate func(s *settingsdomain.Settings)) setti
 		mutate(&s)
 	}
 	return s
+}
+
+func TestServicePreserveThinkingSnapshotReadsWhileSaveBlocked(t *testing.T) {
+	ts := newTestService(t)
+	require.NoError(t, ts.svc.Load(context.Background()))
+	initial, ok := ts.svc.PreserveThinkingSnapshot()
+	require.True(t, ok)
+	require.True(t, initial)
+
+	ts.store.saveStarted = make(chan struct{}, 1)
+	ts.store.saveRelease = make(chan struct{})
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- ts.svc.UpdatePreserveThinking(context.Background(), false)
+	}()
+	select {
+	case <-ts.store.saveStarted:
+	case <-time.After(time.Second):
+		t.Fatal("update did not reach the store save")
+	}
+
+	type snapshotResult struct {
+		preserve bool
+		ok       bool
+	}
+	read := make(chan snapshotResult, 1)
+	go func() {
+		preserve, snapshotOK := ts.svc.PreserveThinkingSnapshot()
+		read <- snapshotResult{preserve: preserve, ok: snapshotOK}
+	}()
+	select {
+	case res := <-read:
+		require.True(t, res.ok)
+		require.True(t, res.preserve)
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("snapshot read stalled behind a blocked save")
+	}
+
+	close(ts.store.saveRelease)
+	require.NoError(t, <-errCh)
+	updated, ok := ts.svc.PreserveThinkingSnapshot()
+	require.True(t, ok)
+	require.False(t, updated)
 }
 
 func TestServiceGetLoadsOnce(t *testing.T) {
@@ -1018,6 +1070,15 @@ func TestServiceUpdateVoiceSettings(t *testing.T) {
 			},
 		},
 		{
+			name: "preserve thinking",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdatePreserveThinking(ctx, false)
+			},
+			check: func(t *testing.T, got settingsdomain.Settings) {
+				require.False(t, got.PreserveThinking())
+			},
+		},
+		{
 			name: "audio input device",
 			apply: func(s *settingsapp.Service, ctx context.Context) error {
 				return s.UpdateAudioInputDevice(ctx, "  mic-1  ")
@@ -1147,6 +1208,7 @@ func TestServiceUpdateVoiceSettingsValidation(t *testing.T) {
 			require.True(t, got.NoiseSuppression())
 			require.Equal(t, 15, got.NoiseSuppressionDb())
 			require.Equal(t, 120, got.TTSPhraseLimitRunes())
+			require.True(t, got.PreserveThinking())
 			require.Empty(t, got.AudioInputDevice())
 			require.Empty(t, got.AudioOutputDevice())
 		})
@@ -1192,6 +1254,12 @@ func TestServiceUpdateVoiceSettingsSaveError(t *testing.T) {
 			name: "tts phrase limit runes",
 			apply: func(s *settingsapp.Service, ctx context.Context) error {
 				return s.UpdateTTSPhraseLimitRunes(ctx, 40)
+			},
+		},
+		{
+			name: "preserve thinking",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdatePreserveThinking(ctx, false)
 			},
 		},
 		{
@@ -1282,6 +1350,12 @@ func TestServiceSaveErrorPreservesState(t *testing.T) {
 			},
 		},
 		{
+			name: "update preserve thinking",
+			apply: func(svc *settingsapp.Service) error {
+				return svc.UpdatePreserveThinking(context.Background(), false)
+			},
+		},
+		{
 			name: "update audio input device",
 			apply: func(svc *settingsapp.Service) error {
 				return svc.UpdateAudioInputDevice(context.Background(), "mic-1")
@@ -1317,6 +1391,7 @@ func TestServiceSaveErrorPreservesState(t *testing.T) {
 			require.Equal(t, base.NoiseSuppression(), got.NoiseSuppression())
 			require.Equal(t, base.NoiseSuppressionDb(), got.NoiseSuppressionDb())
 			require.Equal(t, base.TTSPhraseLimitRunes(), got.TTSPhraseLimitRunes())
+			require.Equal(t, base.PreserveThinking(), got.PreserveThinking())
 			require.Equal(t, base.AudioInputDevice(), got.AudioInputDevice())
 			require.Equal(t, base.AudioOutputDevice(), got.AudioOutputDevice())
 			require.True(t, got.UpdatedAt().Equal(now))
@@ -1911,4 +1986,18 @@ func TestServiceLoadCleanupPreservesTTSPhraseLimitRunes(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, got.STTProfile())
 	require.Equal(t, 40, got.TTSPhraseLimitRunes())
+}
+
+func TestServiceLoadCleanupPreservesPreserveThinking(t *testing.T) {
+	ts := newTestService(t)
+	stored := settingsdomain.NewSettings(time.Now())
+	require.NoError(t, stored.SelectSTTProfile("gone", time.Now()))
+	require.NoError(t, stored.UpdatePreserveThinking(false, time.Now()))
+	ts.store.setSettings(stored)
+
+	require.NoError(t, ts.svc.Load(context.Background()))
+	got, err := ts.svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Empty(t, got.STTProfile())
+	require.False(t, got.PreserveThinking())
 }

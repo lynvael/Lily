@@ -8,6 +8,8 @@ import "time"
 // Wails event names for reply streaming, app tool side effects and voice.
 const (
 	EventReplyDelta          = "reply.delta"
+	EventReplyReasoning      = "reply.reasoning"
+	EventReplyTool           = "reply.tool"
 	EventReplyDone           = "reply.done"
 	EventReplyFailed         = "reply.failed"
 	EventReplyCancelled      = "reply.cancelled"
@@ -26,13 +28,27 @@ type EventEmitter interface {
 
 // Message DTO.
 type Message struct {
-	ID        string        `json:"id"`
-	Role      string        `json:"role"`
-	Content   string        `json:"content"`
-	Status    string        `json:"status"`
-	CreatedAt time.Time     `json:"createdAt"`
-	UpdatedAt time.Time     `json:"updatedAt"`
-	Stats     *MessageStats `json:"stats"`
+	ID        string            `json:"id"`
+	Role      string            `json:"role"`
+	Content   string            `json:"content"`
+	Reasoning string            `json:"reasoning,omitempty"`
+	ToolCalls []MessageToolCall `json:"toolCalls"`
+	Status    string            `json:"status"`
+	CreatedAt time.Time         `json:"createdAt"`
+	UpdatedAt time.Time         `json:"updatedAt"`
+	Stats     *MessageStats     `json:"stats"`
+}
+
+// MessageToolCall is one recorded tool call of an assistant message.
+type MessageToolCall struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Arguments  string `json:"arguments"`
+	Result     string `json:"result,omitempty"`
+	Status     string `json:"status"`
+	IsError    bool   `json:"isError,omitempty"`
+	DurationMs int64  `json:"durationMs"`
+	Truncated  bool   `json:"truncated,omitempty"`
 }
 
 // Conversation DTO.
@@ -153,6 +169,7 @@ type Settings struct {
 	NoiseSuppression           bool         `json:"noiseSuppression"`
 	NoiseSuppressionDb         int          `json:"noiseSuppressionDb"`
 	TTSPhraseLimitRunes        int          `json:"ttsPhraseLimitRunes"`
+	PreserveThinking           bool         `json:"preserveThinking"`
 	AudioInputDevice           string       `json:"audioInputDevice"`
 	AudioOutputDevice          string       `json:"audioOutputDevice"`
 }
@@ -269,6 +286,21 @@ type ReplyDeltaPayload struct {
 	ConversationID string `json:"conversationId"`
 	MessageID      string `json:"messageId"`
 	Delta          string `json:"delta"`
+}
+
+// ReplyReasoningPayload is the reply.reasoning event payload.
+type ReplyReasoningPayload struct {
+	ConversationID string `json:"conversationId"`
+	MessageID      string `json:"messageId"`
+	Delta          string `json:"delta"`
+}
+
+// ReplyToolCallPayload is the reply.tool event payload: one running or final
+// snapshot of a recorded tool call.
+type ReplyToolCallPayload struct {
+	ConversationID string          `json:"conversationId"`
+	MessageID      string          `json:"messageId"`
+	Call           MessageToolCall `json:"call"`
 }
 
 // ReplyDonePayload is the reply.done event payload.

@@ -47,7 +47,7 @@ func TestMigrateFromV3ToV4PreservesData(t *testing.T) {
 	                VALUES ('use_v3', 'conv_v3', 'msg_v3', 'llm', 'ok', 1000, 5, 1)`)
 
 	require.NoError(t, db.Migrate(ctx))
-	require.Equal(t, int64(4), appliedVersion(t, db))
+	require.Equal(t, int64(5), appliedVersion(t, db))
 	require.True(t, hasColumn(t, db, "usage_records", "detail_json"))
 	var colType string
 	var colNotNull int
@@ -138,7 +138,7 @@ func TestMigrateV4DownAndUpAgain(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	require.NoError(t, db.Migrate(ctx))
-	require.Equal(t, int64(4), appliedVersion(t, db))
+	require.Equal(t, int64(5), appliedVersion(t, db))
 
 	execSQL(t, db, `INSERT INTO conversations (id, title, created_at, updated_at) VALUES ('conv_1', 'Chat', 1, 1)`)
 	execSQL(t, db, `INSERT INTO usage_records (id, conversation_id, kind, outcome, occurred_at, duration_ms, tokens_known, detail_json)
@@ -153,7 +153,7 @@ func TestMigrateV4DownAndUpAgain(t *testing.T) {
 	require.Equal(t, 1, rowCount(t, db, "usage_records"), "down keeps existing usage rows")
 
 	require.NoError(t, db.Migrate(ctx))
-	require.Equal(t, int64(4), appliedVersion(t, db))
+	require.Equal(t, int64(5), appliedVersion(t, db))
 	require.True(t, hasColumn(t, db, "usage_records", "detail_json"))
 	require.Equal(t, 1, rowCount(t, db, "usage_records"))
 	var detailJSON *string
@@ -166,7 +166,7 @@ func TestMigrateV4DownAndUpAgain(t *testing.T) {
 	require.Equal(t, 0, tableCount(t, db, "usage_records"))
 
 	require.NoError(t, db.Migrate(ctx))
-	require.Equal(t, int64(4), appliedVersion(t, db))
+	require.Equal(t, int64(5), appliedVersion(t, db))
 	require.True(t, hasColumn(t, db, "usage_records", "detail_json"))
 	require.Equal(t, 1, indexCount(t, db, "idx_usage_records_conversation_id"))
 }

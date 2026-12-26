@@ -6,6 +6,7 @@ import {
   type ConversationSummary,
   type Message,
   type MessageStats,
+  type MessageToolCall,
   type ReplyEventDTO,
   type VoiceTranscriptEvent,
 } from "../lib/backend";
@@ -13,6 +14,26 @@ import { errorMessage } from "../lib/utils";
 import { useVoiceStore } from "./voiceStore";
 
 const VOICE_TEMP_PREFIX = "temp_voice_";
+
+function emptyMessageFields(): Pick<Message, "reasoning" | "toolCalls"> {
+  return { reasoning: "", toolCalls: [] };
+}
+
+// Mirrors the backend rule: a failed or cancelled reply settles tool calls
+// left running (no per-call event is emitted on terminal transitions).
+function settleRunningToolCalls(
+  toolCalls: MessageToolCall[],
+  status: "failed" | "cancelled",
+): MessageToolCall[] {
+  if (!toolCalls.some((call) => call.status === "running")) {
+    return toolCalls;
+  }
+  return toolCalls.map((call) =>
+    call.status === "running"
+      ? { ...call, status, ...(status === "failed" ? { isError: true } : {}) }
+      : call,
+  );
+}
 
 function contextAfterTerminal(
   current: ContextOccupancy | null,
@@ -77,7 +98,15 @@ export const useChatStore = create<ChatState>()((set, get) => {
   let voiceTempSeq = 0;
   let liveMessagesVersion = 0;
   const liveMessageVersions = new Map<string, number>();
+  // Assistant streams that overlapped a history load/switch; their merged live
+  // copy can lack earlier reasoning/tool artifacts, so the terminal reconciles.
+  const overlappedStreamMessageIds = new Set<string>();
   let pendingReconcileConversationId: string | null = null;
+  // Coalesces reconcile retries: one fetch at a time per conversation, with at
+  // most one queued follow-up when a retry is requested while it is in flight.
+  let reconcileInFlightConversationId: string | null = null;
+  let reconcileInFlightToken = 0;
+  let reconcileFollowUpRequested = false;
   const deletingIds = new Set<string>();
   // Deleted conversations stay tombstoned so a stale list response cannot resurrect them.
   const deletedIds = new Set<string>();
@@ -91,6 +120,17 @@ export const useChatStore = create<ChatState>()((set, get) => {
 
   const liveTouchedAfter = (id: string, startVersion: number): boolean =>
     (liveMessageVersions.get(id) ?? -1) > startVersion;
+
+  const markOverlappedStreams = (messages: Message[]): void => {
+    for (const message of messages) {
+      if (
+        message.role === "assistant" &&
+        (message.status === "streaming" || message.status === "pending")
+      ) {
+        overlappedStreamMessageIds.add(message.id);
+      }
+    }
+  };
 
   const mergeSnapshotMessages = (
     snapshotMessages: Message[],
@@ -131,10 +171,17 @@ export const useChatStore = create<ChatState>()((set, get) => {
   };
 
   const performReconcile = async (conversationId: string): Promise<void> => {
-    if (get().activeConversationId !== conversationId || deletingIds.has(conversationId)) {
+    if (
+      get().activeConversationId !== conversationId ||
+      deletingIds.has(conversationId) ||
+      deletedIds.has(conversationId)
+    ) {
       return;
     }
     const requestSeq = ++messagesRequestSeq;
+    reconcileInFlightConversationId = conversationId;
+    reconcileInFlightToken = requestSeq;
+    reconcileFollowUpRequested = false;
     const startVersion = liveMessagesVersion;
     try {
       const conversation = await getBackend().getConversation(conversationId);
@@ -162,7 +209,12 @@ export const useChatStore = create<ChatState>()((set, get) => {
         : snapshotMessages;
       liveMessagesVersion += 1;
       liveMessageVersions.clear();
-      if (pendingReconcileConversationId === conversationId) {
+      overlappedStreamMessageIds.clear();
+      if (
+        pendingReconcileConversationId === conversationId &&
+        !reconcileFollowUpRequested &&
+        !deletingIds.has(conversationId)
+      ) {
         pendingReconcileConversationId = null;
       }
       set({
@@ -184,6 +236,16 @@ export const useChatStore = create<ChatState>()((set, get) => {
         error: message,
         ...(state.messagesLoaded ? {} : { historyError: message }),
       }));
+    } finally {
+      if (reconcileInFlightToken === requestSeq) {
+        reconcileInFlightConversationId = null;
+        reconcileInFlightToken = 0;
+        const followUp = reconcileFollowUpRequested;
+        reconcileFollowUpRequested = false;
+        if (followUp && pendingReconcileConversationId === conversationId) {
+          retryPendingReconcile(conversationId);
+        }
+      }
     }
   };
 
@@ -191,7 +253,11 @@ export const useChatStore = create<ChatState>()((set, get) => {
     if (!conversationId || pendingReconcileConversationId !== conversationId) {
       return;
     }
-    if (get().activeConversationId !== conversationId || deletingIds.has(conversationId)) {
+    if (
+      get().activeConversationId !== conversationId ||
+      deletingIds.has(conversationId) ||
+      deletedIds.has(conversationId)
+    ) {
       return;
     }
     if (!get().messagesLoaded || get().loadingMessages) {
@@ -202,6 +268,10 @@ export const useChatStore = create<ChatState>()((set, get) => {
       get().streamingMessageId !== null ||
       get().voiceTurnConversationId === conversationId
     ) {
+      return;
+    }
+    if (reconcileInFlightConversationId === conversationId) {
+      reconcileFollowUpRequested = true;
       return;
     }
     void performReconcile(conversationId);
@@ -228,6 +298,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
           current.messages,
           startVersion,
         );
+        markOverlappedStreams(messages);
         liveMessagesVersion += 1;
         liveMessageVersions.clear();
         set({
@@ -242,6 +313,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         }
         return;
       }
+      markOverlappedStreams(snapshotMessages);
       liveMessagesVersion += 1;
       liveMessageVersions.clear();
       set({
@@ -373,8 +445,12 @@ export const useChatStore = create<ChatState>()((set, get) => {
         return;
       }
       pendingReconcileConversationId = null;
+      reconcileInFlightConversationId = null;
+      reconcileInFlightToken = 0;
+      reconcileFollowUpRequested = false;
       liveMessagesVersion += 1;
       liveMessageVersions.clear();
+      overlappedStreamMessageIds.clear();
       lastVoiceTranscriptKey = null;
       set({
         activeConversationId: id,
@@ -485,6 +561,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
           ),
           error: errorMessage(deleteResult.reason),
         }));
+        retryPendingReconcile(id);
         return;
       }
 
@@ -492,6 +569,14 @@ export const useChatStore = create<ChatState>()((set, get) => {
       listRequestSeq += 1;
       deletedIds.add(id);
       deletingIds.delete(id);
+      if (pendingReconcileConversationId === id) {
+        pendingReconcileConversationId = null;
+      }
+      if (reconcileInFlightConversationId === id) {
+        reconcileInFlightConversationId = null;
+        reconcileInFlightToken = 0;
+        reconcileFollowUpRequested = false;
+      }
       set((state) => ({
         conversations: state.conversations.filter((conversation) => conversation.id !== id),
         loadingList: false,
@@ -524,6 +609,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
           pendingReconcileConversationId = null;
           liveMessagesVersion += 1;
           liveMessageVersions.clear();
+          overlappedStreamMessageIds.clear();
           lastVoiceTranscriptKey = null;
           set({
             activeConversationId: null,
@@ -570,6 +656,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         id: tempId,
         role: "user",
         content: trimmed,
+        ...emptyMessageFields(),
         status: "completed",
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
@@ -647,6 +734,12 @@ export const useChatStore = create<ChatState>()((set, get) => {
         }
       };
 
+      const markOverlappedTerminal = (id: string): void => {
+        if (overlappedStreamMessageIds.delete(id)) {
+          pendingReconcileConversationId = event.conversationId;
+        }
+      };
+
       // If the stream fails before the first event, messageId may be empty —
       // then show the error without touching the thread.
       if (!event.messageId) {
@@ -669,6 +762,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
                 id: messageId,
                 role: "assistant",
                 content: "",
+                ...emptyMessageFields(),
                 status: "streaming",
                 createdAt: new Date().toISOString(),
                 updatedAt: new Date().toISOString(),
@@ -694,6 +788,42 @@ export const useChatStore = create<ChatState>()((set, get) => {
           }));
           break;
 
+        case "reasoning":
+          set((state) => ({
+            messages: ensureMessage(state.messages).map((message) =>
+              message.id === messageId
+                ? {
+                    ...message,
+                    reasoning: message.reasoning + event.delta,
+                    status: "streaming",
+                    updatedAt: new Date().toISOString(),
+                  }
+                : message,
+            ),
+            streamingMessageId: messageId,
+          }));
+          break;
+
+        case "tool":
+          set((state) => ({
+            messages: ensureMessage(state.messages).map((message) =>
+              message.id === messageId
+                ? {
+                    ...message,
+                    toolCalls: message.toolCalls.some((call) => call.id === event.call.id)
+                      ? message.toolCalls.map((call) =>
+                          call.id === event.call.id ? event.call : call,
+                        )
+                      : [...message.toolCalls, event.call],
+                    status: "streaming",
+                    updatedAt: new Date().toISOString(),
+                  }
+                : message,
+            ),
+            streamingMessageId: messageId,
+          }));
+          break;
+
         case "done":
           set((state) => ({
             messages: ensureMessage(state.messages).map((message) =>
@@ -710,6 +840,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
             streamingMessageId: null,
           }));
           markTerminalWhileLoading();
+          markOverlappedTerminal(messageId);
           void get().loadConversations();
           scheduleTerminalReconcile();
           break;
@@ -720,6 +851,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
               message.id === messageId
                 ? {
                     ...message,
+                    toolCalls: settleRunningToolCalls(message.toolCalls, "failed"),
                     status: "failed",
                     stats: event.stats ?? message.stats ?? null,
                   }
@@ -730,6 +862,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
             error: event.error,
           }));
           markTerminalWhileLoading();
+          markOverlappedTerminal(messageId);
           void get().loadConversations();
           scheduleTerminalReconcile();
           break;
@@ -740,6 +873,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
               message.id === messageId
                 ? {
                     ...message,
+                    toolCalls: settleRunningToolCalls(message.toolCalls, "cancelled"),
                     status: "cancelled",
                     stats: event.stats ?? message.stats ?? null,
                   }
@@ -749,6 +883,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
             streamingMessageId: null,
           }));
           markTerminalWhileLoading();
+          markOverlappedTerminal(messageId);
           void get().loadConversations();
           scheduleTerminalReconcile();
           break;
@@ -779,6 +914,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         id: optimisticId,
         role: "user",
         content: text,
+        ...emptyMessageFields(),
         status: "completed",
         createdAt: timestamp,
         updatedAt: timestamp,
@@ -794,14 +930,26 @@ export const useChatStore = create<ChatState>()((set, get) => {
     reconcileConversation: async (conversationId) => {
       if (
         get().activeConversationId !== conversationId ||
-        deletingIds.has(conversationId)
+        deletedIds.has(conversationId)
       ) {
+        return;
+      }
+      // A terminal voice reply that finishes during deletion must still be
+      // remembered, so a failed delete resumes it and a successful delete
+      // clears it.
+      if (deletingIds.has(conversationId)) {
+        pendingReconcileConversationId = conversationId;
         return;
       }
       // Keep the authoritative initial fetch in charge, but remember the
       // terminal voice reconciliation so it runs after that fetch settles.
       if (!get().messagesLoaded && get().loadingMessages) {
         pendingReconcileConversationId = conversationId;
+        return;
+      }
+      if (reconcileInFlightConversationId === conversationId) {
+        pendingReconcileConversationId = conversationId;
+        reconcileFollowUpRequested = true;
         return;
       }
       await performReconcile(conversationId);

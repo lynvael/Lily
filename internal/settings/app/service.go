@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
@@ -73,19 +74,26 @@ func WithClock(clock func() time.Time) Option {
 	}
 }
 
+// preferenceSnapshot is the immutable lock-free view of settings preferences
+// consumed by concurrent readers such as reply building.
+type preferenceSnapshot struct {
+	preserveThinking bool
+}
+
 // Service loads settings and the profile catalog lazily, validates changes
 // against the engine catalog and persists them.
 type Service struct {
-	mu       sync.Mutex
-	store    ports.SettingsStore
-	profiles ports.ProfileStore
-	engines  ports.EngineCatalog
-	secrets  ports.SecretStore
-	logger   *slog.Logger
-	clock    func() time.Time
-	loaded   bool
-	current  *domain.Settings
-	catalog  domain.ProfileCatalog
+	mu          sync.Mutex
+	store       ports.SettingsStore
+	profiles    ports.ProfileStore
+	engines     ports.EngineCatalog
+	secrets     ports.SecretStore
+	logger      *slog.Logger
+	clock       func() time.Time
+	loaded      bool
+	current     *domain.Settings
+	catalog     domain.ProfileCatalog
+	preferences atomic.Pointer[preferenceSnapshot]
 }
 
 func New(
@@ -141,7 +149,25 @@ func (s *Service) loadLocked(ctx context.Context) error {
 	s.current = &cleaned
 	s.catalog = loadedCatalog
 	s.loaded = true
+	s.publishPreferencesLocked()
 	return nil
+}
+
+func (s *Service) publishPreferencesLocked() {
+	if s.current == nil {
+		return
+	}
+	s.preferences.Store(&preferenceSnapshot{preserveThinking: s.current.PreserveThinking()})
+}
+
+// PreserveThinkingSnapshot returns the committed preserve-thinking preference
+// without taking the writer lock; ok is false before settings are loaded.
+func (s *Service) PreserveThinkingSnapshot() (bool, bool) {
+	snapshot := s.preferences.Load()
+	if snapshot == nil {
+		return false, false
+	}
+	return snapshot.preserveThinking, true
 }
 
 func (s *Service) ensureLoadedLocked(ctx context.Context) error {
@@ -205,6 +231,7 @@ func cleanupMissingReferences(
 		current.NoiseSuppression(),
 		current.NoiseSuppressionDb(),
 		current.TTSPhraseLimitRunes(),
+		current.PreserveThinking(),
 		current.AudioInputDevice(),
 		current.AudioOutputDevice(),
 		current.UpdatedAt(),
@@ -304,7 +331,7 @@ func (s *Service) SelectArbiterProfile(ctx context.Context, id engines.ProfileID
 // UpdateArbiterSystemPrompt stores the trimmed custom arbiter prompt; empty
 // restores the built-in prompt.
 func (s *Service) UpdateArbiterSystemPrompt(ctx context.Context, prompt string) error {
-	return s.updateVoiceSetting(ctx, "arbiter system prompt", func(settings *domain.Settings, now time.Time) error {
+	return s.updateSetting(ctx, "arbiter system prompt", func(settings *domain.Settings, now time.Time) error {
 		return settings.UpdateArbiterSystemPrompt(prompt, now)
 	})
 }
@@ -312,57 +339,65 @@ func (s *Service) UpdateArbiterSystemPrompt(ctx context.Context, prompt string) 
 // UpdateArbiterRetortPrompt stores the trimmed custom retort prompt; empty
 // restores the built-in retort prompt.
 func (s *Service) UpdateArbiterRetortPrompt(ctx context.Context, prompt string) error {
-	return s.updateVoiceSetting(ctx, "arbiter retort prompt", func(settings *domain.Settings, now time.Time) error {
+	return s.updateSetting(ctx, "arbiter retort prompt", func(settings *domain.Settings, now time.Time) error {
 		return settings.UpdateArbiterRetortPrompt(prompt, now)
 	})
 }
 
 // UpdatePlaybackVolume sets and persists the playback volume in [0,1].
 func (s *Service) UpdatePlaybackVolume(ctx context.Context, volume float64) error {
-	return s.updateVoiceSetting(ctx, "playback volume", func(settings *domain.Settings, now time.Time) error {
+	return s.updateSetting(ctx, "playback volume", func(settings *domain.Settings, now time.Time) error {
 		return settings.UpdatePlaybackVolume(volume, now)
 	})
 }
 
 // UpdateTTSVoice sets and persists the trimmed TTS voice (empty = default).
 func (s *Service) UpdateTTSVoice(ctx context.Context, voice string) error {
-	return s.updateVoiceSetting(ctx, "tts voice", func(settings *domain.Settings, now time.Time) error {
+	return s.updateSetting(ctx, "tts voice", func(settings *domain.Settings, now time.Time) error {
 		return settings.UpdateTTSVoice(voice, now)
 	})
 }
 
 // UpdateBargeIn enables or disables voice barge-in during speaking.
 func (s *Service) UpdateBargeIn(ctx context.Context, enabled bool) error {
-	return s.updateVoiceSetting(ctx, "barge in", func(settings *domain.Settings, now time.Time) error {
+	return s.updateSetting(ctx, "barge in", func(settings *domain.Settings, now time.Time) error {
 		return settings.UpdateBargeIn(enabled, now)
 	})
 }
 
 // UpdateNoiseSuppression enables or disables the preprocessor suppression.
 func (s *Service) UpdateNoiseSuppression(ctx context.Context, enabled bool) error {
-	return s.updateVoiceSetting(ctx, "noise suppression", func(settings *domain.Settings, now time.Time) error {
+	return s.updateSetting(ctx, "noise suppression", func(settings *domain.Settings, now time.Time) error {
 		return settings.UpdateNoiseSuppression(enabled, now)
 	})
 }
 
 // UpdateNoiseSuppressionDb sets the suppression ceiling in dB (0..40).
 func (s *Service) UpdateNoiseSuppressionDb(ctx context.Context, db int) error {
-	return s.updateVoiceSetting(ctx, "noise suppression db", func(settings *domain.Settings, now time.Time) error {
+	return s.updateSetting(ctx, "noise suppression db", func(settings *domain.Settings, now time.Time) error {
 		return settings.UpdateNoiseSuppressionDb(db, now)
 	})
 }
 
 // UpdateTTSPhraseLimitRunes sets the TTS phrase split soft limit in runes (20..1000).
 func (s *Service) UpdateTTSPhraseLimitRunes(ctx context.Context, runes int) error {
-	return s.updateVoiceSetting(ctx, "tts phrase limit runes", func(settings *domain.Settings, now time.Time) error {
+	return s.updateSetting(ctx, "tts phrase limit runes", func(settings *domain.Settings, now time.Time) error {
 		return settings.UpdateTTSPhraseLimitRunes(runes, now)
+	})
+}
+
+// UpdatePreserveThinking toggles replaying stored assistant reasoning to the
+// model in conversation history.
+func (s *Service) UpdatePreserveThinking(ctx context.Context, enabled bool) error {
+	return s.updateSetting(ctx, "preserve thinking", func(settings *domain.Settings, now time.Time) error {
+		return settings.UpdatePreserveThinking(enabled, now)
 	})
 }
 
 // UpdateAudioInputDevice sets and persists the capture device ID (empty =
 // system default).
 func (s *Service) UpdateAudioInputDevice(ctx context.Context, id string) error {
-	return s.updateVoiceSetting(ctx, "audio input device", func(settings *domain.Settings, now time.Time) error {
+	return s.updateSetting(ctx, "audio input device", func(settings *domain.Settings, now time.Time) error {
 		return settings.SelectAudioInputDevice(id, now)
 	})
 }
@@ -370,12 +405,12 @@ func (s *Service) UpdateAudioInputDevice(ctx context.Context, id string) error {
 // UpdateAudioOutputDevice sets and persists the playback device ID (empty =
 // system default).
 func (s *Service) UpdateAudioOutputDevice(ctx context.Context, id string) error {
-	return s.updateVoiceSetting(ctx, "audio output device", func(settings *domain.Settings, now time.Time) error {
+	return s.updateSetting(ctx, "audio output device", func(settings *domain.Settings, now time.Time) error {
 		return settings.SelectAudioOutputDevice(id, now)
 	})
 }
 
-func (s *Service) updateVoiceSetting(
+func (s *Service) updateSetting(
 	ctx context.Context,
 	name string,
 	update func(settings *domain.Settings, now time.Time) error,
@@ -400,6 +435,7 @@ func (s *Service) commitSettingsLocked(ctx context.Context, name string, updated
 	}
 	s.current = &updated
 	s.drainEvents(s.current)
+	s.publishPreferencesLocked()
 	return nil
 }
 

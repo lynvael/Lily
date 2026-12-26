@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@fontsource-variable/onest": "^6.0.0",
     "@wailsio/runtime": "3.1.0",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
@@ -20,7 +21,10 @@
     "radix-ui": "^1.9.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
     "recharts": "^3.11.3",
+    "rehype-highlight": "^7.0.2",
+    "remark-gfm": "^4.0.1",
     "zustand": "^5.1.1"
   },
   "devDependencies": {

@@ -35,6 +35,8 @@ const (
 	// MinTTSPhraseLimitRunes and MaxTTSPhraseLimitRunes bound the phrase limit.
 	MinTTSPhraseLimitRunes = 20
 	MaxTTSPhraseLimitRunes = 1000
+	// DefaultPreserveThinking replays stored assistant reasoning to the model.
+	DefaultPreserveThinking = true
 )
 
 // Field names used in SettingsUpdated events.
@@ -51,6 +53,7 @@ const (
 	FieldNoiseSuppression    = "noiseSuppression"
 	FieldNoiseSuppressionDb  = "noiseSuppressionDb"
 	FieldTTSPhraseLimitRunes = "ttsPhraseLimitRunes"
+	FieldPreserveThinking    = "preserveThinking"
 	FieldAudioInputDevice    = "audioInputDevice"
 	FieldAudioOutputDevice   = "audioOutputDevice"
 )
@@ -82,6 +85,7 @@ type Settings struct {
 	noiseSuppression    bool
 	noiseSuppressionDb  int
 	ttsPhraseLimitRunes int
+	preserveThinking    bool
 	audioInputDevice    string
 	audioOutputDevice   string
 	updatedAt           time.Time
@@ -90,8 +94,8 @@ type Settings struct {
 
 // NewSettings creates empty settings: no model profile, no audio profiles,
 // default generation params, full playback volume, default voice, barge-in
-// disabled, noise suppression enabled at 15 dB, the default TTS phrase limit
-// and the system default audio devices.
+// disabled, noise suppression enabled at 15 dB, the default TTS phrase limit,
+// stored reasoning replayed to the model and the system default audio devices.
 func NewSettings(now time.Time) Settings {
 	return Settings{
 		defaultModel:        convdomain.ModelProfile{Params: convdomain.DefaultGenerationParams()},
@@ -99,6 +103,7 @@ func NewSettings(now time.Time) Settings {
 		noiseSuppression:    DefaultNoiseSuppression,
 		noiseSuppressionDb:  DefaultNoiseSuppressionDb,
 		ttsPhraseLimitRunes: DefaultTTSPhraseLimitRunes,
+		preserveThinking:    DefaultPreserveThinking,
 		updatedAt:           now,
 	}
 }
@@ -117,6 +122,7 @@ func RestoreSettings(
 	noiseSuppression bool,
 	noiseSuppressionDb int,
 	ttsPhraseLimitRunes int,
+	preserveThinking bool,
 	audioInputDevice string,
 	audioOutputDevice string,
 	updatedAt time.Time,
@@ -172,6 +178,7 @@ func RestoreSettings(
 		noiseSuppression:    noiseSuppression,
 		noiseSuppressionDb:  noiseSuppressionDb,
 		ttsPhraseLimitRunes: ttsPhraseLimitRunes,
+		preserveThinking:    preserveThinking,
 		audioInputDevice:    inputDevice,
 		audioOutputDevice:   outputDevice,
 		updatedAt:           updatedAt,
@@ -190,6 +197,7 @@ func (s *Settings) BargeIn() bool                         { return s.bargeIn }
 func (s *Settings) NoiseSuppression() bool                { return s.noiseSuppression }
 func (s *Settings) NoiseSuppressionDb() int               { return s.noiseSuppressionDb }
 func (s *Settings) TTSPhraseLimitRunes() int              { return s.ttsPhraseLimitRunes }
+func (s *Settings) PreserveThinking() bool                { return s.preserveThinking }
 func (s *Settings) AudioInputDevice() string              { return s.audioInputDevice }
 func (s *Settings) AudioOutputDevice() string             { return s.audioOutputDevice }
 func (s *Settings) UpdatedAt() time.Time                  { return s.updatedAt }
@@ -304,6 +312,14 @@ func (s *Settings) UpdateTTSPhraseLimitRunes(runes int, now time.Time) error {
 	}
 	s.ttsPhraseLimitRunes = runes
 	s.touch(FieldTTSPhraseLimitRunes, now)
+	return nil
+}
+
+// UpdatePreserveThinking toggles replaying stored assistant reasoning to the
+// model in conversation history; within a turn's tool loop it is always replayed.
+func (s *Settings) UpdatePreserveThinking(enabled bool, now time.Time) error {
+	s.preserveThinking = enabled
+	s.touch(FieldPreserveThinking, now)
 	return nil
 }
 

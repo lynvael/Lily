@@ -74,8 +74,10 @@ type usageDTO struct {
 type completionDTO struct {
 	Choices []struct {
 		Delta struct {
-			Content   string `json:"content"`
-			ToolCalls []struct {
+			Content          string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"`
+			Reasoning        string `json:"reasoning"`
+			ToolCalls        []struct {
 				Index    int    `json:"index"`
 				ID       string `json:"id"`
 				Function struct {
@@ -163,6 +165,12 @@ func parseChunk(payload, secret string) (ports.ChatChunk, error) {
 	if len(dto.Choices) > 0 {
 		delta := dto.Choices[0].Delta
 		chunk.TextDelta = delta.Content
+		// DeepSeek sends reasoning_content; OpenRouter-style servers send
+		// reasoning. When both appear in one chunk, reasoning_content wins.
+		chunk.ReasoningDelta = delta.ReasoningContent
+		if chunk.ReasoningDelta == "" {
+			chunk.ReasoningDelta = delta.Reasoning
+		}
 		if len(delta.ToolCalls) > 0 {
 			chunk.ToolCalls = make([]ports.ToolCallDelta, 0, len(delta.ToolCalls))
 			for _, call := range delta.ToolCalls {

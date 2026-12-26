@@ -30,6 +30,7 @@ import type { Settings, UpdateDefaultModelArgs } from "../../lib/backend";
 import {
   DEFAULT_NOISE_SUPPRESSION,
   DEFAULT_NOISE_SUPPRESSION_DB,
+  DEFAULT_PRESERVE_THINKING,
   DEFAULT_TTS_PHRASE_LIMIT_RUNES,
   MAX_ARBITER_PROMPT_LENGTH,
   MAX_TTS_PHRASE_LIMIT_RUNES,
@@ -130,6 +131,9 @@ export function SettingsScreen() {
   const updateTTSPhraseLimitRunes = useSettingsStore(
     (state) => state.updateTTSPhraseLimitRunes,
   );
+  const updatePreserveThinking = useSettingsStore(
+    (state) => state.updatePreserveThinking,
+  );
   const updatePlaybackVolume = useSettingsStore((state) => state.updatePlaybackVolume);
   const updateAudioInputDevice = useSettingsStore((state) => state.updateAudioInputDevice);
   const updateAudioOutputDevice = useSettingsStore((state) => state.updateAudioOutputDevice);
@@ -159,6 +163,7 @@ export function SettingsScreen() {
   const [ttsPhraseLimitRunes, setTtsPhraseLimitRunes] = useState(
     DEFAULT_TTS_PHRASE_LIMIT_RUNES,
   );
+  const [preserveThinking, setPreserveThinking] = useState(DEFAULT_PRESERVE_THINKING);
   const [playbackVolume, setPlaybackVolume] = useState(1);
   const [audioInputDevice, setAudioInputDevice] = useState("");
   const [audioOutputDevice, setAudioOutputDevice] = useState("");
@@ -245,6 +250,11 @@ export function SettingsScreen() {
     setTtsPhraseLimitRunes((current) =>
       !previous || current === previous.ttsPhraseLimitRunes
         ? settings.ttsPhraseLimitRunes
+        : current,
+    );
+    setPreserveThinking((current) =>
+      !previous || current === previous.preserveThinking
+        ? settings.preserveThinking
         : current,
     );
     setPlaybackVolume((current) =>
@@ -420,6 +430,11 @@ export function SettingsScreen() {
     updateTTSPhraseLimitRunes(runes);
   };
 
+  const onPreserveThinkingChange = (checked: boolean): void => {
+    setPreserveThinking(checked);
+    updatePreserveThinking(checked);
+  };
+
   const onPlaybackVolumeChange = (values: number[]): void => {
     const percent = values[0] ?? 0;
     const volume = percent / 100;
@@ -560,6 +575,23 @@ export function SettingsScreen() {
                         Open Engine profiles
                       </Button>
                     </div>
+                  </div>
+
+                  <div className="flex items-start justify-between gap-4 rounded-lg border bg-muted/30 p-3">
+                    <div className="flex flex-col gap-1">
+                      <Label htmlFor="preserve-thinking">Preserve reasoning</Label>
+                      <p id="preserve-thinking-hint" className="text-xs text-muted-foreground">
+                        Send saved reasoning back to the model in the conversation history.
+                        Applies from the next reply.
+                      </p>
+                    </div>
+                    <Switch
+                      id="preserve-thinking"
+                      checked={preserveThinking}
+                      onCheckedChange={onPreserveThinkingChange}
+                      aria-describedby="preserve-thinking-hint"
+                      className="mt-0.5"
+                    />
                   </div>
 
                   <div className="flex flex-col gap-2">

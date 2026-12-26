@@ -184,6 +184,21 @@ func (s *ChatService) pump(stream conversationapp.ReplyStream, conversationID do
 				MessageID:      string(ev.MessageID),
 				Delta:          ev.Delta,
 			})
+		case conversationapp.ReplyReasoning:
+			s.emit(EventReplyReasoning, ReplyReasoningPayload{
+				ConversationID: string(conversationID),
+				MessageID:      string(ev.MessageID),
+				Delta:          ev.Reasoning,
+			})
+		case conversationapp.ReplyToolCall:
+			if ev.ToolCall == nil {
+				continue
+			}
+			s.emit(EventReplyTool, ReplyToolCallPayload{
+				ConversationID: string(conversationID),
+				MessageID:      string(ev.MessageID),
+				Call:           toMessageToolCall(*ev.ToolCall),
+			})
 		case conversationapp.ReplyDone:
 			s.emit(EventReplyDone, ReplyDonePayload{
 				ConversationID: string(conversationID),
@@ -251,6 +266,8 @@ func toConversationDTO(conv domain.Conversation, costs map[string]usagedomain.Me
 			ID:        string(m.ID()),
 			Role:      string(m.Role()),
 			Content:   m.Text(),
+			Reasoning: m.Reasoning(),
+			ToolCalls: toMessageToolCalls(m.ToolCalls()),
 			Status:    string(m.Status()),
 			CreatedAt: m.CreatedAt(),
 			UpdatedAt: m.UpdatedAt(),
@@ -259,6 +276,28 @@ func toConversationDTO(conv domain.Conversation, costs map[string]usagedomain.Me
 	}
 	out.Context = context
 	return out
+}
+
+// toMessageToolCalls always returns a non-nil slice so JSON encodes [].
+func toMessageToolCalls(records []domain.ToolCallRecord) []MessageToolCall {
+	out := make([]MessageToolCall, 0, len(records))
+	for _, rec := range records {
+		out = append(out, toMessageToolCall(rec))
+	}
+	return out
+}
+
+func toMessageToolCall(rec domain.ToolCallRecord) MessageToolCall {
+	return MessageToolCall{
+		ID:         rec.ID,
+		Name:       rec.Name,
+		Arguments:  rec.Arguments,
+		Result:     rec.Result,
+		Status:     string(rec.Status),
+		IsError:    rec.IsError,
+		DurationMs: rec.Duration.Milliseconds(),
+		Truncated:  rec.Truncated,
+	}
 }
 
 func (s *ChatService) messageCosts(conversationID domain.ConversationID) map[string]usagedomain.MessageCost {

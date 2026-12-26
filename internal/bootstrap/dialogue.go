@@ -80,20 +80,27 @@ type dialogueStream struct {
 var _ voiceports.DialogueStream = (*dialogueStream)(nil)
 
 func (s *dialogueStream) Recv() (voiceports.DialogueEvent, error) {
-	ev, err := s.stream.Recv()
-	if err != nil {
-		return voiceports.DialogueEvent{}, err
+	for {
+		ev, err := s.stream.Recv()
+		if err != nil {
+			return voiceports.DialogueEvent{}, err
+		}
+		// Reasoning and tool-call events stay out of the voice bridge (and its
+		// spool); voice turns read the artifacts from the conversation instead.
+		if ev.Kind == conversationapp.ReplyReasoning || ev.Kind == conversationapp.ReplyToolCall {
+			continue
+		}
+		return voiceports.DialogueEvent{
+			Kind:           mapDialogueEventKind(ev.Kind),
+			MessageID:      string(ev.MessageID),
+			UserMessageIDs: userMessageIDs(ev.UserMessageIDs),
+			Delta:          ev.Delta,
+			Text:           ev.Text,
+			Err:            ev.Err,
+			ConversationID: string(ev.ConversationID),
+			Title:          ev.Title,
+		}, nil
 	}
-	return voiceports.DialogueEvent{
-		Kind:           mapDialogueEventKind(ev.Kind),
-		MessageID:      string(ev.MessageID),
-		UserMessageIDs: userMessageIDs(ev.UserMessageIDs),
-		Delta:          ev.Delta,
-		Text:           ev.Text,
-		Err:            ev.Err,
-		ConversationID: string(ev.ConversationID),
-		Title:          ev.Title,
-	}, nil
 }
 
 func userMessageIDs(ids []convdomain.MessageID) []string {

@@ -78,7 +78,7 @@ export function Composer() {
           onClick={submit}
           disabled={disabled || value.trim().length === 0}
           aria-label="Send message"
-          className="size-10 shrink-0 p-0"
+          className="size-10 shrink-0 p-0 transition-transform active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100"
         >
           <SendHorizontal className="size-4" aria-hidden />
         </Button>

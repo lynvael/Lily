@@ -1,9 +1,16 @@
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import type { Message } from "../../lib/backend";
 import { cn } from "cn";
 import { useProfilesStore } from "../../stores/profilesStore";
+import { MarkdownMessage } from "./MarkdownMessage";
+import { closeOpenFence } from "./markdownStream";
 import { MessageStats } from "./MessageStats";
+import { ReasoningBlock } from "./ReasoningBlock";
 import { collectSoundTags, hideSoundTags } from "./soundTags";
+import { ToolCallCard } from "./ToolCallCard";
+import { useThrottledValue } from "./useThrottledValue";
+
+const STREAM_MARKDOWN_THROTTLE_MS = 50;
 
 function TypingDots() {
   return (
@@ -11,7 +18,7 @@ function TypingDots() {
       {[0, 1, 2].map((index) => (
         <span
           key={index}
-          className="streaming-dot size-1.5 rounded-full bg-current"
+          className="streaming-dot size-1.5 rounded-full bg-current motion-reduce:animate-none"
           style={{ animationDelay: `${index * 0.2}s` }}
         />
       ))}
@@ -19,7 +26,13 @@ function TypingDots() {
   );
 }
 
-export function MessageBubble({ message }: { message: Message }) {
+export const MessageBubble = memo(function MessageBubble({
+  message,
+  fresh = false,
+}: {
+  message: Message;
+  fresh?: boolean;
+}) {
   const isUser = message.role === "user";
   const isAssistant = message.role === "assistant";
   const isStreaming = message.status === "streaming" || message.status === "pending";
@@ -39,6 +52,10 @@ export function MessageBubble({ message }: { message: Message }) {
     return filtered;
   }, [isAssistant, message.content, streaming, soundTags]);
 
+  // Throttle the streaming markdown source so tokens do not re-parse per delta.
+  const throttledContent = useThrottledValue(displayContent, STREAM_MARKDOWN_THROTTLE_MS);
+  const assistantContent = streaming ? throttledContent : displayContent;
+  const markdownSource = streaming ? closeOpenFence(assistantContent) : assistantContent;
   const isEmpty = displayContent.length === 0;
   const stats = message.stats ?? null;
   const showStats =
@@ -54,13 +71,26 @@ export function MessageBubble({ message }: { message: Message }) {
         "flex flex-col gap-1",
         isUser ? "items-end" : "items-start",
         isAssistant && "group/msg",
+        fresh && "motion-safe:animate-message-in",
       )}
     >
       <span className="px-1 text-xs text-muted-foreground">{isUser ? "You" : "Lily"}</span>
 
+      {isAssistant && message.reasoning !== "" && (
+        <ReasoningBlock reasoning={message.reasoning} streaming={streaming} />
+      )}
+      {isAssistant && message.toolCalls.length > 0 && (
+        <div className="flex w-full flex-col gap-1.5">
+          {message.toolCalls.map((call) => (
+            <ToolCallCard key={call.id} call={call} />
+          ))}
+        </div>
+      )}
+
       <div
         className={cn(
-          "max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap",
+          "max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed break-words",
+          !isAssistant && "whitespace-pre-wrap",
           isUser
             ? "rounded-br-sm bg-primary text-primary-foreground"
             : "rounded-bl-sm bg-muted text-foreground",
@@ -71,9 +101,9 @@ export function MessageBubble({ message }: { message: Message }) {
           <TypingDots />
         ) : (
           <>
-            {displayContent}
+            {isAssistant ? <MarkdownMessage content={markdownSource} /> : displayContent}
             {isStreaming && !isEmpty && (
-              <span className="ml-1 inline-block align-baseline">
+              <span className="mt-1 inline-flex align-baseline">
                 <TypingDots />
               </span>
             )}
@@ -92,4 +122,4 @@ export function MessageBubble({ message }: { message: Message }) {
       {showStats && stats && <MessageStats stats={stats} />}
     </div>
   );
-}
+});

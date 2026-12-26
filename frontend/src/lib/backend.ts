@@ -7,7 +7,8 @@
 // (see wailsBackend.ts): the project compiles without generated bindings.
 //
 // Events (emitted by Go):
-//   reply.delta, reply.done, reply.failed, reply.cancelled;
+//   reply.delta, reply.reasoning, reply.tool, reply.done, reply.failed,
+//   reply.cancelled;
 //   conversation.created;
 //   voice.state, voice.transcript, voice.interruption, voice.micLevel.
 
@@ -81,10 +82,29 @@ export interface ContextOccupancy {
   windowTokens: number;
 }
 
+/** Lifecycle state of one recorded tool call. */
+export type ToolCallStatus = "running" | "completed" | "failed" | "cancelled";
+
+/** One recorded tool call of an assistant message. */
+export interface MessageToolCall {
+  id: string;
+  name: string;
+  /** Raw JSON text of the tool arguments. */
+  arguments: string;
+  /** Raw JSON text of the tool result; absent while running or when empty. */
+  result?: string;
+  status: ToolCallStatus;
+  isError?: boolean;
+  durationMs: number;
+  truncated?: boolean;
+}
+
 export interface Message {
   id: string;
   role: MessageRole;
   content: string;
+  reasoning: string;
+  toolCalls: MessageToolCall[];
   status: MessageStatus;
   createdAt: string;
   updatedAt: string;
@@ -170,6 +190,8 @@ export interface Settings {
   noiseSuppressionDb: number;
   /** TTS phrase soft limit in runes (integer 20–1000, default 120). */
   ttsPhraseLimitRunes: number;
+  /** Send saved reasoning back to the model in the conversation history; default true. */
+  preserveThinking: boolean;
   /** Audio input device ID; empty = system default. */
   audioInputDevice: string;
   /** Audio output device ID; empty = system default. */
@@ -270,6 +292,8 @@ export interface UpdateDefaultModelArgs {
 
 export type ReplyEventDTO =
   | { kind: "delta"; conversationId: string; messageId: string; delta: string }
+  | { kind: "reasoning"; conversationId: string; messageId: string; delta: string }
+  | { kind: "tool"; conversationId: string; messageId: string; call: MessageToolCall }
   | {
       kind: "done";
       conversationId: string;
@@ -575,6 +599,7 @@ export interface Backend {
   updateNoiseSuppression(enabled: boolean): Promise<void>;
   updateNoiseSuppressionDb(db: number): Promise<void>;
   updateTTSPhraseLimitRunes(runes: number): Promise<void>;
+  updatePreserveThinking(enabled: boolean): Promise<void>;
   /** Empty string selects the system default input device. */
   selectAudioInputDevice(id: string): Promise<void>;
   /** Empty string selects the system default output device. */

@@ -193,12 +193,14 @@ func Run(ctx context.Context) error {
 		deps:     buildDeps,
 	}
 
+	profileProvider := &settingsProfileProvider{settings: settingsSvc}
 	chatSvc = conversationapp.NewService(
 		convRepo,
 		chatFactory,
-		&settingsProfileProvider{settings: settingsSvc},
+		profileProvider,
 		conversationapp.WithLogger(logger),
 		conversationapp.WithUsageRecorder(usageRecorder),
+		conversationapp.WithReplyPreferences(profileProvider),
 	)
 	if err := chatSvc.RecoverInterruptedGenerations(ctx); err != nil {
 		return fmt.Errorf("bootstrap: recover interrupted replies: %w", err)
@@ -302,6 +304,8 @@ func prepareVoiceEventSpool(
 
 func registerEvents() {
 	application.RegisterEvent[ui.ReplyDeltaPayload](ui.EventReplyDelta)
+	application.RegisterEvent[ui.ReplyReasoningPayload](ui.EventReplyReasoning)
+	application.RegisterEvent[ui.ReplyToolCallPayload](ui.EventReplyTool)
 	application.RegisterEvent[ui.ReplyDonePayload](ui.EventReplyDone)
 	application.RegisterEvent[ui.ReplyFailedPayload](ui.EventReplyFailed)
 	application.RegisterEvent[ui.ReplyCancelledPayload](ui.EventReplyCancelled)
@@ -312,10 +316,16 @@ func registerEvents() {
 	application.RegisterEvent[ui.VoiceMicLevelPayload](ui.EventVoiceMicLevel)
 }
 
-// settingsProfileProvider adapts settings/app to conversation/ports.ProfileProvider.
+// settingsProfileProvider adapts settings/app to conversation/ports.ProfileProvider
+// and conversation/ports.ReplyPreferences.
 type settingsProfileProvider struct {
 	settings *settingsapp.Service
 }
+
+var (
+	_ convports.ProfileProvider  = (*settingsProfileProvider)(nil)
+	_ convports.ReplyPreferences = (*settingsProfileProvider)(nil)
+)
 
 func (p *settingsProfileProvider) ActiveModelProfile(ctx context.Context) (convdomain.ModelProfile, error) {
 	settings, err := p.settings.Get(ctx)
@@ -323,6 +333,43 @@ func (p *settingsProfileProvider) ActiveModelProfile(ctx context.Context) (convd
 		return convdomain.ModelProfile{}, fmt.Errorf("bootstrap: active model profile: %w", err)
 	}
 	return settings.DefaultModel(), nil
+}
+
+const preserveThinkingTimeout = 2 * time.Second
+
+func (p *settingsProfileProvider) PreserveThinking(ctx context.Context) (bool, error) {
+	if preserve, ok := p.settings.PreserveThinkingSnapshot(); ok {
+		return preserve, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, preserveThinkingTimeout)
+		defer cancel()
+	}
+	// The snapshot covers every loaded service; this fallback only runs before
+	// the first load and stays bounded by the context deadline.
+	type result struct {
+		preserve bool
+		err      error
+	}
+	done := make(chan result, 1)
+	go func() {
+		settings, err := p.settings.Get(ctx)
+		if err != nil {
+			done <- result{err: fmt.Errorf("bootstrap: preserve thinking preference: %w", err)}
+			return
+		}
+		done <- result{preserve: settings.PreserveThinking()}
+	}()
+	select {
+	case res := <-done:
+		return res.preserve, res.err
+	case <-ctx.Done():
+		return false, fmt.Errorf("bootstrap: preserve thinking preference: %w", ctx.Err())
+	}
 }
 
 // appEmitter forwards UI events to the Wails application once it exists.

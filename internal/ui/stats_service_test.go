@@ -57,11 +57,14 @@ func uiFixtureConversation(t *testing.T, stats *domain.ReplyStats) (domain.Conve
 	require.NoError(t, err)
 	assistantID, err := domain.NewMessageID()
 	require.NoError(t, err)
-	user, err := domain.RestoreMessage(userID, domain.RoleUser, "hi", domain.MessageCompleted, uiBaseTime, uiBaseTime, nil)
+	user, err := domain.RestoreMessage(
+		userID, domain.RoleUser, "hi", domain.MessageCompleted,
+		uiBaseTime, uiBaseTime, domain.RestoredArtifacts{}, nil,
+	)
 	require.NoError(t, err)
 	assistant, err := domain.RestoreMessage(
 		assistantID, domain.RoleAssistant, "hello", domain.MessageCompleted,
-		uiBaseTime, uiBaseTime.Add(500*time.Millisecond), stats,
+		uiBaseTime, uiBaseTime.Add(500*time.Millisecond), domain.RestoredArtifacts{}, stats,
 	)
 	require.NoError(t, err)
 	conv, err := domain.RestoreConversation(convID, "Chat", uiBaseTime, uiBaseTime.Add(500*time.Millisecond), []domain.Message{user, assistant})
@@ -524,17 +527,17 @@ func uiFixtureMessagesConversation(
 	require.NoError(t, err)
 	user, err := domain.RestoreMessage(
 		userID, domain.RoleUser, "hello", domain.MessageCompleted,
-		uiBaseTime, uiBaseTime, nil,
+		uiBaseTime, uiBaseTime, domain.RestoredArtifacts{}, nil,
 	)
 	require.NoError(t, err)
 	assistant, err := domain.RestoreMessage(
 		assistantID, domain.RoleAssistant, "hi there", domain.MessageCompleted,
-		uiBaseTime.Add(time.Second), uiBaseTime.Add(1500*time.Millisecond), stats,
+		uiBaseTime.Add(time.Second), uiBaseTime.Add(1500*time.Millisecond), domain.RestoredArtifacts{}, stats,
 	)
 	require.NoError(t, err)
 	unmetered, err := domain.RestoreMessage(
 		unmeteredID, domain.RoleUser, "not metered", domain.MessageCompleted,
-		uiBaseTime.Add(2*time.Second), uiBaseTime.Add(2*time.Second), nil,
+		uiBaseTime.Add(2*time.Second), uiBaseTime.Add(2*time.Second), domain.RestoredArtifacts{}, nil,
 	)
 	require.NoError(t, err)
 	conv, err := domain.RestoreConversation(

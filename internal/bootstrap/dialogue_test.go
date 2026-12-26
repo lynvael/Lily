@@ -6,6 +6,7 @@ import (
 	"io"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -13,6 +14,8 @@ import (
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	convports "github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/engines"
+	settingsapp "github.com/lynvael/Lily/internal/settings/app"
+	settingsdomain "github.com/lynvael/Lily/internal/settings/domain"
 	voiceports "github.com/lynvael/Lily/internal/voice/ports"
 )
 
@@ -152,6 +155,162 @@ func TestMapDialogueEventKind(t *testing.T) {
 	for _, tc := range tests {
 		require.Equal(t, tc.want, mapDialogueEventKind(tc.in))
 	}
+}
+
+type dialogueReplyStream struct {
+	events []conversationapp.ReplyEvent
+	idx    int
+}
+
+func (s *dialogueReplyStream) Recv() (conversationapp.ReplyEvent, error) {
+	if s.idx >= len(s.events) {
+		return conversationapp.ReplyEvent{}, io.EOF
+	}
+	ev := s.events[s.idx]
+	s.idx++
+	return ev, nil
+}
+
+func (s *dialogueReplyStream) Close() error { return nil }
+
+func TestDialogueStreamSkipsReasoningAndToolEvents(t *testing.T) {
+	msgID, err := convdomain.NewMessageID()
+	require.NoError(t, err)
+	source := &dialogueReplyStream{events: []conversationapp.ReplyEvent{
+		{Kind: conversationapp.ReplyStarted, MessageID: msgID},
+		{Kind: conversationapp.ReplyReasoning, MessageID: msgID, Reasoning: "think"},
+		{
+			Kind:      conversationapp.ReplyToolCall,
+			MessageID: msgID,
+			ToolCall: &convdomain.ToolCallRecord{
+				ID:     "call_1",
+				Name:   "custom",
+				Status: convdomain.ToolCallRunning,
+			},
+		},
+		{Kind: conversationapp.ReplyDelta, MessageID: msgID, Delta: "Hi"},
+		{Kind: conversationapp.ReplyDone, MessageID: msgID, Text: "Hi"},
+	}}
+	stream := &dialogueStream{stream: source}
+
+	var events []voiceports.DialogueEvent
+	for {
+		ev, recvErr := stream.Recv()
+		if errors.Is(recvErr, io.EOF) {
+			break
+		}
+		require.NoError(t, recvErr)
+		events = append(events, ev)
+	}
+	require.Equal(t, []voiceports.DialogueEvent{
+		{Kind: voiceports.DialogueStarted, MessageID: string(msgID)},
+		{Kind: voiceports.DialogueDelta, MessageID: string(msgID), Delta: "Hi"},
+		{Kind: voiceports.DialogueDone, MessageID: string(msgID), Text: "Hi"},
+	}, events)
+}
+
+func TestSettingsProfileProviderPreserveThinking(t *testing.T) {
+	tests := []struct {
+		name      string
+		preserve  bool
+		storeErr  error
+		want      bool
+		wantError string
+	}{
+		{name: "enabled", preserve: true, want: true},
+		{name: "disabled", preserve: false, want: false},
+		{
+			name:      "read error wrapped",
+			storeErr:  errors.New("load failed"),
+			wantError: "bootstrap: preserve thinking preference: settings: load: load failed",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			restored, err := settingsdomain.RestoreSettings(
+				convdomain.ModelProfile{},
+				"stt-1", "tts-1", "decision-1", "", "",
+				1, "", false, true, 15, 120, tc.preserve, "", "", time.Now(),
+			)
+			require.NoError(t, err)
+			svc := newTestSettingsService(t, &fakeSettingsStore{settings: restored, err: tc.storeErr})
+			provider := &settingsProfileProvider{settings: svc}
+
+			got, err := provider.PreserveThinking(context.Background())
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+type blockingSettingsStore struct {
+	mu       sync.Mutex
+	settings settingsdomain.Settings
+	started  chan struct{}
+	release  chan struct{}
+	once     sync.Once
+}
+
+func (s *blockingSettingsStore) Load(context.Context) (settingsdomain.Settings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.settings, nil
+}
+
+func (s *blockingSettingsStore) Save(ctx context.Context, settings settingsdomain.Settings) error {
+	s.once.Do(func() { close(s.started) })
+	select {
+	case <-s.release:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.settings = settings
+	return nil
+}
+
+func TestSettingsProfileProviderPreserveThinkingDoesNotStallBehindSave(t *testing.T) {
+	store := &blockingSettingsStore{
+		settings: settingsdomain.NewSettings(time.Now()),
+		started:  make(chan struct{}),
+		release:  make(chan struct{}),
+	}
+	svc := settingsapp.New(
+		store,
+		&fakeProfileStore{catalog: baseBootstrapCatalog(t)},
+		&fakeEngineCatalog{},
+		&fakeSecretStore{},
+		settingsapp.WithLogger(discardLogger()),
+	)
+	require.NoError(t, svc.Load(context.Background()))
+	provider := &settingsProfileProvider{settings: svc}
+
+	updateErr := make(chan error, 1)
+	go func() {
+		updateErr <- svc.UpdatePreserveThinking(context.Background(), false)
+	}()
+	select {
+	case <-store.started:
+	case <-time.After(time.Second):
+		t.Fatal("update did not reach the store save")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	got, err := provider.PreserveThinking(ctx)
+	require.NoError(t, err)
+	require.True(t, got)
+
+	close(store.release)
+	require.NoError(t, <-updateErr)
+	got, err = provider.PreserveThinking(context.Background())
+	require.NoError(t, err)
+	require.False(t, got)
 }
 
 func TestDialogueAdapter(t *testing.T) {
