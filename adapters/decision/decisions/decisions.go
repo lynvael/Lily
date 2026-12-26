@@ -1,5 +1,5 @@
-// Package decisions implements the voice DecisionModel port over an
-// OpenRouter-style POST {endpoint}/decisions choice API.
+// Package decisions implements the voice DecisionModel port over a
+// TypeSafe Jev POST {endpoint}/decisions choice API.
 package decisions
 
 import (
@@ -41,7 +41,7 @@ func DecisionDescriptor() engines.Descriptor {
 		EngineID:    EngineID,
 		Type:        engines.EngineDecision,
 		DisplayName: "Decisions API",
-		Description: "Decision model over an OpenRouter-style /decisions choice API",
+		Description: "Decision model over a TypeSafe Jev /decisions choice API",
 		Capabilities: engines.Capabilities{
 			Streaming: false,
 		},

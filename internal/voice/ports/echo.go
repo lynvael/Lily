@@ -47,11 +47,11 @@ type EchoOptions struct {
 
 // EchoStats is the canceller's current alignment report for logging.
 type EchoStats struct {
-	Lag          time.Duration // reference-to-mic delay estimate (hint until calibrated)
-	Shift        time.Duration // delay applied to the reference before the adaptive filter
-	Correlation  float64       // normalized correlation of the last accepted calibration
-	Calibrated   bool          // Lag was measured by correlation, not the hint
-	Realignments int           // reference shifts applied by calibration
+	Lag          time.Duration // latest measured reference-to-mic delay (hint until calibrated; may vary on re-checks)
+	Shift        time.Duration // anchored reference delay applied before the adaptive filter (moves only on realignments)
+	Correlation  float64       // normalized correlation of the latest accepted calibration (matching Lag)
+	Calibrated   bool          // at least one correlation calibration succeeded
+	Realignments int           // reference shift changes applied by calibration
 }
 
 // EchoCanceller removes the far-end reference echo from microphone frames in

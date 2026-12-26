@@ -12,6 +12,38 @@ import (
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
+// echoTap is one delayed echo path component with its linear gain.
+type echoTap struct {
+	lagMs int
+	gain  float64
+}
+
+// echoMicTaps builds the microphone signal for a multipath echo: the sum of
+// the delayed reference taps through the same mild tanh nonlinearity as
+// echoMic, plus background noise.
+func echoMicTaps(ref []float32, taps []echoTap, noise []float32) []float32 {
+	const drive = 4.0
+	norm := math.Tanh(drive * 0.4)
+	mic := make([]float32, len(ref))
+	for i := range mic {
+		var echo float64
+		for _, tap := range taps {
+			lag := tap.lagMs * sampleRate / 1000
+			if i >= lag {
+				echo += tap.gain * float64(ref[i-lag])
+			}
+		}
+		if echo != 0 {
+			echo = math.Tanh(drive*echo) / norm * 0.4
+		}
+		if noise != nil {
+			echo += float64(noise[i])
+		}
+		mic[i] = float32(echo)
+	}
+	return mic
+}
+
 const testSeconds = 8
 
 func rms(samples []float32) float64 {

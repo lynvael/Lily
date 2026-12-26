@@ -63,7 +63,7 @@ func TestEstimateLag(t *testing.T) {
 }
 
 func testAlignConfig() alignConfig {
-	cfg := defaultAlignConfig(sampleRate, frameSize, msToSamples(10))
+	cfg := defaultAlignConfig(sampleRate, frameSize, msToSamples(10), msToSamples(60))
 	cfg.maxLagSamples = msToSamples(160)
 	cfg.windowSamples = msToSamples(250)
 	cfg.minInterval = msToSamples(500)
@@ -291,6 +291,84 @@ func TestAlignerRetriesAfterFailedCalibration(t *testing.T) {
 	require.Equal(t, 1, stats.realignments)
 }
 
+func TestAlignerRecalibrationHysteresis(t *testing.T) {
+	cfg := testAlignConfig()
+	n := 1100 * sampleRate / 1000
+	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+	noise := whiteNoise(n, 0.004, 11)
+	const (
+		lagA     = 48
+		lagB     = 60
+		switchAt = 600
+	)
+	mic := make([]float32, n)
+	for i := range mic {
+		if i < msToSamples(switchAt) {
+			if i >= msToSamples(lagA) {
+				mic[i] = 0.25 * ref[i-msToSamples(lagA)]
+			}
+		} else {
+			// A competing echo slightly stronger than the anchored lag: NCC
+			// prefers lagB but the anchored lag stays within the margin.
+			if i >= msToSamples(lagA) {
+				mic[i] += 0.25 * ref[i-msToSamples(lagA)]
+			}
+			if i >= msToSamples(lagB) {
+				mic[i] += 0.26 * ref[i-msToSamples(lagB)]
+			}
+		}
+		mic[i] += noise[i]
+	}
+
+	a := newAligner(cfg, 0)
+	realignedAt, stats := feedAligner(a, ref, mic)
+	// The first calibration recenters shift to lagA - guard; the later
+	// near-equal peak at lagB (outside the covered window) must not move it.
+	require.Len(t, realignedAt, 1)
+	require.InDelta(t, 41, realignedAt[0], 5)
+	require.Equal(t, 1, stats.realignments)
+	require.Equal(t, msToSamples(38), stats.shift)
+	require.True(t, stats.calibrated)
+	require.InDelta(t, float64(msToSamples(lagB)), float64(stats.lag), float64(msToSamples(1)))
+}
+
+func TestCorrelationAt(t *testing.T) {
+	ref := loopClip(speechLike(2*sampleRate, 7), 2*sampleRate, 0.4)
+	maxLag := msToSamples(100)
+	window := sampleRate
+	reference := ref[:window+maxLag]
+	lag := msToSamples(40)
+	mic := make([]float32, window)
+	for i := range mic {
+		mic[i] = 0.25 * ref[maxLag+i-lag]
+	}
+	tests := []struct {
+		name     string
+		lag      int
+		min, max float64
+	}{
+		{name: "matching lag", lag: lag, min: 0.99, max: 1.01},
+		{name: "opposite lag lower", lag: msToSamples(80), min: 0, max: 0.5},
+		{name: "negative lag", lag: -1, min: 0, max: 0},
+		{name: "beyond search range", lag: maxLag + 1, min: 0, max: 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			corr := correlationAt(mic, reference, maxLag, tc.lag)
+			require.GreaterOrEqual(t, corr, tc.min)
+			require.LessOrEqual(t, corr, tc.max)
+		})
+	}
+	t.Run("invalid inputs", func(t *testing.T) {
+		require.Zero(t, correlationAt(make([]float32, window), reference, maxLag, lag),
+			"zero mic energy")
+		require.Zero(t, correlationAt(mic, make([]float32, window+maxLag), maxLag, lag),
+			"zero reference energy")
+		require.Zero(t, correlationAt(mic, reference[:len(reference)-1], maxLag, lag),
+			"reference length mismatch")
+	})
+}
+
 func TestAlignerCalibrationNoAllocs(t *testing.T) {
 	cfg := testAlignConfig()
 	n := sampleRate
@@ -323,6 +401,37 @@ func TestAlignerCalibrationNoAllocs(t *testing.T) {
 		a.process(micFrame, refFrame)
 		allocs := testing.AllocsPerRun(20, func() {
 			a.process(micFrame, refFrame)
+		})
+		require.Zero(t, allocs)
+	})
+
+	t.Run("rejected out-of-window recalibration", func(t *testing.T) {
+		history := cfg.windowSamples + cfg.maxLagSamples
+		mixRef := loopClip(speechLike(2*sampleRate, 7), history, 0.4)
+		mixNoise := whiteNoise(history, 0.004, 11)
+		mixMic := make([]float32, history)
+		for i := range mixMic {
+			if i >= msToSamples(48) {
+				mixMic[i] += 0.25 * mixRef[i-msToSamples(48)]
+			}
+			if i >= msToSamples(60) {
+				mixMic[i] += 0.26 * mixRef[i-msToSamples(60)]
+			}
+			mixMic[i] += mixNoise[i]
+		}
+		a := newAligner(cfg, 0)
+		a.micHist.write(mixMic)
+		a.refHist.write(mixRef)
+		a.totalSamples = history
+		a.calibrated = true
+		a.shift = msToSamples(38)
+		a.refLag = msToSamples(48)
+		a.refCorr = 0.99
+		require.False(t, a.calibrate())
+		require.Zero(t, a.realignments)
+		require.Equal(t, msToSamples(38), a.shift)
+		allocs := testing.AllocsPerRun(20, func() {
+			a.calibrate()
 		})
 		require.Zero(t, allocs)
 	})

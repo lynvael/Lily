@@ -28,26 +28,25 @@ type paramsDTO struct {
 }
 
 type questionDTO struct {
-	Key      string   `json:"key"`
-	Type     string   `json:"type"`
-	Question string   `json:"question"`
-	Options  []string `json:"options"`
+	Type         string             `json:"type"`
+	Instructions string             `json:"instructions"`
+	Criteria     map[string]*string `json:"criteria"`
 }
 
 type requestDTO struct {
-	Model     string          `json:"model"`
-	State     json.RawMessage `json:"state"`
-	Questions []questionDTO   `json:"questions"`
+	Model     string                 `json:"model"`
+	State     json.RawMessage        `json:"state"`
+	Questions map[string]questionDTO `json:"questions"`
 }
 
 type responseDTO struct {
-	Answers []answerDTO     `json:"answers"`
-	Refusal string          `json:"refusal"`
-	Usage   json.RawMessage `json:"usage"`
+	Answers map[string]answerDTO `json:"answers"`
+	Refusal string               `json:"refusal"`
+	Usage   json.RawMessage      `json:"usage"`
 }
 
 type answerDTO struct {
-	Key           string             `json:"key"`
+	Type          string             `json:"type"`
 	Choice        string             `json:"choice"`
 	Confidence    *float64           `json:"confidence"`
 	Probabilities map[string]float64 `json:"probabilities"`
@@ -115,12 +114,13 @@ func (m *DecisionModel) Decide(ctx context.Context, req ports.DecisionRequest) (
 	body, err := json.Marshal(requestDTO{
 		Model: m.model,
 		State: req.State,
-		Questions: []questionDTO{{
-			Key:      req.Question.Key,
-			Type:     questionType,
-			Question: req.Question.Prompt,
-			Options:  req.Question.Options,
-		}},
+		Questions: map[string]questionDTO{
+			req.Question.Key: {
+				Type:         questionType,
+				Instructions: req.Question.Prompt,
+				Criteria:     criteriaFor(req.Question.Options),
+			},
+		},
 	})
 	if err != nil {
 		return ports.DecisionResult{}, fmt.Errorf("%w: decisions: encode request: %w", ports.ErrInvalidRequest, err)
@@ -252,7 +252,7 @@ func (m *DecisionModel) parseResponse(raw []byte, question ports.DecisionQuestio
 	if strings.TrimSpace(dto.Refusal) != "" {
 		return partial, fmt.Errorf("%w: decisions: request refused", ports.ErrDecisionRefused)
 	}
-	answer, ok := findAnswer(dto.Answers, question.Key)
+	answer, ok := dto.Answers[question.Key]
 	if !ok {
 		return partial, fmt.Errorf(
 			"%w: decisions: no answer for question %q",
@@ -404,13 +404,14 @@ func maxInt(a, b int) int {
 	return b
 }
 
-func findAnswer(answers []answerDTO, key string) (answerDTO, bool) {
-	for _, answer := range answers {
-		if answer.Key == key {
-			return answer, true
-		}
+// criteriaFor builds the Jev choice criteria: null descriptions are accepted
+// when the option key is self-explanatory.
+func criteriaFor(options []string) map[string]*string {
+	criteria := make(map[string]*string, len(options))
+	for _, option := range options {
+		criteria[option] = nil
 	}
-	return answerDTO{}, false
+	return criteria
 }
 
 func containsOption(options []string, choice string) bool {

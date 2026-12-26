@@ -7,11 +7,11 @@ local Silero VAD (ONNX Runtime), a desktop app on Wails v3; server/headless mode
 Status: architecture agreed 2026-12-23; the MVP is implemented (text chat, settings with auto-save
 and a tabbed IA — Model / Audio / Voice / Engine profiles — chat display hides TTS sound tags, engine profiles with derived per-profile secret references
 and write-only OS-keyring secrets, an LLM context-window budget for chat history, voice pipeline with
-hands-free barge-in, vendored SpeexDSP echo cancellation and user-facing noise suppression toggle/dB level,
+hands-free barge-in, vendored SpeexDSP echo cancellation (NCC alignment with first-calibration recentering and covered-window hysteresis) and user-facing noise suppression toggle/dB level,
 speech phrase length limit `ttsPhraseLimitRunes` (20–1000 runes, default 120) with single-limit phrase splitting,
 audio device selection, microphone level monitor and output volume, a decision-model arbiter with a context-window budget and streaming PCM TTS,
 dialogue statistics with a `usage` metering ledger, per-reply stats, USD cost estimates and a chart-led lazy-loaded resizable statistics panel (shadcn Charts + `recharts@^3.11.3`),
-the Journal log-viewer window (second Wails window, rotating JSON Lines log file + text stderr at one shared live recording level editable in the Journal, env-locked),
+the Journal log-viewer window (second Wails window, rotating JSON Lines log file with a 25 MiB cap + text stderr at one shared live recording level editable in the Journal, env-locked; Wails' own logger is discarded so Wails emits no logs),
 STT/TTS/VAD/audio adapters, graceful shutdown and shared provider HTTP helpers; build and CI contract is CGO-only). OpenCode/Discord
 integrations are planned; server/headless mode is out of scope (dropped 2026-12-24). Code — `cmd/`, `internal/`, `adapters/`, `frontend/`; the rest —
 documentation (`docs/`), `config.example.json`, `.env.example`, CI and tool configs.

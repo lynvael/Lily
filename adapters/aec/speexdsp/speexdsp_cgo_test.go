@@ -49,6 +49,127 @@ func TestCancellerEchoSuppression(t *testing.T) {
 	}
 }
 
+// A 60 ms filter centered on a 47-48 ms echo leaves the whole span (minus the
+// 10 ms guard) for the echo-path tail. Leaving shift at 0 truncates reflections
+// past 60 ms and loses steady-state ERLE; the first calibration must recenter
+// to lag - guard even though the delay itself fits at shift 0.
+func TestCalibrationCentersEchoPathTail(t *testing.T) {
+	cases := []struct {
+		name      string
+		lagMs     int
+		offsetsMs []int
+		gains     []float64
+		minERLE   float64
+	}{
+		{
+			name: "direct 48 ms", lagMs: 48,
+			offsetsMs: []int{0}, gains: []float64{0.25}, minERLE: 35,
+		},
+		{
+			name: "mild tail 48 ms", lagMs: 48,
+			offsetsMs: []int{0, 12, 24, 37, 52},
+			gains:     []float64{0.25, 0.09, 0.06, 0.045, 0.03},
+			minERLE:   30,
+		},
+		{
+			name: "mild tail 47 ms", lagMs: 47,
+			offsetsMs: []int{0, 12, 24, 37, 52},
+			gains:     []float64{0.25, 0.09, 0.06, 0.045, 0.03},
+			minERLE:   30,
+		},
+		{
+			name: "heavy tail 48 ms", lagMs: 48,
+			offsetsMs: []int{0, 7, 14, 22, 32, 47},
+			gains:     []float64{0.25, 0.15, 0.11, 0.08, 0.065, 0.05},
+			minERLE:   38,
+		},
+		{
+			name: "heavy tail 47 ms", lagMs: 47,
+			offsetsMs: []int{0, 7, 14, 22, 32, 47},
+			gains:     []float64{0.25, 0.15, 0.11, 0.08, 0.065, 0.05},
+			minERLE:   38,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			n := testSeconds * sampleRate
+			ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+			noise := whiteNoise(n, 0.004, 11)
+			taps := make([]echoTap, len(tc.offsetsMs))
+			for i, off := range tc.offsetsMs {
+				taps[i] = echoTap{lagMs: tc.lagMs + off, gain: tc.gains[i]}
+			}
+			mic := echoMicTaps(ref, taps, noise)
+
+			out, stats := runCanceller(t, nil, echoOptions(0), ref, mic)
+			erle := erleDB(mic[4*sampleRate:], out[4*sampleRate:])
+			t.Logf("steady ERLE %.1f dB, stats %+v", erle, stats)
+			require.True(t, stats.Calibrated)
+			require.Equal(t, 1, stats.Realignments, "first calibration recenters once")
+			require.InDelta(t, float64(tc.lagMs-10), float64(stats.Shift)/float64(time.Millisecond), 1.0)
+			require.InDelta(t, float64(tc.lagMs), float64(stats.Lag)/float64(time.Millisecond), 1.0)
+			require.GreaterOrEqual(t, erle, tc.minERLE, "steady-state ERLE with centered filter")
+		})
+	}
+}
+
+// After the first calibration recenters, a later re-check whose NCC peak
+// prefers a near-equal side lag must keep the anchored shift and the
+// converged filter instead of resetting it.
+func TestRecalibrationNearEqualSidePeakDoesNotReset(t *testing.T) {
+	const (
+		totalSec = 8
+		switchS  = 2
+	)
+	n := totalSec * sampleRate
+	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+	noise := whiteNoise(n, 0.004, 11)
+	mic := make([]float32, n)
+	switchAt := switchS * sampleRate
+	for i := range mic {
+		taps := []echoTap{{lagMs: 48, gain: 0.25}}
+		if i >= switchAt {
+			// Competing echo slightly stronger than the anchored lag.
+			taps = append(taps, echoTap{lagMs: 60, gain: 0.26})
+		}
+		var echo float64
+		for _, tap := range taps {
+			lag := tap.lagMs * sampleRate / 1000
+			if i >= lag {
+				echo += tap.gain * float64(ref[i-lag])
+			}
+		}
+		mic[i] = float32(echo) + noise[i]
+	}
+
+	c, err := NewFactory().New(context.Background(), echoOptions(0))
+	require.NoError(t, err)
+	defer c.Close()
+	canceller := c.(*Canceller)
+	canceller.align.cfg.minInterval = 2 * sampleRate
+
+	out := append([]float32(nil), mic...)
+	micFrame := make([]float32, frameSize)
+	refFrame := make([]float32, frameSize)
+	prev := 0
+	for i := 0; i < len(out); i += frameSize {
+		copy(micFrame, out[i:i+frameSize])
+		copy(refFrame, ref[i:i+frameSize])
+		require.NoError(t, c.Process(micFrame, refFrame))
+		copy(out[i:i+frameSize], micFrame)
+		if r := c.Stats().Realignments; r != prev {
+			prev = r
+			t.Logf("realign %d at %.2fs lag=%v shift=%v", r, float64(i)/sampleRate, c.Stats().Lag, c.Stats().Shift)
+		}
+	}
+	stats := c.Stats()
+	erle := erleDB(mic[6*sampleRate:], out[6*sampleRate:])
+	t.Logf("steady ERLE %.1f dB, stats %+v", erle, stats)
+	require.Equal(t, 1, stats.Realignments, "side-peak recheck must not reset the filter")
+	require.InDelta(t, float64(38*time.Millisecond), float64(stats.Shift), float64(time.Millisecond))
+	require.GreaterOrEqual(t, erle, 20.0)
+}
+
 func TestPreprocessorRequiredForEchoSuppression(t *testing.T) {
 	ref, mic := benchmarkSignal(msToSamples(48), 0.25)
 	withPre, _ := runCanceller(t, []Option{WithPreprocess(true)}, echoOptions(48), ref, mic)

@@ -13,6 +13,12 @@ const (
 	defaultCalibRetry    = time.Second
 	defaultRealignDelta  = 10 * time.Millisecond
 	defaultMinCorr       = 0.2
+	// defaultCorrMargin is the NCC improvement over the currently anchored
+	// lag required before a re-calibration moves the shift and resets the
+	// adaptive filter. Speech pitch side lobes and reference buffer timing
+	// jitter produce near-equal peaks ~10 ms apart; without this margin the
+	// alignment flips between them and every flip wipes the converged filter.
+	defaultCorrMargin = 0.1
 	// refActiveRMS is the far-end frame level (-80 dBFS) above which a frame
 	// counts as playback activity for calibration pacing.
 	refActiveRMS = 1e-4
@@ -29,11 +35,17 @@ type alignConfig struct {
 	retryInterval    int // active far-end samples between attempts otherwise
 	deviationSamples int // minimum shift change that triggers a realignment
 	minCorrelation   float64
+	corrMargin       float64
 	refActiveRMS     float64
+	minOffsetSamples int // comfortable echo offset inside the filter
+	maxOffsetSamples int
 }
 
-func defaultAlignConfig(rate, frameSize, guardSamples int) alignConfig {
+func defaultAlignConfig(rate, frameSize, guardSamples, filterSamples int) alignConfig {
 	samples := func(d time.Duration) int { return int(int64(d) * int64(rate) / int64(time.Second)) }
+	if filterSamples < frameSize {
+		filterSamples = frameSize
+	}
 	cfg := alignConfig{
 		rate:             rate,
 		frameSize:        frameSize,
@@ -44,8 +56,15 @@ func defaultAlignConfig(rate, frameSize, guardSamples int) alignConfig {
 		retryInterval:    samples(defaultCalibRetry),
 		deviationSamples: samples(defaultRealignDelta),
 		minCorrelation:   defaultMinCorr,
+		corrMargin:       defaultCorrMargin,
 		refActiveRMS:     refActiveRMS,
 	}
+	// A covered echo sits at least guard samples inside the filter (early
+	// tolerance) and leaves the rest of the span for the echo-path tail;
+	// offsets never reach the end of the FIR span.
+	limit := filterSamples - 1
+	cfg.minOffsetSamples = min(guardSamples, limit)
+	cfg.maxOffsetSamples = min(2*guardSamples, limit)
 	// The coarse NCC search decimates by 4 samples per lag step and the
 	// aligned reference needs one frame plus the maximum lag of history.
 	const decim = 4
@@ -109,11 +128,13 @@ func (h *sampleHistory) copyLast(dst []float32) {
 
 // aligner estimates the reference-to-mic delay and delays the raw reference
 // by shift = lag - guard before it reaches the adaptive filter, so the echo
-// sits guard samples inside the filter span. Calibration correlates the
-// microphone against the raw reference over the most recent calibration
-// window once enough far-end activity has accumulated; a shift that moves by
-// at least the deviation threshold reports a realignment so the owner can
-// reset the adaptive filter.
+// sits guard samples inside the filter span. The first calibration recenters
+// the shift so the converged filter has the full filter-span tail budget. A
+// later re-calibration keeps the anchored shift while the measured lag stays
+// in the covered offset window [guard, 2*guard] inside the filter; only a
+// measurement outside that window with a clear correlation improvement over
+// the anchored lag changes the shift and reports a realignment so the owner
+// can reset the adaptive filter.
 type aligner struct {
 	cfg       alignConfig
 	micHist   *sampleHistory
@@ -128,6 +149,8 @@ type aligner struct {
 
 	lag          int
 	shift        int
+	refLag       int     // anchored lag the current shift/filter is aligned to
+	refCorr      float64 // best correlation observed at refLag
 	correlation  float64
 	calibrated   bool
 	realignments int
@@ -147,6 +170,7 @@ func newAligner(cfg alignConfig, hintSamples int) *aligner {
 		scratch:   newEstimateScratch(cfg.windowSamples, cfg.maxLagSamples),
 		lag:       hint,
 		shift:     shift,
+		refLag:    hint,
 	}
 }
 
@@ -172,11 +196,23 @@ func (a *aligner) process(mic, ref []float32) (aligned []float32, realigned bool
 	return a.aligned, realigned
 }
 
-// The first calibration follows the same deviation deadband as later ones:
-// a shift within deviationSamples of the hint is kept, which is safe because
-// the echo stays inside the filter and guard margins. Failed attempts retry
-// after retryInterval of active far-end; once calibrated, attempts run every
-// minInterval of active far-end.
+// covered reports whether lag lands the echo inside the comfortable offset
+// window of the filter under the current shift. Inside that window the
+// adaptive filter already covers the echo, so moving the shift (and wiping
+// the filter) would only create a reconvergence leak.
+func (a *aligner) covered(lag int) bool {
+	offset := lag - a.shift
+	return offset >= a.cfg.minOffsetSamples && offset <= a.cfg.maxOffsetSamples
+}
+
+// The first calibration recenters the shift (lag - guard), keeping a shift
+// within deviationSamples of the hint; one reset there is expected and leaves
+// the filter centered with the full span for the echo-path tail. A
+// re-calibration keeps the shift while the measurement is covered by the
+// current alignment; outside the covered window it only moves the shift when
+// the candidate correlates clearly better than the anchored lag. Failed
+// attempts retry after retryInterval of active far-end; once calibrated,
+// attempts run every minInterval of active far-end.
 func (a *aligner) calibrate() bool {
 	a.micHist.copyLast(a.micWindow)
 	a.refHist.copyLast(a.refWindow)
@@ -185,16 +221,61 @@ func (a *aligner) calibrate() bool {
 		return false
 	}
 	lag = min(max(lag, 0), a.cfg.maxLagSamples)
+	shift := min(max(lag-a.cfg.guardSamples, 0), a.cfg.maxLagSamples)
+	first := !a.calibrated
 	a.lag = lag
 	a.correlation = corr
-	shift := min(max(lag-a.cfg.guardSamples, 0), a.cfg.maxLagSamples)
 	a.calibrated = true
-	if absInt(shift-a.shift) < a.cfg.deviationSamples {
+	if !first && a.covered(lag) {
+		a.anchor(lag, corr)
 		return false
 	}
+	if absInt(shift-a.shift) < a.cfg.deviationSamples {
+		a.anchor(lag, corr)
+		return false
+	}
+	if !first {
+		anchorLag := min(max(a.refLag, 0), a.cfg.maxLagSamples)
+		anchorCorr := correlationAt(a.micWindow, a.refWindow, a.cfg.maxLagSamples, anchorLag)
+		if corr < anchorCorr+a.cfg.corrMargin {
+			return false
+		}
+	}
 	a.shift = shift
+	a.refLag = lag
+	a.refCorr = corr
 	a.realignments++
 	return true
+}
+
+// anchor records the best observed correlation for the lag currently served
+// by the existing shift, used as the baseline for realignment decisions.
+func (a *aligner) anchor(lag int, corr float64) {
+	if a.refCorr == 0 || corr >= a.refCorr {
+		a.refLag = lag
+		a.refCorr = corr
+	}
+}
+
+// correlationAt returns the absolute normalized cross-correlation between mic
+// and ref at one lag, using the same window layout as estimateLag.
+func correlationAt(mic, ref []float32, maxLag, lag int) float64 {
+	window := len(mic)
+	if lag < 0 || lag > maxLag || len(ref) != window+maxLag {
+		return 0
+	}
+	var s, mm, rr float64
+	for i := range window {
+		m := float64(mic[i])
+		r := float64(ref[maxLag+i-lag])
+		s += m * r
+		mm += m * m
+		rr += r * r
+	}
+	if mm <= 0 || rr <= 0 {
+		return 0
+	}
+	return math.Abs(s) / math.Sqrt(mm*rr)
 }
 
 func (a *aligner) fillAligned() {

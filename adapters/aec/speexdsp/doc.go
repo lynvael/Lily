@@ -14,11 +14,16 @@
 // so the echo sits guard samples into the adaptive filter. The lag starts
 // from EchoOptions.LatencyHint (0 = filter spans the echo directly) and is
 // measured by normalized cross-correlation over the first second of far-end
-// activity, then re-checked every 10 s of active far-end; a shift that moves
-// by at least 10 ms resets the adaptive filter to reconverge on the new delay
-// (smaller changes stay within the filter/guard margins and are ignored,
-// including on the first calibration). Failed calibration attempts retry
-// after another second of active far-end.
+// activity, then re-checked every 10 s of active far-end. The first
+// calibration recenters the shift to lag - guard (one filter reset, subject
+// to the 10 ms deadband against the hint) so the converged filter has the
+// full span for the echo-path tail. Later re-checks keep the shift while the
+// measured lag stays in the covered offset window [guard, 2*guard] inside the
+// filter; a shift moves only outside that window and with a correlation
+// improvement of at least 0.1 over the anchored lag (near-equal speech-pitch
+// side peaks must not keep resetting the converged filter), resetting the
+// adaptive filter to reconverge on the new delay. Failed calibration attempts
+// retry after another second of active far-end.
 //
 // Threading: a Canceller is owned by one worker goroutine that calls Process,
 // Reset, Stats and Close; it is not safe for concurrent use. The playback

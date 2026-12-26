@@ -48,9 +48,10 @@ commands are in [AGENTS.md](AGENTS.md).
 One shared recording level (`logLevel` in `config.json`, default `debug` on a fresh install;
 `LILY_LOG_LEVEL` in `.env` or the process environment overrides and locks the in-app control)
 governs both sinks: stderr stays plain text while `%APPDATA%\Lily\lily.log` is written as JSON
-Lines (5 MiB cap, one `lily.log.1` backup). The level can be changed live in the Journal window
+Lines (25 MiB cap, one `lily.log.1` backup). The level can be changed live in the Journal window
 (sidebar `Journal` or `Ctrl+Shift+L`); legacy text lines already in the file stay readable as raw
-lines. Voice diagnostics are numeric/boolean only — no transcript text, secrets or raw audio.
+lines. Wails' own logger is discarded (`slog.New(slog.DiscardHandler)`), so only Lily's records
+are written. Voice diagnostics are numeric/boolean only — no transcript text, secrets or raw audio.
 
 ## Documentation
 

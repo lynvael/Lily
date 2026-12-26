@@ -44,8 +44,11 @@ type Option func(*Config)
 // WithFilterMs sets the adaptive filter span in milliseconds (10..500).
 func WithFilterMs(ms int) Option { return func(c *Config) { c.FilterMs = ms } }
 
-// WithGuardMs sets how far the echo is placed inside the adaptive filter
-// (0..FilterMs). The guard absorbs echo arriving earlier than the estimate.
+// WithGuardMs sets how far the echo is centered inside the adaptive filter at
+// first calibration (0..FilterMs). It is the minimum echo offset covered by
+// later re-checks (the covered window is [guard, 2*guard] inside the filter,
+// leaving the rest of the span for the echo-path tail) and absorbs echo
+// arriving earlier than the estimate.
 func WithGuardMs(ms int) Option { return func(c *Config) { c.GuardMs = ms } }
 
 // WithPreprocess attaches (or detaches) the Speex preprocessor.

@@ -23,7 +23,7 @@ func decisionServer(t *testing.T, responseBody string) *httptest.Server {
 }
 
 func TestDecideParsesOptionalUsage(t *testing.T) {
-	base := `{"answers":[{"key":"interruption_decision","choice":"yield","confidence":0.9,"probabilities":{"yield":0.9}}]`
+	base := `{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":0.9,"probabilities":{"yield":0.9}}}`
 	tests := []struct {
 		name      string
 		usageJSON string
@@ -32,6 +32,13 @@ func TestDecideParsesOptionalUsage(t *testing.T) {
 		{
 			name: "absent usage is unknown",
 			want: nil,
+		},
+		{
+			name:      "jev usage",
+			usageJSON: `,"usage":{"input_tokens":633,"output_tokens":73}`,
+			want: &ports.DecisionTokenUsage{
+				PromptTokens: 633, CompletionTokens: 73, TotalTokens: 706,
+			},
 		},
 		{
 			name:      "openai style usage",
@@ -72,7 +79,7 @@ func TestDecideParsesOptionalUsage(t *testing.T) {
 }
 
 func TestDecideEmptyUsageIsUnknown(t *testing.T) {
-	base := `{"answers":[{"key":"interruption_decision","choice":"yield","confidence":0.9,"probabilities":{"yield":0.9}}]`
+	base := `{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":0.9,"probabilities":{"yield":0.9}}}`
 	tests := []struct {
 		name      string
 		usageJSON string
@@ -107,27 +114,27 @@ func TestDecideReturnsUsageAlongsideSemanticErrors(t *testing.T) {
 	}{
 		{
 			name:    "refused",
-			body:    `{"answers":[],"refusal":"no"` + usageJSON + `}`,
+			body:    `{"answers":{},"refusal":"no"` + usageJSON + `}`,
 			wantErr: ports.ErrDecisionRefused,
 		},
 		{
 			name:    "missing answer",
-			body:    `{"answers":[]` + usageJSON + `}`,
+			body:    `{"answers":{}` + usageJSON + `}`,
 			wantErr: ports.ErrInvalidDecisionResponse,
 		},
 		{
 			name:    "invalid choice",
-			body:    `{"answers":[{"key":"interruption_decision","choice":"maybe","confidence":0.9,"probabilities":{"yield":0.9}}]` + usageJSON + `}`,
+			body:    `{"answers":{"interruption_decision":{"type":"choice","choice":"maybe","confidence":0.9,"probabilities":{"yield":0.9}}}` + usageJSON + `}`,
 			wantErr: ports.ErrInvalidDecisionResponse,
 		},
 		{
 			name:    "missing confidence",
-			body:    `{"answers":[{"key":"interruption_decision","choice":"yield","probabilities":{"yield":0.9}}]` + usageJSON + `}`,
+			body:    `{"answers":{"interruption_decision":{"type":"choice","choice":"yield","probabilities":{"yield":0.9}}}` + usageJSON + `}`,
 			wantErr: ports.ErrInvalidDecisionResponse,
 		},
 		{
 			name:     "low confidence",
-			body:     `{"answers":[{"key":"interruption_decision","choice":"yield","confidence":0.1,"probabilities":{"yield":0.1}}]` + usageJSON + `}`,
+			body:     `{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":0.1,"probabilities":{"yield":0.1}}}` + usageJSON + `}`,
 			wantErr:  ports.ErrDecisionLowConfidence,
 			wantFull: true,
 		},
@@ -146,4 +153,19 @@ func TestDecideReturnsUsageAlongsideSemanticErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDecideJevUsageReturnedOnLowConfidence(t *testing.T) {
+	server := decisionServer(
+		t,
+		`{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":0.1,"probabilities":{"yield":0.1}}},"usage":{"input_tokens":633,"output_tokens":73}}`,
+	)
+	model := buildModel(t, testConfig(server.URL, `{}`))
+	result, err := model.Decide(context.Background(), validRequest())
+	require.ErrorIs(t, err, ports.ErrDecisionLowConfidence)
+	require.Equal(t, &ports.DecisionTokenUsage{
+		PromptTokens: 633, CompletionTokens: 73, TotalTokens: 706,
+	}, result.Usage)
+	require.Equal(t, "yield", result.Choice)
+	require.InDelta(t, 0.1, result.Confidence, 1e-9)
 }

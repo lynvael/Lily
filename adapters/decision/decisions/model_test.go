@@ -64,7 +64,7 @@ func TestDecisionDescriptor(t *testing.T) {
 	require.Equal(t, decisions.EngineID, desc.EngineID)
 	require.Equal(t, engines.EngineDecision, desc.Type)
 	require.Equal(t, "Decisions API", desc.DisplayName)
-	require.Equal(t, "Decision model over an OpenRouter-style /decisions choice API", desc.Description)
+	require.Equal(t, "Decision model over a TypeSafe Jev /decisions choice API", desc.Description)
 	require.False(t, desc.Capabilities.Streaming)
 	require.Len(t, desc.Params, 4)
 	spec := desc.Params[0]
@@ -222,32 +222,36 @@ func TestDecisionModelContextWindow(t *testing.T) {
 }
 
 func TestDecisionModelSuccess(t *testing.T) {
-	var got struct {
+	var (
 		method string
 		path   string
 		auth   string
-		body   struct {
-			Model     string          `json:"model"`
-			State     json.RawMessage `json:"state"`
-			Questions []struct {
-				Key      string   `json:"key"`
-				Type     string   `json:"type"`
-				Question string   `json:"question"`
-				Options  []string `json:"options"`
-			} `json:"questions"`
-		}
-	}
+		raw    []byte
+	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got.method = r.Method
-		got.path = r.URL.Path
-		got.auth = r.Header.Get("Authorization")
+		method = r.Method
+		path = r.URL.Path
+		auth = r.Header.Get("Authorization")
 		require.Equal(t, "application/json", r.Header.Get("Content-Type"))
 		require.Equal(t, "application/json", r.Header.Get("Accept"))
-		raw, err := io.ReadAll(r.Body)
+		var err error
+		raw, err = io.ReadAll(r.Body)
 		require.NoError(t, err)
-		require.NoError(t, json.Unmarshal(raw, &got.body))
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"answers":[{"key":"interruption_decision","choice":"retort","confidence":0.82,"probabilities":{"yield":0.1,"retort":0.82}}]}`))
+		_, _ = w.Write([]byte(`{
+			"id": "rai-dec-1",
+			"model": "typesafe/jev-1.16",
+			"provider": "TypeSafe",
+			"answers": {
+				"interruption_decision": {
+					"type": "choice",
+					"choice": "retort",
+					"confidence": 0.82,
+					"probabilities": {"yield": 0.1, "continue": 0.08, "retort": 0.82}
+				}
+			},
+			"usage": {"input_tokens": 633, "output_tokens": 73}
+		}`))
 	}))
 	defer srv.Close()
 
@@ -259,19 +263,29 @@ func TestDecisionModelSuccess(t *testing.T) {
 	require.Equal(t, "interruption_decision", result.Key)
 	require.Equal(t, "retort", result.Choice)
 	require.InDelta(t, 0.82, result.Confidence, 1e-9)
-	require.Equal(t, map[string]float64{"yield": 0.1, "retort": 0.82}, result.Probabilities)
+	require.Equal(t, map[string]float64{"yield": 0.1, "continue": 0.08, "retort": 0.82}, result.Probabilities)
+	require.Equal(t, &ports.DecisionTokenUsage{
+		PromptTokens: 633, CompletionTokens: 73, TotalTokens: 706,
+	}, result.Usage)
 
-	require.Equal(t, http.MethodPost, got.method)
-	require.Equal(t, "/decisions", got.path)
-	require.Equal(t, "Bearer "+testSecret, got.auth)
-	require.Equal(t, "decision-model", got.body.Model)
-	require.JSONEq(t, `{"userPhrase":"hello"}`, string(got.body.State))
-	require.Len(t, got.body.Questions, 1)
-	q := got.body.Questions[0]
-	require.Equal(t, "interruption_decision", q.Key)
-	require.Equal(t, "choice", q.Type)
-	require.Equal(t, "Pick one.", q.Question)
-	require.Equal(t, []string{"yield", "continue", "retort"}, q.Options)
+	require.Equal(t, http.MethodPost, method)
+	require.Equal(t, "/decisions", path)
+	require.Equal(t, "Bearer "+testSecret, auth)
+	require.JSONEq(
+		t,
+		`{
+			"model": "decision-model",
+			"state": {"userPhrase": "hello"},
+			"questions": {
+				"interruption_decision": {
+					"type": "choice",
+					"instructions": "Pick one.",
+					"criteria": {"yield": null, "continue": null, "retort": null}
+				}
+			}
+		}`,
+		string(raw),
+	)
 }
 
 func TestDecisionModelNoSecretOmitsAuthorization(t *testing.T) {
@@ -280,7 +294,7 @@ func TestDecisionModelNoSecretOmitsAuthorization(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		authHeader = r.Header.Get("Authorization")
 		_, sawAuth = r.Header["Authorization"]
-		_, _ = w.Write([]byte(`{"answers":[{"key":"interruption_decision","choice":"yield","confidence":0.9}]}`))
+		_, _ = w.Write([]byte(`{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":0.9}}}`))
 	}))
 	defer srv.Close()
 
@@ -299,7 +313,7 @@ func TestDecisionModelEndpointWithPath(t *testing.T) {
 	var path string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path = r.URL.Path
-		_, _ = w.Write([]byte(`{"answers":[{"key":"interruption_decision","choice":"continue","confidence":0.8}]}`))
+		_, _ = w.Write([]byte(`{"answers":{"interruption_decision":{"type":"choice","choice":"continue","confidence":0.8}}}`))
 	}))
 	defer srv.Close()
 
@@ -313,7 +327,7 @@ func TestDecisionModelRefusal(t *testing.T) {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"answers":[{"key":"interruption_decision","choice":"yield","confidence":0.9}],"refusal":"policy refusal ` + testSecret + `"}`))
+		_, _ = w.Write([]byte(`{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":0.9}},"refusal":"policy refusal ` + testSecret + `"}`))
 	}))
 	defer srv.Close()
 
@@ -416,48 +430,58 @@ func TestDecisionModelInvalidAnswerBranches(t *testing.T) {
 			wantErr: ports.ErrInvalidDecisionResponse,
 		},
 		{
+			name:    "legacy answers array",
+			body:    `{"answers":[{"key":"interruption_decision","choice":"yield","confidence":0.9}]}`,
+			wantErr: ports.ErrInvalidDecisionResponse,
+		},
+		{
 			name:    "missing answers",
-			body:    `{"answers":[]}`,
+			body:    `{"answers":{}}`,
+			wantErr: ports.ErrInvalidDecisionResponse,
+		},
+		{
+			name:    "null answers",
+			body:    `{"answers":null}`,
 			wantErr: ports.ErrInvalidDecisionResponse,
 		},
 		{
 			name:    "answer for another key",
-			body:    `{"answers":[{"key":"other","choice":"yield","confidence":0.9}]}`,
+			body:    `{"answers":{"other":{"type":"choice","choice":"yield","confidence":0.9}}}`,
 			wantErr: ports.ErrInvalidDecisionResponse,
 		},
 		{
 			name:    "choice not in options",
-			body:    `{"answers":[{"key":"interruption_decision","choice":"dance","confidence":0.9}]}`,
+			body:    `{"answers":{"interruption_decision":{"type":"choice","choice":"dance","confidence":0.9}}}`,
 			wantErr: ports.ErrInvalidDecisionResponse,
 		},
 		{
 			name:    "missing confidence",
-			body:    `{"answers":[{"key":"interruption_decision","choice":"yield"}]}`,
+			body:    `{"answers":{"interruption_decision":{"type":"choice","choice":"yield"}}}`,
 			wantErr: ports.ErrInvalidDecisionResponse,
 		},
 		{
 			name:    "confidence not a number",
-			body:    `{"answers":[{"key":"interruption_decision","choice":"yield","confidence":"high"}]}`,
+			body:    `{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":"high"}}}`,
 			wantErr: ports.ErrInvalidDecisionResponse,
 		},
 		{
 			name:    "confidence above one",
-			body:    `{"answers":[{"key":"interruption_decision","choice":"yield","confidence":1.2}]}`,
+			body:    `{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":1.2}}}`,
 			wantErr: ports.ErrInvalidDecisionResponse,
 		},
 		{
 			name:    "confidence below zero",
-			body:    `{"answers":[{"key":"interruption_decision","choice":"yield","confidence":-0.1}]}`,
+			body:    `{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":-0.1}}}`,
 			wantErr: ports.ErrInvalidDecisionResponse,
 		},
 		{
 			name:    "probabilities not numbers",
-			body:    `{"answers":[{"key":"interruption_decision","choice":"yield","confidence":0.9,"probabilities":{"yield":"high"}}]}`,
+			body:    `{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":0.9,"probabilities":{"yield":"high"}}}}`,
 			wantErr: ports.ErrInvalidDecisionResponse,
 		},
 		{
 			name:    "probabilities out of range",
-			body:    `{"answers":[{"key":"interruption_decision","choice":"yield","confidence":0.9,"probabilities":{"yield":1.5}}]}`,
+			body:    `{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":0.9,"probabilities":{"yield":1.5}}}}`,
 			wantErr: ports.ErrInvalidDecisionResponse,
 		},
 	}
@@ -487,31 +511,31 @@ func TestDecisionModelThreshold(t *testing.T) {
 		{
 			name:       "default threshold passes at half",
 			params:     `{}`,
-			answer:     `{"answers":[{"key":"interruption_decision","choice":"yield","confidence":0.5}]}`,
+			answer:     `{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":0.5}}}`,
 			wantChoice: "yield",
 		},
 		{
 			name:    "default threshold rejects below half",
 			params:  `{}`,
-			answer:  `{"answers":[{"key":"interruption_decision","choice":"yield","confidence":0.49}]}`,
+			answer:  `{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":0.49}}}`,
 			wantErr: ports.ErrDecisionLowConfidence,
 		},
 		{
 			name:       "custom threshold passes at boundary",
 			params:     `{"confidence_threshold":0.7}`,
-			answer:     `{"answers":[{"key":"interruption_decision","choice":"continue","confidence":0.7}]}`,
+			answer:     `{"answers":{"interruption_decision":{"type":"choice","choice":"continue","confidence":0.7}}}`,
 			wantChoice: "continue",
 		},
 		{
 			name:    "custom threshold rejects below",
 			params:  `{"confidence_threshold":0.7}`,
-			answer:  `{"answers":[{"key":"interruption_decision","choice":"continue","confidence":0.69}]}`,
+			answer:  `{"answers":{"interruption_decision":{"type":"choice","choice":"continue","confidence":0.69}}}`,
 			wantErr: ports.ErrDecisionLowConfidence,
 		},
 		{
 			name:       "zero threshold accepts zero confidence",
 			params:     `{"confidence_threshold":0}`,
-			answer:     `{"answers":[{"key":"interruption_decision","choice":"yield","confidence":0}]}`,
+			answer:     `{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":0}}}`,
 			wantChoice: "yield",
 		},
 	}
@@ -535,7 +559,7 @@ func TestDecisionModelThreshold(t *testing.T) {
 }
 
 func TestDecisionModelBodyTooLarge(t *testing.T) {
-	big := `{"answers":[],"padding":"` + strings.Repeat("a", 70<<10) + `"}`
+	big := `{"answers":{},"padding":"` + strings.Repeat("a", 70<<10) + `"}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(big))
 	}))
@@ -587,7 +611,7 @@ func TestDecisionModelRequestValidation(t *testing.T) {
 	called := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = true
-		_, _ = w.Write([]byte(`{"answers":[{"key":"k","choice":"a","confidence":0.9}]}`))
+		_, _ = w.Write([]byte(`{"answers":{"k":{"type":"choice","choice":"a","confidence":0.9}}}`))
 	}))
 	defer srv.Close()
 	model := buildModel(t, testConfig(srv.URL, `{}`))

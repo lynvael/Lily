@@ -8,7 +8,7 @@ Complements [ADR-0010](0010-decision-model-arbiter.md); supersedes its fixed 800
 
 ## Context
 
-ADR-0010 trimmed the decision-model state with fixed rune limits (`systemPrompt` 8000 runes, `context`/`currentReply`/`userPhrase` 4000 runes each). Those limits ignore the decision model's context window: a small model can overflow once the instruction prompt, JSON framing, state and answer are counted, while a large model wastes most of its window. Self-hosted and OpenRouter-style decision models differ widely in context size, and the user can switch models per profile. The arbiter needs an explicit budget that guarantees the request fits the configured window and degrades gracefully when the instructions alone do not.
+ADR-0010 trimmed the decision-model state with fixed rune limits (`systemPrompt` 8000 runes, `context`/`currentReply`/`userPhrase` 4000 runes each). Those limits ignore the decision model's context window: a small model can overflow once the instruction prompt, JSON framing, state and answer are counted, while a large model wastes most of its window. Hosted and self-hosted decision models differ widely in context size, and the user can switch models per profile. The arbiter needs an explicit budget that guarantees the request fits the configured window and degrades gracefully when the instructions alone do not.
 
 ## Decision
 

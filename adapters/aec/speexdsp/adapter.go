@@ -39,7 +39,9 @@ func (f *Factory) New(ctx context.Context, opts ports.EchoOptions) (ports.EchoCa
 	}
 	hintSamples := int(int64(opts.LatencyHint) * int64(sampleRate) / int64(time.Second))
 	guardSamples := f.cfg.GuardMs * sampleRate / 1000
-	align := newAligner(defaultAlignConfig(sampleRate, frameSize, guardSamples), hintSamples)
+	filterSamples := f.cfg.FilterMs * sampleRate / 1000
+	filterSamples = ((filterSamples + frameSize - 1) / frameSize) * frameSize
+	align := newAligner(defaultAlignConfig(sampleRate, frameSize, guardSamples, filterSamples), hintSamples)
 	c := &Canceller{engine: engine, align: align}
 	if opts.Suppression != nil {
 		c.applySuppression(*opts.Suppression)

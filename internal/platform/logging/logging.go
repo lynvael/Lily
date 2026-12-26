@@ -15,12 +15,12 @@ import (
 )
 
 const (
-	defaultMaxFileSize = 5 << 20
+	defaultMaxFileSize = 25 << 20
 	logDirMode         = 0o755
 	logFileMode        = 0o644
 )
 
-// DefaultMaxFileSize is the log file rotation cap (5 MiB).
+// DefaultMaxFileSize is the log file rotation cap (25 MiB).
 const DefaultMaxFileSize int64 = defaultMaxFileSize
 
 // ErrInvalidLevel reports a recording level outside debug/info/warn/error.
@@ -105,7 +105,7 @@ func canonicalSlogLevel(level slog.Level) string {
 // Option configures NewWithFile.
 type Option func(*fileOptions)
 
-// WithMaxFileSize overrides the log file size cap (default 5 MiB).
+// WithMaxFileSize overrides the log file size cap (default 25 MiB).
 func WithMaxFileSize(bytes int64) Option {
 	return func(opts *fileOptions) {
 		if bytes > 0 {

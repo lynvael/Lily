@@ -56,7 +56,7 @@ func TestJournalAdapterGetJournalInfo(t *testing.T) {
 	require.Equal(t, logPath+".1", info.BackupPath)
 	require.Zero(t, info.FileSizeBytes)
 	require.False(t, info.BackupAvailable)
-	require.EqualValues(t, 5<<20, info.MaxFileSizeBytes)
+	require.EqualValues(t, 25<<20, info.MaxFileSizeBytes)
 	require.Equal(t, "debug", info.RecordingLevel)
 	require.True(t, info.LevelEditable)
 	require.Empty(t, info.LevelLockedReason)

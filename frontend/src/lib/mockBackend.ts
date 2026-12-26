@@ -765,7 +765,7 @@ const DEFAULT_ENGINES: EngineDescriptor[] = [
     id: "decisions",
     type: "decision",
     displayName: "Decisions API",
-    description: "Decision model over an OpenRouter-style /decisions choice API",
+    description: "Decision model over a TypeSafe Jev /decisions choice API",
     capabilities: {
       streaming: false,
       languages: [],
@@ -1081,7 +1081,7 @@ function delay(ms: number): Promise<void> {
 
 const MOCK_JOURNAL_LATENCY_MS = 40;
 const MOCK_JOURNAL_APPEND_MS = 1000;
-const MOCK_JOURNAL_MAX_BYTES = 5 * 1024 * 1024;
+const MOCK_JOURNAL_MAX_BYTES = 25 * 1024 * 1024;
 const MOCK_LOG_PATH = "C:\\Users\\demo\\AppData\\Roaming\\Lily\\lily.log";
 const MOCK_BACKUP_PATH = "C:\\Users\\demo\\AppData\\Roaming\\Lily\\lily.log.1";
 const mockTextEncoder = new TextEncoder();
