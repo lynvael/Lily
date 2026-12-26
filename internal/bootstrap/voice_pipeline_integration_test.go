@@ -36,13 +36,16 @@ func TestVoicePipelineIntegration(t *testing.T) {
 	ttsProfile := cfg.requireProfile(t, engines.EngineTTS)
 	speech := cfg.requireSpeechSamples(t, 16000)
 	var svc *voiceapp.Service
-	closeORT := initializeIntegrationORT(t)
+	closeORT := initializeIntegrationORT(t, cfg)
 	t.Cleanup(func() {
 		if svc != nil {
 			return
 		}
 		if err := closeORT(); err != nil {
-			t.Errorf("integration: close onnxruntime environment: %v", err)
+			t.Errorf(
+				"integration: close onnxruntime environment: %s",
+				integrationSafeError(cfg, err),
+			)
 		}
 	})
 
@@ -55,10 +58,10 @@ func TestVoicePipelineIntegration(t *testing.T) {
 	})
 	db := openIntegrationDB(t)
 	usage := newIntegrationUsage(t, cfg, db, settingsSvc)
-	chatSvc, convRepo := newIntegrationConversation(t, cfg, registries, settingsSvc, deps, db, usage.recorder)
+	chatSvc, convRepo := newIntegrationConversation(t, cfg, registries, settingsSvc, deps, db, usage.adapter)
 
 	vadFactory, err := sileroonnx.NewFactory()
-	require.NoError(t, err)
+	requireIntegrationNoError(t, cfg, err, "build silero vad factory")
 	profiles := &settingsAudioProfiles{settings: settingsSvc}
 	sttFactory := &integrationDeadlineTranscriberFactory{
 		inner: &registryFactory[voiceports.Transcriber]{
@@ -92,7 +95,7 @@ func TestVoicePipelineIntegration(t *testing.T) {
 		VAD:           vadFactory,
 		AudioInput:    input,
 		AudioOutput:   output,
-		Usage:         usage.recorder,
+		Usage:         usage.adapter,
 	},
 		voiceapp.WithLogger(logger),
 		voiceapp.WithEventSink(sink),
@@ -107,13 +110,16 @@ func TestVoicePipelineIntegration(t *testing.T) {
 		defer cancel()
 		if err := svc.Stop(ctx); err != nil {
 			t.Errorf(
-				"integration: voice stop did not complete; leaving onnxruntime environment open: %v",
-				err,
+				"integration: voice stop did not complete; leaving onnxruntime environment open: %s",
+				integrationSafeError(cfg, err),
 			)
 			return
 		}
 		if err := closeORT(); err != nil {
-			t.Errorf("integration: close onnxruntime environment: %v", err)
+			t.Errorf(
+				"integration: close onnxruntime environment: %s",
+				integrationSafeError(cfg, err),
+			)
 		}
 	})
 
@@ -158,16 +164,19 @@ func TestVoicePipelineIntegration(t *testing.T) {
 	defer ticker.Stop()
 	for {
 		states := sink.stateSequence()
-		if stateErrors := sink.stateErrors(); len(stateErrors) > 0 {
+		if len(sink.stateErrors()) > 0 {
 			t.Fatalf(
-				"voice pipeline reported state error: %s (states=%v)",
-				integrationRedactSecrets(cfg, strings.Join(stateErrors, "; ")),
+				"voice pipeline reported a state error (states=%v)",
 				states,
 			)
 		}
 		done, invalid := integrationValidateSingleTurnStates(states, wantStates)
 		if invalid != "" {
-			t.Fatalf("voice pipeline state progression: %s (states=%v)", invalid, states)
+			t.Fatalf(
+				"voice pipeline state progression: %s (states=%v)",
+				integrationRedactSecrets(cfg, invalid),
+				states,
+			)
 		}
 		if done {
 			break
@@ -185,33 +194,43 @@ func TestVoicePipelineIntegration(t *testing.T) {
 	}
 
 	transcripts := sink.transcripts()
-	require.NotEmpty(t, transcripts, "voice transcript event")
+	if len(transcripts) == 0 {
+		t.Fatal("voice pipeline: missing transcript event")
+	}
 	var transcript string
 	for _, event := range transcripts {
 		if text := strings.TrimSpace(event.Text); text != "" {
 			transcript = text
-			require.Equal(t, string(conversationID), event.ConversationID)
+			requireIntegrationValueEqual(
+				t,
+				cfg,
+				event.ConversationID,
+				string(conversationID),
+				"transcript event conversation id",
+			)
 			break
 		}
 	}
-	require.NotEmpty(t, transcript, "non-empty transcript event")
+	if transcript == "" {
+		t.Fatal("voice pipeline: transcript event text is empty")
+	}
 
 	stored, err := convRepo.Get(context.Background(), conversationID)
 	if err != nil {
 		t.Fatalf("load persisted conversation: %s", integrationSafeError(cfg, err))
 	}
 	userMessage := requireMessageByRole(t, *stored, convdomain.RoleUser)
-	if storedUser := strings.TrimSpace(userMessage.Text()); storedUser != transcript {
-		t.Fatalf(
-			"persisted user message %q does not match transcript event %q",
-			integrationRedactSecrets(cfg, storedUser),
-			integrationRedactSecrets(cfg, transcript),
-		)
+	if strings.TrimSpace(userMessage.Text()) != transcript {
+		t.Fatal("voice pipeline: persisted user message does not match transcript event")
 	}
 	assistantMessage := requireMessageByRole(t, *stored, convdomain.RoleAssistant)
 	require.Equal(t, convdomain.MessageCompleted, assistantMessage.Status())
-	require.NotEmpty(t, strings.TrimSpace(assistantMessage.Text()), "persisted assistant reply")
-	require.Positive(t, output.totalWrittenSamples(), "non-empty audio written to fake output")
+	if strings.TrimSpace(assistantMessage.Text()) == "" {
+		t.Fatal("voice pipeline: persisted assistant reply is empty")
+	}
+	if output.totalWrittenSamples() <= 0 {
+		t.Fatal("voice pipeline: no audio was written to the fake output")
+	}
 
 	records := waitForIntegrationUsage(t, usage.repo, string(conversationID), 10*time.Second,
 		func(records []usagedomain.Record) bool {
@@ -256,23 +275,31 @@ func TestVoicePipelineIntegration(t *testing.T) {
 		}
 	}
 	require.NotNil(t, sttRecord, "stt usage record attributed to the user message")
-	require.Equal(t, string(sttProfile.ID), sttRecord.ProfileID)
+	requireIntegrationValueEqual(t, cfg, sttRecord.ProfileID, string(sttProfile.ID), "stt record profile id")
 	require.Equal(t, usagedomain.OutcomeOK, sttRecord.Outcome)
-	require.Positive(t, sttRecord.AudioInMs, "stt audio input duration")
-
-	require.NotNil(t, llmRecord, "llm usage record attributed to the assistant message")
-	require.Equal(t, string(llmProfile.ID), llmRecord.ProfileID)
-	require.Equal(t, usagedomain.OutcomeOK, llmRecord.Outcome)
-	if llmRecord.TokensKnown {
-		require.Positive(t, llmRecord.Tokens.TotalTokens, "reported llm token usage must be positive")
+	if sttRecord.AudioInMs <= 0 {
+		t.Fatal("voice pipeline: stt audio input duration must be positive")
 	}
 
-	require.GreaterOrEqual(t, ttsCount, 1, "at least one tts phrase record")
+	require.NotNil(t, llmRecord, "llm usage record attributed to the assistant message")
+	requireIntegrationValueEqual(t, cfg, llmRecord.ProfileID, string(llmProfile.ID), "llm record profile id")
+	require.Equal(t, usagedomain.OutcomeOK, llmRecord.Outcome)
+	if llmRecord.TokensKnown && llmRecord.Tokens.TotalTokens <= 0 {
+		t.Fatal("voice pipeline: reported llm token usage total must be positive")
+	}
+
+	if ttsCount < 1 {
+		t.Fatal("voice pipeline: missing tts phrase usage record")
+	}
 	require.NotNil(t, ttsRecord, "tts usage record attributed to the assistant message")
-	require.Equal(t, string(ttsProfile.ID), ttsRecord.ProfileID)
+	requireIntegrationValueEqual(t, cfg, ttsRecord.ProfileID, string(ttsProfile.ID), "tts record profile id")
 	require.Equal(t, usagedomain.OutcomeOK, ttsRecord.Outcome)
-	require.Positive(t, ttsRecord.CharsIn, "tts input characters")
-	require.Positive(t, ttsRecord.AudioOutMs, "tts output audio duration")
+	if ttsRecord.CharsIn <= 0 {
+		t.Fatal("voice pipeline: tts input character count must be positive")
+	}
+	if ttsRecord.AudioOutMs <= 0 {
+		t.Fatal("voice pipeline: tts output audio duration must be positive")
+	}
 }
 
 func integrationValidateSingleTurnStates(states, want []domain.VoiceState) (bool, string) {
@@ -290,27 +317,30 @@ func integrationValidateSingleTurnStates(states, want []domain.VoiceState) (bool
 	return progress == len(want)-1, ""
 }
 
-func initializeIntegrationORT(t *testing.T) func() error {
+func initializeIntegrationORT(t *testing.T, cfg *integrationConfig) func() error {
 	t.Helper()
 	path, ok := findIntegrationORTLibrary()
 	if !ok {
-		t.Skipf(
+		message := fmt.Sprintf(
 			"onnxruntime shared library not found: set %s to the absolute path of %s or run "+
 				"scripts/fetch-onnxruntime.ps1 (expected third_party/onnxruntime/win-x64/%s)",
 			sileroonnx.EnvironmentPathEnv,
 			integrationORTLibraryName(),
 			integrationORTLibraryName(),
 		)
+		t.Skip(integrationRedactSecrets(cfg, message))
 	}
 	if err := sileroonnx.Initialize(path); err != nil {
 		if errors.Is(err, sileroonnx.ErrLibraryNotFound) {
-			t.Skipf(
+			message := fmt.Sprintf(
 				"onnxruntime shared library not found at %s: set %s or run scripts/fetch-onnxruntime.ps1",
 				path,
 				sileroonnx.EnvironmentPathEnv,
 			)
+			t.Skip(integrationRedactSecrets(cfg, message))
 		}
-		t.Fatalf("integration: initialize onnxruntime (%s): %v", path, err)
+		message := fmt.Sprintf("integration: initialize onnxruntime (%s): %v", path, err)
+		t.Fatal(integrationRedactSecrets(cfg, message))
 	}
 	return sileroonnx.CloseEnvironment
 }

@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
-
 	ttsomnivoice "github.com/lynvael/Lily/adapters/tts/omnivoice"
 	"github.com/lynvael/Lily/internal/engines"
 	voiceports "github.com/lynvael/Lily/internal/voice/ports"
@@ -26,20 +24,24 @@ func TestTTSSmokeIntegration(t *testing.T) {
 		t.Skipf(
 			"integration config %s has no tts profile: add a configured tts profile "+
 				"(see integration.example.json)",
-			cfg.path,
+			integrationRedactSecrets(cfg, cfg.path),
 		)
 	}
 	registries := newIntegrationRegistries(t)
 	deps := integrationBuildDeps(t, cfg)
 
-	for _, profile := range profiles {
+	for index, profile := range profiles {
 		profile := profile
-		t.Run(string(profile.ID), func(t *testing.T) {
+		t.Run(integrationProfileSubtestName(index), func(t *testing.T) {
 			oneShotCtx, cancelOneShot := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancelOneShot()
 			synth, err := registries.tts.Build(oneShotCtx, profile, deps)
 			if err != nil {
-				t.Fatalf("build tts profile %q: %s", profile.ID, integrationSafeError(cfg, err))
+				t.Fatalf(
+					"build tts profile %q: %s",
+					integrationRedactSecrets(cfg, string(profile.ID)),
+					integrationSafeError(cfg, err),
+				)
 			}
 			t.Cleanup(func() {
 				if err := synth.Close(); err != nil {
@@ -50,24 +52,32 @@ func TestTTSSmokeIntegration(t *testing.T) {
 			request := voiceports.SynthesizeRequest{Text: "Hello from Lily."}
 			clip, err := synth.Synthesize(oneShotCtx, request)
 			if err != nil {
-				t.Fatalf("one-shot synthesis: %s", integrationSafeError(cfg, err))
+				t.Fatal(integrationSafeFailure(cfg, "tts smoke: one-shot synthesis failed", err))
 			}
-			require.Positive(t, len(clip.Samples), "one-shot audio samples")
-			require.Positive(t, clip.SampleRate, "one-shot sample rate")
+			if len(clip.Samples) == 0 {
+				t.Fatal("tts smoke: one-shot audio has no samples")
+			}
+			if clip.SampleRate <= 0 {
+				t.Fatal("tts smoke: one-shot audio sample rate must be positive")
+			}
 
 			if !integrationTTSUsesPCM(t, profile) {
 				return
 			}
 			streaming, ok := synth.(voiceports.StreamingSynthesizer)
-			require.True(t, ok, "omnivoice pcm profile must implement StreamingSynthesizer")
+			if !ok {
+				t.Fatal("tts smoke: omnivoice pcm profile does not implement StreamingSynthesizer")
+			}
 
 			streamCtx, cancelStream := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancelStream()
 			stream, err := streaming.SynthesizeStream(streamCtx, request)
 			if err != nil {
-				t.Fatalf("open synthesis stream: %s", integrationSafeError(cfg, err))
+				t.Fatal(integrationSafeFailure(cfg, "tts smoke: open synthesis stream failed", err))
 			}
-			require.NotNil(t, stream)
+			if stream == nil {
+				t.Fatal("tts smoke: synthesis stream is nil")
+			}
 			t.Cleanup(func() { _ = stream.Close() })
 
 			var (
@@ -82,20 +92,28 @@ func TestTTSSmokeIntegration(t *testing.T) {
 						finished = true
 						break
 					}
-					t.Fatalf("synthesis stream must end cleanly: %s", integrationSafeError(cfg, recvErr))
+					t.Fatal(integrationSafeFailure(cfg, "tts smoke: stream receive failed", recvErr))
 				}
 				if len(chunk.Samples) == 0 {
 					continue
 				}
 				chunks++
 				samples += len(chunk.Samples)
-				require.Positive(t, chunk.SampleRate, "chunk sample rate")
+				if chunk.SampleRate <= 0 {
+					t.Fatal("tts smoke: streamed chunk sample rate must be positive")
+				}
 			}
-			require.True(t, finished, "synthesis stream must reach a clean EOF")
-			require.GreaterOrEqual(t, chunks, 1, "streaming must yield at least one chunk")
-			require.Positive(t, samples, "streamed audio samples")
+			if !finished {
+				t.Fatal("tts smoke: synthesis stream did not reach a clean EOF")
+			}
+			if chunks < 1 {
+				t.Fatal("tts smoke: streaming yielded no chunks")
+			}
+			if samples <= 0 {
+				t.Fatal("tts smoke: streaming yielded no audio samples")
+			}
 			if err := stream.Close(); err != nil {
-				t.Fatalf("close synthesis stream: %s", integrationSafeError(cfg, err))
+				t.Fatal(integrationSafeFailure(cfg, "tts smoke: close synthesis stream failed", err))
 			}
 		})
 	}
@@ -114,7 +132,9 @@ func integrationTTSUsesPCM(t *testing.T, profile engines.Profile) bool {
 	var params struct {
 		ResponseFormat string `json:"response_format"`
 	}
-	require.NoError(t, json.Unmarshal(profile.Params, &params))
+	if err := json.Unmarshal(profile.Params, &params); err != nil {
+		t.Fatal("tts profile params are not a valid JSON object")
+	}
 	format := strings.ToLower(strings.TrimSpace(params.ResponseFormat))
 	return format == "" || format == "pcm"
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -47,24 +48,82 @@ func (s integrationTestLogSink) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-type integrationRedactingWriter struct {
-	w       io.Writer
+type integrationRedactingHandler struct {
+	inner   slog.Handler
 	secrets []string
 }
 
-func (w integrationRedactingWriter) Write(p []byte) (int, error) {
-	redacted := redactIntegrationSecrets(string(p), w.secrets)
-	if _, err := io.WriteString(w.w, redacted); err != nil {
-		return 0, err
+var _ slog.Handler = integrationRedactingHandler{}
+
+func (h integrationRedactingHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return h.inner.Enabled(ctx, level)
+}
+
+func (h integrationRedactingHandler) Handle(ctx context.Context, record slog.Record) error {
+	sanitized := slog.NewRecord(
+		record.Time,
+		record.Level,
+		redactIntegrationSecrets(record.Message, h.secrets),
+		record.PC,
+	)
+	record.Attrs(func(attr slog.Attr) bool {
+		sanitized.AddAttrs(redactIntegrationAttr(attr, h.secrets))
+		return true
+	})
+	return h.inner.Handle(ctx, sanitized)
+}
+
+func (h integrationRedactingHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	sanitized := make([]slog.Attr, len(attrs))
+	for i, attr := range attrs {
+		sanitized[i] = redactIntegrationAttr(attr, h.secrets)
 	}
-	return len(p), nil
+	return integrationRedactingHandler{inner: h.inner.WithAttrs(sanitized), secrets: h.secrets}
+}
+
+func (h integrationRedactingHandler) WithGroup(name string) slog.Handler {
+	return integrationRedactingHandler{
+		inner:   h.inner.WithGroup(redactIntegrationSecrets(name, h.secrets)),
+		secrets: h.secrets,
+	}
+}
+
+func redactIntegrationAttr(attr slog.Attr, secrets []string) slog.Attr {
+	attr.Key = redactIntegrationSecrets(attr.Key, secrets)
+	attr.Value = redactIntegrationValue(attr.Value, secrets)
+	return attr
+}
+
+func redactIntegrationValue(value slog.Value, secrets []string) slog.Value {
+	resolved := value.Resolve()
+	switch resolved.Kind() {
+	case slog.KindString:
+		return slog.StringValue(redactIntegrationSecrets(resolved.String(), secrets))
+	case slog.KindGroup:
+		group := resolved.Group()
+		sanitized := make([]slog.Attr, len(group))
+		for i, attr := range group {
+			sanitized[i] = redactIntegrationAttr(attr, secrets)
+		}
+		return slog.GroupValue(sanitized...)
+	default:
+		any := resolved.Any()
+		if err, ok := any.(error); ok {
+			return slog.StringValue(
+				redactIntegrationSecrets(integrationFailureCategory(err), secrets),
+			)
+		}
+		if raw, ok := any.([]byte); ok {
+			return slog.StringValue(redactIntegrationSecrets(string(raw), secrets))
+		}
+		rendered := fmt.Sprint(any)
+		return slog.StringValue(redactIntegrationSecrets(rendered, secrets))
+	}
 }
 
 func newIntegrationLogger(w io.Writer, secrets []string) *slog.Logger {
-	return slog.New(slog.NewTextHandler(
-		integrationRedactingWriter{w: w, secrets: secrets},
-		&slog.HandlerOptions{Level: slog.LevelDebug},
-	))
+	inner := slog.NewTextHandler(w, &slog.HandlerOptions{Level: slog.LevelDebug})
+	return slog.New(integrationRedactingHandler{inner: inner, secrets: secrets})
 }
 
 func integrationLogger(t *testing.T, cfg *integrationConfig) *slog.Logger {
@@ -79,6 +138,82 @@ func integrationSafeError(cfg *integrationConfig, err error) string {
 	return integrationRedactSecrets(cfg, err.Error())
 }
 
+func integrationFailureCategory(err error) string {
+	switch {
+	case err == nil:
+		return "no error"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	case errors.Is(err, convports.ErrProviderUnauthorized) ||
+		errors.Is(err, voiceports.ErrProviderUnauthorized):
+		return "unauthorized"
+	case errors.Is(err, convports.ErrRateLimited) ||
+		errors.Is(err, voiceports.ErrRateLimited):
+		return "rate limited"
+	case errors.Is(err, convports.ErrContextLengthExceeded) ||
+		errors.Is(err, voiceports.ErrContextLengthExceeded):
+		return "context length exceeded"
+	case errors.Is(err, convports.ErrUnsupportedCapability) ||
+		errors.Is(err, voiceports.ErrUnsupportedCapability):
+		return "unsupported capability"
+	case errors.Is(err, voiceports.ErrDecisionRefused):
+		return "decision refused"
+	case errors.Is(err, voiceports.ErrDecisionLowConfidence):
+		return "decision low confidence"
+	case errors.Is(err, voiceports.ErrInvalidDecisionResponse):
+		return "invalid decision response"
+	case errors.Is(err, convports.ErrInvalidRequest) ||
+		errors.Is(err, voiceports.ErrInvalidRequest):
+		return "invalid request"
+	case errors.Is(err, convports.ErrProviderUnavailable) ||
+		errors.Is(err, voiceports.ErrProviderUnavailable):
+		return "provider unavailable"
+	default:
+		return "unknown error"
+	}
+}
+
+func integrationSafeFailure(cfg *integrationConfig, prefix string, err error) string {
+	message := fmt.Sprintf("%s: %s", prefix, integrationFailureCategory(err))
+	return integrationRedactSecrets(cfg, message)
+}
+
+func integrationProfileSubtestName(index int) string {
+	return fmt.Sprintf("profile-%d", index+1)
+}
+
+func requireIntegrationValueEqual(
+	t *testing.T,
+	cfg *integrationConfig,
+	got, want, label string,
+) {
+	t.Helper()
+	if got == want {
+		return
+	}
+	t.Fatalf(
+		"%s mismatch: got %q, want %q",
+		label,
+		integrationRedactSecrets(cfg, got),
+		integrationRedactSecrets(cfg, want),
+	)
+}
+
+func requireIntegrationNoError(
+	t *testing.T,
+	cfg *integrationConfig,
+	err error,
+	message string,
+) {
+	t.Helper()
+	if err == nil {
+		return
+	}
+	t.Fatalf("%s: %s", message, integrationSafeError(cfg, err))
+}
+
 type integrationRegistries struct {
 	llm      *engines.Registry[convports.ChatModel]
 	stt      *engines.Registry[voiceports.Transcriber]
@@ -87,16 +222,23 @@ type integrationRegistries struct {
 	catalog  *engineCatalog
 }
 
-func newIntegrationRegistries(t *testing.T) *integrationRegistries {
-	t.Helper()
+func buildIntegrationRegistries() (*integrationRegistries, error) {
 	llmRegistry, err := newLLMRegistry()
-	require.NoError(t, err)
+	if err != nil {
+		return nil, err
+	}
 	sttRegistry, err := newSTTRegistry()
-	require.NoError(t, err)
+	if err != nil {
+		return nil, err
+	}
 	ttsRegistry, err := newTTSRegistry()
-	require.NoError(t, err)
+	if err != nil {
+		return nil, err
+	}
 	decisionRegistry, err := newDecisionRegistry()
-	require.NoError(t, err)
+	if err != nil {
+		return nil, err
+	}
 	return &integrationRegistries{
 		llm:      llmRegistry,
 		stt:      sttRegistry,
@@ -108,7 +250,14 @@ func newIntegrationRegistries(t *testing.T) *integrationRegistries {
 			tts:      ttsRegistry,
 			decision: decisionRegistry,
 		},
-	}
+	}, nil
+}
+
+func newIntegrationRegistries(t *testing.T) *integrationRegistries {
+	t.Helper()
+	registries, err := buildIntegrationRegistries()
+	require.NoError(t, err)
+	return registries
 }
 
 func integrationBuildDeps(t *testing.T, cfg *integrationConfig) engines.BuildDeps {
@@ -265,8 +414,13 @@ func newIntegrationSettings(
 		Profiles: cfg.catalogProfiles,
 	}
 	profilesData, err := json.MarshalIndent(profilesDTO, "", "  ")
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(profilesPath, profilesData, 0o600))
+	requireIntegrationNoError(t, cfg, err, "encode integration profiles")
+	requireIntegrationNoError(
+		t,
+		cfg,
+		os.WriteFile(profilesPath, profilesData, 0o600),
+		"write integration profiles",
+	)
 
 	now := time.Now()
 	var settings settingsdomain.Settings
@@ -299,11 +453,16 @@ func newIntegrationSettings(
 			"",
 			now,
 		)
-		require.NoError(t, restoreErr)
+		requireIntegrationNoError(t, cfg, restoreErr, "restore integration settings")
 		settings = restored
 	}
 	settingsPath := filepath.Join(dir, "settings.json")
-	require.NoError(t, settingsfile.New(settingsPath).Save(context.Background(), settings))
+	requireIntegrationNoError(
+		t,
+		cfg,
+		settingsfile.New(settingsPath).Save(context.Background(), settings),
+		"write integration settings",
+	)
 
 	svc := settingsapp.New(
 		settingsfile.New(settingsPath),
@@ -312,7 +471,7 @@ func newIntegrationSettings(
 		nil,
 		settingsapp.WithLogger(integrationLogger(t, cfg)),
 	)
-	require.NoError(t, svc.Load(context.Background()))
+	requireIntegrationNoError(t, cfg, svc.Load(context.Background()), "load integration settings")
 	return svc
 }
 
@@ -345,9 +504,8 @@ func seedIntegrationConversation(
 }
 
 type integrationUsage struct {
-	repo     *sqliteadapter.UsageRepository
-	service  *usageapp.Service
-	recorder *integrationSanitizingUsageRecorder
+	repo    *sqliteadapter.UsageRepository
+	adapter *usageAdapter
 }
 
 func newIntegrationUsage(
@@ -360,99 +518,7 @@ func newIntegrationUsage(
 	repo := sqliteadapter.NewUsageRepository(db)
 	service := usageapp.NewService(repo)
 	adapter := newUsageAdapter(service, settingsSvc, integrationLogger(t, cfg))
-	recorder := &integrationSanitizingUsageRecorder{cfg: cfg, inner: adapter}
-	return &integrationUsage{repo: repo, service: service, recorder: recorder}
-}
-
-// integrationSanitizingUsageRecorder redacts configured secret values from
-// provider-controlled metadata before the real usage adapter persists it.
-type integrationSanitizingUsageRecorder struct {
-	cfg   *integrationConfig
-	inner *usageAdapter
-}
-
-var (
-	_ convports.UsageRecorder  = (*integrationSanitizingUsageRecorder)(nil)
-	_ voiceports.UsageRecorder = (*integrationSanitizingUsageRecorder)(nil)
-)
-
-func (r *integrationSanitizingUsageRecorder) RecordUsage(
-	ctx context.Context,
-	conversationID convdomain.ConversationID,
-	messageID convdomain.MessageID,
-	entries []convports.UsageEntry,
-) error {
-	if r == nil || r.inner == nil {
-		return nil
-	}
-	if len(entries) > 0 {
-		secrets := integrationSecretValues(r.cfg)
-		sanitized := make([]convports.UsageEntry, len(entries))
-		copy(sanitized, entries)
-		for i := range sanitized {
-			sanitized[i].Tool = redactIntegrationSecrets(sanitized[i].Tool, secrets)
-		}
-		entries = sanitized
-	}
-	return r.inner.RecordUsage(ctx, conversationID, messageID, entries)
-}
-
-func (r *integrationSanitizingUsageRecorder) RecordSpeechUsage(
-	ctx context.Context,
-	entry voiceports.SpeechUsageEntry,
-) error {
-	if r == nil || r.inner == nil {
-		return nil
-	}
-	return r.inner.RecordSpeechUsage(ctx, entry)
-}
-
-func (r *integrationSanitizingUsageRecorder) RecordDecisionUsage(
-	ctx context.Context,
-	entry voiceports.DecisionUsageEntry,
-) error {
-	if r == nil || r.inner == nil {
-		return nil
-	}
-	entry.Detail = sanitizeIntegrationDecisionDetail(r.cfg, entry.Detail)
-	return r.inner.RecordDecisionUsage(ctx, entry)
-}
-
-func sanitizeIntegrationDecisionDetail(
-	cfg *integrationConfig,
-	detail *voiceports.DecisionDetail,
-) *voiceports.DecisionDetail {
-	if detail == nil {
-		return nil
-	}
-	secrets := integrationSecretValues(cfg)
-	out := &voiceports.DecisionDetail{
-		QuestionKey: redactIntegrationSecrets(detail.QuestionKey, secrets),
-		ModelChoice: redactIntegrationSecrets(detail.ModelChoice, secrets),
-		Refusal:     redactIntegrationSecrets(detail.Refusal, secrets),
-		ResponseID:  redactIntegrationSecrets(detail.ResponseID, secrets),
-		Model:       redactIntegrationSecrets(detail.Model, secrets),
-		Provider:    redactIntegrationSecrets(detail.Provider, secrets),
-		Effective:   redactIntegrationSecrets(detail.Effective, secrets),
-		Fallback:    redactIntegrationSecrets(detail.Fallback, secrets),
-		Response:    redactIntegrationJSON(detail.Response, secrets),
-	}
-	if detail.Confidence != nil {
-		confidence := *detail.Confidence
-		out.Confidence = &confidence
-	}
-	if detail.Threshold != nil {
-		threshold := *detail.Threshold
-		out.Threshold = &threshold
-	}
-	if detail.Probabilities != nil {
-		probabilities := make(map[string]float64, len(detail.Probabilities))
-		for key, probability := range detail.Probabilities {
-			probabilities[redactIntegrationSecrets(key, secrets)] = probability
-		}
-		out.Probabilities = probabilities
-	}
-	return out
+	return &integrationUsage{repo: repo, adapter: adapter}
 }
 
 func newIntegrationConversation(
@@ -486,7 +552,10 @@ func newIntegrationConversation(
 		ctx, cancel := context.WithTimeout(context.Background(), integrationCleanupWindow)
 		defer cancel()
 		if err := svc.Shutdown(ctx); err != nil {
-			t.Errorf("integration: shutdown conversation service: %v", err)
+			t.Errorf(
+				"integration: shutdown conversation service: %s",
+				integrationSafeError(cfg, err),
+			)
 		}
 	})
 	return svc, repo
@@ -524,7 +593,7 @@ func collectIntegrationReply(
 			result.err = nil
 		}
 		if result.err != nil {
-			t.Fatalf("reply stream Recv: %s", integrationSafeError(cfg, result.err))
+			t.Fatal(integrationSafeFailure(cfg, "reply stream Recv failed", result.err))
 		}
 		return result.events
 	case <-timer.C:
@@ -569,7 +638,7 @@ func requireCompletedReplyEvents(
 				messageID = ev.MessageID
 			}
 		case conversationapp.ReplyFailed:
-			t.Fatalf("reply failed: %s", integrationSafeError(cfg, ev.Err))
+			t.Fatal(integrationSafeFailure(cfg, "reply failed", ev.Err))
 		case conversationapp.ReplyCancelled:
 			t.Fatalf("reply cancelled unexpectedly")
 		}
@@ -580,7 +649,9 @@ func requireCompletedReplyEvents(
 	if text == "" {
 		text = strings.TrimSpace(delta.String())
 	}
-	require.NotEmpty(t, text, "reply text")
+	if text == "" {
+		t.Fatal("reply stream: completed assistant reply text is empty")
+	}
 	require.NotEmpty(t, messageID, "reply message id")
 	return text, messageID
 }

@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
-
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	convports "github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/engines"
@@ -27,7 +25,11 @@ func TestLLMSmokeIntegration(t *testing.T) {
 	defer cancel()
 	chat, err := registries.llm.Build(ctx, profile, deps)
 	if err != nil {
-		t.Fatalf("build llm profile %q: %s", profile.ID, integrationSafeError(cfg, err))
+		t.Fatalf(
+			"build llm profile %q: %s",
+			integrationRedactSecrets(cfg, string(profile.ID)),
+			integrationSafeError(cfg, err),
+		)
 	}
 	t.Cleanup(func() {
 		if err := chat.Close(); err != nil {
@@ -44,15 +46,14 @@ func TestLLMSmokeIntegration(t *testing.T) {
 		Params: convdomain.DefaultGenerationParams(),
 	})
 	if err != nil {
-		t.Fatalf("open llm stream: %s", integrationSafeError(cfg, err))
+		t.Fatal(integrationSafeFailure(cfg, "llm smoke: open stream failed", err))
 	}
 	t.Cleanup(func() { _ = stream.Close() })
 
 	var (
-		text         strings.Builder
-		usage        *convports.TokenUsage
-		finishReason convports.FinishReason
-		finished     bool
+		text     strings.Builder
+		usage    *convports.TokenUsage
+		finished bool
 	)
 	for {
 		chunk, recvErr := stream.Recv()
@@ -61,26 +62,26 @@ func TestLLMSmokeIntegration(t *testing.T) {
 				finished = true
 				break
 			}
-			t.Fatalf("llm stream must end with a clean EOF: %s", integrationSafeError(cfg, recvErr))
+			t.Fatal(integrationSafeFailure(cfg, "llm smoke: stream receive failed", recvErr))
 		}
 		if chunk.FinishReason == convports.FinishError {
 			t.Fatal("llm stream reported an error finish reason")
-		}
-		if chunk.FinishReason != "" {
-			finishReason = chunk.FinishReason
 		}
 		text.WriteString(chunk.TextDelta)
 		if chunk.Usage != nil {
 			usage = chunk.Usage
 		}
 	}
-	require.True(t, finished, "llm stream must reach a clean terminal EOF")
-	require.NotEqual(t, convports.FinishError, finishReason, "llm stream must not report an error finish")
-	if err := stream.Close(); err != nil {
-		t.Fatalf("close llm stream: %s", integrationSafeError(cfg, err))
+	if !finished {
+		t.Fatal("llm smoke: stream did not reach a clean terminal EOF")
 	}
-	require.NotEmpty(t, strings.TrimSpace(text.String()), "streamed reply text")
-	if usage != nil {
-		require.Positive(t, usage.TotalTokens, "reported token usage must be positive")
+	if err := stream.Close(); err != nil {
+		t.Fatal(integrationSafeFailure(cfg, "llm smoke: close stream failed", err))
+	}
+	if strings.TrimSpace(text.String()) == "" {
+		t.Fatal("llm smoke: streamed reply text is empty")
+	}
+	if usage != nil && usage.TotalTokens <= 0 {
+		t.Fatal("llm smoke: reported token usage total must be positive")
 	}
 }

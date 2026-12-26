@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
-
 	"github.com/lynvael/Lily/internal/engines"
 	voiceports "github.com/lynvael/Lily/internal/voice/ports"
 )
@@ -21,21 +19,25 @@ func TestSTTSmokeIntegration(t *testing.T) {
 		t.Skipf(
 			"integration config %s has no stt profile: add a configured stt profile "+
 				"(see integration.example.json)",
-			cfg.path,
+			integrationRedactSecrets(cfg, cfg.path),
 		)
 	}
 	samples := cfg.requireSpeechSamples(t, 16000)
 	registries := newIntegrationRegistries(t)
 	deps := integrationBuildDeps(t, cfg)
 
-	for _, profile := range profiles {
+	for index, profile := range profiles {
 		profile := profile
-		t.Run(string(profile.ID), func(t *testing.T) {
+		t.Run(integrationProfileSubtestName(index), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
 			transcriber, err := registries.stt.Build(ctx, profile, deps)
 			if err != nil {
-				t.Fatalf("build stt profile %q: %s", profile.ID, integrationSafeError(cfg, err))
+				t.Fatalf(
+					"build stt profile %q: %s",
+					integrationRedactSecrets(cfg, string(profile.ID)),
+					integrationSafeError(cfg, err),
+				)
 			}
 			t.Cleanup(func() {
 				if err := transcriber.Close(); err != nil {
@@ -47,9 +49,11 @@ func TestSTTSmokeIntegration(t *testing.T) {
 				Audio: voiceports.AudioSegment{Samples: samples, SampleRate: 16000},
 			})
 			if err != nil {
-				t.Fatalf("transcribe speech fixture: %s", integrationSafeError(cfg, err))
+				t.Fatal(integrationSafeFailure(cfg, "stt smoke: transcribe failed", err))
 			}
-			require.NotEmpty(t, strings.TrimSpace(transcript.Text), "non-empty transcript")
+			if strings.TrimSpace(transcript.Text) == "" {
+				t.Fatal("stt smoke: transcript is empty")
+			}
 		})
 	}
 }

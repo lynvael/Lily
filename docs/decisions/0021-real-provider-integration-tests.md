@@ -1,16 +1,16 @@
 # ADR-0021: Real-Provider Integration Test Suite
 
-Status: Proposed (wiring pending owner approval; not implemented)
+Status: Accepted (2026-12-26); implemented (2026-12-26)
 Date: 2026-12-26
 Deciders: owner
 
-Relates to: [ADR-0005](0005-cgo-audio-build.md) (CGO-only build/CI contract), [ADR-0009](0009-profiles-and-secrets.md) (profiles and derived secret references), [testing.md](../standards/testing.md) (planned `integration` tag and `testcontainers-go` section), [project-structure.md](../architecture/project-structure.md) (composition root, build tags), [engines.md](../architecture/engines.md) (profiles, registries, param schemas).
+Relates to: [ADR-0005](0005-cgo-audio-build.md) (CGO-only build/CI contract), [ADR-0009](0009-profiles-and-secrets.md) (profiles and derived secret references), [testing.md](../standards/testing.md) (`integration` build tag, `testcontainers-go` section), [project-structure.md](../architecture/project-structure.md) (composition root, build tags), [engines.md](../architecture/engines.md) (profiles, registries, param schemas).
 
-This proposal places the manual, opt-in **real-provider integration test suite** in `package bootstrap`. It exercises provider protocols, engine adapters, app services and the `usage` ledger without starting the desktop app, adding dependencies or running in CI.
+This decision places the manual, opt-in **real-provider integration test suite** in `package bootstrap`. It exercises provider protocols, engine adapters, app services and the `usage` ledger without starting the desktop app, adding dependencies or running in CI.
 
 ## Context
 
-- **No integration coverage today.** Real external behaviour is verified only by `httptest` contract tests with fixtures and by manual smoke runs. `docs/standards/testing.md` states that integration tests are planned (`*_integration_test.go`, build tag `integration`) and that `testcontainers-go` is planned but not in `go.mod`; no such files exist.
+- **No integration coverage before this decision.** Real external behaviour was verified only by `httptest` contract tests with fixtures and by manual smoke runs. `docs/standards/testing.md` stated that integration tests were planned (`*_integration_test.go`, build tag `integration`) and that `testcontainers-go` was planned but not in `go.mod`; no such files existed.
 - **Real behaviour that fakes cannot confirm:** OpenAI-compatible SSE streaming, the TypeSafe Jev decision API, OpenAI-compatible multipart STT, OpenAI TTS, local `omnivoice` one-shot and streaming PCM, and the voice pipeline with real Silero VAD (ONNX Runtime) feeding real STT → LLM → TTS.
 - **Local test-only services the owner runs:** an OpenAI-compatible STT sidecar on `127.0.0.1:8090` (model `tinyasr-en-ru-uk`) and an `omnivoice` TTS server on `127.0.0.1:11090`, launched from `local/` (git-excluded via `.git/info/exclude`, never committed). The real LLM and decision endpoints and their keys are supplied by the owner.
 - **Composition root coupling.** `internal/bootstrap/app.go` (`Run`) builds config → secret store → SQLite → repos → four engine registries (`internal/bootstrap/engines.go`: `newLLMRegistry`, `newSTTRegistry`, `newTTSRegistry`, `newDecisionRegistry`, `engineCatalog`, `registryFactory`) → services → Wails UI in one monolith with unexported helpers; `Run` also touches the real config directory, the OS keyring, the log file and Wails. Tests cannot call it without starting the desktop app and mutating user state.
@@ -26,9 +26,9 @@ This proposal places the manual, opt-in **real-provider integration test suite**
 4. **Never in CI**; build tag `integration`; fresh graph and temp SQLite per test; serial by default; bounded per-call deadlines; `t.Cleanup`.
 5. **No new dependencies** (stdlib + testify + existing repository code; no testcontainers, no Docker).
 
-### Recommended wiring A — tests in `package bootstrap`
+### Wiring A (chosen) — tests in `package bootstrap`
 
-Put both layers in `internal/bootstrap/*_integration_test.go` (`package bootstrap`, not `bootstrap_test`). This keeps cross-context assembly inside the existing composition root under [contexts.md rule 8](../architecture/contexts.md) and gives tests access to private constructors and fakes. Neither call `Run` nor export a new production API.
+Both layers live in `internal/bootstrap/*_integration_test.go` (`package bootstrap`, not `bootstrap_test`). This keeps cross-context assembly inside the existing composition root under [contexts.md rule 8](../architecture/contexts.md) and gives tests access to private constructors and fakes. Neither call `Run` nor export a new production API.
 
 Use `//go:build integration` for tests and helpers (`config_integration_test.go`, `wiring_integration_test.go`); use `//go:build integration && cgo` for the Silero pipeline and its native helpers. Keep shared helpers independent of cgo-only fakes. Default builds, tests, lint and CI are unchanged. `CGO_ENABLED=1` remains the supported contract ([ADR-0005](0005-cgo-audio-build.md)).
 
@@ -65,7 +65,7 @@ All paths below are relative to `internal/bootstrap/`. Name smoke tests `Test…
 ### Integration config
 
 - **Location and precedence:** `LILY_INTEGRATION_CONFIG` (absolute path or relative to the test working directory) wins; otherwise the tests walk upward from the working directory to the module root looking for `local/integration.json` (bounded depth, the same lookup style as the VAD model resolver). The file is untracked (`local/` is git-excluded); secrets never touch the OS keyring, `.env` or the process environment.
-- **Schema** (JSON, proposed names; element shape reuses `profiles.json` v1):
+- **Schema** (JSON; element shape reuses `profiles.json` v1):
 
 ```json
 {
@@ -82,7 +82,8 @@ All paths below are relative to `internal/bootstrap/`. Name smoke tests `Test…
 ```
 
   - `version` must be `1`; `profiles` entries are validated by the production profile path (`settings/file` v1 load + `settings/domain.ProfileCatalog` + registries' `ValidateProfile`), so invalid ids, engines, params or derived-reference collisions fail loudly.
-  - `secrets` is keyed by the **derived** secret reference (`engines.SecretRefFor(kind, id)` = `LILY_<TYPE>_<ID>`); keys must match a profile in the same file (an unknown key fails loudly); values are used only in memory by the test resolver and never logged or written anywhere.
+  - `secrets` is keyed by the **derived** secret reference (`engines.SecretRefFor(kind, id)` = `LILY_<TYPE>_<ID>`); keys must match a profile in the same file (an unknown key fails loudly). The test resolver reads values in memory. The harness redacts configured secret values at logging and assertion boundaries so they never appear in logs, test output, failure messages or assertion output.
+  - Provider responses stored verbatim in per-test SQLite are untrusted provider data, even if they echo a configured secret. Such echoes are not harness writes of secrets; no persistence-boundary sanitizer is required. `t.TempDir()` cleanup removes the database.
   - `speechWav` is optional: a path to a spoken-audio WAV fixture for the STT and voice tests, relative to the config file's directory (or absolute).
 - **Missing vs invalid vs partial:**
   - No config file at all → every integration test **skips** with instructions naming `LILY_INTEGRATION_CONFIG`, `local/integration.json` and `integration.example.json`.
@@ -117,17 +118,19 @@ CGO_ENABLED=1 go test -race -tags integration -run 'Integration$' -count=1 -v -t
 LILY_INTEGRATION_CONFIG=C:/path/to/integration.json go test -race -tags integration -run 'Integration$' -count=1 -v -timeout 10m ./internal/bootstrap
 ```
 
-### Documentation follow-up (not part of this ADR's change)
+## Implementation notes (2026-12-26)
 
-- `docs/standards/testing.md`: describe the real-provider suite in the Integration pyramid row, clarify in the `testcontainers-go` section that testcontainers remains planned only for future containerized external services (this suite uses none), note in "What we do not test with real hardware in CI" that the suite is manual, and add the commands above to the Commands section.
-- `docs/architecture/project-structure.md`: list the tagged tests under `internal/bootstrap/` and update the `integration (tests)` build-tag row.
-- `AGENTS.md` rule 3 wording ("no integration tests yet") after implementation.
+- Files (`internal/bootstrap/`, `package bootstrap`): adapter smoke tests `llm_smoke_integration_test.go`, `decision_smoke_integration_test.go`, `stt_smoke_integration_test.go`, `tts_smoke_integration_test.go`; service tests `chat_integration_test.go`, `arbiter_integration_test.go`, `voice_pipeline_integration_test.go` (`//go:build integration && cgo`); shared helpers without tests `config_integration_test.go` (config lookup, schema/profile/secret/`speechWav` validation, in-memory secret resolver, redaction), `wiring_integration_test.go` (registries, temp SQLite/settings/services, redacting logger, safe-failure and assertion helpers), `audio_fakes_integration_test.go` (fake audio input/output, VAD, STT, TTS, dialogue, preferences and event sink for the arbiter and voice tests).
+- Harness test `TestSecretRedactionIntegration` (`redaction_integration_test.go`, `//go:build integration`): configured secrets stay out of log output, config diagnostics, failure messages and assertion output, including a child test process; like every test in the suite it skips without a config file.
+- Top-level tests (8): `TestLLMSmokeIntegration`, `TestDecisionSmokeIntegration`, `TestSTTSmokeIntegration`, `TestTTSSmokeIntegration`, `TestChatIntegration`, `TestArbiterIntegration`, `TestVoicePipelineIntegration`, `TestSecretRedactionIntegration`.
+- `integration.example.json` is tracked at the repository root with placeholder values only; `local/integration.json` stays untracked.
+- Documentation synced: [testing.md](../standards/testing.md) (Integration pyramid row, `testcontainers-go` section, manual-only note under "What we do not test with real hardware in CI", commands), [project-structure.md](../architecture/project-structure.md) (tagged tests, root example, `integration (tests)` build-tag row), [docs/README.md](../README.md) and `AGENTS.md` (rule 3 and ADR status).
 
 ## Alternatives considered
 
 | Alternative | Verdict |
 |---|---|
-| **Wiring A — both layers in `package bootstrap`** | **Recommended.** Reuses private production helpers and test fakes under rule 8 without changing startup. Costs: tagged package compilation and separate service assembly. |
+| **Wiring A — both layers in `package bootstrap`** | **Chosen.** Reuses private production helpers and test fakes under rule 8 without changing startup. Costs: tagged package compilation and separate service assembly. |
 | **Wiring B — exported bootstrap seam** | Deferred. External tests using only the seam and app types could respect rule 8. Exporting registries alone adds API without sharing service assembly. A core builder would give the strongest drift protection only if `Run` also used it, requiring a production refactor to inject paths, logging, secrets and device boundaries. |
 | **Wiring C — dedicated `internal/integration` package importing adapters and assembling services** | Rejected: creates a second composition root contrary to rule 8, even without UI imports or a depguard violation. |
 | **Hybrid — separate smoke package, service tests in bootstrap** | Rejected: splits shared config and validation helpers across test packages and requires exported wiring or bypasses production registration. `-run` already isolates smoke execution. |

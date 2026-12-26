@@ -3,10 +3,10 @@
 package bootstrap
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -51,47 +51,60 @@ func loadIntegrationConfig(t *testing.T) *integrationConfig {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			t.Skipf("integration config %s not found: %s", path, integrationConfigInstructions)
+			t.Skipf("integration config not found: %s", integrationConfigInstructions)
 		}
-		t.Fatalf("integration config %s: read: %v", path, err)
+		t.Fatal("integration config: read failed")
 	}
 	var cfg integrationConfig
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		t.Fatalf("integration config %s: parse JSON: %v", path, err)
+		t.Fatal("integration config: parse JSON failed")
 	}
 	cfg.path = path
-	if cfg.Version != integrationConfigVersion {
-		t.Fatalf(
-			"integration config %s: version must be %d, got %d",
-			path,
-			integrationConfigVersion,
-			cfg.Version,
-		)
-	}
 	if cfg.Secrets == nil {
 		cfg.Secrets = map[string]string{}
 	}
-	cfg.validateProfiles(t)
-	cfg.validateSecrets(t)
-	cfg.loadSpeechWav(t)
+	if err := cfg.validateVersion(); err != nil {
+		t.Fatal(integrationConfigFailure(&cfg, err))
+	}
+	if err := cfg.validateProfiles(context.Background(), t.TempDir()); err != nil {
+		t.Fatal(integrationConfigFailure(&cfg, err))
+	}
+	if err := cfg.validateSecrets(); err != nil {
+		t.Fatal(integrationConfigFailure(&cfg, err))
+	}
+	if err := cfg.loadSpeechWav(); err != nil {
+		t.Fatal(integrationConfigFailure(&cfg, err))
+	}
 	return &cfg
+}
+
+func (c *integrationConfig) validateVersion() error {
+	if c.Version != integrationConfigVersion {
+		return fmt.Errorf("version must be %d, got %d", integrationConfigVersion, c.Version)
+	}
+	return nil
+}
+
+func integrationConfigFailure(cfg *integrationConfig, err error) string {
+	path := ""
+	if cfg != nil {
+		path = cfg.path
+	}
+	message := fmt.Sprintf("integration config %s: %s", path, err.Error())
+	return integrationRedactSecrets(cfg, message)
 }
 
 func findIntegrationConfigPath(t *testing.T) string {
 	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal("integration config: resolve working directory failed")
+	}
 	if env := strings.TrimSpace(os.Getenv(integrationConfigEnv)); env != "" {
 		if filepath.IsAbs(env) {
 			return env
 		}
-		wd, err := os.Getwd()
-		if err != nil {
-			t.Fatalf("integration config: working directory: %v", err)
-		}
 		return filepath.Join(wd, env)
-	}
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("integration config: working directory: %v", err)
 	}
 	dir := wd
 	for range integrationConfigMaxWalk {
@@ -100,16 +113,16 @@ func findIntegrationConfigPath(t *testing.T) string {
 		switch {
 		case statErr == nil:
 			if info.IsDir() {
-				t.Fatalf("integration config %s is a directory, want a JSON config file", candidate)
+				t.Fatal("integration config path is a directory, want a JSON config file")
 			}
 			return candidate
 		case !errors.Is(statErr, fs.ErrNotExist):
-			t.Fatalf("integration config %s: stat: %v", candidate, statErr)
+			t.Fatal("integration config discovery: stat local/integration.json failed")
 		}
 		if _, goModErr := os.Stat(filepath.Join(dir, "go.mod")); goModErr == nil {
 			break
 		} else if !errors.Is(goModErr, fs.ErrNotExist) {
-			t.Fatalf("integration module root check in %s: stat go.mod: %v", dir, goModErr)
+			t.Fatal("integration config discovery: stat go.mod failed")
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -120,8 +133,7 @@ func findIntegrationConfigPath(t *testing.T) string {
 	return ""
 }
 
-func (c *integrationConfig) validateProfiles(t *testing.T) {
-	t.Helper()
+func (c *integrationConfig) validateProfiles(ctx context.Context, tmpDir string) error {
 	profilesDTO := struct {
 		Version  int               `json:"version"`
 		Profiles []engines.Profile `json:"profiles"`
@@ -131,24 +143,25 @@ func (c *integrationConfig) validateProfiles(t *testing.T) {
 	}
 	raw, err := json.MarshalIndent(profilesDTO, "", "  ")
 	if err != nil {
-		t.Fatalf("integration config %s: encode profiles.json: %v", c.path, err)
+		return fmt.Errorf("encode profiles.json: %w", err)
 	}
-	profilesPath := filepath.Join(t.TempDir(), "profiles.json")
+	profilesPath := filepath.Join(tmpDir, "profiles.json")
 	if err := os.WriteFile(profilesPath, raw, 0o600); err != nil {
-		t.Fatalf("integration config %s: write temp profiles.json: %v", c.path, err)
+		return fmt.Errorf("write temp profiles.json: %w", err)
 	}
-	ctx := context.Background()
 	catalog, err := settingsfile.NewProfileStore(profilesPath).Load(ctx)
 	if err != nil {
-		t.Fatalf("integration config %s: invalid profiles: %v", c.path, err)
+		return fmt.Errorf("invalid profiles: %w", err)
 	}
-	registries := newIntegrationRegistries(t)
+	registries, err := buildIntegrationRegistries()
+	if err != nil {
+		return fmt.Errorf("build engine registries: %w", err)
+	}
 	profiles := catalog.Profiles()
 	for _, profile := range profiles {
 		if err := registries.catalog.ValidateProfile(ctx, profile); err != nil {
-			t.Fatalf(
-				"integration config %s: profile %q (%s/%s) invalid: %v",
-				c.path,
+			return fmt.Errorf(
+				"profile %q (%s/%s) invalid: %w",
 				profile.ID,
 				profile.Type,
 				profile.Engine,
@@ -157,31 +170,29 @@ func (c *integrationConfig) validateProfiles(t *testing.T) {
 		}
 	}
 	c.catalogProfiles = profiles
+	return nil
 }
 
-func (c *integrationConfig) validateSecrets(t *testing.T) {
-	t.Helper()
+func (c *integrationConfig) validateSecrets() error {
 	known := make(map[string]struct{}, len(c.catalogProfiles))
 	for _, profile := range c.catalogProfiles {
 		known[profile.SecretRef()] = struct{}{}
 	}
 	for ref := range c.Secrets {
 		if _, ok := known[ref]; !ok {
-			t.Fatalf(
-				"integration config %s: secrets key %q does not match any profile's derived "+
-					"secret reference (LILY_<TYPE>_<ID>)",
-				c.path,
+			return fmt.Errorf(
+				"secrets key %q does not match any profile's derived secret reference (LILY_<TYPE>_<ID>)",
 				ref,
 			)
 		}
 	}
+	return nil
 }
 
-func (c *integrationConfig) loadSpeechWav(t *testing.T) {
-	t.Helper()
+func (c *integrationConfig) loadSpeechWav() error {
 	configured := strings.TrimSpace(c.SpeechWav)
 	if configured == "" {
-		return
+		return nil
 	}
 	path := configured
 	if !filepath.IsAbs(path) {
@@ -189,17 +200,18 @@ func (c *integrationConfig) loadSpeechWav(t *testing.T) {
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("integration config %s: speechWav %s: read: %v", c.path, path, err)
+		return fmt.Errorf("speechWav %s: read: %w", path, err)
 	}
 	clip, err := audio.DecodeWAV(data)
 	if err != nil {
-		t.Fatalf("integration config %s: speechWav %s: decode WAV: %v", c.path, path, err)
+		return fmt.Errorf("speechWav %s: decode WAV: %w", path, err)
 	}
 	if len(clip.Samples) == 0 {
-		t.Fatalf("integration config %s: speechWav %s: WAV has no samples", c.path, path)
+		return fmt.Errorf("speechWav %s: WAV has no samples", path)
 	}
 	c.speechSamples = clip.Samples
 	c.speechSampleRate = clip.SampleRate
+	return nil
 }
 
 func (c *integrationConfig) profilesOf(kind engines.EngineType) []engines.Profile {
@@ -225,13 +237,14 @@ func (c *integrationConfig) requireProfile(t *testing.T, kind engines.EngineType
 	t.Helper()
 	profile, ok := c.firstProfile(kind)
 	if !ok {
-		t.Skipf(
+		message := fmt.Sprintf(
 			"integration config %s has no %s profile: add a configured %s profile "+
 				"(see integration.example.json)",
 			c.path,
 			kind,
 			kind,
 		)
+		t.Skip(integrationRedactSecrets(c, message))
 		return engines.Profile{}
 	}
 	return profile
@@ -240,25 +253,28 @@ func (c *integrationConfig) requireProfile(t *testing.T, kind engines.EngineType
 func (c *integrationConfig) requireSpeechSamples(t *testing.T, targetRate int) []float32 {
 	t.Helper()
 	if len(c.speechSamples) == 0 {
-		t.Skipf(
+		message := fmt.Sprintf(
 			"integration config %s has no speechWav fixture: set \"speechWav\" to a spoken-audio WAV "+
 				"file relative to the config file's directory (see integration.example.json)",
 			c.path,
 		)
+		t.Skip(integrationRedactSecrets(c, message))
 		return nil
 	}
 	samples, err := audio.Resample(c.speechSamples, c.speechSampleRate, targetRate)
 	if err != nil {
-		t.Fatalf(
+		message := fmt.Sprintf(
 			"integration config %s: speechWav resample %d -> %d: %v",
 			c.path,
 			c.speechSampleRate,
 			targetRate,
 			err,
 		)
+		t.Fatal(integrationRedactSecrets(c, message))
 	}
 	if len(samples) == 0 {
-		t.Fatalf("integration config %s: speechWav produced no samples at %d Hz", c.path, targetRate)
+		message := fmt.Sprintf("integration config %s: speechWav produced no samples at %d Hz", c.path, targetRate)
+		t.Fatal(integrationRedactSecrets(c, message))
 	}
 	return samples
 }
@@ -308,43 +324,6 @@ func redactIntegrationSecrets(text string, secrets []string) string {
 
 func integrationRedactSecrets(cfg *integrationConfig, text string) string {
 	return redactIntegrationSecrets(text, integrationSecretValues(cfg))
-}
-
-func redactIntegrationJSON(raw json.RawMessage, secrets []string) json.RawMessage {
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return raw
-	}
-	var value any
-	if err := json.Unmarshal(raw, &value); err != nil {
-		// Unparseable provider payloads cannot be inspected safely.
-		return nil
-	}
-	sanitized := redactIntegrationJSONValue(value, secrets)
-	out, err := json.Marshal(sanitized)
-	if err != nil {
-		return nil
-	}
-	return out
-}
-
-func redactIntegrationJSONValue(value any, secrets []string) any {
-	switch typed := value.(type) {
-	case string:
-		return redactIntegrationSecrets(typed, secrets)
-	case []any:
-		for i := range typed {
-			typed[i] = redactIntegrationJSONValue(typed[i], secrets)
-		}
-		return typed
-	case map[string]any:
-		out := make(map[string]any, len(typed))
-		for key, item := range typed {
-			out[redactIntegrationSecrets(key, secrets)] = redactIntegrationJSONValue(item, secrets)
-		}
-		return out
-	default:
-		return value
-	}
 }
 
 // integrationSecretResolver serves only the config file's secrets map and

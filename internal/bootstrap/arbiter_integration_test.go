@@ -5,6 +5,7 @@ package bootstrap
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -42,7 +43,7 @@ func TestArbiterIntegration(t *testing.T) {
 		arbiterdecision.WithLogger(logger),
 		arbiterdecision.WithDecisionTimeout(60*time.Second),
 	)
-	require.NoError(t, err)
+	requireIntegrationNoError(t, cfg, err, "build interruption arbiter")
 
 	const bargePhrase = "stop"
 	dialogue := newIntgDialogue(conversationID, "Sure thing. This is a long answer that keeps speaking.")
@@ -74,7 +75,7 @@ func TestArbiterIntegration(t *testing.T) {
 		VAD:           vadFactory,
 		AudioInput:    input,
 		AudioOutput:   output,
-		Usage:         usage.recorder,
+		Usage:         usage.adapter,
 	},
 		voiceapp.WithLogger(logger),
 		voiceapp.WithEventSink(sink),
@@ -82,17 +83,17 @@ func TestArbiterIntegration(t *testing.T) {
 		voiceapp.WithArbiterTimeout(60*time.Second),
 		voiceapp.WithCaptureBufferCapacity(1024),
 	)
-	require.NoError(t, err)
+	requireIntegrationNoError(t, cfg, err, "build voice service")
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), integrationCleanupWindow)
 		defer cancel()
 		if err := svc.Stop(ctx); err != nil {
-			t.Errorf("integration: stop voice service: %v", err)
+			t.Errorf("integration: stop voice service: %s", integrationSafeError(cfg, err))
 		}
 	})
 
 	ctx := context.Background()
-	require.NoError(t, svc.EnableMic(ctx, conversationID))
+	requireIntegrationNoError(t, cfg, svc.EnableMic(ctx, conversationID), "enable microphone")
 	require.Eventually(t, func() bool {
 		return svc.GetVoiceStatus().State == domain.VoiceListening
 	}, 5*time.Second, 10*time.Millisecond, "voice listening after enable")
@@ -131,7 +132,9 @@ func TestArbiterIntegration(t *testing.T) {
 
 	require.Equal(t, bargePhrase, interruption.Transcript)
 	decision := interruption.Decision
-	require.NoError(t, decision.Validate(), "effective interruption decision")
+	if err := decision.Validate(); err != nil {
+		t.Fatalf("invalid effective interruption decision: %s", integrationRedactSecrets(cfg, err.Error()))
+	}
 
 	require.Eventually(t, func() bool {
 		_, ok := sink.firstStateAfterInterruption()
@@ -139,7 +142,12 @@ func TestArbiterIntegration(t *testing.T) {
 	}, 5*time.Second, 5*time.Millisecond, "state event after interruption decision")
 	stateAfter, ok := sink.firstStateAfterInterruption()
 	require.True(t, ok)
-	require.Empty(t, stateAfter.Error)
+	if stateAfter.Error != "" {
+		t.Fatalf(
+			"state error after interruption decision: %s",
+			integrationRedactSecrets(cfg, stateAfter.Error),
+		)
+	}
 
 	records := waitForIntegrationUsage(t, usage.repo, conversationID, 5*time.Second,
 		func(records []usagedomain.Record) bool {
@@ -159,9 +167,9 @@ func TestArbiterIntegration(t *testing.T) {
 	}
 	require.NotNil(t, decisionRecord, "decision usage record for the interrupted reply")
 	require.Equal(t, conversationID, decisionRecord.ConversationID)
-	require.Equal(t, string(decisionProfile.ID), decisionRecord.ProfileID)
-	if decisionRecord.TokensKnown {
-		require.Positive(t, decisionRecord.Tokens.TotalTokens, "reported decision token usage must be positive")
+	requireIntegrationValueEqual(t, cfg, decisionRecord.ProfileID, string(decisionProfile.ID), "decision record profile id")
+	if decisionRecord.TokensKnown && decisionRecord.Tokens.TotalTokens <= 0 {
+		t.Fatal("arbiter: reported decision token usage total must be positive")
 	}
 	require.NotNil(t, decisionRecord.Detail, "decision detail snapshot")
 	detail := decisionRecord.Detail
@@ -170,18 +178,21 @@ func TestArbiterIntegration(t *testing.T) {
 		require.Equal(t, usagedomain.OutcomeOK, decisionRecord.Outcome)
 	case "low_confidence", "refused":
 		require.Equal(t, usagedomain.OutcomeFailed, decisionRecord.Outcome)
-		require.Equal(t, string(domain.InterruptionYield), detail.Effective, "fallback must yield")
+		if detail.Effective != string(domain.InterruptionYield) {
+			t.Fatal("arbiter: fallback decision effective must be yield")
+		}
 	default:
-		t.Fatalf(
+		message := fmt.Sprintf(
 			"configured decision provider call failed: outcome=%q fallback=%q effective=%q",
 			decisionRecord.Outcome,
 			detail.Fallback,
 			detail.Effective,
 		)
+		t.Fatal(integrationRedactSecrets(cfg, message))
 	}
-	require.Equal(t, string(decision), detail.Effective)
+	requireIntegrationValueEqual(t, cfg, detail.Effective, string(decision), "decision detail effective")
 	if detail.Fallback == "" && detail.ModelChoice != "" {
-		require.Equal(t, detail.ModelChoice, detail.Effective)
+		requireIntegrationValueEqual(t, cfg, detail.Effective, detail.ModelChoice, "decision detail model choice")
 	}
 	if len(detail.Response) > 0 {
 		require.True(t, json.Valid(detail.Response), "decision detail response must be valid JSON")

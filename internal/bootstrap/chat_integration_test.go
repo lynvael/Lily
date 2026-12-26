@@ -24,7 +24,7 @@ func TestChatIntegration(t *testing.T) {
 	settingsSvc := newIntegrationSettings(t, cfg, registries, integrationSelection{LLM: llmProfile.ID})
 	db := openIntegrationDB(t)
 	usage := newIntegrationUsage(t, cfg, db, settingsSvc)
-	chatSvc, convRepo := newIntegrationConversation(t, cfg, registries, settingsSvc, deps, db, usage.recorder)
+	chatSvc, convRepo := newIntegrationConversation(t, cfg, registries, settingsSvc, deps, db, usage.adapter)
 
 	conversation, err := chatSvc.CreateConversation(context.Background(), "Integration chat")
 	if err != nil {
@@ -45,15 +45,23 @@ func TestChatIntegration(t *testing.T) {
 		return chatSvc.CancelGeneration(cancelCtx, conversationID)
 	})
 	replyText, replyID := requireCompletedReplyEvents(t, cfg, events)
-	require.NotEmpty(t, strings.TrimSpace(replyText), "non-empty assistant reply")
+	if strings.TrimSpace(replyText) == "" {
+		t.Fatal("chat: assistant reply text is empty")
+	}
 
 	stored, err := convRepo.Get(context.Background(), conversationID)
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("load persisted conversation: %s", integrationSafeError(cfg, err))
+	}
 	userMessage := requireMessageByRole(t, *stored, convdomain.RoleUser)
-	require.Equal(t, userText, userMessage.Text())
+	if userMessage.Text() != userText {
+		t.Fatal("chat: persisted user message text does not match the sent text")
+	}
 	assistantMessage := requireMessageByRole(t, *stored, convdomain.RoleAssistant)
 	require.Equal(t, convdomain.MessageCompleted, assistantMessage.Status())
-	require.NotEmpty(t, strings.TrimSpace(assistantMessage.Text()), "persisted assistant reply")
+	if strings.TrimSpace(assistantMessage.Text()) == "" {
+		t.Fatal("chat: persisted assistant reply is empty")
+	}
 	require.Equal(t, string(replyID), string(assistantMessage.ID()))
 
 	records := waitForIntegrationUsage(t, usage.repo, string(conversationID), 10*time.Second,
@@ -75,9 +83,9 @@ func TestChatIntegration(t *testing.T) {
 	require.NotNil(t, llmRecord, "llm usage record attributed to the assistant message")
 	require.Equal(t, usagedomain.OutcomeOK, llmRecord.Outcome)
 	require.Equal(t, string(conversationID), llmRecord.ConversationID)
-	require.Equal(t, string(llmProfile.ID), llmRecord.ProfileID)
-	require.Equal(t, llmProfile.Model, llmRecord.Model)
-	if llmRecord.TokensKnown {
-		require.Positive(t, llmRecord.Tokens.TotalTokens, "reported llm token usage must be positive")
+	requireIntegrationValueEqual(t, cfg, llmRecord.ProfileID, string(llmProfile.ID), "llm record profile id")
+	requireIntegrationValueEqual(t, cfg, llmRecord.Model, llmProfile.Model, "llm record model")
+	if llmRecord.TokensKnown && llmRecord.Tokens.TotalTokens <= 0 {
+		t.Fatal("chat: reported llm token usage total must be positive")
 	}
 }

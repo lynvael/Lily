@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
-
 	arbiterdecision "github.com/lynvael/Lily/adapters/arbiter/decision"
 	"github.com/lynvael/Lily/internal/engines"
 	voiceports "github.com/lynvael/Lily/internal/voice/ports"
@@ -25,7 +23,11 @@ func TestDecisionSmokeIntegration(t *testing.T) {
 	defer cancel()
 	model, err := registries.decision.Build(ctx, profile, deps)
 	if err != nil {
-		t.Fatalf("build decision profile %q: %s", profile.ID, integrationSafeError(cfg, err))
+		t.Fatalf(
+			"build decision profile %q: %s",
+			integrationRedactSecrets(cfg, string(profile.ID)),
+			integrationSafeError(cfg, err),
+		)
 	}
 	t.Cleanup(func() {
 		if err := model.Close(); err != nil {
@@ -48,7 +50,7 @@ func TestDecisionSmokeIntegration(t *testing.T) {
 		Question: question,
 	})
 	if err != nil {
-		t.Fatalf("decision model call must not fail: %s", integrationSafeError(cfg, err))
+		t.Fatal(integrationSafeFailure(cfg, "decision smoke: decision model call failed", err))
 	}
 	if result.Key != question.Key {
 		t.Fatalf(
@@ -65,7 +67,9 @@ func TestDecisionSmokeIntegration(t *testing.T) {
 	}
 
 	if result.Answer != nil {
-		require.NotEmpty(t, result.Answer.RawResponse, "answer snapshot raw response body")
+		if len(result.Answer.RawResponse) == 0 {
+			t.Fatal("decision smoke: answer snapshot raw response body is empty")
+		}
 		if result.Answer.QuestionKey != question.Key {
 			t.Fatalf(
 				"answer question key mismatch: got %q, want %q",
@@ -81,8 +85,8 @@ func TestDecisionSmokeIntegration(t *testing.T) {
 			)
 		}
 	}
-	if result.Usage != nil {
-		require.Positive(t, result.Usage.TotalTokens, "reported token usage must be positive")
+	if result.Usage != nil && result.Usage.TotalTokens <= 0 {
+		t.Fatal("decision smoke: reported token usage total must be positive")
 	}
 }
 
