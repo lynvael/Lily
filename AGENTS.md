@@ -7,7 +7,7 @@ local Silero VAD (ONNX Runtime), a desktop app on Wails v3; server/headless mode
 Status: architecture agreed 2026-12-23; the MVP is implemented (text chat, settings with auto-save
 and a tabbed IA — Model / Audio / Voice / Engine profiles — chat display hides TTS sound tags, engine profiles with derived per-profile secret references
 and write-only OS-keyring secrets, an LLM context-window budget for chat history, voice pipeline with
-hands-free barge-in, vendored SpeexDSP echo cancellation (NCC alignment with first-calibration recentering and covered-window hysteresis) and user-facing noise suppression toggle/dB level,
+hands-free barge-in, vendored SpeexDSP echo cancellation (NCC alignment with first-calibration recentering and covered-window hysteresis) and user-facing noise suppression toggle/dB level, the Shadow-only echo-dominance gate developer instrumentation (off by default, no muting, `EchoGateEnforce` rejected; P3/P6 hardware measurement pending),
 speech phrase length limit `ttsPhraseLimitRunes` (20–1000 runes, default 120) with single-limit phrase splitting,
 audio device selection, microphone level monitor and output volume, a decision-model arbiter with a context-window budget and streaming PCM TTS,
 dialogue statistics with a `usage` metering ledger, per-reply stats, per-message statistics in the statistics panel (Messages block, decision response JSON in `usage_records.detail_json`, `message_id` for all kinds), USD cost estimates and a chart-led lazy-loaded resizable statistics panel (shadcn Charts + `recharts@^3.11.3`),
@@ -65,7 +65,8 @@ documentation (`docs/`), `config.example.json`, `.env.example`, CI and tool conf
   [ADR-0016 dialogue statistics](docs/decisions/0016-dialogue-statistics.md),
   [ADR-0017 journal window and JSONL log](docs/decisions/0017-journal-window-and-jsonl-log.md),
   [ADR-0018 TTS phrase length limit](docs/decisions/0018-tts-phrase-limit.md),
-  [ADR-0020 per-message statistics](docs/decisions/0020-per-message-statistics.md) — all Accepted and implemented
+  [ADR-0019 echo-dominance gate](docs/decisions/0019-echo-dominance-gate.md),
+  [ADR-0020 per-message statistics](docs/decisions/0020-per-message-statistics.md) — all Accepted and implemented (ADR-0019 implemented as Shadow-only developer instrumentation; P3/P6 owner-hardware measurement pending)
 - Product decisions: [product-decisions](docs/product-decisions.md) — 35 owner decisions
 
 Full index with descriptions and statuses: [docs/README.md](docs/README.md).

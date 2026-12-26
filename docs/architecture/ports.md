@@ -1,6 +1,6 @@
 # Ports and contracts
 
-Status: up to date (agreed 2026-12-23; updated 2026-12-24 for streaming TTS, decision context budget, derived secrets, audit-fix contracts, acoustic echo cancellation, provider timeout defaults, audio buffer ownership, the voice/app internal split, user-facing noise suppression toggle/dB level, the LLM context-window budget, audio device selection and the microphone level monitor, reply statistics and the `usage` metering ports; updated 2026-12-26 for `AudioPreferences.TTSPhraseLimitRunes`, [ADR-0018](../decisions/0018-tts-phrase-limit.md), and per-message statistics — `DecisionAnswerSnapshot`/`Answer`, `SpeechUsageEntry.MessageID`/`DecisionDetail`, `DialogueEvent.UserMessageIDs`, `GetDialogueMessages`, [ADR-0020](../decisions/0020-per-message-statistics.md))
+Status: up to date (agreed 2026-12-23; updated 2026-12-24 for streaming TTS, decision context budget, derived secrets, audit-fix contracts, acoustic echo cancellation, provider timeout defaults, audio buffer ownership, the voice/app internal split, user-facing noise suppression toggle/dB level, the LLM context-window budget, audio device selection and the microphone level monitor, reply statistics and the `usage` metering ports; updated 2026-12-26 for `AudioPreferences.TTSPhraseLimitRunes`, [ADR-0018](../decisions/0018-tts-phrase-limit.md), per-message statistics — `DecisionAnswerSnapshot`/`Answer`, `SpeechUsageEntry.MessageID`/`DecisionDetail`, `DialogueEvent.UserMessageIDs`, `GetDialogueMessages`, [ADR-0020](../decisions/0020-per-message-statistics.md) — and the ADR-0019 echo-evidence port (`EchoEvidence`, `EchoOptions.Evidence`, `InvalidateEvidence`, `EchoRefActiveRMS`, `ReferenceReadStatus`, Shadow-only developer `EchoGateConfig`/`WithEchoGate`))
 Date: 2026-12-26
 
 Principle: the interface is declared by the **consumer** (in its own ports package), the adapter implements it and imports the port. All I/O operations accept `context.Context`; context cancellation must interrupt waiting/streaming and return `ctx.Err()` (or an error wrapping it). The signatures below are the reference for implementation. Domain types and invariants are in [domain-model.md](domain-model.md), the engine registry is in [engines.md](engines.md).
@@ -582,8 +582,9 @@ The port deliberately returns a probability rather than a "speech start/end" dec
 ```go
 // Echo cancellation works on mono 48 kHz audio in 10 ms frames.
 const (
-    EchoSampleRate = 48000
-    EchoFrameSize  = 480
+    EchoSampleRate   = 48000
+    EchoFrameSize    = 480
+    EchoRefActiveRMS = 1e-4 // reference frame RMS above which a frame counts as active playback (~-80 dBFS)
 )
 
 // RenderReference receives the playback samples that are sent to the device:
@@ -613,6 +614,9 @@ type EchoOptions struct {
     // Suppression is the optional initial preprocessor suppression; nil uses
     // the factory's configured defaults.
     Suppression *NoiseSuppression
+    // Evidence requests per-frame echo evidence from Process. False (the
+    // production default) returns the zero evidence without computing it.
+    Evidence bool
 }
 
 // EchoStats is the canceller's current alignment report for logging.
@@ -624,17 +628,38 @@ type EchoStats struct {
     Realignments int           // reference shift changes applied by calibration
 }
 
+// EchoEvidence is the per-frame echo evidence returned alongside Process.
+// The zero value means "no evidence" and must never gate a frame. Supported
+// separates an unsupported or stale measurement from a genuinely low
+// Coherence: when Supported is false the caller must pass the frame. Fresh
+// separates a newly measured rolling observation from a held value: a held
+// Coherence may remain Supported but must never authorize a gate.
+type EchoEvidence struct {
+    RefActive      bool    // reference frame active (EchoRefActiveRMS), not underrun/stale silence
+    Supported      bool    // Coherence from a complete continuous window under the current alignment and confirmed lag
+    Fresh          bool    // Coherence was measured on this Process call (held values are not fresh)
+    LagConfirmed   bool    // aligned echo delay is trusted for this frame (post-gap confirmation)
+    Coherence      float64 // 0..1 energy-normalized correlation of cleaned output vs delayed raw reference
+    CleanRMS       float64 // RMS level of the cleaned output frame
+    WindowSamples  int     // configured evidence window (zero when evidence is disabled)
+    IntervalFrames int     // configured update cadence (zero when evidence is disabled)
+}
+
 // EchoCanceller removes the far-end reference echo from microphone frames in
 // place. mic and ref are mono 48 kHz slices of EchoFrameSize samples; Process
-// writes the cleaned signal to mic. A returned error leaves the frame
-// unreliable: the caller may Reset and retry once, then bypass. Panics (frame
-// length mismatch, Process after Close) are programmer errors and are not
-// recovered by callers.
+// writes the cleaned signal to mic and returns per-frame echo evidence. On a
+// returned error the evidence is zero and the frame is unreliable: the caller
+// may Reset and retry once, then bypass. Panics (frame length mismatch, Process
+// after Close) are programmer errors and are not recovered by callers.
 //
-// One owner goroutine calls Process, Reset, Stats, SetNoiseSuppression and Close;
-// the type is not safe for concurrent use.
+// One owner goroutine calls Process, Reset, Stats and Close; the type is not
+// safe for concurrent use.
 type EchoCanceller interface {
-    Process(mic, ref []float32) error
+    Process(mic, ref []float32) (EchoEvidence, error)
+    // InvalidateEvidence clears the rolling echo-evidence window and marks the
+    // currently aligned lag untrusted (if calibration had completed) without
+    // changing alignment, the adaptive filter or suppression.
+    InvalidateEvidence()
     // Reset clears the adaptive filter and calibration history while keeping
     // the current alignment as the starting point and preserving the latest
     // noise suppression configuration.
@@ -657,6 +682,10 @@ type EchoCancellerFactory interface {
 ```
 
 Semantics: `voice/app.Dependencies.Echo` is an optional `EchoCancellerFactory`; `nil` bypasses AEC and keeps the legacy capture path. Bootstrap `voice_cgo.go` passes `speexdsp.NewFactory()` (`adapters/aec/speexdsp`, See [ADR-0013](../decisions/0013-echo-cancellation.md)). One canceller is created per mic session on the capture-reader goroutine, which is the only caller of `Process`/`Reset`/`Stats`/`SetNoiseSuppression`/`Close`; the playback callback reaches only `RenderReference.PushRender` on the reference ring. With AEC active `voice/app` requests 48 kHz mono capture and runs the echo stage before 16 kHz resampling/framing; the reference ring is created per mic session, attached to `PlaybackRequest.Reference` in `openPlaybackStream` (nil when bypassed/inactive), and the reader is rebuilt on every newly published negotiated `PlaybackInfo` generation. A `Process` error is handled by the caller: restore the frame, `Reset` once per failing-frame episode (cleared after a successful frame), retry the same frame, then close and bypass on a persistent error; a factory error warns once and bypasses. `LatencyHint` is always 0 today (malgo exposes no device latency).
+
+**Reference continuity** (`internal/audio/reference.go`): `ReferenceRing.ReadTracked(dst, align) (n int, skipped uint64)` reports samples skipped because the producer overwrote them (even when `dst` is filled); legacy `Read` delegates to it. `ReferenceReader.ReadWithStatus(dst) ReferenceReadStatus` returns `{UnderrunSamples, DroppedSamples, LookaheadSamples, Discontinuous}`; the first read, any partial underrun, a producer overwrite and a playback-format generation change are `Discontinuous`, while missing trailing resampler lookahead (`LookaheadSamples`, input the output does not depend on) is benign. The legacy `Read` path stays sample/resampler bit-exact and gaps never reset the resampler.
+
+**Echo evidence and the Shadow-only gate** ([ADR-0019](../decisions/0019-echo-dominance-gate.md)): `EchoOptions.Evidence` opts in to per-frame evidence (false is the production default; the adapter allocates evidence buffers only when requested and returns zero evidence otherwise). `adapters/aec/speexdsp/evidence.go` computes rolling coherence of the cleaned output against the raw reference delayed by the measured lag (`refLag`) plus the preprocessor WOLA output delay (one 480-sample echo frame when `Preprocess` is attached), with defaults `WithEvidenceWindow(250 ms)` / `WithEvidenceInterval(10 ms)` (both 10–1000 ms developer options). `Supported` requires calibrated alignment, a complete continuous active-reference window and no reset/realignment/calibration change; `Fresh` is true only on frames that compute coherence; after a reference gap, lag confirmation needs at least a full aligner window plus max-lag search of post-gap processed samples (~1.3 s of processed audio, counted per processed frame rather than active-reference samples) and a read-only `anchorCorrelation` at the anchored lag passing the minimum correlation; it is retried per processed frame without resetting filter or shift, so it can take longer or never succeed; `third_party/speexdsp` C sources are untouched. `voice/app` configures the gate only via the developer option `WithEchoGate(EchoGateConfig{Mode: EchoGateShadow, ...})` on `NewService` (temporary edit in `internal/bootstrap/voice_cgo.go` for measurement; no env/config/settings/UI key): `EchoGateMode` is `EchoGateOff` (zero default) or `EchoGateShadow`; `EchoGateEnforce` is rejected with a validation error matching both `ErrInvalidEchoGateConfig` and `ErrEchoGateEnforceDisabled` via `errors.Is` (neither sentinel wraps the other); Shadow requires explicit `CoherenceThreshold` in `(0,1]` and `CoherenceReleaseThreshold` in `(0, threshold)` plus optional `SilenceFloorRMS`/`OnsetFrames`/`HoldFrames`. Shadow never mutates frames (`gated=false`, `gated_frames=0`); reference discontinuities/generation changes reset gate state and call `InvalidateEvidence()`. Debug logs: `voice: aec gate configured` once and `voice: aec gate` per 100 processed frames + final partial window are Shadow-only; `voice: aec levels` always includes `echo_coherence`/`echo_supported`/`echo_fresh`/`echo_lag_confirmed`/`echo_ref_active`/`gated`/`gate_engaged` (zero/false when Off, populated in Shadow). P3/P6 hardware measurement is pending, `bargeIn` stays default `false`.
 
 Suppression semantics: `NoiseSuppression` is the only user-facing DSP control (Settings `noiseSuppression` bool default `true` and `noiseSuppressionDb` integer 0..40 dB default 15, validated by the Settings aggregate — `ErrInvalidNoiseSuppressionDb` out of range; legacy `settings.json` missing fields load as `true`/15 while explicit `false`/`0` are preserved; owner decision 24). `EchoOptions.Suppression` is the optional initial preference (nil uses the factory defaults, which are `Enabled: true, Db: 15`, i.e. tuned 15/40/15 ceilings). SpeexDSP mapping in `adapters/aec/speexdsp`: toggle off → `SPEEX_PREPROCESS_SET_DENOISE=0` (preprocessor suppression gains zeroed; linear AEC still runs); toggle on → `denoise=1`, `SPEEX_PREPROCESS_SET_NOISE_SUPPRESS = db` (maximum attenuation ceiling; Speex estimates background noise adaptively internally, so there is no separate Auto control), inactive residual echo `SPEEX_PREPROCESS_SET_ECHO_SUPPRESS = db + 25` dB and active/double-talk `SPEEX_PREPROCESS_SET_ECHO_SUPPRESS_ACTIVE = db`; db is clamped 0..40 at the adapter; disabled configs keep the mapped ceilings so re-enable restores them. The `third_party/speexdsp` Go binding's `Config.NoiseSuppressDB` sets the initial ctl, `Engine.SetSuppression(...)` updates the live ctls and stores the current suppression so `Reset` rebuilds the preprocessor with the latest values (`Engine.Suppression()` exposes it for tests; the `!cgo` stub stores/no-ops; upstream C is untouched). The adapter Factory defaults `NoiseSuppressDB=15` and still supports `WithNoiseSuppress`/`WithEchoSuppress`/`WithDenoise`/`WithPreprocess`; `New` applies a non-nil initial preference and `Canceller.SetNoiseSuppression` applies live (no-op without a preprocessor). `voice/app` wiring and polling are described under `AudioPreferences` above; toggling does not reset AEC. Details, alignment, tuning and limitations — [audio-pipeline.md](audio-pipeline.md).
 
