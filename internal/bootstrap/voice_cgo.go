@@ -46,6 +46,15 @@ func newVoiceBackend(ctx context.Context, deps voiceDependencies) (ui.VoiceBacke
 	opts := []voiceapp.Option{
 		voiceapp.WithLogger(logger),
 		voiceapp.WithEventSink(ui.NewVoiceEventSink(deps.emitter)),
+		// TODO: Подобрать значения и сделать EchoGate, который будет фильтровать кадры, чтобы не отправлять лишние запросы в STT
+		// voiceapp.WithEchoGate(voiceapp.EchoGateConfig{
+		// 	Mode:                      voiceapp.EchoGateShadow,
+		// 	CoherenceThreshold:        0.8, // пример; пороги подбираются по P6
+		// 	CoherenceReleaseThreshold: 0.5, // >0 и < CoherenceThreshold
+		// 	SilenceFloorRMS:           0,   // 0 = near-empty ветка выключена
+		// 	OnsetFrames:               1,
+		// 	HoldFrames:                0,
+		// }),
 	}
 	arbiter, arbiterErr := arbiterdecision.New(
 		deps.decisionModels,
