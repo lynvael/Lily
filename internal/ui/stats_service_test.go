@@ -11,11 +11,14 @@ import (
 
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
 	"github.com/lynvael/Lily/internal/conversation/domain"
+	convports "github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/ui"
 	usagedomain "github.com/lynvael/Lily/internal/usage/domain"
 )
 
 var uiBaseTime = time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+
+func int64Ptr(v int64) *int64 { return &v }
 
 func uiFixtureStats(t *testing.T) *domain.ReplyStats {
 	t.Helper()
@@ -333,9 +336,15 @@ func TestChatServiceTerminalEventNilStatsOmitted(t *testing.T) {
 }
 
 type fakeUsageBackend struct {
-	summary usagedomain.DialogueSummary
-	err     error
-	lastID  string
+	summary      usagedomain.DialogueSummary
+	report       usagedomain.MessageUsageReport
+	costs        map[string]usagedomain.MessageCost
+	err          error
+	reportErr    error
+	costsErr     error
+	lastID       string
+	lastKnownIDs []string
+	lastCostsID  string
 }
 
 func (f *fakeUsageBackend) DialogueSummary(_ context.Context, conversationID string) (usagedomain.DialogueSummary, error) {
@@ -344,6 +353,30 @@ func (f *fakeUsageBackend) DialogueSummary(_ context.Context, conversationID str
 		return usagedomain.DialogueSummary{}, f.err
 	}
 	return f.summary, nil
+}
+
+func (f *fakeUsageBackend) MessageUsagesForConversation(
+	_ context.Context,
+	conversationID string,
+	knownMessageIDs []string,
+) (usagedomain.MessageUsageReport, error) {
+	f.lastID = conversationID
+	f.lastKnownIDs = append([]string(nil), knownMessageIDs...)
+	if f.reportErr != nil {
+		return usagedomain.MessageUsageReport{}, f.reportErr
+	}
+	return f.report, nil
+}
+
+func (f *fakeUsageBackend) MessageCosts(
+	_ context.Context,
+	conversationID string,
+) (map[string]usagedomain.MessageCost, error) {
+	f.lastCostsID = conversationID
+	if f.costsErr != nil {
+		return nil, f.costsErr
+	}
+	return f.costs, nil
 }
 
 func TestUsageServiceGetDialogueUsage(t *testing.T) {
@@ -474,4 +507,477 @@ func TestUsageServiceEmptySummaryAndErrors(t *testing.T) {
 	_, err = svc.GetDialogueUsage(string(convID))
 	require.ErrorIs(t, err, backend.err)
 	require.Contains(t, err.Error(), "ui: get dialogue usage "+string(convID))
+}
+
+func uiFixtureMessagesConversation(
+	t *testing.T,
+	stats *domain.ReplyStats,
+) (domain.Conversation, domain.MessageID, domain.MessageID) {
+	t.Helper()
+	convID, err := domain.NewConversationID()
+	require.NoError(t, err)
+	userID, err := domain.NewMessageID()
+	require.NoError(t, err)
+	assistantID, err := domain.NewMessageID()
+	require.NoError(t, err)
+	unmeteredID, err := domain.NewMessageID()
+	require.NoError(t, err)
+	user, err := domain.RestoreMessage(
+		userID, domain.RoleUser, "hello", domain.MessageCompleted,
+		uiBaseTime, uiBaseTime, nil,
+	)
+	require.NoError(t, err)
+	assistant, err := domain.RestoreMessage(
+		assistantID, domain.RoleAssistant, "hi there", domain.MessageCompleted,
+		uiBaseTime.Add(time.Second), uiBaseTime.Add(1500*time.Millisecond), stats,
+	)
+	require.NoError(t, err)
+	unmetered, err := domain.RestoreMessage(
+		unmeteredID, domain.RoleUser, "not metered", domain.MessageCompleted,
+		uiBaseTime.Add(2*time.Second), uiBaseTime.Add(2*time.Second), nil,
+	)
+	require.NoError(t, err)
+	conv, err := domain.RestoreConversation(
+		convID, "Chat", uiBaseTime, uiBaseTime.Add(2*time.Second),
+		[]domain.Message{user, assistant, unmetered},
+	)
+	require.NoError(t, err)
+	return *conv, userID, assistantID
+}
+
+func TestUsageServiceGetDialogueMessages(t *testing.T) {
+	stats := uiFixtureStats(t)
+	conv, userID, assistantID := uiFixtureMessagesConversation(t, stats)
+	replyCost := int64(12345)
+	decisionCost := int64(20)
+	ttsCost := int64(300)
+	llmAvg := 210.0
+	ttsAvg := 120.0
+	confidence := 0.82
+	threshold := 0.5
+	costs := map[string]usagedomain.MessageCost{
+		string(assistantID): {
+			Micros: replyCost,
+			Breakdown: usagedomain.CostBreakdown{
+				InputMicros: 7000, CachedMicros: 300, CacheWriteMicros: 45, OutputMicros: 5000,
+			},
+		},
+	}
+	report := usagedomain.MessageUsageReport{
+		Messages: []usagedomain.MessageUsage{
+			{
+				MessageID: string(userID),
+				Groups: []usagedomain.MessageKindUsage{
+					{
+						Kind: usagedomain.KindSTT, ProfileID: "stt-1", Model: "whisper",
+						Calls: 1, TimeMs: 400, AudioInMs: 1500,
+						Cost: usagedomain.CostSummary{UnpricedCalls: 1},
+					},
+				},
+			},
+			{
+				MessageID: string(assistantID),
+				Groups: []usagedomain.MessageKindUsage{
+					{
+						Kind: usagedomain.KindLLM, ProfileID: "openai-main", Model: "gpt-test",
+						Calls: 2, FailedCalls: 1,
+						Tokens: usagedomain.TokenUsage{
+							PromptTokens: 150, CompletionTokens: 50, TotalTokens: 200,
+							CachedPromptTokens: 10, CacheWriteTokens: 5, ReasoningTokens: 2,
+						},
+						TokensKnown: true, TimeMs: 2300, AvgTTFTMs: &llmAvg,
+						Cost: usagedomain.CostSummary{
+							CostMicros: &replyCost, PricedCalls: 2,
+						},
+					},
+					{
+						Kind: usagedomain.KindDecision, ProfileID: "dec-1", Model: "jev",
+						Calls: 2, FailedCalls: 1,
+						Tokens: usagedomain.TokenUsage{
+							PromptTokens: 30, CompletionTokens: 3, TotalTokens: 33,
+						},
+						TokensKnown: true, TimeMs: 1100,
+						Cost: usagedomain.CostSummary{
+							CostMicros: &decisionCost, PricedCalls: 1, UnpricedCalls: 1,
+						},
+						Decisions: []usagedomain.DecisionCall{
+							{
+								RecordID:   "use_dec_0",
+								OccurredAt: uiBaseTime.Add(2 * time.Second),
+								Outcome:    usagedomain.OutcomeCancelled,
+								DurationMs: 100,
+								Detail: &usagedomain.DecisionDetail{
+									QuestionKey:   "interruption_decision",
+									ModelChoice:   "retort",
+									Confidence:    &confidence,
+									Threshold:     &threshold,
+									Probabilities: map[string]float64{"retort": 0.8, "yield": 0.2},
+									ResponseID:    "resp_1",
+									Model:         "jev-1",
+									Provider:      "TypeSafe",
+									Effective:     "retort",
+									Response:      json.RawMessage(`{"id":"resp_1"}`),
+								},
+							},
+							{
+								RecordID:    "use_dec_1",
+								OccurredAt:  uiBaseTime.Add(3 * time.Second),
+								Outcome:     usagedomain.OutcomeFailed,
+								DurationMs:  300,
+								Tokens:      usagedomain.TokenUsage{PromptTokens: 10, CompletionTokens: 1, TotalTokens: 11},
+								TokensKnown: true,
+								CostMicros:  &decisionCost,
+								Detail: &usagedomain.DecisionDetail{
+									QuestionKey: "interruption_decision",
+									Effective:   "yield",
+									Fallback:    "low_confidence",
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Unattributed: []usagedomain.MessageKindUsage{
+			{
+				Kind: usagedomain.KindTTS, ProfileID: "tts-1", Model: "voice",
+				Calls: 1, CharsIn: 42, AudioOutMs: 800, AvgTTFTMs: &ttsAvg,
+				Cost: usagedomain.CostSummary{CostMicros: &ttsCost, PricedCalls: 1},
+			},
+		},
+	}
+
+	backend := &fakeUsageBackend{report: report, costs: costs}
+	reader := &fakeChatBackend{conversations: map[domain.ConversationID]domain.Conversation{conv.ID(): conv}}
+	svc := ui.NewUsageService(backend, ui.WithConversationReader(reader))
+
+	got, err := svc.GetDialogueMessages(string(conv.ID()))
+	require.NoError(t, err)
+	require.Equal(t, string(conv.ID()), backend.lastID)
+	wantKnown := make([]string, 0, len(conv.Messages()))
+	for _, message := range conv.Messages() {
+		wantKnown = append(wantKnown, string(message.ID()))
+	}
+	require.Equal(t, wantKnown, backend.lastKnownIDs)
+
+	// Reply stats parity with ChatService for the same message and costs.
+	chatBackend := &fakeChatBackend{conversations: map[domain.ConversationID]domain.Conversation{conv.ID(): conv}}
+	chatSvc := ui.NewChatService(chatBackend, &fakeEmitter{}, ui.WithMessageCosts(&fakeCostBackend{costs: costs}))
+	chatConv, err := chatSvc.GetConversation(string(conv.ID()))
+	require.NoError(t, err)
+	require.Len(t, chatConv.Messages, 3)
+	replyStats := chatConv.Messages[1].Stats
+	require.NotNil(t, replyStats)
+	require.NotNil(t, replyStats.CostMicros)
+	require.Equal(t, replyCost, *replyStats.CostMicros)
+
+	want := ui.DialogueMessages{
+		Messages: []ui.DialogueMessage{
+			{
+				MessageID: string(userID),
+				Role:      "user",
+				Status:    "completed",
+				CreatedAt: uiBaseTime,
+				Text:      "hello",
+				Groups: []ui.MessageKindUsage{
+					{
+						Kind: "stt", ProfileID: "stt-1", Model: "whisper",
+						Calls: 1, TimeMs: 400, AudioInMs: 1500,
+						Cost:      ui.CostSummary{UnpricedCalls: 1},
+						Decisions: []ui.DecisionCall{},
+					},
+				},
+			},
+			{
+				MessageID: string(assistantID),
+				Role:      "assistant",
+				Status:    "completed",
+				CreatedAt: uiBaseTime.Add(time.Second),
+				Text:      "hi there",
+				Reply:     replyStats,
+				Groups: []ui.MessageKindUsage{
+					{
+						Kind: "llm", ProfileID: "openai-main", Model: "gpt-test",
+						Calls: 2, FailedCalls: 1,
+						Tokens: ui.TokenStats{
+							Prompt: 150, Completion: 50, Total: 200,
+							CachedPrompt: 10, CacheWrite: 5, Reasoning: 2,
+						},
+						TokensKnown: true, TimeMs: 2300, AvgTtftMs: &llmAvg,
+						Cost:      ui.CostSummary{CostMicros: &replyCost, PricedCalls: 2},
+						Decisions: []ui.DecisionCall{},
+					},
+					{
+						Kind: "decision", ProfileID: "dec-1", Model: "jev",
+						Calls: 2, FailedCalls: 1,
+						Tokens:      ui.TokenStats{Prompt: 30, Completion: 3, Total: 33},
+						TokensKnown: true, TimeMs: 1100,
+						Cost: ui.CostSummary{
+							CostMicros: &decisionCost, PricedCalls: 1, UnpricedCalls: 1,
+						},
+						Decisions: []ui.DecisionCall{
+							{
+								RecordID:   "use_dec_0",
+								OccurredAt: uiBaseTime.Add(2 * time.Second),
+								Outcome:    "cancelled",
+								DurationMs: 100,
+								Detail: &ui.DecisionDetail{
+									QuestionKey:   "interruption_decision",
+									ModelChoice:   "retort",
+									Confidence:    &confidence,
+									Threshold:     &threshold,
+									Probabilities: map[string]float64{"retort": 0.8, "yield": 0.2},
+									ResponseID:    "resp_1",
+									Model:         "jev-1",
+									Provider:      "TypeSafe",
+									Effective:     "retort",
+									ResponseJSON:  `{"id":"resp_1"}`,
+								},
+							},
+							{
+								RecordID:    "use_dec_1",
+								OccurredAt:  uiBaseTime.Add(3 * time.Second),
+								Outcome:     "failed",
+								DurationMs:  300,
+								Tokens:      ui.TokenStats{Prompt: 10, Completion: 1, Total: 11},
+								TokensKnown: true,
+								CostMicros:  &decisionCost,
+								Detail: &ui.DecisionDetail{
+									QuestionKey: "interruption_decision",
+									Effective:   "yield",
+									Fallback:    "low_confidence",
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Unattributed: []ui.MessageKindUsage{
+			{
+				Kind: "tts", ProfileID: "tts-1", Model: "voice",
+				Calls: 1, CharsIn: 42, AudioOutMs: 800, AvgTtftMs: &ttsAvg,
+				Cost:      ui.CostSummary{CostMicros: &ttsCost, PricedCalls: 1},
+				Decisions: []ui.DecisionCall{},
+			},
+		},
+	}
+	require.Equal(t, want, got)
+
+	detailJSON, err := json.Marshal(got.Messages[1].Groups[1].Decisions[0].Detail)
+	require.NoError(t, err)
+	require.JSONEq(t, `{
+		"questionKey": "interruption_decision",
+		"modelChoice": "retort",
+		"confidence": 0.82,
+		"threshold": 0.5,
+		"probabilities": {"retort": 0.8, "yield": 0.2},
+		"responseId": "resp_1",
+		"model": "jev-1",
+		"provider": "TypeSafe",
+		"effective": "retort",
+		"responseJson": "{\"id\":\"resp_1\"}"
+	}`, string(detailJSON))
+
+	payload, err := json.Marshal(got)
+	require.NoError(t, err)
+	var decoded struct {
+		Messages     []map[string]any `json:"messages"`
+		Unattributed []map[string]any `json:"unattributed"`
+	}
+	require.NoError(t, json.Unmarshal(payload, &decoded))
+	require.Len(t, decoded.Messages, 2)
+	require.NotContains(t, decoded.Messages[0], "reply")
+	require.Contains(t, decoded.Messages[1], "reply")
+	require.Equal(t, "2026-12-24T09:00:00Z", decoded.Messages[0]["createdAt"])
+	require.Len(t, decoded.Unattributed, 1)
+}
+
+type domainUsageBackend struct {
+	fakeUsageBackend
+	records []usagedomain.Record
+}
+
+func (f *domainUsageBackend) MessageUsagesForConversation(
+	_ context.Context,
+	conversationID string,
+	knownMessageIDs []string,
+) (usagedomain.MessageUsageReport, error) {
+	f.lastID = conversationID
+	f.lastKnownIDs = append([]string(nil), knownMessageIDs...)
+	return usagedomain.MessageUsagesForConversation(f.records, knownMessageIDs), nil
+}
+
+func uiMustUsageRecord(t *testing.T, rec usagedomain.Record) usagedomain.Record {
+	t.Helper()
+	if rec.OccurredAt.IsZero() {
+		rec.OccurredAt = uiBaseTime
+	}
+	out, err := usagedomain.NewRecord(rec)
+	require.NoError(t, err)
+	return out
+}
+
+func TestUsageServiceGetDialogueMessagesMovesOrphanToUnattributed(t *testing.T) {
+	stats := uiFixtureStats(t)
+	conv, assistantID := uiFixtureConversation(t, stats)
+	userID := conv.Messages()[0].ID()
+	records := []usagedomain.Record{
+		uiMustUsageRecord(t, usagedomain.Record{
+			ID: "use_known", ConversationID: string(conv.ID()), MessageID: string(userID),
+			Kind: usagedomain.KindSTT, ProfileID: "stt-1", Model: "whisper",
+			Outcome: usagedomain.OutcomeOK, DurationMs: 200, AudioInMs: 1000,
+		}),
+		uiMustUsageRecord(t, usagedomain.Record{
+			ID: "use_orphan", ConversationID: string(conv.ID()), MessageID: "msg_orphan",
+			Kind: usagedomain.KindLLM, ProfileID: "llm-1", Model: "gpt",
+			Outcome: usagedomain.OutcomeOK, DurationMs: 500, TTFTMs: int64Ptr(100),
+			TokensKnown: true, Tokens: usagedomain.TokenUsage{PromptTokens: 10, CompletionTokens: 5},
+			Pricing: &usagedomain.Pricing{InputPerMTok: floatPtr(1), OutputPerMTok: floatPtr(2)},
+		}),
+		uiMustUsageRecord(t, usagedomain.Record{
+			ID: "use_unattributed", ConversationID: string(conv.ID()),
+			Kind: usagedomain.KindTTS, ProfileID: "tts-1", Model: "voice",
+			Outcome: usagedomain.OutcomeOK, DurationMs: 300, CharsIn: 50, AudioOutMs: 400,
+			Pricing: &usagedomain.Pricing{PerMChar: floatPtr(15)},
+		}),
+	}
+	backend := &domainUsageBackend{records: records}
+	reader := &fakeChatBackend{conversations: map[domain.ConversationID]domain.Conversation{conv.ID(): conv}}
+	svc := ui.NewUsageService(backend, ui.WithConversationReader(reader))
+
+	got, err := svc.GetDialogueMessages(string(conv.ID()))
+	require.NoError(t, err)
+	require.Equal(t, string(conv.ID()), backend.lastID)
+	require.Equal(t, []string{string(userID), string(assistantID)}, backend.lastKnownIDs)
+
+	require.Len(t, got.Messages, 2)
+	require.Equal(t, string(userID), got.Messages[0].MessageID)
+	require.Equal(t, "user", got.Messages[0].Role)
+	require.Len(t, got.Messages[0].Groups, 1)
+	require.Equal(t, "stt", got.Messages[0].Groups[0].Kind)
+	require.Equal(t, 1, got.Messages[0].Groups[0].Calls)
+	require.Equal(t, int64(1000), got.Messages[0].Groups[0].AudioInMs)
+	require.Equal(t, string(assistantID), got.Messages[1].MessageID)
+	require.NotNil(t, got.Messages[1].Reply)
+	require.NotNil(t, got.Messages[1].Groups)
+	require.Empty(t, got.Messages[1].Groups)
+	for _, message := range got.Messages {
+		require.NotEqual(t, "msg_orphan", message.MessageID)
+	}
+
+	require.Len(t, got.Unattributed, 2)
+	orphan := got.Unattributed[0]
+	require.Equal(t, "llm", orphan.Kind)
+	require.Equal(t, "llm-1", orphan.ProfileID)
+	require.Equal(t, "gpt", orphan.Model)
+	require.Equal(t, 1, orphan.Calls)
+	require.Equal(t, ui.TokenStats{Prompt: 10, Completion: 5, Total: 15}, orphan.Tokens)
+	require.True(t, orphan.TokensKnown)
+	require.NotNil(t, orphan.AvgTtftMs)
+	require.Equal(t, 100.0, *orphan.AvgTtftMs)
+	require.NotNil(t, orphan.Cost.CostMicros)
+	require.Equal(t, int64(20), *orphan.Cost.CostMicros)
+	require.Equal(t, 1, orphan.Cost.PricedCalls)
+
+	unattributed := got.Unattributed[1]
+	require.Equal(t, "tts", unattributed.Kind)
+	require.Equal(t, "tts-1", unattributed.ProfileID)
+	require.Equal(t, 50, unattributed.CharsIn)
+	require.NotNil(t, unattributed.Cost.CostMicros)
+	require.Equal(t, int64(750), *unattributed.Cost.CostMicros)
+}
+
+func TestUsageServiceGetDialogueMessagesEmptyAndErrors(t *testing.T) {
+	t.Run("empty report without stats", func(t *testing.T) {
+		conv, _ := uiFixtureConversation(t, nil)
+		backend := &fakeUsageBackend{}
+		reader := &fakeChatBackend{conversations: map[domain.ConversationID]domain.Conversation{conv.ID(): conv}}
+		svc := ui.NewUsageService(backend, ui.WithConversationReader(reader))
+
+		got, err := svc.GetDialogueMessages(string(conv.ID()))
+		require.NoError(t, err)
+		require.NotNil(t, got.Messages)
+		require.Empty(t, got.Messages)
+		require.NotNil(t, got.Unattributed)
+		require.Empty(t, got.Unattributed)
+		payload, err := json.Marshal(got)
+		require.NoError(t, err)
+		require.JSONEq(t, `{"messages":[],"unattributed":[]}`, string(payload))
+	})
+
+	t.Run("stats without ledger groups", func(t *testing.T) {
+		stats := uiFixtureStats(t)
+		conv, assistantID := uiFixtureConversation(t, stats)
+		backend := &fakeUsageBackend{}
+		reader := &fakeChatBackend{conversations: map[domain.ConversationID]domain.Conversation{conv.ID(): conv}}
+		svc := ui.NewUsageService(backend, ui.WithConversationReader(reader))
+
+		got, err := svc.GetDialogueMessages(string(conv.ID()))
+		require.NoError(t, err)
+		require.Len(t, got.Messages, 1)
+		require.Equal(t, string(assistantID), got.Messages[0].MessageID)
+		require.NotNil(t, got.Messages[0].Reply)
+		require.NotNil(t, got.Messages[0].Groups)
+		require.Empty(t, got.Messages[0].Groups)
+		require.NotNil(t, got.Unattributed)
+		require.Empty(t, got.Unattributed)
+	})
+
+	t.Run("invalid conversation id", func(t *testing.T) {
+		backend := &fakeUsageBackend{}
+		svc := ui.NewUsageService(backend, ui.WithConversationReader(&fakeChatBackend{}))
+		_, err := svc.GetDialogueMessages("bogus")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "ui: get dialogue messages")
+		require.Empty(t, backend.lastID)
+	})
+
+	t.Run("missing conversation", func(t *testing.T) {
+		convID, err := domain.NewConversationID()
+		require.NoError(t, err)
+		backend := &fakeUsageBackend{}
+		reader := &fakeChatBackend{conversations: map[domain.ConversationID]domain.Conversation{}}
+		svc := ui.NewUsageService(backend, ui.WithConversationReader(reader))
+		_, err = svc.GetDialogueMessages(string(convID))
+		require.ErrorIs(t, err, convports.ErrNotFound)
+		require.Contains(t, err.Error(), "ui: get dialogue messages "+string(convID))
+		require.Empty(t, backend.lastID)
+	})
+
+	t.Run("message usages error", func(t *testing.T) {
+		conv, _ := uiFixtureConversation(t, nil)
+		boom := errors.New("ledger down")
+		backend := &fakeUsageBackend{reportErr: boom}
+		reader := &fakeChatBackend{conversations: map[domain.ConversationID]domain.Conversation{conv.ID(): conv}}
+		svc := ui.NewUsageService(backend, ui.WithConversationReader(reader))
+		_, err := svc.GetDialogueMessages(string(conv.ID()))
+		require.ErrorIs(t, err, boom)
+		require.Contains(t, err.Error(), "ui: get dialogue messages "+string(conv.ID()))
+	})
+
+	t.Run("cost backend failure is best effort", func(t *testing.T) {
+		stats := uiFixtureStats(t)
+		conv, _ := uiFixtureConversation(t, stats)
+		backend := &fakeUsageBackend{costsErr: errors.New("boom")}
+		reader := &fakeChatBackend{conversations: map[domain.ConversationID]domain.Conversation{conv.ID(): conv}}
+		svc := ui.NewUsageService(backend, ui.WithConversationReader(reader))
+		got, err := svc.GetDialogueMessages(string(conv.ID()))
+		require.NoError(t, err)
+		require.Len(t, got.Messages, 1)
+		require.NotNil(t, got.Messages[0].Reply)
+		require.Nil(t, got.Messages[0].Reply.CostMicros)
+		require.Nil(t, got.Messages[0].Reply.CostBreakdown)
+	})
+
+	t.Run("missing conversation reader", func(t *testing.T) {
+		convID, err := domain.NewConversationID()
+		require.NoError(t, err)
+		backend := &fakeUsageBackend{}
+		svc := ui.NewUsageService(backend)
+		_, err = svc.GetDialogueMessages(string(convID))
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "conversation reader unavailable")
+		require.Empty(t, backend.lastID)
+	})
 }

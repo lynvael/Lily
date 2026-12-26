@@ -12,12 +12,13 @@ import (
 )
 
 type fakeStore struct {
-	mu      sync.Mutex
-	convs   map[domain.ConversationID]*domain.Conversation
-	saveErr error
-	listErr error
-	getErr  map[domain.ConversationID]error
-	saves   int
+	mu       sync.Mutex
+	convs    map[domain.ConversationID]*domain.Conversation
+	saveErr  error
+	saveHook func(*domain.Conversation) error
+	listErr  error
+	getErr   map[domain.ConversationID]error
+	saves    int
 }
 
 func newFakeStore() *fakeStore {
@@ -41,6 +42,11 @@ func (f *fakeStore) Save(_ context.Context, c *domain.Conversation) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.saves++
+	if f.saveHook != nil {
+		if err := f.saveHook(c); err != nil {
+			return err
+		}
+	}
 	if f.saveErr != nil {
 		return f.saveErr
 	}
@@ -56,6 +62,12 @@ func (f *fakeStore) setSaveErr(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.saveErr = err
+}
+
+func (f *fakeStore) setSaveHook(hook func(*domain.Conversation) error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.saveHook = hook
 }
 
 func (f *fakeStore) setListErr(err error) {

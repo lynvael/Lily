@@ -87,12 +87,24 @@ func (s *dialogueStream) Recv() (voiceports.DialogueEvent, error) {
 	return voiceports.DialogueEvent{
 		Kind:           mapDialogueEventKind(ev.Kind),
 		MessageID:      string(ev.MessageID),
+		UserMessageIDs: userMessageIDs(ev.UserMessageIDs),
 		Delta:          ev.Delta,
 		Text:           ev.Text,
 		Err:            ev.Err,
 		ConversationID: string(ev.ConversationID),
 		Title:          ev.Title,
 	}, nil
+}
+
+func userMessageIDs(ids []convdomain.MessageID) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = string(id)
+	}
+	return out
 }
 
 func (s *dialogueStream) Close() error {

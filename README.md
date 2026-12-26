@@ -13,7 +13,7 @@ meter and output volume, hands-free barge-in with vendored SpeexDSP echo cancell
 user-facing noise suppression toggle/level, configurable speech phrase length limit, optional
 decision-model arbiter and context-window budget, OpenAI-compatible and streaming `omnivoice`
 PCM TTS adapters), dialogue statistics with a
-cost-estimate panel, and the Journal log-viewer window (a second window over the rotating JSON Lines
+cost-estimate panel and per-message statistics with decision answer detail, and the Journal log-viewer window (a second window over the rotating JSON Lines
 `lily.log`, with a live recording-level control). OpenCode/Discord integrations are
 planned; server/headless mode is out of scope (dropped 2026-12-24). The build and CI contract is CGO-only (`CGO_ENABLED=1`).
 The repository contains code (`cmd/`, `internal/`, `adapters/`, `frontend/`), `docs/` (architecture, integrations, standards, ADRs, product decisions), `go.mod`, CI, `config.example.json` and tool configs.

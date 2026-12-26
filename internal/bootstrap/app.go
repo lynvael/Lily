@@ -226,7 +226,7 @@ func Run(ctx context.Context) error {
 	)
 	profilesService := ui.NewProfilesService(settingsSvc)
 	voiceService := ui.NewVoiceService(voiceBackend)
-	usageService := ui.NewUsageService(usageSvc)
+	usageService := ui.NewUsageService(usageSvc, ui.WithConversationReader(chatSvc))
 
 	var journalReader *logging.Reader
 	if logPathErr == nil {

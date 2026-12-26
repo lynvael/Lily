@@ -14,33 +14,29 @@ import (
 )
 
 type fakeVoiceBackend struct {
-	status       voiceapp.VoiceStatus
-	enableErr    error
-	disableErr   error
-	enabledID    string
-	enableCalls  int
-	disableCalls int
-	volume       float64
-	volumeCalls  int
-	devices      voiceports.AudioDevices
-	devicesErr   error
-	devicesCalls int
-	monitorID    string
-	startErr     error
-	startCalls   int
-	stopErr      error
-	stopCalls    int
+	status           voiceapp.VoiceStatus
+	intentResult     bool
+	intentErr        error
+	intentCalls      int
+	lastSequence     int64
+	lastConversation string
+	volume           float64
+	volumeCalls      int
+	devices          voiceports.AudioDevices
+	devicesErr       error
+	devicesCalls     int
+	monitorID        string
+	startErr         error
+	startCalls       int
+	stopErr          error
+	stopCalls        int
 }
 
-func (f *fakeVoiceBackend) EnableMic(_ context.Context, conversationID string) error {
-	f.enableCalls++
-	f.enabledID = conversationID
-	return f.enableErr
-}
-
-func (f *fakeVoiceBackend) DisableMic(_ context.Context) error {
-	f.disableCalls++
-	return f.disableErr
+func (f *fakeVoiceBackend) SetMicIntent(_ context.Context, sequence int64, conversationID string) (bool, error) {
+	f.intentCalls++
+	f.lastSequence = sequence
+	f.lastConversation = conversationID
+	return f.intentResult, f.intentErr
 }
 
 func (f *fakeVoiceBackend) GetVoiceStatus() voiceapp.VoiceStatus {
@@ -192,59 +188,54 @@ func TestVoiceServiceMicMonitor(t *testing.T) {
 	}
 }
 
-func TestVoiceServiceEnableMic(t *testing.T) {
+func TestVoiceServiceSetMicIntent(t *testing.T) {
 	tests := []struct {
-		name    string
-		id      string
-		err     error
-		wantErr string
+		name        string
+		sequence    int64
+		id          string
+		result      bool
+		err         error
+		wantApplied bool
+		wantErr     string
 	}{
-		{name: "success", id: "conv_1"},
-		{name: "empty id is forwarded", id: ""},
-		{name: "backend error", id: "conv_1", err: voiceapp.ErrUnavailable, wantErr: "ui: enable mic: voice: audio pipeline unavailable"},
-		{name: "invalid conversation", id: "", err: voiceapp.ErrInvalidConversationID, wantErr: "ui: enable mic: voice: invalid conversation id"},
-		{name: "superseded enable is ignored", id: "conv_1", err: voiceapp.ErrEnableSuperseded},
+		{name: "enable applied", sequence: 1, id: "conv_1", result: true, wantApplied: true},
+		{name: "off applied", sequence: 2, id: "", result: true, wantApplied: true},
+		{name: "stale intent is not applied", sequence: 1, id: "conv_1", result: false},
+		{
+			name:        "backend error",
+			sequence:    3,
+			id:          "conv_1",
+			result:      true,
+			err:         voiceapp.ErrUnavailable,
+			wantApplied: false,
+			wantErr:     "ui: set mic intent: voice: audio pipeline unavailable",
+		},
+		{
+			name:        "invalid conversation",
+			sequence:    4,
+			id:          "conv_1",
+			result:      true,
+			err:         voiceapp.ErrInvalidConversationID,
+			wantApplied: false,
+			wantErr:     "ui: set mic intent: voice: invalid conversation id",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			backend := &fakeVoiceBackend{enableErr: tc.err}
+			backend := &fakeVoiceBackend{intentResult: tc.result, intentErr: tc.err}
 			svc := ui.NewVoiceService(backend)
 
-			err := svc.EnableMic(tc.id)
+			applied, err := svc.SetMicIntent(tc.sequence, tc.id)
 			if tc.wantErr != "" {
 				require.Error(t, err)
 				require.Contains(t, err.Error(), tc.wantErr)
 			} else {
 				require.NoError(t, err)
 			}
-			require.Equal(t, 1, backend.enableCalls)
-			require.Equal(t, tc.id, backend.enabledID)
-		})
-	}
-}
-
-func TestVoiceServiceDisableMic(t *testing.T) {
-	tests := []struct {
-		name    string
-		err     error
-		wantErr string
-	}{
-		{name: "success"},
-		{name: "error", err: voiceapp.ErrStopped, wantErr: "ui: disable mic: voice: service stopped"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			backend := &fakeVoiceBackend{disableErr: tc.err}
-			svc := ui.NewVoiceService(backend)
-
-			err := svc.DisableMic()
-			if tc.wantErr != "" {
-				require.Error(t, err)
-				require.Contains(t, err.Error(), tc.wantErr)
-			} else {
-				require.NoError(t, err)
-			}
-			require.Equal(t, 1, backend.disableCalls)
+			require.Equal(t, tc.wantApplied, applied)
+			require.Equal(t, 1, backend.intentCalls)
+			require.Equal(t, tc.sequence, backend.lastSequence)
+			require.Equal(t, tc.id, backend.lastConversation)
 		})
 	}
 }

@@ -124,6 +124,32 @@ func TestServiceSummaries(t *testing.T) {
 	require.Equal(t, int64(20), costs["msg_1"].Micros)
 	require.Equal(t, domain.CostBreakdown{InputMicros: 10, OutputMicros: 10}, costs["msg_1"].Breakdown)
 
+	usages, err := svc.MessageUsagesForConversation(
+		context.Background(),
+		"conv_1",
+		[]string{"msg_1"},
+	)
+	require.NoError(t, err)
+	require.Len(t, usages.Messages, 1)
+	require.Equal(t, "msg_1", usages.Messages[0].MessageID)
+	require.Len(t, usages.Messages[0].Groups, 1)
+	group := usages.Messages[0].Groups[0]
+	require.Equal(t, domain.KindLLM, group.Kind)
+	require.Equal(t, "llm", group.ProfileID)
+	require.Equal(t, "m", group.Model)
+	require.Equal(t, 1, group.Calls)
+	require.Equal(t, domain.TokenUsage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15}, group.Tokens)
+	require.Equal(t, int64(20), *group.Cost.CostMicros)
+	require.NotNil(t, usages.Unattributed)
+	require.Empty(t, usages.Unattributed)
+
+	orphan, err := svc.MessageUsagesForConversation(context.Background(), "conv_1", []string{"other"})
+	require.NoError(t, err)
+	require.NotNil(t, orphan.Messages)
+	require.Empty(t, orphan.Messages)
+	require.Len(t, orphan.Unattributed, 1)
+	require.Equal(t, group, orphan.Unattributed[0])
+
 	other, err := svc.DialogueSummary(context.Background(), "conv_2")
 	require.NoError(t, err)
 	require.Empty(t, other.Profiles)
@@ -133,5 +159,7 @@ func TestServiceSummaries(t *testing.T) {
 	_, err = svc.DialogueSummary(context.Background(), "conv_1")
 	require.ErrorIs(t, err, boom)
 	_, err = svc.MessageCosts(context.Background(), "conv_1")
+	require.ErrorIs(t, err, boom)
+	_, err = svc.MessageUsagesForConversation(context.Background(), "conv_1", []string{"msg_1"})
 	require.ErrorIs(t, err, boom)
 }

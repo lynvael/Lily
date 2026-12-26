@@ -160,11 +160,15 @@ func newUnavailableVoiceBackend(volume float64) *unavailableVoiceBackend {
 	return backend
 }
 
-func (b *unavailableVoiceBackend) EnableMic(context.Context, string) error {
-	return fmt.Errorf("bootstrap: enable mic: %w", voiceapp.ErrUnavailable)
+func (b *unavailableVoiceBackend) SetMicIntent(_ context.Context, sequence int64, conversationID string) (bool, error) {
+	if sequence <= 0 {
+		return false, fmt.Errorf("bootstrap: set mic intent: %w", voiceapp.ErrInvalidMicSequence)
+	}
+	if conversationID == "" {
+		return true, nil
+	}
+	return false, fmt.Errorf("bootstrap: enable mic: %w", voiceapp.ErrUnavailable)
 }
-
-func (b *unavailableVoiceBackend) DisableMic(context.Context) error { return nil }
 
 func (b *unavailableVoiceBackend) ListAudioDevices(context.Context) (voiceports.AudioDevices, error) {
 	return voiceports.AudioDevices{

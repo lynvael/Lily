@@ -1,8 +1,8 @@
 # ADR-0010: Decision-Model Arbiter and Barge-In Outcome Semantics
 
-Status: Accepted (2026-12-23); fixed state rune limits superseded by [ADR-0012](0012-decision-context-budget.md) (2026-12-24); legacy `emotion`/`style`/`retort` fields removed from `ArbiterResult` and `voice.interruption` (2026-12-24); `/decisions` wire schema corrected to the TypeSafe Jev object-keyed form (2026-12-26)
+Status: Accepted (2026-12-23); fixed state rune limits superseded by [ADR-0012](0012-decision-context-budget.md) (2026-12-24); legacy `emotion`/`style`/`retort` fields removed from `ArbiterResult` and `voice.interruption` (2026-12-24); `/decisions` wire schema corrected to the TypeSafe Jev object-keyed form (2026-12-26); amended by [ADR-0020](0020-per-message-statistics.md) (2026-12-26: the parsed provider answer snapshot propagates through `DecisionResult.Answer` and `ArbiterResult.Answer`)
 Date: 2026-12-23
-Amended: 2026-12-24, 2026-12-26
+Amended: 2026-12-24, 2026-12-26 (ADR-0020: decision answer snapshot in the ports)
 Deciders: owner
 
 Supersedes the arbiter and outcome-semantics parts of [ADR-0007](0007-barge-in-arbiter.md); complements [ADR-0009](0009-profiles-and-secrets.md).
@@ -59,6 +59,8 @@ The UI shows both built-in prompts read-only, a custom textarea and "Reset to de
 **Ports and domain.** `voice/ports.Dialogue` becomes `SendMessages(ctx, conversationID string, texts []string, directive string) (DialogueStream, error)` and `Messages(ctx, conversationID string, limit int)`; `RecordAssistantMessage` is removed from the port. `voice/domain`: `NewVoiceSession(id, now)` takes no options (no `WithArbiter`); `TranscriptReady(t, arbiterAvailable, now)` takes the per-attempt arbiter availability; `InterruptionDecided` maps `continue → speaking` and `yield`/`retort → thinking`. `ArbiterResult` carries only `Decision`; the legacy `emotion`/`style`/`retort` fields were removed from the result, from `voice.interruption` (`{sessionId, conversationId, decision, transcript}` only) and from the UI DTO. A contract test (`internal/voice/app/event_contract_test.go`) parses `internal/ui/dto.go` as source (the UI package imports voice/app, so a direct import would be a cycle) and asserts that event kinds and payload JSON field sets match the voice event structs.
 
 **Settings and profile selection.** `arbiterProfileId` selects a `decision` profile from the profile catalog (not an `engines.llm` entry); selection validates the catalog and type; deleting the selected profile fails with `ErrProfileInUse`. The arbiter adapter is always constructed in bootstrap from the decision factory; construction failure logs `voice: arbiter disabled` and voice runs without an arbiter. Profiles and prompts are resolved per attempt, so the arbiter is optional and safe to leave empty.
+
+**Amended by [ADR-0020](0020-per-message-statistics.md) (2026-12-26).** `DecisionResult` and `ArbiterResult` gain `Answer *voiceports.DecisionAnswerSnapshot` (question key, choice, confidence, threshold, probabilities, refusal, response id, model, provider, raw response body); the snapshot is non-nil whenever a response body was read and JSON-parsed (including partial/refusal/low-confidence/invalid answers returned with an error) and is propagated through all arbiter returns, including errors. The arbiter also wraps invalid-response conditions with `voiceports.ErrInvalidDecisionResponse` so the voice layer can classify the fallback reason. `voice.interruption` and the decision/retort semantics above are unchanged.
 
 ## Alternatives considered
 

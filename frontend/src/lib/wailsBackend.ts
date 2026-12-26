@@ -24,6 +24,10 @@ import type {
   ConversationCreatedEvent,
   CostBreakdown,
   CostSummary,
+  DecisionCall,
+  DecisionDetail,
+  DialogueMessage,
+  DialogueMessages,
   DialogueUsage,
   EngineCapabilities,
   EngineDescriptor,
@@ -36,6 +40,7 @@ import type {
   JournalTail,
   JournalTailRequest,
   Message,
+  MessageKindUsage,
   MessageStats,
   ModelRef,
   OverallUsage,
@@ -101,8 +106,7 @@ interface ProfilesServiceModule {
 }
 
 interface VoiceServiceModule {
-  EnableMic(conversationID: string): Promise<void>;
-  DisableMic(): Promise<void>;
+  SetMicIntent(sequence: number, conversationID: string): Promise<boolean>;
   GetVoiceStatus(): Promise<VoiceStatus>;
   SetVolume(volume: number): Promise<void>;
   GetAudioDevices(): Promise<AudioDevices>;
@@ -112,6 +116,7 @@ interface VoiceServiceModule {
 
 interface UsageServiceModule {
   GetDialogueUsage(conversationID: string): Promise<unknown>;
+  GetDialogueMessages(conversationID: string): Promise<unknown>;
 }
 
 interface JournalServiceModule {
@@ -334,9 +339,6 @@ const UNAVAILABLE_VOICE_STATUS: VoiceStatus = {
   micEnabled: false,
   volume: 1,
 };
-
-const MISSING_VOICE_BINDINGS =
-  "VoiceService bindings not found in frontend/bindings: run `wails3 generate bindings`";
 
 const UNAVAILABLE_AUDIO_DEVICES: AudioDevices = { available: false, inputs: [], outputs: [] };
 
@@ -834,6 +836,144 @@ function normalizeDialogueUsage(raw: unknown): DialogueUsage {
   };
 }
 
+function optionalNullableNumber(value: unknown): number | null | undefined {
+  if (value === null) {
+    return null;
+  }
+  return optionalNumber(value);
+}
+
+function normalizeDecisionDetail(raw: unknown): DecisionDetail | null {
+  if (!isRecord(raw)) {
+    return null;
+  }
+  const detail: DecisionDetail = {
+    questionKey: stringOr(raw.questionKey),
+    effective: stringOr(raw.effective),
+  };
+  const modelChoice = stringOr(raw.modelChoice);
+  if (modelChoice !== "") {
+    detail.modelChoice = modelChoice;
+  }
+  const confidence = optionalNullableNumber(raw.confidence);
+  if (confidence !== undefined) {
+    detail.confidence = confidence;
+  }
+  const threshold = optionalNullableNumber(raw.threshold);
+  if (threshold !== undefined) {
+    detail.threshold = threshold;
+  }
+  if (isRecord(raw.probabilities)) {
+    const probabilities: Record<string, number> = {};
+    for (const [key, value] of Object.entries(raw.probabilities)) {
+      if (typeof value === "number" && Number.isFinite(value)) {
+        probabilities[key] = value;
+      }
+    }
+    if (Object.keys(probabilities).length > 0) {
+      detail.probabilities = probabilities;
+    }
+  }
+  const refusal = stringOr(raw.refusal);
+  if (refusal !== "") {
+    detail.refusal = refusal;
+  }
+  const responseId = stringOr(raw.responseId);
+  if (responseId !== "") {
+    detail.responseId = responseId;
+  }
+  const model = stringOr(raw.model);
+  if (model !== "") {
+    detail.model = model;
+  }
+  const provider = stringOr(raw.provider);
+  if (provider !== "") {
+    detail.provider = provider;
+  }
+  const fallback = stringOr(raw.fallback);
+  if (fallback !== "") {
+    detail.fallback = fallback;
+  }
+  const responseJson = stringOr(raw.responseJson);
+  if (responseJson !== "") {
+    detail.responseJson = responseJson;
+  }
+  return detail;
+}
+
+function normalizeDecisionCall(raw: Loose): DecisionCall {
+  const call: DecisionCall = {
+    recordId: stringOr(raw.recordId),
+    occurredAt: stringOr(raw.occurredAt),
+    outcome: stringOr(raw.outcome),
+    durationMs: numberOr(raw.durationMs, 0),
+    tokens: normalizeTokenStats(raw.tokens),
+    tokensKnown: booleanOr(raw.tokensKnown, false),
+  };
+  const costMicros = optionalNullableNumber(raw.costMicros);
+  if (costMicros !== undefined) {
+    call.costMicros = costMicros;
+  }
+  const detail = normalizeDecisionDetail(raw.detail);
+  if (detail !== null) {
+    call.detail = detail;
+  }
+  return call;
+}
+
+function normalizeMessageKindUsage(raw: Loose): MessageKindUsage {
+  const usage: MessageKindUsage = {
+    kind: stringOr(raw.kind) as MessageKindUsage["kind"],
+    profileId: stringOr(raw.profileId),
+    model: stringOr(raw.model),
+    calls: numberOr(raw.calls, 0),
+    failedCalls: numberOr(raw.failedCalls, 0),
+    cancelledCalls: numberOr(raw.cancelledCalls, 0),
+    tokens: normalizeTokenStats(raw.tokens),
+    tokensKnown: booleanOr(raw.tokensKnown, false),
+    timeMs: numberOr(raw.timeMs, 0),
+    audioInMs: numberOr(raw.audioInMs, 0),
+    charsIn: numberOr(raw.charsIn, 0),
+    audioOutMs: numberOr(raw.audioOutMs, 0),
+    cost: normalizeCostSummary(raw.cost),
+  };
+  const avgTtftMs = optionalNullableNumber(raw.avgTtftMs);
+  if (avgTtftMs !== undefined) {
+    usage.avgTtftMs = avgTtftMs;
+  }
+  const decisions = recordsOf(raw.decisions).map(normalizeDecisionCall);
+  if (decisions.length > 0) {
+    usage.decisions = decisions;
+  }
+  return usage;
+}
+
+function normalizeDialogueMessage(raw: Loose): DialogueMessage {
+  const reply = normalizeMessageStats(raw.reply);
+  const message: DialogueMessage = {
+    messageId: stringOr(raw.messageId),
+    role: stringOr(raw.role),
+    status: stringOr(raw.status),
+    createdAt: stringOr(raw.createdAt),
+    text: stringOr(raw.text),
+    groups: recordsOf(raw.groups).map(normalizeMessageKindUsage),
+  };
+  if (reply !== null) {
+    message.reply = reply;
+  }
+  return message;
+}
+
+function normalizeDialogueMessages(raw: unknown): DialogueMessages {
+  if (!isRecord(raw)) {
+    return { messages: [], unattributed: [] };
+  }
+  return {
+    messages: recordsOf(raw.messages).map(normalizeDialogueMessage),
+    unattributed: recordsOf(raw.unattributed).map(normalizeMessageKindUsage),
+  };
+}
+
 export function createWailsBackend(): Backend {
   return {
     async listConversations() {
@@ -945,18 +1085,23 @@ export function createWailsBackend(): Backend {
       return normalizeSecretStatus(await profilesCall<SecretStatus>("ClearSecret", ref));
     },
 
-    async enableMic(conversationID) {
+    async setMicIntent(sequence, conversationID) {
       if (!voiceBindingsAvailable()) {
-        throw new Error(MISSING_VOICE_BINDINGS);
+        return false;
       }
-      await (await loadVoiceService()).EnableMic(conversationID);
-    },
-
-    async disableMic() {
-      if (!voiceBindingsAvailable()) {
-        return;
+      const service = await loadVoiceService();
+      const fn = (service as unknown as Record<string, unknown>).SetMicIntent;
+      if (typeof fn !== "function") {
+        throw new Error(
+          "VoiceService.SetMicIntent is missing from generated bindings: run `wails3 generate bindings`",
+        );
       }
-      await (await loadVoiceService()).DisableMic();
+      const applied = await (fn as (seq: number, id: string) => Promise<boolean>).call(
+        service,
+        sequence,
+        conversationID,
+      );
+      return applied === true;
     },
 
     async getVoiceStatus() {
@@ -1025,6 +1170,18 @@ export function createWailsBackend(): Backend {
       }
       const raw = await (fn as (id: string) => Promise<unknown>).call(service, conversationId);
       return normalizeDialogueUsage(raw);
+    },
+
+    async getDialogueMessages(conversationId) {
+      const service = await loadUsageService();
+      const fn = (service as unknown as Record<string, unknown>).GetDialogueMessages;
+      if (typeof fn !== "function") {
+        throw new Error(
+          "UsageService.GetDialogueMessages is missing from generated bindings: run `wails3 generate bindings`",
+        );
+      }
+      const raw = await (fn as (id: string) => Promise<unknown>).call(service, conversationId);
+      return normalizeDialogueMessages(raw);
     },
 
     async openJournal(bounds) {

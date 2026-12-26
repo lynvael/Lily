@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"time"
@@ -123,6 +124,7 @@ func (a *usageAdapter) RecordSpeechUsage(ctx context.Context, entry voiceports.S
 	model, pricing := a.resolveProfile(ctx, engineType, entry.ProfileID)
 	rec := usagedomain.Record{
 		ConversationID: entry.ConversationID,
+		MessageID:      entry.MessageID,
 		SessionID:      entry.SessionID,
 		Kind:           kind,
 		ProfileID:      string(entry.ProfileID),
@@ -154,6 +156,7 @@ func (a *usageAdapter) RecordDecisionUsage(ctx context.Context, entry voiceports
 	model, pricing := a.resolveProfile(ctx, engines.EngineDecision, entry.ProfileID)
 	rec := usagedomain.Record{
 		ConversationID: entry.ConversationID,
+		MessageID:      entry.MessageID,
 		SessionID:      entry.SessionID,
 		Kind:           usagedomain.KindDecision,
 		ProfileID:      string(entry.ProfileID),
@@ -171,8 +174,43 @@ func (a *usageAdapter) RecordDecisionUsage(ctx context.Context, entry voiceports
 			ReasoningTokens:    entry.Tokens.ReasoningTokens,
 		},
 		Pricing: clonePricing(pricing),
+		Detail:  cloneDecisionDetail(entry.Detail),
 	}
 	return a.usage.Record(ctx, []usagedomain.Record{rec})
+}
+
+func cloneDecisionDetail(detail *voiceports.DecisionDetail) *usagedomain.DecisionDetail {
+	if detail == nil {
+		return nil
+	}
+	out := &usagedomain.DecisionDetail{
+		QuestionKey: detail.QuestionKey,
+		ModelChoice: detail.ModelChoice,
+		Refusal:     detail.Refusal,
+		ResponseID:  detail.ResponseID,
+		Model:       detail.Model,
+		Provider:    detail.Provider,
+		Effective:   detail.Effective,
+		Fallback:    detail.Fallback,
+	}
+	if detail.Confidence != nil {
+		confidence := *detail.Confidence
+		out.Confidence = &confidence
+	}
+	if detail.Threshold != nil {
+		threshold := *detail.Threshold
+		out.Threshold = &threshold
+	}
+	if detail.Probabilities != nil {
+		out.Probabilities = make(map[string]float64, len(detail.Probabilities))
+		for key, probability := range detail.Probabilities {
+			out.Probabilities[key] = probability
+		}
+	}
+	if len(detail.Response) > 0 {
+		out.Response = append(json.RawMessage(nil), detail.Response...)
+	}
+	return out
 }
 
 func (a *usageAdapter) resolveActiveLLMProfile(

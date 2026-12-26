@@ -279,6 +279,123 @@ func TestUsageAdapterSpeechAndDecision(t *testing.T) {
 	require.Nil(t, unpricedDecision.CostMicros)
 }
 
+func TestUsageAdapterVoiceAttributionAndDecisionDetail(t *testing.T) {
+	ctx := context.Background()
+	repo := &recordingUsageRepo{}
+	adapter, _ := newUsageAdapterFixture(t, repo)
+
+	require.NoError(t, adapter.RecordSpeechUsage(ctx, voiceports.SpeechUsageEntry{
+		Kind:           voiceports.UsageKindSTT,
+		ConversationID: "conv_1",
+		MessageID:      "msg_user_1",
+		SessionID:      "vs_1",
+		ProfileID:      "stt-1",
+		Outcome:        voiceports.UsageOutcomeOK,
+		Duration:       400 * time.Millisecond,
+		AudioIn:        60 * time.Second,
+	}))
+	require.NoError(t, adapter.RecordSpeechUsage(ctx, voiceports.SpeechUsageEntry{
+		Kind:           voiceports.UsageKindTTS,
+		ConversationID: "conv_1",
+		MessageID:      "msg_reply_1",
+		SessionID:      "vs_1",
+		ProfileID:      "tts-1",
+		Outcome:        voiceports.UsageOutcomeOK,
+		TTFT:           100 * time.Millisecond,
+		TTFTKnown:      true,
+		CharsIn:        10,
+		AudioOut:       500 * time.Millisecond,
+	}))
+
+	confidence := 0.82
+	threshold := 0.5
+	rawResponse := json.RawMessage(`{"id":"resp_1","answers":{"interruption_decision":{"choice":"retort"}}}`)
+	detail := &voiceports.DecisionDetail{
+		QuestionKey:   "interruption_decision",
+		ModelChoice:   "retort",
+		Confidence:    &confidence,
+		Threshold:     &threshold,
+		Probabilities: map[string]float64{"yield": 0.18, "retort": 0.82},
+		ResponseID:    "resp_1",
+		Model:         "typesafe/jev-1.16",
+		Provider:      "TypeSafe",
+		Effective:     "retort",
+		Fallback:      "",
+		Response:      rawResponse,
+	}
+	require.NoError(t, adapter.RecordDecisionUsage(ctx, voiceports.DecisionUsageEntry{
+		Kind:           voiceports.UsageKindDecision,
+		ConversationID: "conv_1",
+		MessageID:      "msg_reply_1",
+		SessionID:      "vs_1",
+		ProfileID:      "dec-1",
+		Outcome:        voiceports.UsageOutcomeOK,
+		Duration:       700 * time.Millisecond,
+		Tokens:         voiceports.DecisionTokenUsage{PromptTokens: 10, CompletionTokens: 2},
+		TokensKnown:    true,
+		Detail:         detail,
+	}))
+	require.NoError(t, adapter.RecordDecisionUsage(ctx, voiceports.DecisionUsageEntry{
+		Kind:           voiceports.UsageKindDecision,
+		ConversationID: "conv_1",
+		SessionID:      "vs_1",
+		ProfileID:      "dec-1",
+		Outcome:        voiceports.UsageOutcomeFailed,
+		Detail: &voiceports.DecisionDetail{
+			QuestionKey: "interruption_decision",
+			Effective:   "yield",
+			Fallback:    "low_confidence",
+		},
+	}))
+	require.Len(t, repo.records, 4)
+
+	stt := repo.records[0]
+	require.Equal(t, "msg_user_1", stt.MessageID)
+	require.Equal(t, usagedomain.KindSTT, stt.Kind)
+	require.Equal(t, int64(60_000), stt.AudioInMs)
+	require.Nil(t, stt.Detail)
+
+	tts := repo.records[1]
+	require.Equal(t, "msg_reply_1", tts.MessageID)
+	require.Equal(t, usagedomain.KindTTS, tts.Kind)
+	require.Equal(t, 10, tts.CharsIn)
+	require.Nil(t, tts.Detail)
+
+	decision := repo.records[2]
+	require.Equal(t, "msg_reply_1", decision.MessageID)
+	require.Equal(t, usagedomain.KindDecision, decision.Kind)
+	require.NotNil(t, decision.Detail)
+	require.Equal(t, "interruption_decision", decision.Detail.QuestionKey)
+	require.Equal(t, "retort", decision.Detail.ModelChoice)
+	require.NotNil(t, decision.Detail.Confidence)
+	require.Equal(t, 0.82, *decision.Detail.Confidence)
+	require.NotNil(t, decision.Detail.Threshold)
+	require.Equal(t, 0.5, *decision.Detail.Threshold)
+	require.Equal(t, map[string]float64{"yield": 0.18, "retort": 0.82}, decision.Detail.Probabilities)
+	require.Empty(t, decision.Detail.Refusal)
+	require.Equal(t, "resp_1", decision.Detail.ResponseID)
+	require.Equal(t, "typesafe/jev-1.16", decision.Detail.Model)
+	require.Equal(t, "TypeSafe", decision.Detail.Provider)
+	require.Equal(t, "retort", decision.Detail.Effective)
+	require.Empty(t, decision.Detail.Fallback)
+	require.JSONEq(t, string(rawResponse), string(decision.Detail.Response))
+
+	// The adapter snapshots the detail instead of aliasing caller values.
+	*detail.Confidence = 0.1
+	detail.Probabilities["yield"] = 0.9
+	detail.Response[0] = '['
+	require.Equal(t, 0.82, *decision.Detail.Confidence)
+	require.Equal(t, 0.18, decision.Detail.Probabilities["yield"])
+	require.Equal(t, byte('{'), decision.Detail.Response[0])
+
+	unattributed := repo.records[3]
+	require.Empty(t, unattributed.MessageID)
+	require.NotNil(t, unattributed.Detail)
+	require.Equal(t, "yield", unattributed.Detail.Effective)
+	require.Equal(t, "low_confidence", unattributed.Detail.Fallback)
+	require.Nil(t, unattributed.Detail.Response)
+}
+
 func TestUsageAdapterMappingErrorsAndRepoFailure(t *testing.T) {
 	ctx := context.Background()
 	repo := &recordingUsageRepo{}

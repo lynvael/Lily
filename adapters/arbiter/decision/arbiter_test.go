@@ -370,6 +370,107 @@ func TestDecideErrors(t *testing.T) {
 	}
 }
 
+func TestDecidePropagatesAnswer(t *testing.T) {
+	threshold := 0.5
+	confidence := 0.82
+	answer := &voiceports.DecisionAnswerSnapshot{
+		QuestionKey:   arbiterdecision.DecisionKey,
+		Choice:        voiceports.DecisionKeyContinue,
+		Confidence:    &confidence,
+		Threshold:     &threshold,
+		Probabilities: map[string]float64{"yield": 0.1, "continue": 0.82, "retort": 0.08},
+		ResponseID:    "resp_1",
+		Model:         "jev",
+		Provider:      "TypeSafe",
+		RawResponse:   json.RawMessage(`{"id":"resp_1","answers":{}}`),
+	}
+	usage := &voiceports.DecisionTokenUsage{PromptTokens: 10, CompletionTokens: 2, TotalTokens: 12}
+
+	tests := []struct {
+		name       string
+		decide     func(ctx context.Context, req voiceports.DecisionRequest) (voiceports.DecisionResult, error)
+		wantResult voiceports.ArbiterResult
+		wantErrs   []error
+	}{
+		{
+			name: "success",
+			decide: func(_ context.Context, req voiceports.DecisionRequest) (voiceports.DecisionResult, error) {
+				return voiceports.DecisionResult{
+					Key: req.Question.Key, Choice: voiceports.DecisionKeyContinue,
+					Confidence: 0.82, Usage: usage, Answer: answer,
+				}, nil
+			},
+			wantResult: voiceports.ArbiterResult{
+				Decision: voiceports.ArbiterContinue,
+				Usage:    usage,
+				Answer:   answer,
+			},
+		},
+		{
+			name: "low confidence",
+			decide: func(_ context.Context, req voiceports.DecisionRequest) (voiceports.DecisionResult, error) {
+				return voiceports.DecisionResult{
+					Key: req.Question.Key, Choice: voiceports.DecisionKeyYield,
+					Confidence: 0.3, Usage: usage, Answer: answer,
+				}, voiceports.ErrDecisionLowConfidence
+			},
+			wantResult: voiceports.ArbiterResult{Usage: usage, Answer: answer},
+			wantErrs:   []error{voiceports.ErrDecisionLowConfidence},
+		},
+		{
+			name: "refusal",
+			decide: func(_ context.Context, req voiceports.DecisionRequest) (voiceports.DecisionResult, error) {
+				return voiceports.DecisionResult{
+					Key: req.Question.Key, Answer: answer,
+				}, voiceports.ErrDecisionRefused
+			},
+			wantResult: voiceports.ArbiterResult{Answer: answer},
+			wantErrs:   []error{voiceports.ErrDecisionRefused},
+		},
+		{
+			name: "unknown choice",
+			decide: func(_ context.Context, req voiceports.DecisionRequest) (voiceports.DecisionResult, error) {
+				return voiceports.DecisionResult{
+					Key: req.Question.Key, Choice: "dance", Usage: usage, Answer: answer,
+				}, nil
+			},
+			wantResult: voiceports.ArbiterResult{Usage: usage, Answer: answer},
+			wantErrs: []error{
+				arbiterdecision.ErrInvalidResponse,
+				voiceports.ErrInvalidDecisionResponse,
+			},
+		},
+		{
+			name: "transport error without answer",
+			decide: func(_ context.Context, _ voiceports.DecisionRequest) (voiceports.DecisionResult, error) {
+				return voiceports.DecisionResult{}, voiceports.ErrProviderUnavailable
+			},
+			wantResult: voiceports.ArbiterResult{},
+			wantErrs:   []error{voiceports.ErrProviderUnavailable},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newFixture(t)
+			fx.model.mu.Lock()
+			fx.model.decideFn = tc.decide
+			fx.model.mu.Unlock()
+
+			result, err := fx.arbiter.Decide(context.Background(), baseConfig(), baseInput())
+			require.Equal(t, tc.wantResult, result)
+			if tc.wantResult.Answer != nil {
+				require.Same(t, answer, result.Answer)
+			}
+			for _, wantErr := range tc.wantErrs {
+				require.ErrorIs(t, err, wantErr)
+			}
+			if len(tc.wantErrs) == 0 {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
 func TestDecideCloseErrorDoesNotOverrideSuccess(t *testing.T) {
 	fx := newFixture(t)
 	decideChoice(fx.model, voiceports.DecisionKeyRetort)

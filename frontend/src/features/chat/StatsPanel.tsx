@@ -9,7 +9,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../../components/ui/select";
-import { getBackend, type DialogueUsage } from "../../lib/backend";
+import { getBackend, type DialogueMessages, type DialogueUsage } from "../../lib/backend";
 import { errorMessage } from "../../lib/utils";
 import { useChatStore } from "../../stores/chatStore";
 import {
@@ -42,7 +42,11 @@ export function StatsPanel({
   const [usage, setUsage] = useState<DialogueUsage | null>(null);
   const [loading, setLoading] = useState(activeConversationId !== null);
   const [error, setError] = useState<string | null>(null);
+  const [messages, setMessages] = useState<DialogueMessages | null>(null);
+  const [messagesLoading, setMessagesLoading] = useState(activeConversationId !== null);
+  const [messagesError, setMessagesError] = useState<string | null>(null);
   const requestSeqRef = useRef(0);
+  const messagesRequestSeqRef = useRef(0);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scopeTriggerRef = useRef<HTMLButtonElement>(null);
   const [autoFocusProfileBack, setAutoFocusProfileBack] = useState(false);
@@ -73,17 +77,45 @@ export function StatsPanel({
     }
   }, []);
 
+  const loadMessages = useCallback(async (conversationId: string | null) => {
+    const seq = ++messagesRequestSeqRef.current;
+    if (!conversationId) {
+      setMessages(null);
+      setMessagesError(null);
+      setMessagesLoading(false);
+      return;
+    }
+    setMessagesLoading(true);
+    setMessagesError(null);
+    try {
+      const result = await getBackend().getDialogueMessages(conversationId);
+      if (messagesRequestSeqRef.current !== seq) {
+        return;
+      }
+      setMessages(result);
+      setMessagesLoading(false);
+    } catch (caught) {
+      if (messagesRequestSeqRef.current !== seq) {
+        return;
+      }
+      setMessagesError(errorMessage(caught));
+      setMessagesLoading(false);
+    }
+  }, []);
+
   // Load on open and whenever the active conversation changes (the panel is
   // remounted per conversation by ChatScreen, so local state starts empty).
   useEffect(() => {
     const timer = setTimeout(() => {
       void loadUsage(activeConversationId);
+      void loadMessages(activeConversationId);
     }, 0);
     return () => {
       clearTimeout(timer);
       requestSeqRef.current += 1;
+      messagesRequestSeqRef.current += 1;
     };
-  }, [activeConversationId, loadUsage]);
+  }, [activeConversationId, loadUsage, loadMessages]);
 
   // Refresh (debounced) while open on terminal reply events and when voice
   // calls finish (voice.state transitions to listening/idle).
@@ -100,6 +132,7 @@ export function StatsPanel({
       debounceRef.current = setTimeout(() => {
         debounceRef.current = null;
         void loadUsage(activeConversationId);
+        void loadMessages(activeConversationId);
       }, REFRESH_DEBOUNCE_MS);
     };
 
@@ -140,7 +173,7 @@ export function StatsPanel({
         debounceRef.current = null;
       }
     };
-  }, [activeConversationId, loadUsage]);
+  }, [activeConversationId, loadUsage, loadMessages]);
 
   // Only user-initiated scope changes move focus; resolving a persisted profile
   // selection after async load must not steal focus on panel open.
@@ -212,6 +245,10 @@ export function StatsPanel({
         profile={selectedProfile}
         onBack={handleProfileBack}
         autoFocusBack={autoFocusProfileBack}
+        messages={messages}
+        messagesLoading={messagesLoading}
+        messagesError={messagesError}
+        onMessagesRetry={() => void loadMessages(activeConversationId)}
       />
     );
   } else {
@@ -221,6 +258,10 @@ export function StatsPanel({
         context={context}
         selectedProfileKey={effectiveSelection}
         onSelectProfile={handleSelectProfile}
+        messages={messages}
+        messagesLoading={messagesLoading}
+        messagesError={messagesError}
+        onMessagesRetry={() => void loadMessages(activeConversationId)}
       />
     );
   }

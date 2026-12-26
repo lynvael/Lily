@@ -11,8 +11,7 @@ import (
 
 // VoiceBackend is the voice app API consumed by VoiceService.
 type VoiceBackend interface {
-	EnableMic(ctx context.Context, conversationID string) error
-	DisableMic(ctx context.Context) error
+	SetMicIntent(ctx context.Context, sequence int64, conversationID string) (bool, error)
 	GetVoiceStatus() voiceapp.VoiceStatus
 	SetVolume(volume float64)
 	ListAudioDevices(ctx context.Context) (voiceports.AudioDevices, error)
@@ -29,23 +28,16 @@ func NewVoiceService(voice VoiceBackend) *VoiceService {
 	return &VoiceService{voice: voice}
 }
 
-// EnableMic starts microphone capture for the given conversation.
-func (s *VoiceService) EnableMic(conversationID string) error {
-	if err := s.voice.EnableMic(context.Background(), conversationID); err != nil {
-		if errors.Is(err, voiceapp.ErrEnableSuperseded) {
-			return nil
-		}
-		return fmt.Errorf("ui: enable mic: %w", err)
+// SetMicIntent applies a sequenced microphone intent; an empty conversationID
+// turns the microphone off. It returns true only when the voice command loop
+// applied this intent, false for stale or superseded intents, and an error for
+// validation or capture failures.
+func (s *VoiceService) SetMicIntent(sequence int64, conversationID string) (bool, error) {
+	applied, err := s.voice.SetMicIntent(context.Background(), sequence, conversationID)
+	if err != nil {
+		return false, fmt.Errorf("ui: set mic intent: %w", err)
 	}
-	return nil
-}
-
-// DisableMic stops microphone capture without cancelling the current reply.
-func (s *VoiceService) DisableMic() error {
-	if err := s.voice.DisableMic(context.Background()); err != nil {
-		return fmt.Errorf("ui: disable mic: %w", err)
-	}
-	return nil
+	return applied, nil
 }
 
 // GetVoiceStatus returns the current voice state, availability, mic flag and

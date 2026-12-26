@@ -262,10 +262,17 @@ func toConversationDTO(conv domain.Conversation, costs map[string]usagedomain.Me
 }
 
 func (s *ChatService) messageCosts(conversationID domain.ConversationID) map[string]usagedomain.MessageCost {
-	if s.costs == nil {
+	return loadMessageCosts(s.costs, conversationID)
+}
+
+func loadMessageCosts(
+	backend MessageCostsBackend,
+	conversationID domain.ConversationID,
+) map[string]usagedomain.MessageCost {
+	if backend == nil {
 		return nil
 	}
-	costs, err := s.costs.MessageCosts(context.Background(), string(conversationID))
+	costs, err := backend.MessageCosts(context.Background(), string(conversationID))
 	if err != nil {
 		slog.Warn("ui: load message costs", "conversation", string(conversationID), "error", err)
 		return nil

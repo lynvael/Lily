@@ -22,5 +22,7 @@ func TestNewVoiceBackendWithoutCgo(t *testing.T) {
 	status := backend.GetVoiceStatus()
 	require.False(t, status.Available)
 	require.Equal(t, "idle", string(status.State))
-	require.ErrorIs(t, backend.EnableMic(context.Background(), "conv_1"), voiceapp.ErrUnavailable)
+	applied, err := backend.SetMicIntent(context.Background(), 1, "conv_1")
+	require.ErrorIs(t, err, voiceapp.ErrUnavailable)
+	require.False(t, applied)
 }

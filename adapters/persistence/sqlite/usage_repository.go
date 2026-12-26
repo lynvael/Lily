@@ -50,6 +50,7 @@ type usageInsertRow struct {
 	AudioOutMs         int64          `db:"audio_out_ms"`
 	PricingJSON        sql.NullString `db:"pricing_json"`
 	CostMicros         sql.NullInt64  `db:"cost_micros"`
+	DetailJSON         sql.NullString `db:"detail_json"`
 }
 
 type usageRecordRow struct {
@@ -77,6 +78,7 @@ type usageRecordRow struct {
 	AudioOutMs         int64          `db:"audio_out_ms"`
 	PricingJSON        sql.NullString `db:"pricing_json"`
 	CostMicros         sql.NullInt64  `db:"cost_micros"`
+	DetailJSON         sql.NullString `db:"detail_json"`
 }
 
 // Append inserts records in one immediate transaction.
@@ -104,13 +106,13 @@ func (r *UsageRepository) Append(ctx context.Context, records []usagedomain.Reco
 		     outcome, occurred_at, duration_ms, ttft_ms, tokens_known,
 		     prompt_tokens, completion_tokens, total_tokens,
 		     cached_prompt_tokens, cache_write_tokens, reasoning_tokens,
-		     audio_in_ms, chars_in, audio_out_ms, pricing_json, cost_micros
+		     audio_in_ms, chars_in, audio_out_ms, pricing_json, cost_micros, detail_json
 		 ) VALUES (
 		     :id, :conversation_id, :message_id, :session_id, :kind, :profile_id, :model, :tool,
 		     :outcome, :occurred_at, :duration_ms, :ttft_ms, :tokens_known,
 		     :prompt_tokens, :completion_tokens, :total_tokens,
 		     :cached_prompt_tokens, :cache_write_tokens, :reasoning_tokens,
-		     :audio_in_ms, :chars_in, :audio_out_ms, :pricing_json, :cost_micros
+		     :audio_in_ms, :chars_in, :audio_out_ms, :pricing_json, :cost_micros, :detail_json
 		 )`,
 		rows,
 	); err != nil {
@@ -159,6 +161,13 @@ func toUsageInsertRow(rec usagedomain.Record) (usageInsertRow, error) {
 	if rec.CostMicros != nil {
 		row.CostMicros = sql.NullInt64{Int64: *rec.CostMicros, Valid: true}
 	}
+	if rec.Detail != nil {
+		raw, err := json.Marshal(rec.Detail)
+		if err != nil {
+			return usageInsertRow{}, fmt.Errorf("encode decision detail %s: %w", rec.ID, err)
+		}
+		row.DetailJSON = sql.NullString{String: string(raw), Valid: true}
+	}
 	return row, nil
 }
 
@@ -180,7 +189,7 @@ func (r *UsageRepository) ListByConversation(
 		        outcome, occurred_at, duration_ms, ttft_ms, tokens_known,
 		        prompt_tokens, completion_tokens, total_tokens,
 		        cached_prompt_tokens, cache_write_tokens, reasoning_tokens,
-		        audio_in_ms, chars_in, audio_out_ms, pricing_json, cost_micros
+		        audio_in_ms, chars_in, audio_out_ms, pricing_json, cost_micros, detail_json
 		   FROM usage_records
 		  WHERE conversation_id = ?
 		  ORDER BY occurred_at, id`,
@@ -248,6 +257,13 @@ func fromUsageRecordRow(row usageRecordRow) (usagedomain.Record, error) {
 	if row.CostMicros.Valid {
 		cost := row.CostMicros.Int64
 		rec.CostMicros = &cost
+	}
+	if row.DetailJSON.Valid {
+		var detail usagedomain.DecisionDetail
+		if err := json.Unmarshal([]byte(row.DetailJSON.String), &detail); err != nil {
+			return usagedomain.Record{}, fmt.Errorf("decode decision detail: %w", err)
+		}
+		rec.Detail = &detail
 	}
 	if err := usagedomain.ValidateRecord(rec); err != nil {
 		return usagedomain.Record{}, err

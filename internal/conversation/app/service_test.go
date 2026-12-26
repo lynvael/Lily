@@ -93,6 +93,63 @@ func TestSendMessageHappyPath(t *testing.T) {
 	require.Len(t, stored.Messages(), 2)
 }
 
+func TestReplyStartedCarriesUserMessageIDs(t *testing.T) {
+	tests := []struct {
+		name  string
+		texts []string
+	}{
+		{name: "single message", texts: []string{"hi"}},
+		{name: "batch keeps order", texts: []string{"first", "second", "third"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			model := &fakeChatModel{streamFn: func(_ context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {
+				return &scriptedStream{chunks: []ports.ChatChunk{
+					{TextDelta: "ok"},
+					{FinishReason: ports.FinishStop},
+				}}, nil
+			}}
+			svc, _, _ := setup(t, model)
+			id := createConversation(t, svc)
+
+			var (
+				stream app.ReplyStream
+				err    error
+			)
+			if len(tc.texts) == 1 {
+				stream, err = svc.SendMessage(context.Background(), app.SendMessageCommand{
+					ConversationID: id,
+					Text:           tc.texts[0],
+				})
+			} else {
+				stream, err = svc.SendUserMessages(context.Background(), app.SendUserMessagesCommand{
+					ConversationID: id,
+					Texts:          tc.texts,
+				})
+			}
+			require.NoError(t, err)
+			events := collect(t, stream)
+			require.NotEmpty(t, events)
+			require.Equal(t, app.ReplyStarted, events[0].Kind)
+
+			conv, err := svc.GetConversation(context.Background(), id)
+			require.NoError(t, err)
+			messages := conv.Messages()
+			require.Len(t, messages, len(tc.texts)+1)
+
+			wantIDs := make([]domain.MessageID, 0, len(tc.texts))
+			for i := range tc.texts {
+				wantIDs = append(wantIDs, messages[i].ID())
+			}
+			require.Equal(t, wantIDs, events[0].UserMessageIDs)
+			require.Equal(t, messages[len(tc.texts)].ID(), events[0].MessageID)
+			for _, ev := range events[1:] {
+				require.Empty(t, ev.UserMessageIDs, "only ReplyStarted carries user message ids")
+			}
+		})
+	}
+}
+
 func TestRecordAssistantMessage(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -422,6 +479,167 @@ func TestSendMessageStreamOpenFailure(t *testing.T) {
 	events := collect(t, stream)
 	require.Equal(t, []app.ReplyEventKind{app.ReplyStarted, app.ReplyFailed}, kinds(events))
 	require.ErrorIs(t, events[1].Err, boom)
+}
+
+func TestSendMessageCompleteSaveFailureAllowsNextSend(t *testing.T) {
+	saveErr := errors.New("transient terminal save failure")
+	recorder := &recordingUsageRecorder{}
+	model := &fakeChatModel{streamFn: func(_ context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {
+		return &scriptedStream{chunks: []ports.ChatChunk{
+			{TextDelta: "ok"},
+			{FinishReason: ports.FinishStop},
+		}}, nil
+	}}
+	svc, store, _ := setupWithOptions(t, model, app.WithUsageRecorder(recorder))
+	id := createConversation(t, svc)
+
+	var failed atomic.Bool
+	store.setSaveHook(func(c *domain.Conversation) error {
+		if hasAssistantStatus(c, domain.MessageCompleted) && failed.CompareAndSwap(false, true) {
+			return saveErr
+		}
+		return nil
+	})
+
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+	require.NoError(t, err)
+	events := collect(t, stream)
+	require.Equal(t, []app.ReplyEventKind{app.ReplyStarted, app.ReplyDelta, app.ReplyFailed}, kinds(events))
+	require.ErrorIs(t, events[len(events)-1].Err, saveErr)
+	require.Len(t, recorder.snapshot(), 1)
+
+	stored, err := store.Get(context.Background(), id)
+	require.NoError(t, err)
+	messages := stored.Messages()
+	require.Len(t, messages, 2)
+	require.Equal(t, domain.MessageFailed, messages[1].Status())
+	require.Equal(t, "ok", messages[1].Text())
+
+	// The reconciled failed reply frees the generation slot without a restart.
+	stream, err = svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "again"})
+	require.NoError(t, err)
+	events = collect(t, stream)
+	require.Equal(t, app.ReplyDone, events[len(events)-1].Kind)
+
+	stored, err = store.Get(context.Background(), id)
+	require.NoError(t, err)
+	messages = stored.Messages()
+	require.Len(t, messages, 4)
+	require.Equal(t, domain.MessageFailed, messages[1].Status())
+	require.Equal(t, domain.MessageCompleted, messages[3].Status())
+}
+
+func TestSendMessageFailureSaveFailureReconcilesPersistedFailure(t *testing.T) {
+	boom := errors.New("provider exploded")
+	saveErr := errors.New("transient terminal save failure")
+	recorder := &recordingUsageRecorder{}
+	model := &fakeChatModel{streamFn: func(_ context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {
+		return &scriptedStream{
+			chunks: []ports.ChatChunk{{TextDelta: "partial"}},
+			err:    boom,
+		}, nil
+	}}
+	svc, store, _ := setupWithOptions(t, model, app.WithUsageRecorder(recorder))
+	id := createConversation(t, svc)
+
+	var failed atomic.Bool
+	store.setSaveHook(func(c *domain.Conversation) error {
+		if hasAssistantStatus(c, domain.MessageFailed) && failed.CompareAndSwap(false, true) {
+			return saveErr
+		}
+		return nil
+	})
+
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+	require.NoError(t, err)
+	events := collect(t, stream)
+	require.Equal(t, []app.ReplyEventKind{app.ReplyStarted, app.ReplyDelta, app.ReplyFailed}, kinds(events))
+	require.ErrorIs(t, events[len(events)-1].Err, boom)
+	require.Len(t, recorder.snapshot(), 1)
+
+	stored, err := store.Get(context.Background(), id)
+	require.NoError(t, err)
+	messages := stored.Messages()
+	require.Len(t, messages, 2)
+	require.Equal(t, domain.MessageFailed, messages[1].Status())
+	require.Equal(t, "partial", messages[1].Text())
+}
+
+func TestSendMessageCancelSaveFailureReconcilesCancellation(t *testing.T) {
+	saveErr := errors.New("transient terminal save failure")
+	recorder := &recordingUsageRecorder{}
+	model := &fakeChatModel{streamFn: func(ctx context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {
+		return &blockingStream{ctx: ctx}, nil
+	}}
+	svc, store, _ := setupWithOptions(t, model, app.WithUsageRecorder(recorder))
+	id := createConversation(t, svc)
+
+	var failed atomic.Bool
+	store.setSaveHook(func(c *domain.Conversation) error {
+		if hasAssistantStatus(c, domain.MessageCancelled) && failed.CompareAndSwap(false, true) {
+			return saveErr
+		}
+		return nil
+	})
+
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+	require.NoError(t, err)
+	started, err := stream.Recv()
+	require.NoError(t, err)
+	require.Equal(t, app.ReplyStarted, started.Kind)
+	require.NoError(t, stream.Close())
+
+	events := collect(t, stream)
+	require.Equal(t, []app.ReplyEventKind{app.ReplyCancelled}, kinds(events))
+	require.Len(t, recorder.snapshot(), 1)
+
+	stored, err := store.Get(context.Background(), id)
+	require.NoError(t, err)
+	messages := stored.Messages()
+	require.Len(t, messages, 2)
+	require.Equal(t, domain.MessageCancelled, messages[1].Status())
+}
+
+func TestSendMessageCancelSaveFailureReportsFailure(t *testing.T) {
+	saveErr := errors.New("persistent terminal save failure")
+	recorder := &recordingUsageRecorder{}
+	model := &fakeChatModel{streamFn: func(ctx context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {
+		return &blockingStream{ctx: ctx}, nil
+	}}
+	svc, store, _ := setupWithOptions(t, model, app.WithUsageRecorder(recorder))
+	id := createConversation(t, svc)
+
+	store.setSaveHook(func(c *domain.Conversation) error {
+		if hasAssistantStatus(c, domain.MessageCancelled) {
+			return saveErr
+		}
+		return nil
+	})
+
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+	require.NoError(t, err)
+	started, err := stream.Recv()
+	require.NoError(t, err)
+	require.Equal(t, app.ReplyStarted, started.Kind)
+	require.NoError(t, stream.Close())
+
+	events := collect(t, stream)
+	require.Equal(t, []app.ReplyEventKind{app.ReplyFailed}, kinds(events))
+	require.ErrorIs(t, events[0].Err, saveErr)
+	require.Len(t, recorder.snapshot(), 1)
+
+	stored, err := store.Get(context.Background(), id)
+	require.NoError(t, err)
+	require.Equal(t, domain.MessageStreaming, stored.Messages()[1].Status())
+}
+
+func hasAssistantStatus(conv *domain.Conversation, status domain.MessageStatus) bool {
+	for _, m := range conv.Messages() {
+		if m.Role() == domain.RoleAssistant && m.Status() == status {
+			return true
+		}
+	}
+	return false
 }
 
 func TestCancelGenerationViaClose(t *testing.T) {

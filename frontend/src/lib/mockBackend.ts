@@ -23,6 +23,10 @@ import type {
   ConversationCreatedEvent,
   ConversationSummary,
   CostSummary,
+  DecisionCall,
+  DecisionDetail,
+  DialogueMessage,
+  DialogueMessages,
   DialogueUsage,
   EngineDescriptor,
   EngineProfile,
@@ -35,6 +39,7 @@ import type {
   JournalTail,
   JournalTailRequest,
   Message,
+  MessageKindUsage,
   MessageStats,
   ModelRef,
   OverallUsage,
@@ -267,6 +272,10 @@ interface MockUsageRecord {
   charsIn: number;
   audioOutMs: number;
   costMicros?: number;
+  messageId?: string;
+  recordId?: string;
+  occurredAt?: string;
+  decisionDetail?: DecisionDetail;
 }
 
 function addTokenStats(target: TokenStats, source: TokenStats): void {
@@ -289,6 +298,7 @@ function compareModelRefs(left: ModelRef, right: ModelRef): number {
 function usageRecordsFromMessageStats(
   stats: MessageStats,
   messageOutcome: MockUsageOutcome,
+  messageId?: string,
 ): MockUsageRecord[] {
   const records: MockUsageRecord[] = [];
   const modelSteps = stats.steps.filter((step) => step.kind === "model");
@@ -310,6 +320,7 @@ function usageRecordsFromMessageStats(
       ...(stats.costMicros !== undefined
         ? { costMicros: index === 0 ? stats.costMicros : 0 }
         : {}),
+      ...(messageId ? { messageId } : {}),
     });
   });
   for (const step of stats.steps) {
@@ -327,6 +338,7 @@ function usageRecordsFromMessageStats(
       audioInMs: 0,
       charsIn: 0,
       audioOutMs: 0,
+      ...(messageId ? { messageId } : {}),
     });
   }
   return records;
@@ -619,6 +631,189 @@ function summarizeMockUsage(records: MockUsageRecord[]): DialogueUsage {
     });
 
   return { overall, profiles: profileUsage };
+}
+
+function jevResponseJson(args: {
+  id: string;
+  model: string;
+  provider: string;
+  questionKey: string;
+  choice: string;
+  confidence: number;
+  probabilities: Record<string, number>;
+  promptTokens: number;
+  completionTokens: number;
+}): string {
+  return JSON.stringify({
+    answers: {
+      [args.questionKey]: {
+        type: "choice",
+        choice: args.choice,
+        confidence: args.confidence,
+        probabilities: args.probabilities,
+      },
+    },
+    usage: {
+      prompt_tokens: args.promptTokens,
+      completion_tokens: args.completionTokens,
+      total_tokens: args.promptTokens + args.completionTokens,
+    },
+    id: args.id,
+    model: args.model,
+    provider: args.provider,
+  });
+}
+
+function mockDecisionRecord(args: {
+  messageId?: string;
+  outcome: MockUsageOutcome;
+  durationMs: number;
+  tokens: TokenStats;
+  tokensKnown: boolean;
+  costMicros?: number;
+  occurredAt?: string;
+  detail?: DecisionDetail;
+}): MockUsageRecord {
+  return {
+    kind: "decision",
+    profileId: "jev-arbiter",
+    model: "typesafe/jev-1.14",
+    outcome: args.outcome,
+    durationMs: args.durationMs,
+    tokens: args.tokens,
+    tokensKnown: args.tokensKnown,
+    audioInMs: 0,
+    charsIn: 0,
+    audioOutMs: 0,
+    ...(args.messageId ? { messageId: args.messageId } : {}),
+    ...(args.costMicros !== undefined ? { costMicros: args.costMicros } : {}),
+    ...(args.occurredAt ? { occurredAt: args.occurredAt } : {}),
+    ...(args.detail ? { decisionDetail: args.detail } : {}),
+  };
+}
+
+function buildMessageKindGroups(records: MockUsageRecord[]): MessageKindUsage[] {
+  interface GroupAccum {
+    kind: MessageKindUsage["kind"];
+    profileId: string;
+    model: string;
+    calls: number;
+    failedCalls: number;
+    cancelledCalls: number;
+    tokens: TokenStats;
+    tokensKnown: boolean;
+    ttftSum: number;
+    ttftCount: number;
+    timeMs: number;
+    audioInMs: number;
+    charsIn: number;
+    audioOutMs: number;
+    pricedCalls: number;
+    unpricedCalls: number;
+    costMicros: number;
+    decisions: DecisionCall[];
+  }
+
+  const groups = new Map<string, GroupAccum>();
+  for (const record of records) {
+    if (record.kind === "tool") {
+      continue;
+    }
+    const key = JSON.stringify([record.kind, record.profileId, record.model]);
+    let accum = groups.get(key);
+    if (!accum) {
+      accum = {
+        kind: record.kind as MessageKindUsage["kind"],
+        profileId: record.profileId,
+        model: record.model,
+        calls: 0,
+        failedCalls: 0,
+        cancelledCalls: 0,
+        tokens: zeroTokenStats(),
+        tokensKnown: false,
+        ttftSum: 0,
+        ttftCount: 0,
+        timeMs: 0,
+        audioInMs: 0,
+        charsIn: 0,
+        audioOutMs: 0,
+        pricedCalls: 0,
+        unpricedCalls: 0,
+        costMicros: 0,
+        decisions: [],
+      };
+      groups.set(key, accum);
+    }
+    accum.calls += 1;
+    if (record.outcome === "failed") {
+      accum.failedCalls += 1;
+    }
+    if (record.outcome === "cancelled") {
+      accum.cancelledCalls += 1;
+    }
+    accum.timeMs += record.durationMs;
+    if (record.tokensKnown) {
+      addTokenStats(accum.tokens, record.tokens);
+      accum.tokensKnown = true;
+    }
+    if (record.ttftMs !== undefined) {
+      accum.ttftSum += record.ttftMs;
+      accum.ttftCount += 1;
+    }
+    accum.audioInMs += record.audioInMs;
+    accum.charsIn += record.charsIn;
+    accum.audioOutMs += record.audioOutMs;
+    if (record.costMicros !== undefined) {
+      accum.pricedCalls += 1;
+      accum.costMicros += record.costMicros;
+    } else {
+      accum.unpricedCalls += 1;
+    }
+    if (record.kind === "decision") {
+      const call: DecisionCall = {
+        recordId: record.recordId ?? "",
+        occurredAt: record.occurredAt ?? "",
+        outcome: record.outcome,
+        durationMs: record.durationMs,
+        tokens: { ...record.tokens },
+        tokensKnown: record.tokensKnown,
+        ...(record.costMicros !== undefined ? { costMicros: record.costMicros } : {}),
+        ...(record.decisionDetail ? { detail: structuredClone(record.decisionDetail) } : {}),
+      };
+      accum.decisions.push(call);
+    }
+  }
+
+  return [...groups.values()]
+    .sort((left, right) => compareModelRefs(left, right))
+    .map((accum) => {
+      const avgTtftMs = accum.ttftCount > 0 ? accum.ttftSum / accum.ttftCount : undefined;
+      const tokens: TokenStats = {
+        ...accum.tokens,
+        total: accum.tokens.prompt + accum.tokens.completion,
+      };
+      return {
+        kind: accum.kind,
+        profileId: accum.profileId,
+        model: accum.model,
+        calls: accum.calls,
+        failedCalls: accum.failedCalls,
+        cancelledCalls: accum.cancelledCalls,
+        tokens,
+        tokensKnown: accum.tokensKnown,
+        timeMs: accum.timeMs,
+        audioInMs: accum.audioInMs,
+        charsIn: accum.charsIn,
+        audioOutMs: accum.audioOutMs,
+        ...(avgTtftMs !== undefined ? { avgTtftMs } : {}),
+        cost: {
+          pricedCalls: accum.pricedCalls,
+          unpricedCalls: accum.unpricedCalls,
+          ...(accum.pricedCalls > 0 ? { costMicros: accum.costMicros } : {}),
+        },
+        ...(accum.decisions.length > 0 ? { decisions: accum.decisions } : {}),
+      };
+    });
 }
 
 /** Conversation.context mirrors Go: last assistant message with stats. */
@@ -1339,11 +1534,14 @@ class MockBackend implements Backend {
   private envSecrets = new Set<string>();
   private dotenvSecrets = new Set<string>();
   private seq = 0;
+  private usageSeq = 0;
 
   private voiceState: VoiceState = "idle";
   private micEnabled = false;
+  private micIntentSequence = 0;
   private voiceConversationId: string | null = null;
   private voiceSessionId: string | null = null;
+  private voiceAssistantMessageId: string | null = null;
   private voiceVolume = DEFAULT_SETTINGS.playbackVolume;
   private voiceCycle = 0;
   private micMonitorTimer: ReturnType<typeof setInterval> | null = null;
@@ -1364,43 +1562,116 @@ class MockBackend implements Backend {
   }
 
   private seed(): void {
-    const timestamp = now();
+    const base = Date.now();
+    const at = (offsetMs: number): string => new Date(base + offsetMs).toISOString();
     const stats = mockNormalStats();
+    const conversationId = this.nextId("conv");
+    const userMessageId = this.nextId("msg");
+    const assistantMessageId = this.nextId("msg");
+    const interruptMessageId = this.nextId("msg");
+    const interruptedAssistantId = this.nextId("msg");
     const conversation: Conversation = {
-      id: this.nextId("conv"),
+      id: conversationId,
       title: "First conversation",
-      createdAt: timestamp,
-      updatedAt: timestamp,
+      createdAt: at(0),
+      updatedAt: at(17200),
       context: null,
       messages: [
         {
-          id: this.nextId("msg"),
+          id: userMessageId,
           role: "user",
           content: "Hi, Lily!",
           status: "completed",
-          createdAt: timestamp,
-          updatedAt: timestamp,
+          createdAt: at(0),
+          updatedAt: at(0),
           stats: null,
         },
         {
-          id: this.nextId("msg"),
+          id: assistantMessageId,
           role: "assistant",
           content:
             "Hello! I'm Lily. This is a demo conversation on the mock backend — you can send messages, create and delete conversations and try cancelling a reply.",
           status: "completed",
-          createdAt: timestamp,
-          updatedAt: timestamp,
+          createdAt: at(800),
+          updatedAt: at(1200),
           stats,
+        },
+        {
+          id: interruptMessageId,
+          role: "user",
+          content: "Wait, tell me more!",
+          status: "completed",
+          createdAt: at(15000),
+          updatedAt: at(15000),
+          stats: null,
+        },
+        {
+          id: interruptedAssistantId,
+          role: "assistant",
+          content: "The mock backend can do text and voice —",
+          status: "cancelled",
+          createdAt: at(15600),
+          updatedAt: at(17200),
+          stats: null,
         },
       ],
     };
     this.conversations.set(conversation.id, conversation);
-    this.recordReplyUsage(conversation.id, stats, "ok");
-    // Demo voice fixture (including one unpriced decision call) so the panel
-    // shows STT/TTS/decision sections before any voice turn runs.
+    this.recordReplyUsage(conversation.id, stats, "ok", assistantMessageId);
+
+    const retortDetail: DecisionDetail = {
+      questionKey: "interruption_decision",
+      modelChoice: "retort",
+      confidence: 0.87,
+      threshold: 0.5,
+      probabilities: { yield: 0.1, continue: 0.03, retort: 0.87 },
+      responseId: "resp_jev_mock_1",
+      model: "typesafe/jev-1.14",
+      provider: "openrouter",
+      effective: "retort",
+      responseJson: jevResponseJson({
+        id: "resp_jev_mock_1",
+        model: "typesafe/jev-1.14",
+        provider: "openrouter",
+        questionKey: "interruption_decision",
+        choice: "retort",
+        confidence: 0.87,
+        probabilities: { yield: 0.1, continue: 0.03, retort: 0.87 },
+        promptTokens: 820,
+        completionTokens: 22,
+      }),
+    };
+    const fallbackDetail: DecisionDetail = {
+      questionKey: "interruption_decision",
+      modelChoice: "continue",
+      confidence: 0.42,
+      threshold: 0.5,
+      probabilities: { yield: 0.36, continue: 0.42, retort: 0.22 },
+      responseId: "resp_jev_mock_2",
+      model: "typesafe/jev-1.14",
+      provider: "openrouter",
+      effective: "yield",
+      fallback: "low_confidence",
+      responseJson: jevResponseJson({
+        id: "resp_jev_mock_2",
+        model: "typesafe/jev-1.14",
+        provider: "openrouter",
+        questionKey: "interruption_decision",
+        choice: "continue",
+        confidence: 0.42,
+        probabilities: { yield: 0.36, continue: 0.42, retort: 0.22 },
+        promptTokens: 790,
+        completionTokens: 20,
+      }),
+    };
+
+    // Demo fixture: STT on the user message, TTS on the assistant reply,
+    // decision calls on the interrupted assistant reply, plus unattributed
+    // legacy records so the Unattributed section is visible.
     this.appendUsage(conversation.id, [
       {
         kind: "stt",
+        messageId: userMessageId,
         profileId: "openai-stt",
         model: "whisper-1",
         outcome: "ok",
@@ -1414,6 +1685,7 @@ class MockBackend implements Backend {
       },
       {
         kind: "tts",
+        messageId: assistantMessageId,
         profileId: "omnivoice-local",
         model: "",
         outcome: "ok",
@@ -1426,18 +1698,46 @@ class MockBackend implements Backend {
         audioOutMs: 18000,
         costMicros: 0,
       },
-      {
-        kind: "decision",
-        profileId: "jev-arbiter",
-        model: "typesafe/jev-1.14",
+      mockDecisionRecord({
+        messageId: interruptedAssistantId,
         outcome: "ok",
         durationMs: 410,
+        tokens: tokenStats(820, 22),
+        tokensKnown: true,
+        costMicros: 1100,
+        occurredAt: at(16000),
+        detail: retortDetail,
+      }),
+      mockDecisionRecord({
+        messageId: interruptedAssistantId,
+        outcome: "ok",
+        durationMs: 380,
+        tokens: tokenStats(790, 20),
+        tokensKnown: true,
+        occurredAt: at(17200),
+        detail: fallbackDetail,
+      }),
+      {
+        kind: "stt",
+        profileId: "openai-stt",
+        model: "whisper-1",
+        outcome: "ok",
+        durationMs: 900,
         tokens: zeroTokenStats(),
         tokensKnown: false,
-        audioInMs: 0,
+        audioInMs: 3200,
         charsIn: 0,
         audioOutMs: 0,
+        costMicros: 320,
+        occurredAt: at(16400),
       },
+      mockDecisionRecord({
+        outcome: "ok",
+        durationMs: 420,
+        tokens: zeroTokenStats(),
+        tokensKnown: false,
+        occurredAt: at(16800),
+      }),
     ]);
   }
 
@@ -1446,20 +1746,32 @@ class MockBackend implements Backend {
     return `${prefix}_mock_${this.seq}`;
   }
 
+  private nextUsageRecordId(): string {
+    this.usageSeq += 1;
+    return `usage_mock_${this.usageSeq}`;
+  }
+
   private appendUsage(conversationID: string, records: MockUsageRecord[]): void {
     if (records.length === 0) {
       return;
     }
+    const stamp = now();
+    const enriched = records.map((record) => ({
+      ...record,
+      recordId: record.recordId ?? this.nextUsageRecordId(),
+      occurredAt: record.occurredAt ?? stamp,
+    }));
     const existing = this.usageRecords.get(conversationID) ?? [];
-    this.usageRecords.set(conversationID, [...existing, ...records]);
+    this.usageRecords.set(conversationID, [...existing, ...enriched]);
   }
 
   private recordReplyUsage(
     conversationID: string,
     stats: MessageStats,
     outcome: MockUsageOutcome,
+    messageId?: string,
   ): void {
-    this.appendUsage(conversationID, usageRecordsFromMessageStats(stats, outcome));
+    this.appendUsage(conversationID, usageRecordsFromMessageStats(stats, outcome, messageId));
   }
 
   private emit(event: ReplyEventDTO): void {
@@ -1559,6 +1871,52 @@ class MockBackend implements Backend {
       throw new Error(`conversation not found: ${conversationID}`);
     }
     return structuredClone(summarizeMockUsage(this.usageRecords.get(conversationID) ?? []));
+  }
+
+  async getDialogueMessages(conversationID: string): Promise<DialogueMessages> {
+    await delay(LATENCY_MS);
+    const conversation = this.conversations.get(conversationID);
+    if (!conversation) {
+      throw new Error(`conversation not found: ${conversationID}`);
+    }
+    const records = this.usageRecords.get(conversationID) ?? [];
+    const messageIds = new Set(conversation.messages.map((message) => message.id));
+    const attributed = new Map<string, MockUsageRecord[]>();
+    const unattributedRecords: MockUsageRecord[] = [];
+    for (const record of records) {
+      if (record.kind === "tool") {
+        continue;
+      }
+      if (record.messageId && messageIds.has(record.messageId)) {
+        const list = attributed.get(record.messageId) ?? [];
+        list.push(record);
+        attributed.set(record.messageId, list);
+      } else {
+        unattributedRecords.push(record);
+      }
+    }
+    const messages: DialogueMessage[] = [];
+    for (const message of conversation.messages) {
+      const groups = buildMessageKindGroups(attributed.get(message.id) ?? []);
+      const reply =
+        message.role === "assistant" && message.stats ? structuredClone(message.stats) : undefined;
+      if (groups.length === 0 && reply === undefined) {
+        continue;
+      }
+      messages.push({
+        messageId: message.id,
+        role: message.role,
+        status: message.status,
+        createdAt: message.createdAt,
+        text: message.content,
+        ...(reply !== undefined ? { reply } : {}),
+        groups,
+      });
+    }
+    return {
+      messages: structuredClone(messages),
+      unattributed: structuredClone(buildMessageKindGroups(unattributedRecords)),
+    };
   }
 
   async deleteConversation(id: string): Promise<void> {
@@ -1969,10 +2327,35 @@ class MockBackend implements Backend {
     return null;
   }
 
-  async enableMic(conversationID: string): Promise<void> {
+  async setMicIntent(sequence: number, conversationID: string): Promise<boolean> {
+    if (!Number.isSafeInteger(sequence) || sequence <= 0) {
+      throw new Error("microphone intent sequence must be a positive safe integer");
+    }
+    if (sequence <= this.micIntentSequence) {
+      return false;
+    }
+    this.micIntentSequence = sequence;
     await delay(VOICE_LATENCY_MS);
-    if (!conversationID) {
-      throw new Error("conversation ID is required");
+    if (sequence !== this.micIntentSequence) {
+      return false;
+    }
+    if (conversationID === "") {
+      if (!this.micEnabled) {
+        return true;
+      }
+      this.micEnabled = false;
+      if (
+        this.voiceState === "listening" ||
+        this.voiceState === "capturing" ||
+        this.voiceState === "transcribing"
+      ) {
+        this.voiceCycle += 1;
+        this.updateVoiceState("idle");
+        return true;
+      }
+      // thinking/speaking: the reply keeps running and the state reaches idle at the end.
+      this.emitVoiceState();
+      return true;
     }
     if (!this.conversations.has(conversationID)) {
       throw new Error(`conversation not found: ${conversationID}`);
@@ -1980,17 +2363,17 @@ class MockBackend implements Backend {
 
     if (this.micEnabled) {
       if (this.voiceConversationId === conversationID) {
-        return;
+        return true;
       }
       this.voiceConversationId = conversationID;
       if (this.voiceState === "thinking" || this.voiceState === "speaking") {
         this.emitVoiceState();
-        return;
+        return true;
       }
       this.voiceCycle += 1;
       this.updateVoiceState("listening");
       void this.runVoiceCycle(this.voiceCycle);
-      return;
+      return true;
     }
 
     this.micEnabled = true;
@@ -1998,30 +2381,12 @@ class MockBackend implements Backend {
     this.voiceConversationId = conversationID;
     if (this.voiceState === "thinking" || this.voiceState === "speaking") {
       this.emitVoiceState();
-      return;
+      return true;
     }
     this.voiceCycle += 1;
     this.updateVoiceState("listening");
     void this.runVoiceCycle(this.voiceCycle);
-  }
-
-  async disableMic(): Promise<void> {
-    await delay(VOICE_LATENCY_MS);
-    if (!this.micEnabled) {
-      return;
-    }
-    this.micEnabled = false;
-    if (
-      this.voiceState === "listening" ||
-      this.voiceState === "capturing" ||
-      this.voiceState === "transcribing"
-    ) {
-      this.voiceCycle += 1;
-      this.updateVoiceState("idle");
-      return;
-    }
-    // thinking/speaking: the reply keeps running and the state reaches idle at the end.
-    this.emitVoiceState();
+    return true;
   }
 
   async getVoiceStatus(): Promise<VoiceStatus> {
@@ -2153,6 +2518,9 @@ class MockBackend implements Backend {
       this.appendUsage(this.voiceConversationId, [
         {
           kind: "tts",
+          ...(this.voiceAssistantMessageId
+            ? { messageId: this.voiceAssistantMessageId }
+            : {}),
           profileId: "omnivoice-local",
           model: "",
           outcome: "ok",
@@ -2174,19 +2542,46 @@ class MockBackend implements Backend {
       }
       this.updateVoiceState("arbitrating");
       if (this.voiceConversationId) {
-        this.appendUsage(this.voiceConversationId, [
-          {
-            kind: "decision",
-            profileId: "jev-arbiter",
+        const responseId = this.nextId("resp");
+        const questions = {
+          yield: 0.25,
+          continue: 0.573,
+          retort: 0.177,
+        };
+        const decisionDetail: DecisionDetail = {
+          questionKey: "interruption_decision",
+          modelChoice: "continue",
+          confidence: 0.573,
+          threshold: 0.5,
+          probabilities: questions,
+          responseId,
+          model: "typesafe/jev-1.14",
+          provider: "openrouter",
+          effective: "continue",
+          responseJson: jevResponseJson({
+            id: responseId,
             model: "typesafe/jev-1.14",
+            provider: "openrouter",
+            questionKey: "interruption_decision",
+            choice: "continue",
+            confidence: 0.573,
+            probabilities: questions,
+            promptTokens: 640,
+            completionTokens: 12,
+          }),
+        };
+        this.appendUsage(this.voiceConversationId, [
+          mockDecisionRecord({
+            ...(this.voiceAssistantMessageId
+              ? { messageId: this.voiceAssistantMessageId }
+              : {}),
             outcome: "ok",
             durationMs: 700,
-            tokens: zeroTokenStats(),
-            tokensKnown: false,
-            audioInMs: 0,
-            charsIn: 0,
-            audioOutMs: 0,
-          },
+            tokens: tokenStats(640, 12),
+            tokensKnown: true,
+            costMicros: 420,
+            detail: decisionDetail,
+          }),
         ]);
       }
       if (!(await stillRunning(700, false))) {
@@ -2222,21 +2617,6 @@ class MockBackend implements Backend {
       return;
     }
     const text = DEMO_VOICE_PHRASES[this.seq % DEMO_VOICE_PHRASES.length];
-    this.appendUsage(conversationID, [
-      {
-        kind: "stt",
-        profileId: "openai-stt",
-        model: "whisper-1",
-        outcome: "ok",
-        durationMs: VOICE_TRANSCRIBE_MS,
-        tokens: zeroTokenStats(),
-        tokensKnown: false,
-        audioInMs: 2400,
-        charsIn: 0,
-        audioOutMs: 0,
-        costMicros: 240,
-      },
-    ]);
     const timestamp = now();
     const userMessage: Message = {
       id: this.nextId("msg"),
@@ -2258,6 +2638,24 @@ class MockBackend implements Backend {
     };
     conversation.messages.push(userMessage, assistantMessage);
     conversation.updatedAt = timestamp;
+    this.voiceAssistantMessageId = assistantMessage.id;
+
+    this.appendUsage(conversationID, [
+      {
+        kind: "stt",
+        messageId: userMessage.id,
+        profileId: "openai-stt",
+        model: "whisper-1",
+        outcome: "ok",
+        durationMs: VOICE_TRANSCRIBE_MS,
+        tokens: zeroTokenStats(),
+        tokensKnown: false,
+        audioInMs: 2400,
+        charsIn: 0,
+        audioOutMs: 0,
+        costMicros: 240,
+      },
+    ]);
 
     this.emitVoiceTranscript({ conversationId: conversationID, text });
     this.startStreaming(conversation, assistantMessage.id, text);
@@ -2282,7 +2680,7 @@ class MockBackend implements Backend {
     );
     if (conversation && pending) {
       const stats = mockCancelledStats();
-      this.recordReplyUsage(conversationID, stats, "cancelled");
+      this.recordReplyUsage(conversationID, stats, "cancelled", pending.id);
       pending.status = "cancelled";
       pending.stats = stats;
       pending.updatedAt = now();
@@ -2651,7 +3049,7 @@ class MockBackend implements Backend {
         generation.timer = setTimeout(() => {
           this.generations.delete(conversation.id);
           const stats = statsForReply();
-          this.recordReplyUsage(conversation.id, stats, "failed");
+          this.recordReplyUsage(conversation.id, stats, "failed", messageID);
           assistant.status = "failed";
           assistant.stats = stats;
           assistant.updatedAt = now();
@@ -2670,7 +3068,7 @@ class MockBackend implements Backend {
         generation.timer = setTimeout(() => {
           this.generations.delete(conversation.id);
           const stats = statsForReply();
-          this.recordReplyUsage(conversation.id, stats, "ok");
+          this.recordReplyUsage(conversation.id, stats, "ok", messageID);
           assistant.status = "completed";
           assistant.stats = stats;
           assistant.updatedAt = now();

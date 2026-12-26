@@ -18,6 +18,7 @@ import (
 	"github.com/lynvael/Lily/adapters/decision/decisions"
 	"github.com/lynvael/Lily/internal/engines"
 	"github.com/lynvael/Lily/internal/platform/httpx"
+	usagedomain "github.com/lynvael/Lily/internal/usage/domain"
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
@@ -321,6 +322,280 @@ func TestDecisionModelEndpointWithPath(t *testing.T) {
 	_, err := model.Decide(context.Background(), validRequest())
 	require.NoError(t, err)
 	require.Equal(t, "/api/v1/decisions", path)
+}
+
+func TestDecisionModelAnswerSnapshot(t *testing.T) {
+	successBody := `{
+		"id": "rai-dec-9",
+		"model": "typesafe/jev-1.16",
+		"provider": "TypeSafe",
+		"answers": {
+			"interruption_decision": {
+				"type": "choice",
+				"choice": "retort",
+				"confidence": 0.82,
+				"probabilities": {"yield": 0.1, "continue": 0.08, "retort": 0.82}
+			}
+		},
+		"usage": {"input_tokens": 633, "output_tokens": 73}
+	}`
+	lowConfidenceBody := `{"id":"rai-low","model":"m-low","provider":"p-low","answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":0.3,"probabilities":{"yield":0.3,"continue":0.7}}}}`
+	refusalBody := `{"id":"rai-ref","model":"m-ref","provider":"p-ref","answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":0.9}},"refusal":"policy refusal"}`
+	missingAnswerBody := `{"id":"rai-missing","model":"m-missing","provider":"p-missing","answers":{}}`
+	invalidChoiceBody := `{"id":"rai-choice","model":"m-choice","provider":"p-choice","answers":{"interruption_decision":{"type":"choice","choice":"dance","confidence":0.9}}}`
+	invalidConfidenceBody := `{"id":"rai-conf","model":"m-conf","provider":"p-conf","answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":1.2}}}`
+
+	tests := []struct {
+		name    string
+		params  string
+		body    string
+		wantErr error
+		check   func(t *testing.T, result ports.DecisionResult)
+	}{
+		{
+			name:   "success",
+			params: `{}`,
+			body:   successBody,
+			check: func(t *testing.T, result ports.DecisionResult) {
+				require.Equal(t, "interruption_decision", result.Key)
+				require.Equal(t, "retort", result.Choice)
+				require.Equal(t, &ports.DecisionTokenUsage{
+					PromptTokens: 633, CompletionTokens: 73, TotalTokens: 706,
+				}, result.Usage)
+				answer := result.Answer
+				require.NotNil(t, answer)
+				require.Equal(t, "interruption_decision", answer.QuestionKey)
+				require.Equal(t, "retort", answer.Choice)
+				require.NotNil(t, answer.Confidence)
+				require.Equal(t, 0.82, *answer.Confidence)
+				require.NotNil(t, answer.Threshold)
+				require.Equal(t, 0.5, *answer.Threshold)
+				require.Equal(t, map[string]float64{
+					"yield": 0.1, "continue": 0.08, "retort": 0.82,
+				}, answer.Probabilities)
+				require.Empty(t, answer.Refusal)
+				require.Equal(t, "rai-dec-9", answer.ResponseID)
+				require.Equal(t, "typesafe/jev-1.16", answer.Model)
+				require.Equal(t, "TypeSafe", answer.Provider)
+				require.JSONEq(t, successBody, string(answer.RawResponse))
+			},
+		},
+		{
+			name:    "low confidence",
+			params:  `{"confidence_threshold":0.4}`,
+			body:    lowConfidenceBody,
+			wantErr: ports.ErrDecisionLowConfidence,
+			check: func(t *testing.T, result ports.DecisionResult) {
+				require.Equal(t, "interruption_decision", result.Key)
+				require.Equal(t, "yield", result.Choice)
+				answer := result.Answer
+				require.NotNil(t, answer)
+				require.Equal(t, "yield", answer.Choice)
+				require.NotNil(t, answer.Confidence)
+				require.Equal(t, 0.3, *answer.Confidence)
+				require.NotNil(t, answer.Threshold)
+				require.Equal(t, 0.4, *answer.Threshold)
+				require.Equal(t, map[string]float64{"yield": 0.3, "continue": 0.7}, answer.Probabilities)
+				require.Equal(t, "rai-low", answer.ResponseID)
+				require.Equal(t, "m-low", answer.Model)
+				require.Equal(t, "p-low", answer.Provider)
+				require.JSONEq(t, lowConfidenceBody, string(answer.RawResponse))
+			},
+		},
+		{
+			name:    "refusal",
+			params:  `{}`,
+			body:    refusalBody,
+			wantErr: ports.ErrDecisionRefused,
+			check: func(t *testing.T, result ports.DecisionResult) {
+				answer := result.Answer
+				require.NotNil(t, answer)
+				require.Equal(t, "policy refusal", answer.Refusal)
+				require.Equal(t, "rai-ref", answer.ResponseID)
+				require.Equal(t, "m-ref", answer.Model)
+				require.Equal(t, "p-ref", answer.Provider)
+				require.Equal(t, "yield", answer.Choice)
+				require.JSONEq(t, refusalBody, string(answer.RawResponse))
+			},
+		},
+		{
+			name:    "missing answer",
+			params:  `{}`,
+			body:    missingAnswerBody,
+			wantErr: ports.ErrInvalidDecisionResponse,
+			check: func(t *testing.T, result ports.DecisionResult) {
+				answer := result.Answer
+				require.NotNil(t, answer)
+				require.Equal(t, "interruption_decision", answer.QuestionKey)
+				require.Empty(t, answer.Choice)
+				require.Nil(t, answer.Confidence)
+				require.Equal(t, "rai-missing", answer.ResponseID)
+				require.Equal(t, "m-missing", answer.Model)
+				require.Equal(t, "p-missing", answer.Provider)
+				require.JSONEq(t, missingAnswerBody, string(answer.RawResponse))
+			},
+		},
+		{
+			name:    "invalid choice",
+			params:  `{}`,
+			body:    invalidChoiceBody,
+			wantErr: ports.ErrInvalidDecisionResponse,
+			check: func(t *testing.T, result ports.DecisionResult) {
+				answer := result.Answer
+				require.NotNil(t, answer)
+				require.Equal(t, "dance", answer.Choice)
+				require.Equal(t, "rai-choice", answer.ResponseID)
+				require.JSONEq(t, invalidChoiceBody, string(answer.RawResponse))
+			},
+		},
+		{
+			name:    "invalid confidence",
+			params:  `{}`,
+			body:    invalidConfidenceBody,
+			wantErr: ports.ErrInvalidDecisionResponse,
+			check: func(t *testing.T, result ports.DecisionResult) {
+				answer := result.Answer
+				require.NotNil(t, answer)
+				require.NotNil(t, answer.Confidence)
+				require.Equal(t, 1.2, *answer.Confidence)
+				require.Equal(t, "rai-conf", answer.ResponseID)
+				require.JSONEq(t, invalidConfidenceBody, string(answer.RawResponse))
+			},
+		},
+		{
+			name:    "empty body",
+			params:  `{}`,
+			body:    ``,
+			wantErr: ports.ErrInvalidDecisionResponse,
+			check: func(t *testing.T, result ports.DecisionResult) {
+				require.Nil(t, result.Answer)
+			},
+		},
+		{
+			name:    "malformed json",
+			params:  `{}`,
+			body:    `{"answers":`,
+			wantErr: ports.ErrInvalidDecisionResponse,
+			check: func(t *testing.T, result ports.DecisionResult) {
+				require.Nil(t, result.Answer)
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			model := buildModel(t, testConfig(srv.URL, tc.params))
+			result, err := model.Decide(context.Background(), validRequest())
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			tc.check(t, result)
+		})
+	}
+}
+
+func TestDecisionModelAnswerNilWhenBodyNotParsed(t *testing.T) {
+	t.Run("status error", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"id":"never-parsed"}`))
+		}))
+		defer srv.Close()
+
+		model := buildModel(t, testConfig(srv.URL, `{}`))
+		result, err := model.Decide(context.Background(), validRequest())
+		require.ErrorIs(t, err, ports.ErrProviderUnavailable)
+		require.Nil(t, result.Answer)
+	})
+
+	t.Run("body too large", func(t *testing.T) {
+		big := `{"id":"too-big","padding":"` + strings.Repeat("a", 70<<10) + `"}`
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(big))
+		}))
+		defer srv.Close()
+
+		model := buildModel(t, testConfig(srv.URL, `{}`))
+		result, err := model.Decide(context.Background(), validRequest())
+		require.ErrorIs(t, err, ports.ErrInvalidDecisionResponse)
+		require.Nil(t, result.Answer)
+	})
+
+	t.Run("transport error", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+		endpoint := srv.URL
+		srv.Close()
+
+		model := buildModel(t, testConfig(endpoint, `{}`))
+		result, err := model.Decide(context.Background(), validRequest())
+		require.ErrorIs(t, err, ports.ErrProviderUnavailable)
+		require.Nil(t, result.Answer)
+	})
+
+	t.Run("context already canceled", func(t *testing.T) {
+		model := buildModel(t, testConfig("http://127.0.0.1:8088", `{}`))
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		result, err := model.Decide(ctx, validRequest())
+		require.ErrorIs(t, err, ports.ErrProviderUnavailable)
+		require.ErrorIs(t, err, context.Canceled)
+		require.Nil(t, result.Answer)
+	})
+}
+
+func TestDecisionInvalidAnswerDetailPersistsInUsageRecord(t *testing.T) {
+	const body = `{"id":"rai-bad","model":"m","provider":"p","answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":0.9,"probabilities":{"yield":0.9,"continue":-0.1}}}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	model := buildModel(t, testConfig(srv.URL, `{}`))
+	result, err := model.Decide(context.Background(), validRequest())
+	require.ErrorIs(t, err, ports.ErrInvalidDecisionResponse)
+	require.NotNil(t, result.Answer)
+	require.Equal(t, "interruption_decision", result.Answer.QuestionKey)
+	require.Equal(t, "yield", result.Answer.Choice)
+	require.Equal(t, -0.1, result.Answer.Probabilities["continue"])
+	require.JSONEq(t, body, string(result.Answer.RawResponse))
+
+	answer := result.Answer
+	record, err := usagedomain.NewRecord(usagedomain.Record{
+		ID:             "use_1",
+		ConversationID: "conv_1",
+		MessageID:      "msg_1",
+		SessionID:      "vs_1",
+		Kind:           usagedomain.KindDecision,
+		ProfileID:      "dec-1",
+		Model:          "jev",
+		Outcome:        usagedomain.OutcomeFailed,
+		OccurredAt:     time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC),
+		DurationMs:     10,
+		Detail: &usagedomain.DecisionDetail{
+			QuestionKey:   answer.QuestionKey,
+			ModelChoice:   answer.Choice,
+			Confidence:    answer.Confidence,
+			Threshold:     answer.Threshold,
+			Probabilities: answer.Probabilities,
+			Refusal:       answer.Refusal,
+			ResponseID:    answer.ResponseID,
+			Model:         answer.Model,
+			Provider:      answer.Provider,
+			Effective:     "yield",
+			Fallback:      "invalid_response",
+			Response:      answer.RawResponse,
+		},
+	})
+	require.NoError(t, err, "untrusted provider detail must still be persistable")
+	require.NotNil(t, record.Detail)
+	require.Equal(t, -0.1, record.Detail.Probabilities["continue"])
+	require.JSONEq(t, body, string(record.Detail.Response))
 }
 
 func TestDecisionModelRefusal(t *testing.T) {

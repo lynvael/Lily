@@ -18,6 +18,7 @@ const (
 type DialogueEvent struct {
 	Kind           DialogueEventKind
 	MessageID      string
+	UserMessageIDs []string // set in DialogueStarted, aligned with sent texts
 	Delta          string
 	Text           string // set in DialogueDone
 	Err            error  // set in DialogueFailed

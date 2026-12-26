@@ -297,11 +297,14 @@ func (d *fakeDialogue) SendMessages(
 		Texts:          append([]string(nil), texts...),
 		Directive:      directive,
 	})
+	userMessageIDs := make([]string, 0, len(texts))
 	for _, text := range texts {
-		if _, err := d.appendMessageLocked(conversationID, roleUser, strings.TrimSpace(text), statusCompleted); err != nil {
+		userMsg, err := d.appendMessageLocked(conversationID, roleUser, strings.TrimSpace(text), statusCompleted)
+		if err != nil {
 			d.mu.Unlock()
 			return nil, err
 		}
+		userMessageIDs = append(userMessageIDs, userMsg.ID)
 	}
 	msg, err := d.appendMessageLocked(conversationID, roleAssistant, "", statusPending)
 	if err != nil {
@@ -309,7 +312,13 @@ func (d *fakeDialogue) SendMessages(
 		return nil, err
 	}
 	genCtx, cancel := context.WithCancel(context.Background())
-	run := &replyRun{dialogue: d, conversationID: conversationID, message: msg, cancel: cancel}
+	run := &replyRun{
+		dialogue:       d,
+		conversationID: conversationID,
+		message:        msg,
+		userMessageIDs: userMessageIDs,
+		cancel:         cancel,
+	}
 	run.stream = newFakeReplyStream(cancel)
 	d.active[conversationID] = cancel
 	d.mu.Unlock()
@@ -523,6 +532,7 @@ type replyRun struct {
 	message        *fakeMessage
 	stream         *fakeReplyStream
 	cancel         context.CancelFunc
+	userMessageIDs []string
 
 	mu       sync.Mutex
 	started  bool
@@ -546,7 +556,11 @@ func (r *replyRun) startLocked() {
 	}
 	id := r.message.ID
 	r.dialogue.mu.Unlock()
-	r.stream.emit(ports.DialogueEvent{Kind: ports.DialogueStarted, MessageID: id})
+	r.stream.emit(ports.DialogueEvent{
+		Kind:           ports.DialogueStarted,
+		MessageID:      id,
+		UserMessageIDs: append([]string(nil), r.userMessageIDs...),
+	})
 }
 
 func (r *replyRun) delta(delta string) {

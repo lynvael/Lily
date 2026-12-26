@@ -13,6 +13,9 @@ export function Composer() {
   const sending = useChatStore((state) => state.sending);
   const streaming = useChatStore((state) => state.streamingMessageId !== null);
   const hasConversation = useChatStore((state) => state.activeConversationId !== null);
+  const messagesLoaded = useChatStore((state) => state.messagesLoaded);
+  const loadingMessages = useChatStore((state) => state.loadingMessages);
+  const historyError = useChatStore((state) => state.historyError);
   const sendMessage = useChatStore((state) => state.sendMessage);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -25,9 +28,10 @@ export function Composer() {
     textarea.style.height = `${Math.min(textarea.scrollHeight, MAX_TEXTAREA_HEIGHT)}px`;
   }, [value]);
 
+  const historyReady = hasConversation && messagesLoaded;
   const submit = (): void => {
     const text = value.trim();
-    if (!text || sending || streaming) {
+    if (!text || sending || streaming || !historyReady) {
       return;
     }
     setValue("");
@@ -41,12 +45,16 @@ export function Composer() {
     }
   };
 
-  const disabled = !hasConversation || sending || streaming;
+  const disabled = !historyReady || sending || streaming;
   const placeholder = !hasConversation
     ? "Select or create a conversation first"
-    : streaming
-      ? "Lily is typing — wait for the reply or stop generation"
-      : "Write a message… (Enter to send, Shift+Enter for a new line)";
+    : !messagesLoaded
+      ? loadingMessages || !historyError
+        ? "Loading conversation…"
+        : "Conversation history failed to load — retry to send"
+      : streaming
+        ? "Lily is typing — wait for the reply or stop generation"
+        : "Write a message… (Enter to send, Shift+Enter for a new line)";
 
   return (
     <div className="border-t px-6 py-4">

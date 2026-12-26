@@ -3,6 +3,7 @@
 package domain
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -77,12 +78,29 @@ func (u TokenUsage) Validate() error {
 	return nil
 }
 
+// DecisionDetail is the recorded decision-model answer snapshot for one
+// arbiter call (only valid on KindDecision records).
+type DecisionDetail struct {
+	QuestionKey   string             `json:"questionKey,omitempty"`
+	ModelChoice   string             `json:"modelChoice,omitempty"`
+	Confidence    *float64           `json:"confidence,omitempty"`
+	Threshold     *float64           `json:"threshold,omitempty"`
+	Probabilities map[string]float64 `json:"probabilities,omitempty"`
+	Refusal       string             `json:"refusal,omitempty"`
+	ResponseID    string             `json:"responseId,omitempty"`
+	Model         string             `json:"model,omitempty"`
+	Provider      string             `json:"provider,omitempty"`
+	Effective     string             `json:"effective"`
+	Fallback      string             `json:"fallback,omitempty"`
+	Response      json.RawMessage    `json:"response,omitempty"`
+}
+
 // Record is one immutable metered call. CostMicros is USD micros estimated
 // from Pricing and the recorded quantities; nil means unpriced.
 type Record struct {
 	ID             string
 	ConversationID string
-	MessageID      string // llm / tool
+	MessageID      string // llm / tool / decision / stt / tts
 	SessionID      string // stt / tts / decision
 	Kind           Kind
 	ProfileID      string
@@ -99,6 +117,7 @@ type Record struct {
 	AudioOutMs     int64
 	Pricing        *Pricing
 	CostMicros     *int64
+	Detail         *DecisionDetail // decision only
 }
 
 // NewRecord validates a record and computes its cost snapshot from pricing.
@@ -162,7 +181,60 @@ func ValidateRecord(rec Record) error {
 	if rec.CostMicros != nil && *rec.CostMicros < 0 {
 		return fmt.Errorf("%w: cost must be >= 0", ErrInvalidRecord)
 	}
+	if rec.Detail != nil {
+		if rec.Kind != KindDecision {
+			return fmt.Errorf("%w: decision detail is only valid for decision records", ErrInvalidRecord)
+		}
+		if err := validateDecisionDetail(*rec.Detail); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func validateDecisionDetail(detail DecisionDetail) error {
+	switch detail.Effective {
+	case "yield", "continue", "retort":
+	default:
+		return fmt.Errorf("%w: decision effective %q is invalid", ErrInvalidRecord, detail.Effective)
+	}
+	switch detail.Fallback {
+	case "",
+		"low_confidence",
+		"refused",
+		"invalid_response",
+		"provider_error",
+		"rate_limited",
+		"unauthorized",
+		"invalid_request",
+		"timeout",
+		"cancelled":
+	default:
+		return fmt.Errorf("%w: decision fallback %q is invalid", ErrInvalidRecord, detail.Fallback)
+	}
+	if detail.Confidence != nil && !isFinite(*detail.Confidence) {
+		return fmt.Errorf("%w: decision confidence must be finite", ErrInvalidRecord)
+	}
+	if detail.Threshold != nil && !isFinite(*detail.Threshold) {
+		return fmt.Errorf("%w: decision threshold must be finite", ErrInvalidRecord)
+	}
+	for key, probability := range detail.Probabilities {
+		if !isFinite(probability) {
+			return fmt.Errorf(
+				"%w: decision probability %q must be finite",
+				ErrInvalidRecord,
+				key,
+			)
+		}
+	}
+	if len(detail.Response) > 0 && !json.Valid(detail.Response) {
+		return fmt.Errorf("%w: decision response must be valid JSON", ErrInvalidRecord)
+	}
+	return nil
+}
+
+func isFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
 func validatePricing(p Pricing) error {
@@ -430,6 +502,37 @@ type profileAccum struct {
 	cost        costAccum
 }
 
+func (a *profileAccum) add(rec Record) {
+	a.calls++
+	if rec.Outcome == OutcomeFailed {
+		a.failed++
+	}
+	if rec.Outcome == OutcomeCancelled {
+		a.cancelled++
+	}
+	a.timeMs += rec.DurationMs
+	a.cost.add(rec)
+	if rec.TokensKnown {
+		addTokens(&a.tokens, rec.Tokens)
+		a.tokensKnown = true
+	}
+	a.ttft.add(rec)
+	a.decode.add(rec)
+	if rec.Kind == KindSTT {
+		a.audioInMs += rec.AudioInMs
+	}
+	if rec.Kind == KindTTS {
+		a.charsIn += rec.CharsIn
+		a.audioOutMs += rec.AudioOutMs
+	}
+}
+
+func (a *profileAccum) totalTokens() TokenUsage {
+	tokens := a.tokens
+	tokens.TotalTokens = tokens.PromptTokens + tokens.CompletionTokens
+	return tokens
+}
+
 // Summarize computes the Overall and per-profile totals for one dialogue's
 // ledger records. Tool records contribute to Overall tools/time only and are
 // not treated as billable or as a profile.
@@ -522,28 +625,7 @@ func Summarize(records []Record) DialogueSummary {
 			continue
 		}
 		acc := profileFor(rec)
-		acc.calls++
-		if rec.Outcome == OutcomeFailed {
-			acc.failed++
-		}
-		if rec.Outcome == OutcomeCancelled {
-			acc.cancelled++
-		}
-		acc.timeMs += rec.DurationMs
-		acc.cost.add(rec)
-		if rec.TokensKnown {
-			addTokens(&acc.tokens, rec.Tokens)
-			acc.tokensKnown = true
-		}
-		acc.ttft.add(rec)
-		acc.decode.add(rec)
-		if rec.Kind == KindSTT {
-			acc.audioInMs += rec.AudioInMs
-		}
-		if rec.Kind == KindTTS {
-			acc.charsIn += rec.CharsIn
-			acc.audioOutMs += rec.AudioOutMs
-		}
+		acc.add(rec)
 	}
 
 	summary.Overall.LLMTokens.TotalTokens = summary.Overall.LLMTokens.PromptTokens +
@@ -565,8 +647,6 @@ func Summarize(records []Record) DialogueSummary {
 
 	summary.Profiles = make([]ProfileTotals, 0, len(profiles))
 	for _, acc := range profiles {
-		tokens := acc.tokens
-		tokens.TotalTokens = tokens.PromptTokens + tokens.CompletionTokens
 		summary.Profiles = append(summary.Profiles, ProfileTotals{
 			Kind:                  acc.ref.Kind,
 			ProfileID:             acc.ref.ProfileID,
@@ -574,7 +654,7 @@ func Summarize(records []Record) DialogueSummary {
 			Calls:                 acc.calls,
 			FailedCalls:           acc.failed,
 			CancelledCalls:        acc.cancelled,
-			Tokens:                tokens,
+			Tokens:                acc.totalTokens(),
 			TokensKnown:           acc.tokensKnown,
 			DecodeTokensPerSecond: acc.decode.rate(),
 			AvgTTFTMs:             acc.ttft.average(),
@@ -609,6 +689,204 @@ func modelRefLess(a, b ModelRef) bool {
 		return a.ProfileID < b.ProfileID
 	}
 	return a.Model < b.Model
+}
+
+// DecisionCall is one decision-model call inside a per-message decision group.
+type DecisionCall struct {
+	RecordID    string
+	OccurredAt  time.Time
+	Outcome     Outcome
+	DurationMs  int64
+	Tokens      TokenUsage
+	TokensKnown bool
+	CostMicros  *int64
+	Detail      *DecisionDetail
+}
+
+// MessageKindUsage aggregates one (kind, profile, model) group within one
+// message (or the unattributed bucket).
+type MessageKindUsage struct {
+	Kind           Kind
+	ProfileID      string
+	Model          string
+	Calls          int
+	FailedCalls    int
+	CancelledCalls int
+	Tokens         TokenUsage
+	TokensKnown    bool
+	TimeMs         int64
+	AudioInMs      int64
+	CharsIn        int
+	AudioOutMs     int64
+	AvgTTFTMs      *float64
+	Cost           CostSummary
+	Decisions      []DecisionCall
+}
+
+// MessageUsage is the per-kind breakdown of one attributed message.
+type MessageUsage struct {
+	MessageID string
+	Groups    []MessageKindUsage
+}
+
+// MessageUsageReport is the per-message view of a dialogue's usage records.
+// Messages are ordered by message id; Unattributed aggregates records without
+// a message id. MessageUsages keeps records with any non-empty message id in
+// Messages; MessageUsagesForConversation moves ids unknown to the conversation
+// into Unattributed.
+type MessageUsageReport struct {
+	Messages     []MessageUsage
+	Unattributed []MessageKindUsage
+}
+
+type groupKey struct {
+	kind      Kind
+	profileID string
+	model     string
+}
+
+type messageGroupAccum struct {
+	ref       ModelRef
+	acc       profileAccum
+	decisions []DecisionCall
+}
+
+func (g *messageGroupAccum) add(rec Record) {
+	g.acc.add(rec)
+	if rec.Kind != KindDecision {
+		return
+	}
+	call := DecisionCall{
+		RecordID:    rec.ID,
+		OccurredAt:  rec.OccurredAt,
+		Outcome:     rec.Outcome,
+		DurationMs:  rec.DurationMs,
+		Tokens:      rec.Tokens,
+		TokensKnown: rec.TokensKnown,
+		Detail:      rec.Detail,
+	}
+	if rec.CostMicros != nil {
+		cost := *rec.CostMicros
+		call.CostMicros = &cost
+	}
+	g.decisions = append(g.decisions, call)
+}
+
+func (g *messageGroupAccum) usage() MessageKindUsage {
+	decisions := g.decisions
+	if decisions == nil {
+		decisions = []DecisionCall{}
+	}
+	sort.Slice(decisions, func(i, j int) bool {
+		if !decisions[i].OccurredAt.Equal(decisions[j].OccurredAt) {
+			return decisions[i].OccurredAt.Before(decisions[j].OccurredAt)
+		}
+		return decisions[i].RecordID < decisions[j].RecordID
+	})
+	return MessageKindUsage{
+		Kind:           g.ref.Kind,
+		ProfileID:      g.ref.ProfileID,
+		Model:          g.ref.Model,
+		Calls:          g.acc.calls,
+		FailedCalls:    g.acc.failed,
+		CancelledCalls: g.acc.cancelled,
+		Tokens:         g.acc.totalTokens(),
+		TokensKnown:    g.acc.tokensKnown,
+		TimeMs:         g.acc.timeMs,
+		AudioInMs:      g.acc.audioInMs,
+		CharsIn:        g.acc.charsIn,
+		AudioOutMs:     g.acc.audioOutMs,
+		AvgTTFTMs:      g.acc.ttft.average(),
+		Cost:           g.acc.cost.summary(),
+		Decisions:      decisions,
+	}
+}
+
+func addMessageGroup(groups map[groupKey]*messageGroupAccum, rec Record) {
+	key := groupKey{kind: rec.Kind, profileID: rec.ProfileID, model: rec.Model}
+	group, ok := groups[key]
+	if !ok {
+		group = &messageGroupAccum{ref: ModelRef{Kind: rec.Kind, ProfileID: rec.ProfileID, Model: rec.Model}}
+		groups[key] = group
+	}
+	group.add(rec)
+}
+
+func messageGroups(groups map[groupKey]*messageGroupAccum) []MessageKindUsage {
+	out := make([]MessageKindUsage, 0, len(groups))
+	for _, group := range groups {
+		out = append(out, group.usage())
+	}
+	sort.Slice(out, func(i, j int) bool {
+		left := ModelRef{Kind: out[i].Kind, ProfileID: out[i].ProfileID, Model: out[i].Model}
+		right := ModelRef{Kind: out[j].Kind, ProfileID: out[j].ProfileID, Model: out[j].Model}
+		return modelRefLess(left, right)
+	})
+	return out
+}
+
+// MessageUsages aggregates records per non-empty message id and per (kind,
+// profile, model) group using the same units and cost rules as Summarize.
+// Records without a message id go to Unattributed. Tool records are excluded
+// like Summarize profiles.
+func MessageUsages(records []Record) MessageUsageReport {
+	return messageUsages(records, nil)
+}
+
+// MessageUsagesForConversation aggregates records per message id, moving
+// records whose message id is empty or not in knownMessageIDs into the
+// unattributed bucket before grouping. Since grouping happens after filtering,
+// merged totals, averages and decisions keep the same Summarize math and
+// ordering.
+func MessageUsagesForConversation(records []Record, knownMessageIDs []string) MessageUsageReport {
+	known := make(map[string]struct{}, len(knownMessageIDs))
+	for _, id := range knownMessageIDs {
+		if id != "" {
+			known[id] = struct{}{}
+		}
+	}
+	return messageUsages(records, known)
+}
+
+func messageUsages(records []Record, known map[string]struct{}) MessageUsageReport {
+	report := MessageUsageReport{
+		Messages:     []MessageUsage{},
+		Unattributed: []MessageKindUsage{},
+	}
+	byMessage := map[string]map[groupKey]*messageGroupAccum{}
+	unattributed := map[groupKey]*messageGroupAccum{}
+	for _, rec := range records {
+		if rec.Kind == KindTool {
+			continue
+		}
+		attributed := rec.MessageID != ""
+		if attributed && known != nil {
+			_, attributed = known[rec.MessageID]
+		}
+		if !attributed {
+			addMessageGroup(unattributed, rec)
+			continue
+		}
+		groups, ok := byMessage[rec.MessageID]
+		if !ok {
+			groups = map[groupKey]*messageGroupAccum{}
+			byMessage[rec.MessageID] = groups
+		}
+		addMessageGroup(groups, rec)
+	}
+	messageIDs := make([]string, 0, len(byMessage))
+	for messageID := range byMessage {
+		messageIDs = append(messageIDs, messageID)
+	}
+	sort.Strings(messageIDs)
+	for _, messageID := range messageIDs {
+		report.Messages = append(report.Messages, MessageUsage{
+			MessageID: messageID,
+			Groups:    messageGroups(byMessage[messageID]),
+		})
+	}
+	report.Unattributed = messageGroups(unattributed)
+	return report
 }
 
 // CostBreakdown splits a priced message's cost into micro-USD components.

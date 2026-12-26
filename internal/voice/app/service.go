@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -162,9 +161,9 @@ func WithUsageRecorder(recorder ports.UsageRecorder) Option {
 // Concurrency and ownership:
 //   - Immutable after construction: deps, available, cfg, logger, clock, arbiter.
 //   - Command loop (runLoop) owns session mutations and loop-local fields:
-//     conversationID, capture, enable, pending, attempt, turn, captureBargeIn,
-//     bargeInConfig, stopping, loopStopping. Every accepted post runs on this
-//     goroutine.
+//     conversationID, capture, enable, intentSeq, pending, attempt, turn,
+//     captureBargeIn, bargeInConfig, stopping, loopStopping. Every accepted
+//     post runs on this goroutine.
 //   - Capture reader owns its stream, resampler and AEC stage. VAD/segmenter
 //     calls are serialized by capturePipeline.mu; the capture processor posts
 //     speech outcomes to the command loop, which also invokes resetVAD/close
@@ -225,9 +224,12 @@ type Service struct {
 	conversationID string
 	// capture is the active mic pipeline; captureBargeIn marks that it opened
 	// during playback and bargeInConfig holds the arbiter snapshot for that segment.
-	capture        *capturePipeline
-	pending        []string
-	enable         enableState
+	capture      *capturePipeline
+	pending      []pendingUtterance
+	pendingSends []*deferredSend
+	enable       enableState
+	// intentSeq is the highest microphone intent sequence accepted on the loop.
+	intentSeq      int64
 	captureBargeIn bool
 	bargeInConfig  ports.ArbiterConfig
 	attempt        *captureAttempt
@@ -356,14 +358,8 @@ func (s *Service) EnableMic(ctx context.Context, conversationID string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if strings.TrimSpace(conversationID) == "" {
-		return ErrInvalidConversationID
-	}
-	if !s.available {
-		return ErrUnavailable
-	}
-	if _, err := s.deps.Conversations.Messages(ctx, conversationID, 0); err != nil {
-		return fmt.Errorf("voice: enable mic: conversation %s: %w", conversationID, err)
+	if err := s.validateMicConversation(ctx, conversationID); err != nil {
+		return err
 	}
 	result := make(chan error, 1)
 	if !s.post(ctx, func() { s.handleEnableMic(ctx, conversationID, result) }) {
@@ -669,9 +665,12 @@ func (s *Service) stopLoop() {
 	}
 	if s.attempt != nil {
 		s.attempt.cancel()
+		s.attempt.sttUsage.release(s, "")
 		s.attempt = nil
 	}
 	s.cancelTurn()
+	s.abortPendingSends()
+	s.flushPendingUsages(s.pending)
 	s.pending = nil
 	wasActive := s.session.State() != domain.VoiceIdle || s.session.MicEnabled()
 	if err := s.session.Stop(s.clock()); err != nil {

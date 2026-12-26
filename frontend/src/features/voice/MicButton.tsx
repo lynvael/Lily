@@ -11,6 +11,7 @@ import { useVoiceStore } from "../../stores/voiceStore";
 export function MicButton() {
   const available = useVoiceStore((state) => state.available);
   const micEnabled = useVoiceStore((state) => state.micEnabled);
+  const micDesired = useVoiceStore((state) => state.micDesired);
   const busy = useVoiceStore((state) => state.busy);
   const loading = useVoiceStore((state) => state.loading);
   const error = useVoiceStore((state) => state.error);
@@ -18,14 +19,21 @@ export function MicButton() {
   const disableMic = useVoiceStore((state) => state.disableMic);
   const activeConversationId = useChatStore((state) => state.activeConversationId);
 
-  const disabled = !available || busy || loading || (!micEnabled && !activeConversationId);
+  // Effective on state includes a pending enable so Off stays reachable while
+  // capture is still opening; a pending disable keeps the button locked until
+  // the backend acknowledges or fails.
+  const micOn = micDesired || micEnabled;
+  const disabled =
+    !available ||
+    loading ||
+    (micOn ? !micDesired && busy : !activeConversationId || busy);
 
-  const label = micEnabled ? "Turn microphone off" : "Turn microphone on";
+  const label = micOn ? "Turn microphone off" : "Turn microphone on";
   const title = !available
     ? error
       ? `Voice is unavailable: ${error}`
       : "Voice is unavailable in this build"
-    : !activeConversationId && !micEnabled
+    : !activeConversationId && !micOn
       ? "Select or create a conversation first"
       : label;
 
@@ -33,7 +41,7 @@ export function MicButton() {
     if (disabled) {
       return;
     }
-    if (micEnabled) {
+    if (micOn) {
       void disableMic();
     } else if (activeConversationId) {
       void enableMic(activeConversationId);
@@ -43,16 +51,16 @@ export function MicButton() {
   return (
     <Button
       type="button"
-      variant={micEnabled ? "default" : "outline"}
+      variant={micOn ? "default" : "outline"}
       size="icon"
       onClick={toggle}
       disabled={disabled}
-      aria-pressed={micEnabled}
+      aria-pressed={micOn}
       aria-label={label}
       title={title}
-      className={cn("size-10 shrink-0 p-0", micEnabled && "ring-2 ring-primary/40")}
+      className={cn("size-10 shrink-0 p-0", micOn && "ring-2 ring-primary/40")}
     >
-      {micEnabled ? (
+      {micOn ? (
         <Mic className="size-4" aria-hidden />
       ) : (
         <MicOff className="size-4" aria-hidden />

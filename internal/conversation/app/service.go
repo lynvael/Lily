@@ -39,6 +39,7 @@ const (
 type ReplyEvent struct {
 	Kind           ReplyEventKind
 	MessageID      domain.MessageID
+	UserMessageIDs []domain.MessageID // set in ReplyStarted, aligned with sent texts
 	Delta          string
 	Text           string                // set in ReplyDone
 	Err            error                 // set in ReplyFailed
@@ -324,6 +325,7 @@ func (s *Service) sendUserTexts(
 		return nil, fmt.Errorf("conversation: send %s: build chat model: %w", conversationID, err)
 	}
 
+	userMessageIDs := make([]domain.MessageID, 0, len(texts))
 	for _, text := range texts {
 		userMsgID, idErr := domain.NewMessageID()
 		if idErr != nil {
@@ -334,6 +336,7 @@ func (s *Service) sendUserTexts(
 			_ = model.Close()
 			return nil, fmt.Errorf("conversation: send %s: %w", conversationID, appendErr)
 		}
+		userMessageIDs = append(userMessageIDs, userMsgID)
 	}
 	replyID, err := domain.NewMessageID()
 	if err != nil {
@@ -364,7 +367,7 @@ func (s *Service) sendUserTexts(
 
 	stream := newReplyStream(genCtx, cancel)
 	handedOff = true
-	go s.runGeneration(stream, conv, replyID, model, profile, directive, lock)
+	go s.runGeneration(stream, conv, replyID, userMessageIDs, model, profile, directive, lock)
 	return stream, nil
 }
 
@@ -441,6 +444,7 @@ func (s *Service) runGeneration(
 	stream *replyStream,
 	conv *domain.Conversation,
 	replyID domain.MessageID,
+	userMessageIDs []domain.MessageID,
 	model ports.ChatModel,
 	profile domain.ModelProfile,
 	directive string,
@@ -460,7 +464,11 @@ func (s *Service) runGeneration(
 		}
 	}()
 
-	stream.emit(ReplyEvent{Kind: ReplyStarted, MessageID: replyID})
+	stream.emit(ReplyEvent{
+		Kind:           ReplyStarted,
+		MessageID:      replyID,
+		UserMessageIDs: userMessageIDs,
+	})
 
 	modelName := ""
 	if reporter, ok := model.(ports.ModelReporter); ok {
@@ -853,7 +861,9 @@ func (s *Service) finalizeComplete(
 		return
 	}
 	if err := s.store.Save(context.WithoutCancel(stream.ctx), conv); err != nil {
-		s.finalizeFailure(stream, conv, replyID, err, nil, entries)
+		s.drainEvents(conv)
+		s.logger.Warn("conversation: save completed reply", "conversation", string(conv.ID()), "error", err)
+		s.finalizePersistedFailure(stream, conv.ID(), replyID, err, nil, entries)
 		return
 	}
 	s.drainEvents(conv)
@@ -871,10 +881,38 @@ func (s *Service) finalizeFailure(
 ) {
 	if err := conv.FailAssistantReply(replyID, cause.Error(), s.clock(), stats); err != nil {
 		s.logger.Warn("conversation: mark reply failed", "conversation", string(conv.ID()), "error", err)
-	} else if err := s.store.Save(context.WithoutCancel(stream.ctx), conv); err != nil {
-		s.logger.Warn("conversation: save failed reply", "conversation", string(conv.ID()), "error", err)
+		s.finalizePersistedFailure(stream, conv.ID(), replyID, cause, stats, entries)
+		return
 	}
+	if err := s.store.Save(context.WithoutCancel(stream.ctx), conv); err != nil {
+		s.drainEvents(conv)
+		s.logger.Warn("conversation: save failed reply", "conversation", string(conv.ID()), "error", err)
+		s.finalizePersistedFailure(stream, conv.ID(), replyID, cause, stats, entries)
+		return
+	}
+	s.drainEvents(conv)
 	s.recordUsage(conv.ID(), replyID, entries)
+	stream.emit(ReplyEvent{Kind: ReplyFailed, MessageID: replyID, Err: cause, Stats: stats})
+}
+
+// finalizePersistedFailure fails the still-active reply in the persisted
+// aggregate after the in-memory terminal state could not be saved. The caller
+// still owns the per-conversation lock, so the snapshot is reconciled without
+// racing other writers.
+func (s *Service) finalizePersistedFailure(
+	stream *replyStream,
+	conversationID domain.ConversationID,
+	replyID domain.MessageID,
+	cause error,
+	stats *domain.ReplyStats,
+	entries []ports.UsageEntry,
+) {
+	if err := s.reconcilePersistedTerminal(stream, conversationID, func(persisted *domain.Conversation) error {
+		return persisted.FailAssistantReply(replyID, cause.Error(), s.clock(), stats)
+	}); err != nil {
+		s.logger.Warn("conversation: reconcile failed reply", "conversation", string(conversationID), "error", err)
+	}
+	s.recordUsage(conversationID, replyID, entries)
 	stream.emit(ReplyEvent{Kind: ReplyFailed, MessageID: replyID, Err: cause, Stats: stats})
 }
 
@@ -890,11 +928,47 @@ func (s *Service) finalizeCancel(
 		return
 	}
 	if err := s.store.Save(context.WithoutCancel(stream.ctx), conv); err != nil {
+		s.drainEvents(conv)
 		s.logger.Warn("conversation: save cancelled reply", "conversation", string(conv.ID()), "error", err)
+		if reconcileErr := s.reconcilePersistedTerminal(stream, conv.ID(), func(persisted *domain.Conversation) error {
+			return persisted.CancelAssistantReply(replyID, s.clock(), stats)
+		}); reconcileErr != nil {
+			s.logger.Warn(
+				"conversation: reconcile cancelled reply",
+				"conversation",
+				string(conv.ID()),
+				"error",
+				reconcileErr,
+			)
+			s.recordUsage(conv.ID(), replyID, entries)
+			stream.emit(ReplyEvent{Kind: ReplyFailed, MessageID: replyID, Err: err, Stats: stats})
+			return
+		}
+	} else {
+		s.drainEvents(conv)
 	}
-	s.drainEvents(conv)
 	s.recordUsage(conv.ID(), replyID, entries)
 	stream.emit(ReplyEvent{Kind: ReplyCancelled, MessageID: replyID, Stats: stats})
+}
+
+func (s *Service) reconcilePersistedTerminal(
+	stream *replyStream,
+	conversationID domain.ConversationID,
+	transition func(*domain.Conversation) error,
+) error {
+	ctx := context.WithoutCancel(stream.ctx)
+	persisted, err := s.store.Get(ctx, conversationID)
+	if err != nil {
+		return fmt.Errorf("load persisted conversation: %w", err)
+	}
+	if err := transition(persisted); err != nil {
+		return fmt.Errorf("apply persisted terminal state: %w", err)
+	}
+	if err := s.store.Save(ctx, persisted); err != nil {
+		return fmt.Errorf("save persisted terminal state: %w", err)
+	}
+	s.drainEvents(persisted)
+	return nil
 }
 
 const usageRecordTimeout = 2 * time.Second

@@ -1,6 +1,8 @@
 package domain_test
 
 import (
+	"encoding/json"
+	"math"
 	"regexp"
 	"testing"
 	"time"
@@ -659,4 +661,611 @@ func TestMessageCostsRoundingKeepsComponentsSummingToTotal(t *testing.T) {
 func TestPricingAliasMatchesEngines(t *testing.T) {
 	takeEnginesPricing := func(p engines.Pricing) { require.Equal(t, 1.0, *p.InputPerMTok) }
 	takeEnginesPricing(domain.Pricing{InputPerMTok: floatPtr(1)})
+}
+
+func TestDecisionDetailValidation(t *testing.T) {
+	validDetail := func() *domain.DecisionDetail {
+		return &domain.DecisionDetail{
+			QuestionKey:   "interruption_decision",
+			ModelChoice:   "yield",
+			Confidence:    floatPtr(0.9),
+			Threshold:     floatPtr(0.5),
+			Probabilities: map[string]float64{"yield": 0.9, "continue": 0.05},
+			ResponseID:    "resp_1",
+			Model:         "jev",
+			Provider:      "TypeSafe",
+			Effective:     "yield",
+			Fallback:      "",
+			Response:      json.RawMessage(`{"id":"resp_1","answers":{}}`),
+		}
+	}
+	decisionRecord := func(detail *domain.DecisionDetail) domain.Record {
+		rec := baseRecord(domain.KindDecision)
+		rec.Detail = detail
+		return rec
+	}
+	withDetail := func(mutate func(*domain.DecisionDetail)) domain.Record {
+		detail := validDetail()
+		mutate(detail)
+		return decisionRecord(detail)
+	}
+
+	tests := []struct {
+		name    string
+		record  domain.Record
+		wantErr bool
+	}{
+		{name: "valid", record: decisionRecord(validDetail())},
+		{name: "decision without detail allowed", record: decisionRecord(nil)},
+		{
+			name: "detail on llm rejected",
+			record: func() domain.Record {
+				rec := baseRecord(domain.KindLLM)
+				rec.Detail = validDetail()
+				return rec
+			}(),
+			wantErr: true,
+		},
+		{
+			name: "detail on tts rejected",
+			record: func() domain.Record {
+				rec := baseRecord(domain.KindTTS)
+				rec.Detail = validDetail()
+				return rec
+			}(),
+			wantErr: true,
+		},
+		{
+			name:    "empty effective rejected",
+			record:  withDetail(func(d *domain.DecisionDetail) { d.Effective = "" }),
+			wantErr: true,
+		},
+		{
+			name:    "unknown effective rejected",
+			record:  withDetail(func(d *domain.DecisionDetail) { d.Effective = "yield " }),
+			wantErr: true,
+		},
+		{
+			name:    "unknown fallback rejected",
+			record:  withDetail(func(d *domain.DecisionDetail) { d.Fallback = "bogus" }),
+			wantErr: true,
+		},
+		{
+			name:    "nan confidence rejected",
+			record:  withDetail(func(d *domain.DecisionDetail) { d.Confidence = floatPtr(math.NaN()) }),
+			wantErr: true,
+		},
+		{
+			name:    "infinite threshold rejected",
+			record:  withDetail(func(d *domain.DecisionDetail) { d.Threshold = floatPtr(math.Inf(1)) }),
+			wantErr: true,
+		},
+		{
+			name: "negative probability accepted",
+			record: withDetail(func(d *domain.DecisionDetail) {
+				d.Probabilities = map[string]float64{"yield": 0.9, "continue": -0.1}
+			}),
+		},
+		{
+			name: "probability above one accepted",
+			record: withDetail(func(d *domain.DecisionDetail) {
+				d.Probabilities = map[string]float64{"yield": 1.5}
+			}),
+		},
+		{
+			name: "out-of-range confidence and threshold accepted",
+			record: withDetail(func(d *domain.DecisionDetail) {
+				d.Confidence = floatPtr(1.2)
+				d.Threshold = floatPtr(-0.1)
+			}),
+		},
+		{
+			name: "nan probability rejected",
+			record: withDetail(func(d *domain.DecisionDetail) {
+				d.Probabilities = map[string]float64{"yield": math.NaN()}
+			}),
+			wantErr: true,
+		},
+		{
+			name: "infinite probability rejected",
+			record: withDetail(func(d *domain.DecisionDetail) {
+				d.Probabilities = map[string]float64{"yield": math.Inf(1)}
+			}),
+			wantErr: true,
+		},
+		{
+			name: "invalid response json rejected",
+			record: withDetail(func(d *domain.DecisionDetail) {
+				d.Response = json.RawMessage(`{"id":`)
+			}),
+			wantErr: true,
+		},
+		{
+			name: "response nil allowed",
+			record: withDetail(func(d *domain.DecisionDetail) {
+				d.Response = nil
+			}),
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := domain.NewRecord(tc.record)
+			if tc.wantErr {
+				require.ErrorIs(t, err, domain.ErrInvalidRecord)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+
+	for _, fallback := range []string{
+		"",
+		"low_confidence",
+		"refused",
+		"invalid_response",
+		"provider_error",
+		"rate_limited",
+		"unauthorized",
+		"invalid_request",
+		"timeout",
+		"cancelled",
+	} {
+		t.Run("fallback "+fallback, func(t *testing.T) {
+			_, err := domain.NewRecord(withDetail(func(d *domain.DecisionDetail) {
+				d.Fallback = fallback
+			}))
+			require.NoError(t, err)
+		})
+	}
+
+	t.Run("unknown json fields ignored on decode", func(t *testing.T) {
+		var detail domain.DecisionDetail
+		require.NoError(t, json.Unmarshal(
+			[]byte(`{"effective":"yield","futureField":123,"nested":{"x":true}}`),
+			&detail,
+		))
+		require.Equal(t, "yield", detail.Effective)
+	})
+}
+
+func messageUsageFixture(t *testing.T) ([]domain.Record, *domain.DecisionDetail, *domain.DecisionDetail, *domain.DecisionDetail) {
+	t.Helper()
+	pricing := &domain.Pricing{
+		InputPerMTok:       floatPtr(3),
+		OutputPerMTok:      floatPtr(15),
+		CachedInputPerMTok: floatPtr(0.3),
+	}
+	detailA := &domain.DecisionDetail{
+		QuestionKey:   "interruption_decision",
+		ModelChoice:   "retort",
+		Confidence:    floatPtr(0.8),
+		Threshold:     floatPtr(0.5),
+		Probabilities: map[string]float64{"yield": 0.1, "retort": 0.8},
+		ResponseID:    "resp_a",
+		Model:         "jev",
+		Provider:      "TypeSafe",
+		Effective:     "retort",
+		Response:      json.RawMessage(`{"id":"resp_a"}`),
+	}
+	detailB := &domain.DecisionDetail{
+		QuestionKey: "interruption_decision",
+		ModelChoice: "yield",
+		Confidence:  floatPtr(0.2),
+		Threshold:   floatPtr(0.5),
+		Effective:   "yield",
+		Fallback:    "low_confidence",
+	}
+	detailC := &domain.DecisionDetail{
+		QuestionKey: "interruption_decision",
+		ModelChoice: "yield",
+		Confidence:  floatPtr(0.6),
+		Effective:   "yield",
+		ResponseID:  "resp_c",
+	}
+
+	mustRecord := func(rec domain.Record) domain.Record {
+		t.Helper()
+		if rec.ID == "" {
+			rec.ID = "use_placeholder"
+		}
+		if rec.ConversationID == "" {
+			rec.ConversationID = "conv_1"
+		}
+		if rec.OccurredAt.IsZero() {
+			rec.OccurredAt = testTime
+		}
+		got, err := domain.NewRecord(rec)
+		require.NoError(t, err)
+		return got
+	}
+
+	records := []domain.Record{
+		mustRecord(domain.Record{
+			ID: "use_tool_a", MessageID: "msg_a", Kind: domain.KindTool, Tool: "create_conversation",
+			Outcome: domain.OutcomeOK, DurationMs: 40,
+		}),
+		mustRecord(domain.Record{
+			ID: "use_llm_b", MessageID: "msg_b", Kind: domain.KindLLM, ProfileID: "llm-main", Model: "gpt-a",
+			Outcome: domain.OutcomeOK, DurationMs: 500, TTFTMs: int64Ptr(50), TokensKnown: true,
+			Tokens:  domain.TokenUsage{PromptTokens: 10, CompletionTokens: 5},
+			Pricing: &domain.Pricing{InputPerMTok: floatPtr(1), OutputPerMTok: floatPtr(2)},
+		}),
+		mustRecord(domain.Record{
+			ID: "use_stt_u", Kind: domain.KindSTT, ProfileID: "stt-1", Model: "whisper",
+			Outcome: domain.OutcomeOK, DurationMs: 200, AudioInMs: 30_000,
+			Pricing: &domain.Pricing{PerMinute: floatPtr(0.006)},
+		}),
+		mustRecord(domain.Record{
+			ID: "use_tts_a", MessageID: "msg_a", Kind: domain.KindTTS, ProfileID: "tts-1", Model: "voice",
+			Outcome: domain.OutcomeOK, TTFTMs: int64Ptr(500), CharsIn: 1000, AudioOutMs: 2000,
+			Pricing: &domain.Pricing{PerMChar: floatPtr(15)},
+		}),
+		mustRecord(domain.Record{
+			ID: "use_dec_a", MessageID: "msg_a", Kind: domain.KindDecision, ProfileID: "dec-1", Model: "jev",
+			Outcome: domain.OutcomeFailed, DurationMs: 700, OccurredAt: testTime.Add(2 * time.Second),
+			Detail: detailA,
+		}),
+		mustRecord(domain.Record{
+			ID: "use_llm_1", MessageID: "msg_a", Kind: domain.KindLLM, ProfileID: "llm-main", Model: "gpt-a",
+			Outcome: domain.OutcomeOK, DurationMs: 1000, TTFTMs: int64Ptr(200), TokensKnown: true,
+			Tokens:  domain.TokenUsage{PromptTokens: 100, CompletionTokens: 40, CachedPromptTokens: 20},
+			Pricing: pricing,
+		}),
+		mustRecord(domain.Record{
+			ID: "use_stt_a", MessageID: "msg_a", Kind: domain.KindSTT, ProfileID: "stt-1", Model: "whisper",
+			Outcome: domain.OutcomeOK, DurationMs: 400, AudioInMs: 60_000,
+			Pricing: &domain.Pricing{PerMinute: floatPtr(0.006)},
+		}),
+		mustRecord(domain.Record{
+			ID: "use_tts_a_unpriced", MessageID: "msg_a", Kind: domain.KindTTS, ProfileID: "tts-1", Model: "voice",
+			Outcome: domain.OutcomeCancelled, TTFTMs: int64Ptr(300), CharsIn: 500, AudioOutMs: 1000,
+		}),
+		mustRecord(domain.Record{
+			ID: "use_dec_b", MessageID: "msg_a", Kind: domain.KindDecision, ProfileID: "dec-1", Model: "jev",
+			Outcome: domain.OutcomeOK, DurationMs: 300, OccurredAt: testTime.Add(1 * time.Second),
+			TokensKnown: true, Tokens: domain.TokenUsage{PromptTokens: 10, CompletionTokens: 5},
+			Pricing: &domain.Pricing{InputPerMTok: floatPtr(1), OutputPerMTok: floatPtr(2)},
+			Detail:  detailB,
+		}),
+		mustRecord(domain.Record{
+			ID: "use_tool_u", Kind: domain.KindTool, Tool: "create_conversation",
+			Outcome: domain.OutcomeFailed, DurationMs: 10,
+		}),
+		mustRecord(domain.Record{
+			ID: "use_dec_0", MessageID: "msg_a", Kind: domain.KindDecision, ProfileID: "dec-1", Model: "jev",
+			Outcome: domain.OutcomeCancelled, DurationMs: 100, OccurredAt: testTime.Add(1 * time.Second),
+			Detail: detailC,
+		}),
+		mustRecord(domain.Record{
+			ID: "use_llm_2", MessageID: "msg_a", Kind: domain.KindLLM, ProfileID: "llm-main", Model: "gpt-a",
+			Outcome: domain.OutcomeOK, DurationMs: 600, TTFTMs: int64Ptr(100), TokensKnown: true,
+			Tokens:  domain.TokenUsage{PromptTokens: 50, CompletionTokens: 10},
+			Pricing: pricing,
+		}),
+		mustRecord(domain.Record{
+			ID: "use_tts_u", Kind: domain.KindTTS, ProfileID: "tts-1", Model: "voice",
+			Outcome: domain.OutcomeOK, TTFTMs: int64Ptr(100), CharsIn: 100, AudioOutMs: 500,
+			Pricing: &domain.Pricing{PerMChar: floatPtr(15)},
+		}),
+	}
+	return records, detailA, detailB, detailC
+}
+
+func TestMessageUsages(t *testing.T) {
+	records, detailA, detailB, detailC := messageUsageFixture(t)
+	report := domain.MessageUsages(records)
+
+	require.Equal(t, domain.MessageUsageReport{
+		Messages: []domain.MessageUsage{
+			{
+				MessageID: "msg_a",
+				Groups: []domain.MessageKindUsage{
+					{
+						Kind:           domain.KindDecision,
+						ProfileID:      "dec-1",
+						Model:          "jev",
+						Calls:          3,
+						FailedCalls:    1,
+						CancelledCalls: 1,
+						Tokens:         domain.TokenUsage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15},
+						TokensKnown:    true,
+						TimeMs:         1100,
+						Cost: domain.CostSummary{
+							CostMicros:    int64Ptr(20),
+							PricedCalls:   1,
+							UnpricedCalls: 2,
+						},
+						Decisions: []domain.DecisionCall{
+							{
+								RecordID:   "use_dec_0",
+								OccurredAt: testTime.Add(1 * time.Second),
+								Outcome:    domain.OutcomeCancelled,
+								DurationMs: 100,
+								Detail:     detailC,
+							},
+							{
+								RecordID:    "use_dec_b",
+								OccurredAt:  testTime.Add(1 * time.Second),
+								Outcome:     domain.OutcomeOK,
+								DurationMs:  300,
+								Tokens:      domain.TokenUsage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15},
+								TokensKnown: true,
+								CostMicros:  int64Ptr(20),
+								Detail:      detailB,
+							},
+							{
+								RecordID:   "use_dec_a",
+								OccurredAt: testTime.Add(2 * time.Second),
+								Outcome:    domain.OutcomeFailed,
+								DurationMs: 700,
+								Detail:     detailA,
+							},
+						},
+					},
+					{
+						Kind:        domain.KindLLM,
+						ProfileID:   "llm-main",
+						Model:       "gpt-a",
+						Calls:       2,
+						Tokens:      domain.TokenUsage{PromptTokens: 150, CompletionTokens: 50, TotalTokens: 200, CachedPromptTokens: 20},
+						TokensKnown: true,
+						TimeMs:      1600,
+						AvgTTFTMs:   floatPtr(150),
+						Cost: domain.CostSummary{
+							CostMicros:  int64Ptr(1146),
+							PricedCalls: 2,
+						},
+						Decisions: []domain.DecisionCall{},
+					},
+					{
+						Kind:      domain.KindSTT,
+						ProfileID: "stt-1",
+						Model:     "whisper",
+						Calls:     1,
+						TimeMs:    400,
+						AudioInMs: 60_000,
+						Cost: domain.CostSummary{
+							CostMicros:  int64Ptr(6000),
+							PricedCalls: 1,
+						},
+						Decisions: []domain.DecisionCall{},
+					},
+					{
+						Kind:           domain.KindTTS,
+						ProfileID:      "tts-1",
+						Model:          "voice",
+						Calls:          2,
+						CancelledCalls: 1,
+						CharsIn:        1500,
+						AudioOutMs:     3000,
+						AvgTTFTMs:      floatPtr(400),
+						Cost: domain.CostSummary{
+							CostMicros:    int64Ptr(15000),
+							PricedCalls:   1,
+							UnpricedCalls: 1,
+						},
+						Decisions: []domain.DecisionCall{},
+					},
+				},
+			},
+			{
+				MessageID: "msg_b",
+				Groups: []domain.MessageKindUsage{
+					{
+						Kind:        domain.KindLLM,
+						ProfileID:   "llm-main",
+						Model:       "gpt-a",
+						Calls:       1,
+						Tokens:      domain.TokenUsage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15},
+						TokensKnown: true,
+						TimeMs:      500,
+						AvgTTFTMs:   floatPtr(50),
+						Cost: domain.CostSummary{
+							CostMicros:  int64Ptr(20),
+							PricedCalls: 1,
+						},
+						Decisions: []domain.DecisionCall{},
+					},
+				},
+			},
+		},
+		Unattributed: []domain.MessageKindUsage{
+			{
+				Kind:      domain.KindSTT,
+				ProfileID: "stt-1",
+				Model:     "whisper",
+				Calls:     1,
+				TimeMs:    200,
+				AudioInMs: 30_000,
+				Cost: domain.CostSummary{
+					CostMicros:  int64Ptr(3000),
+					PricedCalls: 1,
+				},
+				Decisions: []domain.DecisionCall{},
+			},
+			{
+				Kind:       domain.KindTTS,
+				ProfileID:  "tts-1",
+				Model:      "voice",
+				Calls:      1,
+				CharsIn:    100,
+				AudioOutMs: 500,
+				AvgTTFTMs:  floatPtr(100),
+				Cost: domain.CostSummary{
+					CostMicros:  int64Ptr(1500),
+					PricedCalls: 1,
+				},
+				Decisions: []domain.DecisionCall{},
+			},
+		},
+	}, report)
+
+	decisions := report.Messages[0].Groups[0].Decisions
+	require.Same(t, detailC, decisions[0].Detail)
+	require.Same(t, detailB, decisions[1].Detail)
+	require.Same(t, detailA, decisions[2].Detail)
+}
+
+func TestMessageUsagesEmpty(t *testing.T) {
+	report := domain.MessageUsages(nil)
+	require.NotNil(t, report.Messages)
+	require.Empty(t, report.Messages)
+	require.NotNil(t, report.Unattributed)
+	require.Empty(t, report.Unattributed)
+}
+
+func TestMessageUsagesForConversation(t *testing.T) {
+	records, _, _, _ := messageUsageFixture(t)
+	raw := domain.MessageUsages(records)
+
+	allKnown := domain.MessageUsagesForConversation(records, []string{"msg_a", "msg_b"})
+	require.Equal(t, raw, allKnown)
+
+	filtered := domain.MessageUsagesForConversation(records, []string{"msg_a"})
+	require.Len(t, filtered.Messages, 1)
+	require.Equal(t, "msg_a", filtered.Messages[0].MessageID)
+	require.Equal(t, raw.Messages[0].Groups, filtered.Messages[0].Groups)
+	require.Len(t, filtered.Unattributed, 3)
+	require.Equal(t, domain.KindLLM, filtered.Unattributed[0].Kind)
+	require.Equal(t, raw.Messages[1].Groups[0], filtered.Unattributed[0])
+	require.Equal(t, raw.Unattributed[0], filtered.Unattributed[1])
+	require.Equal(t, raw.Unattributed[1], filtered.Unattributed[2])
+	require.Equal(t, []string{"msg_a", "msg_b"}, func() []string {
+		out := make([]string, 0, len(raw.Messages))
+		for _, m := range raw.Messages {
+			out = append(out, m.MessageID)
+		}
+		return out
+	}())
+
+	// Nothing known: all non-tool records fold into the unattributed bucket
+	// and groups with the same (kind, profileId, model) merge.
+	merged := domain.MessageUsagesForConversation(records, nil)
+	require.NotNil(t, merged.Messages)
+	require.Empty(t, merged.Messages)
+	require.Len(t, merged.Unattributed, 4)
+	byKind := map[domain.Kind]domain.MessageKindUsage{}
+	for _, group := range merged.Unattributed {
+		byKind[group.Kind] = group
+	}
+	require.Equal(t, domain.KindDecision, merged.Unattributed[0].Kind)
+	require.Equal(t, domain.KindLLM, merged.Unattributed[1].Kind)
+	require.Equal(t, domain.KindSTT, merged.Unattributed[2].Kind)
+	require.Equal(t, domain.KindTTS, merged.Unattributed[3].Kind)
+
+	llm := byKind[domain.KindLLM]
+	require.Equal(t, 3, llm.Calls)
+	require.Equal(t, domain.TokenUsage{
+		PromptTokens: 160, CompletionTokens: 55, TotalTokens: 215, CachedPromptTokens: 20,
+	}, llm.Tokens)
+	require.True(t, llm.TokensKnown)
+	require.Equal(t, int64(2100), llm.TimeMs)
+	require.NotNil(t, llm.AvgTTFTMs)
+	require.InDelta(t, (200.0+100.0+50.0)/3.0, *llm.AvgTTFTMs, 1e-9)
+	require.Equal(t, domain.CostSummary{
+		CostMicros: int64Ptr(1146 + 20), PricedCalls: 3,
+	}, llm.Cost)
+
+	decision := byKind[domain.KindDecision]
+	require.Equal(t, 3, decision.Calls)
+	require.Equal(t, 1, decision.FailedCalls)
+	require.Equal(t, 1, decision.CancelledCalls)
+	require.Len(t, decision.Decisions, 3)
+
+	stt := byKind[domain.KindSTT]
+	require.Equal(t, 2, stt.Calls)
+	require.Equal(t, int64(90_000), stt.AudioInMs)
+	require.Equal(t, int64(600), stt.TimeMs)
+	require.Equal(t, domain.CostSummary{
+		CostMicros: int64Ptr(6000 + 3000), PricedCalls: 2,
+	}, stt.Cost)
+
+	tts := byKind[domain.KindTTS]
+	require.Equal(t, 3, tts.Calls)
+	require.Equal(t, 1, tts.CancelledCalls)
+	require.Equal(t, 1600, tts.CharsIn)
+	require.Equal(t, int64(3500), tts.AudioOutMs)
+	require.NotNil(t, tts.AvgTTFTMs)
+	require.InDelta(t, (500.0+300.0+100.0)/3.0, *tts.AvgTTFTMs, 1e-9)
+	require.Equal(t, domain.CostSummary{
+		CostMicros: int64Ptr(15000 + 1500), PricedCalls: 2, UnpricedCalls: 1,
+	}, tts.Cost)
+}
+
+func TestMessageUsagesMatchesSummarizeProfiles(t *testing.T) {
+	records, _, _, _ := messageUsageFixture(t)
+	report := domain.MessageUsages(records)
+	summary := domain.Summarize(records)
+
+	type totals struct {
+		calls       int
+		failed      int
+		cancelled   int
+		tokens      domain.TokenUsage
+		tokensKnown bool
+		timeMs      int64
+		audioInMs   int64
+		charsIn     int
+		audioOutMs  int64
+		priced      int
+		unpriced    int
+		costMicros  int64
+	}
+	fromGroups := func(groups []domain.MessageKindUsage, out map[domain.ModelRef]*totals) {
+		for _, group := range groups {
+			ref := domain.ModelRef{Kind: group.Kind, ProfileID: group.ProfileID, Model: group.Model}
+			acc := out[ref]
+			if acc == nil {
+				acc = &totals{}
+				out[ref] = acc
+			}
+			acc.calls += group.Calls
+			acc.failed += group.FailedCalls
+			acc.cancelled += group.CancelledCalls
+			acc.tokensKnown = acc.tokensKnown || group.TokensKnown
+			acc.tokens.PromptTokens += group.Tokens.PromptTokens
+			acc.tokens.CompletionTokens += group.Tokens.CompletionTokens
+			acc.tokens.TotalTokens += group.Tokens.TotalTokens
+			acc.tokens.CachedPromptTokens += group.Tokens.CachedPromptTokens
+			acc.tokens.CacheWriteTokens += group.Tokens.CacheWriteTokens
+			acc.tokens.ReasoningTokens += group.Tokens.ReasoningTokens
+			acc.timeMs += group.TimeMs
+			acc.audioInMs += group.AudioInMs
+			acc.charsIn += group.CharsIn
+			acc.audioOutMs += group.AudioOutMs
+			acc.priced += group.Cost.PricedCalls
+			acc.unpriced += group.Cost.UnpricedCalls
+			if group.Cost.CostMicros != nil {
+				acc.costMicros += *group.Cost.CostMicros
+			}
+		}
+	}
+
+	got := map[domain.ModelRef]*totals{}
+	for _, message := range report.Messages {
+		fromGroups(message.Groups, got)
+	}
+	fromGroups(report.Unattributed, got)
+	require.Len(t, got, len(summary.Profiles))
+	for _, profile := range summary.Profiles {
+		ref := domain.ModelRef{Kind: profile.Kind, ProfileID: profile.ProfileID, Model: profile.Model}
+		acc := got[ref]
+		require.NotNil(t, acc, "profile %+v", ref)
+		require.Equal(t, profile.Calls, acc.calls)
+		require.Equal(t, profile.FailedCalls, acc.failed)
+		require.Equal(t, profile.CancelledCalls, acc.cancelled)
+		require.Equal(t, profile.TokensKnown, acc.tokensKnown)
+		require.Equal(t, profile.Tokens, acc.tokens)
+		require.Equal(t, profile.TimeMs, acc.timeMs)
+		require.Equal(t, profile.AudioInMs, acc.audioInMs)
+		require.Equal(t, profile.CharsIn, acc.charsIn)
+		require.Equal(t, profile.AudioOutMs, acc.audioOutMs)
+		require.Equal(t, profile.Cost.PricedCalls, acc.priced)
+		require.Equal(t, profile.Cost.UnpricedCalls, acc.unpriced)
+		if profile.Cost.CostMicros == nil {
+			require.Zero(t, acc.costMicros)
+		} else {
+			require.Equal(t, *profile.Cost.CostMicros, acc.costMicros)
+		}
+	}
 }

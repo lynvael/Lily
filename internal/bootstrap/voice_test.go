@@ -182,9 +182,11 @@ func TestUnavailableVoiceBackend(t *testing.T) {
 			require.False(t, status.MicEnabled)
 			require.Equal(t, tc.wantVolume, status.Volume)
 
-			err := backend.EnableMic(context.Background(), "conv_1")
+			applied, err := backend.SetMicIntent(context.Background(), 1, "conv_1")
 			require.ErrorIs(t, err, voiceapp.ErrUnavailable)
-			require.NoError(t, backend.DisableMic(context.Background()))
+			require.False(t, applied)
+			_, err = backend.SetMicIntent(context.Background(), 2, "")
+			require.NoError(t, err)
 
 			devices, err := backend.ListAudioDevices(context.Background())
 			require.NoError(t, err)

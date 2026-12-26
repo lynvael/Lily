@@ -254,14 +254,23 @@ type messageUpsert struct {
 	UpdatedAt      int64  `db:"updated_at"`
 }
 
+const (
+	// Keep each multi-row statement below SQLite's legacy 999 host-parameter
+	// limit: 8 parameters per message row (100 rows = 800).
+	messageUpsertBatchSize = 100
+	// One conversation parameter plus one per message id (101 parameters).
+	messageDeleteBatchSize = 100
+)
+
 func syncMessages(ctx context.Context, tx *sqlx.Tx, c *convdomain.Conversation) error {
 	messages := c.Messages()
-	ids := make([]string, 0, len(messages))
+	retained := make(map[string]struct{}, len(messages))
 	upserts := make([]messageUpsert, 0, len(messages))
 	for i, m := range messages {
-		ids = append(ids, string(m.ID()))
+		id := string(m.ID())
+		retained[id] = struct{}{}
 		upserts = append(upserts, messageUpsert{
-			ID:             string(m.ID()),
+			ID:             id,
 			ConversationID: string(c.ID()),
 			Position:       int64(i),
 			Role:           string(m.Role()),
@@ -272,7 +281,8 @@ func syncMessages(ctx context.Context, tx *sqlx.Tx, c *convdomain.Conversation) 
 		})
 	}
 
-	if len(upserts) > 0 {
+	for start := 0; start < len(upserts); start += messageUpsertBatchSize {
+		batch := upserts[start:min(start+messageUpsertBatchSize, len(upserts))]
 		if _, err := tx.NamedExecContext(ctx,
 			`INSERT INTO messages (id, conversation_id, position, role, content, status, created_at, updated_at)
 			 VALUES (:id, :conversation_id, :position, :role, :content, :status, :created_at, :updated_at)
@@ -289,32 +299,38 @@ func syncMessages(ctx context.Context, tx *sqlx.Tx, c *convdomain.Conversation) 
 			    OR messages.status          <> excluded.status
 			    OR messages.created_at      <> excluded.created_at
 			    OR messages.updated_at      <> excluded.updated_at`,
-			upserts,
+			batch,
 		); err != nil {
 			return fmt.Errorf("upsert messages: %w", err)
 		}
 	}
 
-	if len(ids) == 0 {
-		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM messages WHERE conversation_id = ?`,
+	var existing []string
+	if err := sqlx.SelectContext(ctx, tx, &existing,
+		`SELECT id FROM messages WHERE conversation_id = ?`,
+		string(c.ID()),
+	); err != nil {
+		return fmt.Errorf("delete missing messages: %w", err)
+	}
+	stale := make([]string, 0, len(existing))
+	for _, id := range existing {
+		if _, ok := retained[id]; !ok {
+			stale = append(stale, id)
+		}
+	}
+	for start := 0; start < len(stale); start += messageDeleteBatchSize {
+		batch := stale[start:min(start+messageDeleteBatchSize, len(stale))]
+		query, args, err := sqlx.In(
+			`DELETE FROM messages WHERE conversation_id = ? AND id IN (?)`,
 			string(c.ID()),
-		); err != nil {
+			batch,
+		)
+		if err != nil {
+			return fmt.Errorf("build delete missing messages: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, tx.Rebind(query), args...); err != nil {
 			return fmt.Errorf("delete missing messages: %w", err)
 		}
-		return nil
-	}
-
-	query, args, err := sqlx.In(
-		`DELETE FROM messages WHERE conversation_id = ? AND id NOT IN (?)`,
-		string(c.ID()),
-		ids,
-	)
-	if err != nil {
-		return fmt.Errorf("build delete missing messages: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, tx.Rebind(query), args...); err != nil {
-		return fmt.Errorf("delete missing messages: %w", err)
 	}
 	return nil
 }

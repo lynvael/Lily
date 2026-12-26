@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect } from "react";
 import { AppSidebar } from "./AppSidebar";
 import { ChatScreen, useReplyEvents } from "../features/chat";
 import { openJournalWindow } from "../features/journal/openJournalWindow";
@@ -12,11 +12,6 @@ import { useVoiceStore } from "../stores/voiceStore";
 export default function App() {
   const screen = useUiStore((state) => state.screen);
   const theme = useUiStore((state) => state.theme);
-  const activeConversationId = useChatStore((state) => state.activeConversationId);
-  const micEnabled = useVoiceStore((state) => state.micEnabled);
-  const voiceConversationId = useVoiceStore((state) => state.conversationId);
-  const [initialized, setInitialized] = useState(false);
-  const previousActiveRef = useRef<string | null | undefined>(undefined);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
@@ -46,46 +41,12 @@ export default function App() {
   useVoiceEvents();
 
   useEffect(() => {
-    let cancelled = false;
     void Promise.all([
       useChatStore.getState().loadConversations(),
       useVoiceStore.getState().loadStatus(),
       useProfilesStore.getState().load(),
-    ]).finally(() => {
-      if (!cancelled) {
-        setInitialized(true);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
+    ]).catch(() => undefined);
   }, []);
-
-  // Voice session target follows the active conversation while the mic is on:
-  // EnableMic(newId) switches the session target (ports.md). Only real
-  // conversation switches after the initial load may touch the mic — the first
-  // sync just records the loaded conversation so micEnabled=true from
-  // GetVoiceStatus/loadConversations is not toggled on startup.
-  useEffect(() => {
-    if (!initialized) {
-      return;
-    }
-    const previousActive = previousActiveRef.current;
-    previousActiveRef.current = activeConversationId;
-    if (previousActive === undefined || previousActive === activeConversationId) {
-      return;
-    }
-    if (!micEnabled) {
-      return;
-    }
-    if (!activeConversationId) {
-      void useVoiceStore.getState().disableMic();
-      return;
-    }
-    if (voiceConversationId !== activeConversationId) {
-      void useVoiceStore.getState().enableMic(activeConversationId);
-    }
-  }, [initialized, activeConversationId, micEnabled, voiceConversationId]);
 
   return (
     <div className="flex h-dvh overflow-hidden bg-background text-foreground">

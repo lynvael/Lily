@@ -541,7 +541,10 @@ func (e *testEnv) pendingTexts() []string {
 	e.t.Helper()
 	var out []string
 	ok := e.svc.postWait(context.Background(), func() {
-		out = append([]string(nil), e.svc.pending...)
+		out = make([]string, 0, len(e.svc.pending))
+		for _, item := range e.svc.pending {
+			out = append(out, item.text)
+		}
 	})
 	require.True(e.t, ok)
 	return out

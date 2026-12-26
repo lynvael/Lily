@@ -423,6 +423,70 @@ export interface DialogueUsage {
   profiles: ProfileUsage[];
 }
 
+/** One metered kind of a dialogue message (tool excluded). */
+export interface MessageKindUsage {
+  kind: "llm" | "stt" | "tts" | "decision";
+  profileId: string;
+  model: string;
+  calls: number;
+  failedCalls: number;
+  cancelledCalls: number;
+  tokens: TokenStats;
+  tokensKnown: boolean;
+  timeMs: number;
+  audioInMs: number;
+  charsIn: number;
+  audioOutMs: number;
+  avgTtftMs?: number | null;
+  cost: CostSummary;
+  decisions?: DecisionCall[];
+}
+
+/** Parsed decision-model provider response attached to one decision call. */
+export interface DecisionDetail {
+  questionKey: string;
+  modelChoice?: string;
+  confidence?: number | null;
+  threshold?: number | null;
+  probabilities?: Record<string, number>;
+  refusal?: string;
+  responseId?: string;
+  model?: string;
+  provider?: string;
+  /** Decision actually applied after threshold and fallback handling. */
+  effective: string;
+  /** Fallback reason ("low_confidence", "refused", …); empty when none. */
+  fallback?: string;
+  /** Compact raw provider JSON response. */
+  responseJson?: string;
+}
+
+export interface DecisionCall {
+  recordId: string;
+  occurredAt: string;
+  outcome: string;
+  durationMs: number;
+  tokens: TokenStats;
+  tokensKnown: boolean;
+  costMicros?: number | null;
+  detail?: DecisionDetail | null;
+}
+
+export interface DialogueMessage {
+  messageId: string;
+  role: string;
+  status: string;
+  createdAt: string;
+  text: string;
+  reply?: MessageStats;
+  groups: MessageKindUsage[];
+}
+
+export interface DialogueMessages {
+  messages: DialogueMessage[];
+  unattributed: MessageKindUsage[];
+}
+
 export type JournalSource = "current" | "previous";
 
 export type RecordingLevel = "debug" | "info" | "warn" | "error";
@@ -521,10 +585,12 @@ export interface Backend {
   deleteProfile(kind: string, id: string): Promise<void>;
   setSecret(ref: string, value: string): Promise<SecretStatus>;
   clearSecret(ref: string): Promise<SecretStatus>;
-  /** Opens capture/VAD and targets the given conversation (must exist). */
-  enableMic(conversationID: string): Promise<void>;
-  /** Microphone off only: never cancels the current reply/playback. */
-  disableMic(): Promise<void>;
+  /**
+   * Applies an ordered microphone intent: empty conversationID = Off, otherwise
+   * target that conversation. Returns true only when applied; false (without
+   * error) when stale/superseded. Real failures reject.
+   */
+  setMicIntent(sequence: number, conversationID: string): Promise<boolean>;
   getVoiceStatus(): Promise<VoiceStatus>;
   /** Live playback volume [0, 1] (applied immediately). */
   setVoiceVolume(volume: number): Promise<void>;
@@ -535,6 +601,8 @@ export interface Backend {
   stopMicMonitor(): Promise<void>;
   /** Dialogue-wide usage summary (Overall + per-profile aggregates) for one conversation. */
   getDialogueUsage(conversationId: string): Promise<DialogueUsage>;
+  /** Per-message statistics plus usage records not attributed to any message. */
+  getDialogueMessages(conversationId: string): Promise<DialogueMessages>;
   /** Opens the separate Journal (log viewer) window, optionally at the given bounds. */
   openJournal(bounds?: JournalBounds): Promise<void>;
   getJournalInfo(): Promise<JournalInfo>;

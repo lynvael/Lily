@@ -178,13 +178,32 @@ type DecisionTokenUsage struct {
 	ReasoningTokens    int // subset of completion; 0 = not reported
 }
 
-// DecisionResult is the model answer for the question.
+// DecisionAnswerSnapshot is the parsed provider answer of one decision call.
+// RawResponse is a copy of the raw 2xx response body; Answer stays nil when no
+// body was read or JSON parsing failed.
+type DecisionAnswerSnapshot struct {
+	QuestionKey   string
+	Choice        string
+	Confidence    *float64
+	Threshold     *float64
+	Probabilities map[string]float64
+	Refusal       string
+	ResponseID    string
+	Model         string
+	Provider      string
+	RawResponse   json.RawMessage
+}
+
+// DecisionResult is the model answer for the question. Answer is non-nil
+// whenever a response body was read and parsed, including partial or invalid
+// answers reported through the error.
 type DecisionResult struct {
 	Key           string
 	Choice        string
 	Confidence    float64
 	Probabilities map[string]float64
 	Usage         *DecisionTokenUsage // optional provider usage; nil = unknown
+	Answer        *DecisionAnswerSnapshot
 }
 
 // DecisionModel answers one decision question per call. Implementations must
@@ -234,7 +253,8 @@ type ArbiterInput struct {
 
 type ArbiterResult struct {
 	Decision ArbiterDecision
-	Usage    *DecisionTokenUsage // optional provider usage; nil = unknown
+	Usage    *DecisionTokenUsage     // optional provider usage; nil = unknown
+	Answer   *DecisionAnswerSnapshot // model response snapshot; nil when no body was read
 }
 
 // UsageKind classifies a metered voice-path call.
@@ -255,10 +275,12 @@ const (
 	UsageOutcomeCancelled UsageOutcome = "cancelled"
 )
 
-// SpeechUsageEntry is one metered STT or TTS call.
+// SpeechUsageEntry is one metered STT or TTS call. MessageID is the user
+// message for STT and the assistant reply for TTS; "" = unattributed.
 type SpeechUsageEntry struct {
 	Kind           UsageKind
 	ConversationID string
+	MessageID      string
 	SessionID      string
 	ProfileID      engines.ProfileID
 	Outcome        UsageOutcome
@@ -270,16 +292,37 @@ type SpeechUsageEntry struct {
 	AudioOut       time.Duration // TTS produced audio duration
 }
 
-// DecisionUsageEntry is one metered decision-model (arbiter) call.
+// DecisionDetail is the applied interruption decision with the provider answer
+// snapshot for one arbiter call. Fallback is "" only when the model decision
+// was applied; otherwise it names the fallback reason.
+type DecisionDetail struct {
+	QuestionKey   string
+	ModelChoice   string
+	Confidence    *float64
+	Threshold     *float64
+	Probabilities map[string]float64
+	Refusal       string
+	ResponseID    string
+	Model         string
+	Provider      string
+	Effective     string // applied decision: yield|continue|retort
+	Fallback      string
+	Response      json.RawMessage
+}
+
+// DecisionUsageEntry is one metered decision-model (arbiter) call. MessageID
+// is the interrupted assistant reply; "" = unattributed.
 type DecisionUsageEntry struct {
 	Kind           UsageKind
 	ConversationID string
+	MessageID      string
 	SessionID      string
 	ProfileID      engines.ProfileID
 	Outcome        UsageOutcome
 	Duration       time.Duration
 	Tokens         DecisionTokenUsage
 	TokensKnown    bool
+	Detail         *DecisionDetail
 }
 
 // UsageRecorder appends voice-path engine usage to the metering ledger.

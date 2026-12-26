@@ -246,9 +246,17 @@ func loadMessageStats(
 	return out, nil
 }
 
+const (
+	// Keep each multi-row statement below SQLite's legacy 999 host-parameter
+	// limit: 15 parameters per stats row (50 rows = 750).
+	messageStatsUpsertBatchSize = 50
+	// One parameter per message id (100 parameters).
+	messageStatsDeleteBatchSize = 100
+)
+
 func syncMessageStats(ctx context.Context, tx *sqlx.Tx, c *convdomain.Conversation) error {
+	retained := make(map[string]struct{})
 	upserts := make([]messageStatsRow, 0)
-	ids := make([]string, 0)
 	for _, m := range c.Messages() {
 		stats := m.Stats()
 		if stats == nil {
@@ -258,11 +266,12 @@ func syncMessageStats(ctx context.Context, tx *sqlx.Tx, c *convdomain.Conversati
 		if err != nil {
 			return fmt.Errorf("build message stats %s: %w", m.ID(), err)
 		}
+		retained[row.MessageID] = struct{}{}
 		upserts = append(upserts, row)
-		ids = append(ids, row.MessageID)
 	}
 
-	if len(upserts) > 0 {
+	for start := 0; start < len(upserts); start += messageStatsUpsertBatchSize {
+		batch := upserts[start:min(start+messageStatsUpsertBatchSize, len(upserts))]
 		if _, err := tx.NamedExecContext(ctx,
 			`INSERT INTO message_stats (
 			     message_id, model, profile_id, context_window, usage_known,
@@ -304,34 +313,40 @@ func syncMessageStats(ctx context.Context, tx *sqlx.Tx, c *convdomain.Conversati
 			    OR message_stats.tool_ms <> excluded.tool_ms
 			    OR message_stats.decode_ms <> excluded.decode_ms
 			    OR message_stats.steps_json <> excluded.steps_json`,
-			upserts,
+			batch,
 		); err != nil {
 			return fmt.Errorf("upsert message_stats: %w", err)
 		}
 	}
 
-	if len(ids) == 0 {
-		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM message_stats
-			  WHERE message_id IN (SELECT id FROM messages WHERE conversation_id = ?)`,
-			string(c.ID()),
-		); err != nil {
+	var existing []string
+	if err := sqlx.SelectContext(ctx, tx, &existing,
+		`SELECT ms.message_id
+		   FROM message_stats ms
+		   JOIN messages m ON m.id = ms.message_id
+		  WHERE m.conversation_id = ?`,
+		string(c.ID()),
+	); err != nil {
+		return fmt.Errorf("delete orphan message_stats: %w", err)
+	}
+	stale := make([]string, 0, len(existing))
+	for _, id := range existing {
+		if _, ok := retained[id]; !ok {
+			stale = append(stale, id)
+		}
+	}
+	for start := 0; start < len(stale); start += messageStatsDeleteBatchSize {
+		batch := stale[start:min(start+messageStatsDeleteBatchSize, len(stale))]
+		query, args, err := sqlx.In(
+			`DELETE FROM message_stats WHERE message_id IN (?)`,
+			batch,
+		)
+		if err != nil {
+			return fmt.Errorf("build delete orphan message_stats: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, tx.Rebind(query), args...); err != nil {
 			return fmt.Errorf("delete orphan message_stats: %w", err)
 		}
-		return nil
-	}
-	query, args, err := sqlx.In(
-		`DELETE FROM message_stats
-		  WHERE message_id IN (SELECT id FROM messages WHERE conversation_id = ?)
-		    AND message_id NOT IN (?)`,
-		string(c.ID()),
-		ids,
-	)
-	if err != nil {
-		return fmt.Errorf("build delete orphan message_stats: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, tx.Rebind(query), args...); err != nil {
-		return fmt.Errorf("delete orphan message_stats: %w", err)
 	}
 	return nil
 }

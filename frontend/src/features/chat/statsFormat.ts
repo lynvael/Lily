@@ -5,6 +5,7 @@
 import type {
   CostBreakdown,
   CostSummary,
+  DecisionCall,
   DialogueUsage,
   MessageStats,
   OverallUsage,
@@ -226,6 +227,49 @@ export function formatMessageMeta(stats: MessageStats): string {
   const tools = toolCallCount(stats);
   if (tools > 0) {
     parts.push(`${tools} ${tools === 1 ? "tool" : "tools"}`);
+  }
+  return parts.join(" · ");
+}
+
+/** Local message timestamp: `YYYY-MM-DD HH:mm:ss`. */
+export function formatMessageDateTime(iso: string): string {
+  const date = new Date(iso);
+  if (iso.trim() === "") {
+    return UNKNOWN;
+  }
+  if (Number.isNaN(date.getTime())) {
+    return iso;
+  }
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+/** Pretty-printed provider JSON; falls back to the raw string when it does not parse. */
+export function formatPrettyJson(raw: string): string {
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2) ?? raw;
+  } catch {
+    return raw;
+  }
+}
+
+/** Decision call meta line: `recordId · occurredAt · outcome · duration · tokens · cost · Effective · Fallback`. */
+export function formatDecisionCallMeta(call: DecisionCall): string {
+  const parts: string[] = [
+    call.recordId || UNKNOWN,
+    call.occurredAt ? formatMessageDateTime(call.occurredAt) : UNKNOWN,
+    call.outcome || UNKNOWN,
+    formatDurationMs(call.durationMs),
+    call.tokensKnown ? formatTokens(call.tokens.total) : UNKNOWN,
+    call.costMicros != null ? formatCost(call.costMicros) : UNKNOWN,
+  ];
+  const effective = call.detail?.effective ?? "";
+  if (effective !== "") {
+    parts.push(`Effective: ${effective}`);
+  }
+  const fallback = call.detail?.fallback ?? "";
+  if (fallback !== "") {
+    parts.push(`Fallback: ${fallback}`);
   }
   return parts.join(" · ");
 }

@@ -1,6 +1,6 @@
 # UI/UX Design
 
-Status: actual (MVP implemented: text chat with sound tags hidden in assistant bubbles only, per-reply statistics (hover/focus meta line + expanded detail), composer context-occupancy ring + token count, lazy-loaded resizable right dialogue-statistics panel (chart-led Overall + per-profile views via shadcn Charts/Recharts; default 360 px, min 320, max 640, max container−360; session-only width), settings with auto-save in a tabbed layout — Model / Audio / Voice / Engine profiles, engine profiles with write-only secrets and optional USD price params, context-window row and `maxTokens` limit, audio device selects + microphone level meter + output volume, arbiter/retort prompts in a collapsed advanced section, voice controls, noise suppression toggle + 0–40 dB level slider, phrase length limit slider, streaming TTS backend, startup error screen, Journal window (separate Wails window reading the rotating JSON Lines log file, recording level vs Show filter, legacy text rows, keyboard navigation, memory-bounded polling); integrations — planned; updated 2026-12-24: dialogue statistics UI, tabbed settings IA with `max-w-4xl` and sticky footer, context-window row, Audio tab with devices/meter/output volume, advanced prompts `Collapsible`, sound tags hidden in chat display only, stats-panel UI revamp — shadcn Charts + `recharts@^3.11.3` in the lazy chunk, per-reply activity histogram, profile rows click-to-select, resize handle with keyboard/double-click reset, `--chart-1..6` tokens; updated 2026-12-25: Journal window section, `--warning`/`--warning-foreground` tokens, sidebar `Journal` action + `Ctrl+Shift+L`, Journal state matrix and limitations; updated 2026-12-26: Settings → Voice phrase length limit slider in the Speech card, [ADR-0018](../decisions/0018-tts-phrase-limit.md))
+Status: actual (MVP implemented: text chat with sound tags hidden in assistant bubbles only, per-reply statistics (hover/focus meta line + expanded detail), composer context-occupancy ring + token count, lazy-loaded resizable right dialogue-statistics panel (chart-led Overall + per-profile views via shadcn Charts/Recharts; default 360 px, min 320, max 640, max container−360; session-only width), settings with auto-save in a tabbed layout — Model / Audio / Voice / Engine profiles, engine profiles with write-only secrets and optional USD price params, context-window row and `maxTokens` limit, audio device selects + microphone level meter + output volume, arbiter/retort prompts in a collapsed advanced section, voice controls, noise suppression toggle + 0–40 dB level slider, phrase length limit slider, streaming TTS backend, startup error screen, Journal window (separate Wails window reading the rotating JSON Lines log file, recording level vs Show filter, legacy text rows, keyboard navigation, memory-bounded polling); integrations — planned; updated 2026-12-24: dialogue statistics UI, tabbed settings IA with `max-w-4xl` and sticky footer, context-window row, Audio tab with devices/meter/output volume, advanced prompts `Collapsible`, sound tags hidden in chat display only, stats-panel UI revamp — shadcn Charts + `recharts@^3.11.3` in the lazy chunk, per-reply activity histogram, profile rows click-to-select, resize handle with keyboard/double-click reset, `--chart-1..6` tokens; updated 2026-12-25: Journal window section, `--warning`/`--warning-foreground` tokens, sidebar `Journal` action + `Ctrl+Shift+L`, Journal state matrix and limitations; updated 2026-12-26: Settings → Voice phrase length limit slider in the Speech card, [ADR-0018](../decisions/0018-tts-phrase-limit.md), and the statistics panel Messages block (per-message accordions, decision response JSON, unattributed calls), [ADR-0020](../decisions/0020-per-message-statistics.md))
 Date: 2026-12-26
 
 This document describes the intended UI/UX of Lily: what is implemented in the MVP (text chat,
@@ -103,7 +103,7 @@ Vitest tests and the items listed in §9–§10 remain planned/future.
 | Chat | implemented | messages, composer with mic button + context-occupancy indicator, cancel, error banner, voice state indicator, sound tags hidden in assistant bubbles, per-reply stats meta/detail, collapsible right statistics panel; `reply.*` and `conversation.created` events plus voice events incl. `voice.micLevel` — §3, §8 |
 | Settings | implemented | tabbed screen (Model / Audio / Voice / Engine profiles), default LLM model card with context-window row, audio devices + mic meter + output volume, speech and interaction cards, collapsed advanced prompts, engine profiles card; auto-save debounce (no Save button) for settings, immediate save for profiles — §4 |
 | App tools | implemented | `conversation.created {conversationId, title}` from `create_conversation` refreshes the list and selects the new conversation — §9 |
-| Voice controls (chat) | implemented | mic button, state indicator, barge-in indicator; `EnableMic(conversationID)`/`DisableMic()`; device selection, mic level and volume live in Settings → Audio — §8 |
+| Voice controls (chat) | implemented | mic button, state indicator, barge-in indicator; sequenced `SetMicIntent(sequence, conversationID)` (empty ID Off); device selection, mic level and volume live in Settings → Audio — §8 |
 | Journal window | implemented | separate Wails window (`/journal.html`; sidebar `Journal` + `Ctrl+Shift+L`): rotating `lily.log`/`.1` view, recording level (shared with stderr) vs `Show` display filter, search, follow/pause/rotation/snapshot states, keyboard listbox, detail pane, footer status — "Journal window (implemented)" |
 | Startup error screen | implemented | `Lily cannot start` with the backend-init error text when `initBackend()` fails (e.g. production without bindings) — §2, §6 |
 
@@ -173,21 +173,28 @@ Vitest tests and the items listed in §9–§10 remain planned/future.
   the `ContextIndicator` (compact ring + token count, see "Chat statistics"), and a 40×40 primary
   icon button (`SendHorizontal`, `aria-label="Send message"`, textarea `aria-label="Message"`).
   `Enter` sends, `Shift+Enter` inserts a newline; whitespace-only input is not sent. The textarea
-  and send button are disabled when there is no active conversation, while sending or while
-  streaming; the button is also disabled when trimmed input is empty. The mic button stays usable
-  while streaming (mic on/off never blocks text). Placeholders: no conversation "Select or create a
-  conversation first"; streaming "Lily is typing — wait for the reply or stop generation"; idle
-  "Write a message… (Enter to send, Shift+Enter for a new line)".
-- **Empty/loading states**: no conversation → "Select a conversation on the left or create a new
-  one — then start chatting with Lily."; loading → "Loading messages…"; empty conversation → "This
-  conversation is empty — write the first message.".
+  and send button are disabled when there is no active conversation, until stored history is
+  loaded (`messagesLoaded`), while sending or while streaming; the button is also disabled when
+  trimmed input is empty. The mic button stays usable while streaming (mic on/off never blocks
+  text). Placeholders: no conversation "Select or create a conversation first"; history loading
+  "Loading conversation…"; history load failure "Conversation history failed to load — retry to
+  send"; streaming "Lily is typing — wait for the reply or stop generation"; idle "Write a
+  message… (Enter to send, Shift+Enter for a new line)".
+- **Empty/loading/error states**: no conversation → "Select a conversation on the left or create a
+  new one — then start chatting with Lily."; loading → "Loading messages…"; history load failure
+  → alert (`role="alert"`) with `historyError` (or "Could not load this conversation.") and a
+  "Retry" button (`retryLoadMessages`); empty conversation → "This conversation is empty — write
+  the first message.".
 - **Sidebar conversation list** (`ConversationList.tsx`): header "Conversations" + ghost "New"
   button (`Plus`, `aria-label`/`title` "Create conversation"). Items are full-width truncated
-  buttons with `aria-current` for the active one; delete icon (`Trash2`,
-  `aria-label="Delete conversation \"…\""`) appears on hover/focus-within only. Loading →
-  "Loading…"; empty → "No conversations yet — create the first one.". New conversations get the
-  fixed title "New conversation" and are selected; deleting the active conversation clears the
-  thread and selects the next one if any.
+  buttons with `aria-current` for the active one; while a guarded conversation switch is waiting
+  for the voice intent ack, the target row shows a `Loader2` spinner and sr-only "Switching…"
+  with `aria-busy`; delete icon (`Trash2`, `aria-label="Delete conversation \"…\""`) appears on
+  hover/focus-within only. Loading → "Loading…"; empty → "No conversations yet — create the
+  first one.". New conversations get the fixed title "New conversation" and are selected;
+  deleting the active conversation turns the mic off, clears the thread and selects the next one
+  if any; deleting a pending switch target cancels that selection and restores the guard for the
+  active conversation.
 - **Optimistic send**: user message appears immediately; if `SendMessage` rejects, the optimistic
   copy is removed and the error goes to the banner. On success conversations are reloaded.
 - **Streaming across screens/conversations**: the event subscriptions are app-level, so opening
@@ -197,17 +204,20 @@ Vitest tests and the items listed in §9–§10 remain planned/future.
   optimistic user message (ids prefixed `temp_voice_`, duplicate events deduped) and marks a voice
   turn; when the reply reaches a terminal `reply.done`/`reply.failed`/`reply.cancelled` event,
   `chatStore` reconciles the thread from `GetConversation` (replacing the temporary user message
-  with the stored one). Voice turns also stream through the same `reply.*` events.
-- **App tools**: `conversation.created` reloads the conversation list and selects the new
-  conversation (`handleConversationCreated`), in text and voice turns; the origin reply keeps
-  streaming in its conversation.
+  with the stored one); if the initial history fetch is still in flight, the reconciliation is
+  deferred until that fetch settles, and snapshots never overwrite optimistic or live-streamed
+  messages. Voice turns also stream through the same `reply.*` events.
+- **App tools**: `conversation.created` starts selecting the new conversation before reloading
+  the conversation list (`handleConversationCreated`: `selectConversation(event.conversationId)`
+  then `loadConversations()`), in text and voice turns; the origin reply keeps streaming in its
+  conversation.
 - **Voice events**: `useVoiceEvents()` subscribes to `voice.state`, `voice.transcript`,
   `voice.interruption` and `voice.micLevel` at `App` level (§8).
 
 ### Chat statistics (implemented)
 
-Per [ADR-0016](../decisions/0016-dialogue-statistics.md) (incl. its 2026-12-24 Amendment — charts and resizable panel); implementation in
-`features/chat/{MessageStats,ContextIndicator,StatsPanel,StatsPanelFallback,StatsCharts,StatsCommon,StatsBreakdownCards,StatsActivityCard,StatsListCards,StatsOverallView,StatsProfileView,StatsResizeHandle}.tsx`,
+Per [ADR-0016](../decisions/0016-dialogue-statistics.md) (incl. its 2026-12-24 Amendment — charts and resizable panel) and [ADR-0020](../decisions/0020-per-message-statistics.md) (per-message Messages block and decision detail); implementation in
+`features/chat/{MessageStats,ContextIndicator,StatsPanel,StatsPanelFallback,StatsCharts,StatsCommon,StatsBreakdownCards,StatsActivityCard,StatsListCards,StatsMessagesBlock,StatsOverallView,StatsProfileView,StatsResizeHandle}.tsx`,
 `useStatsPanelLayout.ts`, `statsFormat.ts`, `statsSeries.ts`, `statsTheme.ts`, `components/ui/chart.tsx` (copied shadcn
 Charts over `recharts`), `stores/chatStore.ts`, `stores/uiStore.ts`,
 `lib/{backend,wailsBackend,mockBackend}.ts`, `styles/globals.css` (`--chart-1..6`). All copy is
@@ -381,13 +391,15 @@ unknown values are hidden, shown as "—", or a muted "not reported" stub — ne
     in/out, decode speed, Avg TTFT, Time; audio input/time; characters/audio produced/first-audio
     latency; Estimated cost + unpriced note); *Tokens* composition card with cache hit and
     reasoning footnote for `llm`/`decision`; unpriced/estimate footnotes.
-  - **Data lifecycle**: `getDialogueUsage(conversationId)` on open and when the active
-    conversation changes, with a 500 ms debounced refresh while open on terminal `reply.*` events
-    of the active conversation and on `voice.state` transitions to `listening`/`idle` (voice calls
-    finished); stale responses are ignored. States: loading `Loading statistics…` (`role="status"`,
-    spinner) → error text (`role="alert"`) + outline "Retry" → no conversation `No conversation
-    selected.` → empty `No usage recorded for this dialogue yet.` (legacy conversations) → Overall
-    / Profile views. No manual refresh button beyond Retry.
+  - **Messages block** (`StatsMessagesBlock.tsx`, per [ADR-0020](../decisions/0020-per-message-statistics.md)): a `SectionCard` "Messages" (icon `MessageSquare`, header count "N message(s)" once loaded) shown in **both** the Overall view (last, after the Decision model card) and every profile view (after the cost footnotes). One accordion per message in chronological order (top-down); messages without reply stats and without metered groups are omitted. Accordion semantics: a `<button>` inside an `<h4>` with `aria-expanded` and `aria-controls` (body id from `useId`), chevron `aria-hidden`, collapsed by default; the open body is `role="region"` with the accessible name "Message <id> statistics". Header: message id on the left (mono, truncated, `title` = full id) and the local sent date-time `YYYY-MM-DD HH:mm:ss` on the right (`<time dateTime>`, `tabular-nums`, muted). Body: the message text (assistant text with known TTS sound tags stripped via `hideSoundTags`; raw text restored if stripping leaves it blank; "No text." when empty; failed/cancelled messages rendered in muted style), then one section per `(kind, profileId, model)` group with a `KindGlyph` + `formatModelRef` heading:
+    - `llm` — the shared `MessageStatsDetail` (`framed={false}`, heading level `h6`) when the message has reply stats; otherwise compact group rows (Calls, Tokens, Avg TTFT, Time, Estimated cost, unpriced note, "Reply detail not recorded.").
+    - `stt` — Requests (with outcome note), Audio input, Time, Estimated cost + unpriced note.
+    - `tts` — Phrases, Characters, Audio produced, First-audio latency, Time, Estimated cost + unpriced note.
+    - `decision` — one item per decision call: a meta line (`recordId · occurredAt · outcome · duration · tokens · cost · Effective: … · Fallback: …` via `formatDecisionCallMeta`), a parsed summary (Model choice, Confidence vs threshold, Probabilities, Refusal, Model, Provider, Response ID; omitted when all absent), and the raw provider response pretty-printed in a scrollable `<pre>` (`formatPrettyJson`, raw fallback when unparseable); "No provider response recorded for this call." when no response/decisions were stored. Group totals are shown only when no per-call records exist.
+    - Scope: **Overall** shows every group; a **profile view** shows only groups matching the selected `(kind, profileId, model)` and shows the reply detail only when the reply's `profileId`/`model` match the selected `llm` profile. Records with no message or an unknown id appear under **Unattributed calls (N)** (count = calls; same per-group accordions, header = kind glyph + `formatModelRef` label and outcome counts).
+    - The accordion list sits in a bounded scrollable sub-panel (`max-h-80`, ~320 px, `overflow-y-auto overscroll-contain rounded-md border bg-background/40 p-1.5 pr-2`, padding keeps focus-visible rings visible) so the panel never grows without limit; expanded accordions (including decision JSON) scroll inside it, while the card header, loading/error/empty states and the Unattributed calls section stay outside.
+    - States: loading "Loading messages…" (spinner, `role="status"`), error text (`role="alert"`) + outline "Retry", empty "No messages with statistics in this scope yet."; the block loads independently of the summary, so a message-list failure never hides the Overall/profile totals. Open state is component-local (not persisted).
+  - **Data lifecycle**: `getDialogueUsage(conversationId)` and `getDialogueMessages(conversationId)` (own request sequence guard) on open and when the active conversation changes, with a 500 ms debounced refresh while open on terminal `reply.*` events of the active conversation and on `voice.state` transitions to `listening`/`idle` (voice calls finished); stale responses are ignored. Summary states: loading `Loading statistics…` (`role="status"`, spinner) → error text (`role="alert"`) + outline "Retry" → no conversation `No conversation selected.` → empty `No usage recorded for this dialogue yet.` (legacy conversations) → Overall / Profile views. No manual refresh button beyond Retry; the Messages block has its own loading/error/Retry states.
 - **Chart honesty**: charts are display-only over backend-reported values; tiles/cards without
   data are omitted; unknown values are hidden, "—", or a muted "not reported" stub (never 0);
   unpriced calls are excluded from cost and noted; every cost is labelled an estimate; tokens,
@@ -396,9 +408,12 @@ unknown values are hidden, shown as "—", or a muted "not reported" stub — ne
 - **Live while streaming**: only the existing `StreamingIndicator`; no live token counters or live
   tok/s; the context indicator keeps the previous value (dimmed) and the panel shows the last
   completed values. Per-step timeline is P2.
-- **Accessibility**: trigger, ring, header toggle, close, profile rows, back button and activity
-  metric toggle are real buttons with visible focus rings; `aria-expanded`/`aria-controls` on the
-  meta trigger and header toggle; profile rows expose `aria-pressed`; the ring has `aria-label` +
+- **Accessibility**: trigger, ring, header toggle, close, profile rows, back button, message
+  accordion headers and activity metric toggle are real buttons with visible focus rings;
+  `aria-expanded`/`aria-controls` on the meta trigger, the header toggle and the message
+  accordions (open body `role="region"` with an accessible label); the Messages block uses real
+  `<h4>` accordion headers and `<h5>`/`<h6>` inside; open accordion state is local and
+  keyboard reachable; profile rows expose `aria-pressed`; the ring has `aria-label` +
   `title` and an `aria-hidden` SVG; charts put `role="img"` + descriptive `aria-label` directly
   on the Recharts SVG (`RadialBarChart`/`AreaChart`/`BarChart`) with `accessibilityLayer={false}`
   (no `role="application"`, no chart tab stop, no `aria-hidden` wrapper around the SVG); the ring
@@ -410,11 +425,15 @@ unknown values are hidden, shown as "—", or a muted "not reported" stub — ne
   toggle (autofocus gated to user-initiated selection via `autoFocusBack`); in overlay mode the
   chat body is `inert` and the header stays above the panel (`z-40`), with focus moved to the
   header toggle when overlay turns on while focus was in the body/`body`; section headings are real
-  `<h3>`/`<h2>`; loading is `role="status"`, errors `role="alert"`; numbers are not `aria-live`.
+  `<h3>`/`<h2>` (messages block `<h4>`, groups `<h5>`, detail `<h6>`); loading is `role="status"`,
+  errors `role="alert"`; numbers are not `aria-live`.
 - **Mock parity** (`VITE_BACKEND=mock`): deterministic per-reply stats (`/fail` partial time
   without usage, `/slow` with a tool step, `/tags` priced LLM with cache write/reasoning, cancelled
-  replies with measured time) and per-conversation derived usage records (LLM + tool + STT + TTS +
-  decision, including an unpriced case) returned by `getDialogueUsage`; cost/aggregation mirrors Go.
+  replies with measured time), per-conversation derived usage records (LLM + tool + STT + TTS +
+  decision, including an unpriced case) returned by `getDialogueUsage`, and per-message statistics
+  (`getDialogueMessages`: seeded per-message groups, live voice attribution of STT/TTS/decision
+  records to messages, a decision call with an answer snapshot + raw response JSON, and an
+  unattributed record); cost/aggregation mirrors Go.
 
 ## 4. Settings screen (implemented)
 
@@ -716,6 +735,8 @@ Grounded in [ADR-0017](../decisions/0017-journal-window-and-jsonl-log.md), [fron
 | Sidebar | loading, empty list / no conversations | "Loading…" / "No conversations yet — create the first one." |
 | Sidebar | list error | chat `ErrorBanner` (visible on chat screen only) |
 | Chat | no active conversation / loading / empty | thread hint / "Loading messages…" / "This conversation is empty — write the first message." |
+| Chat | history load failed | thread alert (`role="alert"`) with the load error + "Retry"; composer disabled with "Conversation history failed to load — retry to send" |
+| Chat | conversation switch waiting on voice intent | target sidebar row shows spinner + sr-only "Switching…" (`aria-busy`); selection commits after the voice intent ack |
 | Chat | sending | composer + send button disabled |
 | Chat | streaming / cancelling | header indicator + "Stop" / "Stopping…"; composer disabled; typing dots |
 | Chat | message `failed` / `cancelled` | inline caption + tint; banner for `failed` |
@@ -727,14 +748,16 @@ Grounded in [ADR-0017](../decisions/0017-journal-window-and-jsonl-log.md), [fron
 | Chat / stats panel | layout modes | normal (available ≥ 320): panel 320…min(640, container−360) and a stored width over the max is tightened only while the panel is open; shrink (available 200–319): panel = available width, chat keeps 360 px, stored width untouched; overlay (available < 200): `absolute right-0 bottom-0 z-30 shadow-xl` with `top: headerHeight` (below the chat header; header `relative z-40 bg-background`, chat body `inert`, focus inside the body/`body` moves to the header toggle when overlay turns on), panel capped to container width, stored width untouched; zero/hidden container measurements ignored |
 | Chat / stats panel | resize handle | left-edge `role="separator"` with `aria-valuemin/max/now` (mode bounds) and `aria-valuetext="<width> pixels"`; pointer drag, ArrowLeft/ArrowRight ±16 px (Shift ±32), Home/End, double-click resets toward 360; clamped live; callbacks only on change; width not persisted |
 | Chat / stats panel | loading / error / no conversation / empty | "Loading statistics…" (spinner / lazy fallback) / error alert + "Retry" / "No conversation selected." / "No usage recorded for this dialogue yet." |
-| Chat / stats panel | Overall / profile selected | chart-led Overall (context hero ring + occupancy bar with clamped used bar and true used-count tooltip, KPI tiles with data only in `minmax(min(140px,100%),1fr)` grid, cost stacked bar by profile with unpriced note, LLM token composition bar, time split, outcomes when > 0, activity histogram over the last-48 visible window with Tokens/Cost/Speed toggle when data exists, unknown stubs, `Reply #N` true assistant-reply ordinal, context sparkline with unbridged gaps, gap dots and "Plotted X of Y…" caption, profiles list rows click-to-select, tools, speech-to-text/text-to-speech, decision) or single-kind profile view with "All statistics" back (focus: user-initiated profile select → back button via `autoFocusBack`, back → scope trigger, close → header toggle); selector resets to Overall on conversation switch; refreshes debounced 500 ms while open on terminal reply/voice events |
+| Chat / stats panel | Overall / profile selected | chart-led Overall (context hero ring + occupancy bar with clamped used bar and true used-count tooltip, KPI tiles with data only in `minmax(min(140px,100%),1fr)` grid, cost stacked bar by profile with unpriced note, LLM token composition bar, time split, outcomes when > 0, activity histogram over the last-48 visible window with Tokens/Cost/Speed toggle when data exists, unknown stubs, `Reply #N` true assistant-reply ordinal, context sparkline with unbridged gaps, gap dots and "Plotted X of Y…" caption, profiles list rows click-to-select, tools, speech-to-text/text-to-speech, decision, **Messages** block last) or single-kind profile view with "All statistics" back (focus: user-initiated profile select → back button via `autoFocusBack`, back → scope trigger, close → header toggle) and the filtered **Messages** block after the cost footnotes; selector resets to Overall on conversation switch; refreshes debounced 500 ms while open on terminal reply/voice events |
+| Chat / stats panel | Messages block | `SectionCard` "Messages" with per-message collapsed accordions in chronological order (`<h4><button aria-expanded aria-controls>`; open body `role="region"`): header message id left (mono, truncated + `title`) and local `YYYY-MM-DD HH:mm:ss` right; body message text (assistant sound tags hidden; failed/cancelled muted; "No text." when empty) + per-group sections (LLM `MessageStatsDetail` or compact rows with "Reply detail not recorded.", STT rows, TTS rows, decision calls with meta line + parsed summary + pretty raw JSON `<pre>` or "No provider response recorded for this call."); profile view filters by `(kind, profileId, model)`; accordion list bounded in a `max-h-80` (~320 px) `overflow-y-auto overscroll-contain` bordered sub-panel (header/loading/error/empty and "Unattributed calls (N)" section stay outside); "Unattributed calls (N)" section for empty/unknown message ids; own loading "Loading messages…" (`role="status"`), error (`role="alert"` + Retry, isolated from the summary) and empty "No messages with statistics in this scope yet."; open state local, not persisted |
 | Chat / stats panel | activity metric without data | metric toggle shows only metrics present; replies missing the metric render a muted stub and a "<metric> not reported" legend chip (never 0); sparkline gaps are not bridged (`connectNulls={false}`) |
 | Chat / voice | mic off and idle (voice available) | `VoiceIndicator` hidden; `MicButton` outline |
 | Chat / voice | mic on, listening/capturing/transcribing | `MicButton` active (`aria-pressed`, primary ring); indicator shows the state label and "Mic on"/"Mic off" from `voice.state` |
 | Chat / voice | thinking / speaking (mic off) | indicator keeps showing the reply; mic off never cancels it; playback continues |
 | Chat / voice | speaking with barge-in (`bargeIn=true`) | capture stays active; "Deciding how to respond…" for `arbitrating`; inline "Barge-in: Lily stopped/continued/retorted" |
+| Chat / voice | mic intent pending | button shows effective on (desired or actual mic on): Off stays reachable while capture opens; a pending disable keeps it disabled; `false` ack/error reconciles desired to actual state |
 | Chat / voice | voice unavailable (unsupported `!cgo` compilation; builds are CGO-only) | mic button disabled with title "Voice is unavailable in this build"; status failure → alert + "Retry" |
-| Chat / voice | voice error | dismissible error line in the indicator, `role="alert"`; state returns from Go |
+| Chat / voice | voice error | dismissible error line in the indicator, `role="alert"`; state returns from Go; capture-error `voice.state` with `micEnabled=false` clears the desired on state |
 | Settings | loading (no data) / load error | "Loading settings…" / error text + "Retry" |
 | Settings | no LLM/STT/TTS/decision profiles | hint under the select: "No profiles configured — open Engine profiles" (inline tab link) |
 | Settings | context window row | `${window} tokens` or "Not set — conversation history is not trimmed"; action "Open Engine profiles" switches to the Engine profiles tab |
@@ -767,7 +790,7 @@ Grounded in [ADR-0017](../decisions/0017-journal-window-and-jsonl-log.md), [fron
   failed event without `messageId`) go to `chatStore.error` → `ErrorBanner`; a failed assistant
   message also gets its inline caption. Settings load failure without data takes the whole screen;
   save failure goes to the footer status; field validation is inline under the field. Voice errors
-  (failed mic enable, session errors from `voice.state.error`, status load failure) live in
+  (failed `SetMicIntent` call, session errors from `voice.state.error`, status load failure) live in
   `voiceStore.error`: a dismissible line in the `VoiceIndicator` (or the mic button title when
   voice is unavailable, and an alert with "Retry" when the status request failed). Audio-tab
   errors are local to the tab: device-list errors show inline with "Retry"; microphone-monitor
@@ -881,22 +904,32 @@ From [frontend.md](../standards/frontend.md), [audio-pipeline.md](../architectur
 `useVoiceEvents`), `features/settings/AudioSettingsSection.tsx`, `stores/voiceStore` and `App.tsx`:
 
 - **Single activation point**: one microphone on/off button in the composer (`MicButton`,
-  `VoiceService.EnableMic(conversationID)` / `DisableMic()`). `EnableMic` passes the ID of the
-  currently open conversation (it must exist: new conversations are created by the model's
-  `create_conversation` app tool — `conversation.created` refreshes the list and switches to it —
-  or by the UI "New conversation" action); the button is disabled when the mic is off and no
-  conversation is active, and its title hints "Select or create a conversation first". VAD
+  `VoiceService.SetMicIntent(sequence, conversationID)` through `voiceStore`). A sequenced
+  intent carries the ID of the currently open conversation for on (it must exist: new
+  conversations are created by the model's `create_conversation` app tool —
+  `conversation.created` starts selecting it before refreshing the list — or by the UI "New
+  conversation" action) and an empty ID for off. The button treats `micDesired || micEnabled` as
+  on, so Off stays reachable while capture is still opening; a pending disable keeps it disabled
+  (`busy`) until ack or error; the button is disabled when the mic is off and no conversation is
+  active, and its title hints "Select or create a conversation first". VAD
   segmentation happens inside Go. The UI stays on the chat screen: voice turns are ordinary
   messages in that conversation, `reply.*` events stream the answer, and
   `voice.transcript {conversationId, text}` reports the recognized user text (shown as an
-  optimistic user message and reconciled on the terminal event).
+  optimistic user message and reconciled on the terminal event, deferred while the initial
+  history load is in flight).
 - **Mic button semantics**: mic off is *only* "do not transcribe speech to text and do not send it
   to chat". It closes capture and makes barge-in impossible, but it does **not** cancel Lily's
   current reply/playback/TTS and does **not** end the voice session; the answer keeps playing and
   the state moves to `idle` only after it finishes. Mic on makes capture/VAD active (including
   during `speaking` when barge-in is enabled). While the mic is on, switching the active
-  conversation in the sidebar re-targets the session (`EnableMic(newId)`); clearing the active
-  conversation calls `DisableMic()`.
+  conversation in the sidebar is guarded: `chatStore.selectConversation` waits for the
+  `voiceStore.guardConversationTarget(id)` ack (target row spinner + sr-only "Switching…",
+  `aria-busy`) before committing and re-targets the session with a new intent (new conversation
+  ID); clearing the active conversation sends Off (empty ID); deleting the active conversation
+  sends Off before clearing the thread, and deleting a pending target cancels that selection and
+  restores the guard for the active conversation. A `false` ack or error reconciles the logical
+  `micDesired` state to the actual reported `micEnabled`/`conversationId` and surfaces the error
+  in the indicator.
 - **Honest state indicator**: `VoiceIndicator` in the chat header shows `listening → capturing →
   transcribing → arbitrating → thinking → speaking`, fed only by `voice.state` events `{state,
   sessionId, conversationId, micEnabled, error?}` from Go; no UI timers or guesses; labels
@@ -937,14 +970,14 @@ From [frontend.md](../standards/frontend.md), [audio-pipeline.md](../architectur
   the live mic turns the mic off and reports `microphone is unavailable: <cause>` in
   `voice.state` (dismissible in the indicator like other voice errors).
 - **Errors**: missing active STT/TTS profile, provider failure, empty LLM reply (`ReplyFailed` from
-  `thinking`), TTS/synthesis failure (`SpeakingFailed` from `speaking`) or a failed `EnableMic`
+  `thinking`), TTS/synthesis failure (`SpeakingFailed` from `speaking`) or a failed `SetMicIntent`
   call are reported by Go; the UI shows the message (dismissible line in the indicator or the mic
   button title for availability) and the session returns to `listening` (or `idle` if mic is off).
   Mic off never cancels the current reply.
 - **`!cgo` stub**: `GetVoiceStatus().available=false`, `GetAudioDevices()`
-  reports `available=false` with empty lists, `StartMicMonitor` returns an error and `EnableMic`
-  returns an error (builds are CGO-only; server/headless mode is out of scope — dropped by the
-  owner 2026-12-24); the local voice controls are hidden/disabled based on the backend status (`MicButton`
+  reports `available=false` with empty lists, `StartMicMonitor` returns an error and a
+  microphone-on `SetMicIntent` returns an error (empty-ID Off is accepted; builds are CGO-only;
+  server/headless mode is out of scope — dropped by the owner 2026-12-24); the local voice controls are hidden/disabled based on the backend status (`MicButton`
   disabled with the unavailable title, `VoiceIndicator` hidden unless the status request failed —
   then an alert with "Retry"), not a frontend build flag; the Audio tab shows the unavailable note
   and disables its selectors/meter.
@@ -1020,7 +1053,12 @@ Journal log-viewer window (separate window, recording level + `Show` filter, key
   full responsive redesign; with the header toggle closed and panel hidden no
   statistics are visible except the composer context indicator and per-message hover meta;
   `recharts` is loaded only with the lazy panel chunk; frontend statistics have no unit tests yet
-  (Vitest planned).
+  (Vitest planned). Per-message statistics ([ADR-0020](../decisions/0020-per-message-statistics.md))
+  cover the metered kinds only (LLM reply stats, STT, TTS, decision; tool records are excluded
+  from the per-message groups and stay in Overall); decision response JSON is stored locally and
+  bounded to the provider cap (64 KiB); calls without a known message id appear under
+  Unattributed; the message-block open state is component-local and resets when the panel
+  remounts.
 - **Settings cover the tabbed Model / Audio / Voice / Engine profiles layout** (§4): default LLM
   model (LLM profile, system prompt, sampling params, read-only context-window row, `maxTokens`
   limit), Audio (device selects, microphone level meter, output volume), Voice (STT/TTS selects,
@@ -1033,8 +1071,8 @@ Journal log-viewer window (separate window, recording level + `Show` filter, key
   created in the app (`profiles.json`); legacy keys are ignored. Settings/profile changes apply to
   the next message/turn (arbiter config to the next barge-in attempt); volume also applies
   immediately to playback, `bargeIn` to the next frame/speech decision, input device to the next
-  `EnableMic`, output device to the next playback stream and the TTS phrase limit from the next
-  reply.
+  microphone-on intent (`SetMicIntent`), output device to the next playback stream and the TTS
+  phrase limit from the next reply.
 - **Context-window limits (implemented)**: the "Context window" row is read-only and reflects the
   selected LLM profile's `context_window` param; "Not set — conversation history is not trimmed"
   appears for profiles saved without the param (the profile form prefills the schema default
@@ -1077,8 +1115,8 @@ Journal log-viewer window (separate window, recording level + `Show` filter, key
 - **Mic off semantics are implemented**: the mic button controls only transcription/sending
   speech; it does not stop Lily's current reply or playback, and the user can turn the mic back on
   while Lily is speaking (barge-in applies when `bargeIn` is enabled). Switching the active
-  conversation while the mic is on re-targets the session; clearing the active conversation turns
-  the mic off.
+  conversation while the mic is on is guarded and waits for the voice intent ack before
+  re-targeting the session; clearing the active conversation turns the mic off.
 - **Journal window limits (implemented)**: the Journal reads files only — there is no clear, truncate or export action (rotation by the logging subsystem is the only lifecycle); updates are polled (no push), so new records appear with up to ~750 ms latency, and polling pauses while the window is hidden; the whole current or previous file (≤ 25 MiB cap) is loaded in memory and the list is a fixed-row (28 px) virtual window, not a table with column resizing or sorting; legacy/unparsable text lines have no level and are hidden under `Show` filters other than `All levels (Debug)` while remaining in the file (and visible in the file opened from OS); there is no regex search, no structured attribute filter and no per-level highlight beyond the chips; there is no level control when `LILY_LOG_LEVEL` comes from `.env` or the process environment (it overrides `config.json` and locks the select); "Open file location" is Windows-only; the theme has no toggle in the window (it follows `lily.theme` and relies on the `storage` event); the log path is fixed (`<configDir>/lily.log`); the recording-level status (`Saving…`/`Saved`/error) is rendered both beside the select and in the footer (two status nodes; a screen reader may announce it twice); the rotation divider lives inside the `role="listbox"` DOM (non-blocking conformance nit); frontend Journal modules have no unit tests yet (Vitest planned).
 - **Frontend tests are planned**: no Vitest/test files exist yet (pure logic only when added, see
   [frontend.md](../standards/frontend.md)); `npm run lint` and `npm run build` are in CI.
@@ -1103,7 +1141,7 @@ Journal log-viewer window (separate window, recording level + `Show` filter, key
 - [ADR-0005](../decisions/0005-cgo-audio-build.md) — cgo boundary, per-session VAD, provisioning, CI
 - [ADR-0006](../decisions/0006-app-tools.md), [ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md) — app tools, barge-in mechanics, playback/spool
 - [ADR-0009](../decisions/0009-profiles-and-secrets.md), [ADR-0010](../decisions/0010-decision-model-arbiter.md), [ADR-0011](../decisions/0011-streaming-tts.md), [ADR-0012](../decisions/0012-decision-context-budget.md) — engine profiles/keyring secrets, decision-model arbiter and outcome prompts, streaming TTS, decision context-window budget
-- [ADR-0014](../decisions/0014-llm-context-budget.md), [ADR-0015](../decisions/0015-audio-devices-and-mic-monitor.md), [ADR-0016](../decisions/0016-dialogue-statistics.md), [ADR-0017](../decisions/0017-journal-window-and-jsonl-log.md) — LLM chat-history context budget, audio devices + microphone monitor, dialogue statistics, Journal window and JSON Lines logging
+- [ADR-0014](../decisions/0014-llm-context-budget.md), [ADR-0015](../decisions/0015-audio-devices-and-mic-monitor.md), [ADR-0016](../decisions/0016-dialogue-statistics.md), [ADR-0017](../decisions/0017-journal-window-and-jsonl-log.md), [ADR-0018](../decisions/0018-tts-phrase-limit.md), [ADR-0020](../decisions/0020-per-message-statistics.md) — LLM chat-history context budget, audio devices + microphone monitor, dialogue statistics, Journal window and JSON Lines logging, TTS phrase length limit, per-message statistics
 - [overview.md](../architecture/overview.md) — runtime mode (desktop), MVP boundaries
 - [opencode.md](../integrations/opencode.md), [discord.md](../integrations/discord.md) — future integrations
 - [vision.md](../features/vision.md) — future vision feature

@@ -490,3 +490,72 @@ type ProfileUsage struct {
 	AudioOutMs            int64       `json:"audioOutMs"`
 	Cost                  CostSummary `json:"cost"`
 }
+
+// DialogueMessages is returned by GetDialogueMessages: metered usage grouped
+// per conversation message plus the unattributed bucket. Both slices are
+// always non-nil.
+type DialogueMessages struct {
+	Messages     []DialogueMessage  `json:"messages"`
+	Unattributed []MessageKindUsage `json:"unattributed"`
+}
+
+// DialogueMessage is one conversation message with its metered usage groups
+// and, for replies with stats, the reply statistics snapshot.
+type DialogueMessage struct {
+	MessageID string             `json:"messageId"`
+	Role      string             `json:"role"`
+	Status    string             `json:"status"`
+	CreatedAt time.Time          `json:"createdAt"`
+	Text      string             `json:"text"`
+	Reply     *MessageStats      `json:"reply,omitempty"`
+	Groups    []MessageKindUsage `json:"groups"`
+}
+
+// MessageKindUsage aggregates one (kind, profileId, model) group of a message
+// or of the unattributed bucket (tool records excluded).
+type MessageKindUsage struct {
+	Kind           string         `json:"kind"`
+	ProfileID      string         `json:"profileId"`
+	Model          string         `json:"model"`
+	Calls          int            `json:"calls"`
+	FailedCalls    int            `json:"failedCalls"`
+	CancelledCalls int            `json:"cancelledCalls"`
+	Tokens         TokenStats     `json:"tokens"`
+	TokensKnown    bool           `json:"tokensKnown"`
+	TimeMs         int64          `json:"timeMs"`
+	AudioInMs      int64          `json:"audioInMs"`
+	CharsIn        int            `json:"charsIn"`
+	AudioOutMs     int64          `json:"audioOutMs"`
+	AvgTtftMs      *float64       `json:"avgTtftMs,omitempty"`
+	Cost           CostSummary    `json:"cost"`
+	Decisions      []DecisionCall `json:"decisions,omitempty"`
+}
+
+// DecisionCall is one arbiter decision-model call inside a decision group.
+type DecisionCall struct {
+	RecordID    string          `json:"recordId"`
+	OccurredAt  time.Time       `json:"occurredAt"`
+	Outcome     string          `json:"outcome"`
+	DurationMs  int64           `json:"durationMs"`
+	Tokens      TokenStats      `json:"tokens"`
+	TokensKnown bool            `json:"tokensKnown"`
+	CostMicros  *int64          `json:"costMicros,omitempty"`
+	Detail      *DecisionDetail `json:"detail,omitempty"`
+}
+
+// DecisionDetail is the stored provider answer snapshot of one decision call;
+// ResponseJSON is the raw compact provider JSON response.
+type DecisionDetail struct {
+	QuestionKey   string             `json:"questionKey"`
+	ModelChoice   string             `json:"modelChoice,omitempty"`
+	Confidence    *float64           `json:"confidence,omitempty"`
+	Threshold     *float64           `json:"threshold,omitempty"`
+	Probabilities map[string]float64 `json:"probabilities,omitempty"`
+	Refusal       string             `json:"refusal,omitempty"`
+	ResponseID    string             `json:"responseId,omitempty"`
+	Model         string             `json:"model,omitempty"`
+	Provider      string             `json:"provider,omitempty"`
+	Effective     string             `json:"effective"`
+	Fallback      string             `json:"fallback,omitempty"`
+	ResponseJSON  string             `json:"responseJson,omitempty"`
+}

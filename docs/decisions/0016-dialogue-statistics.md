@@ -1,6 +1,6 @@
 # ADR-0016: Dialogue Statistics — Metrics, Metering Ledger, Cost Estimates, Persistence and UI
 
-Status: Accepted (2026-12-24); implemented (2026-12-24); amended 2026-12-24 (statistics panel UI revamp: shadcn Charts + `recharts` dependency, lazy-loaded panel, resizable session-only width)
+Status: Accepted (2026-12-24); implemented (2026-12-24); amended 2026-12-24 (statistics panel UI revamp: shadcn Charts + `recharts` dependency, lazy-loaded panel, resizable session-only width); amended 2026-12-26 by [ADR-0020](0020-per-message-statistics.md) (per-message statistics: `message_id` for all kinds, `usage_records.detail_json` decision response snapshot, privacy wording extended)
 Date: 2026-12-24
 Deciders: owner
 
@@ -794,7 +794,7 @@ panel section headings are real `<h2>`/`<h3>`; numbers are not `aria-live`.
 | Time zones / precision | Stored UTC ms (existing convention); durations displayed only; wall = `updatedAt − createdAt` (ms). |
 | Failed/cancelled in totals | Included: reported tokens, observed durations, quantities, priced cost where applicable. |
 | Parallel/concurrent ledger writes | SQLite pool of 1 serializes; `Append` is one tx per batch; voice writers are off-loop goroutines with detached 2 s ctx; failures warn-log only. |
-| Privacy | Records contain numbers, tool names, profile ids and model names only — no message text, no audio; local DB only. |
+| Privacy | Records contain numbers, tool names, profile ids and model names only — no message text, no audio; local DB only. **Amended 2026-12-26 by [ADR-0020](0020-per-message-statistics.md):** decision records may also carry `detail_json` — the raw decision-model provider response body (bounded by the 64 KiB response cap) with the parsed answer and applied decision/fallback; still no prompt, state, message text or audio. |
 
 ### Implementation notes (2026-12-24)
 
@@ -940,6 +940,15 @@ constraint **for the dialogue-statistics UI only** (still no tokenizer, no price
   1200×800 light/dark for widths 320–552 px, and at 800×800 and 600×800 for the narrow
   normal/shrink/overlay modes (overlay below the header, header toggle reachable, chat body
   inert, no overflow); bundle figures above.
+
+### Amendment (2026-12-26, ADR-0020): per-message statistics and decision response snapshot
+
+See [ADR-0020](0020-per-message-statistics.md). Owner-approved follow-up to this ADR:
+
+- **`message_id` for every kind.** `usage_records.message_id` is now filled for `tts` (assistant reply), `stt` (user message, via deferred attribution bound on `DialogueStarted.UserMessageIDs`) and `decision` (interrupted assistant reply) in addition to `llm`/`tool`; records without a known message id appear under an explicit **Unattributed** bucket. `usage/domain.MessageUsages`/`MessageUsagesForConversation` and `ui.UsageService.GetDialogueMessages(conversationID)` provide the per-message report (same math as `Summarize`, tool records excluded).
+- **Decision answer snapshot.** `usage_records` gains a nullable `detail_json` column (migration `00004_voice_message_attribution.sql`, `STRICT`, no new index) carrying the full raw decision-model response JSON (≤ 64 KiB, no prompt/state/message text), the parsed answer fields, the applied decision (`effective`) and the fallback reason (`fallback`); `voice/ports.DecisionResult.Answer`/`ArbiterResult.Answer` propagate it from the decisions adapter through the arbiter. This supersedes the "no raw provider payloads" non-goal **for the decision-model response body only**.
+- **Panel.** `StatsPanel` gains a **Messages** block (`StatsMessagesBlock.tsx`) in both the Overall view and profile views: collapsed accordions per message (id left, local date-time right, message text + per-kind statistics), full pretty-printed decision response JSON + muted interrupted assistant text for decision calls, and the Unattributed section. No new dependency; the block stays in the lazy `StatsPanel` chunk.
+- **Privacy.** The statistics privacy bullet above is extended: decision records may store the raw provider response body locally; message text is read from `messages` through the API, never stored in stats tables.
 
 ### Non-goals (now P2 / deferred)
 

@@ -87,3 +87,25 @@ func (s *Service) MessageCosts(ctx context.Context, conversationID string) (map[
 	}
 	return domain.MessageCosts(records), nil
 }
+
+// MessageUsagesForConversation returns the per-message report with records
+// whose message id is not among knownMessageIDs folded into Unattributed.
+func (s *Service) MessageUsagesForConversation(
+	ctx context.Context,
+	conversationID string,
+	knownMessageIDs []string,
+) (domain.MessageUsageReport, error) {
+	records, err := s.messageUsageRecords(ctx, conversationID)
+	if err != nil {
+		return domain.MessageUsageReport{}, err
+	}
+	return domain.MessageUsagesForConversation(records, knownMessageIDs), nil
+}
+
+func (s *Service) messageUsageRecords(ctx context.Context, conversationID string) ([]domain.Record, error) {
+	records, err := s.repo.ListByConversation(ctx, conversationID)
+	if err != nil {
+		return nil, fmt.Errorf("usage: message usages %s: %w", conversationID, err)
+	}
+	return records, nil
+}

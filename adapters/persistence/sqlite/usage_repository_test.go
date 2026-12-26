@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -149,6 +150,139 @@ func TestUsageRepositoryAppendAndListOrder(t *testing.T) {
 	require.NoError(t, repo.Append(ctx, nil))
 }
 
+func TestUsageRepositoryDecisionDetailRoundTrip(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := newTestDB(t)
+	seedConversation(t, db, "conv_1")
+	repo := NewUsageRepository(db)
+
+	confidence := 0.82
+	threshold := 0.5
+	rawResponse := `{"id": "rai-dec-1",
+		"model": "typesafe/jev-1.16",
+		"provider": "TypeSafe",
+		"answers": {"interruption_decision": {"type": "choice", "choice": "retort", "confidence": 0.82}},
+		"usage": {"input_tokens": 633, "output_tokens": 73}}`
+	detail := &usagedomain.DecisionDetail{
+		QuestionKey:   "interruption_decision",
+		ModelChoice:   "retort",
+		Confidence:    &confidence,
+		Threshold:     &threshold,
+		Probabilities: map[string]float64{"yield": 0.18, "retort": 0.82},
+		ResponseID:    "rai-dec-1",
+		Model:         "typesafe/jev-1.16",
+		Provider:      "TypeSafe",
+		Effective:     "retort",
+		Fallback:      "",
+		Response:      json.RawMessage(rawResponse),
+	}
+	stt := mustUsageRecord(t, usagedomain.Record{
+		ID: "use_1", ConversationID: "conv_1", MessageID: "msg_user_1", SessionID: "vs_1",
+		Kind: usagedomain.KindSTT, ProfileID: "stt-1", Model: "whisper",
+		Outcome: usagedomain.OutcomeOK, OccurredAt: testBaseTime,
+		DurationMs: 300, AudioInMs: 60_000,
+	})
+	tts := mustUsageRecord(t, usagedomain.Record{
+		ID: "use_2", ConversationID: "conv_1", MessageID: "msg_reply_1", SessionID: "vs_1",
+		Kind: usagedomain.KindTTS, ProfileID: "tts-1", Model: "voice",
+		Outcome: usagedomain.OutcomeOK, OccurredAt: testBaseTime,
+		TTFTMs: int64Ptr(120), CharsIn: 100, AudioOutMs: 500,
+	})
+	decision := mustUsageRecord(t, usagedomain.Record{
+		ID: "use_3", ConversationID: "conv_1", MessageID: "msg_reply_1", SessionID: "vs_1",
+		Kind: usagedomain.KindDecision, ProfileID: "dec-1", Model: "jev",
+		Outcome: usagedomain.OutcomeOK, OccurredAt: testBaseTime,
+		DurationMs: 700, TokensKnown: true,
+		Tokens:  usagedomain.TokenUsage{PromptTokens: 633, CompletionTokens: 73, TotalTokens: 706},
+		Pricing: &usagedomain.Pricing{InputPerMTok: floatPtr(1), OutputPerMTok: floatPtr(5)},
+		Detail:  detail,
+	})
+	require.NoError(t, repo.Append(ctx, []usagedomain.Record{stt, tts, decision}))
+
+	got, err := repo.ListByConversation(ctx, "conv_1")
+	require.NoError(t, err)
+	require.Len(t, got, 3)
+	require.Equal(t, stt, got[0])
+	require.Equal(t, tts, got[1])
+	require.Nil(t, got[0].Detail)
+	require.Nil(t, got[1].Detail)
+
+	read := got[2]
+	require.NotNil(t, read.Detail)
+	expectedDetail := *detail
+	expectedDetail.Response = read.Detail.Response
+	expectedDecision := decision
+	expectedDecision.Detail = &expectedDetail
+	require.Equal(t, expectedDecision, read)
+	require.JSONEq(t, rawResponse, string(read.Detail.Response))
+	require.NotNil(t, read.Detail.Confidence)
+	require.Equal(t, 0.82, *read.Detail.Confidence)
+	require.NotNil(t, read.Detail.Threshold)
+	require.Equal(t, 0.5, *read.Detail.Threshold)
+	require.Equal(t, map[string]float64{"yield": 0.18, "retort": 0.82}, read.Detail.Probabilities)
+}
+
+func TestUsageRepositoryOutOfRangeDecisionDetailPersists(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := newTestDB(t)
+	seedConversation(t, db, "conv_1")
+	repo := NewUsageRepository(db)
+
+	confidence := 1.2
+	threshold := -0.1
+	record := mustUsageRecord(t, usagedomain.Record{
+		ID: "use_1", ConversationID: "conv_1", MessageID: "msg_1", SessionID: "vs_1",
+		Kind: usagedomain.KindDecision, ProfileID: "dec-1", Model: "jev",
+		Outcome: usagedomain.OutcomeFailed, OccurredAt: testBaseTime, DurationMs: 10,
+		Detail: &usagedomain.DecisionDetail{
+			QuestionKey:   "interruption_decision",
+			ModelChoice:   "yield",
+			Confidence:    &confidence,
+			Threshold:     &threshold,
+			Probabilities: map[string]float64{"yield": 1.5, "continue": -0.1},
+			Effective:     "yield",
+			Fallback:      "invalid_response",
+			Response:      json.RawMessage(`{"id":"bad"}`),
+		},
+	})
+	require.NoError(t, repo.Append(ctx, []usagedomain.Record{record}))
+
+	got, err := repo.ListByConversation(ctx, "conv_1")
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.NotNil(t, got[0].Detail)
+	require.Equal(t, 1.2, *got[0].Detail.Confidence)
+	require.Equal(t, -0.1, *got[0].Detail.Threshold)
+	require.Equal(t, map[string]float64{"yield": 1.5, "continue": -0.1}, got[0].Detail.Probabilities)
+	require.Equal(t, "invalid_response", got[0].Detail.Fallback)
+}
+
+func TestUsageRepositoryLegacyNullDetailAndUnknownFields(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := newTestDB(t)
+	seedConversation(t, db, "conv_1")
+	execSQL(t, db, `INSERT INTO usage_records (
+		id, conversation_id, message_id, kind, outcome, occurred_at, duration_ms, tokens_known, detail_json
+	) VALUES ('use_legacy', 'conv_1', 'msg_1', 'decision', 'ok', 1000, 10, 0, NULL)`)
+	execSQL(t, db, `INSERT INTO usage_records (
+		id, conversation_id, message_id, kind, outcome, occurred_at, duration_ms, tokens_known, detail_json
+	) VALUES ('use_future', 'conv_1', 'msg_1', 'decision', 'ok', 2000, 10, 0,
+	          '{"effective":"yield","fallback":"cancelled","futureField":123}')`)
+
+	got, err := NewUsageRepository(db).ListByConversation(ctx, "conv_1")
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	require.Equal(t, "use_legacy", got[0].ID)
+	require.Nil(t, got[0].Detail)
+	require.Equal(t, "use_future", got[1].ID)
+	require.NotNil(t, got[1].Detail)
+	require.Equal(t, "yield", got[1].Detail.Effective)
+	require.Equal(t, "cancelled", got[1].Detail.Fallback)
+}
+
 func TestUsageRepositoryAppendRollsBackOnFailure(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -230,6 +364,30 @@ func TestUsageRepositoryCorruptData(t *testing.T) {
 		{
 			name:    "malformed pricing json",
 			corrupt: `UPDATE usage_records SET pricing_json = '{' WHERE id = 'use_1'`,
+		},
+		{
+			name:    "malformed detail json",
+			corrupt: `UPDATE usage_records SET kind = 'decision', detail_json = '{' WHERE id = 'use_1'`,
+		},
+		{
+			name:    "detail unknown effective",
+			corrupt: `UPDATE usage_records SET kind = 'decision', detail_json = '{"effective":"dance"}' WHERE id = 'use_1'`,
+		},
+		{
+			name:    "detail unknown fallback",
+			corrupt: `UPDATE usage_records SET kind = 'decision', detail_json = '{"effective":"yield","fallback":"bogus"}' WHERE id = 'use_1'`,
+		},
+		{
+			name:    "detail on non-decision record",
+			corrupt: `UPDATE usage_records SET detail_json = '{"effective":"yield"}' WHERE id = 'use_1'`,
+		},
+		{
+			name:    "detail wrong field type",
+			corrupt: `UPDATE usage_records SET kind = 'decision', detail_json = '{"effective":"yield","confidence":"high"}' WHERE id = 'use_1'`,
+		},
+		{
+			name:    "detail not an object",
+			corrupt: `UPDATE usage_records SET kind = 'decision', detail_json = '[]' WHERE id = 'use_1'`,
 		},
 		{
 			name:    "negative cost",

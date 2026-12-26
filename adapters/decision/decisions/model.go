@@ -40,9 +40,12 @@ type requestDTO struct {
 }
 
 type responseDTO struct {
-	Answers map[string]answerDTO `json:"answers"`
-	Refusal string               `json:"refusal"`
-	Usage   json.RawMessage      `json:"usage"`
+	ID       string               `json:"id"`
+	Model    string               `json:"model"`
+	Provider string               `json:"provider"`
+	Answers  map[string]answerDTO `json:"answers"`
+	Refusal  string               `json:"refusal"`
+	Usage    json.RawMessage      `json:"usage"`
 }
 
 type answerDTO struct {
@@ -248,12 +251,36 @@ func (m *DecisionModel) parseResponse(raw []byte, question ports.DecisionQuestio
 		return ports.DecisionResult{}, fmt.Errorf("%w: decisions: parse response: %w", ports.ErrInvalidDecisionResponse, err)
 	}
 	usage := parseDecisionUsage(dto.Usage)
-	partial := ports.DecisionResult{Usage: usage}
+	threshold := m.threshold
+	answer, hasAnswer := dto.Answers[question.Key]
+	answerSnapshot := &ports.DecisionAnswerSnapshot{
+		QuestionKey: question.Key,
+		Threshold:   &threshold,
+		Refusal:     dto.Refusal,
+		ResponseID:  dto.ID,
+		Model:       dto.Model,
+		Provider:    dto.Provider,
+		RawResponse: bytes.Clone(raw),
+	}
+	if hasAnswer {
+		answerSnapshot.Choice = answer.Choice
+		if answer.Confidence != nil {
+			confidence := *answer.Confidence
+			answerSnapshot.Confidence = &confidence
+		}
+		if answer.Probabilities != nil {
+			probabilities := make(map[string]float64, len(answer.Probabilities))
+			for key, probability := range answer.Probabilities {
+				probabilities[key] = probability
+			}
+			answerSnapshot.Probabilities = probabilities
+		}
+	}
+	partial := ports.DecisionResult{Usage: usage, Answer: answerSnapshot}
 	if strings.TrimSpace(dto.Refusal) != "" {
 		return partial, fmt.Errorf("%w: decisions: request refused", ports.ErrDecisionRefused)
 	}
-	answer, ok := dto.Answers[question.Key]
-	if !ok {
+	if !hasAnswer {
 		return partial, fmt.Errorf(
 			"%w: decisions: no answer for question %q",
 			ports.ErrInvalidDecisionResponse,
@@ -288,6 +315,7 @@ func (m *DecisionModel) parseResponse(raw []byte, question ports.DecisionQuestio
 		Confidence:    *answer.Confidence,
 		Probabilities: answer.Probabilities,
 		Usage:         usage,
+		Answer:        answerSnapshot,
 	}
 	if *answer.Confidence < m.threshold {
 		return result, fmt.Errorf(

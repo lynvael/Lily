@@ -22,6 +22,7 @@ type captureAttempt struct {
 	conversationID string
 	arbiterConfig  ports.ArbiterConfig
 	hasArbiter     bool
+	sttUsage       *sttUsageHold
 	ctx            context.Context
 	cancel         context.CancelFunc
 	audioDuration  time.Duration
@@ -52,7 +53,7 @@ type turnState struct {
 	cancelRequested bool
 	abandoned       bool
 	ignoreEvents    bool
-	afterSettle     func()
+	deferredSend    *deferredSend
 
 	terminalKind     ports.DialogueEventKind
 	terminalReceived bool
@@ -70,6 +71,7 @@ type turnState struct {
 	playbackFinished bool
 	speakingStarted  bool
 
+	heldUsage       []pendingUtterance
 	deferredPhrases []string
 	deferredAck     chan struct{}
 }
@@ -92,6 +94,7 @@ type playbackRun struct {
 	phraseCh    chan string
 	inputClosed bool
 	stream      ports.PlaybackStream
+	messageID   string
 }
 
 func replyFailureText(failure *turnFailure) string {
@@ -218,7 +221,7 @@ func (s *Service) startSTT(seg domain.SpeechSegment, interrupting bool, arbiterC
 		if result.err != nil && !errors.Is(result.err, domain.ErrEmptyTranscript) {
 			sttOutcome = ports.UsageOutcomeFailed
 		}
-		s.recordSpeechUsage(ports.SpeechUsageEntry{
+		entry := ports.SpeechUsageEntry{
 			Kind:           ports.UsageKindSTT,
 			ConversationID: attempt.conversationID,
 			SessionID:      sessionID,
@@ -226,9 +229,15 @@ func (s *Service) startSTT(seg domain.SpeechSegment, interrupting bool, arbiterC
 			Outcome:        sttOutcome,
 			Duration:       attempt.elapsed,
 			AudioIn:        attempt.audioDuration,
-		})
-		if !s.post(s.ctx, func() { s.completeSTT(attempt, result) }) {
+		}
+		if result.err != nil {
+			s.recordSpeechUsage(entry)
+			_ = s.post(s.ctx, func() { s.completeSTT(attempt, result, nil) })
 			return
+		}
+		hold := newSTTUsageHold(entry)
+		if !s.post(s.ctx, func() { s.completeSTT(attempt, result, hold) }) {
+			hold.release(s, "")
 		}
 	}()
 }
@@ -273,12 +282,14 @@ func (s *Service) transcribe(ctx context.Context, seg domain.SpeechSegment) sttR
 	return sttResult{transcript: transcript, profileID: profileID}
 }
 
-func (s *Service) completeSTT(attempt *captureAttempt, result sttResult) {
+func (s *Service) completeSTT(attempt *captureAttempt, result sttResult, usage *sttUsageHold) {
 	if s.stopping || s.attempt != attempt {
+		usage.release(s, "")
 		return
 	}
 	s.attempt = nil
 	if result.err != nil {
+		usage.release(s, "")
 		if s.session.State() != domain.VoiceTranscribing {
 			return
 		}
@@ -320,41 +331,52 @@ func (s *Service) completeSTT(attempt *captureAttempt, result sttResult) {
 		return
 	}
 	if s.session.State() != domain.VoiceTranscribing {
+		usage.release(s, "")
 		return
 	}
 	if err := s.session.TranscriptReady(result.transcript, attempt.hasArbiter, s.clock()); err != nil {
 		s.logger.Warn("voice: transcript ready", "error", err)
+		usage.release(s, "")
 		return
 	}
 	s.discardDomainEvents()
 	s.emitState("")
+	text := result.transcript.Text
 	switch s.session.State() {
 	case domain.VoiceThinking:
 		if attempt.interrupting {
-			s.emitInterruption(domain.InterruptionYield, result.transcript.Text)
-			s.flushPendingAndSend([]string{result.transcript.Text}, "")
+			s.emitInterruption(domain.InterruptionYield, text)
+			s.flushPendingAndSend([]pendingUtterance{{text: text, usage: usage}}, "")
 		} else {
-			s.sendVoiceTurn([]string{result.transcript.Text}, "")
+			s.sendVoiceTurn([]pendingUtterance{{text: text, usage: usage}}, "")
 		}
 	case domain.VoiceArbitrating:
-		attempt.transcript = result.transcript.Text
+		attempt.transcript = text
+		attempt.sttUsage = usage
 		s.startArbiter(attempt)
 	default:
 		s.logger.Warn("voice: unexpected state after transcript", "state", string(s.session.State()))
+		usage.release(s, "")
 	}
 }
 
-func (s *Service) sendVoiceTurn(texts []string, directive string) {
-	if s.stopping || len(texts) == 0 {
+func (s *Service) sendVoiceTurn(items []pendingUtterance, directive string) {
+	if s.stopping || len(items) == 0 {
+		s.flushPendingUsages(items)
 		return
+	}
+	texts := make([]string, len(items))
+	for i, item := range items {
+		texts[i] = item.text
 	}
 	convID := s.conversationID
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		stream, err := s.deps.Conversations.SendMessages(s.ctx, convID, texts, directive)
-		if !s.post(s.ctx, func() { s.completeSend(convID, texts, stream, err) }) {
+		if !s.post(s.ctx, func() { s.completeSend(convID, items, stream, err) }) {
 			drainReplyStream(stream)
+			s.flushPendingUsages(items)
 		}
 	}()
 }
@@ -380,31 +402,36 @@ func (s *Service) sentenceSplitterConfig() SentenceSplitterConfig {
 	}
 }
 
-func (s *Service) completeSend(convID string, texts []string, stream ports.DialogueStream, sendErr error) {
+func (s *Service) completeSend(convID string, items []pendingUtterance, stream ports.DialogueStream, sendErr error) {
 	if s.stopping {
 		drainReplyStream(stream)
+		s.flushPendingUsages(items)
 		return
 	}
 	if sendErr != nil {
 		s.logger.Warn("voice: send message failed", "error", sendErr)
 		drainReplyStream(stream)
+		s.flushPendingUsages(items)
 		s.failSendTurn()
 		return
 	}
 	if stream == nil {
 		s.logger.Warn("voice: send message returned nil stream")
+		s.flushPendingUsages(items)
 		s.failSendTurn()
 		return
 	}
 	if s.turn != nil {
 		s.logger.Warn("voice: send completed while another turn is active")
 		drainReplyStream(stream)
+		s.flushPendingUsages(items)
 		return
 	}
 	splitter, err := NewSentenceSplitter(s.sentenceSplitterConfig())
 	if err != nil {
 		s.logger.Warn("voice: sentence splitter", "error", err)
 		drainReplyStream(stream)
+		s.flushPendingUsages(items)
 		return
 	}
 	genCtx, genCancel := context.WithCancel(s.ctx)
@@ -414,10 +441,11 @@ func (s *Service) completeSend(convID string, texts []string, stream ports.Dialo
 		genCancel:      genCancel,
 		stream:         stream,
 		splitter:       splitter,
+		heldUsage:      items,
 	}
 	s.turn = turn
-	for _, text := range texts {
-		s.emitTranscript(convID, text)
+	for _, item := range items {
+		s.emitTranscript(convID, item.text)
 	}
 	s.wg.Add(1)
 	go s.runReplyReader(turn)
@@ -473,10 +501,12 @@ func (s *Service) handleReplyEvent(turn *turnState, ev ports.DialogueEvent, ack 
 		return
 	}
 	if turn.cancelRequested || turn.abandoned || turn.ignoreEvents || turn.failure != nil || turn.replyFailed {
+		s.flushTurnUsage(turn)
 		closeAck()
 		return
 	}
 	if s.turn != turn || turn.terminalReceived {
+		s.flushTurnUsage(turn)
 		closeAck()
 		return
 	}
@@ -485,6 +515,7 @@ func (s *Service) handleReplyEvent(turn *turnState, ev ports.DialogueEvent, ack 
 		if ev.MessageID != "" {
 			turn.messageID = ev.MessageID
 		}
+		s.bindTurnUsage(turn, ev.UserMessageIDs)
 		closeAck()
 	case ports.DialogueConversationCreated:
 		if ev.ConversationID != "" {
@@ -699,9 +730,10 @@ func (s *Service) ensurePlayback(turn *turnState) (ensurePlaybackResult, error) 
 func (s *Service) startPlaybackWorker(turn *turnState, singlePhrase bool) *playbackRun {
 	ctx, cancel := context.WithCancel(s.ctx)
 	pb := &playbackRun{
-		ctx:      ctx,
-		cancel:   cancel,
-		phraseCh: make(chan string, s.cfg.phraseQueueCapacity),
+		ctx:       ctx,
+		cancel:    cancel,
+		phraseCh:  make(chan string, s.cfg.phraseQueueCapacity),
+		messageID: turn.messageID,
 	}
 	turn.playback = pb
 	turn.playbackFinished = false
@@ -769,6 +801,7 @@ func (s *Service) runPlaybackWorker(turn *turnState, pb *playbackRun) {
 				s.recordSpeechUsage(ports.SpeechUsageEntry{
 					Kind:           ports.UsageKindTTS,
 					ConversationID: turn.conversationID,
+					MessageID:      pb.messageID,
 					SessionID:      sessionID,
 					ProfileID:      profileID,
 					Outcome:        speechOutcome(pb.ctx, err),
@@ -811,6 +844,7 @@ func (s *Service) runPlaybackWorker(turn *turnState, pb *playbackRun) {
 			s.recordSpeechUsage(ports.SpeechUsageEntry{
 				Kind:           ports.UsageKindTTS,
 				ConversationID: turn.conversationID,
+				MessageID:      pb.messageID,
 				SessionID:      sessionID,
 				ProfileID:      profileID,
 				Outcome:        speechOutcome(pb.ctx, err),
@@ -824,6 +858,7 @@ func (s *Service) runPlaybackWorker(turn *turnState, pb *playbackRun) {
 		s.recordSpeechUsage(ports.SpeechUsageEntry{
 			Kind:           ports.UsageKindTTS,
 			ConversationID: turn.conversationID,
+			MessageID:      pb.messageID,
 			SessionID:      sessionID,
 			ProfileID:      profileID,
 			Outcome:        ports.UsageOutcomeOK,
@@ -901,6 +936,7 @@ func (s *Service) playStreamingPhrase(
 		s.recordSpeechUsage(ports.SpeechUsageEntry{
 			Kind:           ports.UsageKindTTS,
 			ConversationID: turn.conversationID,
+			MessageID:      pb.messageID,
 			SessionID:      sessionID,
 			ProfileID:      profileID,
 			Outcome:        speechOutcome(ctx, errOut),
@@ -1243,6 +1279,7 @@ func (s *Service) failTurn(turn *turnState, fail turnFailure) {
 		if fail.kind == turnFailureReply {
 			turn.replyFailed = true
 			turn.ignoreEvents = true
+			s.flushTurnUsage(turn)
 			if turn.genCancel != nil {
 				turn.genCancel()
 			}
@@ -1263,6 +1300,7 @@ func (s *Service) applyTurnFailure(turn *turnState, failure turnFailure) {
 	turn.failureApplied = true
 	turn.abandoned = true
 	turn.ignoreEvents = true
+	s.flushTurnUsage(turn)
 	if s.turn == turn {
 		s.turn = nil
 	}
@@ -1305,6 +1343,7 @@ func (s *Service) cancelAbandonedTurn(turn *turnState) {
 	}
 	turn.abandoned = true
 	turn.ignoreEvents = true
+	s.flushTurnUsage(turn)
 	s.closeDeferredAck(turn)
 	s.cancelPlayback(turn)
 	if turn.genCancel != nil {
@@ -1339,15 +1378,20 @@ func (s *Service) handleReplySettled(turn *turnState, err error) {
 		return
 	}
 	turn.streamSettled = true
+	s.flushTurnUsage(turn)
 	if turn.cancelRequested {
 		s.closeDeferredAck(turn)
 		if s.turn == turn {
 			s.turn = nil
 		}
-		after := turn.afterSettle
-		turn.afterSettle = nil
-		if after != nil && !s.stopping {
-			after()
+		plan := turn.deferredSend
+		turn.deferredSend = nil
+		if plan != nil {
+			if s.stopping {
+				s.abortPendingSends()
+			} else {
+				s.runDeferredSend(plan)
+			}
 		}
 		return
 	}
@@ -1383,17 +1427,16 @@ func (s *Service) handleReplySettled(turn *turnState, err error) {
 	}
 }
 
-func (s *Service) cancelCurrentTurn(after func()) {
+func (s *Service) cancelCurrentTurn(plan *deferredSend) {
 	turn := s.turn
 	if turn == nil {
-		if after != nil && !s.stopping {
-			after()
-		}
+		plan.run(s)
 		return
 	}
 	s.turn = nil
 	turn.cancelRequested = true
 	turn.ignoreEvents = true
+	s.flushTurnUsage(turn)
 	s.closeDeferredAck(turn)
 	s.cancelPlayback(turn)
 	if turn.genCancel != nil {
@@ -1404,23 +1447,22 @@ func (s *Service) cancelCurrentTurn(after func()) {
 		_ = turn.stream.Close()
 	}
 	if turn.stream == nil || turn.streamSettled {
-		if after != nil && !s.stopping {
-			after()
-		}
+		plan.run(s)
 		return
 	}
-	turn.afterSettle = after
+	turn.deferredSend = plan
+	s.trackPendingSend(plan)
 }
 
-func (s *Service) flushPendingAndSend(extraTexts []string, directive string) {
-	texts := make([]string, 0, len(s.pending)+len(extraTexts))
-	texts = append(texts, s.pending...)
-	texts = append(texts, extraTexts...)
+func (s *Service) flushPendingAndSend(extra []pendingUtterance, directive string) {
+	items := make([]pendingUtterance, 0, len(s.pending)+len(extra))
+	items = append(items, s.pending...)
+	items = append(items, extra...)
 	s.pending = nil
-	if len(texts) == 0 {
+	if len(items) == 0 {
 		return
 	}
-	s.cancelCurrentTurn(func() { s.sendVoiceTurn(texts, directive) })
+	s.cancelCurrentTurn(&deferredSend{items: items, directive: directive})
 }
 
 func (s *Service) maybeStartPending() {
@@ -1430,7 +1472,7 @@ func (s *Service) maybeStartPending() {
 	if s.turn != nil {
 		return
 	}
-	texts := append([]string(nil), s.pending...)
+	items := append([]pendingUtterance(nil), s.pending...)
 	if err := s.session.StartPendingTurn(s.clock()); err != nil {
 		s.logger.Warn("voice: start pending turn", "error", err)
 		return
@@ -1438,15 +1480,16 @@ func (s *Service) maybeStartPending() {
 	s.pending = nil
 	s.discardDomainEvents()
 	s.emitState("")
-	s.sendVoiceTurn(texts, "")
+	s.sendVoiceTurn(items, "")
 }
 
-func (s *Service) queuePending(text string) {
+func (s *Service) queuePending(item pendingUtterance) {
 	if len(s.pending) >= maxPendingUtterances {
 		s.logger.Warn("voice: pending utterance queue full, dropping phrase")
+		item.usage.release(s, "")
 		return
 	}
-	s.pending = append(s.pending, text)
+	s.pending = append(s.pending, item)
 }
 
 func (s *Service) cancelTurn() {

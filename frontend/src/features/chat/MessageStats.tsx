@@ -15,20 +15,25 @@ import {
   modelStepCount,
 } from "./statsFormat";
 
+type DetailHeadingLevel = "h3" | "h4" | "h5" | "h6";
+
 function Section({
   title,
   children,
   footer,
+  headingLevel = "h3",
 }: {
   title: string;
   children: ReactNode;
   footer?: ReactNode;
+  headingLevel?: DetailHeadingLevel;
 }) {
+  const Heading = headingLevel;
   return (
     <section className="flex flex-col gap-1">
-      <h3 className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+      <Heading className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
         {title}
-      </h3>
+      </Heading>
       <dl className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-4 gap-y-0.5">
         {children}
       </dl>
@@ -60,11 +65,17 @@ function toolValue(tool: { count: number; failed: number; totalMs: number }): st
   return `${calls} · ${formatDurationMs(tool.totalMs)}${failed}`;
 }
 
-export function MessageStats({ stats }: { stats: MessageStatsData }) {
-  const [expanded, setExpanded] = useState(false);
-  const detailId = useId();
-  const summary = formatMessageMeta(stats);
-
+export function MessageStatsDetail({
+  stats,
+  className,
+  sectionHeadingLevel = "h3",
+  framed = true,
+}: {
+  stats: MessageStatsData;
+  className?: string;
+  sectionHeadingLevel?: DetailHeadingLevel;
+  framed?: boolean;
+}) {
   const tokens = stats.tokens;
   const tokensKnown = tokens != null;
   const cachedShown = tokens != null && tokens.cachedPrompt > 0;
@@ -97,6 +108,128 @@ export function MessageStats({ stats }: { stats: MessageStatsData }) {
   const breakdownText = stats.costBreakdown ? formatCostBreakdown(stats.costBreakdown) : "";
 
   return (
+    <div
+      className={cn(
+        "w-full text-xs",
+        framed && "rounded-lg border bg-background/60 p-2.5",
+        className,
+      )}
+    >
+      <div className="flex flex-col gap-2.5">
+        <Section
+          title="Tokens"
+          headingLevel={sectionHeadingLevel}
+          footer={
+            !tokensKnown ? (
+              <p className="text-muted-foreground">
+                Token usage not reported by the provider.
+              </p>
+            ) : undefined
+          }
+        >
+          <Row label="Input" value={inputValue} />
+          {cachedShown && <Row label="of which cached" value={cachedValue} indent />}
+          {cacheWriteShown && (
+            <Row label="Cache write" value={cacheWriteValue} indent />
+          )}
+          <Row label="Output" value={outputValue} />
+          {reasoningShown && (
+            <Row label="of which reasoning" value={reasoningValue} indent />
+          )}
+          <Row label="Total" value={totalValue} />
+        </Section>
+
+        <Section
+          title="Cost"
+          headingLevel={sectionHeadingLevel}
+          footer={
+            breakdownText !== "" ? (
+              <p className="text-muted-foreground">{breakdownText}</p>
+            ) : undefined
+          }
+        >
+          <Row
+            label="Estimated cost (USD)"
+            value={stats.costMicros != null ? formatCost(stats.costMicros) : "Not priced"}
+          />
+        </Section>
+
+        <Section title="Speed" headingLevel={sectionHeadingLevel}>
+          <Row label="Time to first token" value={formatDurationMs(stats.ttftMs)} />
+          <Row label="Decode speed" value={formatSpeed(stats.decodeTokensPerSecond)} />
+          <Row
+            label="Decode time"
+            value={decodeTimeKnown ? formatDurationMs(stats.decodeMs) : "—"}
+          />
+          <Row label="Model calls" value={String(modelSteps)} />
+        </Section>
+
+        <Section title="Time" headingLevel={sectionHeadingLevel}>
+          <Row label="Model" value={formatDurationMs(stats.modelMs)} />
+          <Row label="Tools" value={formatDurationMs(stats.toolMs)} />
+          <Row label="Other" value={formatDurationMs(otherMs)} />
+          <Row label="Total (wall)" value={formatDurationMs(stats.wallMs)} />
+        </Section>
+
+        {stats.toolCalls.length > 0 && (
+          <Section title="Tools" headingLevel={sectionHeadingLevel}>
+            {stats.toolCalls.map((tool, index) => (
+              <Row
+                key={`${tool.name}-${index}`}
+                label={tool.name || "tool"}
+                value={toolValue(tool)}
+              />
+            ))}
+          </Section>
+        )}
+
+        <Section
+          title="Context"
+          headingLevel={sectionHeadingLevel}
+          footer={
+            contextWindow > 0 && contextPercent != null && ratio != null ? (
+              <div
+                className="mt-0.5 h-1 w-full overflow-hidden rounded-full bg-muted"
+                aria-hidden
+              >
+                <div
+                  className="h-full rounded-full bg-muted-foreground/50"
+                  style={{ width: `${Math.round(contextPercent * 100)}%` }}
+                />
+              </div>
+            ) : undefined
+          }
+        >
+          {contextWindow > 0 ? (
+            contextKnown && ratio != null ? (
+              <Row
+                label="Occupancy"
+                value={`${formatTokens(stats.contextTokens)} / ${formatTokens(contextWindow)} tokens (${formatPercent(ratio)})`}
+              />
+            ) : (
+              <Row label="Occupancy" value="—" />
+            )
+          ) : (
+            <Row label="Occupancy" value="Window not set" />
+          )}
+        </Section>
+
+        {attribution !== "" && (
+          <Section title="Model" headingLevel={sectionHeadingLevel}>
+            <Row label="Model" value={attribution} />
+          </Section>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function MessageStats({ stats }: { stats: MessageStatsData }) {
+  const [expanded, setExpanded] = useState(false);
+  const detailId = useId();
+  const summary = formatMessageMeta(stats);
+
+  return (
     <div className="flex w-full max-w-md flex-col items-start px-1">
       <button
         type="button"
@@ -119,112 +252,8 @@ export function MessageStats({ stats }: { stats: MessageStatsData }) {
       </button>
 
       {expanded && (
-        <div
-          id={detailId}
-          className="mt-1 w-full rounded-lg border bg-background/60 p-2.5 text-xs"
-        >
-          <div className="flex flex-col gap-2.5">
-            <Section
-              title="Tokens"
-              footer={
-                !tokensKnown ? (
-                  <p className="text-muted-foreground">
-                    Token usage not reported by the provider.
-                  </p>
-                ) : undefined
-              }
-            >
-              <Row label="Input" value={inputValue} />
-              {cachedShown && <Row label="of which cached" value={cachedValue} indent />}
-              {cacheWriteShown && (
-                <Row label="Cache write" value={cacheWriteValue} indent />
-              )}
-              <Row label="Output" value={outputValue} />
-              {reasoningShown && (
-                <Row label="of which reasoning" value={reasoningValue} indent />
-              )}
-              <Row label="Total" value={totalValue} />
-            </Section>
-
-            <Section
-              title="Cost"
-              footer={
-                breakdownText !== "" ? (
-                  <p className="text-muted-foreground">{breakdownText}</p>
-                ) : undefined
-              }
-            >
-              <Row
-                label="Estimated cost (USD)"
-                value={stats.costMicros != null ? formatCost(stats.costMicros) : "Not priced"}
-              />
-            </Section>
-
-            <Section title="Speed">
-              <Row label="Time to first token" value={formatDurationMs(stats.ttftMs)} />
-              <Row label="Decode speed" value={formatSpeed(stats.decodeTokensPerSecond)} />
-              <Row
-                label="Decode time"
-                value={decodeTimeKnown ? formatDurationMs(stats.decodeMs) : "—"}
-              />
-              <Row label="Model calls" value={String(modelSteps)} />
-            </Section>
-
-            <Section title="Time">
-              <Row label="Model" value={formatDurationMs(stats.modelMs)} />
-              <Row label="Tools" value={formatDurationMs(stats.toolMs)} />
-              <Row label="Other" value={formatDurationMs(otherMs)} />
-              <Row label="Total (wall)" value={formatDurationMs(stats.wallMs)} />
-            </Section>
-
-            {stats.toolCalls.length > 0 && (
-              <Section title="Tools">
-                {stats.toolCalls.map((tool, index) => (
-                  <Row
-                    key={`${tool.name}-${index}`}
-                    label={tool.name || "tool"}
-                    value={toolValue(tool)}
-                  />
-                ))}
-              </Section>
-            )}
-
-            <Section
-              title="Context"
-              footer={
-                contextWindow > 0 && contextPercent != null && ratio != null ? (
-                  <div
-                    className="mt-0.5 h-1 w-full overflow-hidden rounded-full bg-muted"
-                    aria-hidden
-                  >
-                    <div
-                      className="h-full rounded-full bg-muted-foreground/50"
-                      style={{ width: `${Math.round(contextPercent * 100)}%` }}
-                    />
-                  </div>
-                ) : undefined
-              }
-            >
-              {contextWindow > 0 ? (
-                contextKnown && ratio != null ? (
-                  <Row
-                    label="Occupancy"
-                    value={`${formatTokens(stats.contextTokens)} / ${formatTokens(contextWindow)} tokens (${formatPercent(ratio)})`}
-                  />
-                ) : (
-                  <Row label="Occupancy" value="—" />
-                )
-              ) : (
-                <Row label="Occupancy" value="Window not set" />
-              )}
-            </Section>
-
-            {attribution !== "" && (
-              <Section title="Model">
-                <Row label="Model" value={attribution} />
-              </Section>
-            )}
-          </div>
+        <div id={detailId} className="mt-1 w-full">
+          <MessageStatsDetail stats={stats} />
         </div>
       )}
     </div>

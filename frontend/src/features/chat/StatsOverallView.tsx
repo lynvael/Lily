@@ -1,13 +1,19 @@
 import { useMemo } from "react";
 import { Coins, Cpu, Gauge, Hash, Timer, Zap } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
-import type { ContextOccupancy, DialogueUsage, OverallUsage } from "../../lib/backend";
+import type {
+  ContextOccupancy,
+  DialogueMessages,
+  DialogueUsage,
+  OverallUsage,
+} from "../../lib/backend";
 import { useChatStore } from "../../stores/chatStore";
 import { ContextRing, StackedShareBar } from "./StatsCharts";
 import { KpiGrid, type KpiTileProps } from "./StatsCommon";
 import { CostCard, OutcomesCard, TimeCard, TokensCard } from "./StatsBreakdownCards";
 import { ActivityCard } from "./StatsActivityCard";
 import { DecisionCard, ProfilesCard, ToolsCard, VoiceCards } from "./StatsListCards";
+import { StatsMessagesBlock } from "./StatsMessagesBlock";
 import {
   UNKNOWN,
   cacheHitRatio,
@@ -196,11 +202,19 @@ export function OverallView({
   context,
   selectedProfileKey,
   onSelectProfile,
+  messages,
+  messagesLoading,
+  messagesError,
+  onMessagesRetry,
 }: {
   usage: DialogueUsage;
   context: ContextOccupancy | null;
   selectedProfileKey: string;
   onSelectProfile: (key: string) => void;
+  messages: DialogueMessages | null;
+  messagesLoading: boolean;
+  messagesError: string | null;
+  onMessagesRetry: () => void;
 }) {
   const { overall, profiles } = usage;
   // Only stats-bearing assistant messages matter; useShallow keeps the
@@ -247,6 +261,13 @@ export function OverallView({
       <ToolsCard overall={overall} rows={toolRows} />
       <VoiceCards overall={overall} />
       <DecisionCard overall={overall} />
+      <StatsMessagesBlock
+        key="overall"
+        messages={messages}
+        loading={messagesLoading}
+        error={messagesError}
+        onRetry={onMessagesRetry}
+      />
     </div>
   );
 }
