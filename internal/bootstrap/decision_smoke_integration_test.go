@@ -1,0 +1,96 @@
+//go:build integration
+
+package bootstrap
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	arbiterdecision "github.com/lynvael/Lily/adapters/arbiter/decision"
+	"github.com/lynvael/Lily/internal/engines"
+	voiceports "github.com/lynvael/Lily/internal/voice/ports"
+)
+
+func TestDecisionSmokeIntegration(t *testing.T) {
+	cfg := loadIntegrationConfig(t)
+	profile := cfg.requireProfile(t, engines.EngineDecision)
+	registries := newIntegrationRegistries(t)
+	deps := integrationBuildDeps(t, cfg)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	model, err := registries.decision.Build(ctx, profile, deps)
+	if err != nil {
+		t.Fatalf("build decision profile %q: %s", profile.ID, integrationSafeError(cfg, err))
+	}
+	t.Cleanup(func() {
+		if err := model.Close(); err != nil {
+			t.Errorf("integration: close decision model: %s", integrationSafeError(cfg, err))
+		}
+	})
+
+	state := json.RawMessage(`{"systemPrompt":"You are Lily, a concise voice assistant.","context":"user: hello","currentReply":"I was just telling a long story.","userPhrase":"wait a moment"}`)
+	question := voiceports.DecisionQuestion{
+		Key:    arbiterdecision.DecisionKey,
+		Prompt: arbiterdecision.DefaultSystemPrompt,
+		Options: []string{
+			voiceports.DecisionKeyYield,
+			voiceports.DecisionKeyContinue,
+			voiceports.DecisionKeyRetort,
+		},
+	}
+	result, err := model.Decide(ctx, voiceports.DecisionRequest{
+		State:    state,
+		Question: question,
+	})
+	if err != nil {
+		t.Fatalf("decision model call must not fail: %s", integrationSafeError(cfg, err))
+	}
+	if result.Key != question.Key {
+		t.Fatalf(
+			"decision key mismatch: got %q, want %q",
+			integrationRedactSecrets(cfg, result.Key),
+			question.Key,
+		)
+	}
+	if !integrationChoiceAllowed(result.Choice, question.Options) {
+		t.Fatalf(
+			"decision choice %q is not a valid option",
+			integrationRedactSecrets(cfg, result.Choice),
+		)
+	}
+
+	if result.Answer != nil {
+		require.NotEmpty(t, result.Answer.RawResponse, "answer snapshot raw response body")
+		if result.Answer.QuestionKey != question.Key {
+			t.Fatalf(
+				"answer question key mismatch: got %q, want %q",
+				integrationRedactSecrets(cfg, result.Answer.QuestionKey),
+				question.Key,
+			)
+		}
+		if result.Answer.Choice != "" && result.Answer.Choice != result.Choice {
+			t.Fatalf(
+				"answer snapshot choice %q does not match result choice %q",
+				integrationRedactSecrets(cfg, result.Answer.Choice),
+				integrationRedactSecrets(cfg, result.Choice),
+			)
+		}
+	}
+	if result.Usage != nil {
+		require.Positive(t, result.Usage.TotalTokens, "reported token usage must be positive")
+	}
+}
+
+func integrationChoiceAllowed(choice string, options []string) bool {
+	for _, option := range options {
+		if choice == option {
+			return true
+		}
+	}
+	return false
+}

@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "profiles": [
+    {
+      "id": "openai-main",
+      "engine": "openai",
+      "type": "llm",
+      "endpoint": "https://api.openai.com/v1",
+      "model": "gpt-4o-mini",
+      "params": {
+        "context_window": 128000
+      }
+    },
+    {
+      "id": "jev-arbiter",
+      "engine": "decisions",
+      "type": "decision",
+      "endpoint": "https://your-decisions-endpoint.example",
+      "model": "typesafe/jev-1.16",
+      "params": {
+        "confidence_threshold": 0.5
+      }
+    },
+    {
+      "id": "stt-local",
+      "engine": "openai",
+      "type": "stt",
+      "endpoint": "http://127.0.0.1:8090/v1",
+      "model": "tinyasr-en-ru-uk",
+      "params": {}
+    },
+    {
+      "id": "tts-openai",
+      "engine": "openai",
+      "type": "tts",
+      "endpoint": "https://api.openai.com/v1",
+      "model": "tts-1",
+      "params": {
+        "voice": "alloy"
+      }
+    },
+    {
+      "id": "omnivoice-local",
+      "engine": "omnivoice",
+      "type": "tts",
+      "endpoint": "http://127.0.0.1:11090",
+      "model": "omnivoice-local",
+      "params": {
+        "response_format": "pcm"
+      }
+    }
+  ],
+  "secrets": {
+    "LILY_LLM_OPENAI_MAIN": "<OPENAI_API_KEY>",
+    "LILY_DECISION_JEV_ARBITER": "<DECISIONS_API_KEY>",
+    "LILY_TTS_TTS_OPENAI": "<OPENAI_API_KEY>"
+  },
+  "speechWav": ""
+}
