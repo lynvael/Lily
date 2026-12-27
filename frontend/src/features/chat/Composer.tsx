@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, type KeyboardEvent } from "react";
 import { SendHorizontal, X } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Textarea } from "../../components/ui/textarea";
@@ -8,17 +8,7 @@ import { ContextIndicator } from "./ContextIndicator";
 
 const MAX_TEXTAREA_HEIGHT = 160;
 
-interface RestoredFailure {
-  conversationId: string;
-  message: string;
-}
-
 export function Composer() {
-  const [value, setValue] = useState("");
-  const [restoredFailure, setRestoredFailure] = useState<RestoredFailure | null>(null);
-  const [seenConversationId, setSeenConversationId] = useState<string | null | undefined>(
-    undefined,
-  );
   const sending = useChatStore((state) => state.sending);
   const streaming = useChatStore((state) => state.streamingMessageId !== null);
   const activeConversationId = useChatStore((state) => state.activeConversationId);
@@ -28,11 +18,18 @@ export function Composer() {
   const historyFetching = useChatStore((state) => state.historyFetching);
   const historyError = useChatStore((state) => state.historyError);
   const activeLocked = useChatStore(selectActiveConversationLocked);
+  const value = useChatStore((state) =>
+    state.activeConversationId === null
+      ? ""
+      : (state.drafts[state.activeConversationId] ?? ""),
+  );
   const retainedFailure = useChatStore((state) =>
     state.activeConversationId === null
       ? undefined
       : state.failedSends[state.activeConversationId],
   );
+  const setDraft = useChatStore((state) => state.setDraft);
+  const restoreDraft = useChatStore((state) => state.restoreDraft);
   const clearFailedSend = useChatStore((state) => state.clearFailedSend);
   const sendMessage = useChatStore((state) => state.sendMessage);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -46,56 +43,32 @@ export function Composer() {
     textarea.style.height = `${Math.min(textarea.scrollHeight, MAX_TEXTAREA_HEIGHT)}px`;
   }, [value]);
 
-  // Returning to a conversation whose send failed while away restores the text
-  // only into an empty draft; anything typed elsewhere is never overwritten.
-  if (seenConversationId !== activeConversationId) {
-    setSeenConversationId(activeConversationId);
-    if (activeConversationId !== null && retainedFailure && value === "") {
-      setValue(retainedFailure.text);
-      setRestoredFailure({
-        conversationId: activeConversationId,
-        message: retainedFailure.error,
-      });
-    } else if (
-      restoredFailure !== null &&
-      restoredFailure.conversationId !== activeConversationId
-    ) {
-      setRestoredFailure(null);
-    }
-  }
-
-  useEffect(() => {
-    if (restoredFailure === null) {
-      return;
-    }
-    clearFailedSend(restoredFailure.conversationId);
-  }, [restoredFailure, clearFailedSend]);
-
-  const activeFailure = activeLocked
-    ? null
-    : restoredFailure !== null && restoredFailure.conversationId === activeConversationId
-      ? {
-          message: restoredFailure.message,
-          dismiss: () => setRestoredFailure(null),
-        }
-      : retainedFailure
-        ? {
-            message: retainedFailure.error,
-            dismiss: () => clearFailedSend(retainedFailure.conversationId),
-          }
-        : null;
+  const activeFailure =
+    activeLocked || !retainedFailure
+      ? null
+      : {
+          message: retainedFailure.error,
+          dismiss: () => clearFailedSend(retainedFailure.conversationId),
+        };
 
   const historyReady = hasConversation && messagesLoaded;
   const submit = (): void => {
     const text = value.trim();
-    if (!text || sending || streaming || !historyReady || activeLocked) {
+    if (
+      !text ||
+      sending ||
+      streaming ||
+      !historyReady ||
+      activeLocked ||
+      activeConversationId === null
+    ) {
       return;
     }
-    setValue("");
-    setRestoredFailure(null);
+    const conversationId = activeConversationId;
+    setDraft(conversationId, "");
     void sendMessage(text).then((accepted) => {
       if (!accepted) {
-        setValue((current) => (current === "" ? text : current));
+        restoreDraft(conversationId, text);
       }
     });
   };
@@ -146,7 +119,11 @@ export function Composer() {
           id="chat-composer"
           ref={textareaRef}
           value={value}
-          onChange={(event) => setValue(event.target.value)}
+          onChange={(event) => {
+            if (activeConversationId !== null) {
+              setDraft(activeConversationId, event.target.value);
+            }
+          }}
           onKeyDown={onKeyDown}
           placeholder={placeholder}
           aria-label="Message"

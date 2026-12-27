@@ -158,14 +158,16 @@ panel: [statistics.md](statistics.md).
 
 ## Sending, failures and retention
 
-- Optimistic send shows the user message immediately; a `SendMessage` reject for the active conversation
-  removes it and sets the banner.
+- Optimistic send shows the user message immediately; drafts are session-only and isolated per
+  conversation, surviving conversation switches and Settings. A `SendMessage` reject for the active
+  conversation removes the optimistic message, sets the banner and restores the trimmed text into
+  that conversation's draft only when no newer draft exists.
 - A reject for a conversation the user already left shows no banner: trimmed text and error are retained
   per conversation. On return the text is restored into the draft only when the draft is empty (never
   overwritten) and the error shows in an inline `role="alert"` `Message not sent: …` bar above the
   composer with dismiss `X` (`aria-label="Dismiss send error"`), hidden while locked.
 - Dismiss/resubmit clears the record. Deleted/tombstoned conversations never restore drafts or errors;
-  delete success clears retention, a delete in flight keeps it. Success reloads conversations.
+  delete success clears retention and draft, a delete in flight keeps them. Success reloads conversations.
   Planned (item 61, not implemented): this message-level error follows the general wording policy
   (localizable explanation + expandable `Details`, `Retry` only where it repeats the failed
   operation).
@@ -249,6 +251,8 @@ panel: [statistics.md](statistics.md).
   answer), `/tool [title]` (`create_conversation` running → exchange move with
   `conversation.created` → completed, then answer in the new conversation); `/think`, `/fail`,
   `/slow` are navigation-free.
+- localStorage `lily.chat.mockSendError=1` makes `SendMessage` reject (checks active and inactive
+  failed-send retention/restore).
 - Seeded history holds persisted reasoning/tool artifacts (completed, failed, truncated, running); the
   mock also fakes audio devices and mic monitor, per-reply stats, usage records, `preserveThinking`.
   Missing `usageservice` bindings make `getDialogueUsage` throw the `wails3 generate bindings` hint.
@@ -258,8 +262,8 @@ panel: [statistics.md](statistics.md).
 
 - Rules come from `frontend/src/features/chat/**`, `stores/chatStore.ts` and `stores/chatMove.ts`;
   shared limits in [ui-ux.md](ui-ux.md). `node:test` covers `features/chat/statsResource.ts`,
-  `stores/replyEvent.ts`, `stores/chatMove.ts`, `stores/chatVoiceCoordinator.ts`;
-  formatting/rendering helpers are untested (Vitest planned).
+  `stores/replyEvent.ts`, `stores/chatMove.ts`, `stores/chatVoiceCoordinator.ts`,
+  `stores/chatDrafts.ts`; formatting/rendering helpers are untested (Vitest planned).
 - Live reasoning/tool streaming and stats parity are mock-only until the manual real-provider suite is
   run ([testing-integration.md](../standards/testing-integration.md),
   [testing.md](../standards/testing.md)).

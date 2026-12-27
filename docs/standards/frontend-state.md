@@ -18,7 +18,7 @@ testable state math (`node:test`-covered where marked).
 
 | Store or module | Owns |
 |---|---|
-| `chatStore` | Active conversation, thread, `streamingMessageId`, error banner, `pendingConversationId`, history flags, `failedSends`; delegates reply transitions to `replyEvent.ts` and conversation moves to `chatMove.ts` |
+| `chatStore` | Active conversation, thread, `streamingMessageId`, error banner, `pendingConversationId`, history flags, `failedSends`, session-only per-conversation `drafts`; delegates reply transitions to `replyEvent.ts`, conversation moves to `chatMove.ts` and draft/failed-send helpers to `chatDrafts.ts` |
 | `voiceStore` | Actual vs desired mic state, error, devices, `micLevel`, `monitorError` |
 | `settingsStore` | Settings DTO, draft, save queue |
 | `profilesStore` | Profiles snapshot, cached secret statuses, reload after mutations |
@@ -26,6 +26,7 @@ testable state math (`node:test`-covered where marked).
 | `integrationStore` (planned) | Discord integration state |
 | `stores/replyEvent.ts` (tested) | Pure reply-event reducer used by `chatStore` |
 | `stores/chatMove.ts` (tested) | Pure conversation-move planning (`planConversationMove`), live/snapshot merging (`mergeLiveMessage`, `mergeSnapshotMessages`) and stale-move helpers |
+| `stores/chatDrafts.ts` (tested) | Pure per-conversation draft helpers (`setConversationDraft`, `restoreConversationDraft`, `removeConversationDraft`, `restoreFailedSendOnActivation`, `resolveFailedSend`) |
 | `stores/chatVoiceCoordinator.ts` (tested) + `chatVoice.ts` | Pure voice-guard orchestration; `chatVoice.ts` is the single binding that reads `voiceStore` |
 | `stores/settingsSave.ts` (tested) | Pure save-queue helpers keyed by typed `SETTINGS_FIELD_MAP` (its keys derive `SETTINGS_FIELDS`) |
 | `features/settings/settingsDraft.ts` (tested) | Pure settings defaults, mapping, sync, validators |
@@ -122,20 +123,25 @@ state is session-only.
 ## Failed-send retention
 
 Failed sends are retained per conversation in `failedSends: Record<string, FailedSend>` with
-`{conversationId, text, error}`; visible copy and layout:
+`{conversationId, text, error, restored?}`; composer drafts live per conversation in session-only
+`drafts: Record<string, string>` (isolated by conversation, kept when switching between Chat and
+Settings, never persisted). Visible copy and layout:
 [chat.md](../design/chat.md#sending-failures-and-retention).
 
 - A non-active, non-tombstoned rejection keeps the trimmed `text` and error without a banner; an
-  active rejection drops the optimistic message and sets the banner; a tombstoned conversation
-  is never retained.
-- Returning to a conversation with a retained failure restores its text into the draft only when
-  the draft is empty (a non-empty draft is never overwritten; the error still shows from the
-  retained record). A restored failure moves into `Composer` state and clears the store record
-  (`clearFailedSend`); dismiss or resubmit clears the record too (`sendMessage` deletes
-  `failedSends[activeConversationId]` at submit).
-- Deleted and tombstoned conversations never restore drafts or errors: delete success clears the
-  retention; a delete in flight keeps it so a failed delete can still restore; the inline error
-  stays hidden while locked (`selectActiveConversationLocked`).
+  active rejection drops the optimistic message, sets the banner and restores the trimmed text
+  into that conversation's draft only when the draft is still empty (a newer draft is never
+  overwritten); a tombstoned conversation is never retained.
+- Returning to a conversation with a retained failure restores its text into that conversation's
+  draft only when the draft is empty (a non-empty draft is never overwritten; the error still
+  shows from the retained record). The record is marked restored so a later empty draft does not
+  restore it again, and stays as the inline error until dismiss or resubmit clears it
+  (`clearFailedSend`; `sendMessage` also deletes `failedSends[activeConversationId]` at submit).
+- A refused send restores text only into its originating conversation's draft while still empty
+  and not tombstoned. Deleted and tombstoned conversations never restore drafts or errors: delete
+  success clears retention and draft; a delete in flight keeps them so a failed delete can still
+  restore; a tombstoned move origin clears its draft; the inline error stays hidden while locked
+  (`selectActiveConversationLocked`).
 
 ## Voice store guards
 
@@ -259,7 +265,7 @@ the limits shown in
 
 - Covered by `node:test`: `stores/settingsSave.ts`, `features/settings/settingsDraft.ts`,
   `features/chat/statsResource.ts`, `stores/replyEvent.ts`, `stores/chatMove.ts`,
-  `stores/chatVoiceCoordinator.ts`.
+  `stores/chatVoiceCoordinator.ts`, `stores/chatDrafts.ts`, `features/journal/journalFormat.ts`.
 - Pending: no DOM/React runner or Vitest yet; component-level state behaviour (history scheduler,
   failed-send retention, voice guards in components, profiles store, Journal controller) is
   verified by review and manual checks — policy in [testing.md](testing.md).

@@ -262,8 +262,9 @@ the binding/DTO contract by [architecture/journal.md](../architecture/journal.md
 Mandatory gates: `tsc --noEmit`, `npm run lint` (`eslint .`, flat config) and `vite build`.
 Frontend tests use the built-in Node runner (`npm test` → `node --test tests/`) over pure modules
 only: `settingsSave`, `settingsDraft`, `statsResource`, `replyEvent`, `chatVoiceCoordinator`,
-`chatMove` (`frontend/tests/`). No DOM/React environment and no Vitest in `package.json`/lock yet; Vitest
-and component tests are **planned** (policy: [testing.md](testing.md)). Pure modules ready for
+`chatMove`, `chatDrafts`, `journalFormat` (`frontend/tests/`). No DOM/React environment and no
+Vitest in `package.json`/lock yet; Vitest and component tests are **planned** (policy:
+[testing.md](testing.md)). Pure modules ready for
 future tests: `statsFormat.ts`, `statsSeries.ts`, `statsTheme.ts`, the Journal pure modules,
 `markdownStream.ts`, `lib/openExternal.ts`, `useThrottledValue.ts`. CI builds, lints and tests
 the frontend in the single Windows CGO-only job `windows-cgo` (`npm ci`, `npm run build`,

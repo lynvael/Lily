@@ -99,7 +99,7 @@ in [ui-ux.md](ui-ux.md). Module-level frontend detail:
 | Read error (tail/backfill failure other than missing file) | `role="alert"` `Could not read the log file.` + error + `Retry` (retry load) |
 | No matches (filters exclude every loaded line) | `No records match the current filters.` + `Reset filters` (clears search, Show = All levels) |
 | Live stopped (poll error) | footer `Live updates stopped — {error}` + `N shown of M records` + `Retry` outside the status region; list stays usable; backoff in Polling |
-| Paused | footer `Paused — N new records`, `Paused — 5,000+ new records` on overflow, or `Paused — log rotated; resume to reload` after a paused rotation, plus counts; `Resume` reloads the tail on overflow/rotation, else appends buffered lines |
+| Paused | footer `Paused — N new records`, `Paused — new records exceed the buffer; resume to reload` on overflow (no count claim when the exact number is unknown), or `Paused — log rotated; resume to reload` after a paused rotation, plus counts; `Resume` reloads the tail on overflow/rotation, else appends buffered lines |
 | Snapshot (previous log) | footer `Snapshot · Previous log (lily.log.1) · N records` + `Back to current log` outside the status region; counts show previous-log totals; replaced backup → reload + status "Previous log was replaced by a newer rotation." |
 | Rotating | rotation divider inserted (`Log rotated at HH:MM:SS …` + `View previous log`); footer `Log file is rotating…` for 700 ms |
 | Live, following | footer `● Live` + `Following` + `N shown of M records` |
@@ -185,7 +185,9 @@ window is not resizable below the minimum.
 "env"`, `setRecordingLevel` throws); `lily.journal.mockNoFile=1` makes reads fail with a no-such-file
 error; `lily.journal.mockRestartRequired=1` returns `appliedLive: false`; `lily.journal.mockLevelError=1`
 makes `setRecordingLevel` throw a config-write error; `lily.journal.mockRotateEvery=<n>` rotates after n
-synthetic appends; `lily.journal.mockRotateOnce=1` forces one rotation on the next append. The mock
+synthetic appends; `lily.journal.mockRotateOnce=1` forces one rotation on the next append;
+`lily.journal.mockOverflow=1` appends one oversized (>512 KiB) record once on the next append (checks
+the paused overflow status). The mock
 seeds JSON Lines records (nested attrs, unknown `TRACE`/legacy lines rendered raw), a previous log,
 in-memory level (`info` initially), and appends a synthetic record about every 1 s; `openJournal` opens
 `/journal.html` in a browser tab.

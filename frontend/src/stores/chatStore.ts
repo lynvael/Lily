@@ -23,15 +23,20 @@ import {
   snapshotLoadFailure,
   streamingAssistantId,
 } from "./chatMove";
+import {
+  removeConversationDraft,
+  resolveFailedSend,
+  restoreConversationDraft,
+  restoreFailedSendOnActivation,
+  setConversationDraft,
+  type ConversationDrafts,
+  type StoredFailedSend,
+} from "./chatDrafts";
 
 const VOICE_TEMP_PREFIX = "temp_voice_";
 
 /** A send whose RPC failed after the user left (or while deleting) its conversation. */
-export interface FailedSend {
-  conversationId: string;
-  text: string;
-  error: string;
-}
+export type FailedSend = StoredFailedSend;
 
 interface ChatState {
   conversations: ConversationSummary[];
@@ -61,8 +66,10 @@ interface ChatState {
   /** Conversation of the active voice turn (for transcript/reply reconcile). */
   voiceTurnConversationId: string | null;
   error: string | null;
-  /** Failed sends retained per conversation until restored, dismissed or resubmitted. */
+  /** Failed sends retained per conversation until dismissed or resubmitted. */
   failedSends: Record<string, FailedSend>;
+  /** Session-only composer drafts keyed by conversation id. */
+  drafts: ConversationDrafts;
 
   loadConversations: () => Promise<void>;
   selectConversation: (
@@ -81,6 +88,9 @@ interface ChatState {
   handleConversationCreated: (event: ConversationCreatedEvent) => Promise<void>;
   dismissError: () => void;
   clearFailedSend: (conversationId: string) => void;
+  setDraft: (conversationId: string, text: string) => void;
+  /** Restores text only when the conversation's draft is empty; returns whether it wrote. */
+  restoreDraft: (conversationId: string, text: string) => boolean;
 }
 
 export const useChatStore = create<ChatState>()((set, get) => {
@@ -350,6 +360,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
     voiceTurnConversationId: null,
     error: null,
     failedSends: {},
+    drafts: {},
 
     loadConversations: async () => {
       const requestSeq = ++listRequestSeq;
@@ -475,18 +486,28 @@ export const useChatStore = create<ChatState>()((set, get) => {
       liveMessageVersions.clear();
       overlappedStreamMessageIds.clear();
       lastVoiceTranscriptKey = null;
-      set({
-        activeConversationId: id,
-        pendingConversationId: null,
-        messages: [],
-        messagesLoaded: false,
-        historyError: null,
-        context: null,
-        loadingMessages: true,
-        historyFetching: false,
-        streamingMessageId: null,
-        voiceTurnConversationId: null,
-        ...errorBanner(null),
+      const banner = errorBanner(null);
+      set((state) => {
+        const restored = restoreFailedSendOnActivation(
+          state.drafts,
+          state.failedSends,
+          id,
+        );
+        return {
+          activeConversationId: id,
+          pendingConversationId: null,
+          messages: [],
+          messagesLoaded: false,
+          historyError: null,
+          context: null,
+          loadingMessages: true,
+          historyFetching: false,
+          streamingMessageId: null,
+          voiceTurnConversationId: null,
+          drafts: restored.drafts,
+          failedSends: restored.failedSends,
+          ...banner,
+        };
       });
       await fetchSnapshot(id, "load");
     },
@@ -599,6 +620,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
             (deletingId) => deletingId !== id,
           ),
           failedSends,
+          drafts: removeConversationDraft(state.drafts, id),
           ...(state.deletedConversationIds.includes(id)
             ? {}
             : { deletedConversationIds: [...state.deletedConversationIds, id] }),
@@ -709,27 +731,31 @@ export const useChatStore = create<ChatState>()((set, get) => {
         liveMessagesVersion += 1;
         liveMessageVersions.delete(tempId);
         const message = errorMessage(error);
-        if (isInactive(activeConversationId)) {
-          if (deletedIds.has(activeConversationId)) {
-            set({ sending: false });
-          } else {
-            set((state) => ({
-              sending: false,
-              failedSends: {
-                ...state.failedSends,
-                [activeConversationId]: {
-                  conversationId: activeConversationId,
-                  text: trimmed,
-                  error: message,
-                },
-              },
-            }));
-          }
+        const current = get();
+        const resolution = resolveFailedSend({
+          conversationId: activeConversationId,
+          text: trimmed,
+          error: message,
+          activeConversationId: current.activeConversationId,
+          tombstoned: deletedIds.has(activeConversationId),
+          drafts: current.drafts,
+        });
+        if (resolution.kind === "tombstoned") {
+          set({ sending: false });
+        } else if (resolution.kind === "retained") {
+          set((state) => ({
+            sending: false,
+            failedSends: {
+              ...state.failedSends,
+              [activeConversationId]: resolution.failedSend,
+            },
+          }));
         } else {
           const banner = errorBanner(message);
           set((state) => ({
             sending: false,
             messages: state.messages.filter((entry) => entry.id !== tempId),
+            drafts: resolution.drafts,
             ...banner,
           }));
         }
@@ -954,11 +980,20 @@ export const useChatStore = create<ChatState>()((set, get) => {
             },
             plan,
           );
+          const draftsAfterTombstone = plan.tombstoneOriginId
+            ? removeConversationDraft(current.drafts, plan.tombstoneOriginId)
+            : current.drafts;
+          const restored = restoreFailedSendOnActivation(
+            draftsAfterTombstone,
+            plan.failedSends,
+            plan.destinationId,
+          );
           return {
             activeConversationId: plan.destinationId,
             pendingConversationId: plan.pendingConversationId,
             conversations: plan.conversations,
-            failedSends: plan.failedSends,
+            failedSends: restored.failedSends,
+            drafts: restored.drafts,
             deletedConversationIds:
               plan.tombstoneOriginId &&
               !current.deletedConversationIds.includes(plan.tombstoneOriginId)
@@ -1015,6 +1050,9 @@ export const useChatStore = create<ChatState>()((set, get) => {
       set((current) => ({
         conversations: plan.conversations,
         failedSends: plan.failedSends,
+        drafts: plan.tombstoneOriginId
+          ? removeConversationDraft(current.drafts, plan.tombstoneOriginId)
+          : current.drafts,
         deletedConversationIds:
           plan.tombstoneOriginId &&
           !current.deletedConversationIds.includes(plan.tombstoneOriginId)
@@ -1037,6 +1075,29 @@ export const useChatStore = create<ChatState>()((set, get) => {
         delete failedSends[conversationId];
         return { failedSends };
       });
+    },
+
+    setDraft: (conversationId, text) => {
+      if (deletedIds.has(conversationId)) {
+        return;
+      }
+      set((state) => {
+        const drafts = setConversationDraft(state.drafts, conversationId, text);
+        return drafts === state.drafts ? state : { drafts };
+      });
+    },
+
+    restoreDraft: (conversationId, text) => {
+      if (deletedIds.has(conversationId)) {
+        return false;
+      }
+      const current = get().drafts;
+      const drafts = restoreConversationDraft(current, conversationId, text);
+      if (drafts === current) {
+        return false;
+      }
+      set({ drafts });
+      return true;
     },
   };
 });

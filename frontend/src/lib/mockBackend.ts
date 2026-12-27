@@ -17,6 +17,7 @@
 //   "/tool [title]" — streams reasoning, then a create_conversation tool call
 //                     running → completed with arguments/result JSON/duration,
 //                     moves the exchange into the new conversation, then answers.
+// localStorage `lily.chat.mockSendError=1` makes SendMessage reject.
 //
 // Voice is simulated while the microphone is on: a timer-driven loop walks
 // listening → capturing → transcribing → thinking → speaking → listening and
@@ -1286,7 +1287,8 @@ function delay(ms: number): Promise<void> {
 // every ~1 s, an in-memory recording level, and optional simulated states via
 // localStorage (`lily.journal.mockEnvLock=1`, `lily.journal.mockNoFile=1`,
 // `lily.journal.mockRestartRequired=1`, `lily.journal.mockLevelError=1`,
-// `lily.journal.mockRotateEvery=<n>`, `lily.journal.mockRotateOnce=1`).
+// `lily.journal.mockRotateEvery=<n>`, `lily.journal.mockRotateOnce=1`,
+// `lily.journal.mockOverflow=1`).
 
 const MOCK_JOURNAL_LATENCY_MS = 40;
 const MOCK_JOURNAL_APPEND_MS = 1000;
@@ -1299,7 +1301,7 @@ function mockLineBytes(line: string): number {
   return mockTextEncoder.encode(line).length + 1;
 }
 
-function mockJournalFlag(key: string): string | null {
+function mockStorageFlag(key: string): string | null {
   if (typeof window === "undefined") {
     return null;
   }
@@ -1311,7 +1313,7 @@ function mockJournalFlag(key: string): string | null {
 }
 
 function mockPositiveIntFlag(key: string): number | null {
-  const raw = mockJournalFlag(key);
+  const raw = mockStorageFlag(key);
   if (raw === null) {
     return null;
   }
@@ -1998,6 +2000,9 @@ class MockBackend implements Backend {
 
   async sendMessage(conversationID: string, text: string): Promise<string> {
     await delay(LATENCY_MS);
+    if (mockStorageFlag("lily.chat.mockSendError") === "1") {
+      throw new Error("mock send failed (lily.chat.mockSendError)");
+    }
     const conversation = this.conversations.get(conversationID);
     if (!conversation) {
       throw new Error(`conversation not found: ${conversationID}`);
@@ -2815,11 +2820,11 @@ class MockBackend implements Backend {
   }
 
   private mockJournalNoFile(): boolean {
-    return mockJournalFlag("lily.journal.mockNoFile") === "1";
+    return mockStorageFlag("lily.journal.mockNoFile") === "1";
   }
 
   private mockJournalEnvLocked(): boolean {
-    return mockJournalFlag("lily.journal.mockEnvLock") === "1";
+    return mockStorageFlag("lily.journal.mockEnvLock") === "1";
   }
 
   private mockJournalLines(source: JournalSource): string[] {
@@ -2853,7 +2858,7 @@ class MockBackend implements Backend {
   }
 
   private appendMockJournalLine(): void {
-    const rotateOnce = mockJournalFlag("lily.journal.mockRotateOnce") === "1";
+    const rotateOnce = mockStorageFlag("lily.journal.mockRotateOnce") === "1";
     if (rotateOnce) {
       try {
         window.localStorage.removeItem("lily.journal.mockRotateOnce");
@@ -2864,6 +2869,23 @@ class MockBackend implements Backend {
     const rotateEvery = mockPositiveIntFlag("lily.journal.mockRotateEvery");
     if (rotateOnce || (rotateEvery !== null && this.journalCurrentLines.length >= rotateEvery)) {
       this.rotateMockJournal();
+    }
+    if (mockStorageFlag("lily.journal.mockOverflow") === "1") {
+      try {
+        window.localStorage.removeItem("lily.journal.mockOverflow");
+      } catch {
+        // Storage unavailable: overflow still happens once.
+      }
+      this.journalCurrentLines.push(
+        JSON.stringify({
+          time: new Date().toISOString(),
+          level: "WARN",
+          source: "journal",
+          msg: "journal: mock overflow record",
+          padding: "x".repeat(600 * 1024),
+        }),
+      );
+      return;
     }
     this.journalCurrentLines.push(this.createSyntheticJournalLine());
   }
@@ -2962,7 +2984,7 @@ class MockBackend implements Backend {
     await delay(MOCK_JOURNAL_LATENCY_MS);
     const noFile = this.mockJournalNoFile();
     const envLocked = this.mockJournalEnvLocked();
-    const restartRequired = mockJournalFlag("lily.journal.mockRestartRequired") === "1";
+    const restartRequired = mockStorageFlag("lily.journal.mockRestartRequired") === "1";
     const { total } = this.mockJournalOffsets(this.journalCurrentLines);
     return {
       logPath: MOCK_LOG_PATH,
@@ -3088,13 +3110,13 @@ class MockBackend implements Backend {
     if (this.mockJournalEnvLocked()) {
       throw new Error("logging level is controlled by the LILY_LOG_LEVEL environment variable");
     }
-    if (mockJournalFlag("lily.journal.mockLevelError") === "1") {
+    if (mockStorageFlag("lily.journal.mockLevelError") === "1") {
       throw new Error("config: could not write config.json (mock level error)");
     }
     if (level !== "debug" && level !== "info" && level !== "warn" && level !== "error") {
       throw new Error(`unknown recording level: ${String(level)}`);
     }
-    const restartRequired = mockJournalFlag("lily.journal.mockRestartRequired") === "1";
+    const restartRequired = mockStorageFlag("lily.journal.mockRestartRequired") === "1";
     const appliedLive = !restartRequired;
     if (appliedLive) {
       this.journalLevel = level;

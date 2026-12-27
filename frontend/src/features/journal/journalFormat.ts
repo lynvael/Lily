@@ -2,14 +2,15 @@
 // no React and no backend calls.
 
 import type { JournalSource } from "../../lib/backend";
+// Explicit .ts extensions keep this pure module importable by node:test.
 import {
   formatDetailTime,
   type JournalLevel,
   type JournalRecordLine,
   type ParsedJournalLine,
-} from "./journalParse";
+} from "./journalParse.ts";
 
-export type { JournalLevel } from "./journalParse";
+export type { JournalLevel } from "./journalParse.ts";
 
 export type JournalShowFilter = "all" | "info" | "warn" | "error";
 
@@ -118,6 +119,25 @@ export function formatRecordCounts(shown: number, total: number): string {
 
 export function formatTotalRecords(total: number): string {
   return `${formatCount(total)} ${total === 1 ? "record" : "records"}`;
+}
+
+export interface PausedStatus {
+  pausedRotation: boolean;
+  bufferOverflow: boolean;
+  bufferedCount: number;
+}
+
+export function formatPausedStatus(status: PausedStatus): string {
+  if (status.pausedRotation) {
+    return "Paused — log rotated; resume to reload";
+  }
+  if (status.bufferOverflow) {
+    return "Paused — new records exceed the buffer; resume to reload";
+  }
+  const count = Number.isFinite(status.bufferedCount)
+    ? Math.max(0, Math.trunc(status.bufferedCount))
+    : 0;
+  return `Paused — ${formatCount(count)} new ${count === 1 ? "record" : "records"}`;
 }
 
 export function formatLevelName(level: JournalLevel): string {

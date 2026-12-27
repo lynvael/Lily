@@ -2,12 +2,11 @@ import type { ReactNode } from "react";
 import { Button } from "../../components/ui/button";
 import type { JournalSource } from "../../lib/backend";
 import {
-  formatCount,
+  formatPausedStatus,
   formatRecordCounts,
   formatTotalRecords,
   sourceLabel,
 } from "./journalFormat";
-import { JOURNAL_PAUSE_MAX_LINES } from "./journalStream";
 
 interface JournalFooterProps {
   source: JournalSource;
@@ -79,11 +78,11 @@ export function JournalFooter({
       </Button>
     );
   } else if (paused) {
-    const pausedText = pausedRotation
-      ? "Paused — log rotated; resume to reload"
-      : bufferOverflow
-        ? `Paused — ${formatCount(JOURNAL_PAUSE_MAX_LINES)}+ new records`
-        : `Paused — ${formatCount(bufferedCount)} new ${bufferedCount === 1 ? "record" : "records"}`;
+    const pausedText = formatPausedStatus({
+      pausedRotation,
+      bufferOverflow,
+      bufferedCount,
+    });
     statusSegments.push(<span key="paused">{pausedText}</span>);
     statusSegments.push(<span key="counts">{formatRecordCounts(shownCount, totalCount)}</span>);
   } else if (rotating) {
