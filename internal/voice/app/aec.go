@@ -308,6 +308,20 @@ func (st *captureEchoStage) processEchoFrame() {
 		cleanRMS, _ = segmentLevel(st.frameBuf[:])
 		refRMS, _ = segmentLevel(st.ref[:])
 	}
+	if gateActive && ev.Provisional.Fresh {
+		p := ev.Provisional
+		st.s.logger.Debug("voice: aec provisional",
+			"coherence", p.Coherence,
+			"lag_ms", float64(p.LagSamples)*1000/ports.EchoSampleRate,
+			"lag_stable", p.LagStable,
+			"second_peak_coherence", p.SecondPeakCoherence,
+			"second_peak_lag_ms", float64(p.SecondPeakLagSamples)*1000/ports.EchoSampleRate,
+			"max_lag_ms", float64(p.MaxLagSamples)*1000/ports.EchoSampleRate,
+			"window_ms", p.WindowSamples*1000/ports.EchoSampleRate,
+			"interval_ms", p.IntervalFrames*ports.EchoFrameSize*1000/ports.EchoSampleRate,
+			"clean_rms", cleanRMS,
+		)
+	}
 	var gated bool
 	if gateActive {
 		// Shadow-only: gated is always false and the frame is never mutated.
@@ -339,6 +353,12 @@ func (st *captureEchoStage) processEchoFrame() {
 		"echo_fresh", ev.Fresh,
 		"echo_lag_confirmed", ev.LagConfirmed,
 		"echo_ref_active", ev.RefActive,
+		"echo_provisional_fresh", ev.Provisional.Fresh,
+		"echo_provisional_coherence", ev.Provisional.Coherence,
+		"echo_provisional_lag_ms", float64(ev.Provisional.LagSamples)*1000/ports.EchoSampleRate,
+		"echo_provisional_lag_stable", ev.Provisional.LagStable,
+		"echo_provisional_second_peak_coherence", ev.Provisional.SecondPeakCoherence,
+		"echo_provisional_second_peak_lag_ms", float64(ev.Provisional.SecondPeakLagSamples)*1000/ports.EchoSampleRate,
 		"gated", gated,
 		"gate_engaged", st.gate.engaged,
 	)

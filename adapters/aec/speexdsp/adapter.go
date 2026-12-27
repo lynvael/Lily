@@ -12,9 +12,10 @@ import (
 // Canceller implements ports.EchoCanceller: alignment (lag estimation and
 // reference delay) feeds the vendored SpeexDSP engine. Owned by one goroutine.
 type Canceller struct {
-	engine   *speex.Engine
-	align    *aligner
-	evidence *evidenceEstimator
+	engine      *speex.Engine
+	align       *aligner
+	evidence    *evidenceEstimator
+	provisional *provisionalEstimator
 	// outputDelay is the preprocessor WOLA analysis/synthesis delay (one
 	// echo frame when the preprocessor is attached) relative to microphone
 	// time; the cleaned output lags raw mic and ref by this many samples.
@@ -57,14 +58,18 @@ func (f *Factory) New(ctx context.Context, opts ports.EchoOptions) (ports.EchoCa
 		outputDelay = frameSize
 	}
 	var evidence *evidenceEstimator
+	var provisional *provisionalEstimator
 	if opts.Evidence {
 		evidence = newEvidenceEstimator(f.cfg.EvidenceWindowMs, f.cfg.EvidenceIntervalMs,
+			sampleRate, frameSize, align.cfg.maxLagSamples, outputDelay)
+		provisional = newProvisionalEstimator(provisionalWindowMs, provisionalIntervalMs,
 			sampleRate, frameSize, align.cfg.maxLagSamples, outputDelay)
 	}
 	c := &Canceller{
 		engine:       engine,
 		align:        align,
 		evidence:     evidence,
+		provisional:  provisional,
 		outputDelay:  outputDelay,
 		lagConfirmed: true,
 	}
@@ -97,6 +102,7 @@ func (c *Canceller) Process(mic, ref []float32) (ports.EchoEvidence, error) {
 	if c.evidence != nil && (c.align.calibrated != prevCalibrated || c.align.lag != prevLag ||
 		c.align.refLag != prevRefLag || c.align.shift != prevShift || realigned) {
 		c.evidence.invalidate()
+		c.provisional.invalidate()
 		if !c.lagConfirmed && (c.align.refLag != prevRefLag || c.align.shift != prevShift || c.align.calibrated != prevCalibrated) {
 			c.confirmSamples = 0
 		}
@@ -115,6 +121,7 @@ func (c *Canceller) Process(mic, ref []float32) (ports.EchoEvidence, error) {
 		}
 	}
 	ev := c.evidence.observe(mic, ref, c.align.refLag+c.outputDelay, c.align.calibrated, c.lagConfirmed)
+	ev.Provisional = c.provisional.observe(mic, ref)
 	return ev, nil
 }
 
@@ -126,6 +133,7 @@ func (c *Canceller) InvalidateEvidence() {
 		return
 	}
 	c.evidence.invalidate()
+	c.provisional.invalidate()
 	if c.align.calibrated {
 		c.lagConfirmed = false
 		c.confirmSamples = 0
@@ -142,6 +150,7 @@ func (c *Canceller) Reset() {
 	c.align.reset()
 	if c.evidence != nil {
 		c.evidence.invalidate()
+		c.provisional.invalidate()
 		c.confirmSamples = 0
 	}
 }

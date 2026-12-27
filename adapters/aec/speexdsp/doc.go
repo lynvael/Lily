@@ -47,6 +47,20 @@
 // developer options (WithEvidenceWindow / WithEvidenceInterval), not gate
 // thresholds.
 //
+// The same opt-in Process result also carries observation-only provisional
+// startup evidence: a bounded delay-search correlation between the cleaned
+// output and the recent raw reference that does not depend on calibration, so
+// it can observe the warm-up window before the first calibration and the
+// reconvergence window after resets or realignments. It is a candidate
+// measurement for diagnostics (correlation, candidate delay, stability and
+// competing peak) and never gate input; it never changes alignment, the
+// adaptive filter or frames, and is invalidated with the established evidence
+// window on reference discontinuities, generation changes and calibration
+// resets/realignments. Its coarse delay search averages blocks before
+// decimating so arbitrary (off-grid) delays stay detectable, and a failed
+// search (negligible energy or no admissible reference) reports Fresh=false
+// with zero candidate fields.
+//
 // Without cgo New returns ErrUnavailable (the binding's NewEngine stub); the
 // package still builds and its alignment logic stays testable.
 package speexdsp

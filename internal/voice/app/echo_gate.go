@@ -139,6 +139,15 @@ type echoGate struct {
 	coherenceMin, coherenceMax, coherenceSum float64
 	evidenceWindowSamples                    int
 	evidenceIntervalFrames                   int
+
+	provFreshFrames                    int
+	provStableFrames                   int
+	haveProvCoherence                  bool
+	provCoherenceMin, provCoherenceMax float64
+	provCoherenceSum                   float64
+	provSecondPeakMax                  float64
+	haveProvLag                        bool
+	provLagMin, provLagMax             int
 }
 
 func (c EchoGateConfig) active() bool { return c.Mode != EchoGateOff }
@@ -187,6 +196,7 @@ func (g *echoGate) evaluate(ev ports.EchoEvidence, refLevel, rawRMS, cleanRMS fl
 		g.resetState()
 		return false, false
 	}
+	g.observeProvisional(ev.Provisional)
 	refActive := refLevel >= ports.EchoRefActiveRMS
 	if refActive {
 		g.refActiveFrames++
@@ -255,6 +265,34 @@ func (g *echoGate) evaluate(ev ports.EchoEvidence, refLevel, rawRMS, cleanRMS fl
 	return true, false
 }
 
+// observeProvisional aggregates observation-only provisional startup evidence
+// for diagnostics. It never feeds the gate decision state.
+func (g *echoGate) observeProvisional(p ports.ProvisionalEchoEvidence) {
+	if !p.Fresh || !p.RefActive {
+		return
+	}
+	g.provFreshFrames++
+	if p.LagStable {
+		g.provStableFrames++
+	}
+	if !g.haveProvCoherence {
+		g.haveProvCoherence = true
+		g.provCoherenceMin, g.provCoherenceMax = p.Coherence, p.Coherence
+	} else {
+		g.provCoherenceMin = min(g.provCoherenceMin, p.Coherence)
+		g.provCoherenceMax = max(g.provCoherenceMax, p.Coherence)
+	}
+	g.provCoherenceSum += p.Coherence
+	g.provSecondPeakMax = max(g.provSecondPeakMax, p.SecondPeakCoherence)
+	if !g.haveProvLag {
+		g.haveProvLag = true
+		g.provLagMin, g.provLagMax = p.LagSamples, p.LagSamples
+	} else {
+		g.provLagMin = min(g.provLagMin, p.LagSamples)
+		g.provLagMax = max(g.provLagMax, p.LagSamples)
+	}
+}
+
 // report emits the per-window counters and extrema (Debug; numeric, boolean
 // and enum values only) and resets the window. RMS extrema cover all processed
 // frames, separately from coherence extrema over fresh supported observations.
@@ -281,6 +319,19 @@ func (g *echoGate) report(logger *slog.Logger, final bool) {
 		rawMin, rawMax = g.rawMin, g.rawMax
 		cleanMin, cleanMax = g.cleanMin, g.cleanMax
 		refMin, refMax = g.refMin, g.refMax
+	}
+	provMean := 0.0
+	if g.provFreshFrames > 0 {
+		provMean = g.provCoherenceSum / float64(g.provFreshFrames)
+	}
+	provMin, provMax := 0.0, 0.0
+	if g.haveProvCoherence {
+		provMin, provMax = g.provCoherenceMin, g.provCoherenceMax
+	}
+	provLagMinMs, provLagMaxMs := 0.0, 0.0
+	if g.haveProvLag {
+		provLagMinMs = float64(g.provLagMin) * 1000 / ports.EchoSampleRate
+		provLagMaxMs = float64(g.provLagMax) * 1000 / ports.EchoSampleRate
 	}
 	logger.Debug("voice: aec gate",
 		"mode", g.cfg.Mode.String(),
@@ -313,6 +364,14 @@ func (g *echoGate) report(logger *slog.Logger, final bool) {
 		"onset_frames", g.cfg.OnsetFrames,
 		"hold_frames", g.cfg.HoldFrames,
 		"engaged", g.engaged,
+		"provisional_fresh_frames", g.provFreshFrames,
+		"provisional_stable_frames", g.provStableFrames,
+		"provisional_coherence_min", provMin,
+		"provisional_coherence_max", provMax,
+		"provisional_coherence_mean", provMean,
+		"provisional_second_peak_max", g.provSecondPeakMax,
+		"provisional_lag_ms_min", provLagMinMs,
+		"provisional_lag_ms_max", provLagMaxMs,
 	)
 	g.frames = 0
 	g.supportedFrames = 0
@@ -332,4 +391,12 @@ func (g *echoGate) report(logger *slog.Logger, final bool) {
 	g.coherenceSum = 0
 	g.evidenceWindowSamples = 0
 	g.evidenceIntervalFrames = 0
+	g.provFreshFrames = 0
+	g.provStableFrames = 0
+	g.haveProvCoherence = false
+	g.provCoherenceMin, g.provCoherenceMax = 0, 0
+	g.provCoherenceSum = 0
+	g.provSecondPeakMax = 0
+	g.haveProvLag = false
+	g.provLagMin, g.provLagMax = 0, 0
 }
