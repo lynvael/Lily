@@ -1,4 +1,11 @@
-import { useMemo, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { Check, KeyRound, Loader2, X } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
@@ -32,62 +39,100 @@ export interface ProfileFormProps {
   profile?: EngineProfile;
   onSaved: (profile: EngineProfile) => void;
   onCancel: () => void;
+  onBusyChange?: (busy: boolean) => void;
+  showHeader?: boolean;
+  initialSavedMessage?: string;
 }
 
 interface SecretSectionProps {
   secretRef: string;
+  locked?: boolean;
+  onBusyChange?: (busy: boolean) => void;
 }
 
-function SecretSection({ secretRef }: SecretSectionProps) {
+function SecretSection({ secretRef, locked, onBusyChange }: SecretSectionProps) {
   const snapshot = useProfilesStore((state) => state.snapshot);
   const secretStatuses = useProfilesStore((state) => state.secretStatuses);
   const setSecretAction = useProfilesStore((state) => state.setSecret);
   const clearSecretAction = useProfilesStore((state) => state.clearSecret);
+  const mountedRef = useRef(true);
+  const busyRef = useRef<"set" | "clear" | null>(null);
 
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState<"set" | "clear" | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const ref = secretRef.trim();
   const status = resolveSecretStatus(snapshot, secretStatuses, ref);
   const keyringBlocked = !status.keyringAvailable;
-  const inputDisabled = keyringBlocked || busy !== null;
+  const inputDisabled = keyringBlocked || busy !== null || locked === true;
   const setDisabled = inputDisabled || value.trim() === "";
   const clearDisabled = inputDisabled || !status.keyringStored;
 
   const onSet = async (): Promise<void> => {
-    if (setDisabled) {
+    if (setDisabled || busyRef.current !== null) {
       return;
     }
+    busyRef.current = "set";
     setBusy("set");
+    onBusyChange?.(true);
     setMessage(null);
     setError(null);
     try {
       await setSecretAction(ref, value);
+      if (!mountedRef.current) {
+        return;
+      }
       setValue("");
       setMessage("Key stored.");
     } catch (caught) {
+      if (!mountedRef.current) {
+        return;
+      }
       setError(errorMessage(caught));
     } finally {
-      setBusy(null);
+      busyRef.current = null;
+      if (mountedRef.current) {
+        setBusy(null);
+      }
+      onBusyChange?.(false);
     }
   };
 
   const onClear = async (): Promise<void> => {
-    if (clearDisabled) {
+    if (clearDisabled || busyRef.current !== null) {
       return;
     }
+    busyRef.current = "clear";
     setBusy("clear");
+    onBusyChange?.(true);
     setMessage(null);
     setError(null);
     try {
       await clearSecretAction(ref);
+      if (!mountedRef.current) {
+        return;
+      }
       setMessage("Key cleared.");
     } catch (caught) {
+      if (!mountedRef.current) {
+        return;
+      }
       setError(errorMessage(caught));
     } finally {
-      setBusy(null);
+      busyRef.current = null;
+      if (mountedRef.current) {
+        setBusy(null);
+      }
+      onBusyChange?.(false);
     }
   };
 
@@ -112,6 +157,10 @@ function SecretSection({ secretRef }: SecretSectionProps) {
       <p className="text-xs text-muted-foreground">
         Write-only value, never shown again after saving. Stored under the key name{" "}
         <code className="rounded bg-muted px-1 py-0.5">{ref}</code>.
+      </p>
+      <p className="text-xs text-muted-foreground">
+        Set and Clear apply immediately and are not reverted by Cancel or Close; only
+        unsaved profile fields are discarded.
       </p>
       {keyringBlocked && (
         <p className="text-xs text-amber-600 dark:text-amber-400">
@@ -160,6 +209,11 @@ function SecretSection({ secretRef }: SecretSectionProps) {
         </div>
       </div>
 
+      {locked === true && busy === null && (
+        <p role="status" className="text-xs text-muted-foreground">
+          Key operation in progress…
+        </p>
+      )}
       {message && (
         <p role="status" className="text-xs text-muted-foreground">
           {message}
@@ -174,10 +228,21 @@ function SecretSection({ secretRef }: SecretSectionProps) {
   );
 }
 
-export function ProfileForm({ mode, profile, onSaved, onCancel }: ProfileFormProps) {
+export function ProfileForm({
+  mode,
+  profile,
+  onSaved,
+  onCancel,
+  onBusyChange,
+  showHeader = true,
+  initialSavedMessage,
+}: ProfileFormProps) {
   const snapshot = useProfilesStore((state) => state.snapshot);
   const createProfile = useProfilesStore((state) => state.createProfile);
   const updateProfile = useProfilesStore((state) => state.updateProfile);
+  const mountedRef = useRef(true);
+  const savingRef = useRef(false);
+  const secretBusyRef = useRef(false);
 
   const editing = mode === "edit" ? profile : undefined;
   const engines = useMemo(() => snapshot?.engines ?? [], [snapshot]);
@@ -199,8 +264,32 @@ export function ProfileForm({ mode, profile, onSaved, onCancel }: ProfileFormPro
   );
   const [submitted, setSubmitted] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [secretBusy, setSecretBusy] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [savedMessage, setSavedMessage] = useState<string | null>(null);
+  const [savedMessage, setSavedMessage] = useState<string | null>(
+    initialSavedMessage ?? null,
+  );
+  const busy = saving || secretBusy;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      onBusyChange?.(false);
+    };
+  }, [onBusyChange]);
+
+  const onSecretBusyChange = useCallback(
+    (next: boolean): void => {
+      secretBusyRef.current = next;
+      if (!mountedRef.current) {
+        return;
+      }
+      setSecretBusy(next);
+      onBusyChange?.(savingRef.current || next);
+    },
+    [onBusyChange],
+  );
 
   const typeEngines = useMemo(() => descriptorsForType(engines, type), [engines, type]);
   const descriptor = useMemo(
@@ -251,6 +340,9 @@ export function ProfileForm({ mode, profile, onSaved, onCancel }: ProfileFormPro
 
   const onSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
+    if (savingRef.current || secretBusyRef.current) {
+      return;
+    }
     setSubmitted(true);
     setSavedMessage(null);
     setSubmitError(null);
@@ -268,38 +360,57 @@ export function ProfileForm({ mode, profile, onSaved, onCancel }: ProfileFormPro
       model: model.trim(),
       params: buildProfileParams(specs, params),
     };
+    savingRef.current = true;
     setSaving(true);
+    onBusyChange?.(true);
     try {
       const saved = mode === "create" ? await createProfile(input) : await updateProfile(input);
+      if (!mountedRef.current) {
+        return;
+      }
       setSavedMessage("Profile saved.");
       onSaved(saved);
     } catch (caught) {
+      if (!mountedRef.current) {
+        return;
+      }
       setSubmitError(errorMessage(caught));
     } finally {
-      setSaving(false);
+      savingRef.current = false;
+      if (mountedRef.current) {
+        setSaving(false);
+        onBusyChange?.(secretBusyRef.current);
+      }
     }
   };
 
   return (
     <form
       onSubmit={(event) => void onSubmit(event)}
-      className="flex flex-col gap-4 rounded-lg border bg-muted/30 p-4"
+      className={
+        showHeader
+          ? "flex flex-col gap-4 rounded-lg border bg-muted/30 p-4"
+          : "flex flex-col gap-4"
+      }
       aria-label={mode === "create" ? "New profile" : `Edit profile ${editing?.id ?? ""}`}
     >
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold">
-          {mode === "create" ? "New profile" : `Edit profile: ${editing?.id ?? ""}`}
-        </h3>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          onClick={onCancel}
-          aria-label="Close profile form"
-        >
-          <X aria-hidden />
-        </Button>
-      </div>
+      {showHeader && (
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold">
+            {mode === "create" ? "New profile" : `Edit profile: ${editing?.id ?? ""}`}
+          </h3>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            onClick={onCancel}
+            disabled={busy}
+            aria-label="Close profile form"
+          >
+            <X aria-hidden />
+          </Button>
+        </div>
+      )}
 
       <ProfileIdentityFields
         mode={mode}
@@ -351,7 +462,12 @@ export function ProfileForm({ mode, profile, onSaved, onCancel }: ProfileFormPro
       </div>
 
       {keyRef ? (
-        <SecretSection key={keyRef} secretRef={keyRef} />
+        <SecretSection
+          key={keyRef}
+          secretRef={keyRef}
+          locked={secretBusy}
+          onBusyChange={onSecretBusyChange}
+        />
       ) : (
         <p className="text-xs text-muted-foreground">
           Enter a valid profile ID to manage the key stored under its key name.
@@ -378,10 +494,16 @@ export function ProfileForm({ mode, profile, onSaved, onCancel }: ProfileFormPro
       )}
 
       <div className="flex items-center justify-end gap-2">
-        <Button type="button" variant="outline" size="sm" onClick={onCancel}>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onCancel}
+          disabled={busy}
+        >
           {mode === "create" ? "Cancel" : "Close"}
         </Button>
-        <Button type="submit" size="sm" disabled={saving || descriptorUnavailable}>
+        <Button type="submit" size="sm" disabled={busy || descriptorUnavailable}>
           {saving && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
           {mode === "create" ? "Create profile" : "Save profile"}
         </Button>
