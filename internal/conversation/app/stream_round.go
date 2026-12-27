@@ -100,9 +100,10 @@ func (s *Service) streamRound(
 			}
 			if accepted != "" {
 				stream.emit(ReplyEvent{
-					Kind:      ReplyReasoning,
-					MessageID: replyID,
-					Reasoning: accepted,
+					Kind:           ReplyReasoning,
+					ConversationID: conv.ID(),
+					MessageID:      replyID,
+					Reasoning:      accepted,
 				})
 			}
 			reasoning.WriteString(chunk.ReasoningDelta)
@@ -116,7 +117,12 @@ func (s *Service) streamRound(
 		if serr := s.store.Save(stream.ctx, conv); serr != nil {
 			return abort(serr)
 		}
-		stream.emit(ReplyEvent{Kind: ReplyDelta, MessageID: replyID, Delta: chunk.TextDelta})
+		stream.emit(ReplyEvent{
+			Kind:           ReplyDelta,
+			ConversationID: conv.ID(),
+			MessageID:      replyID,
+			Delta:          chunk.TextDelta,
+		})
 		text.WriteString(chunk.TextDelta)
 	}
 }

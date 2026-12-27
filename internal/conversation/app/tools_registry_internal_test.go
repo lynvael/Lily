@@ -55,6 +55,37 @@ func (s *memStore) Delete(_ context.Context, id domain.ConversationID) error {
 	return nil
 }
 
+func (s *memStore) MoveExchange(_ context.Context, move domain.ExchangeMove) error {
+	origin := move.Origin()
+	destination := move.Destination()
+	if origin == nil || destination == nil {
+		return ports.ErrExchangeConflict
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.convs[origin.ID()]; !ok {
+		return ports.ErrNotFound
+	}
+	if _, exists := s.convs[destination.ID()]; exists {
+		return ports.ErrExchangeConflict
+	}
+	if move.DeleteOrigin() {
+		delete(s.convs, origin.ID())
+	} else {
+		cp, err := cloneConversation(origin)
+		if err != nil {
+			return err
+		}
+		s.convs[origin.ID()] = cp
+	}
+	cp, err := cloneConversation(destination)
+	if err != nil {
+		return err
+	}
+	s.convs[destination.ID()] = cp
+	return nil
+}
+
 func (s *memStore) List(context.Context) ([]ports.ConversationSummary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -211,7 +242,8 @@ func TestToolRegistryCreatedOnce(t *testing.T) {
 			}
 			summaries, err := store.List(context.Background())
 			require.NoError(t, err)
-			require.Len(t, summaries, conversations*2)
+			// Every origin held only the moved exchange and was auto-deleted.
+			require.Len(t, summaries, conversations)
 		})
 	}
 }

@@ -47,8 +47,9 @@ func newEventBuffer(spool ports.EventSpool, logger *slog.Logger, sink EventSink)
 // enqueue appends a presentation event. Memory holds the oldest prefix
 // (up to 256 events); the spool holds the tail, and the total is capped at
 // 1024. On overflow non-priority events are dropped first; priority events
-// (voice state and terminal reply events) evict the oldest non-priority record
-// or, if every record is priority, the oldest record overall.
+// (voice state, committed move notifications and terminal reply events)
+// evict the oldest non-priority record or, if every record is priority, the
+// oldest record overall.
 func (b *eventBuffer) enqueue(event any) {
 	if b.sink == nil {
 		return
@@ -81,22 +82,30 @@ func (b *eventBuffer) enqueueLocked(event any) {
 	b.appendLocked(event, priority)
 }
 
-// enqueueMemoryOnlyLocked preserves the memory-only behavior used when no
-// spool is configured: a state event is evicted first, otherwise the oldest.
+// enqueueMemoryOnlyLocked bounds the queue when no spool is configured:
+// non-priority events are evicted first while priority events are kept; when
+// every queued event is priority the oldest is evicted, and a non-priority
+// event is dropped instead of evicting priority.
 func (b *eventBuffer) enqueueMemoryOnlyLocked(event any) {
 	if len(b.queue) >= maxEventQueue {
-		dropped := false
+		evicted := false
 		for i, queued := range b.queue {
-			if _, ok := queued.(VoiceStateEvent); ok {
-				b.removeMemoryAtLocked(i)
-				dropped = true
-				break
+			if isPriorityEvent(queued) {
+				continue
 			}
+			b.removeMemoryAtLocked(i)
+			b.dropLocked("evicted non-priority event")
+			evicted = true
+			break
 		}
-		if !dropped {
-			b.queue = b.queue[1:]
+		if !evicted {
+			if !isPriorityEvent(event) {
+				b.dropLocked("queue full")
+				return
+			}
+			b.removeMemoryAtLocked(0)
+			b.dropLocked("evicted oldest event")
 		}
-		b.dropLocked("queue full")
 	}
 	b.queue = append(b.queue, event)
 }

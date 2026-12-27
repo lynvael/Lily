@@ -26,10 +26,10 @@ type voiceEventEnvelope struct {
 }
 
 // isPriorityEvent marks events that must not be dropped on queue overflow:
-// voice state and terminal reply events.
+// voice state, committed move notifications and terminal reply events.
 func isPriorityEvent(event any) bool {
 	switch event.(type) {
-	case VoiceStateEvent, VoiceReplyDoneEvent, VoiceReplyFailedEvent, VoiceReplyCancelledEvent:
+	case VoiceStateEvent, VoiceConversationCreatedEvent, VoiceReplyDoneEvent, VoiceReplyFailedEvent, VoiceReplyCancelledEvent:
 		return true
 	default:
 		return false

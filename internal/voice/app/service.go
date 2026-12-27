@@ -42,8 +42,9 @@ type Dependencies struct {
 	Echo ports.EchoCancellerFactory
 	// Spool is the optional persistence backend for events beyond the
 	// in-memory queue (memory holds up to 256 events, total up to 1024). A
-	// nil Spool keeps the memory-only fallback: on overflow a VoiceStateEvent
-	// is evicted first, otherwise the oldest event is dropped.
+	// nil Spool keeps the memory-only fallback: on overflow non-priority
+	// events are evicted first, while a non-priority event is dropped rather
+	// than evicting priority events.
 	Spool ports.EventSpool
 	// Usage records metered STT, TTS and decision calls; nil disables
 	// recording.
@@ -169,7 +170,8 @@ func WithEchoGate(cfg EchoGateConfig) Option {
 // Concurrency and ownership:
 //   - Immutable after construction: deps, available, cfg, logger, clock, arbiter.
 //   - Command loop (runLoop) owns session mutations and loop-local fields:
-//     conversationID, capture, enable, intentSeq, pending, attempt, turn,
+//     conversationID, capture, enable, intentSeq, pending, attempt, turn
+//     (its turnOwner is synchronized for concurrent playback reads),
 //     captureBargeIn, bargeInConfig, stopping, loopStopping. Every accepted
 //     post runs on this goroutine.
 //   - Capture reader owns its stream, resampler and AEC stage. VAD/segmenter

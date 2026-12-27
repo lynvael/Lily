@@ -96,12 +96,18 @@ func toolCallRecords(
 // keeps them from being dropped by cancellation backpressure.
 func emitFinalToolCalls(
 	stream *replyStream,
+	conversationID domain.ConversationID,
 	replyID domain.MessageID,
 	records []domain.ToolCallRecord,
 ) {
 	for i := range records {
 		rec := records[i]
-		stream.emitCritical(ReplyEvent{Kind: ReplyToolCall, MessageID: replyID, ToolCall: &rec})
+		stream.emitCritical(ReplyEvent{
+			Kind:           ReplyToolCall,
+			ConversationID: conversationID,
+			MessageID:      replyID,
+			ToolCall:       &rec,
+		})
 	}
 }
 
@@ -123,7 +129,12 @@ func emitToolCall(
 		return
 	}
 	rec := calls[index]
-	ev := ReplyEvent{Kind: ReplyToolCall, MessageID: replyID, ToolCall: &rec}
+	ev := ReplyEvent{
+		Kind:           ReplyToolCall,
+		ConversationID: conv.ID(),
+		MessageID:      replyID,
+		ToolCall:       &rec,
+	}
 	if rec.Status == domain.ToolCallRunning {
 		stream.emit(ev)
 		return

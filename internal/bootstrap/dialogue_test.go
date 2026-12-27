@@ -63,6 +63,37 @@ func (s *dialogueMemStore) Delete(_ context.Context, id convdomain.ConversationI
 	return nil
 }
 
+func (s *dialogueMemStore) MoveExchange(_ context.Context, move convdomain.ExchangeMove) error {
+	origin := move.Origin()
+	destination := move.Destination()
+	if origin == nil || destination == nil {
+		return convports.ErrExchangeConflict
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.convs[origin.ID()]; !ok {
+		return convports.ErrNotFound
+	}
+	if _, exists := s.convs[destination.ID()]; exists {
+		return convports.ErrExchangeConflict
+	}
+	if move.DeleteOrigin() {
+		delete(s.convs, origin.ID())
+	} else {
+		cp, err := cloneDialogueConversation(origin)
+		if err != nil {
+			return err
+		}
+		s.convs[origin.ID()] = cp
+	}
+	cp, err := cloneDialogueConversation(destination)
+	if err != nil {
+		return err
+	}
+	s.convs[destination.ID()] = cp
+	return nil
+}
+
 func (s *dialogueMemStore) List(context.Context) ([]convports.ConversationSummary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -188,6 +219,15 @@ func TestDialogueStreamSkipsReasoningAndToolEvents(t *testing.T) {
 				Status: convdomain.ToolCallRunning,
 			},
 		},
+		{
+			Kind:                 conversationapp.ReplyConversationCreated,
+			ConversationID:       "conv_dest",
+			MessageID:            msgID,
+			UserMessageIDs:       []convdomain.MessageID{"msg_user"},
+			Title:                "Topic",
+			OriginConversationID: "conv_origin",
+			OriginDeleted:        true,
+		},
 		{Kind: conversationapp.ReplyDelta, MessageID: msgID, Delta: "Hi"},
 		{Kind: conversationapp.ReplyDone, MessageID: msgID, Text: "Hi"},
 	}}
@@ -204,6 +244,15 @@ func TestDialogueStreamSkipsReasoningAndToolEvents(t *testing.T) {
 	}
 	require.Equal(t, []voiceports.DialogueEvent{
 		{Kind: voiceports.DialogueStarted, MessageID: string(msgID)},
+		{
+			Kind:                 voiceports.DialogueConversationCreated,
+			MessageID:            string(msgID),
+			UserMessageIDs:       []string{"msg_user"},
+			ConversationID:       "conv_dest",
+			Title:                "Topic",
+			OriginConversationID: "conv_origin",
+			OriginDeleted:        true,
+		},
 		{Kind: voiceports.DialogueDelta, MessageID: string(msgID), Delta: "Hi"},
 		{Kind: voiceports.DialogueDone, MessageID: string(msgID), Text: "Hi"},
 	}, events)
@@ -333,29 +382,46 @@ func TestDialogueAdapter(t *testing.T) {
 	}
 	require.Len(t, events, 4)
 	require.Equal(t, voiceports.DialogueStarted, events[0].Kind)
+	require.Equal(t, convID, events[0].ConversationID)
+	require.NotEmpty(t, events[0].UserMessageIDs)
 	require.Equal(t, voiceports.DialogueConversationCreated, events[1].Kind)
-	require.Equal(t, "Fresh topic", events[1].Title)
-	require.NotEmpty(t, events[1].ConversationID)
-	require.NotEqual(t, convID, events[1].ConversationID)
+	move := events[1]
+	require.NotEmpty(t, move.ConversationID)
+	require.NotEqual(t, convID, move.ConversationID)
+	require.Equal(t, "Fresh topic", move.Title)
+	require.Equal(t, convID, move.OriginConversationID)
+	require.True(t, move.OriginDeleted)
+	require.Equal(t, events[0].MessageID, move.MessageID)
+	require.Equal(t, events[0].UserMessageIDs, move.UserMessageIDs)
+	require.Len(t, move.UserMessageIDs, 2)
 	require.Equal(t, voiceports.DialogueDelta, events[2].Kind)
 	require.Equal(t, "Hello.", events[2].Delta)
+	require.Equal(t, move.ConversationID, events[2].ConversationID)
 	require.Equal(t, voiceports.DialogueDone, events[3].Kind)
 	require.Equal(t, "Hello.", events[3].Text)
 	require.NotEmpty(t, events[3].MessageID)
+	require.Equal(t, move.ConversationID, events[3].ConversationID)
 	require.Equal(t, events[0].MessageID, events[3].MessageID)
 
 	model.mu.Lock()
 	require.Contains(t, model.systemPrompt, "Be brief.")
 	model.mu.Unlock()
 
-	messages, err := adapter.Messages(ctx, convID, 2)
+	// The single exchange moved out of the origin and deleted it.
+	_, err = adapter.Messages(ctx, convID, 2)
+	require.ErrorIs(t, err, voiceports.ErrDialogueNotFound)
+	require.ErrorIs(t, err, convports.ErrNotFound)
+	_, err = adapter.Messages(ctx, convID, 0)
+	require.ErrorIs(t, err, voiceports.ErrDialogueNotFound)
+
+	messages, err := adapter.Messages(ctx, move.ConversationID, 2)
 	require.NoError(t, err)
 	require.Equal(t, []voiceports.DialogueMessage{
 		{Role: string(convdomain.RoleUser), Text: "second"},
 		{Role: string(convdomain.RoleAssistant), Text: "Hello."},
 	}, messages)
 
-	messages, err = adapter.Messages(ctx, convID, 3)
+	messages, err = adapter.Messages(ctx, move.ConversationID, 3)
 	require.NoError(t, err)
 	require.Equal(t, []voiceports.DialogueMessage{
 		{Role: string(convdomain.RoleUser), Text: "first"},
@@ -363,7 +429,7 @@ func TestDialogueAdapter(t *testing.T) {
 		{Role: string(convdomain.RoleAssistant), Text: "Hello."},
 	}, messages)
 
-	messages, err = adapter.Messages(ctx, convID, 0)
+	messages, err = adapter.Messages(ctx, move.ConversationID, 0)
 	require.NoError(t, err)
 	require.Empty(t, messages)
 

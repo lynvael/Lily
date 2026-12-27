@@ -221,7 +221,7 @@ type fakeDialogue struct {
 	convs    map[string]*fakeConversation
 	scripts  []replyScript
 	requests []dialogueRequest
-	active   map[string]context.CancelFunc
+	active   map[string]*replyRun
 	nextConv int
 	nextMsg  int
 	sendErr  error
@@ -230,7 +230,7 @@ type fakeDialogue struct {
 func newFakeDialogue() *fakeDialogue {
 	return &fakeDialogue{
 		convs:  map[string]*fakeConversation{},
-		active: map[string]context.CancelFunc{},
+		active: map[string]*replyRun{},
 	}
 }
 
@@ -320,13 +320,15 @@ func (d *fakeDialogue) SendMessages(
 		cancel:         cancel,
 	}
 	run.stream = newFakeReplyStream(cancel)
-	d.active[conversationID] = cancel
+	d.active[conversationID] = run
 	d.mu.Unlock()
 
 	go func() {
 		defer func() {
 			d.mu.Lock()
-			delete(d.active, conversationID)
+			if d.active[run.conversationID] == run {
+				delete(d.active, run.conversationID)
+			}
 			d.mu.Unlock()
 			cancel()
 		}()
@@ -337,12 +339,12 @@ func (d *fakeDialogue) SendMessages(
 
 func (d *fakeDialogue) cancelGeneration(conversationID string) error {
 	d.mu.Lock()
-	cancel := d.active[conversationID]
+	run := d.active[conversationID]
 	d.mu.Unlock()
-	if cancel == nil {
+	if run == nil {
 		return ports.ErrDialogueNotFound
 	}
-	cancel()
+	run.cancel()
 	return nil
 }
 
@@ -461,12 +463,7 @@ func (d *fakeDialogue) addToolCallThenReply(arguments, reply string) {
 			run.fail(fmt.Errorf("create_conversation: parse arguments: %w", err))
 			return
 		}
-		newID := d.createConversation(payload.Title)
-		run.stream.emit(ports.DialogueEvent{
-			Kind:           ports.DialogueConversationCreated,
-			ConversationID: newID,
-			Title:          payload.Title,
-		})
+		run.emitConversationCreated(payload.Title)
 		run.delta(reply)
 		run.complete()
 	})
@@ -537,6 +534,91 @@ type replyRun struct {
 	mu       sync.Mutex
 	started  bool
 	terminal bool
+}
+
+// movedExchange is the committed result of moving a reply's current exchange
+// into a fresh conversation.
+type movedExchange struct {
+	ConversationID       string
+	OriginConversationID string
+	OriginDeleted        bool
+	Title                string
+	MessageID            string
+	UserMessageIDs       []string
+}
+
+// moveExchange mirrors the committed exchange move: the ordered user messages
+// of this run and its assistant reply move together to a fresh conversation,
+// and an origin left empty is deleted.
+func (r *replyRun) moveExchange(title string) movedExchange {
+	d := r.dialogue
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	originID := r.conversationID
+	move := movedExchange{
+		OriginConversationID: originID,
+		Title:                title,
+		UserMessageIDs:       append([]string(nil), r.userMessageIDs...),
+	}
+	if r.message != nil {
+		move.MessageID = r.message.ID
+	}
+	origin := d.convs[originID]
+	if origin != nil {
+		start := len(origin.Messages)
+		if len(r.userMessageIDs) > 0 {
+			for i, m := range origin.Messages {
+				if m.ID == r.userMessageIDs[0] {
+					start = i
+					break
+				}
+			}
+		}
+		if start == len(origin.Messages) && r.message != nil {
+			for i, m := range origin.Messages {
+				if m == r.message {
+					start = i
+					break
+				}
+			}
+		}
+		d.nextConv++
+		destID := fmt.Sprintf("conv_%d", d.nextConv)
+		dest := &fakeConversation{ID: destID, Title: title}
+		if start < len(origin.Messages) {
+			dest.Messages = append(dest.Messages, origin.Messages[start:]...)
+			origin.Messages = append([]*fakeMessage(nil), origin.Messages[:start]...)
+		}
+		move.OriginDeleted = len(origin.Messages) == 0
+		if move.OriginDeleted {
+			delete(d.convs, originID)
+		}
+		d.convs[destID] = dest
+		if d.active[originID] == r {
+			delete(d.active, originID)
+			d.active[destID] = r
+		}
+		r.conversationID = destID
+		move.ConversationID = destID
+		return move
+	}
+	move.ConversationID = originID
+	move.OriginDeleted = true
+	return move
+}
+
+func (r *replyRun) emitConversationCreated(title string) movedExchange {
+	move := r.moveExchange(title)
+	r.stream.emit(ports.DialogueEvent{
+		Kind:                 ports.DialogueConversationCreated,
+		ConversationID:       move.ConversationID,
+		MessageID:            move.MessageID,
+		UserMessageIDs:       append([]string(nil), move.UserMessageIDs...),
+		Title:                move.Title,
+		OriginConversationID: move.OriginConversationID,
+		OriginDeleted:        move.OriginDeleted,
+	})
+	return move
 }
 
 func (r *replyRun) start() {

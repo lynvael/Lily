@@ -111,11 +111,19 @@ var createConversationParameters = json.RawMessage(
 	`{"type":"object","properties":{"title":{"type":"string","maxLength":200}},"required":["title"]}`,
 )
 
-// createConversationTool is stateless: it creates a conversation and returns
-// the stream event for the turn to emit.
-type createConversationTool struct {
-	service *Service
+// exchangeRequester is the per-generation capability the built-in
+// create_conversation tool asks for a create-and-move operation. It travels in
+// the tool execution context, so an arbitrary tool event can never authorize a
+// transfer.
+type exchangeRequester interface {
+	requestCreateConversation(ctx context.Context, title string) (createConversationResult, error)
 }
+
+type exchangeRequesterKey struct{}
+
+// createConversationTool is stateless: it validates the arguments and asks the
+// active generation to create and move the exchange.
+type createConversationTool struct{}
 
 var _ AppTool = (*createConversationTool)(nil)
 
@@ -128,45 +136,64 @@ func (t *createConversationTool) Definition() ports.ToolDefinition {
 }
 
 func (t *createConversationTool) Execute(ctx context.Context, call ports.ToolCall) (ToolResult, error) {
-	// Missing title defaults to defaultTitle below; an explicit null or a
+	title, err := parseCreateConversationTitle(call.Arguments)
+	if err != nil {
+		return ToolResult{}, err
+	}
+	requester, ok := ctx.Value(exchangeRequesterKey{}).(exchangeRequester)
+	if !ok || requester == nil {
+		return ToolResult{}, errors.New("create_conversation: no active generation")
+	}
+	created, err := requester.requestCreateConversation(ctx, title)
+	if err != nil {
+		return ToolResult{}, fmt.Errorf("create_conversation: %w", err)
+	}
+	content, err := json.Marshal(created)
+	if err != nil {
+		return ToolResult{}, fmt.Errorf("create_conversation: encode result: %w", err)
+	}
+	return ToolResult{Content: string(content)}, nil
+}
+
+// parseCreateConversationTitle validates the call arguments and returns the
+// requested title. Normalization and defaulting happen when the destination
+// is built.
+func parseCreateConversationTitle(arguments string) (string, error) {
+	// Missing title defaults to defaultTitle later; an explicit null or a
 	// non-string title is an argument error.
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(call.Arguments), &fields); err != nil {
-		return ToolResult{}, fmt.Errorf("create_conversation: parse arguments: %w", err)
+	if err := json.Unmarshal([]byte(arguments), &fields); err != nil {
+		return "", fmt.Errorf("create_conversation: parse arguments: %w", err)
 	}
 	var title string
 	if rawTitle, ok := fields["title"]; ok {
 		if bytes.Equal(bytes.TrimSpace(rawTitle), []byte("null")) {
-			return ToolResult{}, errors.New("create_conversation: title must be a string")
+			return "", errors.New("create_conversation: title must be a string")
 		}
 		if err := json.Unmarshal(rawTitle, &title); err != nil {
-			return ToolResult{}, fmt.Errorf("create_conversation: parse title: %w", err)
+			return "", fmt.Errorf("create_conversation: parse title: %w", err)
 		}
 	}
-	conv, err := t.service.CreateConversation(ctx, title)
-	if err != nil {
-		return ToolResult{}, fmt.Errorf("create_conversation: %w", err)
-	}
-	content, err := json.Marshal(createConversationResult{
-		ConversationID: string(conv.ID()),
-		Title:          conv.Title(),
-	})
-	if err != nil {
-		return ToolResult{}, fmt.Errorf("create_conversation: encode result: %w", err)
-	}
-	return ToolResult{
-		Content: string(content),
-		Events: []ReplyEvent{{
-			Kind:           ReplyConversationCreated,
-			ConversationID: conv.ID(),
-			Title:          conv.Title(),
-		}},
-	}, nil
+	return title, nil
 }
 
 type createConversationResult struct {
 	ConversationID string `json:"conversationId"`
 	Title          string `json:"title"`
+}
+
+// sanitizeToolEvent strips exchange move metadata from tool-result events:
+// only the generation's committed move event may carry transfer metadata, so a
+// tool can emit at most the legacy conversation id and title.
+func sanitizeToolEvent(event ReplyEvent) ReplyEvent {
+	if event.Kind != ReplyConversationCreated {
+		return event
+	}
+	return ReplyEvent{
+		Kind:           ReplyConversationCreated,
+		ConversationID: event.ConversationID,
+		Title:          event.Title,
+	}
 }
 
 func errorToolResult(message string) ToolResult {

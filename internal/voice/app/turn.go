@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -44,8 +45,35 @@ type turnFailure struct {
 	cause   error
 }
 
+// turnOwner is the synchronized conversation owner of one turn. The command
+// loop retargets it on a committed exchange move while playback workers
+// concurrently read it for usage attribution.
+type turnOwner struct {
+	mu sync.RWMutex
+	id string
+}
+
+func newTurnOwner(id string) *turnOwner {
+	return &turnOwner{id: id}
+}
+
+func (o *turnOwner) current() string {
+	if o == nil {
+		return ""
+	}
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	return o.id
+}
+
+func (o *turnOwner) retarget(id string) {
+	o.mu.Lock()
+	o.id = id
+	o.mu.Unlock()
+}
+
 type turnState struct {
-	conversationID  string
+	owner           *turnOwner
 	genCtx          context.Context
 	genCancel       context.CancelFunc
 	stream          ports.DialogueStream
@@ -122,7 +150,7 @@ func (s *Service) emitReplyDelta(turn *turnState, messageID, delta string) {
 		messageID = turn.messageID
 	}
 	s.enqueueEvent(VoiceReplyDeltaEvent{
-		ConversationID: turn.conversationID,
+		ConversationID: turn.owner.current(),
 		MessageID:      messageID,
 		Delta:          delta,
 	})
@@ -137,7 +165,7 @@ func (s *Service) emitReplyDone(turn *turnState, messageID, text string) {
 	}
 	turn.replyTerminal = true
 	s.enqueueEvent(VoiceReplyDoneEvent{
-		ConversationID: turn.conversationID,
+		ConversationID: turn.owner.current(),
 		MessageID:      messageID,
 		Text:           text,
 	})
@@ -152,7 +180,7 @@ func (s *Service) emitReplyFailed(turn *turnState, messageID, errMsg string) {
 	}
 	turn.replyTerminal = true
 	s.enqueueEvent(VoiceReplyFailedEvent{
-		ConversationID: turn.conversationID,
+		ConversationID: turn.owner.current(),
 		MessageID:      messageID,
 		Error:          errMsg,
 	})
@@ -167,7 +195,7 @@ func (s *Service) emitReplyCancelled(turn *turnState, messageID string) {
 	}
 	turn.replyTerminal = true
 	s.enqueueEvent(VoiceReplyCancelledEvent{
-		ConversationID: turn.conversationID,
+		ConversationID: turn.owner.current(),
 		MessageID:      messageID,
 	})
 }
@@ -436,12 +464,12 @@ func (s *Service) completeSend(convID string, items []pendingUtterance, stream p
 	}
 	genCtx, genCancel := context.WithCancel(s.ctx)
 	turn := &turnState{
-		conversationID: convID,
-		genCtx:         genCtx,
-		genCancel:      genCancel,
-		stream:         stream,
-		splitter:       splitter,
-		heldUsage:      items,
+		owner:     newTurnOwner(convID),
+		genCtx:    genCtx,
+		genCancel: genCancel,
+		stream:    stream,
+		splitter:  splitter,
+		heldUsage: items,
 	}
 	s.turn = turn
 	for _, item := range items {
@@ -500,6 +528,13 @@ func (s *Service) handleReplyEvent(turn *turnState, ev ports.DialogueEvent, ack 
 		closeAck()
 		return
 	}
+	if ev.Kind == ports.DialogueConversationCreated {
+		if !s.stopping {
+			s.applyConversationMove(turn, ev)
+		}
+		closeAck()
+		return
+	}
 	if turn.cancelRequested || turn.abandoned || turn.ignoreEvents || turn.failure != nil || turn.replyFailed {
 		s.flushTurnUsage(turn)
 		closeAck()
@@ -516,16 +551,6 @@ func (s *Service) handleReplyEvent(turn *turnState, ev ports.DialogueEvent, ack 
 			turn.messageID = ev.MessageID
 		}
 		s.bindTurnUsage(turn, ev.UserMessageIDs)
-		closeAck()
-	case ports.DialogueConversationCreated:
-		if ev.ConversationID != "" {
-			s.conversationID = ev.ConversationID
-			s.enqueueEvent(VoiceConversationCreatedEvent{
-				ConversationID: ev.ConversationID,
-				Title:          ev.Title,
-			})
-			s.emitState("")
-		}
 		closeAck()
 	case ports.DialogueDelta:
 		if ev.MessageID != "" {
@@ -598,6 +623,47 @@ func (s *Service) handleReplyEvent(turn *turnState, ev ports.DialogueEvent, ack 
 	default:
 		s.logger.Warn("voice: unknown dialogue event", "kind", ev.Kind)
 		closeAck()
+	}
+}
+
+// applyConversationMove follows a committed exchange move: the turn's owner
+// always moves to the destination, while the session target follows only when
+// it still points at the origin (no newer explicit user navigation). Move
+// notifications are processed even while a cancelled or draining turn ignores
+// ordinary events, so a deferred send cannot target an auto-deleted origin.
+func (s *Service) applyConversationMove(turn *turnState, ev ports.DialogueEvent) {
+	destination := ev.ConversationID
+	if destination == "" {
+		return
+	}
+	origin := ev.OriginConversationID
+	if turn != nil {
+		if origin == "" {
+			origin = turn.owner.current()
+		}
+		if turn.owner.current() == destination {
+			return
+		}
+		turn.owner.retarget(destination)
+	}
+	follow := s.conversationID == origin && (s.turn == turn || s.turn == nil)
+	if follow {
+		s.conversationID = destination
+	}
+	var userMessageIDs []string
+	if len(ev.UserMessageIDs) > 0 {
+		userMessageIDs = append([]string(nil), ev.UserMessageIDs...)
+	}
+	s.enqueueEvent(VoiceConversationCreatedEvent{
+		ConversationID:       destination,
+		Title:                ev.Title,
+		MessageID:            ev.MessageID,
+		UserMessageIDs:       userMessageIDs,
+		OriginConversationID: origin,
+		OriginDeleted:        ev.OriginDeleted,
+	})
+	if follow {
+		s.emitState("")
 	}
 }
 
@@ -799,7 +865,7 @@ func (s *Service) runPlaybackWorker(turn *turnState, pb *playbackRun) {
 			synth, voice, profileID, err = s.buildSynthesizer(pb.ctx)
 			if err != nil {
 				entry := newTTSUsageEntry(
-					turn.conversationID,
+					turn.owner.current(),
 					pb.messageID,
 					sessionID,
 					profileID,
@@ -842,7 +908,7 @@ func (s *Service) runPlaybackWorker(turn *turnState, pb *playbackRun) {
 		duration := time.Since(started)
 		if err != nil {
 			entry := newTTSUsageEntry(
-				turn.conversationID,
+				turn.owner.current(),
 				pb.messageID,
 				sessionID,
 				profileID,
@@ -856,7 +922,7 @@ func (s *Service) runPlaybackWorker(turn *turnState, pb *playbackRun) {
 			return
 		}
 		entry := newTTSUsageEntry(
-			turn.conversationID,
+			turn.owner.current(),
 			pb.messageID,
 			sessionID,
 			profileID,
@@ -934,7 +1000,7 @@ func (s *Service) playStreamingPhrase(
 	)
 	defer func() {
 		entry := newTTSUsageEntry(
-			turn.conversationID,
+			turn.owner.current(),
 			pb.messageID,
 			sessionID,
 			profileID,

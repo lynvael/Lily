@@ -326,10 +326,19 @@ type ReplyCancelledPayload struct {
 	Stats          *MessageStats `json:"stats,omitempty"`
 }
 
-// ConversationCreatedPayload is the conversation.created event payload.
+// ConversationCreatedPayload is the conversation.created event payload. For
+// the text path it is the exchange move notification: ConversationID is the
+// destination that now owns the exchange, OriginConversationID the previous
+// owner, Messages the exchange snapshot committed at the transfer boundary,
+// and MessageID/UserMessageIDs the stable reply and exchange identifiers.
 type ConversationCreatedPayload struct {
-	ConversationID string `json:"conversationId"`
-	Title          string `json:"title"`
+	ConversationID       string    `json:"conversationId"`
+	Title                string    `json:"title"`
+	MessageID            string    `json:"messageId,omitempty"`
+	UserMessageIDs       []string  `json:"userMessageIds,omitempty"`
+	OriginConversationID string    `json:"originConversationId,omitempty"`
+	OriginDeleted        bool      `json:"originDeleted,omitempty"`
+	Messages             []Message `json:"messages,omitempty"`
 }
 
 // VoiceStatus DTO returned by GetVoiceStatus.

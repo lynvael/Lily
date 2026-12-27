@@ -154,8 +154,12 @@ func (s *VoiceEventSink) VoiceConversationCreated(event voiceapp.VoiceConversati
 		return
 	}
 	s.emitter.Emit(EventConversationCreated, ConversationCreatedPayload{
-		ConversationID: event.ConversationID,
-		Title:          event.Title,
+		ConversationID:       event.ConversationID,
+		Title:                event.Title,
+		MessageID:            event.MessageID,
+		UserMessageIDs:       event.UserMessageIDs,
+		OriginConversationID: event.OriginConversationID,
+		OriginDeleted:        event.OriginDeleted,
 	})
 }
 

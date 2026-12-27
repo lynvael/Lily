@@ -82,7 +82,7 @@ func (s *Service) finishFailed(
 		s.finalizePersistedFailure(stream, conv.ID(), replyID, pendingFinals, cause, stats, entries, localFinal)
 		return
 	}
-	emitFinalToolCalls(stream, replyID, localFinal)
+	emitFinalToolCalls(stream, conv.ID(), replyID, localFinal)
 	s.emitTerminal(stream, conv.ID(), ReplyEvent{
 		Kind:      ReplyFailed,
 		MessageID: replyID,
@@ -119,7 +119,7 @@ func (s *Service) finalizePersistedFailure(
 	if reconcileErr != nil {
 		s.logger.Warn("conversation: reconcile failed reply", "conversation", string(conversationID), "error", reconcileErr)
 	}
-	emitFinalToolCalls(stream, replyID, records)
+	emitFinalToolCalls(stream, conversationID, replyID, records)
 	s.emitTerminal(stream, conversationID, ReplyEvent{
 		Kind:      ReplyFailed,
 		MessageID: replyID,
@@ -160,7 +160,7 @@ func (s *Service) finishCancelled(
 				"error",
 				reconcileErr,
 			)
-			emitFinalToolCalls(stream, replyID, records)
+			emitFinalToolCalls(stream, conv.ID(), replyID, records)
 			s.emitTerminal(stream, conv.ID(), ReplyEvent{
 				Kind:      ReplyFailed,
 				MessageID: replyID,
@@ -169,9 +169,9 @@ func (s *Service) finishCancelled(
 			}, entries)
 			return
 		}
-		emitFinalToolCalls(stream, replyID, records)
+		emitFinalToolCalls(stream, conv.ID(), replyID, records)
 	} else {
-		emitFinalToolCalls(stream, replyID, localFinal)
+		emitFinalToolCalls(stream, conv.ID(), replyID, localFinal)
 	}
 	s.emitTerminal(stream, conv.ID(), ReplyEvent{
 		Kind:      ReplyCancelled,
@@ -216,8 +216,54 @@ func (s *Service) emitTerminal(
 	event ReplyEvent,
 	entries []ports.UsageEntry,
 ) {
+	event.ConversationID = conversationID
 	s.recordUsage(conversationID, event.MessageID, entries)
 	stream.emitCritical(event)
+}
+
+// finishUnpersisted claims the terminal outcome and publishes the matching
+// terminal event without saving either conversation: an exchange commit could
+// not be reconciled, so writing the origin could overwrite the persisted owner.
+func (s *Service) finishUnpersisted(
+	stream *replyStream,
+	conv *domain.Conversation,
+	replyID domain.MessageID,
+	pendingFinals []int,
+	cause error,
+	stats *domain.ReplyStats,
+	entries []ports.UsageEntry,
+) {
+	if s.beforeTerminalClaim != nil {
+		s.beforeTerminalClaim()
+	}
+	outcome, claimed := stream.claim.claim(terminalFailed)
+	if !claimed {
+		return
+	}
+	localFinal := toolCallRecords(conv, replyID, pendingFinals)
+	switch outcome {
+	case terminalCancelled:
+		if err := conv.CancelAssistantReply(replyID, s.clock(), stats); err == nil {
+			localFinal = toolCallRecords(conv, replyID, pendingFinals)
+		}
+		emitFinalToolCalls(stream, conv.ID(), replyID, localFinal)
+		s.emitTerminal(stream, conv.ID(), ReplyEvent{
+			Kind:      ReplyCancelled,
+			MessageID: replyID,
+			Stats:     stats,
+		}, entries)
+	default:
+		if err := conv.FailAssistantReply(replyID, cause.Error(), s.clock(), stats); err == nil {
+			localFinal = toolCallRecords(conv, replyID, pendingFinals)
+		}
+		emitFinalToolCalls(stream, conv.ID(), replyID, localFinal)
+		s.emitTerminal(stream, conv.ID(), ReplyEvent{
+			Kind:      ReplyFailed,
+			MessageID: replyID,
+			Err:       cause,
+			Stats:     stats,
+		}, entries)
+	}
 }
 
 func (s *Service) reconcilePersistedTerminal(

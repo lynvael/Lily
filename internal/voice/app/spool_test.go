@@ -139,8 +139,15 @@ func TestVoiceEventCodecRoundTrip(t *testing.T) {
 			wantKind: eventKindVoiceTranscript,
 		},
 		{
-			name:     "conversation created",
-			event:    VoiceConversationCreatedEvent{ConversationID: "conv_2", Title: "Topic"},
+			name: "conversation created",
+			event: VoiceConversationCreatedEvent{
+				ConversationID:       "conv_2",
+				Title:                "Topic",
+				MessageID:            "msg_1",
+				UserMessageIDs:       []string{"msg_u1", "msg_u2"},
+				OriginConversationID: "conv_1",
+				OriginDeleted:        true,
+			},
 			wantKind: eventKindConversationCreated,
 		},
 		{
@@ -233,7 +240,7 @@ func TestIsPriorityEvent(t *testing.T) {
 		{name: "reply failed", event: VoiceReplyFailedEvent{}, want: true},
 		{name: "reply cancelled", event: VoiceReplyCancelledEvent{}, want: true},
 		{name: "voice transcript", event: VoiceTranscriptEvent{}, want: false},
-		{name: "conversation created", event: VoiceConversationCreatedEvent{}, want: false},
+		{name: "conversation created", event: VoiceConversationCreatedEvent{}, want: true},
 		{name: "voice interruption", event: VoiceInterruptionEvent{}, want: false},
 		{name: "reply delta", event: VoiceReplyDeltaEvent{}, want: false},
 	}
@@ -328,6 +335,25 @@ func TestEventQueuePriorityEviction(t *testing.T) {
 		require.Equal(t, "delta:"+deltaAt(1), events[maxEventQueue])
 		require.Equal(t, "delta:"+deltaAt(maxEventSpill-1), events[len(events)-2])
 		require.Equal(t, "failed:msg_failed", events[len(events)-1])
+	})
+
+	t.Run("protects move notification in queue", func(t *testing.T) {
+		spool := &fakeEventSpool{}
+		sink := &sequenceSink{}
+		svc := newQueueService(t, sink, spool)
+		for i := range maxEventQueueTotal {
+			svc.enqueueEvent(VoiceReplyDeltaEvent{Delta: deltaAt(i)})
+		}
+		svc.enqueueEvent(VoiceConversationCreatedEvent{ConversationID: "conv_move", Title: "Topic"})
+
+		require.Equal(t, uint64(1), svc.events.dropped.Load())
+		require.Equal(t, maxEventSpill, spool.count())
+		svc.events.drain()
+
+		events := sink.snapshot()
+		require.Len(t, events, maxEventQueueTotal)
+		require.Equal(t, "delta:"+deltaAt(1), events[0])
+		require.Equal(t, "created:conv_move", events[len(events)-1])
 	})
 
 	t.Run("all priority drops oldest", func(t *testing.T) {
@@ -443,6 +469,58 @@ func TestEventQueueNilSpoolFallback(t *testing.T) {
 	require.Len(t, states, maxEventQueue)
 	require.Equal(t, "s50", states[0].Error)
 	require.Equal(t, fmt.Sprintf("s%d", maxEventQueue+49), states[len(states)-1].Error)
+}
+
+func TestEventQueueNilSpoolPriorityEviction(t *testing.T) {
+	t.Run("evicts oldest non-priority for move notification", func(t *testing.T) {
+		sink := &sequenceSink{}
+		svc := newQueueService(t, sink, nil)
+		for i := range maxEventQueue {
+			svc.enqueueEvent(VoiceReplyDeltaEvent{Delta: deltaAt(i)})
+		}
+		svc.enqueueEvent(VoiceConversationCreatedEvent{ConversationID: "conv_move", Title: "Topic"})
+
+		require.Equal(t, uint64(1), svc.events.dropped.Load())
+		svc.events.drain()
+		events := sink.snapshot()
+		require.Len(t, events, maxEventQueue)
+		require.Equal(t, "delta:"+deltaAt(1), events[0])
+		require.Equal(t, "created:conv_move", events[len(events)-1])
+	})
+
+	t.Run("move notification survives later deltas", func(t *testing.T) {
+		sink := &sequenceSink{}
+		svc := newQueueService(t, sink, nil)
+		for i := range maxEventQueue {
+			svc.enqueueEvent(VoiceReplyDeltaEvent{Delta: deltaAt(i)})
+		}
+		svc.enqueueEvent(VoiceConversationCreatedEvent{ConversationID: "conv_move", Title: "Topic"})
+		for i := range maxEventQueue {
+			svc.enqueueEvent(VoiceReplyDeltaEvent{Delta: fmt.Sprintf("after%d", i)})
+		}
+
+		require.Equal(t, uint64(maxEventQueue+1), svc.events.dropped.Load())
+		svc.events.drain()
+		events := sink.snapshot()
+		require.Len(t, events, maxEventQueue)
+		require.Contains(t, events, "created:conv_move")
+	})
+
+	t.Run("non-priority dropped when queue is all priority", func(t *testing.T) {
+		sink := &sequenceSink{}
+		svc := newQueueService(t, sink, nil)
+		for i := range maxEventQueue {
+			svc.enqueueEvent(VoiceStateEvent{SessionID: fmt.Sprintf("s%d", i)})
+		}
+		svc.enqueueEvent(VoiceReplyDeltaEvent{Delta: "dropped"})
+
+		require.Equal(t, uint64(1), svc.events.dropped.Load())
+		svc.events.drain()
+		events := sink.snapshot()
+		require.Len(t, events, maxEventQueue)
+		require.Equal(t, "state:s0", events[0])
+		require.Equal(t, fmt.Sprintf("state:s%d", maxEventQueue-1), events[len(events)-1])
+	})
 }
 
 func TestEventQueueConcurrentEnqueueDrain(t *testing.T) {

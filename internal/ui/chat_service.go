@@ -22,6 +22,7 @@ type ChatBackend interface {
 	ListConversations(ctx context.Context) ([]ports.ConversationSummary, error)
 	DeleteConversation(ctx context.Context, id domain.ConversationID) error
 	CancelGeneration(ctx context.Context, id domain.ConversationID) error
+	CancelReply(ctx context.Context, conversationID domain.ConversationID, expectedReplyID domain.MessageID) error
 }
 
 // MessageCostsBackend resolves per-message estimated cost and its breakdown
@@ -147,6 +148,25 @@ func (s *ChatService) CancelGeneration(conversationID string) error {
 	return nil
 }
 
+// CancelReply stops the active reply generation for messageID. The reply id is
+// the stable identity of a generation across an exchange move, so a stop
+// issued while ownership changes still reaches the same generation;
+// conversationID must be its current or original owner.
+func (s *ChatService) CancelReply(conversationID string, messageID string) error {
+	convID, err := domain.ParseConversationID(conversationID)
+	if err != nil {
+		return fmt.Errorf("ui: cancel reply: %w", err)
+	}
+	replyID, err := domain.ParseMessageID(messageID)
+	if err != nil {
+		return fmt.Errorf("ui: cancel reply: %w", err)
+	}
+	if err := s.chat.CancelReply(context.Background(), convID, replyID); err != nil {
+		return fmt.Errorf("ui: cancel reply %s: %w", messageID, err)
+	}
+	return nil
+}
+
 func (s *ChatService) emit(name string, data any) {
 	if s.emitter == nil {
 		return
@@ -166,27 +186,34 @@ func (s *ChatService) pump(stream conversationapp.ReplyStream, conversationID do
 		}
 	}()
 	defer func() { _ = stream.Close() }()
+	// owner follows the event ownership and only backs the transport-error
+	// payload, which has no event of its own.
+	owner := conversationID
 	for {
 		ev, err := stream.Recv()
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
 				s.emit(EventReplyFailed, ReplyFailedPayload{
-					ConversationID: string(conversationID),
+					ConversationID: string(owner),
 					Error:          err.Error(),
 				})
 			}
 			return
 		}
+		evOwner := ev.ConversationID
+		if evOwner == "" {
+			evOwner = owner
+		}
 		switch ev.Kind {
 		case conversationapp.ReplyDelta:
 			s.emit(EventReplyDelta, ReplyDeltaPayload{
-				ConversationID: string(conversationID),
+				ConversationID: string(evOwner),
 				MessageID:      string(ev.MessageID),
 				Delta:          ev.Delta,
 			})
 		case conversationapp.ReplyReasoning:
 			s.emit(EventReplyReasoning, ReplyReasoningPayload{
-				ConversationID: string(conversationID),
+				ConversationID: string(evOwner),
 				MessageID:      string(ev.MessageID),
 				Delta:          ev.Reasoning,
 			})
@@ -195,34 +222,42 @@ func (s *ChatService) pump(stream conversationapp.ReplyStream, conversationID do
 				continue
 			}
 			s.emit(EventReplyTool, ReplyToolCallPayload{
-				ConversationID: string(conversationID),
+				ConversationID: string(evOwner),
 				MessageID:      string(ev.MessageID),
 				Call:           toMessageToolCall(*ev.ToolCall),
 			})
 		case conversationapp.ReplyDone:
 			s.emit(EventReplyDone, ReplyDonePayload{
-				ConversationID: string(conversationID),
+				ConversationID: string(evOwner),
 				MessageID:      string(ev.MessageID),
 				Text:           ev.Text,
-				Stats:          s.eventMessageStats(conversationID, ev.MessageID, ev.Stats),
+				Stats:          s.eventMessageStats(evOwner, ev.MessageID, ev.Stats),
 			})
 		case conversationapp.ReplyFailed:
 			s.emit(EventReplyFailed, ReplyFailedPayload{
-				ConversationID: string(conversationID),
+				ConversationID: string(evOwner),
 				MessageID:      string(ev.MessageID),
 				Error:          errorText(ev.Err),
-				Stats:          s.eventMessageStats(conversationID, ev.MessageID, ev.Stats),
+				Stats:          s.eventMessageStats(evOwner, ev.MessageID, ev.Stats),
 			})
 		case conversationapp.ReplyCancelled:
 			s.emit(EventReplyCancelled, ReplyCancelledPayload{
-				ConversationID: string(conversationID),
+				ConversationID: string(evOwner),
 				MessageID:      string(ev.MessageID),
-				Stats:          s.eventMessageStats(conversationID, ev.MessageID, ev.Stats),
+				Stats:          s.eventMessageStats(evOwner, ev.MessageID, ev.Stats),
 			})
 		case conversationapp.ReplyConversationCreated:
+			if ev.MessageID != "" && ev.ConversationID != "" {
+				owner = ev.ConversationID
+			}
 			s.emit(EventConversationCreated, ConversationCreatedPayload{
-				ConversationID: string(ev.ConversationID),
-				Title:          ev.Title,
+				ConversationID:       string(evOwner),
+				Title:                ev.Title,
+				MessageID:            string(ev.MessageID),
+				UserMessageIDs:       messageIDStrings(ev.UserMessageIDs),
+				OriginConversationID: string(ev.OriginConversationID),
+				OriginDeleted:        ev.OriginDeleted,
+				Messages:             toMessageDTOs(ev.Exchange),
 			})
 		}
 	}
@@ -262,19 +297,45 @@ func toConversationDTO(conv domain.Conversation, costs map[string]usagedomain.Me
 				context = contextFromStats(stats)
 			}
 		}
-		out.Messages = append(out.Messages, Message{
-			ID:        string(m.ID()),
-			Role:      string(m.Role()),
-			Content:   m.Text(),
-			Reasoning: m.Reasoning(),
-			ToolCalls: toMessageToolCalls(m.ToolCalls()),
-			Status:    string(m.Status()),
-			CreatedAt: m.CreatedAt(),
-			UpdatedAt: m.UpdatedAt(),
-			Stats:     statsDTO,
-		})
+		out.Messages = append(out.Messages, toMessageDTO(m, statsDTO))
 	}
 	out.Context = context
+	return out
+}
+
+func toMessageDTO(m domain.Message, stats *MessageStats) Message {
+	return Message{
+		ID:        string(m.ID()),
+		Role:      string(m.Role()),
+		Content:   m.Text(),
+		Reasoning: m.Reasoning(),
+		ToolCalls: toMessageToolCalls(m.ToolCalls()),
+		Status:    string(m.Status()),
+		CreatedAt: m.CreatedAt(),
+		UpdatedAt: m.UpdatedAt(),
+		Stats:     stats,
+	}
+}
+
+func toMessageDTOs(messages []domain.Message) []Message {
+	if len(messages) == 0 {
+		return nil
+	}
+	out := make([]Message, 0, len(messages))
+	for _, m := range messages {
+		out = append(out, toMessageDTO(m, nil))
+	}
+	return out
+}
+
+func messageIDStrings(ids []domain.MessageID) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = string(id)
+	}
 	return out
 }
 

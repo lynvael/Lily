@@ -17,10 +17,17 @@ type VoiceTranscriptEvent struct {
 	Text           string `json:"text"`
 }
 
-// VoiceConversationCreatedEvent reports a conversation created by a voice turn tool call.
+// VoiceConversationCreatedEvent reports a committed exchange move from a
+// voice turn tool call. The text-UI-only exchange snapshot ("messages") is not
+// carried in the voice payload: voice follows the new owner and reads stored
+// artifacts through the dialogue port.
 type VoiceConversationCreatedEvent struct {
-	ConversationID string `json:"conversationId"`
-	Title          string `json:"title"`
+	ConversationID       string   `json:"conversationId"`
+	Title                string   `json:"title"`
+	MessageID            string   `json:"messageId,omitempty"`
+	UserMessageIDs       []string `json:"userMessageIds,omitempty"`
+	OriginConversationID string   `json:"originConversationId,omitempty"`
+	OriginDeleted        bool     `json:"originDeleted,omitempty"`
 }
 
 // VoiceInterruptionEvent reports a barge-in decision.

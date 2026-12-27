@@ -162,8 +162,18 @@ type ConversationSummary struct {
 	UpdatedAt time.Time
 }
 
-// ConversationRepository persists conversation aggregates.
+// ExchangeMover applies a validated exchange move atomically across the origin
+// and destination conversation headers and their message rows in one
+// transaction. It is composed into ConversationRepository and can also be
+// requested on its own by code that only moves exchanges.
+type ExchangeMover interface {
+	MoveExchange(ctx context.Context, move domain.ExchangeMove) error
+}
+
+// ConversationRepository persists conversation aggregates and applies exchange
+// moves.
 type ConversationRepository interface {
+	ExchangeMover
 	Get(ctx context.Context, id domain.ConversationID) (*domain.Conversation, error)
 	Save(ctx context.Context, c *domain.Conversation) error
 	Delete(ctx context.Context, id domain.ConversationID) error
@@ -171,3 +181,7 @@ type ConversationRepository interface {
 }
 
 var ErrNotFound = errors.New("not found")
+
+// ErrExchangeConflict marks a persisted state that does not match the
+// exchange move's expected ownership or an occupied destination id.
+var ErrExchangeConflict = errors.New("exchange conflict")

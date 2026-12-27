@@ -53,7 +53,13 @@ type usageRow struct {
 	DetailJSON         sql.NullString `db:"detail_json"`
 }
 
-// Append inserts records in one immediate transaction.
+// Keep the owner lookup below SQLite's legacy 999 host-parameter limit.
+const usageOwnerLookupBatchSize = 100
+
+// Append inserts records in one immediate transaction. Each known message id
+// resolves to its message's current conversation owner inside that
+// transaction, so a record appended after an exchange move follows the moved
+// message; unattributed or unknown message ids keep the supplied conversation.
 func (r *UsageRepository) Append(ctx context.Context, records []usagedomain.Record) error {
 	if len(records) == 0 {
 		return nil
@@ -71,6 +77,9 @@ func (r *UsageRepository) Append(ctx context.Context, records []usagedomain.Reco
 			return fmt.Errorf("sqlite: append usage: %w", err)
 		}
 		rows = append(rows, row)
+	}
+	if err := resolveUsageOwners(ctx, tx, rows); err != nil {
+		return fmt.Errorf("sqlite: append usage: %w", err)
 	}
 	if _, err := tx.NamedExecContext(ctx,
 		`INSERT INTO usage_records (
@@ -92,6 +101,49 @@ func (r *UsageRepository) Append(ctx context.Context, records []usagedomain.Reco
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("sqlite: commit append usage: %w", err)
+	}
+	return nil
+}
+
+func resolveUsageOwners(ctx context.Context, tx *sqlx.Tx, rows []usageRow) error {
+	messageIDs := make([]string, 0, len(rows))
+	seen := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		if row.MessageID == "" {
+			continue
+		}
+		if _, ok := seen[row.MessageID]; ok {
+			continue
+		}
+		seen[row.MessageID] = struct{}{}
+		messageIDs = append(messageIDs, row.MessageID)
+	}
+	if len(messageIDs) == 0 {
+		return nil
+	}
+
+	owners := make(map[string]string, len(messageIDs))
+	for start := 0; start < len(messageIDs); start += usageOwnerLookupBatchSize {
+		batch := messageIDs[start:min(start+usageOwnerLookupBatchSize, len(messageIDs))]
+		query, args, err := sqlx.In(`SELECT id, conversation_id FROM messages WHERE id IN (?)`, batch)
+		if err != nil {
+			return fmt.Errorf("build usage owner lookup: %w", err)
+		}
+		var found []struct {
+			ID             string `db:"id"`
+			ConversationID string `db:"conversation_id"`
+		}
+		if err := sqlx.SelectContext(ctx, tx, &found, tx.Rebind(query), args...); err != nil {
+			return fmt.Errorf("lookup usage owners: %w", err)
+		}
+		for _, row := range found {
+			owners[row.ID] = row.ConversationID
+		}
+	}
+	for i := range rows {
+		if owner, ok := owners[rows[i].MessageID]; ok {
+			rows[i].ConversationID = owner
+		}
 	}
 	return nil
 }

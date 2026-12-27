@@ -14,16 +14,21 @@ const (
 	DialogueConversationCreated DialogueEventKind = "conversation_created"
 )
 
-// DialogueEvent is one event of a dialogue reply stream.
+// DialogueEvent is one event of a dialogue reply stream. ConversationID is
+// the current owner of the reply on every event (the destination after a
+// committed exchange move); queued events keep the owner they were emitted
+// under.
 type DialogueEvent struct {
-	Kind           DialogueEventKind
-	MessageID      string
-	UserMessageIDs []string // set in DialogueStarted, aligned with sent texts
-	Delta          string
-	Text           string // set in DialogueDone
-	Err            error  // set in DialogueFailed
-	ConversationID string // set in DialogueConversationCreated
-	Title          string // set in DialogueConversationCreated
+	Kind                 DialogueEventKind
+	MessageID            string
+	UserMessageIDs       []string // set in DialogueStarted and DialogueConversationCreated
+	Delta                string
+	Text                 string // set in DialogueDone
+	Err                  error  // set in DialogueFailed
+	ConversationID       string // current owner; destination in DialogueConversationCreated
+	Title                string // set in DialogueConversationCreated
+	OriginConversationID string // set in DialogueConversationCreated
+	OriginDeleted        bool   // set in DialogueConversationCreated
 }
 
 // DialogueStream delivers events of one reply. Recv returns io.EOF after the

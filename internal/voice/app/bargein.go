@@ -24,7 +24,7 @@ func (s *Service) startArbiter(sttAttempt *captureAttempt) {
 	currentReply := ""
 	interruptedMessageID := ""
 	if s.turn != nil {
-		convID = s.turn.conversationID
+		convID = s.turn.owner.current()
 		currentReply = s.turn.accumulated.String()
 		interruptedMessageID = s.turn.messageID
 	}

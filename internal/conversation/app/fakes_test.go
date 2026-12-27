@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"sync"
 
@@ -12,13 +13,17 @@ import (
 )
 
 type fakeStore struct {
-	mu       sync.Mutex
-	convs    map[domain.ConversationID]*domain.Conversation
-	saveErr  error
-	saveHook func(*domain.Conversation) error
-	listErr  error
-	getErr   map[domain.ConversationID]error
-	saves    int
+	mu               sync.Mutex
+	convs            map[domain.ConversationID]*domain.Conversation
+	saveErr          error
+	saveHook         func(*domain.Conversation) error
+	listErr          error
+	getErr           map[domain.ConversationID]error
+	getAnyErr        error
+	moveHook         func(domain.ExchangeMove) error
+	moveApplyThenErr error
+	saves            int
+	moves            int
 }
 
 func newFakeStore() *fakeStore {
@@ -28,6 +33,9 @@ func newFakeStore() *fakeStore {
 func (f *fakeStore) Get(_ context.Context, id domain.ConversationID) (*domain.Conversation, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.getAnyErr != nil {
+		return nil, f.getAnyErr
+	}
 	if err := f.getErr[id]; err != nil {
 		return nil, err
 	}
@@ -36,6 +44,94 @@ func (f *fakeStore) Get(_ context.Context, id domain.ConversationID) (*domain.Co
 		return nil, ports.ErrNotFound
 	}
 	return copyConversation(conv)
+}
+
+func (f *fakeStore) MoveExchange(_ context.Context, move domain.ExchangeMove) error {
+	origin := move.Origin()
+	destination := move.Destination()
+	if origin == nil || destination == nil {
+		return errors.New("fake store: invalid exchange move")
+	}
+	f.mu.Lock()
+	hook := f.moveHook
+	f.mu.Unlock()
+	if hook != nil {
+		if err := hook(move); err != nil {
+			return err
+		}
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	stored, ok := f.convs[origin.ID()]
+	if !ok {
+		return ports.ErrNotFound
+	}
+	retained := origin.Messages()
+	moved := destination.Messages()
+	actual := stored.Messages()
+	if len(actual) != len(retained)+len(moved) {
+		return ports.ErrExchangeConflict
+	}
+	for i := range retained {
+		if actual[i].ID() != retained[i].ID() || actual[i].Role() != retained[i].Role() {
+			return ports.ErrExchangeConflict
+		}
+	}
+	for i := range moved {
+		got := actual[len(retained)+i]
+		if got.ID() != moved[i].ID() || got.Role() != moved[i].Role() {
+			return ports.ErrExchangeConflict
+		}
+	}
+	if _, exists := f.convs[destination.ID()]; exists {
+		return ports.ErrExchangeConflict
+	}
+	if move.DeleteOrigin() {
+		delete(f.convs, origin.ID())
+	} else {
+		cp, err := copyConversation(origin)
+		if err != nil {
+			return err
+		}
+		f.convs[origin.ID()] = cp
+	}
+	cp, err := copyConversation(destination)
+	if err != nil {
+		return err
+	}
+	f.convs[destination.ID()] = cp
+	f.moves++
+	if f.moveApplyThenErr != nil {
+		err := f.moveApplyThenErr
+		f.moveApplyThenErr = nil
+		return err
+	}
+	return nil
+}
+
+func (f *fakeStore) setMoveHook(hook func(domain.ExchangeMove) error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.moveHook = hook
+}
+
+func (f *fakeStore) setMoveApplyThenErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.moveApplyThenErr = err
+}
+
+func (f *fakeStore) setGetAnyErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.getAnyErr = err
+}
+
+func (f *fakeStore) moveCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.moves
 }
 
 func (f *fakeStore) Save(_ context.Context, c *domain.Conversation) error {
@@ -100,6 +196,8 @@ func (f *fakeStore) Delete(_ context.Context, id domain.ConversationID) error {
 	delete(f.convs, id)
 	return nil
 }
+
+var _ ports.ConversationRepository = (*fakeStore)(nil)
 
 func (f *fakeStore) List(_ context.Context) ([]ports.ConversationSummary, error) {
 	f.mu.Lock()

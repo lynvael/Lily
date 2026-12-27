@@ -911,15 +911,27 @@ func TestSendMessageToolLoopCreatesConversation(t *testing.T) {
 	require.NoError(t, created.ConversationID.Validate())
 	require.NotEqual(t, id, created.ConversationID)
 	require.Equal(t, "New topic", created.Title)
+	require.Equal(t, id, created.OriginConversationID)
+	require.True(t, created.OriginDeleted)
+	require.Equal(t, events[0].MessageID, created.MessageID)
+	require.Equal(t, events[0].UserMessageIDs, created.UserMessageIDs)
+	require.Len(t, created.Exchange, 2)
+	require.Equal(t, "hi", created.Exchange[0].Text())
+	require.Empty(t, created.Exchange[1].Text())
+	snapshotCall := created.Exchange[1].ToolCalls()[0]
+	require.Equal(t, domain.ToolCallCompleted, snapshotCall.Status)
+	var snapshotResult struct {
+		ConversationID string `json:"conversationId"`
+		Title          string `json:"title"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(snapshotCall.Result), &snapshotResult))
+	require.Equal(t, string(created.ConversationID), snapshotResult.ConversationID)
+	require.Equal(t, "New topic", snapshotResult.Title)
 
 	newConv, err := svc.GetConversation(context.Background(), created.ConversationID)
 	require.NoError(t, err)
 	require.Equal(t, "New topic", newConv.Title())
-	require.Empty(t, newConv.Messages())
-
-	origin, err := svc.GetConversation(context.Background(), id)
-	require.NoError(t, err)
-	messages := origin.Messages()
+	messages := newConv.Messages()
 	require.Len(t, messages, 2)
 	require.Equal(t, domain.RoleUser, messages[0].Role())
 	require.Equal(t, "hi", messages[0].Text())
@@ -927,9 +939,10 @@ func TestSendMessageToolLoopCreatesConversation(t *testing.T) {
 	require.Equal(t, "Started a new chat.", messages[1].Text())
 	require.Equal(t, domain.MessageCompleted, messages[1].Status())
 
-	stored, err := store.Get(context.Background(), id)
-	require.NoError(t, err)
-	require.Len(t, stored.Messages(), 2)
+	_, err = svc.GetConversation(context.Background(), id)
+	require.ErrorIs(t, err, ports.ErrNotFound)
+	_, err = store.Get(context.Background(), id)
+	require.ErrorIs(t, err, ports.ErrNotFound)
 
 	require.Len(t, *requests, 2)
 	first := (*requests)[0]
@@ -970,9 +983,9 @@ func TestSendMessageToolLoopCreatesConversation(t *testing.T) {
 
 	newConv, err = svc.GetConversation(context.Background(), created.ConversationID)
 	require.NoError(t, err)
-	require.Len(t, newConv.Messages(), 2)
-	require.Equal(t, "follow up", newConv.Messages()[0].Text())
-	require.Equal(t, "done", newConv.Messages()[1].Text())
+	require.Len(t, newConv.Messages(), 4)
+	require.Equal(t, "follow up", newConv.Messages()[2].Text())
+	require.Equal(t, "done", newConv.Messages()[3].Text())
 }
 
 func TestSendMessageToolLoopReturnsToolErrorsToModel(t *testing.T) {

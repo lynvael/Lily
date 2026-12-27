@@ -90,15 +90,19 @@ func (s *dialogueStream) Recv() (voiceports.DialogueEvent, error) {
 		if ev.Kind == conversationapp.ReplyReasoning || ev.Kind == conversationapp.ReplyToolCall {
 			continue
 		}
+		// ReplyConversationCreated's Exchange snapshot is text-UI-only: voice
+		// follows the move metadata and reads artifacts through Messages.
 		return voiceports.DialogueEvent{
-			Kind:           mapDialogueEventKind(ev.Kind),
-			MessageID:      string(ev.MessageID),
-			UserMessageIDs: userMessageIDs(ev.UserMessageIDs),
-			Delta:          ev.Delta,
-			Text:           ev.Text,
-			Err:            ev.Err,
-			ConversationID: string(ev.ConversationID),
-			Title:          ev.Title,
+			Kind:                 mapDialogueEventKind(ev.Kind),
+			MessageID:            string(ev.MessageID),
+			UserMessageIDs:       userMessageIDs(ev.UserMessageIDs),
+			Delta:                ev.Delta,
+			Text:                 ev.Text,
+			Err:                  ev.Err,
+			ConversationID:       string(ev.ConversationID),
+			Title:                ev.Title,
+			OriginConversationID: string(ev.OriginConversationID),
+			OriginDeleted:        ev.OriginDeleted,
 		}, nil
 	}
 }

@@ -86,27 +86,48 @@ func TestConversationCreatedSwitchesTarget(t *testing.T) {
 	env.feedSegment(8)
 	var newConvID string
 	env.waitFor("reply done and target switched", func() bool {
-		messages := env.messages(env.convID)
-		if len(messages) != 2 {
+		created := env.sink.createdConvsSnapshot()
+		if len(created) != 1 {
+			return false
+		}
+		newConvID = created[0].ConversationID
+		if newConvID == "" || newConvID == string(env.convID) {
+			return false
+		}
+		messages := env.messages(newConvID)
+		if len(messages) != 2 || messages[1].Status != statusCompleted {
 			return false
 		}
 		ev, ok := env.sink.lastState()
 		if !ok || ev.State != domain.VoiceListening || ev.Error != "" {
 			return false
 		}
-		if ev.ConversationID == "" || ev.ConversationID == string(env.convID) {
-			return false
-		}
-		newConvID = ev.ConversationID
-		return true
+		return ev.ConversationID == newConvID
 	})
-	require.Equal(t, []string{"user:hello", "assistant:Tool done."}, messageRolesTexts(env.messages(env.convID)))
+	require.Equal(t, []string{"user:hello", "assistant:Tool done."}, messageRolesTexts(env.messages(newConvID)))
+	require.Empty(t, env.messages(env.convID))
+	_, err := env.dialogue.Messages(context.Background(), string(env.convID), 0)
+	require.ErrorIs(t, err, ports.ErrDialogueNotFound)
 
+	messages := env.messages(newConvID)
 	created := env.sink.createdConvsSnapshot()
-	require.Equal(t, []VoiceConversationCreatedEvent{{
-		ConversationID: newConvID,
-		Title:          "Fresh topic",
-	}}, created)
+	require.Len(t, created, 1)
+	require.Equal(t, VoiceConversationCreatedEvent{
+		ConversationID:       newConvID,
+		Title:                "Fresh topic",
+		MessageID:            messages[1].ID,
+		UserMessageIDs:       []string{messages[0].ID},
+		OriginConversationID: string(env.convID),
+		OriginDeleted:        true,
+	}, created[0])
+
+	dones := env.sink.replyDonesSnapshot()
+	require.Len(t, dones, 1)
+	require.Equal(t, newConvID, dones[0].ConversationID)
+	require.Equal(t, messages[1].ID, dones[0].MessageID)
+	deltas := env.sink.replyDeltasSnapshot()
+	require.Len(t, deltas, 1)
+	require.Equal(t, newConvID, deltas[0].ConversationID)
 
 	foundSwitch := false
 	for _, ev := range env.statesAfter(mark) {
@@ -125,14 +146,19 @@ func TestConversationCreatedSwitchesTarget(t *testing.T) {
 	env.feedSegment(8)
 	env.waitFor("next turn goes to new conversation", func() bool {
 		messages := env.messages(newConvID)
-		if len(messages) != 2 {
+		if len(messages) != 4 {
 			return false
 		}
 		ev, ok := env.sink.lastState()
 		return ok && ev.State == domain.VoiceListening && ev.Error == "" && ev.ConversationID == newConvID
 	})
 	require.NotNil(t, env.statesAfter(mark2))
-	require.Equal(t, []string{"user:follow up", "assistant:Next."}, messageRolesTexts(env.messages(newConvID)))
+	require.Equal(t, []string{
+		"user:hello",
+		"assistant:Tool done.",
+		"user:follow up",
+		"assistant:Next.",
+	}, messageRolesTexts(env.messages(newConvID)))
 	transcripts := env.sink.transcriptsSnapshot()
 	require.Len(t, transcripts, 2)
 	require.Equal(t, VoiceTranscriptEvent{ConversationID: string(env.convID), Text: "hello"}, transcripts[0])

@@ -31,19 +31,24 @@ const (
 	ReplyConversationCreated ReplyEventKind = "conversation_created"
 )
 
-// ReplyEvent is one event of a reply stream.
+// ReplyEvent is one event of a reply stream. ConversationID is the current
+// owner of the reply on every event (the destination after an exchange move);
+// queued events keep the owner they were emitted under.
 type ReplyEvent struct {
-	Kind           ReplyEventKind
-	MessageID      domain.MessageID
-	UserMessageIDs []domain.MessageID // set in ReplyStarted, aligned with sent texts
-	Delta          string
-	Reasoning      string                 // set in ReplyReasoning
-	ToolCall       *domain.ToolCallRecord // set in ReplyToolCall: running then final snapshot
-	Text           string                 // set in ReplyDone
-	Err            error                  // set in ReplyFailed
-	ConversationID domain.ConversationID  // set in ReplyConversationCreated
-	Title          string                 // set in ReplyConversationCreated
-	Stats          *domain.ReplyStats     // set in terminal ReplyDone/ReplyFailed/ReplyCancelled
+	Kind                 ReplyEventKind
+	ConversationID       domain.ConversationID
+	MessageID            domain.MessageID
+	UserMessageIDs       []domain.MessageID // ReplyStarted: sent texts; ReplyConversationCreated: moved exchange
+	Delta                string
+	Reasoning            string                 // set in ReplyReasoning
+	ToolCall             *domain.ToolCallRecord // set in ReplyToolCall: running then final snapshot
+	Text                 string                 // set in ReplyDone
+	Err                  error                  // set in ReplyFailed
+	Title                string                 // set in ReplyConversationCreated
+	OriginConversationID domain.ConversationID  // set in ReplyConversationCreated
+	OriginDeleted        bool                   // set in ReplyConversationCreated
+	Exchange             []domain.Message       // set in ReplyConversationCreated: snapshot at the transfer boundary
+	Stats                *domain.ReplyStats     // set in terminal ReplyDone/ReplyFailed/ReplyCancelled
 }
 
 // ReplyStream delivers reply events to the caller. Recv returns io.EOF after
@@ -103,6 +108,24 @@ var ErrStopped = errors.New("conversation: service stopped")
 type generation struct {
 	cancelFunc context.CancelFunc
 	stream     *replyStream
+	replyID    domain.MessageID
+	originID   domain.ConversationID
+
+	// moveMu serializes an exchange commit and its gens re-keying with
+	// ownership-based cancellation and deletion lookups, so an origin lookup
+	// never cancels a generation whose move already committed.
+	moveMu sync.Mutex
+
+	// owner is the conversation currently owning this generation; guarded by
+	// Service.mu.
+	owner domain.ConversationID
+
+	// pendingAbort records a delete or cancel request observed for the owned
+	// conversation while a move attempt may be in flight; guarded by
+	// Service.mu. A failed attempt consumes it and cancels the generation
+	// before releasing moveMu, while a committed move clears it because the
+	// request no longer applies to the destination.
+	pendingAbort bool
 }
 
 // cancel records the cancellation request before stopping the generation so
@@ -136,6 +159,7 @@ type Service struct {
 	mu           sync.Mutex
 	locks        map[domain.ConversationID]*conversationLock
 	gens         map[domain.ConversationID]*generation
+	byReply      map[domain.MessageID]*generation
 	closed       bool
 	active       int
 	shutdownDone chan struct{}
@@ -151,6 +175,7 @@ func NewService(store ports.ConversationRepository, chat ports.ChatModelFactory,
 		clock:        time.Now,
 		locks:        map[domain.ConversationID]*conversationLock{},
 		gens:         map[domain.ConversationID]*generation{},
+		byReply:      map[domain.MessageID]*generation{},
 		shutdownDone: make(chan struct{}),
 	}
 	for _, opt := range opts {
@@ -158,7 +183,7 @@ func NewService(store ports.ConversationRepository, chat ports.ChatModelFactory,
 			opt(s)
 		}
 	}
-	builtin := NewToolRegistry(&createConversationTool{service: s})
+	builtin := NewToolRegistry(&createConversationTool{})
 	if s.customTools == nil {
 		s.tools = builtin
 	} else {
@@ -229,10 +254,7 @@ func (s *Service) CreateConversation(ctx context.Context, title string) (domain.
 	}
 	defer s.end()
 
-	normalized := strings.TrimSpace(title)
-	if normalized == "" {
-		normalized = defaultTitle
-	}
+	normalized := normalizeConversationTitle(title)
 	id, err := domain.NewConversationID()
 	if err != nil {
 		return domain.Conversation{}, fmt.Errorf("conversation: create: %w", err)
@@ -375,18 +397,34 @@ func (s *Service) sendUserTexts(
 
 	genCtx, cancel := context.WithCancel(context.Background())
 	stream := newReplyStream(genCtx, cancel)
+	gen := &generation{
+		cancelFunc: cancel,
+		stream:     stream,
+		replyID:    replyID,
+		originID:   conversationID,
+		owner:      conversationID,
+	}
 	s.mu.Lock()
 	if s.closed {
 		stream.claim.requestCancel()
 		cancel()
 	}
 	s.active++
-	s.gens[conversationID] = &generation{cancelFunc: cancel, stream: stream}
+	s.gens[conversationID] = gen
+	s.byReply[replyID] = gen
 	s.mu.Unlock()
 
 	handedOff = true
-	go s.runGeneration(stream, conv, replyID, userMessageIDs, model, profile, directive, lock)
+	go s.runGeneration(stream, gen, conv, replyID, userMessageIDs, model, profile, directive, lock)
 	return stream, nil
+}
+
+func normalizeConversationTitle(title string) string {
+	normalized := strings.TrimSpace(title)
+	if normalized == "" {
+		return defaultTitle
+	}
+	return normalized
 }
 
 func (s *Service) CancelGeneration(ctx context.Context, id domain.ConversationID) error {
@@ -397,16 +435,88 @@ func (s *Service) CancelGeneration(ctx context.Context, id domain.ConversationID
 
 	s.mu.Lock()
 	gen, ok := s.gens[id]
+	if ok {
+		gen.pendingAbort = true
+	}
 	s.mu.Unlock()
 	if !ok {
 		return fmt.Errorf("conversation: cancel %s: %w", id, ports.ErrNotFound)
+	}
+	gen.moveMu.Lock()
+	defer gen.moveMu.Unlock()
+	if !s.generationOwns(gen, id) {
+		return fmt.Errorf("conversation: cancel %s: %w", id, ports.ErrNotFound)
+	}
+	s.clearPendingAbort(gen)
+	gen.cancel()
+	return nil
+}
+
+// CancelReply cancels the active generation for the assistant reply
+// expectedReplyID. The reply id is the stable identity of a generation across
+// an exchange move; conversationID must be the generation's current owner or
+// the conversation the reply started in, so a stop issued while ownership
+// changes still reaches the same generation.
+func (s *Service) CancelReply(
+	ctx context.Context,
+	conversationID domain.ConversationID,
+	expectedReplyID domain.MessageID,
+) error {
+	if !s.begin() {
+		return fmt.Errorf("conversation: cancel reply %s: %w", expectedReplyID, ErrStopped)
+	}
+	defer s.end()
+
+	s.mu.Lock()
+	gen, ok := s.byReply[expectedReplyID]
+	allowed := false
+	if ok && gen.replyID == expectedReplyID {
+		allowed = conversationID == gen.owner || conversationID == gen.originID
+	}
+	s.mu.Unlock()
+	if !ok || !allowed {
+		return fmt.Errorf("conversation: cancel reply %s: %w", expectedReplyID, ports.ErrNotFound)
 	}
 	gen.cancel()
 	return nil
 }
 
-// DeleteConversation cancels an active generation (if any), waits for it to
-// settle and removes the conversation.
+func (s *Service) generationOwns(gen *generation, id domain.ConversationID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return gen.owner == id && s.gens[id] == gen
+}
+
+// clearPendingAbort drops a pending delete or cancel request recorded for gen;
+// the caller holds gen.moveMu and cancels the generation directly.
+func (s *Service) clearPendingAbort(gen *generation) {
+	s.mu.Lock()
+	gen.pendingAbort = false
+	s.mu.Unlock()
+}
+
+// releaseMoveAttempt unlocks gen.moveMu after an exchange attempt did not
+// commit. A delete or cancel recorded while the attempt was in flight cancels
+// the generation before the lock is released, so the generation cannot
+// continue past the failed attempt before the request takes effect. The lock
+// is released while holding Service.mu so a concurrent request is ordered
+// either before this check or after the release.
+func (s *Service) releaseMoveAttempt(gen *generation) {
+	s.mu.Lock()
+	abort := gen.pendingAbort
+	gen.pendingAbort = false
+	if abort {
+		gen.cancel()
+	}
+	gen.moveMu.Unlock()
+	s.mu.Unlock()
+}
+
+// DeleteConversation cancels an active generation owning the conversation (if
+// any), waits for it to settle and removes the conversation. A delete racing
+// an exchange move follows the commit boundary: when the move committed, the
+// destination generation keeps running and an auto-deleted origin is an
+// idempotent success.
 func (s *Service) DeleteConversation(ctx context.Context, id domain.ConversationID) error {
 	if !s.begin() {
 		return fmt.Errorf("conversation: delete %s: %w", id, ErrStopped)
@@ -415,15 +525,38 @@ func (s *Service) DeleteConversation(ctx context.Context, id domain.Conversation
 
 	s.mu.Lock()
 	gen, ok := s.gens[id]
-	s.mu.Unlock()
 	if ok {
-		gen.cancel()
+		gen.pendingAbort = true
+	}
+	movedOrigin := false
+	if !ok {
+		for _, candidate := range s.gens {
+			if candidate.originID == id && candidate.owner != id {
+				movedOrigin = true
+				break
+			}
+		}
+	}
+	s.mu.Unlock()
+
+	if ok {
+		gen.moveMu.Lock()
+		if s.generationOwns(gen, id) {
+			s.clearPendingAbort(gen)
+			gen.cancel()
+		} else {
+			movedOrigin = true
+		}
+		gen.moveMu.Unlock()
 	}
 
 	lock := s.lockConversation(id)
 	defer s.unlockConversation(id, lock)
 
 	if err := s.store.Delete(ctx, id); err != nil {
+		if movedOrigin && errors.Is(err, ports.ErrNotFound) {
+			return nil
+		}
 		return fmt.Errorf("conversation: delete %s: %w", id, err)
 	}
 	return nil

@@ -103,11 +103,26 @@ func TestCreateConversationTool(t *testing.T) {
 			require.Equal(t, tc.wantTitle, created.Title)
 			require.NoError(t, created.ConversationID.Validate())
 			require.NotEqual(t, id, created.ConversationID)
+			require.Equal(t, id, created.OriginConversationID)
+			require.True(t, created.OriginDeleted)
+			require.Equal(t, events[0].MessageID, created.MessageID)
+			require.Equal(t, events[0].UserMessageIDs, created.UserMessageIDs)
+			require.Len(t, created.Exchange, 2)
+			require.Equal(t, domain.RoleUser, created.Exchange[0].Role())
+			require.Equal(t, domain.RoleAssistant, created.Exchange[1].Role())
+			require.Equal(t, created.MessageID, created.Exchange[1].ID())
+			require.Equal(t, "make a new chat", created.Exchange[0].Text())
 
 			newConv, err := svc.GetConversation(context.Background(), created.ConversationID)
 			require.NoError(t, err)
 			require.Equal(t, tc.wantTitle, newConv.Title())
-			require.Empty(t, newConv.Messages())
+			require.Len(t, newConv.Messages(), 2)
+			require.Equal(t, "make a new chat", newConv.Messages()[0].Text())
+			require.Equal(t, "Done.", newConv.Messages()[1].Text())
+			require.Equal(t, domain.MessageCompleted, newConv.Messages()[1].Status())
+
+			_, err = svc.GetConversation(context.Background(), id)
+			require.ErrorIs(t, err, ports.ErrNotFound)
 
 			var payload struct {
 				ConversationID string `json:"conversationId"`

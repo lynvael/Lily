@@ -44,11 +44,18 @@ func (f *fakeEmitter) snapshot() []recordedEvent {
 	return out
 }
 
+type cancelledReplyCall struct {
+	conversationID domain.ConversationID
+	messageID      domain.MessageID
+}
+
 type fakeChatBackend struct {
-	conversations map[domain.ConversationID]domain.Conversation
-	stream        conversationapp.ReplyStream
-	sendErr       error
-	cancelled     []domain.ConversationID
+	conversations    map[domain.ConversationID]domain.Conversation
+	stream           conversationapp.ReplyStream
+	sendErr          error
+	cancelReplyErr   error
+	cancelled        []domain.ConversationID
+	cancelledReplies []cancelledReplyCall
 }
 
 func (f *fakeChatBackend) CreateConversation(_ context.Context, title string) (domain.Conversation, error) {
@@ -97,6 +104,21 @@ func (f *fakeChatBackend) DeleteConversation(_ context.Context, id domain.Conver
 
 func (f *fakeChatBackend) CancelGeneration(_ context.Context, id domain.ConversationID) error {
 	f.cancelled = append(f.cancelled, id)
+	return nil
+}
+
+func (f *fakeChatBackend) CancelReply(
+	_ context.Context,
+	conversationID domain.ConversationID,
+	messageID domain.MessageID,
+) error {
+	if f.cancelReplyErr != nil {
+		return f.cancelReplyErr
+	}
+	f.cancelledReplies = append(f.cancelledReplies, cancelledReplyCall{
+		conversationID: conversationID,
+		messageID:      messageID,
+	})
 	return nil
 }
 

@@ -383,8 +383,12 @@ func TestVoiceEventSinkEvents(t *testing.T) {
 			name: "voice conversation created",
 			emit: func(sink *ui.VoiceEventSink) {
 				sink.VoiceConversationCreated(voiceapp.VoiceConversationCreatedEvent{
-					ConversationID: "conv_2",
-					Title:          "Fresh topic",
+					ConversationID:       "conv_2",
+					Title:                "Fresh topic",
+					MessageID:            "msg_1",
+					UserMessageIDs:       []string{"msg_u1"},
+					OriginConversationID: "conv_1",
+					OriginDeleted:        true,
 				})
 			},
 			event: ui.EventConversationCreated,
@@ -393,8 +397,13 @@ func TestVoiceEventSinkEvents(t *testing.T) {
 				require.True(t, ok)
 				require.Equal(t, "conv_2", payload.ConversationID)
 				require.Equal(t, "Fresh topic", payload.Title)
+				require.Equal(t, "msg_1", payload.MessageID)
+				require.Equal(t, []string{"msg_u1"}, payload.UserMessageIDs)
+				require.Equal(t, "conv_1", payload.OriginConversationID)
+				require.True(t, payload.OriginDeleted)
+				require.Empty(t, payload.Messages)
 			},
-			json: `{"conversationId":"conv_2","title":"Fresh topic"}`,
+			json: `{"conversationId":"conv_2","title":"Fresh topic","messageId":"msg_1","userMessageIds":["msg_u1"],"originConversationId":"conv_1","originDeleted":true}`,
 		},
 		{
 			name: "voice interruption yield",
