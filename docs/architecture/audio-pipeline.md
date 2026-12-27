@@ -161,10 +161,14 @@ frame (`MaxSegmentSamples >= FrameSize`, 32 ms) — else `ErrInvalidSegmenterCon
   [voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery). New
   conversations come from the `create_conversation` app tool
   ([ADR-0006 app tools](../decisions/0006-app-tools.md)) or the UI, never implicitly from a first segment.
-- **Conversation created**: stream event `DialogueConversationCreated` (from
-  `ReplyConversationCreated`) → `VoiceConversationCreated` / `conversation.created` and
-  `voice.state`, switching the session target; the current reply finishes in the origin
-  conversation.
+- **Committed exchange move**: stream event `DialogueConversationCreated` (from
+  `ReplyConversationCreated`, [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md))
+  → `VoiceConversationCreated` / `conversation.created` and `voice.state`; the turn owner always
+  moves to the destination, the session target follows when it still targets the origin (newer
+  explicit user navigation is preserved), and the same reply continues in the destination. The
+  move is processed even while a cancelled or draining turn ignores ordinary events, so a deferred
+  barge-in send never targets an auto-deleted origin; voice reads stored artifacts from the
+  destination. Contract: [voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery).
 - **Profiles**: `ActiveAudioProfiles` yields the active `ProfileID`s; factories build per turn;
   settings changes apply next turn; none selected → `ErrNoActiveProfile` (turn error →
   `listening`/`idle`). `bargeIn`, noise suppression, devices and the phrase limit are read via
@@ -263,7 +267,9 @@ frame (`MaxSegmentSamples >= FrameSize`, 32 ms) — else `ErrInvalidSegmenterCon
   `voice/app` still drains `Recv()` to terminal/`io.EOF` on `yield`/`retort` to observe settlement
   and order terminal events before `SendMessages`. `DialogueStream` skips
   `ReplyReasoning`/`ReplyToolCall` and the bridge never spools them
-  ([ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md)).
+  ([ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md)); a committed move
+  notification is still handled during this draining/cancelled turn so a deferred barge-in send
+  never targets an auto-deleted origin.
 - **Event loop and errors**: capture is not blocked on downstream (dropping frame channel,
   capacity 8). One event-loop goroutine owns mutable session/turn state; helper goroutines
   (capture reader, VAD processor, STT, reply reader, playback worker, arbiter, conversation
@@ -383,6 +389,7 @@ evidence and consequence of failure are owned by
 - [ADR-0004 local VAD on ONNX Runtime](../decisions/0004-audio-vad-onnx.md),
   [ADR-0005 cgo audio build](../decisions/0005-cgo-audio-build.md),
   [ADR-0006 app tools](../decisions/0006-app-tools.md),
+  [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),
   [ADR-0007 barge-in arbiter](../decisions/0007-barge-in-arbiter.md),
   [ADR-0008 voice playback and event spool](../decisions/0008-voice-playback-and-event-spool.md),
   [ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md),

@@ -12,7 +12,7 @@ dependency rules (including `depguard` enforcement) and data ownership. Storage 
 | Conversation | `internal/conversation` | Core | Dialogues, messages, active reply generation, reply stream |
 | Voice | `internal/voice` | Core | Voice session, segmentation, STT/dialogue/TTS/playback orchestration; numeric-only Debug diagnostics |
 | Settings | `internal/settings` | Supporting | Model profile, profile catalog, selected profiles, arbiter prompts, voice/reply preferences, secrets status/keyring; defaults and merge in `settings/app` |
-| Usage | `internal/usage` | Supporting | Append-only `usage_records` ledger: call records with price snapshot, cost and `message_id` attribution, decision detail, per-message and dialogue aggregation; no message text or audio |
+| Usage | `internal/usage` | Supporting | `usage_records` ledger (append-only except move-time `conversation_id` re-attribution): call records with price snapshot, cost and `message_id` attribution, decision detail, per-message and dialogue aggregation; no message text or audio |
 | Integrations (planned) | `internal/integrations` | Supporting | Planned channel bindings (Discord, future OpenCode tool); only `channel_bindings` in the migration, no code |
 | Engine Registry | `internal/engines` | Generic | LLM/STT/TTS/decision registry and factories, descriptors, parameter schemas, capabilities |
 | Platform | `internal/platform` | Generic | Config (`LogLevelSource`, atomic `WriteLogLevel`), atomic file writer, secrets, logging (stderr + rotating JSONL, shared level, `Reader`), `httpx`; no context/engine imports |
@@ -52,6 +52,7 @@ Terms are used in code and documents without synonyms; details in the linked own
 | `Transcript` | Recognized text of a segment |
 | `VoiceSession` | Voice loop session with state (`idle`/`listening`/`capturing`/`transcribing`/`arbitrating`/`thinking`/`speaking`) and mic flag |
 | `App tool` | Function-calling action (MVP: `create_conversation`) executed by `conversation/app` ([ADR-0006 app tools](../decisions/0006-app-tools.md)) |
+| `Exchange move` | Atomic move of the current exchange (ordered turn user messages + streaming assistant reply with artifacts) from an origin to a new conversation at successful `create_conversation`; earlier origin messages stay, an empty origin is deleted ([ADR-0023](../decisions/0023-move-exchange-on-create-conversation.md)) |
 | `Barge-in` | User speech during `speaking` (mic on, `bargeIn`); always-on AEC removes Lily's voice; `yield`/`continue`/`retort` ([barge-in.md](barge-in.md)) |
 | `Echo cancellation (AEC)` | Always-on linear stage removing Lily's playback reference before VAD (vendored SpeexDSP 1.2.1); noise suppression tunes the preprocessor ([ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md)) |
 | `Arbiter` | Optional decision-model call (`arbiterProfileId`) choosing `yield`, `continue` or `retort` |
@@ -64,7 +65,7 @@ Terms are used in code and documents without synonyms; details in the linked own
 | `Reasoning replay` | `preserveThinking` (default `true`): stored assistant reasoning replayed as `reasoning_content`; the round's own reasoning always goes back ([conversation-contracts.md](conversation-contracts.md#assistant-artifacts-and-reasoning-replay)) |
 | `Message artifacts` | Assistant-only reasoning and tool-call records on the message: caps 128 KiB reasoning, 16 KiB arguments/result, `Truncated`; statuses `running`/`completed`/`failed`/`cancelled`; not in voice events |
 | `Reply stats` | Snapshot on a terminal assistant message (`message_stats`): model/profile/window, ordered model/tool steps, derived totals; nil for legacy or budget-failed replies |
-| `Usage record` / metering ledger | One immutable call in `usage_records` (kind, attribution ids, profile/model snapshot, outcome, duration/TTFT, quantities, price snapshot, `cost_micros`, optional decision detail); append-only ([statistics.md](statistics.md)) |
+| `Usage record` / metering ledger | One call in `usage_records` (kind, attribution ids, profile/model snapshot, outcome, duration/TTFT, quantities, price snapshot, `cost_micros`, optional decision detail); append-only except `conversation_id` re-attribution during an exchange move ([statistics.md](statistics.md)) |
 | `Dialogue statistics` | Dialogue `Overall` plus one view per distinct `(kind, profileId, model)` snapshot (`usage/domain.Summarize`); cost is the only universal sum |
 | `Per-message statistics` | Ledger view grouped by `message_id` and `(kind, profileId, model)`; unknown/empty ids → `Unattributed` ([ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md)) |
 | `Decision detail` | Arbiter call's `effective` decision, `fallback` reason (`""` when the model decision applied) and answer snapshot (raw response ≤ 64 KiB) in `detail_json` |
@@ -139,9 +140,10 @@ value types, never the conversation app or its ports.
    `integrations/ports.ChannelBindingRepository` with a SQLite adapter.
 4. **Cross-context calls go only through the provider's public app API, behind consumer ports.**
    Allowed: `voice/app` → `voice/ports.Dialogue` (bootstrap adapter over
-   `conversation/app.Service`: the target of `SetMicIntent`/`EnableMic`, switching on
-   `DialogueConversationCreated` from `create_conversation`, batch `SendMessages` with an optional
-   transient `Directive`, recent `Messages`); planned `integrations` → `conversation/app`;
+   `conversation/app.Service`: the target of `SetMicIntent`/`EnableMic`, committed exchange-move
+   notifications from `create_conversation` (`DialogueConversationCreated`), batch `SendMessages`
+   with an optional transient `Directive`, recent `Messages`); planned `integrations` →
+   `conversation/app`;
    `adapters/*` and `ui` → public app services (`ProfilesService`/`SettingsService` →
    `settings/app`). Composition-root factories resolve engine profiles via
    `settings/app.GetProfile` on each `Build`. Forbidden: another context's repository or
@@ -215,15 +217,15 @@ value types, never the conversation app or its ports.
 
 | Data | Owner | Comment |
 |---|---|---|
-| `Conversation`, `Message` (reasoning/tool-call artifacts), `ReplyStats` | `conversation` | Access via `conversation/app` and `ConversationRepository` only; SQLite (`conversations`, `messages` incl. migration 5 `reasoning`/`tool_calls_json`, `message_stats`) — [persistence.md](persistence.md) |
-| Usage ledger | `usage` | Append-only `usage_records` via `usage/ports.UsageRepository` (SQLite; `detail_json` decision detail); written through `UsageRecorder` ports; read by `usage/app` (`UsageService`, `ChatService` costs) |
+| `Conversation`, `Message` (reasoning/tool-call artifacts), `ReplyStats` | `conversation` | Access via `conversation/app` and `ConversationRepository` only (exchange moves through `ExchangeMover.MoveExchange`); SQLite (`conversations`, `messages` incl. migration 5 `reasoning`/`tool_calls_json`, `message_stats`) — [persistence.md](persistence.md) |
+| Usage ledger | `usage` | `usage_records` via `usage/ports.UsageRepository` (SQLite; `detail_json` decision detail); append-only except `conversation_id` re-attribution during an exchange move (lookup and move serialized by the single writer); written through `UsageRecorder` ports; read by `usage/app` (`UsageService`, `ChatService` costs) |
 | `Settings`, `ModelProfile`, `GenerationParams` | `settings` | `ModelProfile` is a `conversation`-domain VO persisted by `Settings` with selected profiles, prompts, preferences and device IDs; `settings.json` (`adapters/settings/file`) |
 | `ProfileCatalog`, `EngineProfile` | `settings` | Profiles (`llm`/`stt`/`tts`/`decision`) keyed by `(type, id)`, validated against the engine catalog; `profiles.json` v1, never SQLite ([ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md)) |
 | Secrets | `settings` (port), `platform/secrets` (store) | OS keyring or env/`.env` fallback (`process env > keyring > .env`); derived refs `LILY_<TYPE>_<ID>` (not stored; old names not migrated); `KeyringAvailable` independent probe; delete best-effort removes the credential; UI sees status only |
 | Retort directive | `settings` / `voice` | `arbiterRetortPrompt` (empty = `voice/ports.RetortPrompt`); transient, never stored in `Conversation` ([ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md)) |
 | Voice state | `voice` | Audio not persisted (memory buffers; optional future Temp spool; mic levels ephemeral); events may spill to `voice_event_spool` (1024, cleared at startup; [ADR-0008 voice playback and event spool](../decisions/0008-voice-playback-and-event-spool.md)) |
 | Log files, `config.json` | `platform` | `platform/logging` owns the rotating JSONL log (25 MiB, one `.1` backup, shared level); `Reader` holds no handles; `JournalService`/bootstrap only read it; `config` writes only `logLevel` (atomic, key-preserving); no `ui`/context imports platform types |
-| App tool calls/results | `conversation` | On the streaming assistant message (arguments, result, status, error flag, duration, truncation); transient provider messages are turn-scoped; registry built once in `conversation/app.NewService` ([ADR-0006 app tools](../decisions/0006-app-tools.md)) |
+| App tool calls/results | `conversation` | On the streaming assistant message (arguments, result, status, error flag, duration, truncation); transient provider messages are turn-scoped; registry built once in `conversation/app.NewService` ([ADR-0006 app tools](../decisions/0006-app-tools.md)); a completed `create_conversation` card commits in the exchange-move transaction ([ADR-0023](../decisions/0023-move-exchange-on-create-conversation.md)) |
 | `ChannelBinding` (planned) | `integrations` (planned) | Planned binding of an external channel to a `ConversationID`; `channel_bindings` table exists in migration 1; domain/repository not implemented ([persistence.md](persistence.md)) |
 
 ## Verification and pending gates
@@ -250,4 +252,5 @@ value types, never the conversation app or its ports.
   [ADR-0017 journal window and JSONL log](../decisions/0017-journal-window-and-jsonl-log.md),
   [ADR-0018 TTS phrase limit](../decisions/0018-tts-phrase-limit.md),
   [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
-  [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md)
+  [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
+  [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md)

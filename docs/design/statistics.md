@@ -183,6 +183,11 @@ messages without reply stats and without metered groups are omitted.
 - **Live while streaming**: only the existing `StreamingIndicator`; no live token counters or live
   tok/s; the composer context indicator keeps the previous value (dimmed) and the panel shows the last
   completed values. Per-step timeline is P2.
+- **Exchange move**: when `create_conversation` moves the exchange, the panel follows the selected
+  conversation: the new conversation's summary, Messages block and per-message costs include the
+  moved messages' full usage (including pre-move steps and re-attributed records), and its context
+  indicator reflects the actual last model request (including any origin history used by the
+  turn); the surviving origin keeps its earlier messages and their statistics.
 
 ## Accessibility
 
@@ -230,6 +235,7 @@ in the panel's error state.
 
 - [architecture/statistics.md](../architecture/statistics.md) — attribution, pricing, snapshot semantics
 - [ADR-0016 dialogue statistics](../decisions/0016-dialogue-statistics.md),
-  [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md)
+  [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
+  [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md)
 - [chat.md](chat.md) — per-reply meta/detail and context-occupancy ring; [ui-ux.md](ui-ux.md) — shared
   visual language

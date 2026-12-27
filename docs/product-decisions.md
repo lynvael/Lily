@@ -6,8 +6,8 @@ Behavior and limits live in the linked architecture, standards and design docume
 the linked ADRs. Pending gates: [Pending gates](#pending-gates-and-unverified-items).
 
 No blocking questions remain from 2026-12-23. Items 1–19 (except future items 1, 5, 9, 14) and
-items 20–36 are implemented; item 12's 2026-12-27 amendment (ADR-0023) is accepted with
-implementation pending, and item 13's default flip plus the P3/P6 gate remain pending. The
+items 20–36 are implemented; item 12's 2026-12-27 amendment (ADR-0023) is implemented, and item
+13's default flip plus the P3/P6 gate remain pending. The
 [ADR-0019 echo-dominance gate](decisions/0019-echo-dominance-gate.md) is Shadow-only developer
 instrumentation (off by default, never mutates frames, `EchoGateEnforce` rejected, P3/P6
 pending); `bargeIn` defaults to `false` until P6.
@@ -55,8 +55,9 @@ pending); `bargeIn` defaults to `false` until P6.
 - **12 — App tools via function calling: the model creates conversations via `create_conversation`
   by context; ordinary text + voice chats.** Implemented: bounded tool loop + `ToolRegistry`,
   transient tool messages; future tools only via the registry. Amended 2026-12-27 (accepted;
-  implementation pending): the complete current exchange moves to the newly created conversation at
-  successful tool execution, for text and voice
+  implemented): the complete current exchange moves atomically to the newly created conversation at
+  successful tool execution, for text and voice; earlier messages stay in the origin and an empty
+  origin is deleted
   ([ADR-0023 move active exchange on create_conversation](decisions/0023-move-exchange-on-create-conversation.md)).
   [conversation-contracts](architecture/conversation-contracts.md),
   [ADR-0006 app tools](decisions/0006-app-tools.md).

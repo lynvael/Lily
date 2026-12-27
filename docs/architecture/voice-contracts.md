@@ -373,13 +373,22 @@ string) error`, `StopMicMonitor(ctx) error`.
   target conversation as ordinary messages via `voice/ports.Dialogue` (adapter →
   `conversation/app`); the UI stays on the chat screen and consumes the usual `reply.*` events.
   Enabling while already enabled: same `conversationID` = idempotent no-op (`true`); different
-  `conversationID` switches the session target (in-flight reply stays in the origin conversation
-  and is not cancelled; an in-flight capture/STT/arbiter attempt is not cancelled; pending
-  utterance queue cleared; VAD/segmenter reset; `voice.state` emitted with the new
+  `conversationID` switches the session target (the in-flight reply stays in its current
+  conversation and is not cancelled; an in-flight capture/STT/arbiter attempt is not cancelled;
+  pending utterance queue cleared; VAD/segmenter reset; `voice.state` emitted with the new
   `conversationId`; subsequent turns use it). `EnableMic(conversationID)` is the app-level wrapper
   with the same validation/open flow returning `voice/app.ErrEnableSuperseded` on a concurrent
   open (while stopping, `ErrStopped` wins). `voice.state`/`voice.transcript` carry the target
   `conversationId`.
+- Committed exchange move (`DialogueConversationCreated` from `create_conversation`; [ADR-0023
+  move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md)): the turn's
+  synchronized owner (`turnOwner`) moves to the destination; the session target follows only while
+  it still targets the origin and either this move belongs to the active turn or no turn is
+  active, so a newer explicit user navigation is preserved. The reply continues in the
+  destination; `VoiceConversationCreated` is emitted, then
+  `voice.state` when the target followed; playback TTS and arbiter/decision usage and context use
+  the new owner. Move notifications are processed even while a cancelled or draining turn ignores
+  ordinary events, so a deferred barge-in send never targets an auto-deleted origin.
 - Microphone off (empty `conversationID` intent): applied synchronously on the command loop,
   returns `(true, nil)` when accepted (even if already off; stopping → `ErrStopped`): closes
   capture, sets `micEnabled=false`, cancels an in-flight not-yet-sent capture/transcription (and
@@ -411,9 +420,13 @@ monitor: %w`. `ui.VoiceEventSink` implements `voice/app.EventSink` and `MicLevel
 Wails events (camelCase payloads from `internal/ui`): `voice.state {state, sessionId,
 conversationId, micEnabled, error?}`; `voice.transcript {conversationId, text}`;
 `voice.interruption {sessionId, conversationId, decision, transcript}`; `voice.micLevel {level,
-error?}` (ephemeral, never buffered or spooled); `conversation.created {conversationId, title}`
-(from the `create_conversation` app tool); `reply.delta`/`reply.done`/`reply.failed`/
-`reply.cancelled` — emitted for voice turns too with the same payloads as `ChatService`. The
+error?}` (ephemeral, never buffered or spooled); `conversation.created` exchange-move notification
+from `create_conversation`: `{conversationId, title, messageId?, userMessageIds?,
+originConversationId?, originDeleted?, messages?}` — `messages` (exchange snapshot of `Message`
+DTOs) is text-path only and absent on the voice path (`VoiceConversationCreatedEvent` carries the
+same fields minus `messages`, enforced by the event contract test allowlist);
+`reply.delta`/`reply.done`/`reply.failed`/`reply.cancelled` — emitted for voice turns too with the
+same payloads as `ChatService`. The
 dialogue bridge `internal/bootstrap/dialogue.go` reads the reply stream through the terminal event
 and skips `ReplyReasoning`/`ReplyToolCall`: those updates stay out of the voice bridge and spool
 (voice turns read stored artifacts from the conversation).
@@ -427,8 +440,10 @@ presentation events through `voice/app.EventSink` (`VoiceState`, `VoiceTranscrip
 contract, not domain events). `voice.state` is emitted on every state change, mic toggle and
 conversation switch; `voice.transcript` carries the recognized text sent to chat (mic on only);
 `voice.interruption` carries `{sessionId, conversationId, decision: yield|continue|retort,
-transcript}`. A tool-created conversation switches the session target to the new `conversationId`
-and emits `voice.state`; the current reply finishes in the origin conversation. Voice turns emit
+transcript}`. A committed tool-created exchange move moves the turn owner and (when it still
+targets the origin) the session target to the destination, emits `VoiceConversationCreated` and
+then `voice.state` when the target moved; the same reply continues in the destination and a newer
+explicit user navigation is preserved. Voice turns emit
 `reply.delta` per delta, `reply.done` on stream completion, `reply.failed` on a reply/empty-reply
 failure (also when a playback failure precedes the stream's terminal event) and `reply.cancelled`
 for an interrupted reply; a retort uses the same ordinary `reply.*` stream. The reply terminal is
@@ -440,11 +455,13 @@ and payload JSON field sets match the voice event structs.
 Event buffer/spool policy: events are delivered asynchronously through a bounded queue; memory
 holds the oldest FIFO prefix of up to 256 events; the tail spills to SQLite
 (`voice/ports.EventSpool`, up to 768 records, total cap 1024); a panicking sink is isolated and
-logged. A new non-priority event over the cap is dropped; priority events (`VoiceStateEvent` and
-terminal reply events `VoiceReplyDone`/`Failed`/`Cancelled`) evict the oldest non-priority event
-(memory first, then spool, otherwise the oldest event overall), preserving FIFO order. With a nil
-spool the memory-only fallback applies (256 events; oldest `voice.state` dropped first when full,
-otherwise oldest event). Spool calls run with a 2 s timeout; errors/drops are warned with
+logged. A new non-priority event over the cap is dropped; priority events (`VoiceStateEvent`,
+committed move notifications `VoiceConversationCreatedEvent`, and terminal reply events
+`VoiceReplyDone`/`Failed`/`Cancelled`) evict the oldest non-priority event (memory first, then
+spool, otherwise the oldest event overall), preserving FIFO order. With a nil spool the
+memory-only fallback applies (256 events): a queued non-priority event is evicted first; when
+every queued event is priority, a new non-priority event is dropped and a new priority event
+evicts the oldest overall. Spool calls run with a 2 s timeout; errors/drops are warned with
 throttling (first and every 100th); the spool is cleared once at startup before the voice service
 is created (failure is a warning).
 
@@ -486,12 +503,14 @@ captured at call start, `ProfileID` the resolved STT profile, `AudioIn` the segm
 TTS: one entry per phrase; one-shot `Duration = TTFT` and `AudioOut` from the clip; streaming
 records `TTFT` = first non-empty audio chunk (playback-paced total duration is not stored as
 synthesis duration), `CharsIn` = phrase rune count, cancelled/failed outcomes keep observed data;
-`ConversationID` = `turn.conversationID` (origin reply's conversation). Decision: one entry per
-`arbiter.Decide` call with `DecisionProfileID`; tokens known only when the provider returned usage
-(parsed before semantic validation, returned in `DecisionResult.Usage`/`ArbiterResult.Usage` even
-on refusal/low-confidence/invalid-response errors; empty or all-null usage counts as not
-reported). Per-message attribution, deferred STT release rules, ledger mapping, pricing and report
-semantics — [statistics.md](statistics.md).
+`ConversationID` = the turn's current owner (`turnOwner.current()`, the destination after a
+committed move). Decision: one entry per `arbiter.Decide` call with `DecisionProfileID`;
+`ConversationID` = the active turn's current owner (destination after a committed move), else the
+session target; tokens known only when the provider returned usage (parsed before semantic
+validation, returned in `DecisionResult.Usage`/`ArbiterResult.Usage` even on
+refusal/low-confidence/invalid-response errors; empty or all-null usage counts as not reported).
+Per-message attribution, deferred STT release rules, ledger mapping, pricing and report semantics —
+[statistics.md](statistics.md).
 
 ## Compatibility
 
@@ -517,6 +536,9 @@ semantics — [statistics.md](statistics.md).
   echo-dominance gate is Shadow-only developer instrumentation pending P3/P6 owner-hardware
   measurement ([echo-cancellation.md](echo-cancellation.md), [barge-in.md](barge-in.md)).
 - `voice_cgo.go` `WithEchoGate` is a temporary developer edit (no env/config/settings/UI key).
+- Exchange-move voice behavior is covered by `internal/voice/app/exchange_move_test.go` (turn
+  owner/session target, preserved newer navigation, move during cancellation/deferred send,
+  playback and arbiter/decision usage ownership) and the event contract allowlist test.
 
 ## References
 
@@ -531,7 +553,8 @@ semantics — [statistics.md](statistics.md).
   [ADR-0015 audio devices and mic monitor](../decisions/0015-audio-devices-and-mic-monitor.md),
   [ADR-0018 TTS phrase limit](../decisions/0018-tts-phrase-limit.md),
   [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md),
-  [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md)
+  [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
+  [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md)
 - [audio-pipeline.md](audio-pipeline.md), [echo-cancellation.md](echo-cancellation.md),
   [barge-in.md](barge-in.md), [engines.md](engines.md), [providers.md](providers.md),
   [statistics.md](statistics.md), [ports.md](ports.md)

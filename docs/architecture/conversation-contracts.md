@@ -37,9 +37,12 @@ code.
 
 ## Profile and repository ports
 
-`ConversationRepository` (`Get`, `Save`, `Delete`, `List`; sentinel `ErrNotFound`; `List` sorted by
-`UpdatedAt`) is `adapters/persistence/sqlite` ([persistence.md](persistence.md)); no alternatives
-planned; the service saves after every aggregate change. `ProfileProvider` and `ReplyPreferences`
+`ConversationRepository` embeds `ExchangeMover` (`MoveExchange(ctx, move domain.ExchangeMove) error`;
+`Get`, `Save`, `Delete`, `List`; sentinels `ErrNotFound`, `ErrExchangeConflict`; `List` sorted by
+`UpdatedAt`) and is `adapters/persistence/sqlite` ([persistence.md](persistence.md)); no alternatives
+planned; the service saves after every aggregate change and applies a validated exchange move through
+`MoveExchange` ([ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md)).
+`ProfileProvider` and `ReplyPreferences`
 are declared here and implemented over `settings/app`
 ([settings-contracts.md](settings-contracts.md#preferences-consumed-by-other-contexts));
 nil/missing `ReplyPreferences` defaults to `true`.
@@ -53,8 +56,11 @@ only, `internal/voice/**` imports no `internal/conversation/**` packages, and
 `DialogueEventKind` (wire string): `DialogueStarted` (`started`), `DialogueDelta` (`delta`),
 `DialogueDone` (`done`), `DialogueFailed` (`failed`), `DialogueCancelled` (`cancelled`),
 `DialogueConversationCreated` (`conversation_created`). `DialogueEvent` carries `Kind`,
-`MessageID`, `UserMessageIDs` (`started`), `Delta`, `Text` (`done`), `Err` (`failed`),
-`ConversationID`, `Title`. `Recv()` returns `io.EOF` after the terminal event; `Close()` requests
+`MessageID` (stable reply ID), `UserMessageIDs` (`started` and `conversation_created`), `Delta`,
+`Text` (`done`), `Err` (`failed`), `ConversationID` (current owner: destination on the move event),
+`Title`, `OriginConversationID`, `OriginDeleted` (move event only). There is no second
+`DialogueStarted`; the move event carries no `messages` snapshot (voice reads stored artifacts
+through `Messages`). `Recv()` returns `io.EOF` after the terminal event; `Close()` requests
 cancellation. `SendMessages(ctx, conversationID, texts, directive)`; `Messages(ctx,
 conversationID, limit)` returns the last `limit` messages chronologically (`limit <= 0` checks
 existence only).
@@ -68,7 +74,8 @@ existence only).
   ([ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md)).
 - `UserMessageIDs` on `DialogueStarted` aligns the batch's user message ids with the sent texts
   (`ReplyEvent.UserMessageIDs`) so `voice/app` binds deferred STT usage
-  ([ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md)).
+  ([ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md)); on
+  `DialogueConversationCreated` it lists the moved exchange user messages.
 - `Close()` follows the non-blocking `ReplyStream.Close()` behavior below. The bridge skips
   `ReplyReasoning`/`ReplyToolCall`: those updates stay out of the voice bridge and its event spool;
   voice turns read stored artifacts.
@@ -81,11 +88,14 @@ and repositories are not exposed outward.
 `ReplyEventKind` (wire string): `ReplyStarted` (`started`), `ReplyDelta` (`delta`),
 `ReplyReasoning` (`reasoning`), `ReplyToolCall` (`tool_call`), `ReplyDone` (`done`), `ReplyFailed`
 (`failed`), `ReplyCancelled` (`cancelled`), `ReplyConversationCreated` (`conversation_created`).
-`ReplyEvent` carries `Kind`, `MessageID`, `ConversationID`; `ReplyStarted` adds `UserMessageIDs`
-(aligned with sent texts), `ReplyReasoning` `Reasoning`, `ReplyToolCall` `ToolCall` (running
-snapshot, then final), `ReplyDone` `Text`, `ReplyFailed` `Err`, `ReplyConversationCreated`
-`Title`; terminal events carry `Stats` (nil when none). `Recv()` returns `io.EOF` after the
-terminal event; `Close()` requests cancellation without waiting for settlement.
+`ReplyEvent` carries `Kind`, `MessageID` (stable reply ID on every event), `ConversationID`
+(current owner on every event; destination on the move event; queued origin events keep their
+emitted owner); `ReplyStarted` adds `UserMessageIDs` (aligned with sent texts), `ReplyReasoning`
+`Reasoning`, `ReplyToolCall` `ToolCall` (running snapshot, then final), `ReplyDone` `Text`,
+`ReplyFailed` `Err`, `ReplyConversationCreated` `Title`, `OriginConversationID`, `OriginDeleted`,
+`UserMessageIDs` (moved exchange) and `Exchange` (committed exchange snapshot at the transfer
+boundary; text path only); terminal events carry `Stats` (nil when none). `Recv()` returns
+`io.EOF` after the terminal event; `Close()` requests cancellation without waiting for settlement.
 
 `SendMessageCommand{ConversationID, Text, Directive}` and `SendUserMessagesCommand` (`Texts
 []string`); `Directive` is transient, never persisted. `NewService(store, chat, profiles, opts
@@ -93,15 +103,19 @@ terminal event; `Close()` requests cancellation without waiting for settlement.
 `WithLogger`, `WithTools`, `WithClock`, `WithUsageRecorder` (nil = no ledger writes),
 `WithReplyPreferences` (nil preserves stored reasoning). Methods: `CreateConversation`,
 `SendMessage`, `SendUserMessages`, `RecordAssistantMessage`, `GetConversation`,
-`ListConversations`, `DeleteConversation`, `CancelGeneration`, `Shutdown`,
+`ListConversations`, `DeleteConversation`, `CancelGeneration`,
+`CancelReply(ctx, conversationID, expectedReplyID)` (resolves the active generation by the stable
+reply ID; `conversationID` must be the generation's current or original owner), `Shutdown`,
 `RecoverInterruptedGenerations`.
 
 App tools: the registry is built once in `NewService` from `create_conversation` plus an optional
 `WithTools` overlay (custom tools can shadow built-ins); definitions go to the model each turn;
 execution is bounded to max 4 tool rounds per user message. `AppTool` has `Definition()` and
 `Execute(ctx, call) (ToolResult, error)`; `ToolResult{Content, IsError, Events}` (`Events
-[]ReplyEvent`, emitted on the active reply stream on tool success); `ToolRegistry` has
-`Definitions()` and `Lookup(name)`.
+[]ReplyEvent`, emitted on the active reply stream on tool success; a tool-emitted
+`ReplyConversationCreated` is sanitized to the legacy `{ConversationID, Title}` form — only the
+generation's committed move event carries move metadata); `ToolRegistry` has `Definitions()` and
+`Lookup(name)`.
 
 ## SendMessages use case
 
@@ -133,8 +147,8 @@ longer uses it — a retort is an ordinary generated reply.
 - Queued events are never evicted. After `Close()` or context cancellation `emit` never blocks;
   ordinary events append only while the queue is below the buffer, and once one ordinary event is
   dropped later ordinary events are rejected (drop latch), so a reader that saw a delta prefix
-  never sees a gap before the terminal event. Critical events (final tool-call snapshots and
-  terminal events) always append FIFO, even above the buffer.
+  never sees a gap before the terminal event. Critical events (final tool-call snapshots, the
+  committed move event and terminal events) always append FIFO, even above the buffer.
 - `Close()` records the cancellation request before cancelling the context and releasing blocked
   senders; `Recv()` drains the queue and returns `io.EOF`.
 - One synchronized terminal claim (`terminalClaim`) arbitrates completion, failure and
@@ -158,7 +172,8 @@ model), appends the transient assistant tool-call message and tool-result messag
   context is cancelled, else failed) and emits the running snapshot; execution; side-effect events
   (e.g. `conversation.created`); `FinishToolCall` saves `completed` or `failed` (execution failure
   / error tool result) with result, `IsError`, duration and emits the final snapshot; a mutation
-  failure moves the reply to `ReplyFailed`.
+  failure moves the reply to `ReplyFailed`. The `create_conversation` transfer commits its
+  completed card in the move transaction instead (below).
 - `pendingFinals` tracks tool-call indices whose final snapshot is not emitted (at most one in
   flight). On a failed/cancelled reply, final snapshots for still-`running` calls are emitted as
   critical `ReplyToolCall` events before `ReplyFailed`/`ReplyCancelled`; locally finalized
@@ -173,16 +188,36 @@ message and follow-up tool-result messages are transient (not persisted; recorde
 A stream with tool-call fragments but no `FinishToolCalls`, or `FinishToolCalls` with no calls,
 moves the reply to `ReplyFailed` instead of silently dropping the calls.
 
-`create_conversation` creates a dialogue via the normal path and returns `ReplyConversationCreated`
-in `ToolResult.Events` (emitted on the active stream when it executes; UI event
-`conversation.created {conversationId, title}`), which the `voice/app` dialogue adapter consumes to
-switch `conversationId`. `Directive` is appended to the base system prompt for that turn only and
-never stored. `CancelGeneration` cancels the active generation (terminal event still delivered);
-the UI driver chooses how to deliver `ReplyEvent`. `Shutdown` stops new operations, cancels active
-generations and waits for in-flight work. `RecoverInterruptedGenerations` runs once after
+`create_conversation` validates its arguments and asks the active generation for a create-and-move
+operation; only the generation's own request can authorize a transfer (a custom tool event never
+does). The first valid call plans `PlanExchangeMove` (the ordered user message IDs followed by the
+streaming assistant reply must be the exact exchange suffix of the origin; the destination is new)
+and runs `MoveExchange`; on commit the run's aggregate and lock move to the destination, the same
+generation is re-keyed in `s.gens` under `s.mu` (the reply ID never changes), the origin lock is
+released, and the critical `ReplyConversationCreated` event carries the destination ID,
+`OriginConversationID`, `OriginDeleted`, `Title`, `UserMessageIDs` and the text-path `Exchange`
+snapshot. The completed `create_conversation` card is finalized on the destination candidate and
+committed in the transfer transaction, then emitted after the move event; the model continues
+the same stream, reply ID, meter and tool loop against the destination. There is no second
+`ReplyStarted`; ordering is `ReplyStarted` (origin), origin reasoning/deltas/tool running, the move
+event (destination), tool completed, then destination reasoning/deltas/terminal event. Repeated
+valid calls in one reply return the first destination's id and title without another transfer or
+event (each keeps its own card and metering step); failed attempts before a successful transfer
+may be retried. Validation or confirmed rollback failures produce an error tool result in the
+origin; an unreconciled commit failure stops the reply without saving either conversation
+([ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md)).
+The `voice/app` dialogue adapter consumes the move event to follow the destination
+([voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery)). `Directive` is
+appended to the base system prompt for that turn only and never stored. `CancelGeneration` cancels
+the active generation owning the conversation (terminal event still delivered); `CancelReply`
+does the same by the stable reply ID across a move; the UI driver chooses how to deliver
+`ReplyEvent`. `DeleteConversation` cancels or waits only for a generation owning the requested
+conversation; a delete racing a committed move follows the commit boundary, and deleting an
+already auto-deleted origin is an idempotent success. `Shutdown` stops new operations, cancels
+active generations and waits for in-flight work. `RecoverInterruptedGenerations` runs once after
 migrations: `pending`/`streaming` assistant messages become `failed` with reason
 `"interrupted by restart"`; list failure is fatal, individual/corrupt conversation errors are
-logged and skipped.
+logged and skipped; after a committed move recovery operates on the destination.
 
 ## Terminal settlement
 
@@ -267,6 +302,17 @@ and maps `ReplyReasoning`/`ReplyToolCall` to Wails events `reply.reasoning`
 into `costMicros` + `costBreakdown` (failure warns, cost unset). `Conversation.context
 *ContextOccupancy{usedTokens, windowTokens}` comes from the last assistant message with stats.
 
+`ReplyConversationCreated` maps to Wails `conversation.created` with
+`ConversationCreatedPayload{conversationId, title, messageId?, userMessageIds?,
+originConversationId?, originDeleted?, messages?}`: `conversationId`, `messageId` and
+`userMessageIds` are the current owner and the stable reply/exchange identifiers, `messages` is the
+exchange snapshot mapped to the existing `Message` DTOs (text path only; omitted on the voice
+path). `ChatService.pump` stamps each event with the event's own ownership (the current stream
+owner only backs the transport-error payload and stats/cost lookups); `CancelReply(conversationID,
+messageID)` is the reply-ID-qualified cancel binding (generation resolved by the stable reply ID;
+`conversationID` must be the current or original owner), while `CancelGeneration(conversationID)`
+is unchanged.
+
 ## Compatibility and invariants
 
 - `preserveThinking` (default `true`) controls reasoning replay; history never replays reasoning
@@ -283,8 +329,11 @@ into `costMicros` + `costBreakdown` (failure warns, cost unset). `Conversation.c
   ([testing.md](../standards/testing.md)); the real-provider suite is manual only
   ([ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md)).
 - `internal/conversation/app` service tests cover stream emission, terminal claim, artifacts and
-  settle-retry ([ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md)); no
-  pending contract gates; rendering is owned by [design/chat.md](../design/chat.md).
+  settle-retry ([ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md)), and
+  exchange moves (`exchange_move_test.go`: transfer/commit ordering, repeated calls, rollback and
+  cancellation/delete races, unreconciled commit, destination settlement, custom-tool event
+  sanitization; [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md));
+  no pending contract gates; rendering is owned by [design/chat.md](../design/chat.md).
 
 ## References
 
@@ -293,6 +342,7 @@ into `costMicros` + `costBreakdown` (failure warns, cost unset). `Conversation.c
   [ADR-0014 LLM context budget](../decisions/0014-llm-context-budget.md),
   [ADR-0016 dialogue statistics](../decisions/0016-dialogue-statistics.md),
   [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
-  [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md);
+  [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
+  [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md);
   [settings-contracts.md](settings-contracts.md), [statistics.md](statistics.md),
   [persistence.md](persistence.md), [ports.md](ports.md)

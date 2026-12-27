@@ -88,10 +88,12 @@ tails). `CGO_ENABLED=1` for cgo tests; `!cgo` validates config then returns `Err
   first non-empty chunk with valid rate is written before EOF; chunks plus tail match `ToPlayback`;
   invalid/varying rates and receive errors fail playback; empty stream gives `voice: empty synthesis
   stream`; barge-in closes the clip stream without a playback error.
-- Spool: codec round-trip for all 8 event types; priority (`VoiceStateEvent`, terminal reply events);
-  memory/spill/overflow 256/768/1024; eviction memory, then spill, then oldest; nil spool memory-only drops
-  oldest `voice.state`; shutdown drain includes spill; panicking sink isolated; negotiated clip matches
-  `audio.ToPlayback` while the request stays 48 kHz stereo.
+- Spool: codec round-trip for all 8 event types (including `conversation.created` move metadata);
+  priority (`VoiceStateEvent`, committed move notifications `VoiceConversationCreatedEvent`, terminal
+  reply events); memory/spill/overflow 256/768/1024; eviction memory, then spill, then oldest; nil
+  spool memory-only evicts a queued non-priority event first (new non-priority dropped / new priority
+  evicts oldest when all are priority); shutdown drain includes spill; panicking sink isolated;
+  negotiated clip matches `audio.ToPlayback` while the request stays 48 kHz stereo.
 - Reply settlement: closing without draining releases the conversation; closing while reading yields the
   terminal then `io.EOF`; queued events are never evicted after close; cancellation is recorded before cancel
   and wins over buffered chunks/EOF; `voice/app` drains on `yield`/`retort`.
@@ -103,7 +105,13 @@ tails). `CGO_ENABLED=1` for cgo tests; `!cgo` validates config then returns `Err
   with `ErrUnavailable` while Off applies. `bargeIn=false` drops frames in `speaking`; `bargeIn=true` moves
   to `capturing`/`transcribing`; `Interrupted` needs an active turn/playback; arbiter failure/timeout/refusal
   yields; `yield`/`continue`/`retort` outcomes flush batches (retort adds the transient directive); config
-  snapshot at barge-in start; pending queue bounded to 4; deferred failures.
+  snapshot at barge-in start; pending queue bounded to 4; deferred failures. Exchange move
+  (`exchange_move_test.go`): a surviving origin keeps its earlier messages while the turn/session
+  target moves to the destination and the reply finishes there, a newer explicit navigation is
+  preserved, a move during cancellation retargets the deferred send away from a deleted origin,
+  playback TTS usage and arbiter context/decision usage follow the new owner, and the move event
+  is handled while the turn is cancelled/draining. The event contract test pins the voice payload
+  field set (move metadata minus the text-only `messages`).
 - Devices, monitor and diagnostics: `ErrInvalidAudioDevice` (trim, 256-rune cap), `ErrDeviceUnavailable`/
   `ErrUnavailable`, playback fallback retries once for `ErrInvalidDevice`/`ErrDeviceUnavailable`, capture
   read error turns mic off (`microphone is unavailable: ...`), non-positive mic level interval rejected;

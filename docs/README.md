@@ -106,7 +106,7 @@ Status: Planned for all five; none is implemented.
 | [0020](decisions/0020-per-message-statistics.md) | Per-message statistics in the statistics panel | Accepted |
 | [0021](decisions/0021-real-provider-integration-tests.md) | Real-provider integration test suite | Accepted |
 | [0022](decisions/0022-lively-chat-rendering.md) | Lively chat rendering | Accepted |
-| [0023](decisions/0023-move-exchange-on-create-conversation.md) | Move the active exchange on create_conversation | Accepted |
+| [0023](decisions/0023-move-exchange-on-create-conversation.md) | Move the active exchange on create_conversation | Accepted (implemented) |
 
 ADR-0019 is Shadow-only developer instrumentation: off by default, no muting, `EchoGateEnforce`
 rejected. P3/P6 owner-hardware measurement pending — not hardware acceptance; `bargeIn` stays

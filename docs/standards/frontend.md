@@ -107,7 +107,11 @@ tokens, font, motion, highlight.js tokens), `tests/` (`node:test` for pure modul
   - seeded history with persisted reasoning/tool-call artifacts (completed, failed, truncated,
     running), deterministic reply stats, per-conversation usage records, per-message statistics
     (seeded groups, live voice attribution, decision detail + raw response JSON, an unattributed
-    record).
+    record);
+  - `/tool` and `/new` perform the same exchange move as `create_conversation` (reparented
+    messages, usage re-attribution, `conversation.created` move metadata + snapshot, retargeted
+    scheduled callbacks, cancellation and voice target); `/slow` stays navigation-free
+    ([ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md)).
 
 ## Contract with Go
 
@@ -118,7 +122,7 @@ fields are camelCase from the JSON tags of `internal/ui/dto.go`.
 
 | Service | Frontend scope |
 |---|---|
-| `ChatService` | Send, streamed reply, cancel, history; events `reply.*`, `conversation.created`; `Message.stats`/`reasoning`/`toolCalls`; `Conversation.context` |
+| `ChatService` | Send, streamed reply, `CancelGeneration`/`CancelReply`, history; events `reply.*`, `conversation.created`; `Message.stats`/`reasoning`/`toolCalls`; `Conversation.context` |
 | `UsageService` | `GetDialogueUsage`, `GetDialogueMessages` ([statistics.md](../architecture/statistics.md)) |
 | `SettingsService` | Settings DTO and immediate update methods (no server-side debounce) |
 | `ProfilesService` | Profile CRUD, descriptors with capabilities, derived read-only `secretRef`, write-only secret status/set/clear, snapshot `keyringAvailable` |
@@ -138,9 +142,16 @@ fields are camelCase from the JSON tags of `internal/ui/dto.go`.
   `wailsBackend` normalizes legacy/missing values to `""`/`[]` and `getConversation` normalizes.
   `preserveThinking` is mirrored (`updatePreserveThinking(enabled)`); a missing field defaults to
   `true` in `normalizeSettings`.
-- `conversation.created {conversationId, title}` comes from the `create_conversation` app tool;
-  the UI selects the new conversation before reloading the list
-  ([frontend-state.md](frontend-state.md#wails-event-synchronization)).
+- `conversation.created` is the exchange-move notification from `create_conversation`:
+  `{conversationId, title, messageId?, userMessageIds?, originConversationId?, originDeleted?,
+  messages?}`; `messages` is the text-path exchange snapshot (`Message` DTOs, assistant streaming,
+  completed tool card) and is absent on the voice path. The frontend moves the active origin to the
+  destination synchronously before reloading the list or coordinating voice; a legacy event
+  without move metadata (for example a custom tool's sanitized event) selects the new conversation.
+  Rules:
+  [frontend-state.md](frontend-state.md#wails-event-synchronization); contract:
+  [conversation-contracts.md](../architecture/conversation-contracts.md#chat-ui-contract),
+  [voice-contracts.md](../architecture/voice-contracts.md#voice-service-api-and-event-delivery).
 - Voice events: `voice.state`, `voice.transcript`, `voice.interruption`, `voice.micLevel`
   (normalized `[0,1]`, ephemeral). Legacy `emotion`/`style`/`retort` fields were removed from the
   Go event and DTO and `internal/voice/app/event_contract_test.go` pins event kinds and payload
@@ -150,8 +161,10 @@ fields are camelCase from the JSON tags of `internal/ui/dto.go`.
   `voice.transcript` adds an optimistic user message (`temp_voice_` id, dedupe) reconciled on the
   terminal voice-turn `reply.*` event; the voice target follows guarded navigation
   ([frontend-state.md](frontend-state.md#voice-store-guards)).
-- Cancellation is a bound method (`CancelGeneration`), not local emulation; the UI reflects the
-  terminal event, not its own assumption. Microphone off (empty-ID `SetMicIntent`) is not
+- Cancellation is a bound method, not local emulation; the UI reflects the terminal event, not its
+  own assumption. `CancelReply(conversationID, messageID)` resolves the active generation by the
+  stable reply ID across an exchange move (Stop uses it when `streamingMessageId` is known);
+  `CancelGeneration(conversationID)` is unchanged. Microphone off (empty-ID `SetMicIntent`) is not
   cancellation; the voice session has no user-facing Stop. Microphone semantics:
   [voice-contracts.md](../architecture/voice-contracts.md).
 - Settings: `wailsBackend.normalizeSettings` fills missing `noiseSuppression`/`noiseSuppressionDb`
@@ -246,8 +259,8 @@ the binding/DTO contract by [architecture/journal.md](../architecture/journal.md
 
 Mandatory gates: `tsc --noEmit`, `npm run lint` (`eslint .`, flat config) and `vite build`.
 Frontend tests use the built-in Node runner (`npm test` → `node --test tests/`) over pure modules
-only: `settingsSave`, `settingsDraft`, `statsResource`, `replyEvent`, `chatVoiceCoordinator`
-(`frontend/tests/`). No DOM/React environment and no Vitest in `package.json`/lock yet; Vitest
+only: `settingsSave`, `settingsDraft`, `statsResource`, `replyEvent`, `chatVoiceCoordinator`,
+`chatMove` (`frontend/tests/`). No DOM/React environment and no Vitest in `package.json`/lock yet; Vitest
 and component tests are **planned** (policy: [testing.md](testing.md)). Pure modules ready for
 future tests: `statsFormat.ts`, `statsSeries.ts`, `statsTheme.ts`, the Journal pure modules,
 `markdownStream.ts`, `lib/openExternal.ts`, `useThrottledValue.ts`. CI builds, lints and tests
@@ -295,4 +308,5 @@ clear), and moving to TypeScript 7 after a toolchain check.
   [0018 TTS phrase length limit](../decisions/0018-tts-phrase-limit.md),
   [0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md),
   [0020 per-message statistics](../decisions/0020-per-message-statistics.md),
-  [0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md)
+  [0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
+  [0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md)

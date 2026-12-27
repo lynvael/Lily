@@ -137,10 +137,16 @@ panel: [statistics.md](statistics.md).
   refresh; reconcile waits while a send/stream/voice turn is active; switching invalidates the in-flight
   fetch; snapshots never overwrite optimistic or live messages (`mergeSnapshotMessages`; overlapped
   streams mark for terminal reconcile), deferred during initial history load.
-- `conversation.created` selects the new conversation before reloading the list
-  (`selectConversation(id)` then `loadConversations()`); the origin reply keeps streaming.
-  `useVoiceEvents()` subscribes to `voice.state`, `voice.transcript`, `voice.interruption` and
-  `voice.micLevel` at `App` level.
+- `conversation.created` from `create_conversation` moves the current exchange: when the user is
+  on the origin conversation, the new conversation is selected in one transition with its title
+  and the moved messages (user turn + streaming reply and its cards) while the same reply keeps
+  streaming there; earlier messages stay in the origin, and an origin left empty disappears from
+  the sidebar (without a delete confirmation or turning the mic off). A background generation
+  never steals focus when the user has navigated elsewhere; it only updates the sidebar. Stop
+  targets the reply across the move. Duplicate move notifications and stale origin reply events
+  are ignored; a conversation selected from the sidebar while its reply streams recovers the
+  streaming state from its pending/streaming assistant message. `useVoiceEvents()` subscribes to
+  `voice.state`, `voice.transcript`, `voice.interruption` and `voice.micLevel` at `App` level.
 
 ## Per-reply statistics
 
@@ -190,9 +196,11 @@ panel: [statistics.md](statistics.md).
 - `VITE_BACKEND=mock` (dev server without bindings; absent from production): lazily imported in-memory
   mock, no demo indicator, not persisted.
 - Composer triggers: `/fail` (reasoning + failed tool call), `/slow` (reasoning + running call; cancel
-  marks it cancelled and keeps reasoning), `/new [title]`, `/tags` (sound tags incl. a split tag),
-  `/think` (reasoning deltas then answer), `/tool [title]` (`create_conversation` running →
-  `conversation.created` → completed, then answer); `/think`, `/fail`, `/slow` are navigation-free.
+  marks it cancelled and keeps reasoning; no navigation), `/new [title]` (moves the exchange into a
+  new conversation), `/tags` (sound tags incl. a split tag), `/think` (reasoning deltas then
+  answer), `/tool [title]` (`create_conversation` running → exchange move with
+  `conversation.created` → completed, then answer in the new conversation); `/think`, `/fail`,
+  `/slow` are navigation-free.
 - Seeded history holds persisted reasoning/tool artifacts (completed, failed, truncated, running); the
   mock also fakes audio devices and mic monitor, per-reply stats, usage records, `preserveThinking`.
   Missing `usageservice` bindings make `getDialogueUsage` throw the `wails3 generate bindings` hint.
@@ -200,9 +208,10 @@ panel: [statistics.md](statistics.md).
 
 ## Verification and pending gates
 
-- Rules come from `frontend/src/features/chat/**` and `stores/chatStore.ts`; shared limits in
-  [ui-ux.md](ui-ux.md). `node:test` covers `features/chat/statsResource.ts`, `stores/replyEvent.ts`,
-  `stores/chatVoiceCoordinator.ts`; formatting/rendering helpers are untested (Vitest planned).
+- Rules come from `frontend/src/features/chat/**`, `stores/chatStore.ts` and `stores/chatMove.ts`;
+  shared limits in [ui-ux.md](ui-ux.md). `node:test` covers `features/chat/statsResource.ts`,
+  `stores/replyEvent.ts`, `stores/chatMove.ts`, `stores/chatVoiceCoordinator.ts`;
+  formatting/rendering helpers are untested (Vitest planned).
 - Live reasoning/tool streaming and stats parity are mock-only until the manual real-provider suite is
   run ([testing-integration.md](../standards/testing-integration.md),
   [testing.md](../standards/testing.md)).
@@ -214,5 +223,6 @@ panel: [statistics.md](statistics.md).
   [voice.md](voice.md), [statistics.md](statistics.md)
 - [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
   [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
+  [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),
   [ADR-0006 app tools](../decisions/0006-app-tools.md),
   [ADR-0014 LLM context budget](../decisions/0014-llm-context-budget.md)

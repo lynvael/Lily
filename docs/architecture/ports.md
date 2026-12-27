@@ -24,7 +24,7 @@ Consumers (the voice dialogue adapter, UI, future integrations) call the public 
 | Area | Ports (declared by the consumer) | Contract owner |
 |---|---|---|
 | LLM chat | `conversation/ports` `ChatModel`, `ChatStream`, `ChatModelFactory` | [conversation-contracts.md](conversation-contracts.md#llm-port) |
-| Conversation storage | `conversation/ports` `ConversationRepository`, `ConversationSummary` | [conversation-contracts.md](conversation-contracts.md#profile-and-repository-ports) |
+| Conversation storage | `conversation/ports` `ConversationRepository` (embeds `ExchangeMover`), `ConversationSummary` | [conversation-contracts.md](conversation-contracts.md#profile-and-repository-ports) |
 | Reply profile/preferences | `conversation/ports` `ProfileProvider`, `ReplyPreferences` | [settings-contracts.md](settings-contracts.md#preferences-consumed-by-other-contexts) |
 | Dialogue bridge | `voice/ports` `Dialogue`, `DialogueStream`, `DialogueEvent` | [conversation-contracts.md](conversation-contracts.md#dialogue-port) |
 | Speech | `voice/ports` `Transcriber`/`TranscriberFactory`, `Synthesizer`/`StreamingSynthesizer`/`SynthesizerFactory` | [voice-contracts.md](voice-contracts.md#speech-ports) |
@@ -53,9 +53,9 @@ sentinels (used by `conversation/ports`, `voice/ports` and adapter mapping):
 `ErrProviderUnavailable`, `ErrProviderUnauthorized`, `ErrRateLimited`,
 `ErrContextLengthExceeded`, `ErrInvalidRequest`, `ErrUnsupportedCapability`. Adapters map
 provider HTTP statuses and errors to these values. Owner-specific sentinels are listed in the
-topic documents (for example `ErrNoActiveProfile`, `ErrDialogueNotFound`, `ErrInvalidDevice`,
-`ErrDeviceUnavailable`, `ErrInvalidDecisionResponse`, `ErrDecisionRefused`,
-`ErrDecisionLowConfidence`; secret-store sentinels; journal errors).
+topic documents (for example `ErrNoActiveProfile`, `ErrDialogueNotFound`, `ErrExchangeConflict`,
+`ErrInvalidExchange`, `ErrInvalidDevice`, `ErrDeviceUnavailable`, `ErrInvalidDecisionResponse`,
+`ErrDecisionRefused`, `ErrDecisionLowConfidence`; secret-store sentinels; journal errors).
 
 Errors are wrapped with context (`op`, `id`); error text contains no secrets and no full user text
 in logs. Provider HTTP adapters share `internal/platform/httpx`:
@@ -104,6 +104,13 @@ in logs. Provider HTTP adapters share `internal/platform/httpx`:
   positive `WithTimeout`.
 - `GenerationParams` rejects NaN/Inf float values; the LLM adapter wraps constructor validation
   errors as `ports.ErrInvalidRequest`.
+- `ConversationRepository.MoveExchange(ctx, move domain.ExchangeMove) error` applies one validated
+  exchange move atomically across the origin and destination headers and their message rows in one
+  immediate transaction; `ports.ErrExchangeConflict` marks an ownership mismatch or an occupied
+  destination ID. Contract: [conversation-contracts.md](conversation-contracts.md#profile-and-repository-ports);
+  storage mechanics: [persistence.md](persistence.md#repositories). `UsageRepository.Append`
+  resolves each known message ID to its current conversation owner inside its own write
+  transaction ([statistics.md](statistics.md#ledger-repository-port)).
 - Per-family adapter obligations are in the topic documents: conversation tool calling and
   reasoning wire rules in [conversation-contracts.md](conversation-contracts.md#llm-port),
   speech and decision parameter contracts in [voice-contracts.md](voice-contracts.md) and

@@ -11,8 +11,9 @@ shared UX in [ui-ux.md](ui-ux.md).
 - **Single activation point**: one microphone on/off button in the composer (`MicButton`, labels "Turn
   microphone on"/"Turn microphone off", `aria-pressed`); it calls `VoiceService.SetMicIntent(sequence,
   conversationID)` through `voiceStore`. The intent carries the open conversation id for on (it must
-  exist: new conversations come from the model's `create_conversation` app tool — `conversation.created`
-  starts selecting it — or the UI "Create conversation" action) and an empty id for off.
+  exist: new conversations come from the model's `create_conversation` app tool — on a committed
+  exchange move `conversation.created` selects the destination and moves the mic target with it —
+  or the UI "Create conversation" action) and an empty id for off.
 - The button treats `micDesired || micEnabled` as on, so Off stays reachable while capture is still
   opening; a pending disable keeps it disabled (`busy`) until ack or error.
 - Disabled when the mic is off and no conversation is active, with title "Select or create a
@@ -39,6 +40,10 @@ shared UX in [ui-ux.md](ui-ux.md).
   conversation.
 - A `false` ack or error reconciles the logical `micDesired` state to the actual reported
   `micEnabled`/`conversationId` and surfaces the error in the indicator.
+- When a voice turn's `create_conversation` moves the exchange, the reply keeps playing in the new
+  conversation, the mic/session target follows it, and the new conversation is selected in the
+  sidebar; a newer explicit navigation is preserved, and an origin left empty disappears without
+  turning the mic off.
 
 ## Voice state indicator
 
@@ -157,7 +162,8 @@ shared UX in [ui-ux.md](ui-ux.md).
   [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md),
   [ADR-0015 audio devices and mic monitor](../decisions/0015-audio-devices-and-mic-monitor.md),
   [ADR-0018 TTS phrase length limit](../decisions/0018-tts-phrase-limit.md),
-  [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md)
+  [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md),
+  [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md)
 - [audio-pipeline.md](../architecture/audio-pipeline.md) — voice lifecycle and playback;
   [barge-in.md](../architecture/barge-in.md);
   [echo-cancellation.md](../architecture/echo-cancellation.md) —

@@ -14,11 +14,17 @@ production in [voice-contracts.md](voice-contracts.md).
 
 Implemented by `adapters/persistence/sqlite.UsageRepository` (table `usage_records`; schema and
 semantics — [persistence.md](persistence.md)). `Append` inserts a batch in one immediate
-transaction (no-op for an empty slice; rows are never updated); `ListByConversation` runs in a
-read-only transaction and returns records ordered by `occurred_at, id` (always a non-nil slice).
-Invalid/unknown enum values, bad `tokens_known`, inconsistent `total_tokens`, bad pricing JSON or
-invalid records wrap `sqlite.ErrCorruptData`; context cancellation propagates `ctx.Err()`. The
-repository has no sentinel not-found (an empty result is valid). `usage_records` is append-only;
+transaction (no-op for an empty slice) and resolves each known message ID to its message's current
+conversation owner inside that transaction, falling back to the supplied conversation for
+unattributed or unknown message IDs (the single writer serializes lookup and exchange move);
+`ListByConversation` runs in a read-only transaction and returns records ordered by
+`occurred_at, id` (always a non-nil slice). Invalid/unknown enum values, bad `tokens_known`,
+inconsistent `total_tokens`, bad pricing JSON or invalid records wrap `sqlite.ErrCorruptData`;
+context cancellation propagates `ctx.Err()`. The repository has no sentinel not-found (an empty
+result is valid). `usage_records` is append-only with one narrow exception: during the exchange
+move transaction only `conversation_id` of records carrying moved message IDs changes to the
+destination; every other field is preserved and records are never duplicated
+([ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md)).
 `detail_json` holds the raw provider answer for decision records (stored verbatim; bounded, text
 from the provider's answer only) and `message_id` exists for every kind (`llm`/`tool`/`tts` →
 assistant reply, `stt` → user message, `decision` → interrupted assistant reply, `""` =
@@ -53,7 +59,18 @@ transition (model step + per-tool steps); recording runs detached with a 2 s con
 best-effort (an error logs `usage: record reply` and does not fail the reply) and happens once per
 terminal path regardless of persistence outcome. `UsageEntry` carries no profile id: the adapter
 resolves the active LLM profile at record time
-([ADR-0016 dialogue statistics](../decisions/0016-dialogue-statistics.md)).
+([ADR-0016 dialogue statistics](../decisions/0016-dialogue-statistics.md)). All model and tool
+steps of a reply, including those before an exchange move, are recorded against the
+generation's current owner at the terminal transition (destination after a committed move) and
+against the unchanged assistant message ID.
+
+Conversation ownership changes: when `create_conversation` moves the active exchange, existing
+origin usage records carrying moved message IDs (any kind, including TTS) are re-attributed to the
+destination by changing only `conversation_id` in the move transaction; unattributed records stay
+in the origin and follow its cascade if it is deleted. Records appended after the move resolve
+their owner through `Append`. The destination's per-message report and costs therefore include the
+moved messages' full usage; the surviving origin keeps the usage of its preceding messages
+([ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md)).
 
 Voice: `voice/app` records speech and decision entries through the `voice/ports.UsageRecorder`;
 entry types and production timing are detailed in [voice-contracts.md](voice-contracts.md#voice-usage-entries). Recording
@@ -160,7 +177,10 @@ DTO shapes (`internal/ui/dto.go`):
 and on the three terminal reply payloads) and attaches ledger costs from `WithMessageCosts`
 (see [conversation-contracts.md](conversation-contracts.md#chat-ui-contract)).
 `Conversation.context *ContextOccupancy{usedTokens, windowTokens}` is derived from the last
-assistant message with stats.
+assistant message with stats. After an exchange move the destination's context reflects the actual
+last model request of the moved reply (including any origin history it used); the next
+independent request uses the destination's own history, and the surviving origin keeps its
+preceding reply's occupancy.
 
 ## Failure and cancellation
 
@@ -171,6 +191,9 @@ assistant message with stats.
   ids); `ChatService.WithMessageCosts` is best-effort (warning, cost unset).
 - Recording failures never fail a reply or a voice turn (warn-log only; detached 2 s context);
   `Stop` waits for pending records.
+- Exchange move ownership follows the commit boundary: before commit the origin owns the exchange
+  and its usage; after commit the destination owns both; after a committed move the terminal path
+  (including detached retry and startup recovery) writes against the destination.
 - `decision` snapshots are stored verbatim (bounded); provider values are shown as sent (out-of-
   range percentages may display; non-finite values are rejected at validation and filtered in the
   UI).
@@ -192,7 +215,10 @@ assistant message with stats.
   `TestMessageUsagesMatchesSummarizeProfiles`), `usage/app` (`MessageUsageDetails` path parity and
   single-read snapshot), `internal/ui` (`TestUsageServiceGetDialogueMessages*`), per
   [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md) and
-  [testing.md](../standards/testing.md).
+  [testing.md](../standards/testing.md). Move-time ownership is covered by
+  `adapters/persistence/sqlite/exchange_move_test.go` (re-attribution and `Append` owner
+  resolution in both orders) and `internal/conversation/app/exchange_move_test.go` (terminal
+  attribution to the destination).
 - Frontend component tests for the Messages block are not automated yet (planned Vitest); the
   `node:test` suite covers only pure store modules.
 - No pending contract gates.
@@ -201,6 +227,7 @@ assistant message with stats.
 
 - [ADR-0016 dialogue statistics](../decisions/0016-dialogue-statistics.md),
   [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
+  [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),
   [ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md)
 - [domain-model.md](domain-model.md), [voice-contracts.md](voice-contracts.md),
   [conversation-contracts.md](conversation-contracts.md), [persistence.md](persistence.md),

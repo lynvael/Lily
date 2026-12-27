@@ -17,7 +17,7 @@ History and channel bindings live in SQLite from the start (in-memory history MV
 | Data | Owner / port | Storage |
 |---|---|---|
 | `Conversation`, `Message`, `ReplyStats` | `conversation` / `ConversationRepository` | SQLite `conversations`, `messages`, `message_stats` (1:1) |
-| Usage ledger (`Record`, costs, reports) | `usage` / `UsageRepository` | SQLite `usage_records` (append-only; `detail_json`; `message_id` all kinds) |
+| Usage ledger (`Record`, costs, reports) | `usage` / `UsageRepository` | SQLite `usage_records` (append-only except move-time `conversation_id` re-attribution; `detail_json`; `message_id` all kinds) |
 | `ChannelBinding` (planned) | `integrations` / planned `ChannelBindingRepository` | `channel_bindings` (migration 1); no Go code |
 | Settings, model profile, prompts, preferences | `settings` / `SettingsStore` | JSON `settings.json` (`adapters/settings/file`) |
 | Engine profiles (`ProfileCatalog`) | `settings` / `ProfileStore` | JSON `profiles.json` v1 ([ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md)) |
@@ -39,8 +39,8 @@ History and channel bindings live in SQLite from the start (in-memory history MV
   constructors (`RestoreConversation`, `RestoreMessage`, planned `RestoreChannelBinding`) validating
   persisted state; `PullEvents` is empty; never `NewConversation`/mutators (would emit events and
   replay absent transitions). Representative code: `adapters/persistence/sqlite` (repositories,
-  `message_stats.go`, `message_artifacts.go`, `event_spool.go`; `ErrCorruptData` in
-  `conversation_repository.go`); `binding_repository.go` planned.
+  `message_stats.go`, `message_artifacts.go`, `exchange_move.go`, `event_spool.go`; `ErrCorruptData`
+  in `conversation_repository.go`); `binding_repository.go` planned.
 
 ### File storage outside SQLite
 
@@ -84,8 +84,9 @@ All application tables are `STRICT` (no string in an INTEGER column; needs SQLit
   value as is (no surrogate keys); readable, roughly time-sortable.
 - Time: `INTEGER` unix ms UTC (`UnixMilli()`/`time.UnixMilli(ms).UTC()`), sortable; `Get` truncates
   to ms (ns lost on `Save`→`Get`, irrelevant to domain).
-- `position`: explicit order 0..n−1 with `UNIQUE (conversation_id, position)`; append-only, never
-  reordered, clock-independent; index also serves selection/cascade.
+- `position`: explicit order 0..n−1 with `UNIQUE (conversation_id, position)`; never reordered,
+  clock-independent; append-only except an exchange move, which reparents the moved suffix rows in
+  place and renumbers them from 0 in the destination; index also serves selection/cascade.
 - `CHECK` on enum text (`role`/`status`/`channel`, usage kind/outcome) catches mapping errors on
   write; new enum values need a table-recreating migration (SQLite cannot alter `CHECK`);
   `title`/`external_ref` are validated by the domain on restore.
@@ -116,18 +117,25 @@ All application tables are `STRICT` (no string in an INTEGER column; needs SQLit
   `usageKnown`, `finishReason`); Ns preferred, legacy ms fallback, scalar columns ms; unknown JSON
   fields ignored (additive); bad JSON, out-of-range Ns, invalid steps or scalar mismatch →
   `ErrCorruptData`; no row → `Stats() == nil`.
-- **`usage_records` (migrations 3, 4)**: append-only, never updated/deleted; `conversation_id`
-  cascades; no per-message FK (unattributed: empty/failed/abandoned). `pricing_json` mirrors
+- **`usage_records` (migrations 3, 4)**: append-only except the narrow exchange-move exception
+  (only `conversation_id` changes, for moved message IDs in the move transaction; all other fields
+  preserved, rows never duplicated); otherwise never updated, deleted only by conversation cascade;
+  `conversation_id` cascades; no per-message FK (unattributed: empty/failed/abandoned).
+  `pricing_json` mirrors
   `engines.Pricing`, written only when usable (unpriced snapshot cleared); `cost_micros` `NULL`
   unpriced, `0` priced-for-free. Index `(conversation_id, occurred_at)` serves listing
   (`occurred_at, id`) and cascade. Migration 4 adds nullable `detail_json TEXT` (Down `DROP COLUMN`,
   bundled SQLite 3.54.1), no new constraint; legacy/non-decision rows NULL; stored verbatim as
   untrusted provider values (finite numbers, valid JSON, out-of-range accepted); malformed →
   `ErrCorruptData`, re-validated; `usage/app.Service.Record` validates, costs and assigns
-  ids/timestamps before `Append` (one batch per reply, one row per voice call); repository rules and
-  no-retention: [statistics.md](statistics.md).
+  ids/timestamps before `Append` (one batch per reply, one row per voice call); `Append` resolves
+  each known message ID to its message's current conversation owner inside its own write
+  transaction (unknown/empty message IDs keep the supplied conversation; the single writer
+  serializes lookup and exchange move). Repository rules and no-retention:
+  [statistics.md](statistics.md), [ADR-0023](../decisions/0023-move-exchange-on-create-conversation.md).
 - **`voice_event_spool` (migration 2)**: `STRICT`; `seq` AUTOINCREMENT PK gives FIFO; `priority`
-  0/1 (`1` protected: `VoiceStateEvent`, terminal reply events); `payload BLOB` JSON envelope
+  0/1 (`1` protected: `VoiceStateEvent`, committed move notifications
+  (`VoiceConversationCreatedEvent`), terminal reply events); `payload BLOB` JSON envelope
   `{"v":1,"kind","data"}`; bounded by `voice/app` (256 + 768 = 1024), cleared at startup
   ([ADR-0008 voice playback and event spool](../decisions/0008-voice-playback-and-event-spool.md)).
 
@@ -150,16 +158,27 @@ All application tables are `STRICT` (no string in an INTEGER column; needs SQLit
   encode/later-batch error rolls back all. `message_stats` same tx pattern: upsert rows with
   `Stats() != nil`, prune stale ids incl. stats becoming `nil`; no row without stats
   (legacy/recovered/user/system); message delete cascades it.
+- `MoveExchange` is one immediate transaction over the validated `domain.ExchangeMove`: verify the
+  persisted origin exists and holds exactly the retained messages followed by the moved exchange
+  (IDs, order, roles; `ports.ErrExchangeConflict` otherwise); ensure the destination header is
+  absent (`ErrExchangeConflict` if present) and insert it; reparent each moved message row in place
+  (`conversation_id` to the destination, `position` from 0, current message state incl. reasoning
+  and `tool_calls_json`; `message_stats` stays keyed by message ID); reattribute origin usage rows
+  carrying moved message IDs (only `conversation_id`, batched under the 999-parameter limit); then
+  update the surviving origin header or delete the origin header when empty. Any error rolls back
+  all; a racing delete of an already auto-deleted origin is handled in `conversation/app`.
 - `Delete` is one atomic `DELETE FROM conversations WHERE id = ?`; messages, stats, usage records
   and bindings cascade (`RowsAffected() == 0` → `ports.ErrNotFound`); `channel_bindings` go without
   the `ChannelUnbound` event.
 - `List`: `[]ports.ConversationSummary` ordered `updated_at DESC, id DESC` (deterministic
   tie-break), empty non-nil slice when empty; no pagination (port has no limit, local history is
   hundreds of conversations); growth adds limit/cursor + index as a deliberate contract change.
-- Deliberate limits: `position` values are stable; reordering deletes then reinserts rows in one tx
-  (else `UNIQUE (conversation_id, position)` breaks mid-step). `Save` is idempotent for the
-  aggregate; concurrent `Save`s of one conversation unsupported (last-write-wins, serialized by
-  `conversation/app`). One `Save` = one atomic commit: aggregate saved whole or unchanged.
+- Deliberate limits: `position` values are stable; an exchange move updates the moved rows'
+  `conversation_id`/`position` in place inside its transaction, and other reordering deletes then
+  reinserts rows in one tx (else `UNIQUE (conversation_id, position)` breaks mid-step). `Save` is
+  idempotent for the aggregate; concurrent `Save`s of one conversation unsupported
+  (last-write-wins, serialized by `conversation/app`). One `Save` = one atomic commit: aggregate
+  saved whole or unchanged.
 
 ### `ChannelBindingRepository` (planned, not implemented)
 
@@ -177,7 +196,7 @@ id`; conversation delete cascades.
   (conversations, messages, channel_bindings), `00002_voice_event_spool`, `00003_dialogue_stats`
   (message_stats, usage_records), `00004_voice_message_attribution` (decision `detail_json`),
   `00005_message_artifacts`. Versions live in `goose_db_version` (never edit); version = file-name
-  number.
+  number. Exchange moves need no schema change (`message_stats` stays keyed by message ID).
 - `Migrate` runs once in bootstrap right after `Open`, before repositories/services/recovery/voice
   ([runtime.md](runtime.md#startup-and-shutdown)): `goose.NewProvider(goose.DialectSQLite3, …)` over
   the embedded FS with `goose.WithDisableGlobalRegistry(true)`, package mutex around setup and
@@ -195,6 +214,7 @@ id`; conversation delete cascades.
 | Situation | Error | Check |
 |---|---|---|
 | no row (`Get`/`Delete` of a conversation) | `ports.ErrNotFound` | `errors.Is` |
+| exchange move conflict (ownership mismatch, occupied destination) | `ports.ErrExchangeConflict` | `errors.Is` |
 | no row for a binding / pair taken (planned) | `integrations/ports.ErrBindingNotFound` / `ErrBindingExists` | `errors.Is` |
 | corrupted/invalid row on read (messages, stats, ledger, spool) | `sqlite.ErrCorruptData` (in `conversation_repository.go`; nested domain error via `%w`) | `errors.Is` |
 | context cancellation/deadline | `ctx.Err()` (wrapped, never substituted with `ErrNotFound`) | `errors.Is(err, context.Canceled)` |
@@ -223,7 +243,10 @@ never `ErrNotFound`. Error text contains no secrets or full user text
 - **Unfinished generations after a crash**: `pending`/`streaming` restore validly (≤1 active);
   `conversation/app.RecoverInterruptedGenerations` at startup after migrations, before services/UI,
   marks them `failed` with reason `"interrupted by restart"` and saves; corrupt conversations are
-  skipped with a log, a list failure is fatal; the repository changes nothing on load.
+  skipped with a log, a list failure is fatal; the repository changes nothing on load. An exchange
+  move is one transaction: a crash before commit leaves only the original exchange in the origin;
+  after commit the destination holds the exchange (and an empty origin is gone), and recovery marks
+  the moved reply interrupted on the destination.
 - **History growth**: no retention; `DELETE` does not shrink the file (freelist), `auto_vacuum` off,
   manual `VACUUM` (up to 2× space, stops writes) as needed; export/delete of old conversations is
   future. `usage_records` grows one row per metered call, removed with its conversation; no
@@ -243,7 +266,9 @@ never `ErrNotFound`. Error text contains no secrets or full user text
 SQLite tests are ordinary unit tests; strategy and coverage: [testing.md](../standards/testing.md).
 Migration tests cover populated upgrades v2→head, v3→head, v4→head and down/up round-trips. Corrupt
 rows written by direct SQL (e.g. `PRAGMA ignore_check_constraints=ON`) must yield `ErrCorruptData`
-without a partial aggregate. No pending storage gates.
+without a partial aggregate. Exchange-move transaction tests (`exchange_move_test.go`) cover
+reparenting/renumbering, origin retention or deletion, rollback, context cancellation, usage
+re-attribution and `Append` owner resolution in either order. No pending storage gates.
 
 ## References
 
@@ -251,7 +276,8 @@ without a partial aggregate. No pending storage gates.
   [ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md),
   [ADR-0016 dialogue statistics](../decisions/0016-dialogue-statistics.md),
   [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
-  [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md)
+  [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
+  [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md)
 - Related: [domain-model.md](domain-model.md), [ports.md](ports.md), [statistics.md](statistics.md),
   [settings-contracts.md](settings-contracts.md), [journal.md](journal.md), [runtime.md](runtime.md),
   [testing.md](../standards/testing.md)

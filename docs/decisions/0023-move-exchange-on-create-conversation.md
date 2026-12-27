@@ -1,6 +1,6 @@
 # ADR-0023: Move the Active Exchange on `create_conversation`
 
-Status: Accepted (2026-12-27); implementation pending
+Status: Accepted (2026-12-27); implemented (2026-12-27)
 Date: 2026-12-27
 Deciders: owner
 

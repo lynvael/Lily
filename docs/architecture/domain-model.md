@@ -97,7 +97,20 @@ loaded for operations and saved by the application after every change. `MessageS
   empty/duplicate tool-call IDs (`ErrInvalidMessageArtifacts`), running calls on terminal messages,
   and invalid records (`ErrInvalidToolCall`: unknown status, empty name, negative duration). Once
   restored immutable; snapshots clone the tool-call slice; no domain events.
-- Any change updates `updatedAt`; message history is never reordered.
+- Any change updates `updatedAt`; message history is never reordered (an exchange move keeps the
+  relative order of the moved suffix).
+
+**Exchange move.** `PlanExchangeMove(destination, userMessageIDs, replyID, now) (*ExchangeMove,
+error)` verifies that the exact ordered user IDs followed by the streaming assistant reply form
+the current suffix of the origin, that every listed ID is a user message, and that the destination
+is new; it returns both resulting aggregate states without mutating the live origin. Preceding
+origin messages of any role or status stay; moved messages keep IDs, order, timestamps, text,
+reasoning, tool calls and stats; an origin with zero remaining messages is marked for deletion.
+`ExchangeMove` exposes `Origin()`, `Destination()`, `DeleteOrigin()` and `FinishToolCall(...)`
+(finalizes a running tool call on the destination candidate so the card commits in the same
+transaction). Invalid plans wrap `ErrInvalidExchange`; persistence conflicts wrap
+`ports.ErrExchangeConflict` ([persistence.md](persistence.md),
+[ADR-0023](../decisions/0023-move-exchange-on-create-conversation.md)).
 
 Assistant message status transitions:
 
@@ -150,8 +163,8 @@ Sentinels of `conversation/domain`, wrapped with `fmt.Errorf("%w: ...", err)` an
 `errors.Is`: `ErrInvalidTitle`, `ErrEmptyMessage`, `ErrGenerationInProgress`, `ErrMessageNotFound`,
 `ErrInvalidMessageState`, `ErrInvalidGenerationParams`, `ErrInvalidModelProfile`,
 `ErrInvalidReplyStats`, `ErrInvalidToolCall`, `ErrInvalidMessageArtifacts`,
-`ErrContextBudgetExhausted`. `ModelProfile.Validate` returns `ErrInvalidModelProfile` on an empty
-`LLMProfile` and passes through `ErrInvalidGenerationParams`.
+`ErrContextBudgetExhausted`, `ErrInvalidExchange`. `ModelProfile.Validate` returns
+`ErrInvalidModelProfile` on an empty `LLMProfile` and passes through `ErrInvalidGenerationParams`.
 
 ## Context `settings` (supporting)
 
@@ -271,9 +284,12 @@ mapping, so the domain does not depend on `conversation/domain` and voice turns 
 messages in that conversation. `voice/app` reaches conversation only through
 `voice/ports.Dialogue` (adapter `internal/bootstrap/dialogue.go`); `internal/voice/**` imports no
 `internal/conversation/**`. New conversations come from `create_conversation`
-([ADR-0006 app tools](../decisions/0006-app-tools.md)); on `conversation.created` /
-`DialogueConversationCreated` during a voice turn, `voice/app` emits `VoiceConversationCreated`
-and switches the session target (the current reply finishes in the origin conversation).
+([ADR-0006 app tools](../decisions/0006-app-tools.md),
+[ADR-0023](../decisions/0023-move-exchange-on-create-conversation.md)); on a committed
+`conversation.created` / `DialogueConversationCreated` move during a voice turn, `voice/app`
+retargets the turn's owner and the session target to the destination (a newer explicit user
+navigation is preserved) and emits `VoiceConversationCreated` then `voice.state`; the same reply
+continues in the destination ([voice-contracts.md](voice-contracts.md)).
 
 `VoiceState`: `idle`, `listening`, `capturing`, `transcribing`, `arbitrating`, `thinking`,
 `speaking`; `Validate()` → `ErrInvalidVoiceState` on unknown/empty. `InterruptionDecision`:
@@ -316,8 +332,8 @@ shutdown, not the mic button).
   `EnableMic` is allowed from `idle` (→ `listening`) and `thinking`/`speaking` (state unchanged,
   `micEnabled=true`), idempotent while on; `DisableMic` while off is a no-op. `DisableMic` also
   cancels an in-flight capture/STT/arbiter attempt and clears the pending queue. The `voice/app`
-  conversation target: same ID = idempotent no-op; a different ID switches target (in-flight reply
-  stays in the origin conversation and is not cancelled; in-flight capture/STT/arbiter not
+  conversation target: same ID = idempotent no-op; a different ID switches target (the in-flight
+  reply stays in its current conversation and is not cancelled; in-flight capture/STT/arbiter not
   cancelled; queue cleared; VAD/segmenter `Reset`; `voice.state` emitted with the new
   `conversationId`; [voice-contracts.md](voice-contracts.md), [audio-pipeline.md](audio-pipeline.md)).
 - `StartPendingTurn` (`listening → thinking`) starts the queued `continue` batch and emits
@@ -396,7 +412,11 @@ it only through their own `UsageRecorder` ports, implemented by the bootstrap ad
 `"cancelled"`); `Pricing = engines.Pricing` (USD snapshot; nil field = unset, pointer to 0 = free);
 `TokenUsage` (provider-reported subsets; 0 = not reported); `DecisionDetail` (question key, model
 choice, confidence, threshold, probabilities, refusal, response id, model, provider, `effective`,
-`fallback`, raw response body). `Record` is immutable and append-only: `ID` (`use_<uuidv7>`;
+`fallback`, raw response body). `Record` is immutable and append-only, with one narrow exception:
+during an exchange-move transaction only `conversation_id` of records carrying moved message IDs
+changes to the destination; every other field is preserved and records are never duplicated
+([statistics.md](statistics.md), [ADR-0023](../decisions/0023-move-exchange-on-create-conversation.md)).
+Fields: `ID` (`use_<uuidv7>`;
 assigned by `Service.Record` if empty), conversation/message/session attribution (`MessageID` for
 all kinds: `llm`/`tool`/`tts` → assistant reply; `stt` → user message; `decision` → interrupted
 assistant reply; `""` = unattributed; `SessionID` for stt/tts/decision), `Kind`, `ProfileID` (""
@@ -488,7 +508,7 @@ is non-empty. `(channel, externalRef)` is unique within the repository; a bindin
 |---|---|---|
 | `Conversation` | one dialogue | ≤ 1 active generation; valid transitions; stats only on terminal assistant messages and immutable; assistant-only artifacts within caps; terminal messages have no running tool calls |
 | `VoiceSession` | one voice session | strict state machine (incl. `interrupting`/`arbitrating`); mic flag never cancels reply/TTS/playback; segment only 16 kHz mono |
-| Usage ledger (`Record`) | append-only records per conversation | valid kind/outcome; non-negative quantities; cost from pricing snapshot (unpriced nil, free 0); never updated; per-message costs need all LLM steps priced |
+| Usage ledger (`Record`) | append-only records per conversation | valid kind/outcome; non-negative quantities; cost from pricing snapshot (unpriced nil, free 0); never updated except `conversation_id` re-attribution during an exchange move; per-message costs need all LLM steps priced |
 | `Settings` | application settings | valid `ModelProfile`; profiles exist with right type (app); prompts ≤8000; volume ∈ [0,1]; `ttsVoice` ≤100; `bargeIn` false; `noiseSuppression` true; dB 0..40; phrase limit 20..1000; `preserveThinking` true; device IDs ≤256 |
 | `ProfileCatalog` | engine profile catalog | unique `(type, id)`; id pattern `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`; known type; non-empty engine; derived-secret-ref collisions rejected; params JSON object; deleting a referenced profile forbidden (app-checked) |
 | `ChannelBinding` (planned) | one binding | uniqueness of `(channel, externalRef)`, immutability |
@@ -508,7 +528,8 @@ is non-empty. `(channel, externalRef)` is unique within the repository; a bindin
 
 - Invariants are enforced by `internal/*/domain` and covered by unit tests
   ([testing.md](../standards/testing.md)); restore validation is exercised by repository tests
-  ([persistence.md](persistence.md)).
+  ([persistence.md](persistence.md)). Exchange planning is covered by
+  `internal/conversation/domain/exchange_test.go` ([ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md)).
 - Pending gates are owned elsewhere: `bargeIn` default `false` until the manual AEC hardware smoke
   gate and the echo-dominance Shadow-only measurement gate
   ([barge-in.md](barge-in.md), [echo-cancellation.md](echo-cancellation.md)). No domain-model gate
@@ -521,6 +542,7 @@ is non-empty. `(channel, externalRef)` is unique within the repository; a bindin
   [audio-pipeline.md](audio-pipeline.md), [persistence.md](persistence.md)
 - [ADR-0006 app tools](../decisions/0006-app-tools.md),
   [ADR-0007 barge-in arbiter](../decisions/0007-barge-in-arbiter.md),
+  [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),
   [ADR-0008 voice playback and event spool](../decisions/0008-voice-playback-and-event-spool.md),
   [ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md),
   [ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md),

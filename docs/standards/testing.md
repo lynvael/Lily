@@ -95,10 +95,13 @@ SQLite (`modernc.org/sqlite`, pure Go) is tested locally without Docker or testc
   it in `t.Cleanup`;
 - goose migrations run at test start from the production embed FS; upgrade from scratch, down-all
   (`DownTo(0)`) → up and idempotency are checked;
-- repository tests cover mapping, `List` order and `ErrNotFound`; schema and spool tests cover
-  constraints/cascade, FIFO, eviction, clear, reopen persistence and concurrency; corrupt rows written by
-  direct SQL (`PRAGMA ignore_check_constraints=ON`) yield `ErrCorruptData` without a partial aggregate;
-  schema, indexes, pragmas and path: [persistence.md](../architecture/persistence.md);
+- repository tests cover mapping, `List` order and `ErrNotFound`, and the exchange move
+  transaction (`exchange_move_test.go`: in-place reparenting/renumbering, origin retention or
+  deletion, rollback and context cancellation, usage re-attribution, `Append` owner resolution in
+  both orders); schema and spool tests cover constraints/cascade, FIFO, eviction, clear, reopen
+  persistence and concurrency; corrupt rows written by direct SQL (`PRAGMA
+  ignore_check_constraints=ON`) yield `ErrCorruptData` without a partial aggregate; schema,
+  indexes, pragmas and path: [persistence.md](../architecture/persistence.md);
 - races run under `go test -race`; transaction rollback on error is table-driven;
 - testcontainers-go is **not used** for SQLite and is not in `go.mod`;
 - `adapters/settings/file`, `internal/platform/config` and `internal/platform/atomicfile` use `t.TempDir()`:
@@ -140,8 +143,9 @@ The manual real-provider suite uses no containers, no Docker and no new dependen
 ## Frontend tests
 
 The frontend uses the built-in Node runner: `npm test` → `node --test tests/`, run in CI. Suites cover pure
-store/feature modules only (settings save queue and draft, stats resource, reply-event reducer, chat/voice
-coordinator). There is no DOM/React runner and no Vitest yet; most stores, rendering and remaining pure modules
+store/feature modules only (settings save queue and draft, stats resource, reply-event reducer,
+conversation-move planning/merge, chat/voice coordinator). There is no DOM/React runner and no Vitest yet;
+most stores, rendering and remaining pure modules
 are verified by typecheck, lint and build, or manually. Vitest and component tests are planned, pure logic
 only. No browser e2e tests exist in the MVP. Rules: [frontend.md](frontend.md).
 
@@ -195,6 +199,9 @@ there is no Docker integration job.
   owning topic's verification section; do not claim coverage without a pointer.
 - `-race` is required for concurrent code; Go tests run with `-race -timeout 10m` in CI; frontend `typecheck`,
   `build`, `lint` and `test` run in CI.
+- Exchange-move contract coverage: domain/app (`exchange_test.go`, `exchange_move_test.go`),
+  SQLite (`exchange_move_test.go`), UI pump/cancel (`chat_service_exchange_test.go`), voice
+  (`internal/voice/app/exchange_move_test.go`) and frontend pure logic (`chatMove.test.ts`).
 - Pending gates: AEC hardware smoke pass P3/P6 in [testing-voice.md](testing-voice.md) (`bargeIn` default
   stays `false`, echo-gate Enforce unavailable); Windows keyring smoke is manual; Vitest/component tests and
   testcontainers-go are planned; the real-provider suite awaits the owner's local config

@@ -68,9 +68,13 @@ Each flow summarizes coordination; the linked contract owns the details.
    one synchronized terminal claim decides completion, failure or cancellation
    ([conversation-contracts.md](conversation-contracts.md#stream-emission-and-terminal-claim)).
 4. App tools (function calling): the built-in MVP tool is `create_conversation`; executed in a
-   bounded loop, recorded on the assistant message, with `conversation.created` streamed;
-   transient provider protocol messages are never persisted
-   ([ADR-0006 app tools](../decisions/0006-app-tools.md)).
+   bounded loop and recorded on the assistant message. A successful call atomically moves the
+   current exchange (turn user messages + streaming reply) from the origin to a new conversation in
+   one SQLite transaction, streams `conversation.created` with the move metadata, and continues the
+   same reply in the destination; earlier origin messages stay and an empty origin is deleted
+   ([ADR-0006 app tools](../decisions/0006-app-tools.md),
+   [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md));
+   transient provider protocol messages are never persisted.
 5. Startup: after migrations and before services/UI, `RecoverInterruptedGenerations` marks
    replies left `pending`/`streaming` by a previous process as `failed` with reason
    `"interrupted by restart"`; corrupt conversations are logged and skipped, a list failure is
@@ -92,8 +96,9 @@ Each flow summarizes coordination; the linked contract owns the details.
    [ADR-0018 TTS phrase limit](../decisions/0018-tts-phrase-limit.md)) → TTS (`omnivoice` streams
    PCM by default, one-shot WAV optional) → playback on `audioOutputDevice` (converted to the
    negotiated format; an explicit device failure retries once with the system default). The UI
-   stays on chat and consumes the usual `reply.*` events; `conversation.created` switches the voice
-   target. Details — [audio-pipeline.md](audio-pipeline.md),
+   stays on chat and consumes the usual `reply.*` events; a `conversation.created` exchange move
+   follows the destination (turn ownership and, unless the user navigated elsewhere, the voice
+   target). Details — [audio-pipeline.md](audio-pipeline.md),
    [echo-cancellation.md](echo-cancellation.md),
    [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md).
 3. Barge-in is in the MVP but hands-free only with `bargeIn` enabled (default `false` until the
@@ -103,7 +108,8 @@ Each flow summarizes coordination; the linked contract owns the details.
    `retort`, where failure, timeout, low confidence, refusal or an invalid answer yields. Mic off
    only stops capture, transcription and sending speech; it never cancels the current reply, TTS or
    playback. Presentation events use a bounded queue (256 in memory + up to 768 in the SQLite
-   spool, cleared at startup; priority for `voice.state` and terminal reply events). Details —
+   spool, cleared at startup; priority for `voice.state`, committed move notifications and terminal
+   reply events). Details —
    [barge-in.md](barge-in.md); decisions —
    [ADR-0007 barge-in arbiter](../decisions/0007-barge-in-arbiter.md),
    [ADR-0008 voice playback and event spool](../decisions/0008-voice-playback-and-event-spool.md),
@@ -126,7 +132,9 @@ Each flow summarizes coordination; the linked contract owns the details.
    hold released unattributed on any drop, error, cancellation, overflow, `DisableMic`, `Stop` or
    aborted send. The bootstrap `usageAdapter` resolves model name and USD price snapshot;
    `usage/app.Service` validates, computes micro-USD cost and appends in one transaction (absent
-   price = unpriced, explicit `0` = free; per-message costs require every LLM step priced).
+   price = unpriced, explicit `0` = free; per-message costs require every LLM step priced). A
+   committed exchange move re-attributes existing records of moved message IDs to the destination
+   and records all reply steps there ([ADR-0023](../decisions/0023-move-exchange-on-create-conversation.md)).
 3. UI: `ChatService` maps reply stats to `MessageStats` and ledger costs from `MessageCosts`;
    `UsageService` serves `GetDialogueUsage` and `GetDialogueMessages` (Messages block, one ledger
    read; two ledger reads in total). Contracts — [statistics.md](statistics.md),

@@ -28,7 +28,8 @@ and there is no `server` build tag.
   spool timeout, panic isolation, warning throttling, final drain); `capture.go` — enable/capture/VAD
   lifecycle and sequenced microphone intents; `monitor.go` — microphone level monitor (tap vs own
   stream, ticker/smoothing, `MicLevelSink`, `ErrMonitorSuperseded`); `turn.go`, `bargein.go`,
-  `aec.go` — turn/playback (device fallback), arbiter and echo-stage orchestration; `events.go`,
+  `aec.go` — turn/playback (device fallback), synchronized turn owner retargeted on a committed
+  exchange move, arbiter and echo-stage orchestration; `events.go`,
   `event_codec.go` — sink events and spool encoding; `segmenter.go`, `sentence.go` — speech and
   segment rules. Domain `VoiceSession` remains the state source of truth; `Service` delegates
   queue/spool and capture behavior unchanged.
@@ -60,6 +61,9 @@ and shutdown order (see [runtime.md](runtime.md#startup-and-shutdown)) and the c
   `create_conversation` plus `WithTools` overlay, not per turn and not assembled in bootstrap;
   [ADR-0006 app tools](../decisions/0006-app-tools.md)). Engine factories resolve the current
   profile from `settings/app` on every build, so profile edits apply to the next reply/turn.
+- Exchange moves need no bootstrap wiring beyond the existing `ConversationRepository` and
+  dialogue adapter: `conversation/app` coordinates the move, `bootstrap` adapts `Dialogue` and
+  `UsageRecorder` ([persistence.md](persistence.md), [voice-contracts.md](voice-contracts.md)).
 - Voice invariants kept at the seam: each `VoiceSession` gets a fresh VAD detector from its factory
   (no singleton); an initialization failure logs and falls back to `unavailableVoiceBackend`
   (`available=false`; non-empty `SetMicIntent` returns `ErrUnavailable`, empty-ID Off is accepted)

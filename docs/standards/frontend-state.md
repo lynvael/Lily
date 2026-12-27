@@ -18,13 +18,14 @@ testable state math (`node:test`-covered where marked).
 
 | Store or module | Owns |
 |---|---|
-| `chatStore` | Active conversation, thread, `streamingMessageId`, error banner, `pendingConversationId`, history flags, `failedSends`; delegates reply transitions to `replyEvent.ts` |
+| `chatStore` | Active conversation, thread, `streamingMessageId`, error banner, `pendingConversationId`, history flags, `failedSends`; delegates reply transitions to `replyEvent.ts` and conversation moves to `chatMove.ts` |
 | `voiceStore` | Actual vs desired mic state, error, devices, `micLevel`, `monitorError` |
 | `settingsStore` | Settings DTO, draft, save queue |
 | `profilesStore` | Profiles snapshot, cached secret statuses, reload after mutations |
 | `uiStore` | Screen, theme (`lily.theme`), session-only statistics panel state and width |
 | `integrationStore` (planned) | Discord integration state |
 | `stores/replyEvent.ts` (tested) | Pure reply-event reducer used by `chatStore` |
+| `stores/chatMove.ts` (tested) | Pure conversation-move planning (`planConversationMove`), live/snapshot merging (`mergeLiveMessage`, `mergeSnapshotMessages`) and stale-move helpers |
 | `stores/chatVoiceCoordinator.ts` (tested) + `chatVoice.ts` | Pure voice-guard orchestration; `chatVoice.ts` is the single binding that reads `voiceStore` |
 | `stores/settingsSave.ts` (tested) | Pure save-queue helpers keyed by typed `SETTINGS_FIELD_MAP` (its keys derive `SETTINGS_FIELDS`) |
 | `features/settings/settingsDraft.ts` (tested) | Pure settings defaults, mapping, sync, validators |
@@ -39,10 +40,29 @@ state is session-only.
 - Reply and voice subscriptions are app-level (`useReplyEvents`, `useVoiceEvents`, also
   `voice.micLevel` → `voiceStore.applyMicLevel`); `Events.On` subscriptions unsubscribe in
   `useEffect`.
-- `conversation.created` from `create_conversation`: `chatStore.handleConversationCreated` starts
-  selecting the new conversation before reloading the list (`selectConversation(id)`, then awaits
-  `loadConversations()` and the selection) so a `voice.state` event for it cannot retarget back
-  to the origin; `voice/app` switches its session target too and emits `voice.state`.
+- `conversation.created` from `create_conversation`: a legacy event without move metadata selects
+  the new conversation before reloading the list (`selectConversation(id)` then
+  `loadConversations()`). A move notification (`messageId` or `messages` present) is handled
+  synchronously by `chatStore.handleConversationCreated` before awaiting the sidebar reload or
+  voice coordination; duplicate destination notifications are ignored.
+  - Active origin (no newer guarded navigation): one transition installs the destination ID, title
+    and snapshot (text path), replacing optimistic user messages and preserving
+    `streamingMessageId` (from `messageId`, or a pending/streaming assistant in the snapshot when
+    selected while streaming); older origin messages and context occupancy are not copied;
+    `voiceTurnConversationId` transfers; obsolete history/selection requests are invalidated and
+    terminal reconcile is scheduled through the single-fetch scheduler. A snapshot-less (voice)
+    move keeps the live prefix and optimistic batch until the authoritative `GetConversation`
+    load merges (`chatMove.ts` helpers).
+  - Background generation never steals focus: sidebar membership, tombstones and failed-send
+    cleanup update without switching the active conversation.
+  - `originDeleted`: the origin is tombstoned and removed from sidebar, `failedSends` and pending
+    selection without the ordinary delete workflow or a mic shutdown; a surviving origin keeps its
+    sidebar entry (its next history load shows the earlier messages).
+  - Late origin `reply.*` events for the moved reply ID are ignored; the mic target is transferred
+    before the sidebar reload, so `voice.state` for the destination does not retarget back to the
+    origin. An active mic desired on the origin is moved to the destination through
+    `chatVoice.transferConversationTarget(originId, destinationId)` (only while mic is desired and
+    the target is still origin or null; never disables the mic; a newer explicit target is kept).
 - `chatStore.applyReplyEvent` ignores non-active conversations; switching clears
   `streamingMessageId` and loads stored messages.
 - `voice.state` drives actual state and errors; a settled event with an error and
@@ -91,7 +111,8 @@ state is session-only.
 ## Tombstones and deletion
 
 - Deleting a conversation tombstones it: late events and actions are refused, and stale list
-  responses cannot resurrect it.
+  responses cannot resurrect it. An origin auto-deleted by an exchange move is tombstoned on the
+  move notification without invoking the delete workflow or shutting down the mic.
 - Delete invalidates the conversation's fetch and pending reconcile before `disableMic` on the
   deleted active conversation, then clears the thread.
 - Deleting the active conversation turns the mic off before clearing the thread; deleting a
@@ -142,8 +163,10 @@ Visible guard behaviour (target-row spinner, `aria-busy`, "Switching…") is in
   intent is in flight) so a status-only `micEnabled` does not retarget the mic. Deleting a
   pending target invalidates that selection and re-guards the active conversation (or turns the
   mic off when none is active); deleting the active conversation turns the mic off before
-  clearing the thread. `chatVoiceCoordinator.test.ts` covers guard skip, restore, stray-mic and
-  shutdown.
+  clearing the thread. `transferConversationTarget(originId, destinationId)` moves a desired-on
+  mic from a moved origin to the destination (a newer target or already-changed target is never
+  overwritten; it never disables the mic). `chatVoiceCoordinator.test.ts` covers guard skip,
+  restore, stray-mic, shutdown and transfer.
 
 ## Settings draft and autosave
 
@@ -235,7 +258,8 @@ the limits shown in
 ## Verification and pending gates
 
 - Covered by `node:test`: `stores/settingsSave.ts`, `features/settings/settingsDraft.ts`,
-  `features/chat/statsResource.ts`, `stores/replyEvent.ts`, `stores/chatVoiceCoordinator.ts`.
+  `features/chat/statsResource.ts`, `stores/replyEvent.ts`, `stores/chatMove.ts`,
+  `stores/chatVoiceCoordinator.ts`.
 - Pending: no DOM/React runner or Vitest yet; component-level state behaviour (history scheduler,
   failed-send retention, voice guards in components, profiles store, Journal controller) is
   verified by review and manual checks — policy in [testing.md](testing.md).
@@ -254,4 +278,5 @@ the limits shown in
   [ADR-0016 dialogue statistics](../decisions/0016-dialogue-statistics.md),
   [ADR-0017 journal window and JSONL log](../decisions/0017-journal-window-and-jsonl-log.md),
   [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
-  [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md)
+  [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
+  [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md)
