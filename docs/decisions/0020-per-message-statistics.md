@@ -1,6 +1,6 @@
 # ADR-0020: Per-Message Statistics in the Dialogue Statistics Panel
 
-Status: Accepted (2026-12-26); implemented (2026-12-26)
+Status: Accepted (2026-12-26); implemented (2026-12-26); amended 2026-12-27 by [ADR-0023](0023-move-exchange-on-create-conversation.md) (narrow ownership exception: `conversation_id` on message-attributed records may change during an exchange move; `message_id` preserved)
 Date: 2026-12-26
 Deciders: owner
 
@@ -37,6 +37,8 @@ Constraints carried over from ADR-0016: DDD boundaries and the consumer-port rul
 | `stt` | user message created from that transcript | deferred attribution: the usage entry of a successful non-empty transcript is held and bound when `DialogueStarted.UserMessageIDs` arrives (see below) |
 | `decision` | interrupted assistant reply | `turn.messageID` captured when the arbiter starts; `""` when there is no active turn |
 | STT empty transcript / failure | `""` (unattributed) | recorded immediately |
+
+**Ownership changes (2026-12-27, [ADR-0023](0023-move-exchange-on-create-conversation.md)).** When `create_conversation` moves the active exchange to a new conversation, existing usage records carrying the moved message IDs are re-attributed to the destination by changing only `conversation_id` in the move transaction; `message_id` and every other field are preserved, and records are never duplicated. `UsageRepository.Append` resolves the current owner of each known message ID in its own write transaction; unattributed records stay in the origin.
 
 **Deferred STT attribution.** `conversation/app` now sets `ReplyEvent.UserMessageIDs []domain.MessageID` on `ReplyStarted`, aligned with the sent texts (single message and batch). The bootstrap dialogue adapter maps it to `voice/ports.DialogueEvent.UserMessageIDs []string`. In `voice/app`:
 
