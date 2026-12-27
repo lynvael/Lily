@@ -1,236 +1,257 @@
-# Data storage: SQLite
+# Persistence
 
-Status: up to date (agreed 2026-12-23; updated 2026-12-24 for keyring availability/delete cleanup, provider HTTP helper, graceful shutdown and audit-fix trade-offs, audio device fields in `settings.json`, dialogue statistics (`message_stats`) and the usage metering ledger (`usage_records`); updated 2026-12-25 for the `config.json` `logLevel` writer and the JSON Lines log files; updated 2026-12-26 for the `ttsPhraseLimitRunes` setting field, [ADR-0018](../decisions/0018-tts-phrase-limit.md), per-message statistics — migration 4 `usage_records.detail_json`, `message_id` for all kinds, [ADR-0020](../decisions/0020-per-message-statistics.md) — and message artifacts — migration 5 nullable `reasoning`/`tool_calls_json` on `messages`, `preserveThinking` in `settings.json`, [ADR-0022](../decisions/0022-lively-chat-rendering.md))
-Date: 2026-12-26
+Status: Current
+Scope: storage boundaries and ownership, SQLite connection and transaction requirements, schema
+compatibility, repository semantics, migration policy, failure behavior and operational risks.
+Ledger rules — [statistics.md](statistics.md); settings/profile validation —
+[settings-contracts.md](settings-contracts.md); logging — [journal.md](journal.md); configuration
+and startup — [runtime.md](runtime.md); tests — [testing.md](../standards/testing.md).
 
-Owner decision: conversation history and channel bindings are stored in SQLite from the start; the in-memory MVP for history is cancelled (closes item 3 of [product-decisions.md](../product-decisions.md)). Stack: `github.com/jmoiron/sqlx` v1.4.0, driver `modernc.org/sqlite` v1.64.0 (pure Go, no CGO), migrations `github.com/pressly/goose/v3` v3.30.2 with embedded SQL; no ORM is used. The target OS is currently Windows, Linux — later. Versions were verified against the Go module proxy on 2026-12-23.
+## Storage boundaries
 
-One DB file `lily.db` per application data directory; SQL in code and migrations is explicit. The schema (`CREATE TABLE`/`INDEX`) is the source of truth in `adapters/persistence/sqlite/migrations/*.sql`; this document states what each table holds, its invariants and why they exist. All other storage is outside the DB (see the table).
+History and channel bindings live in SQLite from the start (in-memory history MVP cancelled;
+[product-decisions.md](../product-decisions.md)). Stack: `sqlx` v1.4.0, `modernc.org/sqlite` v1.64.0
+(pure Go), goose v3.30.2, embedded SQL, no ORM; one `lily.db` per data directory;
+`adapters/persistence/sqlite/migrations/*.sql` is the schema source of truth; Windows first.
 
-## Boundaries and owners
+| Data | Owner / port | Storage |
+|---|---|---|
+| `Conversation`, `Message`, `ReplyStats` | `conversation` / `ConversationRepository` | SQLite `conversations`, `messages`, `message_stats` (1:1) |
+| Usage ledger (`Record`, costs, reports) | `usage` / `UsageRepository` | SQLite `usage_records` (append-only; `detail_json`; `message_id` all kinds) |
+| `ChannelBinding` (planned) | `integrations` / planned `ChannelBindingRepository` | `channel_bindings` (migration 1); no Go code |
+| Settings, model profile, prompts, preferences | `settings` / `SettingsStore` | JSON `settings.json` (`adapters/settings/file`) |
+| Engine profiles (`ProfileCatalog`) | `settings` / `ProfileStore` | JSON `profiles.json` v1 ([ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md)) |
+| Scalar config (`dbPath`, `logLevel`) | `platform/config` | `config.json`; legacy keys ignored |
+| `lily.log`, `lily.log.1` | `platform/logging` / `logging.Reader` | `<configDir>/lily.log` JSONL, 25 MiB, one `.1` backup ([journal.md](journal.md)) |
+| Secrets | `settings` ← `platform/secrets.Store` / `SecretStore` | OS keyring, `.env`/env fallback; `env > keyring > .env`; `LILY_<TYPE>_<ID>` |
+| Voice audio/transcripts; events | `voice` / `EventSpool` | audio not persisted; events spill to SQLite `voice_event_spool` (migration 2) |
 
-| Data | Owner | Port | Where it lives |
-|---|---|---|---|
-| `Conversation`, `Message`, `ReplyStats` | `conversation` | `conversation/ports.ConversationRepository` | SQLite: `conversations`, `messages` (migration 5 adds nullable `reasoning`, `tool_calls_json`), `message_stats` (migration 3, 1:1 with messages) |
-| Usage ledger (`Record`, per-message cost, per-message usage report) | `usage` | `usage/ports.UsageRepository` | SQLite: `usage_records` (migration 3, append-only; migration 4 adds nullable `detail_json`; `message_id` is filled for all kinds) |
-| `ChannelBinding` (planned) | `integrations` (planned) | `integrations/ports.ChannelBindingRepository` (planned) | SQLite table `channel_bindings` exists in migration 1; repository/domain not implemented yet |
-| `Settings`, `ModelProfile`, `GenerationParams`, arbiter prompts, voice/reply preferences (incl. TTS phrase limit, `preserveThinking` and audio device IDs) | `settings` | `settings/ports.SettingsStore` | JSON `adapters/settings/file`: `settings.json` |
-| Engine profiles (`ProfileCatalog` / `engines.Profile`) | `settings` | `settings/ports.ProfileStore` | JSON `adapters/settings/file`: `profiles.json` v1 (not SQLite; [ADR-0009](../decisions/0009-profiles-and-secrets.md)) |
-| Scalar config (`dbPath`, `logLevel`) | `platform/config` | — | `config.json` (JSON + env overrides; legacy `engines.*`/`arbiterProfileId` ignored); `logLevel` is written back alone by `config.WriteLogLevel` (key-preserving, atomic, mutex; env/`.env` override reported as `LogLevelSource` and locks UI edits) |
-| Log files (`lily.log`, `lily.log.1`) | `platform/logging` | `logging.Reader` (`Stat`/`Tail`/`Since`; no open handles kept) | `<configDir>/lily.log` JSON Lines (RFC3339Nano `time`, uppercase `level`, `msg`, top-level attrs), 25 MiB cap, one `.1` backup, written at the shared live recording level; legacy text lines stay in place and are rendered raw by the Journal ([ADR-0017](../decisions/0017-journal-window-and-jsonl-log.md)) |
-| Secrets | `settings/ports.SecretStore` ← `platform/secrets.Store` | `secrets.Keyring`/`SecretStore` | OS keyring (Windows Credential Manager), fallback `.env`/env; precedence `env > keyring > .env`; engine profile refs are derived `LILY_<TYPE>_<ID>` (not stored in `profiles.json`); keyring availability is probed independently of profiles (`KeyringAvailable`); deleting a profile best-effort removes its derived keyring entry |
-| `VoiceSession`, `SpeechSegment`, `Transcript` | `voice` | — | audio is not persisted; presentation events can spill to `voice_event_spool` (bounded, cleared at startup) |
-| Voice presentation events | `voice` | `voice/ports.EventSpool` | SQLite: `voice_event_spool` (migration 2) |
+- `adapters/persistence/sqlite`: one adapter, one DB/pool/PRAGMA set/migrations for
+  `ConversationRepository`, `EventSpool`, `UsageRepository`. Imports
+  only consumer ports/domains and libraries; contexts never import it; allowed: `ChannelBinding →
+  ConversationID`, usage→`engines` pricing VOs ([contexts.md](contexts.md)).
+- Wiring ([runtime.md](runtime.md#startup-and-shutdown)): `sqlite.Open` → `db.Migrate` →
+  repositories for `conversation/app`/`usage/app`; spool `Clear` at start (2 s timeout, failure
+  warning) before the voice service; close order voice `Stop` (final drain) →
+  `conversation/app.Shutdown` → `db.Close`; path from bootstrap/platform, not the adapter.
+- In-memory ports are test doubles only; adapter conformance is a compile-time assertion;
+  methods/sentinels in [ports.md](ports.md). Repositories use domain getters and event-free restore
+  constructors (`RestoreConversation`, `RestoreMessage`, planned `RestoreChannelBinding`) validating
+  persisted state; `PullEvents` is empty; never `NewConversation`/mutators (would emit events and
+  replay absent transitions). Representative code: `adapters/persistence/sqlite` (repositories,
+  `message_stats.go`, `message_artifacts.go`, `event_spool.go`; `ErrCorruptData` in
+  `conversation_repository.go`); `binding_repository.go` planned.
 
-Rules:
-- `adapters/persistence/sqlite` is one adapter over one DB file/pool/PRAGMA/migrations for `ConversationRepository`, `EventSpool` and `UsageRepository`; `ChannelBindingRepository` is planned. It imports only consumer ports, their domains and stdlib/libraries; contexts do not import the adapter ([contexts.md](contexts.md), rules 2–5). `ChannelBinding → ConversationID` references and the usage context's usage of `engines` pricing value types are allowed directions.
-- In the composition root ([project-structure.md](project-structure.md)), instead of `persistence/memory` we create `persistence/sqlite`: `sqlite.Open(ctx, dbPath)` → `db.Migrate(ctx)` → `sqlite.NewConversationRepository(db)` in `conversation/app`, `sqlite.NewUsageRepository(db)` in `usage/app` (wrapped by the bootstrap usage adapter for the `conversation`/`voice` recorder ports and `ui.UsageService`/`ChatService`), `sqlite.NewEventSpool(db)` cleared at startup (`Clear` with a 2 s timeout; a failure is logged as a warning) before the voice service is created; `sqlite.NewChannelBindingRepository(db)` in a future `integrations/app` is planned. `db.Close()` runs in the unified close order: voice `Stop` (final event drain) → `conversation/app.Shutdown` → `db.Close`. The path is computed by bootstrap/platform; the adapter does not guess the path.
-- **Profiles and settings are not in SQLite**: `profiles.json` (`adapters/settings/file.ProfileStore`, `{"version":1,"profiles":[...]}`) and `settings.json` (`adapters/settings/file.Store`) live next to `config.json` in `%APPDATA%\Lily`. Both are written atomically through `internal/platform/atomicfile.Write` (temp file in the same directory + fsync + rename; `platform` does not import adapters); a missing file is a default state (empty catalog / default settings), invalid JSON, missing/unsupported profiles version, duplicate keys, derived-secret-reference collisions or invalid profiles are load errors. `config.json` is normally hand-edited (`config.example.json` is the template), with one exception: changing the recording level in the Journal rewrites **only** the `logLevel` key via `platform/config.WriteLogLevel` — it parses the file as a raw JSON map, keeps every other key (raw values re-indented), writes 2-space-indented JSON sorted by key with a trailing newline, refuses invalid existing JSON (leaving the file untouched) or an invalid level (`ErrInvalidLogLevel`), creates a missing file, writes atomically (shared `internal/platform/atomicfile.Write` wrapped with the `config:` error prefix; `adapters/settings/file` wraps the same helper with `settings/file:`) and serializes calls with a mutex. The write is refused when `.env`/process env locks the level (`ErrLogLevelLocked`); the app never writes `.env` or environment variables. `settings.json` includes the voice preferences `bargeIn`, `noiseSuppression`, `noiseSuppressionDb`, `ttsPhraseLimitRunes`, `preserveThinking`, `playbackVolume`, `ttsVoice` and the opaque device IDs `audioInputDevice`/`audioOutputDevice` (JSON keys of the same names; the device IDs default to `""` and legacy files without them load as `""`, values longer than 256 runes after trimming fail with `ErrInvalidAudioDevice`; `ttsPhraseLimitRunes` is an integer 20..1000, default 120, legacy files without the key load 120, and an explicit stored value outside 20..1000 fails load with `ErrInvalidTTSPhraseLimitRunes` — no silent clamp; `preserveThinking` is a boolean, default `true`, legacy files without the key load `true` and an explicit `false` is preserved). Profiles have no `secret_ref` field: the secret reference is derived from the profile type and id (`LILY_<TYPE>_<ID>`) and is not persisted; an old `profiles.json` that still contains `secret_ref` loads (unknown field ignored) and saves without it (no migration). Secrets are not in SQLite or JSON files; values live in the OS keyring (env/`.env` fallback) under the derived names; old generic key names are not migrated; keyring availability is probed with `LILY_KEYRING_PROBE` (`KeyringAvailable`) and a failed per-profile status degrades to empty metadata in `GetProfiles`; deleting a profile best-effort deletes its derived keyring credential. Detailed decisions — [ADR-0009](../decisions/0009-profiles-and-secrets.md).
-- In-memory port implementations remain only as test doubles of the app layer ([testing.md](../standards/testing.md)); they are not used in the product.
-- Contracts — as in [ports.md](ports.md): `conversation/ports.ConversationRepository` (`Get`, `Save`, `Delete`, `List`, `ErrNotFound`), `voice/ports.EventSpool` (`Push`, `Pop`, `Len`, `EvictOldestNonPriority`, `Clear`) and `usage/ports.UsageRepository` (`Append`, `ListByConversation`). The planned `integrations/ports.ChannelBindingRepository` (`GetByRef`, `Save`, `Delete`, `ListByChannel`, sentinels `ErrBindingNotFound`/`ErrBindingExists`) is kept for reference only (details in [ports.md](ports.md) and the planned section below).
-- Conformance to the ports is checked at compile time in the adapter: `var _ convports.ConversationRepository = (*ConversationRepository)(nil)`, `var _ ports.EventSpool = (*EventSpool)(nil)` and `var _ usageports.UsageRepository = (*UsageRepository)(nil)`. `ChannelBindingRepository` is planned (no implementation yet).
-- Persistence relies on the domain API from [domain-model.md](domain-model.md):
-  - getters for persisted fields: `Conversation.CreatedAt()`/`UpdatedAt()`, `Message.CreatedAt()`/`UpdatedAt()`/`Stats()`/`Reasoning()`/`ToolCalls()` (`ChannelBinding.CreatedAt()` is planned);
-  - restore constructors without domain events: `RestoreConversation(id, title, createdAt, updatedAt, messages)`, `RestoreMessage(id, role, content, status, createdAt, updatedAt, artifacts RestoredArtifacts, stats)` (and planned `RestoreChannelBinding(id, channel, externalRef, convID, createdAt)`) — they validate IDs/VOs, the title, roles/statuses, the "≤1 active generation" invariant, assistant-only artifacts and (when stats are present) terminal-assistant-only stats; `PullEvents` of a restored aggregate is empty;
-  - The repository does not assemble the aggregate via `NewConversation`/mutators (`AppendUserMessage`, `BeginAssistantReply`, ...): that would produce events and require replaying status transitions that do not exist in the DB.
+### File storage outside SQLite
 
-Package layout (actual):
+JSON is not SQLite: `settings.json`/`profiles.json` sit next to `config.json` in `%APPDATA%\Lily`
+and are written atomically via `internal/platform/atomicfile.Write` (temp same dir + fsync + rename;
+callers wrap `config:`/`settings/file:`); `platform` imports no adapters. Missing file = defaults;
+validation/load errors in [settings-contracts.md](settings-contracts.md); the only config writer
+(`WriteLogLevel`, key-preserving, atomic, env-locked) in [journal.md](journal.md); paths in
+[runtime.md](runtime.md). Secrets never in SQLite/JSON; no `secret_ref` persisted (old field
+ignored, dropped on save); no migration from legacy `engines.*`/generic secret names
+([ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md)); audio not stored; PostgreSQL possible
+behind ports, not designed ([product-decisions.md](../product-decisions.md)).
 
-```
-adapters/persistence/sqlite/
-├── db.go                       # Open, Close, DSN/PRAGMA, pool
-├── migrations.go               # //go:embed migrations/*.sql, goose.NewProvider (serialized)
-├── migrations/
-│   ├── 00001_init.sql          # conversations, messages, channel_bindings
-│   ├── 00002_voice_event_spool.sql  # voice_event_spool
-│   ├── 00003_dialogue_stats.sql # message_stats, usage_records
-│   ├── 00004_voice_message_attribution.sql # usage_records.detail_json (decision response snapshot)
-│   └── 00005_message_artifacts.sql # messages.reasoning + messages.tool_calls_json
-├── conversation_repository.go  # ConversationRepository, ErrCorruptData
-├── message_stats.go            # message_stats row mapping, steps_json Ns+ms encode/decode, load/sync
-├── message_artifacts.go        # tool_calls_json encode/decode (strict decode, NULL when no calls)
-├── usage_repository.go         # UsageRepository (usage/ports.UsageRepository), detail_json encode/decode
-├── event_spool.go              # EventSpool (voice/ports.EventSpool)
-└── *_test.go                   # incl. migration_dialogue_stats_test.go, migration_voice_message_attribution_test.go, migration_message_artifacts_test.go, conversation_artifacts_test.go, message_stats_test.go, usage_repository_test.go
-```
+## SQLite connection and transactions
 
-Planned (not created): `binding_repository.go` for `integrations/ports.ChannelBindingRepository` (the port itself and `internal/integrations` do not exist yet). There is no separate `errors.go`: `ErrCorruptData` is declared in `conversation_repository.go`.
+- Path: Windows `%APPDATA%\Lily\lily.db`; dir created at start (`0o700`), file created on first
+  open (no chmod; Windows profile permissions). Linux later: `$XDG_DATA_HOME/lily/`. `Open(ctx,
+  path)`: `os.MkdirAll` (`0o700`), `sqlx.Open`, pool 1/1, `PingContext`, returns `*DB`; errors
+  wrapped `sqlite: …`; `Migrate(ctx)` separate. DSN `path + "?" + query`, repeated `_pragma` via
+  `url.Values`, no `file:` URI.
+- PRAGMAs (why): `journal_mode(WAL)` file — readers do not block writer, cheaper commits;
+  `synchronous(NORMAL)` — WAL keeps crash integrity, only OS/power loss drops last transactions
+  (accepted; `FULL` stricter); `foreign_keys(1)` — FKs default off, needed for `ON DELETE CASCADE`,
+  every connection; `busy_timeout(5000)` ms — waits for a lock, not instant `SQLITE_BUSY`;
+  `_txlock=immediate` (DSN) — write lock up front, no upgrade deadlock or abrupt write `SQLITE_BUSY`.
+- Pool `MaxOpenConns(1)`/`MaxIdleConns(1)`: one writer is SQLite's limit; one connection removes
+  in-process `SQLITE_BUSY`/deadlocks and orders operations; reads wait for an in-flight write
+  (transactions short). If read waits appear, split writer (1)/reader (N) pools on the same file
+  (WAL permits it; ports/SQL unchanged).
+- Touching `*sql.DB` inside a transaction is forbidden (pool 1 self-blocks until `ctx` cancelled);
+  helpers take `sqlx.ExtContext`. Writes: `BeginTxx(ctx, nil)` → `BEGIN IMMEDIATE`; reads:
+  `BeginTxx(ctx, &sql.TxOptions{ReadOnly: true})` → plain `BEGIN` snapshot where selects must agree
+  (`Get`). `ctx` reaches every call; cancellation returns `ctx.Err()`.
 
-## DB file, connection, PRAGMA
+## Schema invariants
 
-- **Path**: Windows — `%APPDATA%\Lily\lily.db` (`os.UserConfigDir()` + `Lily`). The directory is created at startup with `0o700`; the file is created by SQLite on first open (the adapter does not chmod it; on Windows permissions are inherited from the profile). Linux later: data (not config) — `$XDG_DATA_HOME/lily/` (`~/.local/share/lily/`); the exact path — when the platform is added.
-- `Open(ctx, path)` creates the directory (`os.MkdirAll` `0o700`), opens `sqlx.Open("sqlite", dsn)`, sets pool `MaxOpenConns(1)`/`MaxIdleConns(1)`, does `PingContext` (creates the file/connection) and returns `*DB`; errors are wrapped `sqlite: …`. Migrations are a separate `Migrate(ctx)` call (see below), not inside `Open`.
-- DSN: `path + "?" + query` with repeated `_pragma` params `busy_timeout(5000)`, `journal_mode(WAL)`, `foreign_keys(1)`, `synchronous(NORMAL)` and `_txlock=immediate` (URL-encoded via `url.Values`; no `file:` URI — avoids escaping Windows paths and drive letters).
+All application tables are `STRICT` (no string in an INTEGER column; needs SQLite ≥ 3.37, met by
+`modernc.org/sqlite` v1.64.0).
 
-| Parameter | Value | Scope | Why |
-|---|---|---|---|
-| `_pragma=journal_mode(WAL)` | `WAL` | file (persistent) | readers do not block the writer; commits are cheaper |
-| `_pragma=synchronous(NORMAL)` | `NORMAL` | connection | with WAL, integrity on process crash is preserved; the last transactions can be lost only on OS/power failure — acceptable for chat history (stricter option — `FULL`) |
-| `_pragma=foreign_keys(1)` | `1` | connection | in SQLite FKs are off by default; `ON DELETE CASCADE` does not work without it; the DSN applies the pragma to every pool connection |
-| `_pragma=busy_timeout(5000)` | 5000 ms | connection | wait for someone else's lock (a second process, a future reader pool) instead of an instant `SQLITE_BUSY` |
-| `_txlock=immediate` | `immediate` | connection (DSN) | `BeginTx` takes the write-lock right away: no "deferred → upgrade" deadlock and no sudden `SQLITE_BUSY` on write |
+- IDs: `TEXT` primary keys, readable prefix + UUIDv7 (`conv_`, `msg_`, `bind_`, `use_`), domain
+  value as is (no surrogate keys); readable, roughly time-sortable.
+- Time: `INTEGER` unix ms UTC (`UnixMilli()`/`time.UnixMilli(ms).UTC()`), sortable; `Get` truncates
+  to ms (ns lost on `Save`→`Get`, irrelevant to domain).
+- `position`: explicit order 0..n−1 with `UNIQUE (conversation_id, position)`; append-only, never
+  reordered, clock-independent; index also serves selection/cascade.
+- `CHECK` on enum text (`role`/`status`/`channel`, usage kind/outcome) catches mapping errors on
+  write; new enum values need a table-recreating migration (SQLite cannot alter `CHECK`);
+  `title`/`external_ref` are validated by the domain on restore.
+- Cascades: `messages` cascade with their conversation; `channel_bindings` cascade is forced because
+  `conversation` does not know `integrations` (import rule), so app-level unbind on delete is
+  impossible; normal unbinding is `integrations/app` `Delete` (`ChannelUnbound`);
+  `idx_channel_bindings_conversation_id` serves the cascade.
+- No `version` column: one in-process writer (pool 1), `conversation/app` serializes changes; no
+  inter-process contention; optimistic locking (version + CAS in `Save`) is future and changes
+  domain/port.
+- Rows map manually into flat structs (`int64` times); unknown enum text → `ErrCorruptData`, never
+  coerced; `failed` reason not stored (only in `AssistantReplyFailed`; `Message` has no field).
 
-Pool: `MaxOpenConns(1)`, `MaxIdleConns(1)` (other parameters are default). SQLite allows only one writer anyway, and a single connection in the pool eliminates `SQLITE_BUSY`/deadlocks within the process and gives a strict order of operations. The cost is that reads wait for someone else's write to finish; transactions are short (see `Save`). If profiling shows read waits — split into a writer pool (1 connection) and a reader pool (N) to the same file; WAL allows this, ports and SQL do not change.
+### Table-specific semantics
 
-Transactions:
-- Inside a transaction it is **forbidden** to touch `*sql.DB` (with pool size 1 this self-blocks until the context is cancelled). All step queries go through `tx`; internal helpers accept `sqlx.ExtContext` — implemented by both `*sqlx.DB` and `*sqlx.Tx`.
-- Write — `BeginTxx(ctx, nil)` → `BEGIN IMMEDIATE` (thanks to `_txlock=immediate`).
-- Read — `BeginTxx(ctx, &sql.TxOptions{ReadOnly: true})`: modernc does a plain `BEGIN` for `ReadOnly` (a WAL snapshot without a write-lock), whereas `nil` would give `IMMEDIATE`. Needed for consistency of several selects (`Get` reads the header and the messages).
-- `ctx` is passed to all `ExecContext`/`QueryContext`/`BeginTxx`; cancellation interrupts waiting, the driver returns `ctx.Err()`.
+- **`messages` artifacts (migration 5)**: nullable `reasoning`/`tool_calls_json` (`STRICT`, no new
+  index/constraint, Go validation). `reasoning` = assistant reasoning (`NULL` when
+  none/non-assistant/legacy/reasoning-less). `tool_calls_json` = `NULL` without calls, else
+  call-order JSON array (`id`, `name`, `arguments`, `result`, `status`
+  running/completed/failed/cancelled, `isError`, `durationMs` ≥ 0, `truncated`). Decode needs those
+  six fields typed, ignores unknown fields (forward compat), rejects empty names, unknown statuses,
+  negative durations, `durationMs` overflow, non-array/object; `RestoreMessage` rejects empty/
+  duplicate tool-call IDs and running calls on terminal messages. Errors → `ErrCorruptData`; legacy
+  `NULL` → `""`/nil.
+- **`message_stats` (migration 3)**: 1:1 with `messages` (FK cascade); scalar totals derive from
+  steps in Go (ms), re-derived on load, mismatch corrupt. `steps_json` ordered array (`kind`, `tool`,
+  `failed`, `durationMs`, `firstOutputMs`, `durationNs`/`firstOutputNs` `omitempty`, `usage{…}`,
+  `usageKnown`, `finishReason`); Ns preferred, legacy ms fallback, scalar columns ms; unknown JSON
+  fields ignored (additive); bad JSON, out-of-range Ns, invalid steps or scalar mismatch →
+  `ErrCorruptData`; no row → `Stats() == nil`.
+- **`usage_records` (migrations 3, 4)**: append-only, never updated/deleted; `conversation_id`
+  cascades; no per-message FK (unattributed: empty/failed/abandoned). `pricing_json` mirrors
+  `engines.Pricing`, written only when usable (unpriced snapshot cleared); `cost_micros` `NULL`
+  unpriced, `0` priced-for-free. Index `(conversation_id, occurred_at)` serves listing
+  (`occurred_at, id`) and cascade. Migration 4 adds nullable `detail_json TEXT` (Down `DROP COLUMN`,
+  bundled SQLite 3.54.1), no new constraint; legacy/non-decision rows NULL; stored verbatim as
+  untrusted provider values (finite numbers, valid JSON, out-of-range accepted); malformed →
+  `ErrCorruptData`, re-validated; `usage/app.Service.Record` validates, costs and assigns
+  ids/timestamps before `Append` (one batch per reply, one row per voice call); repository rules and
+  no-retention: [statistics.md](statistics.md).
+- **`voice_event_spool` (migration 2)**: `STRICT`; `seq` AUTOINCREMENT PK gives FIFO; `priority`
+  0/1 (`1` protected: `VoiceStateEvent`, terminal reply events); `payload BLOB` JSON envelope
+  `{"v":1,"kind","data"}`; bounded by `voice/app` (256 + 768 = 1024), cleared at startup
+  ([ADR-0008 voice playback and event spool](../decisions/0008-voice-playback-and-event-spool.md)).
 
-## Schema (`migrations/00001_init.sql`)
+## Repositories
 
-Three `STRICT` tables; exact DDL lives in the migration file.
+### `ConversationRepository`
 
-- **`conversations`**: `id TEXT PRIMARY KEY` (`conv_<uuidv7>`), `title TEXT NOT NULL`, `created_at`/`updated_at INTEGER NOT NULL` (unix milliseconds UTC).
-- **`messages`**: `id TEXT PRIMARY KEY` (`msg_<uuidv7>`), `conversation_id TEXT NOT NULL REFERENCES conversations (id) ON DELETE CASCADE`, `position INTEGER NOT NULL CHECK (position >= 0)` (index in `Conversation.Messages()`), `role TEXT NOT NULL CHECK (role IN ('user','assistant','system'))`, `content TEXT NOT NULL`, `status TEXT NOT NULL CHECK (status IN ('pending','streaming','completed','failed','cancelled'))`, `created_at`/`updated_at INTEGER NOT NULL`, `UNIQUE (conversation_id, position)`.
-- **`channel_bindings`**: `id TEXT PRIMARY KEY` (`bind_<uuidv7>`), `channel TEXT NOT NULL CHECK (channel IN ('discord','opencode'))`, `external_ref TEXT NOT NULL`, `conversation_id TEXT NOT NULL REFERENCES conversations (id) ON DELETE CASCADE`, `created_at INTEGER NOT NULL`, `UNIQUE (channel, external_ref)`, plus `idx_channel_bindings_conversation_id` on `(conversation_id)`.
+- `Get` in one read-only snapshot tx: header, ordered messages, stats join; header `sql.ErrNoRows` →
+  `ports.ErrNotFound` (wrapped op/id); zero messages valid; repo also requires
+  `updated_at >= created_at` (else `ErrCorruptData`); active generations restore as is (crash policy
+  in `conversation/app`).
+- Corrupted rows are never skipped: `sqlite.ErrCorruptData` wraps the domain error, no partial
+  aggregate (includes bad `message_stats` JSON/steps/totals/Ns).
+- `Save`: one immediate tx, rollback on error — upsert header, sync messages, sync `message_stats`,
+  commit; errors wrap op + conversation id. **Upsert + delete missing**, not delete-all/insert-all
+  (WAL/work bloat); changed-column `WHERE` no-ops unchanged rows (stream delta touches one message
+  row + header); `created_at` insert-only. Batched upserts and stale-id `IN` pruning (stored minus
+  retained) stay under SQLite's legacy 999-parameter limit; `NOT IN` over retained ids cannot be
+  chunked safely (a retained id in a later chunk would be deleted) and grows with history. Any
+  encode/later-batch error rolls back all. `message_stats` same tx pattern: upsert rows with
+  `Stats() != nil`, prune stale ids incl. stats becoming `nil`; no row without stats
+  (legacy/recovered/user/system); message delete cascades it.
+- `Delete` is one atomic `DELETE FROM conversations WHERE id = ?`; messages, stats, usage records
+  and bindings cascade (`RowsAffected() == 0` → `ports.ErrNotFound`); `channel_bindings` go without
+  the `ChannelUnbound` event.
+- `List`: `[]ports.ConversationSummary` ordered `updated_at DESC, id DESC` (deterministic
+  tie-break), empty non-nil slice when empty; no pagination (port has no limit, local history is
+  hundreds of conversations); growth adds limit/cursor + index as a deliberate contract change.
+- Deliberate limits: `position` values are stable; reordering deletes then reinserts rows in one tx
+  (else `UNIQUE (conversation_id, position)` breaks mid-step). `Save` is idempotent for the
+  aggregate; concurrent `Save`s of one conversation unsupported (last-write-wins, serialized by
+  `conversation/app`). One `Save` = one atomic commit: aggregate saved whole or unchanged.
 
-Decisions:
-- **IDs are `TEXT` with a prefix** (`conv_`/`msg_`/`bind_` + UUIDv7), and that is also the primary key. The value of the domain VO is written as is: no surrogate keys, no mapping. The prefix is readable in logs/dumps, UUIDv7 provides rough time-based sorting.
-- **Time is `INTEGER`, unix milliseconds UTC** (`UnixMilli()` / `time.UnixMilli(ms).UTC()`): compact, sortable, no time zones or string parsing. Precision is milliseconds: `Get` returns time truncated to ms; nanoseconds of `time.Time` do not survive the Save→Get round trip (tests account for this, it does not matter to the domain).
-- **`position`** — an explicit message order (0..n−1, by the index of the `Messages()` slice), `UNIQUE (conversation_id, position)`: history is append-only and never reordered, and the order must not depend on clock resolution (`created_at` of two messages can coincide). This same index with a leading `conversation_id` serves message selection and the FK cascade — a separate index on `conversation_id` is not needed.
-- **`STRICT`** — forbids putting a string into an INTEGER column; requires SQLite ≥ 3.37 (newer in `modernc.org/sqlite` v1.64.0).
-- **`CHECK` on enum text** (`role`, `status`, `channel`) — a mapping error is caught on write, not on read. The cost: a new enum value requires a migration that recreates the table (SQLite cannot change a CHECK in place). Enums change rarely — the barrier is deliberate. We do not constrain `title`/`external_ref` with CHECK: emptiness/length is validated by the domain on restore.
-- **Cascades.** `messages` is part of the aggregate, the cascade is obvious. For `channel_bindings` the cascade is forced: `conversation` does not know `integrations` (import rule), so deleting a conversation cannot unbind channels at the app level; `ON DELETE CASCADE` does not leave bindings pointing nowhere. The normal unbinding is `integrations/app` via the port's `Delete` (with the `ChannelUnbound` event); the cascade is a safety net and the conversation deletion path. The `idx_channel_bindings_conversation_id` index exists for the FK cascade on `DELETE conversations`.
-- **No `version` column in the MVP**: within the process there is one writer (pool of 1) and `conversation/app` serializes conversation changes; inter-process contention is not supported (see risks). Optimistic locking (version + compare-and-set in `Save`) is future and will require changing the domain/port.
+### `ChannelBindingRepository` (planned, not implemented)
 
-Mapping: `conversations.id`→`ConversationID`, `title`→`Conversation.Title()`, `created_at`/`updated_at`→`Conversation.CreatedAt()`/`UpdatedAt()`, `messages.id`→`MessageID`, `messages.conversation_id`→`ConversationID`, `messages.position`→index in `Conversation.Messages()` (loaded `ORDER BY position`), `messages.role`→`domain.Role`, `messages.content`→`Message.Text()`, `messages.status`→`domain.MessageStatus`, `messages.reasoning`/`messages.tool_calls_json`→`RestoredArtifacts` (`Message.Reasoning()`/`Message.ToolCalls()`), `messages.created_at`/`updated_at`→`Message.CreatedAt()`/`UpdatedAt()`; `channel_bindings.id`→`BindingID`, `channel`→`domain.ChannelKind`, `external_ref`→`ChannelBinding.ExternalRef()`, `conversation_id`→`ChannelBinding.ConversationID()`, `created_at`→`ChannelBinding.CreatedAt()`. Rows are scanned into flat structs with `int64` times; conversion to `time.Time`/enum is manual (no `_time_format`). Unknown text in an enum column is an error (`ErrCorruptData`), not a "silent" coercion. The `failed` reason is not stored: in the domain it exists only in the `AssistantReplyFailed` event, `Message` does not have it.
+Table exists since migration 1; no Go port/repository. `GetByRef` selects `(channel, external_ref)`
+(unique index), restores via `domain.RestoreChannelBinding` without events (`ChannelBound` never
+surfaces on reads). `Save` checks and inserts in one `BEGIN IMMEDIATE` tx: free → insert; same
+`BindingID` (repeated immutable save) → no-op `nil`; another → `ErrBindingExists`; unique index is
+the final guarantee (SQLite error text not parsed); no `UPDATE` (re-binding = new binding).
+`Delete` by id (`RowsAffected()==0` → `ErrBindingNotFound`); `ListByChannel` orders `created_at,
+id`; conversation delete cascades.
 
-## Schema (`migrations/00002_voice_event_spool.sql`)
+## Migrations
 
-One `STRICT` table `voice_event_spool`: `seq INTEGER PRIMARY KEY AUTOINCREMENT` (FIFO order), `priority INTEGER NOT NULL CHECK (priority IN (0, 1))` (`1` = protected records: `VoiceStateEvent` and terminal reply events), `payload BLOB NOT NULL` (JSON event envelope `{"v":1,"kind","data"}`). The table is bounded by `voice/app` (memory 256 + spool 768, total 1024) and cleared at startup. See [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md) and [ports.md](ports.md).
+- Embedded goose files (`-- +goose Up`/`Down`, `//go:embed migrations/*.sql`): `00001_init`
+  (conversations, messages, channel_bindings), `00002_voice_event_spool`, `00003_dialogue_stats`
+  (message_stats, usage_records), `00004_voice_message_attribution` (decision `detail_json`),
+  `00005_message_artifacts`. Versions live in `goose_db_version` (never edit); version = file-name
+  number.
+- `Migrate` runs once in bootstrap right after `Open`, before repositories/services/recovery/voice
+  ([runtime.md](runtime.md#startup-and-shutdown)): `goose.NewProvider(goose.DialectSQLite3, …)` over
+  the embedded FS with `goose.WithDisableGlobalRegistry(true)`, package mutex around setup and
+  `provider.Up(ctx)`; errors wrap `sqlite: migrations fs`/`goose provider`/`migrate`.
+- Forward only: applied migrations are never edited; changes are new files with the next number.
+  `Down` serves tests/local development only (`provider.DownTo(ctx, 0)` up → down → up); the product
+  calls only `Up`; repeated `Migrate` is a no-op per `goose_db_version` (tested).
+- Migrations run in a goose transaction (SQLite transactional DDL). `PRAGMA foreign_keys` cannot
+  change inside a transaction, so future table rebuilds (new `CHECK` value) use
+  `-- +goose NO TRANSACTION`, `PRAGMA foreign_keys=OFF`, recreate, `PRAGMA foreign_key_check`,
+  `PRAGMA foreign_keys=ON`. No ORM or schema generation from structs.
 
-## Schema (`migrations/00003_dialogue_stats.sql`)
-
-One migration, two `STRICT` tables ([ADR-0016](../decisions/0016-dialogue-statistics.md)):
-
-- **`message_stats`** is 1:1 with `messages` (`message_id TEXT PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE`). Columns: `model`, `profile_id`; `context_window INTEGER NOT NULL DEFAULT 0 CHECK >= 0`; `usage_known` and non-negative `prompt_tokens`/`completion_tokens`/`total_tokens`/`cached_prompt_tokens`/`cache_write_tokens`/`reasoning_tokens`; non-negative `model_ms`/`tool_ms`/`decode_ms`; `steps_json TEXT NOT NULL`. Scalar totals are derived from the steps once in Go (`Totals()`, `ModelTime()`, `ToolTime()`, `DecodeTime()`) and stored in ms; on load `restoreMessageStats` re-derives them from `steps_json` and rejects a mismatch as corrupt. `steps_json` is a JSON array of ordered steps: `kind`, `tool`, `failed`, `durationMs` (legacy milliseconds), `firstOutputMs`, `durationNs`/`firstOutputNs` (nanoseconds, `omitempty`), `usage{promptTokens, completionTokens, totalTokens, cachedPromptTokens, cacheWriteTokens, reasoningTokens}`, `usageKnown`, `finishReason`. Decode prefers `durationNs`/`firstOutputNs` and falls back to the ms fields for older rows; the scalar columns stay ms (round-trip preserves sub-millisecond step precision via Ns). Unknown JSON fields are ignored (additive versioning); empty/non-array JSON, negative/oversized Ns (outside `time.Duration` range), invalid step fields or scalar mismatches → `ErrCorruptData`. Legacy messages without a row have `Stats() == nil`.
-- **`usage_records`** is append-only; rows are never updated or deleted individually. Columns: `id TEXT PRIMARY KEY` (`use_<uuidv7>`), `conversation_id TEXT NOT NULL REFERENCES conversations (id) ON DELETE CASCADE`, `message_id` (all kinds: `llm`/`tool` → assistant reply; `tts` → assistant reply; `stt` → user message via deferred attribution, `''` for empty/failed transcripts; `decision` → interrupted assistant reply, `''` when no turn is active; `''` = unattributed), `session_id` (voice session), `kind CHECK IN ('llm','tool','decision','stt','tts')`, `profile_id`, `model`, `tool`, `outcome CHECK IN ('ok','failed','cancelled')`, `occurred_at INTEGER NOT NULL` (unix ms UTC), `duration_ms >= 0`, `ttft_ms` nullable `>= 0` (NULL when not measured), `tokens_known` 0/1, non-negative token columns (`prompt`/`completion`/`total`/`cached_prompt`/`cache_write`/`reasoning`), `audio_in_ms`, `chars_in`, `audio_out_ms`, `pricing_json TEXT NULL`, `cost_micros INTEGER NULL CHECK >= 0`. `conversation_id` cascades on conversation delete; there is no individual message FK (records may be unattributed: empty, failed or abandoned calls). `pricing_json` mirrors `engines.Pricing` and is written only when a price could be used (`NewRecord` clears the pricing snapshot for unpriced records); `cost_micros` is NULL for unpriced, 0 with pricing for free. Index `idx_usage_records_conversation_id (conversation_id, occurred_at)` serves per-dialogue listing in `occurred_at, id` order and the cascade. Per-message attribution — [ADR-0020](../decisions/0020-per-message-statistics.md).
-
-### Migration 4 (`migrations/00004_voice_message_attribution.sql`)
-
-Per [ADR-0020](../decisions/0020-per-message-statistics.md), one column ([ADR-0016](../decisions/0016-dialogue-statistics.md) amendment): `ALTER TABLE usage_records ADD COLUMN detail_json TEXT NULL` (Down: `DROP COLUMN detail_json`).
-
-- `detail_json` is nullable `TEXT` on the existing `STRICT` table; no new table, index or constraint (value validation lives in Go: `usage/domain.ValidateRecord`). `DROP COLUMN` is supported by the bundled SQLite 3.54.1 (`modernc.org/sqlite` v1.64). Legacy rows (and all non-decision rows) read `detail_json IS NULL`.
-- **Decision detail shape** (`usage/domain.DecisionDetail`, camelCase JSON, decoded with unknown fields ignored): `questionKey`, `modelChoice`, `confidence` (nullable), `threshold` (nullable), `probabilities` (optional map), `refusal`, `responseId`, `model`, `provider`, `effective` (`yield`/`continue`/`retort`), `fallback` (`""` or `low_confidence`/`refused`/`invalid_response`/`provider_error`/`rate_limited`/`unauthorized`/`invalid_request`/`timeout`/`cancelled`), `response` (raw provider response body JSON, ≤ 64 KiB from the adapter's response cap). Snapshots are stored verbatim as untrusted provider values: validation requires only finite numbers for `confidence`/`threshold`/`probabilities` and valid JSON for `response`; negative/out-of-range provider values are accepted and persisted.
-- `usage_repository.go` encodes `Record.Detail` (nil → `NULL`) on `Append` and decodes `detail_json` into `usage/domain.DecisionDetail` on `ListByConversation`; malformed JSON fails as `sqlite.ErrCorruptData` and the decoded record is re-validated.
-- Migration tests (`migration_voice_message_attribution_test.go`): `TestMigrateFromV3ToV4PreservesData` (populated v3 → v4, legacy `detail_json` NULL, new decision row with detail), `TestUsageRecordsV4ConstraintsStillEnforced` (nullable detail, STRICT rejects BLOB, CHECK/FK unchanged), `TestMigrateV4DownAndUpAgain` (Down keeps rows, drops the column; up again restores it with NULL details; down to zero).
-- Migration test `TestMigrateFromV2ToV3PreservesData`: upgrades a populated v2 DB to the head (via v3/v4/v5), expects the new tables and the index, and verifies legacy messages still load with `Stats() == nil` while new usage rows can be appended.
-
-### Migration 5 (`migrations/00005_message_artifacts.sql`)
-
-Assistant artifact columns on `messages`: `ALTER TABLE messages ADD COLUMN reasoning TEXT NULL` and `ALTER TABLE messages ADD COLUMN tool_calls_json TEXT NULL` (Down drops both columns). Both are nullable `TEXT` on the `STRICT` table (a BLOB is still rejected by STRICT); no new table, index or constraint — value validation lives in Go.
-
-- `reasoning` holds the assistant reasoning text (`Message.Reasoning()`); `NULL` for no reasoning (all non-assistant messages, legacy messages, reasoning-less replies).
-- `tool_calls_json` is `NULL` when a message has no tool calls, otherwise a JSON array of tool-call objects (call order) with fields `id`, `name`, `arguments`, `result`, `status` (`running`/`completed`/`failed`/`cancelled`), `isError` (bool), `durationMs` (integer ≥ 0), `truncated` (bool). `message_artifacts.go` encodes/decodes this shape: encoding is omitted for an empty slice (NULL); decoding requires a JSON array of objects, requires the fields `id`, `name`, `arguments`, `result`, `status`, `durationMs` to be present with their JSON types (pointer fields reject missing or wrong-type values), ignores unknown fields for forward compatibility, and rejects empty names, unknown statuses, negative durations and `durationMs` overflow beyond `MaxInt64/time.Millisecond`, as well as non-array/non-object JSON. `RestoreMessage` (called by the repository) additionally rejects empty/duplicate tool-call IDs and running calls on terminal messages. All decode/validation errors surface as `sqlite.ErrCorruptData` on read; legacy `NULL` columns load as `""` / nil.
-- `conversation_artifacts_test.go` covers artifact round-trip through `Save`/`Get` (reasoning and ordered tool calls with status/error/duration/truncation) and corrupt JSON; `migration_message_artifacts_test.go` covers `TestMigrateFromV4ToV5PreservesMessages` (legacy messages read with empty reasoning and no tool calls, both columns nullable `TEXT` with no default), `TestMessagesV5ColumnsConstraints` (NULL accepted, STRICT rejects BLOB) and `TestMigrateV5DownAndUpAgain` (Down keeps rows and drops columns — artifacts lost; up restores NULL; down to zero).
-
-## `ConversationRepository`
-
-- `Get` executes the selects in one read-only transaction (a snapshot): the header (`SELECT id, title, created_at, updated_at FROM conversations WHERE id = ?`), the messages (`SELECT id, position, role, content, status, created_at, updated_at, reasoning, tool_calls_json FROM messages WHERE conversation_id = ? ORDER BY position`), and `message_stats` joined to the conversation's messages (`loadMessageStats`). `sql.ErrNoRows` on the header → `ports.ErrNotFound` (wrapped: `fmt.Errorf("sqlite: get conversation %s: %w", id, ports.ErrNotFound)`). Zero messages — a valid empty conversation.
-- Restore: message rows → `domain.RestoreMessage(..., RestoredArtifacts{Reasoning, ToolCalls}, statsByMessage[m.ID])` (NULL reasoning → `""`, NULL `tool_calls_json` → no calls; no stats row → `nil`), then the aggregate — `domain.RestoreConversation(id, title, createdAt, updatedAt, messages)` ([domain-model.md](domain-model.md)). The constructors validate IDs/title, known role/status, "≤1 active generation", assistant-only artifacts, tool-call record validity and terminal-assistant-only stats, and produce no events. Additionally the repository checks the times (`updated_at >= created_at`; otherwise `ErrCorruptData`). A conversation with an active generation is restored as is — the policy "what to do with stuck `pending`/`streaming` after a crash" belongs to `conversation/app`, not the repository.
-- Corrupted records are **not skipped silently**: any unreadable row/invalid domain → `sqlite.ErrCorruptData`, wrapped together with the domain error (double `%w`), without a partially restored aggregate. This covers corrupt `message_stats` (bad JSON, invalid steps/values, scalar totals not matching `steps_json`, negative/out-of-range Ns). Otherwise a lost message would look like a successful load.
-
-`Save` — one immediate transaction (`BeginTxx(ctx, nil)` = `BEGIN IMMEDIATE`, deferred rollback ignoring `sql.ErrTxDone`): upsert the header, sync messages, sync `message_stats`, commit; each step error is wrapped with the operation and conversation id.
-
-The strategy is **upsert + delete missing** (not "delete everything and insert again"): rewriting the whole history on every `Save` would bloat the WAL and the work, while an upsert with a condition on changed columns rewrites only the changed rows.
-- Header: `INSERT ... ON CONFLICT (id) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at WHERE conversations.title <> excluded.title OR conversations.updated_at <> excluded.updated_at` (`created_at` is written only on insert). `WHERE` = no-op when unchanged.
-- Messages: upserted by slice index in slices of `messageUpsertBatchSize = 99` rows (`NamedExecContext`; 10 parameters per row = 990, under SQLite's legacy 999 host-parameter limit) with `ON CONFLICT (id) DO UPDATE` on `conversation_id`/`position`/`content`/`status`/`created_at`/`updated_at`/`reasoning`/`tool_calls_json` and a `WHERE` clause listing only changed columns (`reasoning` and `tool_calls_json` compared with `IS NOT`, NULL-aware); then prune messages that are no longer in the slice (`SELECT id FROM messages WHERE conversation_id = ?` in the same transaction after the upserts, compute exact stale ids = stored minus retained, `DELETE ... WHERE conversation_id = ? AND id IN (?, ...)` via `sqlx.In` in `messageDeleteBatchSize = 100` id batches = 101 params). Encoded artifacts: empty reasoning → `NULL`; no tool calls → `tool_calls_json` `NULL`; a `tool_calls_json` encode error fails the whole `Save` (`encode message <id> tool calls`). Batches keep every statement under SQLite's legacy 999 host-parameter limit. A `NOT IN` over retained ids cannot be chunked safely (a retained id missing from a later chunk would be deleted) and grows with history; stale-id `IN` lists stay bounded and execute no delete when nothing is stale. Because of the `WHERE` clause of `DO UPDATE`, unchanged messages are not rewritten: a `Save` after a stream delta touches 1 message row and the header row, the rest are only compared. Not a general diff, but cheap for tens–hundreds of messages.
-
-`message_stats` follows the same pattern inside the same transaction (`syncMessageStats` in `message_stats.go`): upsert every message with `Stats() != nil` by `message_id` in batches of `messageStatsUpsertBatchSize = 50` rows (15 params per row = 750) with a changed-columns `WHERE` clause (no-op when unchanged; a message with stats gets its row when its terminal transition is saved), then read the conversation's existing stats ids through the `messages` join, drop the retained ids and prune the exact stale ids in `message_id IN (?)` batches of 100 (`messageStatsDeleteBatchSize`) — removes rows for dropped messages and for retained messages whose stats became `nil`. Deleting a message (or conversation) removes the stats row via the `messages` FK cascade; messages without stats (legacy, recovered, user/system) have no row. If a stats row fails to build/encode, the whole `Save` rolls back; likewise a later batch failure rolls back the whole transaction.
-
-`Delete` — `DELETE FROM conversations WHERE id = ?` is a single atomic statement; messages, stats, usage records and bindings go away via cascade (`RowsAffected() == 0` → `ports.ErrNotFound`). The cascade also removes `channel_bindings` without the `ChannelUnbound` event.
-
-`List` — `SELECT id, title, updated_at FROM conversations ORDER BY updated_at DESC, id DESC` (deterministic tie-break). Returns `[]ports.ConversationSummary`; with an empty table — an empty non-nil slice. No pagination: the `List(ctx)` port does not take a limit, and the MVP local history is hundreds of conversations. Sorting runs without an index (scan + sort of a small table). When the history grows — add limit/cursor to the port and an index `conversations (updated_at DESC, id DESC)`; this is a deliberate contract change, not done in advance.
-
-Strategy limitations (deliberate):
-- `position`s are stable: history is append-only. If reordering ever appears — in the same transaction first delete the conversation's rows, then insert them again (otherwise `UNIQUE (conversation_id, position)` may be violated at an intermediate step).
-- `Save` is idempotent for the aggregate; concurrent `Save`s of one conversation are not supported — last-write-wins, serialized by `conversation/app`.
-- One `Save` = one atomic commit: "the aggregate is saved whole or not changed".
-
-## `UsageRepository`
-
-`usage_repository.go` implements `usage/ports.UsageRepository` over the same DB (contract — [ports.md](ports.md)):
-- `Append` inserts all rows in one immediate transaction (`NamedExecContext`, all 25 columns incl. `detail_json`), a no-op for an empty slice; a failure rolls back the whole batch (`TestUsageRepositoryAppendRollsBackOnFailure`). There is no update or delete method — rows are immutable; deletion happens only through the conversation cascade.
-- `ListByConversation` runs one read-only transaction with `SELECT <columns> FROM usage_records WHERE conversation_id = ? ORDER BY occurred_at, id`, returning a non-nil slice of `usage/domain.Record`; `occurred_at` ms → UTC `time.Time`; `ttft_ms`/`pricing_json`/`cost_micros`/`detail_json` map to pointer fields; `pricing_json` is decoded into `usage/domain.Pricing` (`engines.Pricing`), `detail_json` into `usage/domain.DecisionDetail`. Validation is repeated on read: invalid `tokens_known`, unknown kind/outcome, `total_tokens != prompt + completion`, bad pricing/detail JSON or `ValidateRecord` failure wraps `sqlite.ErrCorruptData`.
-- `usage/app.Service.Record` assigns ids/timestamps and validates/costs records before calling `Append` (one batch per reply or one row per voice call); the table is append-only so reads are cheap index range scans on `(conversation_id, occurred_at)`. No retention/archival (same as messages).
-
-## `ChannelBindingRepository` (planned, not implemented)
-
-This section describes the agreed design for the future `integrations` binding repository; the table exists in migration 1, but no Go port/repository exists yet. Intended SQL: `GetByRef` selects by `(channel, external_ref)` (served by the `UNIQUE` index); `Save` checks the pair in the same immediate transaction (`SELECT id ... WHERE channel = ? AND external_ref = ?`), then inserts only (a binding is immutable, re-binding = a new binding); `Delete` by id; `ListByChannel` filters by `channel` and orders by `created_at, id`.
-
-Semantics:
-- `GetByRef` finds nothing → `integrations/ports.ErrBindingNotFound`. Restore is via `domain.RestoreChannelBinding(...)` (without events: `ChannelBound` must not surface on every read).
-- `Save`: the pair is free → `INSERT`; the pair is taken by the same `BindingID` (a repeated `Save` of the same immutable binding) → no-op, `nil`; the pair is taken by another `BindingID` → `ErrBindingExists`. The check and insert in one `BEGIN IMMEDIATE` transaction (pool of 1 + write-lock) prevent a race; `UNIQUE (channel, external_ref)` is the final guarantee, we do not parse the SQLite error text. `UPDATE` is not provided.
-- `Delete`: `RowsAffected() == 0` → `ErrBindingNotFound`.
-- `ListByChannel`: returns `[]domain.ChannelBinding` (values), order `created_at, id`; deleting a conversation removes its bindings via cascade (see above) — the `idx_channel_bindings_conversation_id` index is needed precisely for the FK cascade on `DELETE conversations`.
-
-## Migrations (goose)
-
-- Files: `adapters/persistence/sqlite/migrations/NNNNN_<name>.sql` (`00001_init.sql`, `00002_voice_event_spool.sql`, `00003_dialogue_stats.sql`, `00004_voice_message_attribution.sql`, `00005_message_artifacts.sql`), each with `-- +goose Up` / `-- +goose Down`, embedded via `//go:embed migrations/*.sql` in `migrations.go`.
-- goose tracks applied migrations itself in the `goose_db_version` table (creates it automatically; this is a service table, do not touch it by hand). The version is the number from the file name (after a fresh migrate there are applied versions 1, 2, 3, 4 and 5).
-- `Migrate` is called in bootstrap once at startup: after `Open`, before creating repositories/services (and before `RecoverInterruptedGenerations` and the voice service). Implementation: `goose.NewProvider(goose.DialectSQLite3, d.sql.DB, fs.Sub(migrationsFS, "migrations"), goose.WithDisableGlobalRegistry(true))` with a package-level mutex around provider setup/`provider.Up(ctx)`; errors are wrapped `sqlite: migrations fs`/`sqlite: goose provider`/`sqlite: migrate`.
-
-Rules:
-- **Forward only.** An applied migration is never edited; any schema change is a new file with the next number. `Down` in the migration files is needed only for tests/local development (up → down all → up check on an empty file; the tests use `provider.DownTo(ctx, 0)`); the product calls only `Up`.
-- **Idempotency**: a repeated `Migrate` run is a no-op according to `goose_db_version`; verified by a migrations test.
-- Each migration by default runs in a goose transaction (SQLite supports transactional DDL). `PRAGMA foreign_keys` cannot be changed inside a transaction: for future rebuild migrations (recreating a table because of a new enum/CHECK value) — the `-- +goose NO TRANSACTION` annotation, `PRAGMA foreign_keys=OFF` before the transaction, recreation, `PRAGMA foreign_key_check`, `PRAGMA foreign_keys=ON`.
-- No ORM: schema and queries are explicit SQL; there is no auto-generation of the schema from structs.
-
-## Errors
+## Errors and failure behavior
 
 | Situation | Error | Check |
 |---|---|---|
 | no row (`Get`/`Delete` of a conversation) | `ports.ErrNotFound` | `errors.Is` |
-| no row for a binding (planned) / pair taken (planned) | `integrations/ports.ErrBindingNotFound` / `ErrBindingExists` | `errors.Is` |
-| corrupted/invalid row on read (messages, `message_stats`, `usage_records`, event spool) | `sqlite.ErrCorruptData` (declared in `conversation_repository.go`; nested domain error via `%w`) | `errors.Is` |
-| context cancellation/deadline | `ctx.Err()` (wrapped, not substituted with `ErrNotFound`) | `errors.Is(err, context.Canceled)` |
-| other (disk, lock, SQL bug, CHECK) | the raw error with `op`/`id` via `%w` | — |
+| no row for a binding / pair taken (planned) | `integrations/ports.ErrBindingNotFound` / `ErrBindingExists` | `errors.Is` |
+| corrupted/invalid row on read (messages, stats, ledger, spool) | `sqlite.ErrCorruptData` (in `conversation_repository.go`; nested domain error via `%w`) | `errors.Is` |
+| context cancellation/deadline | `ctx.Err()` (wrapped, never substituted with `ErrNotFound`) | `errors.Is(err, context.Canceled)` |
+| other (disk, lock, SQL bug, CHECK) | raw error with `op`/`id` via `%w` | — |
 
-`sql.ErrNoRows` is treated as "not found" only where a single row is expected (`Get`); scan and constraint errors are not turned into `ErrNotFound`. Error text contains no secrets and no full message text; the full user text is not logged (general rule in [ports.md](ports.md)).
+`sql.ErrNoRows` is "not found" only where one row is expected (`Get`); scan/constraint errors are
+never `ErrNotFound`. Error text contains no secrets or full user text
+([ports.md](ports.md#shared-error-semantics)).
 
-## Testing
+## Operations, risks, recovery
 
-SQLite is embedded in the process: adapter tests are ordinary unit tests, **without** the `integration` build tag and without testcontainers (testcontainers remains for external services/future PostgreSQL, [testing.md](../standards/testing.md)). The tests run in the common `go test ./...` and in CI without Docker and CGO. Helper `newTestDB(t)` opens `filepath.Join(t.TempDir(), "lily.db")`, runs `Migrate`, and closes on cleanup.
+- **One owner process per data directory** (accepted MVP limitation): a second instance (app process
+  or manual `sqlite3`) can open the file (WAL permits it), but `Save` is last-write-wins without a
+  version, so its changes can be lost; future safeguard: version/CAS or fail-fast start lock file.
+- **Accepted MVP trade-offs** (revisit only if server/multi-user deployment returns; server mode
+  dropped 2026-12-24): the single connection serializes all reads/writes; `conversation/app` saves
+  the whole aggregate on stream deltas; voice spool pushes are synchronous. Revisiting: writer/reader
+  pools (WAL), throttled/batched streaming saves, async spool writes; ports/SQL unchanged.
+- **Roaming `%APPDATA%`**: a redirected network share does not support WAL; if that occurs, allocate
+  `%LOCALAPPDATA%`. The MVP path follows the owner decision, delegated to platform/bootstrap.
+- **WAL files**: `lily.db-wal`/`lily.db-shm` sit next to the DB; normal `Close()` of the last
+  connection checkpoints and removes them; a crash recovers from the WAL. Never copy a single
+  `lily.db` while running — fresh commits may be in `-wal`; `wal_autocheckpoint` stays default.
+- **Backup**: `VACUUM INTO 'backup.db'` gives a consistent snapshot (WAL-aware; not inside a tx);
+  restore stopped: replace `lily.db`, remove old `-wal`/`-shm`; future CLI/UI wrapper.
+- **Unfinished generations after a crash**: `pending`/`streaming` restore validly (≤1 active);
+  `conversation/app.RecoverInterruptedGenerations` at startup after migrations, before services/UI,
+  marks them `failed` with reason `"interrupted by restart"` and saves; corrupt conversations are
+  skipped with a log, a list failure is fatal; the repository changes nothing on load.
+- **History growth**: no retention; `DELETE` does not shrink the file (freelist), `auto_vacuum` off,
+  manual `VACUUM` (up to 2× space, stops writes) as needed; export/delete of old conversations is
+  future. `usage_records` grows one row per metered call, removed with its conversation; no
+  retention/aggregation jobs in P1 (P2). Planner stats are not maintained; `PRAGMA optimize` on close
+  as the DB grows.
+- **Statistics privacy**: stats tables hold numbers, tool names, profile ids, model names only — no
+  message text, prompt, state or audio; DB is local. Exception
+  ([ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md)): `detail_json` stores the raw
+  decision-model response body (adapter's 64 KiB cap) plus parsed answer and applied
+  decision/fallback; panel message text comes from `messages` via the API; conversation delete
+  cascades stats/ledger rows including `detail_json`.
+- **No DB encryption on disk**: protection is directory permissions/OS profile; SQLCipher needs
+  CGO/another driver and a separate decision — not planned without a requirement.
 
-- **A file in `t.TempDir()`, not `:memory:`.** With `:memory:` every new connection is a separate empty DB (reopening/recreating a connection by the pool loses the schema), and WAL is not supported for in-memory. A file in `t.TempDir()` isolates tests: subtests can run `t.Parallel()`, `Migrate` is serialized by a mutex.
-- **Migrations**: from scratch on an empty file — after `Migrate` applied versions 1, 2, 3, 4 and 5 exist in `goose_db_version` and the tables exist (`conversations`, `messages`, `channel_bindings`, `voice_event_spool`, `message_stats`, `usage_records`); a repeated `Migrate` — no errors and no duplicates (idempotency); down-all (`provider.DownTo(ctx, 0)`) → up via goose (in a test) confirms working `Down`/`Up`; a repeated run after down applies the migrations again. `migration_dialogue_stats_test.go` upgrades a populated v2 DB to the current head (via v3/v4/v5 through `UpTo(ctx, 2)` then `Migrate`) and checks that legacy data loads, the new tables/index exist and usage rows can be appended. `migration_voice_message_attribution_test.go` upgrades a populated v3 DB to the head (`UpTo(ctx, 3)`), checking `detail_json` is added as a nullable `TEXT` column, legacy rows read NULL, decision detail can be stored, STRICT/CHECK/FK still hold, and a Down/Up round-trip preserves rows (see Migration 4 above); `migration_message_artifacts_test.go` covers migration 5 (see Migration 5 above) and `UpTo(ctx, 4)` → head for legacy messages.
-- **PRAGMA and constraints** (table cases): `PRAGMA foreign_keys` = 1, `PRAGMA journal_mode` = `wal`, `PRAGMA synchronous` = 1 on every pool connection; a message with a nonexistent `conversation_id` → FK error; `UNIQUE (channel, external_ref)` and `UNIQUE (conversation_id, position)` are violated; unknown `role`/`status`/`channel` are rejected by CHECK; `DELETE conversations` removes `messages`, `channel_bindings`, `message_stats` and `usage_records` via cascade; `voice_event_spool.priority` CHECK accepts only 0/1 and `payload` is NOT NULL; the new tables' CHECKs/STRICT constraints are covered by `TestUsageSchemaConstraints`.
-- **Conversation repository** (table tests + testify, style of [testing.md](../standards/testing.md)): round-trip `Save` → `Get` (fields, message order, statuses, times with ms precision, reasoning and tool-call artifacts — `conversation_artifacts_test.go`); appending messages and changing status/text (delta) updates existing rows; `Save` without changes does not fail; `Get`/`Delete` of a missing one → `ErrNotFound`; `List` — an empty non-nil slice, sorting `updated_at DESC, id DESC`; context cancellation → `context.Canceled`/`DeadlineExceeded`; `sync_batching_test.go` — long histories across upsert batches, pruning stale message ids in bounded batches, clearing a long conversation and rollback of the whole `Save` when a later message batch fails.
-- **Message stats** (`message_stats_test.go`): round-trip with steps and scalar totals; stats added at the terminal transition and orphan rows deleted; sub-millisecond step durations preserved via `durationNs`/`firstOutputNs` while scalar columns stay ms; legacy ms-only `steps_json` still decodes; unknown JSON fields ignored; corrupt data (bad JSON, invalid steps, scalar totals not matching steps, negative/out-of-range nanoseconds) → `ErrCorruptData`; deleting a conversation cascades `message_stats` and `usage_records`; `sync_batching_test.go` — stats upserts across batches, bounded stale-id pruning, dropped stats on retained messages and rollback on a later stats batch failure.
-- **Usage repository** (`usage_repository_test.go`): append/list order (`occurred_at, id`), nullable TTFT/pricing/cost round-trip, `message_id` round-trip for all kinds, decision `detail_json` round-trip (legacy NULL detail, unknown fields ignored, out-of-range provider values accepted verbatim, corrupt detail JSON → `ErrCorruptData`), whole-batch rollback on failure, cascade on conversation delete, corrupt rows → `ErrCorruptData`, schema constraints.
-- **Corrupted data**: modeled by direct SQL bypassing the repository — for example, `PRAGMA ignore_check_constraints=ON` and writing an unknown status, or two active (`pending`+`streaming`) messages; `Get` must return `ErrCorruptData`, without a partial aggregate.
-- **Event spool** (`event_spool_test.go`): FIFO push/pop and `Len`; `EvictOldestNonPriority` skips priority records; `Clear`; persistence across reopen of the same file; concurrent access under `-race`; schema constraints. Tests cover selective stats/close behavior as well.
-- **Binding repository (planned)**: the `channel_bindings` table constraints/cascade are covered by schema tests; repository tests will be added with the planned `ChannelBindingRepository` implementation.
-- **Concurrency**: N goroutines write different conversations and read in parallel on one `*DB` under `-race` — no `SQLITE_BUSY` and no races (pool of 1 serializes). Concurrent `Save` of one aggregate is not counted as correct behavior (serialization is in `conversation/app`).
-- Ports in app-layer tests are in-memory fakes, as before.
+## Verification and pending gates
 
-## Operations, risks, future
+SQLite tests are ordinary unit tests; strategy and coverage: [testing.md](../standards/testing.md).
+Migration tests cover populated upgrades v2→head, v3→head, v4→head and down/up round-trips. Corrupt
+rows written by direct SQL (e.g. `PRAGMA ignore_check_constraints=ON`) must yield `ErrCorruptData`
+without a partial aggregate. No pending storage gates.
 
-- **One owner process per data directory** (an accepted MVP limitation). A second instance (for example a second app process or manual `sqlite3`) will open the file — WAL technically allows this — but `Save` works on a last-write-wins basis without a version, so someone else's changes may be lost. Future safeguard: version/compare-and-set or a lock file with fail-fast at startup.
-- **Accepted MVP trade-offs (revisit if a server/multi-user deployment is ever in scope; server mode was dropped on 2026-12-24)**: a single SQLite connection (`MaxOpenConns(1)`) serializes every read and write in the process; `conversation/app` calls `Save` for the whole aggregate on stream deltas; voice event-spool pushes run synchronously on the voice path. This keeps ordering and code simple for a single-user desktop. If that scope returns, revisit with a writer/reader pool split (WAL permits it), throttled/batched saves during streaming, and asynchronous spool writes; ports and SQL do not need to change.
-- **Roaming `%APPDATA%`.** In a Windows domain, `%APPDATA%` may be redirected to a network share; WAL does not work on network file systems (shared memory/local locks are required). If this occurs — allocate a local directory for the DB (`%LOCALAPPDATA%`); in the MVP the path follows the owner decision, the question is delegated to platform/bootstrap.
-- **WAL files**: `lily.db-wal`, `lily.db-shm` sit next to the DB. A normal `Close()` of the last connection checkpoints and removes them; after a crash SQLite recovers from the WAL by itself. While the application is running, do not copy a single `lily.db` — fresh commits may still be in `-wal`. We do not touch `wal_autocheckpoint` by default.
-- **Backup**: `VACUUM INTO 'backup.db'` — a consistent snapshot (accounts for WAL, does not run inside a transaction). Restore — with the application stopped, replace `lily.db` (removing the old `-wal`/`-shm`). The wrapper is a future CLI/UI.
-- **Unfinished generations after a crash**: `pending`/`streaming` remain on disk and are restored validly (≤1 active). `conversation/app.RecoverInterruptedGenerations` runs at startup after migrations and before services/UI, marking such assistant messages `failed` with reason `"interrupted by restart"` and saving them; a corrupt conversation is logged and skipped, while a list failure is fatal. The repository itself changes nothing on load.
-- **History growth**: there is no retention or archiving; `DELETE` does not shrink the file (pages go to the freelist), we do not enable `auto_vacuum`, a manual `VACUUM` (requires up to 2× space and stops writes) — as needed; exporting/deleting old conversations is future. `usage_records` grows by one small row per metered call (append-only) and is removed with its conversation via cascade; no retention/aggregation jobs in P1 (P2).
-- **Statistics privacy**: `usage_records` and `message_stats` hold numbers, tool names, profile ids and model names only — no message text, no prompt, no state, no audio, local DB only. Exception since [ADR-0020](../decisions/0020-per-message-statistics.md): a decision record's `detail_json` stores the raw decision-model provider response body (bounded by the adapter's 64 KiB cap) plus the parsed answer and applied decision/fallback; message text shown in the stats panel is read from `messages` through the API, never from stats tables. Deleting a conversation removes its stats and ledger rows (including `detail_json`) via cascade.
-- **No DB encryption on disk**: protection is directory permissions/OS profile; SQLCipher would require CGO/another driver and a separate decision — not planned without a requirement.
-- **Planner statistics** are not maintained: queries are PK/index selects, plans are trivial; as it grows — `PRAGMA optimize` on close.
-- **Event spool at startup**: `voice_event_spool` is cleared once in bootstrap before the voice service is created (2 s timeout; a failure is logged as a warning) so stale presentation events are never replayed; the `voice/app` memory/spill limits and priority policy are in [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md).
-- **JSON files and secrets**: `config.json` (scalar), `settings.json`, `profiles.json` are owned by `platform/config`/`adapters/settings/file`; there is no migration from legacy `engines.*` config keys ([ADR-0009](../decisions/0009-profiles-and-secrets.md)). Engine profiles store no `secret_ref` — the reference is derived from type/id (`LILY_<TYPE>_<ID>`); old `secret_ref` fields/keys are ignored and not migrated. Secrets are stored in the OS keyring (`adapters/secrets/keyring`) under the derived names, with `.env`/environment as fallback/override; keyring availability is probed with `KeyringAvailable`; deleting a profile best-effort removes its derived keyring entry (`settings/app.Service.DeleteProfile`, detached 2 s timeout, warning on failure); the app never writes `.env` or environment variables.
-- Audio is not stored (`voice`), settings/profiles are JSON files, secrets are in the OS keyring; moving to PostgreSQL/an external DB remains possible behind the ports ([product-decisions.md](../product-decisions.md)), but is not designed.
+## References
 
-## See also
-
-- [domain-model.md](domain-model.md) — aggregates, VOs, message statuses, `ChannelKind` (planned), reply stats and the `usage` ledger, events.
-- [ports.md](ports.md) — `ConversationRepository`, `EventSpool`, `UsageRepository`, planned `ChannelBindingRepository`, `ErrNotFound`/`ErrBindingNotFound`/`ErrBindingExists` (planned), cancellation/error rules.
-- [contexts.md](contexts.md) — data ownership and import rules.
-- [project-structure.md](project-structure.md) — adapters and assembly order in the composition root.
-- [testing.md](../standards/testing.md) — table tests, testify, planned testcontainers under the `integration` tag.
-- [libraries.md](../standards/libraries.md) — dependency versions.
-- [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md) — voice event spool and playback negotiation.
-- [ADR-0009](../decisions/0009-profiles-and-secrets.md) — profiles (`profiles.json`), scalar config and OS keyring secrets.
-- [ADR-0016](../decisions/0016-dialogue-statistics.md) — reply statistics (`message_stats`) and the usage metering ledger (`usage_records`).
-- [ADR-0020](../decisions/0020-per-message-statistics.md) — per-message statistics: `message_id` for all kinds and `usage_records.detail_json` (migration 4).
+- ADRs: [ADR-0008 voice playback and event spool](../decisions/0008-voice-playback-and-event-spool.md),
+  [ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md),
+  [ADR-0016 dialogue statistics](../decisions/0016-dialogue-statistics.md),
+  [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
+  [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md)
+- Related: [domain-model.md](domain-model.md), [ports.md](ports.md), [statistics.md](statistics.md),
+  [settings-contracts.md](settings-contracts.md), [journal.md](journal.md), [runtime.md](runtime.md),
+  [testing.md](../standards/testing.md)

@@ -1,82 +1,167 @@
 # Libraries and dependencies
 
-Status: up to date (agreed 2026-12-23; refreshed 2026-12-24; addendum: vendor-speexdsp and preprocessor suppression controls 2026-12-24; no new dependencies for the LLM context budget, audio devices/mic monitor or the tabbed settings IA — `malgo` gained device listing, and the frontend reuses the already-present `radix-ui` package for `tabs`/`collapsible`; stats-panel UI revamp addendum 2026-12-24: the frontend adds the owner-approved chart dependency `recharts` (`^3.11.3`, MIT) and the shadcn Charts component copied into the repo (MIT) — see "Frontend chart dependency" below; Journal/logging addendum 2026-12-25: no new dependencies — stdlib `log/slog` `JSONHandler`, `encoding/json` and a hand-written reader/writer/virtual list; reply-rendering addendum 2026-12-26: frontend adds `react-markdown` (`^10.1.0`), `remark-gfm` (`^4.0.1`), `rehype-highlight` (`^7.0.2`) and the bundled `@fontsource-variable/onest` font (`^6.0.0`) — see the frontend table below; Go adds no modules; no animation library — [ADR-0022](../decisions/0022-lively-chat-rendering.md))
-Date: 2026-12-26
+Status: Current
+Scope: dependency policy, significant choices, native/platform obligations, planned dependencies and
+frontend policy. Versions: `go.mod` and frontend manifests; rationale: linked ADRs.
 
-Checked via `proxy.golang.org` and GitHub on 2026-12-23; provider/API notes refreshed 2026-12-24. Principle: minimum dependencies; where the Go standard library is enough — we use the stdlib. Large binaries and native libraries are not committed to the repository (except the Silero VAD model, ~2.2 MB, with a pinned version/checksum, and the vendored SpeexDSP 1.2.1 C source, BSD-3-Clause, compiled statically via cgo). Frontend dependencies are not duplicated here — see [frontend.md](frontend.md).
+## Dependency policy
 
-## Selected dependencies (Go)
+- **Minimum dependencies; stdlib first.** Where the Go standard library is enough, use it; see
+  [Stdlib instead of a library](#stdlib-instead-of-a-library).
+- **Add deliberately.** New modules, vendored C sources and native binaries are recorded here and,
+  with trade-offs, in an ADR ([AGENTS.md](../../AGENTS.md) rule 5); planned modules wait for their
+  feature.
+- **Owner approval.** Frontend packages are owner-approved before adoption.
+- **Selection criteria.** Prefer pure Go over cgo; keep native code behind a port with a pure-Go
+  adapter; reuse the existing stack (Wails v3, koanf, sqlx/goose, shadcn/ui, Radix, Tailwind);
+  prefer static compilation; check license and offline behavior.
+- **No committed binaries.** Except the Silero VAD model (~2.2 MB, MIT, size/checksum verified)
+  and vendored SpeexDSP 1.2.1 C sources (BSD-3-Clause, static cgo).
 
-| Module | Version | Purpose | Status / note | Source |
-|---|---|---|---|---|
-| Go | `go.mod` pins `1.27.5`; minimum for Wails v3 — `1.26` | Language/toolchain | selected | <https://wails.io/blog/wails-v3-released/> |
-| `github.com/wailsapp/wails/v3` | `v3.1.0` (2026-11-01) | Desktop (Wails v3) + bindings; server/headless mode dropped from scope 2026-12-24 (project build/CI contract is CGO-only, `!cgo` stubs exist for compilation/unit tests only) | selected | <https://wails.io/blog/wails-v3-1-released/> |
-| `github.com/knadh/koanf/v2` | `v2.4.1` (2026-10-18) | Configuration: JSON file + `.env` + env overrides | selected | <https://github.com/knadh/koanf> |
-| `github.com/knadh/koanf/providers/file` | `v1.2.1` | Config file provider (JSON) | selected (koanf submodule) | proxy.golang.org |
-| `github.com/knadh/koanf/providers/env/v2` | `v2.0.2` | Environment variable provider | selected (koanf submodule) | proxy.golang.org |
-| `github.com/knadh/koanf/parsers/json` | `v1.0.1` | JSON parser | selected (koanf submodule) | proxy.golang.org |
-| `github.com/knadh/koanf/parsers/dotenv` | `v1.1.3` | `.env` parser (for `SecretResolver`/config) | selected (koanf submodule) | proxy.golang.org |
-| `github.com/jmoiron/sqlx` | `v1.4.0` | Wrapper over `database/sql` for repositories | selected | <https://github.com/jmoiron/sqlx> |
-| `modernc.org/sqlite` | `v1.64.0` (2026-12-01) | Pure Go SQLite driver (no CGO) | selected | <https://gitlab.com/cznic/sqlite> |
-| `github.com/pressly/goose/v3` | `v3.30.2` (2026-11-25) | SQLite migrations (embedded FS, `goose.NewProvider` with `WithDisableGlobalRegistry(true)`) | selected | <https://github.com/pressly/goose> |
-| `github.com/disgoorg/disgo` | `v0.21.0` (2026-12-20) | Discord REST + gateway + voice; DAVE via golibdave | **planned** (Discord text+voice integration is not implemented; not in `go.mod`) | <https://github.com/disgoorg/disgo> |
-| `github.com/disgoorg/godave/golibdave` | `v0.3.0` (2026-07-16) | CGO binding for `libdave` for DAVE E2EE in disgo voice; requires `libdave` (release.txt: v1.1.0 for v0.3.0) | **planned** (not in `go.mod`) | <https://github.com/disgoorg/godave> |
-| `github.com/kazzmir/opus-go` | `v1.7.1` (2026-10-22) | Opus encode/decode in pure Go (transpiled libopus, no cgo, PCM 48 kHz) | **planned** (not in `go.mod`) | <https://github.com/kazzmir/opus-go> |
-| `github.com/gorilla/websocket` | `v1.5.3` | WebSocket | **planned if needed**; not in `go.mod` and not transitive today (the actual indirect websocket dependency in `go.mod` is `github.com/coder/websocket v1.8.15`) | <https://github.com/gorilla/websocket> |
-| `github.com/yalue/onnxruntime_go` | `v1.38.0` | Go wrapper for ONNX Runtime (cgo, dynamic loading of the shared library); Silero VAD | selected; integrated in `adapters/vad/sileroonnx` (per-session `AdvancedSession` + tensors), tests cover environment init/close idempotency, detector contract, concurrent sessions and serialized embedded-model cache materialization | <https://github.com/yalue/onnxruntime_go> |
-| ONNX Runtime | `1.31.1` shared libraries (`onnxruntime.dll` on Windows; from `onnxruntime-win-x64-1.31.1.zip`) | C API compatible with `onnxruntime_go` v1.38.0; 1.32 is **not** compatible (`ORT_API_VERSION` 32) | selected; used by `adapters/vad/sileroonnx` (external binary, not committed; resolution: explicit path → `LILY_ONNXRUNTIME_PATH` → `onnxruntime.dll` next to the executable, no CWD search; provisioned to `third_party/onnxruntime/win-x64/onnxruntime.dll` by `wails3 task fetch:onnxruntime`; the Windows build task copies it to `bin/` and packaging ships it: NSIS/MSIX/cross-docker per [ADR-0005](../decisions/0005-cgo-audio-build.md)). In `windows-cgo` `LILY_ONNXRUNTIME_PATH` is set so the real VAD tests run; locally they skip when the library is not found (the test helper uses `LILY_ONNXRUNTIME_PATH` when set; otherwise it walks upward from the test source directory and the working directory for `third_party/onnxruntime/win-x64/<lib>` or `<lib>`) | <https://github.com/microsoft/onnxruntime/releases> |
-| Silero VAD | tag `v6.3` (2026-11-23), `silero_vad.onnx` (2,204,103 bytes, sha256 `f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31`, MIT) | VAD model; 16 kHz, 512-sample frame + 64 context; inputs `input [1,576]`, `state [2,1,128]`, `sr` int64 scalar; outputs `output [1,1]`, `stateN [2,1,128]` verified | selected; integrated in `adapters/vad/sileroonnx` (model resolution with checksum verification, embedded fallback to disk cache; model committed in `assets/models/silero_vad.onnx`); checksum checked by `assets_test.go` in CI, golden/speech VAD test in `windows-cgo` | <https://github.com/snakers4/silero-vad> |
-| SpeexDSP (vendored C, **not** a Go module) | `1.2.1` (Xiph, BSD-3-Clause; upstream tarball `speexdsp-1.2.1.tar.gz` SHA-256 `8c777343e4a6399569c72abc38a95b24db56882c83dbdb6c6424a5f4aeb54d3d`, same bytes as the GitHub tag; unmodified sources) | Acoustic echo cancellation: MDF/AUMDF canceller (`mdf.c`, `speex_echo.h`) + preprocessor with residual echo suppression/noise suppression (`preprocess.c`, `speex_preprocess.h`) + FFT wrapper and KISS FFT (`fftwrap.c`, `kiss_fft.c`, `kiss_fftr.c`, `filterbank.c`) | selected; **committed** as a Go package in `third_party/speexdsp/` (6 `.c` files, headers under `include/speex/` and `include/speexdsp/`, `COPYING`, provenance `README.md`, cgo binding `speexdsp.go` (`//go:build cgo`) with compile defines `-DFLOATING_POINT -DUSE_KISS_FFT -DEXPORT= -O2`, preprocessor suppression ctls (denoise/noise/echo/echo-active ceilings, live `SetSuppression` preserved across `Reset`, `Suppression` getter), `//go:build !cgo` stub `nocgo.go` validating config then returning `ErrUnavailable` storing/ignoring suppression updates, `config.go`/`config_test.go`). Compiled statically via cgo — no Go module dependency, no DLL, no prebuilt `.a`, no build script. App adapter `adapters/aec/speexdsp` (pure Go; default `NoiseSuppressDB=15`, live `SetNoiseSuppression`). Not vendored: resampler, jitter buffer, `buffer.c`, `scal.c`, `smallft.c`, tests, autotools files; `include/speex/speexdsp_config_types.h` is the standard generated equivalent of upstream's `.in`. Decision/evidence — [ADR-0013](../decisions/0013-echo-cancellation.md) | <https://github.com/xiph/speexdsp> |
-| `github.com/gen2brain/malgo` | `v0.11.28` (2026-11-14) | Audio capture/playback (miniaudio binding, cgo; WASAPI on Windows); opened in shared mode, exclusive mode never requested | selected; integrated in `adapters/audio/malgo` (`AudioInput`/`AudioOutput`/`AudioDeviceLister`: `ListAudioDevices` over `Context.Devices`, explicit `DeviceID` via `ParseDeviceID`, negotiated `PlaybackStream.Info()`, bounded frame/sample queues sized by the negotiated format, backpressure, volume at read time); device-level behavior is manual smoke, CI uses fakes | <https://github.com/gen2brain/malgo> |
-| `github.com/stretchr/testify` | `v1.12.1` (2026-08-17) | Assertions (`require`/`assert`), table-driven tests | selected | <https://github.com/stretchr/testify> |
-| `github.com/testcontainers/testcontainers-go` | `v0.45.0` (2026-11-05) | Integration tests with Docker containers: external services only (future OpenCode/mocks); not needed for SQLite | **planned** (build tag `integration`); not in `go.mod`; the manual ADR-0021 real-provider suite is already implemented without containers ([testing.md](testing.md)) | <https://github.com/testcontainers/testcontainers-go> |
-| `github.com/google/uuid` | `v1.6.0` | ID (UUIDv7) for domain value objects | selected | <https://github.com/google/uuid> |
-| `golang.org/x/sys` | `v0.50.0` | Low-level Windows API bindings; Windows Credential Manager (`advapi32` `CredWriteW`/`CredReadW`/`CredDeleteW`/`CredFree`) for the keyring adapter | selected — **direct** in `go.mod` (was indirect); used by `adapters/secrets/keyring`; no `go-keyring` library added | <https://pkg.go.dev/golang.org/x/sys/windows> |
-| `github.com/golangci/golangci-lint` (CLI) | `v2.16.0` (2026-12-09) | Linter (config `.golangci.yml`) | selected (dev tool) | <https://github.com/golangci/golangci-lint> |
+## Significant choices (Go)
 
-Frontend (TypeScript + React, Zustand, shadcn/ui, Tailwind, Vite, etc.) — a separate document: [frontend.md](frontend.md) (versions in `frontend/package.json` and `frontend/package-lock.json`). One frontend dependency was added deliberately on 2026-12-24 for the statistics-panel UI revamp (owner-approved):
+| Choice | Role and boundary | Record |
+|---|---|---|
+| Wails v3 (`wailsapp/wails/v3`) | desktop shell and bindings; Go 1.26+ floor; CGO; no server/headless | [ADR-0001 Wails v3](../decisions/0001-wails-v3.md) |
+| koanf v2, sqlx, `modernc.org/sqlite`, goose v3 | JSON/`.env`/env config (read-only); sqlx repositories over `database/sql`; pure-Go SQLite; embedded migrations | [product-decisions.md](../product-decisions.md) item 4, [persistence.md](../architecture/persistence.md) |
+| `yalue/onnxruntime_go` + ONNX Runtime | Silero VAD via cgo and a loaded shared library | [ADR-0004 Silero VAD](../decisions/0004-audio-vad-onnx.md), [ADR-0005 CGO audio build](../decisions/0005-cgo-audio-build.md) |
+| `gen2brain/malgo` | capture, playback, device listing (miniaudio, cgo, WASAPI); shared mode only | [ADR-0008 voice playback](../decisions/0008-voice-playback-and-event-spool.md), [ADR-0015 audio devices](../decisions/0015-audio-devices-and-mic-monitor.md) |
+| `stretchr/testify`, `google/uuid`, `golang.org/x/sys`, golangci-lint | asserts; UUIDv7 IDs; keyring via Windows API (no `go-keyring`); dev linter | [testing.md](testing.md), [ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md) |
 
-| Package | Version | Purpose | Status / note | Source |
-|---|---|---|---|---|
-| `recharts` | `^3.11.3` (lock: `3.11.3`, 2026) | SVG chart primitives for the dialogue-statistics panel: context radial ring, stacked share bars, per-reply activity histogram, context-growth area; React 19 peer, `react-is@19` resolves in the lock | selected (MIT); used only by the lazy-loaded `StatsPanel` chunk (`React.lazy` in `ChatScreen.tsx`; Recharts is absent from the main chunk); themed with `--chart-1..6` CSS variables | <https://github.com/recharts/recharts> |
-| shadcn Charts `chart.tsx` (copied component, not an npm package) | shadcn registry, new-york style, as of 2026-12-24 | `ChartContainer`/`ChartConfig`/`ChartTooltip`/`ChartTooltipContent`/`ChartLegend` wrappers over Recharts | selected (MIT); copied into `frontend/src/components/ui/chart.tsx` and committed/owned in the repo; no other chart wrapper library | <https://ui.shadcn.com/docs/components/chart> |
-| `react-markdown` | `^10.1.0` (2026) | Markdown renderer for assistant reply bubbles (`features/chat/MarkdownMessage.tsx`); raw HTML skipped, URL transform runs the `isSafeHref` allowlist | selected (MIT); imported by the main chat bundle (`MessageBubble`); depends on the remark/rehype/unified ecosystem via `package-lock.json` | <https://github.com/remarkjs/react-markdown> |
-| `remark-gfm` | `^4.0.1` (2026) | GitHub-Flavored Markdown plugin (tables, task lists, strikethrough) for `react-markdown` | selected (MIT) | <https://github.com/remarkjs/remark-gfm> |
-| `rehype-highlight` | `^7.0.2` (2026) | Syntax highlighting of fenced code blocks via lowlight/highlight.js; `detect: false` (uses only the fence language); `hljs-*` classes styled by dedicated `--hljs-*` tokens in `styles/globals.css` (readable in light ≥ 4.5:1 and dark) | selected (MIT) | <https://github.com/rehypejs/rehype-highlight> |
-| `@fontsource-variable/onest` | `^6.0.0` (2026) | Self-hosted Onest variable font (wght 100–900) as woff2, imported in `styles/globals.css` (`@fontsource-variable/onest/wght.css`); used by both the main window and the Journal window | selected (SIL OFL-1.1 both package and font); font license committed in `frontend/LICENSE-fonts.md` | <https://github.com/googlefonts/onest> |
-
-Why Recharts via shadcn Charts: it is the shadcn Charts standard (the repository already uses shadcn/ui primitives copied into `components/ui`), renders SVG, accepts CSS-variable colors (`var(--chart-N)`) so light/dark tokens in `styles/globals.css` drive both themes, provides tooltip/legend primitives and a configurable `accessibilityLayer` (disabled in the stats charts in favor of `role="img"` + `aria-label` on the SVG and semantic text rows), and stays out of the main bundle because only the lazy statistics panel imports it. Decision record — [ADR-0016](../decisions/0016-dialogue-statistics.md) (Amendment 2026-12-24) and [product-decisions.md](../product-decisions.md) item 32.
-
-The Journal window (second Vite entry `journal.html`) adds **no** npm packages of its own: it reuses React, Tailwind, the existing shadcn/ui primitives (`Button`, `Input`, `Label`, `Select`), `lucide-react` icons, `@wailsio/runtime` (`Window`, `Clipboard`) and own pure modules; at the time of ADR-0017 `frontend/package.json`/`package-lock.json` were unchanged — the later reply-rendering additions (`react-markdown`, `remark-gfm`, `rehype-highlight`, `@fontsource-variable/onest`) are listed in the table above and are shared through the common Vite build. The Go side adds no modules: the logging rework uses stdlib `log/slog` (`TextHandler` + `JSONHandler`) and the config writer uses `encoding/json` + `os` (ADR-0017, product decision 33), and the reasoning/tool-call artifacts use the existing `encoding/json`.
-
-## stdlib instead of libraries
+## Stdlib instead of a library
 
 | Task | Solution | Why |
 |---|---|---|
-| HTTP client/server, OpenCode SSE parsing | `net/http` + `bufio`/`encoding/json` | OpenAI-compatible and OpenCode are plain HTTP/SSE; no SDK needed |
-| Logging | `log/slog` (`TextHandler` for stderr, `JSONHandler` for the log file, one shared `slog.LevelVar` handle) | Structured logs in the stdlib as JSON Lines on disk; the rotating file sink (`lily.log`, 25 MiB, `.1` backup), the `Reader` (tail/since, generation tokens, torn/oversize lines, transient retry) and the reserved-key AST guard are our own `internal/platform/logging`, no logging library and no new module |
-| `config.json` `logLevel` write | `encoding/json` raw map + shared atomic temp-file/sync/rename (`internal/platform/config/writer.go`, `atomic.go` → `internal/platform/atomicfile.Write`) | Preserves other keys as raw JSON values (re-indented, sorted); koanf stays read-only; no new library for the Journal window's live level control |
-| Frontend unit tests (pure modules: `stores/settingsSave.ts`, `settingsDraft.ts`, `statsResource.ts`, `replyEvent.ts`, `chatVoiceCoordinator.ts`) | Node built-in `node:test` + `node:assert/strict` via `npm test` (`node --test tests/`, run in CI) | No test framework dependency; no DOM/React environment, so component/Vitest tests stay planned |
-| Journal window UI (list virtualization, JSONL parsing, clipboard) | own small pure TypeScript modules (`journalVirtual.ts`, `journalParse.ts`, `journalCopy.ts`) + WebView clipboard with `@wailsio/runtime` `Clipboard` fallback | No virtual-list, parser or file-watcher dependency; polling with offsets is enough; `recharts` remains the only added frontend chart dependency |
-| Markdown reply rendering | `react-markdown` + `remark-gfm` + `rehype-highlight` (see the table above) | The task requires GFM tables/task lists and code highlighting with React 19; raw HTML is skipped and links are allowlisted (`isSafeHref`/`openExternal`) |
-| Bundled UI font | `@fontsource-variable/onest` (woff2, OFL-1.1) | Self-hosted variable font (Cyrillic-first) with no network fetch and no binary in the repo root; `--font-sans` starts with "Onest Variable", mono uses a system stack; license text in `frontend/LICENSE-fonts.md` |
-| UI motion | CSS-only `@theme` tokens/keyframes (`--ease-soft`, `message-in`, `collapsible-down`/`up`, `panel-in`, `fade-in`) and a global `prefers-reduced-motion` rule in `styles/globals.css` | No animation library (`motion`/framer-motion rejected; CSS + Radix `data-state` suffice — [ADR-0022](../decisions/0022-lively-chat-rendering.md)) |
-| WAV encoding/decoding for STT and `omnivoice` | `encoding/binary` (a minimal RIFF/WAV writer/reader in `internal/audio`) | A small amount of code, no extra dependency |
-| Resampling/audio slicing | our own package `internal/audio` (pure Go) | 48↔16 kHz and 16↔48 kHz rates for speech; no cgo libsamplerate dependency |
-| Secrets | resolved by `platform/secrets.Store` (`process env > OS keyring > .env`) under engine-profile derived names (`LILY_<TYPE>_<ID>`, e.g. `LILY_LLM_OPENAI_MAIN`; old generic names are not migrated); keyring adapter uses `golang.org/x/sys/windows` directly (`advapi32` Credential Manager calls); `.env` parsing via koanf | No keyring library (`go-keyring`) is pulled in — three Win32 calls behind `secrets.Keyring`; only `.env.example` is in the repository; non-Windows stub reports unavailable ([ADR-0009](../decisions/0009-profiles-and-secrets.md)) |
+| HTTP/SSE (OpenAI-compatible, OpenCode) | `net/http`, `bufio`, `encoding/json` | plain HTTP/SSE; no SDK |
+| Logging | `log/slog` (`TextHandler` stderr, `JSONHandler` file, one shared `slog.LevelVar`) | own rotating sink, `Reader` and AST guard; no logging library ([ADR-0017 journal window and JSONL log](../decisions/0017-journal-window-and-jsonl-log.md)) |
+| `config.json` `logLevel` write | `encoding/json` raw map + shared atomic temp-file/rename | other keys preserved; koanf stays read-only |
+| WAV, resampling, audio slicing | `encoding/binary` + pure-Go `internal/audio` | STT and `omnivoice`; minimal RIFF/WAV; 48↔16 kHz; no `libsamplerate` |
+| Secrets | `platform/secrets.Store` (`process env > OS keyring > .env`), derived names `LILY_<TYPE>_<ID>` | no keyring library; old generic names not migrated ([ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md)) |
+| Frontend unit tests | `node:test` + `node:assert/strict` (`npm test`) | no framework; pure modules only ([testing.md](testing.md)) |
 
-## Platform and cgo consequences
+### Deliberately no new dependency
 
-The target OS now is **Windows** (desktop only; server/headless mode dropped from scope 2026-12-24); Linux — later, when it matures; macOS is not a priority.
+LLM context budget ([ADR-0014 LLM context budget](../decisions/0014-llm-context-budget.md)); audio
+devices/mic monitor (`malgo` device listing); tabbed settings layout (existing `radix-ui` for
+`tabs`/`collapsible`); Journal/logging (no npm or Go modules; product decision 33); reply-rendering
+Go side (`encoding/json`).
 
-- **Wails v3.1.0**: CGO by default; `WAILS_PUREGO=1` (CGO-free) is an experimental backend for macOS/Linux and does not cover ONNX/audio, so it is not a foundation. Desktop on Windows requires a C compiler (MinGW) for cgo packages; Linux later — GTK4/WebKitGTK and libdl.
-- **ONNX Runtime**: `onnxruntime_go` v1.38.0 requires cgo and loading a shared library (`onnxruntime.dll` on Windows, `libonnxruntime.so` / `libonnxruntime.dylib` on other OSes) from the path set by `ort.SetSharedLibraryPath`: explicit path → `LILY_ONNXRUNTIME_PATH` (the path to the DLL **file**) → `onnxruntime.dll` next to the executable; the working directory is never searched. `ort.InitializeEnvironment` is called once in the composition root. Version **1.31.1** matches the wrapper's API; **1.32 is not used** — its `ORT_API_VERSION` 32 is incompatible with `onnxruntime_go` v1.38.0. Binaries are not committed; provisioning on Windows: `wails3 task fetch:onnxruntime` (`scripts/fetch-onnxruntime.ps1`) downloads `onnxruntime-win-x64-1.31.1.zip` with pinned SHA-256, verifies it and extracts only `onnxruntime.dll` to `third_party/onnxruntime/win-x64/onnxruntime.dll` (gitignored). The Windows build task copies it next to the exe; packaging ships it: NSIS includes the DLL (deleted on uninstall), MSIX injects it via MakeAppx (`build/windows/msix/add-package-file.ps1`, Windows SDK) then signs when `CERT_PATH` is set, cross-docker copies it for windows/amd64; packaging requires `fetch:onnxruntime` first. The Silero model is committed at `assets/models/silero_vad.onnx` and embedded into the binary (`//go:embed`); the adapter resolves explicit override / `LILY_VAD_MODEL_PATH` → `assets/models/silero_vad.onnx` by walking up from the working directory and executable directory (up to 8 levels) → the embedded copy materialized to a per-user disk cache (serialization + size/sha256 verification).
-- **malgo**: cgo, but no external libraries on Windows (WASAPI); on Linux it links `-ldl` (ALSA/PulseAudio). Devices are opened in shared mode (exclusive mode is never requested, so other applications can still use the microphone). The project build/CI contract is CGO-only (`CGO_ENABLED=1`); in `!cgo` stubs (cross-platform compilation/unit tests only, not a supported build contract) VAD/audio adapters are excluded by the `cgo` build tag and `VoiceStatus.available=false`.
-- **SpeexDSP (vendored C)**: `third_party/speexdsp/` is the single committed C dependency and is compiled statically by cgo into the binary — no shared library, packaging step, or module entry. `go build ./...` compiles the six `.c` files with `CGO_ENABLED=1`; `!cgo` stubs use `nocgo.go` (validates the config, then `NewEngine` returns `ErrUnavailable`). The pure-Go adapter `adapters/aec/speexdsp` and the reference ring in `internal/audio` compile in `!cgo` stubs; the voice pipeline is CGO-only under the build contract (`VoiceStatus.available=false` in `!cgo` stubs; `CGO_ENABLED=0` is not a supported build/CI contract). Policy for any future vendored C library: vendor only the files the feature needs, keep the unmodified upstream sources plus license and a provenance `README.md` (version, upstream URL, tarball SHA-256, exact file list, compile defines) in a committed `third_party/<name>/` Go package with a clear Go binding — no build script, no prebuilt binaries, no Go module pseudo-dependency; keep the adapter pure Go. Native binaries that cannot be compiled from source (ONNX Runtime DLL) stay gitignored under `third_party/<name>/` and are provisioned separately ([project-structure.md](../architecture/project-structure.md)).
-- **Discord voice (planned)**: `disgo` is pure Go, but `golibdave` would require cgo and `libdave` (Windows: MinGW + `libdave_install.ps1` from godave; the `libdave` version is per `libdave/release.txt` of the installed godave, for v0.3.0 — v1.1.0). Opus — `kazzmir/opus-go` (pure Go, no cgo and no ffmpeg). `libdave` DLLs are not committed; when updating godave with a minor change, `libdave` may need to be reinstalled. None of these modules are in `go.mod` yet; add them deliberately when the integration starts.
-- **SQLite**: `modernc.org/sqlite` is pure Go, CGO is not needed; `goose` migrations are embedded into the binary (`embed`). Schema and pragma details are in [persistence.md](../architecture/persistence.md).
-- **Secrets**: OS keyring (Windows Credential Manager via `golang.org/x/sys/windows`; `adapters/secrets/keyring`; non-Windows stub) with env/`.env` fallback (gitignored, `.env.example` in the repository); precedence `process env > keyring > .env`. `golang.org/x/sys` is a direct dependency; no keyring library is added. `go build` for non-Windows platforms uses the stub, so x/sys/windows is only imported in the Windows file.
+## Native and platform obligations
 
-## Checking versions before implementation
+Target OS: Windows (desktop only); Linux later; macOS not a priority. Build/CI contract is CGO-only
+(`CGO_ENABLED=1`, MinGW-w64 GCC on Windows); `!cgo` stubs are for compilation and unit tests only,
+not a supported build contract (cgo adapters excluded, `VoiceStatus.available=false`). Build
+specifics: [runtime.md](../architecture/runtime.md).
 
-The versions above are pinned as of 2026-12-23 and checked against `proxy.golang.org` and GitHub Releases/README; the implemented Go dependencies are those present in `go.mod`, and SpeexDSP 1.2.1 is the one vendored C dependency in `third_party/speexdsp/` (verified tarball SHA-256 — [ADR-0013](../decisions/0013-echo-cancellation.md)). The VAD/audio/STT/TTS/decision/arbiter/keyring/AEC integrations are implemented and covered by the unit/contract tests described in [testing.md](testing.md). Planned modules — `disgo`, `godave/golibdave`, `opus-go`, `gorilla/websocket` (if needed) and `testcontainers-go` — are not in `go.mod`; add them deliberately when their feature starts. Before starting development and when updating dependencies, re-check: Wails v3 (patches/Go toolchain), `onnxruntime_go` ↔ ONNX Runtime (matching C API headers; stay on 1.31.1 for v1.38.0), Silero VAD (model tag/size/checksum and ONNX metadata — inputs/outputs verified), koanf submodules, sqlx/`modernc.org/sqlite`/goose; and for the planned work — disgo/godave (voice and DAVE, `libdave` version) and testcontainers-go. Facts that are not actually verified (external OpenCode auth) are listed in [product-decisions.md](../product-decisions.md). The cgo/per-session VAD/CI decision — [ADR-0005](../decisions/0005-cgo-audio-build.md); playback/spool — [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md); profiles/secrets — [ADR-0009](../decisions/0009-profiles-and-secrets.md); decision-model arbiter — [ADR-0010](../decisions/0010-decision-model-arbiter.md); echo cancellation — [ADR-0013](../decisions/0013-echo-cancellation.md).
+### Wails and cgo
+
+Wails v3 is cgo by default; `WAILS_PUREGO=1` is experimental (macOS/Linux, no ONNX or audio). Linux
+later needs GTK4/WebKitGTK; `malgo` links `-ldl` (ALSA/PulseAudio) there.
+
+### ONNX Runtime and Silero VAD
+
+- `onnxruntime_go` v1.38.0 needs cgo and a shared library (`onnxruntime.dll`; `.so`/`.dylib`
+  elsewhere), resolved by `ort.SetSharedLibraryPath`: explicit path → `LILY_ONNXRUNTIME_PATH` (the
+  DLL file) → `onnxruntime.dll` next to the executable; the working directory is never searched.
+  `ort.InitializeEnvironment` runs once in the composition root (not `init()`).
+- ONNX Runtime **1.31.1** matches the wrapper's C API; **1.32 is not used** (`ORT_API_VERSION` 32
+  is incompatible with v1.38.0); bump both together.
+- Not committed: `wails3 task fetch:onnxruntime` (`scripts/fetch-onnxruntime.ps1`) verifies the
+  pinned SHA-256 and extracts `onnxruntime.dll` into gitignored
+  `third_party/onnxruntime/win-x64/`; the build copies it to `bin/`; packaging requires the fetch
+  first — [ADR-0005 CGO audio build](../decisions/0005-cgo-audio-build.md).
+- Silero VAD model: committed exception `assets/models/silero_vad.onnx` (v6.3, 2,204,103 bytes,
+  MIT; checksum in ADR-0005), embedded (`//go:embed`). Resolution: override/`LILY_VAD_MODEL_PATH`
+  → `assets/models/silero_vad.onnx` (walk up ≤ 8 levels) → embedded copy materialized to a per-user
+  cache with size/sha256 check. Model contract: [ADR-0004 Silero VAD](../decisions/0004-audio-vad-onnx.md).
+
+### Vendored C: SpeexDSP
+
+`third_party/speexdsp/` is the one committed C dependency: unmodified SpeexDSP 1.2.1 (Xiph,
+BSD-3-Clause; tarball `speexdsp-1.2.1.tar.gz` SHA-256
+`8c777343e4a6399569c72abc38a95b24db56882c83dbdb6c6424a5f4aeb54d3d`) as a Go package — six `.c`
+files, headers, `COPYING`, provenance `README.md`, cgo binding `speexdsp.go` (`//go:build cgo`)
+and `!cgo` stub `nocgo.go` (returns `ErrUnavailable`). Static cgo only: no Go module, no DLL, no
+prebuilt `.a`, no build script; the adapter `adapters/aec/speexdsp` is pure Go. Evidence:
+[ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md).
+
+Vendored C policy: vendor only needed files (not the resampler, jitter buffer, tests or autotools);
+keep unmodified sources, license and a provenance `README.md` (version, URL, tarball SHA-256, file
+list, compile defines) in a `third_party/<name>/` Go package with a clear binding — no build
+script, prebuilt binaries or module pseudo-dependency; keep the adapter pure Go. Unbuildable native
+binaries stay gitignored and are provisioned separately
+([project-structure.md](../architecture/project-structure.md)).
+
+### SQLite, secrets and Discord voice (planned)
+
+- SQLite: `modernc.org/sqlite` is pure Go; goose migrations are embedded.
+- Keyring: `golang.org/x/sys/windows` direct (`advapi32` Credential Manager), imported only on
+  Windows; precedence `process env > keyring > .env`; `adapters/secrets/keyring`; only
+  `.env.example` is committed ([ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md)).
+- Discord voice (planned): `disgo` is pure Go; `golibdave` needs cgo and `libdave` (Windows:
+  MinGW + `libdave_install.ps1` from godave; version per `libdave/release.txt`, v1.1.0 for
+  v0.3.0); `kazzmir/opus-go` is pure Go (no cgo, no ffmpeg). `libdave` DLLs are not committed; a
+  godave minor update may need a `libdave` reinstall — [discord.md](../integrations/discord.md).
+
+## Frontend dependencies
+
+Frontend stack and build: [frontend.md](frontend.md); installed versions: manifests. Owner-approved
+additions:
+
+| Package or component | License | Purpose and boundary |
+|---|---|---|
+| `recharts` | MIT | chart primitives for the statistics panel; React 19 peer, `react-is@19` resolves; lazy `StatsPanel` chunk only (`ChatScreen.tsx`), `--chart-1..6` tokens |
+| shadcn Charts `chart.tsx` (copied, not an npm package) | MIT | chart wrappers over Recharts (registry new-york style), copied to `frontend/src/components/ui/chart.tsx`, owned in repo; no other chart wrapper |
+| `react-markdown`, `remark-gfm`, `rehype-highlight` | MIT | assistant reply Markdown (`MarkdownMessage.tsx`): raw HTML skipped, `isSafeHref` link allowlist, GFM tables/task lists/strikethrough, fenced-code highlighting (`detect: false`, `--hljs-*` tokens, light ≥ 4.5:1 and dark); main bundle |
+| `@fontsource-variable/onest` | SIL OFL-1.1 (package and font) | self-hosted Onest variable font (wght 100–900, woff2) in `styles/globals.css`; main and Journal windows; license in `frontend/LICENSE-fonts.md` |
+
+### Frontend chart dependency
+
+Recharts via shadcn Charts is the shadcn Charts standard (copied shadcn/ui), renders SVG, takes
+CSS-variable colors (`var(--chart-N)`) for light/dark tokens, provides tooltip/legend primitives
+and an `accessibilityLayer` (disabled for `role="img"` plus `aria-label` and semantic rows), and
+stays out of the main bundle.
+[ADR-0016 dialogue statistics](../decisions/0016-dialogue-statistics.md),
+[product-decisions.md](../product-decisions.md) item 32.
+
+### Frontend addition rules
+
+- Markdown needs GFM and highlighting with React 19; raw HTML skipped, links allowlisted
+  (`isSafeHref`/`openExternal`); rejected alternatives:
+  [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md).
+- Font: self-hosted, Cyrillic-first, no network fetch, no binary in the repo root; `--font-sans`
+  starts with "Onest Variable", monospace is a system stack.
+- Motion: CSS-only `@theme` tokens/keyframes and a global `prefers-reduced-motion` rule; no
+  animation library (`motion`/framer-motion rejected, [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md)).
+- Journal window (second Vite entry `journal.html`) adds no npm packages: reuses React, Tailwind,
+  shadcn primitives, `lucide-react`, `@wailsio/runtime` (`Window`, `Clipboard`) and own pure TS
+  modules (no virtual-list, parser or file-watcher dependency); reply-rendering additions share the
+  common build ([ADR-0017 journal window and JSONL log](../decisions/0017-journal-window-and-jsonl-log.md)).
+
+## Planned dependencies (not added yet)
+
+None are in `go.mod`; add each deliberately when its feature starts. Versions:
+[product-decisions.md](../product-decisions.md) item 5 and integration documents.
+
+| Planned dependency | Purpose and constraint |
+|---|---|
+| `github.com/disgoorg/disgo` | Discord REST + gateway + voice; DAVE via golibdave; not implemented |
+| `github.com/disgoorg/godave/golibdave` | cgo binding for `libdave` (DAVE E2EE); requires `libdave` (v1.1.0 for v0.3.0 per `release.txt`) |
+| `github.com/kazzmir/opus-go` | Opus encode/decode in pure Go (transpiled libopus, no cgo, PCM 48 kHz) |
+| `github.com/gorilla/websocket` | if needed; not transitive today (indirect module is `github.com/coder/websocket`) |
+| `github.com/testcontainers/testcontainers-go` | external-service containers only (future OpenCode/mocks), not SQLite; tag `integration`; [ADR-0021 real-provider integration testing](../decisions/0021-real-provider-integration-tests.md) needs none |
+
+## Version pinning and upgrade checks
+
+- `go.mod` and the frontend manifests pin active versions; check `proxy.golang.org` and GitHub
+  releases before changing them.
+- Re-verify on bumps: Wails v3 ↔ Go toolchain; `onnxruntime_go` v1.38.0 ↔ ONNX Runtime 1.31.1;
+  Silero VAD tag/size/checksum/ONNX metadata; koanf submodules; sqlx, `modernc.org/sqlite`,
+  goose; planned disgo/godave (`libdave`) and testcontainers-go.
+- Implemented integrations are covered by [testing.md](testing.md); unverified facts (OpenCode
+  auth) are in [product-decisions.md](../product-decisions.md).
+
+## References
+
+- [ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md); companion
+  documents are linked inline.

@@ -1,0 +1,158 @@
+# Voice testing
+
+Status: Current
+Scope: voice testing strategy — fixtures, thresholds, timing, allocation regressions — and the P3/P6 hardware
+measurement procedure/matrix. Gate status, required evidence and consequence of failure are owned by
+[echo-cancellation.md → Verification and pending gates](../architecture/echo-cancellation.md#verification-and-pending-gates).
+General test rules and commands: [testing.md](testing.md); real-provider voice run:
+[testing-integration.md](testing-integration.md).
+
+## Fakes and audio units
+
+Fake ports only: fake VAD (probability sequence), fake input/output (WAV/buffers), deterministic clock; real
+microphones and speakers are never used. Fake detector factories are per-session (`Reset` isolated); fake
+`AudioPreferences` expose `NoiseSuppression` (fallback `{true, 15}`), `TTSPhraseLimitRunes` and device IDs;
+fake echo cancellers record calls, resets, closes, suppression, failures, evidence and `InvalidateEvidence`.
+
+Audio units (`internal/audio`, `adapters/audio/malgo`) verify resampler streaming vs single-pass bit-exact
+equality and `Flush`, WAV 8000..384000 Hz errors (`ErrInvalidWAV`, `ErrUnsupportedWAV`,
+`ErrInvalidSampleRate`), `PlaybackConverter` matching `ToPlayback` with allocation-free reused `dst`,
+reference ring/reader continuity (`ReadTracked` overwrite skips, `ReadWithStatus` → `Discontinuous`, legacy
+`Read` bit-exact, `-race`), malgo zero-allocation capture/playback/`sampleQueue` paths, pooled frames (16 MiB
+budget, 8 slots normally, at least one), partial-write rollback and optional real-hardware `TestDeviceSmoke`.
+
+## Echo cancellation adapter
+
+Fixtures: synthetic deterministic speech-like signals (tanh echo, 48 ms lag, 0.25 gain, noise; multipath
+tails). `CGO_ENABLED=1` for cgo tests; `!cgo` validates config then returns `ErrUnavailable`.
+
+- Suppression across lags/hints: ≥20 dB ERLE after convergence, lag within 1 ms, correlation ≥0.5. First
+  calibration recenters (shift ≈ lag − 10 ms, `Realignments == 1`): ERLE ≥35 dB direct, ≥30 dB mild tails,
+  ≥38 dB heavy tails; covered-window hysteresis rejects a competing 60 ms side peak; realigning outside the
+  window needs ≥0.1 NCC margin. Preprocessor required: ≥8 dB over linear-only (linear <25 dB). Double-talk
+  keeps near-end speech within −6..+3 dB and recovers ≥15 dB; early echo converges under 60/10 and 120/30;
+  lag change realigns once.
+- Reset keeps the lag; reset/close idempotent; `Process` panics on length mismatch and after `Close`; `Stats`
+  from `LatencyHint` (silence never calibrates). Noise suppression: initial `EchoOptions.Suppression`, live
+  `SetNoiseSuppression`, `Reset` keeps latest, no-preprocessor no-op, dB clamped 0..40 (default 15 → 15/40/15).
+- Calibration stall: `cgo && !race` asserts max calibration frame < 500 ms and linearized stereo ring
+  occupancy < 48,000 samples (measured max ~30 ms); `-race` asserts only a 2 s hang guard
+  (`calibrationStallCeiling`) with `enforceRingAbsorption=false`.
+- Pure Go: suppression mapping/clamp, `estimateLag` NCC/refinement, recenter/deadband, hysteresis, failed
+  calibration retry, `Reset` keeps alignment and clears pacing/history, request validation (evidence
+  window/interval 10–1000, negative hint, canceled context), allocation-free calibration. Evidence: estimator
+  states and cgo fixtures (echo-only high vs double-talk low coherence, reset/inactive reference, leak window,
+  realignment invalidation, post-gap lag confirmation, `InvalidateEvidence` keeping alignment/filter); default
+  off returns zero evidence and no buffers; `Process` with evidence allocation-free; bindings cover ctl
+  round-trip, live `SetSuppression`, no-preprocessor no panic.
+
+## AEC wiring and Shadow gate
+
+- Capture request `{48000,1}` with AEC vs `{}` without; stage between capture and VAD; negotiated capture
+  rate resampled to 48 kHz before `Process`; playback carries the reference ring with `PushRender` tapped;
+  ring nil without AEC. `DisableMic` closes canceller/ring; re-enable creates a fresh canceller; `Stop`
+  closes; conversation switch and `bargeIn` toggle keep the canceller; factory error falls back to bypass;
+  `Process` error resets once, retries the same frame, then bypasses; partial 48 kHz `frameBuf` flushed on
+  mid-frame bypass; ring persists and the reader is rebuilt per playback format generation (stale publish
+  does not leak). Known coverage gap: the bypass test runs at a 48 kHz capture rate, so flushing the
+  negotiated non-48 kHz capture resampler tail on mid-frame bypass is not exercised.
+- Logs numeric/boolean/enum only; no transcript text, audio or secrets. Noise suppression: read error gives
+  `{true, 15}` with a warning; live changes on the ~100 ms poll; read error keeps previous and logs once;
+  bypassed/closed paths are no-ops.
+- Shadow gate validation: unknown mode/threshold/release/floor/onset/hold rejected; `EchoGateEnforce` rejected
+  matching both `ErrInvalidEchoGateConfig` and `ErrEchoGateEnforceDisabled` via `errors.Is` (neither sentinel
+  wraps the other); `NewService` rejects it.
+- Shadow gate state/stage: hysteresis/hold/onset, lag confirmation required, held or contradictory cadences
+  never authorize, gaps reset; counters/extrema report every 100 processed frames and as a final partial
+  window on close/bypass; default `EchoGateOff` passes through with no gate logs or evidence; `EchoGateShadow`
+  never mutates audio (VAD frames keep cleaned samples, `gated=false`, `gated_frames=0`, gate/levels fields
+  match); reference discontinuity or generation reset calls `InvalidateEvidence`; Shadow requests
+  `EchoOptions.Evidence`, Off does not.
+- Bootstrap (`aec_e2e_test.go`, `cgo`): real SpeexDSP with synthetic speaker echo; echo-only yields 0 of 110
+  VAD frames above 0.012 RMS (max 0.0002), no interruption or transcript; double-talk yields "stop" and sends
+  the batch; preferences `{true, 15}`. Off-vs-Shadow (`aec_gate_e2e_test.go`, `cgo`): 20-frame interval
+  sample-identical, identical transcripts/outcomes; Off emits no gate reports; Shadow reports `mode`,
+  `evidence_window_ms=250`, `evidence_interval_ms=10`, `gated_frames=0` and non-empty
+  supported/fresh/would-gate counters.
+
+## Pipeline, devices and diagnostics
+
+- Segmentation and phrase limit: segmenter validation (`NegThreshold > 0` and `< Threshold`,
+  `MaxSegmentDuration >= FrameSize`), exit-frame tail; empty/whitespace transcript is no speech, not failure.
+  TTS phrase limit (default 120 runes, 20..1000) resolves per reply, applies from the next reply, read error
+  or non-positive falls back with a warning, static `WithSentenceSplitterConfig` skips preference reads.
+  `SentenceSplitter`: sentence boundaries only (no comma/space/hard cut), crossing sentences kept whole,
+  never emits empty/whitespace.
+- Playback and streaming TTS: first phrase then `OpenPlayback`; stream and synthesizer close before
+  `SpeakingFinished`; request default 48 kHz/2, negotiated `Info()` conversion and invalid-info rejection;
+  first non-empty chunk with valid rate is written before EOF; chunks plus tail match `ToPlayback`;
+  invalid/varying rates and receive errors fail playback; empty stream gives `voice: empty synthesis
+  stream`; barge-in closes the clip stream without a playback error.
+- Spool: codec round-trip for all 8 event types; priority (`VoiceStateEvent`, terminal reply events);
+  memory/spill/overflow 256/768/1024; eviction memory, then spill, then oldest; nil spool memory-only drops
+  oldest `voice.state`; shutdown drain includes spill; panicking sink isolated; negotiated clip matches
+  `audio.ToPlayback` while the request stays 48 kHz stereo.
+- Reply settlement: closing without draining releases the conversation; closing while reading yields the
+  terminal then `io.EOF`; queued events are never evicted after close; cancellation is recorded before cancel
+  and wins over buffered chunks/EOF; `voice/app` drains on `yield`/`retort`.
+- Microphone and barge-in: `DisableMic` never cancels reply/playback; `EnableMic` for the same conversation
+  is idempotent, another conversation switches target and resets VAD/segmenter; a newer enable superseding a
+  slow open is `ErrEnableSuperseded` (`ErrStopped` wins while stopping). `SetMicIntent`: highest positive
+  sequence wins, stale/out-of-order return `(false,nil)`, `<= 0` is `ErrInvalidMicSequence`, blank ID is
+  `ErrInvalidConversationID`, unknown is `ErrDialogueNotFound`, unavailable backend rejects non-empty intent
+  with `ErrUnavailable` while Off applies. `bargeIn=false` drops frames in `speaking`; `bargeIn=true` moves
+  to `capturing`/`transcribing`; `Interrupted` needs an active turn/playback; arbiter failure/timeout/refusal
+  yields; `yield`/`continue`/`retort` outcomes flush batches (retort adds the transient directive); config
+  snapshot at barge-in start; pending queue bounded to 4; deferred failures.
+- Devices, monitor and diagnostics: `ErrInvalidAudioDevice` (trim, 256-rune cap), `ErrDeviceUnavailable`/
+  `ErrUnavailable`, playback fallback retries once for `ErrInvalidDevice`/`ErrDeviceUnavailable`, capture
+  read error turns mic off (`microphone is unavailable: ...`), non-positive mic level interval rejected;
+  monitor transitions, read error emits `{error}` and stops, levels bypass event buffer and spool;
+  `segmentLevel` table; AEC/VAD/STT Debug logs numeric/boolean only; `SetMicIntent` errors wrap as
+  `ui: set mic intent: %w`.
+
+## Timing and deadlines
+
+| Item | Contract |
+|---|---|
+| Arbiter outer timeout | default 3 s, overridable with `WithArbiterTimeout` |
+| Shadow gate frame budget | stays within the 10 ms capture frame |
+| Streaming TTS idle timeout | 60 s reset on progress; optional positive whole-stream timeout |
+| Calibration stall | production: frame < 500 ms, ring < 48,000 samples; `-race`: 2 s hang guard only |
+
+## Hardware measurement gates
+
+The P3/P6 hardware gate status, required evidence and consequence of failure are owned by
+[echo-cancellation.md → Verification and pending gates](../architecture/echo-cancellation.md#verification-and-pending-gates).
+This section owns the measurement procedure and matrix referenced from there.
+
+P6 manual hardware smoke ([ADR-0013 acoustic echo cancellation](../decisions/0013-echo-cancellation.md)):
+real microphone and speakers, speaker and headset runs, 100 % and lower playback volume, with the
+[ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md) Shadow-only observations and
+counters. Run with `bargeIn=true` explicitly (default `false` drops `speaking` frames and masks the echo
+path). Hardware mic mute is invisible; 0.1 % clock drift degrades residual; 60/10 tuning is hardware-specific
+(120/30 fallback). Debug log `%APPDATA%\Lily\lily.log`, numeric/boolean/enum only, no audio or transcript.
+
+P3/P6 gate measurement matrix (ADR-0019):
+
+- Thresholds and windows are fixed from fresh supported observations only; startup, reset/realignment and
+  post-gap/refill windows are recorded separately (`supported_frames`/`fresh_frames` = 0) and never count as
+  low coherence.
+- `CoherenceThreshold` sits above the highest supported double-talk coherence and below the lowest supported
+  echo-only leak-window coherence with margins; `CoherenceReleaseThreshold` below onset; `SilenceFloorRMS`
+  below the quietest near-end speech to pass; window, cadence, onset and hold come from the separation and
+  reader-budget check.
+- Report supported echo-only min vs double-talk max separation and any overlap; on overlap the pass side wins
+  (raise the threshold or do not gate, accept a possible extra STT request, arbiter as safety net) and record
+  the residual risk.
+- `gated_frames` is 0 everywhere; supported/fresh frames non-zero only in supported windows;
+  `would_gate_frames`/`gate_engaged` only on fresh supported observations and quiet for listening, user-only
+  and headphone runs; ref-gap and lag-unconfirmed frames reported separately; coherence extrema from fresh
+  usable observations only; no capture-reader frame drops.
+
+## References
+
+- [Testing](testing.md)
+- [Real-provider integration suite](testing-integration.md)
+- [ADR-0013 acoustic echo cancellation](../decisions/0013-echo-cancellation.md)
+- [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md)

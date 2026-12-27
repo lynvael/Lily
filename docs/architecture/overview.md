@@ -1,28 +1,25 @@
-# Lily — Architecture Overview
+# Architecture overview
 
-Status: up to date (agreed 2026-12-23; updated 2026-12-24 for streaming TTS, decision context budget, derived secret references, graceful shutdown, audit fixes, echo cancellation, user-facing noise suppression toggle/dB level, rotating file logging and voice diagnostics, the LLM chat-history budget, audio device selection and the microphone level monitor, the tabbed settings IA, chat sound-tag hiding and dialogue statistics with the `usage` metering ledger; updated 2026-12-25 for the Journal log-viewer window, shared live recording level, JSON Lines log file and key-preserving config writer; updated 2026-12-26 for the TTS phrase length limit setting and single-limit `SentenceSplitter`, [ADR-0018](../decisions/0018-tts-phrase-limit.md), per-message statistics in the statistics panel with the decision answer snapshot, [ADR-0020](../decisions/0020-per-message-statistics.md), assistant reasoning/tool-call artifacts, reasoning replay `preserveThinking` and markdown reply rendering — [ADR-0022](../decisions/0022-lively-chat-rendering.md))
-Date: 2026-12-26
+Status: Current
+Scope: system context, principal flows and desktop-only runtime scope. Context boundaries and import
+rules: [contexts.md](contexts.md). Domain states and invariants: [domain-model.md](domain-model.md).
 
 ## Purpose
 
-Lily is an application for communicating with AI: text and voice dialogue with pluggable LLM, STT, and TTS engines, with local VAD. The product is a single Go module `github.com/lynvael/Lily`; the runtime mode is desktop on Wails v3. External integrations (OpenCode, Discord) are **planned, not implemented**; a headless/server mode (Wails server build) was **dropped from scope** by the owner on 2026-12-24. The architectural shape is a modular monolith with DDD boundaries inside one process (see [0002](../decisions/0002-modular-monolith-ddd.md)).
+Lily is an application for text and voice dialogue with AI: pluggable LLM, STT and TTS engines and
+local VAD. The product is a single Go module `github.com/lynvael/Lily`; the runtime mode is desktop
+on Wails v3. The architectural shape is a modular monolith with DDD boundaries inside one process
+([ADR-0002 modular monolith](../decisions/0002-modular-monolith-ddd.md)); drivers and outbound
+adapters live outside the bounded contexts.
 
-This document describes only the context, components, flows, and constraints. Details on areas of responsibility are under these links:
-- context boundaries and import rules — [contexts.md](contexts.md);
-- aggregates, VOs, events, invariants — [domain-model.md](domain-model.md);
-- Go ports and contracts — [ports.md](ports.md);
-- engine Factory/Registry — [engines.md](engines.md);
-- voice pipeline and Silero VAD — [audio-pipeline.md](audio-pipeline.md);
-- storage (SQLite, schema, migrations) — [persistence.md](persistence.md);
-- package tree and composition root — [project-structure.md](project-structure.md);
-- integrations (planned) — [integrations/opencode.md](../integrations/opencode.md), [integrations/discord.md](../integrations/discord.md);
-- standards — [libraries.md](../standards/libraries.md), [testing.md](../standards/testing.md), [frontend.md](../standards/frontend.md);
-- future "vision" feature (VLLM as the "eyes" of the main model) — [features/vision.md](../features/vision.md);
-- accepted owner decisions — [product-decisions.md](../product-decisions.md).
+External integrations (OpenCode, Discord) are planned, not implemented. A headless/server mode (a
+Wails server build) is out of scope — dropped by the owner on 2026-12-24. The build and CI contract
+is CGO-only ([ADR-0005 cgo audio build](../decisions/0005-cgo-audio-build.md)); `!cgo` stubs remain
+for cross-platform unit tests only.
 
 ## System context (C4 L1)
 
-```
+```text
                  ┌──────────────────────────────┐
            user ─┤ Desktop UI (React, Wails v3) │
                  └──────────────┬───────────────┘
@@ -40,93 +37,161 @@ This document describes only the context, components, flows, and constraints. De
                         └─────────────────────────► ONNX Runtime (Silero VAD, local)
 ```
 
-Outside the system remain the model providers themselves, the future OpenCode/Discord services, and OS audio devices. Lily stores its own configuration in JSON files under `%APPDATA%\Lily`: scalar `config.json` (`dbPath`/`logLevel`, env overrides via `.env`/environment; `logLevel` is written back by the config writer when changed live in the Journal), `settings.json` (settings aggregate), `profiles.json` (versioned engine profile catalog, edited in the app; profiles store no `secret_ref` — the secret reference is derived from the profile type and id as `LILY_<TYPE>_<ID>`) and `lily.log` (rotating JSON Lines log file, one `lily.log.1` backup, 25 MiB cap, written at the same shared recording level as stderr); dialogue history, per-reply statistics (`message_stats`), the append-only usage metering ledger (`usage_records`, with `message_id` for all kinds and the decision response detail in `detail_json`) and the voice event spool live in SQLite (from the start, not an in-memory MVP; schema — [persistence.md](persistence.md)); the `channel_bindings` table exists in the schema, but the bindings repository/context are planned. Secrets live in the OS keyring (Windows Credential Manager; entered write-only per profile in the app) with `.env` (gitignored, `.env.example` in the repository) and environment variables as fallback/override: `process env > keyring > .env` ([ADR-0009](../decisions/0009-profiles-and-secrets.md)); old generic secret names and keyring entries are not migrated. Accepted decisions are collected in [product-decisions.md](../product-decisions.md).
+Outside the system are the model providers, the future OpenCode/Discord services and OS audio
+devices. Locally Lily keeps its own state: SQLite for conversation history, per-reply statistics,
+the append-only usage ledger and the voice event spool ([persistence.md](persistence.md)); JSON
+files under `%APPDATA%\Lily` for settings, engine profiles and scalar config, plus the rotating
+JSON Lines log `lily.log` ([runtime.md](runtime.md), [settings-contracts.md](settings-contracts.md));
+secrets live in the OS keyring with `.env`/environment fallback, precedence
+`process env > keyring > .env` ([ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md)).
+Future vision (a vision model as the eyes of a text-only main LLM) is not being built
+([features/vision.md](../features/vision.md)).
 
-In the future Lily works with the screen and a webcam: VLLM is the "eyes" of the main model, recognizing images/scenes for a text-only main LLM. It is not being built now and is recorded as a feature in [features/vision.md](../features/vision.md).
+## Principal flows
 
-## Components
-
-| Component | Responsibility | Document |
-|---|---|---|
-| Presentation (Wails services) | Thin bound services for the frontend (TypeScript + React): input validation, calling the application layer, forwarding events/streams to the UI; `JournalService` bridges the separate Journal window to the log reader, live level and window orchestrator through `JournalBackend` (adapter in bootstrap) | [project-structure.md](project-structure.md), [frontend.md](../standards/frontend.md) |
-| Context `conversation` | Dialogues, messages (incl. terminal-only reply `ReplyStats` and assistant reasoning/tool-call artifacts), lifecycle of reply generation, reply timing/token capture and ledger entries, app tools (`create_conversation`) | [domain-model.md](domain-model.md), [ADR-0006](../decisions/0006-app-tools.md), [ADR-0016](../decisions/0016-dialogue-statistics.md) |
-| Context `voice` | Voice session (mic flag, barge-in states), VAD segmentation, orchestration of STT → dialogue → TTS → playback, interruption arbitration, metered STT/TTS/decision usage via `voice/ports.UsageRecorder`; talks to `conversation` only through the consumer-owned `voice/ports.Dialogue` port | [audio-pipeline.md](audio-pipeline.md), [ports.md](ports.md), [ADR-0007](../decisions/0007-barge-in-arbiter.md) |
-| Context `usage` (supporting) | Append-only metering ledger (`usage_records`): immutable call records with `message_id` attribution for all kinds, USD price snapshot + micro-USD cost, decision detail (`detail_json`: answer snapshot, effective decision, fallback, raw response ≤ 64 KiB), per-message cost breakdown and per-message usage report, dialogue Overall/per-profile aggregation; reached by `conversation`/`voice` through their `UsageRecorder` ports and read via `UsageService`/`ChatService` | [domain-model.md](domain-model.md), [ports.md](ports.md), [ADR-0016](../decisions/0016-dialogue-statistics.md), [ADR-0020](../decisions/0020-per-message-statistics.md) |
-| Context `settings` | Main model profile (system prompt + sampling), engine profile catalog (LLM/STT/TTS/decision, schema-driven validation incl. optional USD price params), selection of STT/TTS/arbiter profiles, arbiter prompts, voice/reply preferences incl. TTS phrase length limit (`ttsPhraseLimitRunes`), reasoning replay (`preserveThinking`, default true) and audio input/output device IDs, secret status/keyring operations; domain defaults and partial merge live in `settings/app` | [domain-model.md](domain-model.md), [ADR-0009](../decisions/0009-profiles-and-secrets.md), [ADR-0018](../decisions/0018-tts-phrase-limit.md) |
-| Context `integrations` (planned) | Binding external channels (Discord, OpenCode) to Lily dialogues — not implemented; only the `channel_bindings` table exists in the schema | [integrations/opencode.md](../integrations/opencode.md), [integrations/discord.md](../integrations/discord.md) |
-| Context `vision` (future) | Screen/webcam capture and frame description by a vision model; absent in the MVP | [features/vision.md](../features/vision.md) |
-| Engine Registry (generic) | Registration and construction of LLM/STT/TTS/decision engines by profiles, capabilities and parameter schemas | [engines.md](engines.md) |
-| Adapters (outbound) | HTTP providers (LLM, STT, TTS, decision; LLM/decision report token usage), arbiter over the decision model, ONNX VAD, audio I/O + device listing (`malgo`), SQLite (conversations, message stats, usage ledger, event spool), JSON settings/profiles, OS keyring; OpenCode/Discord adapters planned | [project-structure.md](project-structure.md) |
-| Platform | Config (koanf, scalar JSON; `LogLevelSource`; key-preserving atomic `WriteLogLevel` for `config.json`), secrets (env/.env/keyring with `KeyringAvailable` probe), shared HTTP provider helper (`httpx`: secret-safe error snippets, client/logger defaults, shared client/transport timeout defaults, stream idle timeout reader, request-error mapping), logging (`slog` text to stderr and JSON Lines to rotating `<configDir>/lily.log`, both at one shared live recording level handle; `logging.Reader` with `Stat`/`Tail`/`Since`; reserved-key guard; no new config keys or env vars) | [project-structure.md](project-structure.md) |
-
-## Data flows
+Each flow summarizes coordination; the linked contract owns the details.
 
 ### Text chat
-1. The UI calls a bound service → `conversation/app.Service.SendMessage`.
-2. The service validates the active `ModelProfile` and builds the chat model **before** writing, appends the user message to the `Conversation` aggregate, begins the assistant reply placeholder and saves once; it obtains the active profile through the `ProfileProvider` port (implemented over `settings/app`), and the chat factory resolves the `engines.Profile` from the profile catalog on every `Build` and opens a `ChatModel.Stream` (OpenAI-compatible or another registered engine). Before streaming, `conversation/app/history_budget.go` fits the request to the model's reported context window (`conversation/ports.ContextWindowReporter`, from the profile's `context_window` param; absent/`<= 0` = no trimming): the estimate is `ceil(runes/2)` with 128 request-overhead tokens, 4 tokens per message plus tool call names/arguments and replayed reasoning text, an output reserve `min(maxTokens, max(1, window/4))` that also clamps the request `max_tokens`, whole user-turn units taken newest → oldest, a transient tool-call/tool-result tail that is never trimmed and is re-checked each tool round, tools dropped when the system prompt leaves no room, and `ErrContextBudgetExhausted` before any model call when nothing fits ([ADR-0014](../decisions/0014-llm-context-budget.md)). History replay of assistant reasoning follows the `preserveThinking` setting (default true; read once per reply through `conversation/ports.ReplyPreferences`, error falls back to preserve); the round's own reasoning always goes back with its tool-call message. `SendUserMessages` appends a batch of user texts as separate messages in order before one assistant reply; `Directive` (e.g. the retort directive) is appended to the system prompt for that turn only and never persisted.
-3. Delta chunks go to the consumer (UI) via `ReplyStream`; streamed reasoning fragments go out as `reply.reasoning` events (only the accepted fragment after clipping) and are stored on the assistant message (`up to 128 KiB`), text deltas as before. On completion the aggregate records the finished reply (with its reasoning and recorded tool calls) and is saved to SQLite (`ConversationRepository`). One dialogue — one active generation; cancellation is done via `context.Context` and `ChatStream.Close`. `ReplyStream.Close()` records the cancellation request, then cancels and releases blocked senders; after close/cancel ordinary events append only while the buffer has room and are rejected after the first drop (drop latch), critical events (final tool snapshots and terminal) always append, and a single synchronized terminal claim decides completion/failure/cancel so the winner writes the single terminal persisted state and event. The generation settles and releases the conversation lock even if the caller stops reading; a caller that drains `Recv()` still receives the terminal event/`io.EOF`.
-4. The model can call app tools (function calling). In the MVP the built-in tool is `create_conversation`: on `finish_reason=tool_calls` the app executes the tool, returns the tool result to the LLM (bounded loop), and streams `conversation.created {conversationId, title}` to the UI. Each tool call is recorded on the streaming assistant message (arguments, result, status, error flag, duration, truncation) and emitted as `reply.tool` running/final snapshots; the transient provider protocol messages (assistant tool-call message, `RoleTool` results) are not persisted. The tool registry is created once in `conversation/app.NewService` (built-in `create_conversation` + `WithTools` overlay); `ToolResult.Events` are emitted on the active reply stream (terminal kinds are filtered out with a warning). Details — [ADR-0006](../decisions/0006-app-tools.md).
-5. LLM port and profile contracts — [ports.md](ports.md), [engines.md](engines.md).
-6. On startup, after migrations and before services/UI, `conversation/app.RecoverInterruptedGenerations` marks assistant replies left `pending`/`streaming` by a previous process as `failed` with reason `"interrupted by restart"`; corrupt conversations are logged and skipped, a list failure is fatal.
+
+1. The UI calls a bound Wails service → `conversation/app.Service.SendMessage` (or
+   `SendUserMessages`: separate user messages in order before one assistant reply). The service
+   validates the active `ModelProfile` and builds the chat model before writing (profile through
+   `ProfileProvider`; the factory resolves it from the catalog on every `Build`), appends the user
+   message(s), begins the assistant reply placeholder and saves once.
+2. Before streaming, the request is fitted to the model's context window (`context_window` profile
+   param; absent or `<= 0` = no trimming): whole user-turn units newest → oldest, the transient
+   tool-call/tool-result tail never trimmed, the output reserve clamps `max_tokens`, and
+   `ErrContextBudgetExhausted` is returned before any model call when nothing fits
+   ([ADR-0014 LLM context budget](../decisions/0014-llm-context-budget.md)).
+3. Deltas stream as `ReplyDelta`; reasoning fragments stream as `reply.reasoning` (accepted
+   fragment only) and are stored on the assistant message. One dialogue has one active generation;
+   one synchronized terminal claim decides completion, failure or cancellation
+   ([conversation-contracts.md](conversation-contracts.md#stream-emission-and-terminal-claim)).
+4. App tools (function calling): the built-in MVP tool is `create_conversation`; executed in a
+   bounded loop, recorded on the assistant message, with `conversation.created` streamed;
+   transient provider protocol messages are never persisted
+   ([ADR-0006 app tools](../decisions/0006-app-tools.md)).
+5. Startup: after migrations and before services/UI, `RecoverInterruptedGenerations` marks
+   replies left `pending`/`streaming` by a previous process as `failed` with reason
+   `"interrupted by restart"`; corrupt conversations are logged and skipped, a list failure is
+   fatal.
 
 ### Voice loop
-1. The user turns the microphone on (sequenced `VoiceService.SetMicIntent(sequence, conversationID)` with the currently open conversation; empty ID turns it off; new conversations come from the model's `create_conversation` tool or the UI "New conversation" action). With the mic on, capture is requested with `{48000,1, DeviceID}` when echo cancellation is active (cgo builds, `speexdsp.NewFactory()`; zero rates/channels + `DeviceID` = adapter default 16 kHz mono when bypassed), in shared mode; `DeviceID` comes from the `audioInputDevice` setting (empty = system default; read once per microphone open; an open failure is shown and never falls back to another microphone). The adapter reports the negotiated format in `Info()` and the pipeline downmixes/resamples from it. With AEC it runs resample to 48 kHz → 480-sample frames → SpeexDSP MDF + preprocessor with the playback reference from the lock-free `ReferenceRing` (tapped post-volume in the malgo callback) and NCC alignment (the user noise suppression preference is read at canceller creation and polled ~100 ms for live preprocessor changes) → 16 kHz mono; then frames of 512 samples → Silero VAD (ONNX, a fresh detector per session from `VoiceActivityDetectorFactory`) → speech segmentation. Without AEC the path is unchanged. The capture stream stays open while the mic is enabled, in shared mode; a capture `Read` error turns the mic off and reports `microphone is unavailable: …` in `voice.state`. The microphone level monitor (`voice/app/monitor.go`) taps this capture stream while the mic is on (level from the downmixed frame before AEC) and otherwise opens its own 16 kHz capture stream on the selected input device, emitting ephemeral `voice.micLevel {level, error?}` events.
-2. Segment → STT (`Transcriber`) → text → the dialogue port (`voice/ports.Dialogue`, adapted to `conversation/app.Service` in `internal/bootstrap/dialogue.go`; ordinary messages in the current conversation; UI stays on chat and consumes `reply.*` events emitted by the voice bridge for voice turns too; the dialogue bridge skips `reply.reasoning`/`reply.tool` so voice turns get artifacts through terminal reconcile rather than live events, and `conversation.created` switches the voice session target to a tool-created conversation) → streaming LLM reply (with app tools and the chat-history budget) → splitting into phrases by the single-limit `SentenceSplitter` (limit `ttsPhraseLimitRunes`, default 120, read once per reply; sentence boundaries only, no comma/space cut, remainder flushed at reply end; [ADR-0018](../decisions/0018-tts-phrase-limit.md)) → TTS (`Synthesizer`; `omnivoice` via `POST /v1/audio/speech`, streaming `pcm` by default with one-shot `wav` optional; streamed chunks are written to playback incrementally through `audio.PlaybackConverter`) → playback queue (requests 48 kHz stereo as the desired format; opens playback on the selected `audioOutputDevice` — one retry with the system default when the explicit device fails with `ErrInvalidDevice`/`ErrDeviceUnavailable` — reads the negotiated `PlaybackStream.Info()` and converts every clip/chunk to it). One `voice/app.Service` instance owns one voice session by design; future integrations (for example, Discord per voice channel) create one Service instance per channel/session.
-3. Barge-in is in the MVP and hands-free: echo cancellation is always on with the microphone (vendored SpeexDSP 1.2.1 compiled statically via cgo; [ADR-0013](../decisions/0013-echo-cancellation.md)), so it works with speakers or headphones; while mic is on and `bargeIn` is enabled (default off until the manual hardware smoke gate = half-duplex fallback), capture/VAD stay active during `speaking`. A user phrase during `speaking` is transcribed and either immediately yields (cancel playback/TTS and the current generation; process pending phrases plus this phrase as one batch of separate user messages) or — with the optional decision-model arbiter (`arbiterProfileId` in `settings.json`, referencing a `decision` profile) — `yield`, `continue` (finish the reply; queue the phrase and send all pending phrases as one batch on natural end) or `retort` (same cancel/batch as yield plus a transient retort directive appended to the main LLM system prompt; the answer is an ordinary assistant reply); decision failure/timeout/low confidence/refusal = yield. Mic off only stops capture/transcription/sending speech and never cancels the current reply/TTS/playback. Volume (`playbackVolume`), barge-in (`bargeIn`), noise suppression toggle + 0–40 dB ceiling (`noiseSuppression` default true / `noiseSuppressionDb` default 15; the only user DSP controls; toggle off leaves linear AEC running), speech phrase length limit (`ttsPhraseLimitRunes`, default 120, [ADR-0018](../decisions/0018-tts-phrase-limit.md)), free-text TTS voice (`ttsVoice`) and the arbiter prompts (`arbiterSystemPrompt`/`arbiterRetortPrompt`) are in the MVP; wake-word is future. Presentation events are delivered through a bounded queue (256 in memory + up to 768 in the SQLite spool, total 1024; priority for `voice.state` and terminal reply events; cleared at startup). Details, buffering, and backpressure — [audio-pipeline.md](audio-pipeline.md); decisions — [ADR-0005](../decisions/0005-cgo-audio-build.md), [ADR-0006](../decisions/0006-app-tools.md), [ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md), [ADR-0009](../decisions/0009-profiles-and-secrets.md), [ADR-0010](../decisions/0010-decision-model-arbiter.md), [ADR-0013](../decisions/0013-echo-cancellation.md).
+
+1. The user turns the microphone on with a sequenced intent
+   (`VoiceService.SetMicIntent(sequence, conversationID)`; empty ID turns it off); one
+   `voice/app.Service` instance owns one voice session. New conversations come from the
+   `create_conversation` tool or the UI action. Capture opens on `audioInputDevice` (empty = system
+   default, read once per microphone open); an open failure is reported and never falls back to
+   another microphone.
+2. Capture runs through always-on linear acoustic echo cancellation (vendored SpeexDSP; the noise
+   suppression toggle and 0–40 dB ceiling are the only user DSP controls), resamples to 16 kHz
+   mono frames, then Silero VAD (ONNX, one detector per session) segments speech → STT → the
+   dialogue port → streaming LLM reply (tools and history budget) → phrase splitting
+   (`ttsPhraseLimitRunes`, default 120, sentence boundaries only; remainder flushed at reply end;
+   [ADR-0018 TTS phrase limit](../decisions/0018-tts-phrase-limit.md)) → TTS (`omnivoice` streams
+   PCM by default, one-shot WAV optional) → playback on `audioOutputDevice` (converted to the
+   negotiated format; an explicit device failure retries once with the system default). The UI
+   stays on chat and consumes the usual `reply.*` events; `conversation.created` switches the voice
+   target. Details — [audio-pipeline.md](audio-pipeline.md),
+   [echo-cancellation.md](echo-cancellation.md),
+   [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md).
+3. Barge-in is in the MVP but hands-free only with `bargeIn` enabled (default `false` until the
+   manual AEC hardware smoke gate = half-duplex fallback; frames during `speaking` are dropped).
+   With it on and the mic on, a phrase during `speaking` is transcribed and yields immediately or
+   goes through the optional decision-model arbiter (`arbiterProfileId`): `yield`/`continue`/
+   `retort`, where failure, timeout, low confidence, refusal or an invalid answer yields. Mic off
+   only stops capture, transcription and sending speech; it never cancels the current reply, TTS or
+   playback. Presentation events use a bounded queue (256 in memory + up to 768 in the SQLite
+   spool, cleared at startup; priority for `voice.state` and terminal reply events). Details —
+   [barge-in.md](barge-in.md); decisions —
+   [ADR-0007 barge-in arbiter](../decisions/0007-barge-in-arbiter.md),
+   [ADR-0008 voice playback and event spool](../decisions/0008-voice-playback-and-event-spool.md),
+   [ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md). MVP voice
+   settings: playback volume, `bargeIn`, noise suppression toggle + dB ceiling, speech phrase
+   limit, free-text TTS voice, arbiter prompts; wake-word is future.
 
 ### Dialogue statistics and metering
-1. During a reply `conversation/app` times each model step (`streamRound`: request start → first non-empty `TextDelta`/`ToolCalls` for TTFT, stream end for duration) and each local tool execution (`executeTool`), and accumulates provider-reported token usage from `ChatChunk.Usage`. The OpenAI adapter requests `stream_options.include_usage` and normalizes provider usage details (cached read, cache write, reasoning; one retry without `stream_options` if the endpoint rejects it; token usage is never estimated from text). It exposes `ModelName()` via `conversation/ports.ModelReporter`; the profile's `context_window` is captured for the reply.
-2. At the terminal transition (`completed`/`failed`/`cancelled`) `conversation/app` builds one `ReplyStats` snapshot and passes it to the terminal aggregate method, so `message_stats` is saved with the aggregate in the same SQLite transaction; it also records model/tool `UsageEntry`s through `conversation/ports.UsageRecorder` (detached 2 s context, best-effort after the save — a recorder error logs a warning and never fails the reply). Terminal `ReplyEvent`s (`done`/`failed`/`cancelled`) carry `Stats`; no new event kind.
-3. `voice/app` records one `SpeechUsageEntry` per STT request and TTS phrase (one-shot or streamed; TTS streaming TTFT = first non-empty audio chunk, playback-paced duration not stored) and one `DecisionUsageEntry` per arbiter call (tokens only when the decision provider returns `usage`, including on low-confidence/refusal/invalid-response errors) through `voice/ports.UsageRecorder` in goroutines tracked by `Service.wg` (detached 2 s context; `Stop` flushes them). Records carry attribution: TTS → assistant reply id; decision → interrupted assistant reply id plus `DecisionDetail` built from `ArbiterResult.Answer` (effective decision, fallback code, parsed answer, raw response body); STT → user message id via a deferred hold bound to `DialogueStarted.UserMessageIDs` (released unattributed exactly once on any drop/error/cancel/overflow/`DisableMic`/`Stop`/aborted send; empty/failed STT immediate and unattributed) — [ADR-0020](../decisions/0020-per-message-statistics.md).
-4. The bootstrap `usageAdapter` (`internal/bootstrap/usage_adapter.go`) implements both recorder ports: it resolves the profile's model name and `engines.Pricing` snapshot through `settings/app` (`GetProfile`; LLM entries use the active `defaultModel.llmProfileId` at record time) + `engines.ParsePricing`, and calls `usage/app.Service.Record`, which validates each record, computes `cost_micros` and appends to `usage_records` in one transaction. Unpriced/free/price semantics — [ADR-0016](../decisions/0016-dialogue-statistics.md), [engines.md](engines.md); decision detail validation/shape — [ADR-0020](../decisions/0020-per-message-statistics.md).
-5. `ui.ChatService` maps `ReplyStats` to the `MessageStats` DTO (`GetConversation`, terminal events) and fills `costMicros`/`costBreakdown` from `usage/app.Service.MessageCosts` (ledger lookup via `WithMessageCosts`; a message is priced only when every LLM step was priced); `Conversation.context` is derived from the last assistant message with stats. `ui.UsageService.GetDialogueUsage(conversationID)` maps `usage/domain.Summarize` (Overall + per-profile `(kind, profileId, model)` aggregates) to the frontend DTO; `GetDialogueMessages(conversationID)` maps a single `usage/app.Service.MessageUsageDetails` ledger read (per-message groups, reply stats with costs from the same snapshot, decision details; unknown/empty message ids folded into Unattributed) through a `ConversationReader` (`chatSvc`); the panel makes two ledger reads total (`DialogueSummary` for the summary, `MessageUsageDetails` for the Messages block). The UI shows a hover/focus per-reply meta line with click-expanded detail, a compact context-occupancy ring + token count in the composer row, and a collapsible right statistics panel (collapsed by default, session-only state in `uiStore`) with a **Messages** block in both Overall and profile views — one collapsed accordion per message (id left, local date-time right) showing message text and that message's LLM/STT/TTS/decision statistics, with a pretty-printed decision response JSON per decision call, plus an Unattributed section.
 
-### Journal window (log viewer)
-1. The main window opens the journal through the sidebar `Journal` item or `Ctrl+Shift+L` → `openJournalWindow()` reads remembered bounds from `localStorage` `lily.journal.bounds` and calls `JournalService.OpenJournal(bounds)`. The bootstrap `journalWindowOrchestrator` creates a named Wails window `"journal"` (title `Journal — Lily`, URL `/journal.html`, default 1040×720, min 640×420, clamped to the primary work area; centered unless explicit position) or restores and focuses the existing one (`current` handle + session counter; closing destroys it). Closing the main window quits the app even while the journal is open (`AttachMainWindow` → `OnClosing` → `sync.Once` → `App.Quit`); closing the journal does not quit.
-2. The journal page (`frontend/journal.html` → `src/journal/main.tsx` → `JournalApp`) awaits `initBackend()` (failure → `JournalUnavailable`), applies `lily.theme` and follows `storage` events, persists its bounds back to `lily.journal.bounds`, and loads `JournalService.GetJournalInfo()` (paths, size, cap, backup availability, recording level, `levelEditable`, `levelLockedReason`; `appliesLive` true, `restartRequired` false).
-3. `JournalService.ReadJournalTail` loads the newest 1000 complete lines / at most 1 MiB from the current log (or the previous-log snapshot); if the tail was truncated, the client backfills older chunks from offset 0 in 256 KiB pieces (`ReadJournalSince`) and parses lines tolerantly (JSON Lines records or raw lines). Live updates are polled by the UI (`ReadJournalSince` every 750 ms, single-flight, backoff 750 → 1500 → 3000 → 4000 ms after an error, suspended while the document is hidden); rotation is detected from the reader's generation token or a size shrink and shown as a divider; there are no new Wails events. The bootstrap `journalAdapter` maps `logging.Reader` results (`current`/`previous`; complete vs torn lines; deterministic generation tokens; oversize-line capping; ~2 s transient retry) to DTOs and normalizes source/limit arguments.
-4. The recording level control calls `JournalService.SetRecordingLevel(level)`: `journalAdapter` canonicalizes the level, refuses when `config.Load` reported the level source `env`/`dotenv` (`config.ErrLogLevelLocked`), then under one mutex persists first (`config.WriteLogLevel`: raw JSON map preserving every other key, 2-space indent + trailing newline, atomic temp+sync+rename, mutex; invalid existing JSON refused untouched) and applies live via the shared `logging.Level` (`slog.LevelVar`) used by both the stderr text handler and the file JSON handler. No restart is needed.
-5. The `Show` filter is a display-only level filter in the UI (default All levels; raw/unparsable legacy lines pass only All levels); search is a case-insensitive substring match over the raw line; the list is fixed-row virtualized (28 px, overscan 10) while the whole file (≤ 25 MiB) stays in memory. `OpenJournalLocation` reveals the file in Explorer (Windows only; missing file or other OS → error).
+1. During a reply `conversation/app` times model steps (TTFT: request start → first non-empty
+   text or tool call; duration: stream end) and tool executions, and accumulates provider-reported
+   token usage (the OpenAI adapter requests `stream_options.include_usage` with one retry without
+   it if rejected; usage is never estimated from text — [engines.md](engines.md)). At the terminal
+   transition one `ReplyStats` snapshot saves with the reply in the same SQLite transaction;
+   model/tool `UsageEntry` records go through `UsageRecorder` detached with a 2 s context,
+   best-effort; terminal events carry `Stats` (no new event kind).
+2. `voice/app` records one entry per STT request, TTS phrase and arbiter call off the loop
+   (detached 2 s context; `Stop` flushes). Records carry attribution: TTS → assistant reply,
+   decision → interrupted assistant reply plus decision detail, STT → user message via a deferred
+   hold released unattributed on any drop, error, cancellation, overflow, `DisableMic`, `Stop` or
+   aborted send. The bootstrap `usageAdapter` resolves model name and USD price snapshot;
+   `usage/app.Service` validates, computes micro-USD cost and appends in one transaction (absent
+   price = unpriced, explicit `0` = free; per-message costs require every LLM step priced).
+3. UI: `ChatService` maps reply stats to `MessageStats` and ledger costs from `MessageCosts`;
+   `UsageService` serves `GetDialogueUsage` and `GetDialogueMessages` (Messages block, one ledger
+   read; two ledger reads in total). Contracts — [statistics.md](statistics.md),
+   [conversation-contracts.md](conversation-contracts.md#chat-ui-contract); presentation —
+   [design/statistics.md](../design/statistics.md);
+   [ADR-0016 dialogue statistics](../decisions/0016-dialogue-statistics.md),
+   [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md).
+
+### Journal window
+
+The main window opens the Journal through the sidebar `Journal` item or `Ctrl+Shift+L`: a separate
+named Wails window `"journal"` (`/journal.html`, default 1040×720, minimum 640×420, clamped to the
+primary work area, restored and focused when already open). Closing the main window quits the app
+even while the Journal is open; closing the Journal does not quit. It reads the rotating JSON Lines
+`lily.log`/`lily.log.1` through `JournalService` with polling updates (no new Wails events) and
+offers the shared recording level for both stderr and file, persisted in `config.json` and locked
+when `.env` or the environment sets `LILY_LOG_LEVEL`. Contracts — [journal.md](journal.md); window
+UX — [design/journal.md](../design/journal.md);
+[ADR-0017 journal window and JSONL log](../decisions/0017-journal-window-and-jsonl-log.md).
 
 ### External integrations (planned; not implemented)
 
-No integration code, packages (`internal/integrations`, `adapters/integrations`) or integration dependencies exist in the repository yet; `go.mod` does not contain `disgo`, `golibdave`, `opus-go` or `testcontainers-go`.
+No integration code, packages (`internal/integrations`, `adapters/integrations`) or integration
+dependencies exist yet; `go.mod` has none of `disgo`, `golibdave`, `opus-go`, `testcontainers-go`.
 
-- **OpenCode** — a future **app tool/subagent** invoked by Lily's main model for tasks. OpenCode keeps its own session and shows its own dialogue in a separate window (like claudian for Obsidian); Lily does not build its own agent harness. The former external-turn driver API (`BeginExternalTurn`/`ExternalTurn`) was removed. The HTTP/SSE API patterns verified against the claudian reference remain research for the future tool. See [integrations/opencode.md](../integrations/opencode.md).
-- **Discord** — planned **text + voice** integration (without voice the integration makes no sense), designed around `disgo` + `godave/golibdave` (DAVE E2EE) + `opus-go` (Opus, pure Go). Incoming messages and voice segments would be mapped to a Lily dialogue and replies/speech sent back; the bot was designed to live in a server/headless mode, which the owner dropped from scope on 2026-12-24 (the integration remains planned, not implemented). See [integrations/discord.md](../integrations/discord.md).
+- **OpenCode** — planned app tool/subagent invoked by Lily's main model; OpenCode keeps its own
+  session and shows its own dialogue in a separate window, and Lily does not build its own agent
+  harness. The former external-turn driver API (`BeginExternalTurn`/`ExternalTurn`) was removed.
+  See [integrations/opencode.md](../integrations/opencode.md).
+- **Discord** — planned text + voice integration (without voice it makes no sense), designed
+  around `disgo` + `godave/golibdave` (DAVE E2EE) + `opus-go`. The bot was designed for a
+  server/headless mode, which the owner dropped from scope on 2026-12-24; the integration remains
+  planned, not implemented. See [integrations/discord.md](../integrations/discord.md).
 
-## Runtime modes
+## Desktop-only runtime scope
 
-| Mode | Build/run | What is available |
-|---|---|---|
-| Desktop (implemented) | Wails v3, CGO (default) | Window, embedded frontend, local microphone/speakers, all engines and settings; no Discord/OpenCode yet |
+Desktop is the only runtime mode (implemented, Wails v3 with CGO): window, embedded frontend, local
+microphone and speakers, all engines and settings; no Discord/OpenCode yet. Server/headless mode is
+out of scope — not implemented, no `server` build tag exists, and no second driver/runtime is
+planned. `CGO_ENABLED=0` is not a supported build contract; `!cgo` stubs keep packages compiling for
+cross-platform unit tests and report the voice backend unavailable
+([ADR-0005 cgo audio build](../decisions/0005-cgo-audio-build.md)).
 
-Server/headless mode (a Wails server build/headless runner) is **out of scope** — dropped by the owner on 2026-12-24; it is not implemented and no `server` build tag exists (build tags are `cgo`/`!cgo` plus OS tags in the keyring adapter and `android`/`ios` in the vendored build scaffold). The desktop mode uses the composition root and application layer; a second driver/runtime is not planned. The project build/CI contract is CGO-only (`CGO_ENABLED=1`; [ADR-0005](../decisions/0005-cgo-audio-build.md)). The code keeps `!cgo` stubs so packages still compile without cgo for cross-platform unit tests and report `available=false`, but `CGO_ENABLED=0` is not a supported build contract. In Wails v3.1.0 the experimental CGO-free (purego) backend for macOS/Linux is not used as the primary one: CGO is mandatory for ONNX Runtime and audio (see [0001](../decisions/0001-wails-v3.md), [0005](../decisions/0005-cgo-audio-build.md)).
+Toolchain and build constraints, ONNX Runtime provisioning and resolution, packaging, startup and
+shutdown order, and logging sinks are owned by [runtime.md](runtime.md); code placement is owned by
+[project-structure.md](project-structure.md).
 
-Graceful shutdown: `cmd/lily/main.go` owns SIGINT/SIGTERM with `signal.NotifyContext`; Wails' default signal handler is disabled (`DisableDefaultSignalHandler: true`) and the bootstrap `shutdownWatcher` forwards context cancellation to `App.Quit` once the platform application exists (`ServiceStartup`), so pre-start cancellation returns cleanly and there is no nil-platform race. `main` treats `context.Canceled` as a clean exit. The idempotent shutdown order is voice `Stop` (final event drain) → `conversation/app.Shutdown` → `db.Close`; voice and conversations each get a 5 s timeout and errors are joined and logged. The log file is closed after shutdown (`defer` LIFO in bootstrap) and the stderr logger is restored as the default; an open failure keeps stderr-only logging and logs a warning.
+## Verification and pending gates
 
-Logging: `config.Load()` resolves one recording level from `config.json` `logLevel` with `.env`/process-env `LILY_LOG_LEVEL` overrides (precedence config JSON < `.env` < process environment; source reported as `default`/`config`/`dotenv`/`env`). A fresh install with no value records at `debug`; an unknown startup value falls back to `info`; `warning` is accepted as `warn`. `logging.New(cfg.LogLevel)` builds a stderr text logger and a live `logging.Level` handle (one `slog.LevelVar`); `logging.NewWithFile(cfg.LogLevel, <configDir>/lily.log)` fans out to stderr as **text** and to the file as **JSON Lines** (`slog.NewJSONHandler`, `AddSource` off: `time` RFC3339Nano, uppercase `level`, `msg`, attributes top-level), both filtered by the same shared level handle, so a live level change affects both sinks without a restart. The file appends unbuffered and rotates to a single `lily.log.1` backup (replaced on each rotation, no `.2`) when it would exceed **25 MiB** (checked at open and before a write; an oversized single record is still written after rotation). `config.LogFilePath()` resolves `<configDir>/lily.log` from the same `DefaultConfigDir()` as `config.json`/`settings.json`/`lily.db` (`%APPDATA%\Lily` on Windows); there are no new config keys or env vars. Level changes from the Journal persist to `config.json` through `config.WriteLogLevel` (atomic, preserving other keys; refused while `.env`/env locks the level). On a path/open error bootstrap warns to stderr and continues stderr-only. The file is the place to inspect Debug voice diagnostics (AEC/VAD/STT) when the GUI binary has no visible stderr (`-H windowsgui`); the Journal window reads it through `logging.Reader` (which ignores torn trailing lines on current reads, keeps the final unterminated line in the previous-log snapshot, caps oversize lines from the line start, and retries transient open errors for ~2 s). Legacy text lines already in the file are passed through verbatim and rendered raw by the Journal (hidden under display filters other than All levels). The reserved attribute keys `time`, `level`, `msg`, `source` are guarded by an AST test (`TestNoReservedSlogAttrKeys`). Wails' own logger is discarded (`application.Options.Logger = slog.New(slog.DiscardHandler)`): Wails emits no records to stderr or the file because its Debug/Info records embed full binding-call args/results (the Journal poll rows were logged and returned again, a runaway amplification) and per-request noise; the accepted trade-off is that Wails-internal warnings/errors are silent too.
+- `bargeIn` stays `false` by default until the manual AEC hardware smoke gate; the echo-dominance
+  gate is Shadow-only developer instrumentation with P3/P6 owner-hardware measurement pending
+  ([echo-cancellation.md](echo-cancellation.md), [barge-in.md](barge-in.md),
+  [testing-voice.md](../standards/testing-voice.md)).
+- Flows above are contract-tested at the port boundaries ([testing.md](../standards/testing.md));
+  the real-provider suite is manual only
+  ([ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md)).
+- Planned integrations: no implementation, no pending gate.
 
-## Platform constraints and cgo
+## References
 
-The current target OS is **Windows** (desktop only; server/headless mode out of scope since 2026-12-24). Linux — later, when it matures; macOS is not a priority. Details on versions and builds — [libraries.md](../standards/libraries.md).
-
-- **Go**: Wails v3 requires Go ≥ 1.26 (`go.mod` — 1.27.5).
-- **CGO is mandatory** for every supported build and for: Wails desktop (by default), `gen2brain/malgo` (miniaudio; on Windows requires no external libraries, on Linux — `-ldl`; devices are opened in shared mode, never exclusive), `yalue/onnxruntime_go` (needs a C compiler, on Windows — MinGW), vendored SpeexDSP (`third_party/speexdsp`, static cgo). Planned Discord voice would additionally require `godave`/`libdave` (CGO binding; not in `go.mod` yet). The cgo boundary is `//go:build cgo` on the adapters; the `!cgo` stubs keep packages compiling without cgo for cross-platform unit tests only (`CGO_ENABLED=0` is not a supported build contract).
-- **ONNX Runtime shared library** (1.31.1; 1.32 has `ORT_API_VERSION` 32 and is incompatible with `onnxruntime_go` v1.38.0) is not committed to the repository: the release zip `onnxruntime-win-x64-1.31.1.zip` is fetched (`wails3 task fetch:onnxruntime` → `scripts/fetch-onnxruntime.ps1`, pinned SHA-256) and only `onnxruntime.dll` is extracted to `third_party/onnxruntime/win-x64/onnxruntime.dll` (gitignored). Resolution is explicit path → `LILY_ONNXRUNTIME_PATH` (the path to the DLL **file**) → `onnxruntime.dll` next to the executable; the working directory is never searched. It is set via `ort.SetSharedLibraryPath`; `ort.InitializeEnvironment` is called once in the composition root. The Windows build task copies the provisioned DLL to `bin/onnxruntime.dll` (warning if missing); packaging ships it next to the executable — NSIS installs `onnxruntime.dll` and removes it on uninstall; MSIX injects it with MakeAppx via `build/windows/msix/add-package-file.ps1` (Windows SDK) and signs with `wails3 tool sign` when `CERT_PATH` is set; `build/docker/Dockerfile.cross` copies it next to the exe for windows/amd64 (warning for arm64/missing). Packaging requires a provisioned `third_party/onnxruntime/win-x64/onnxruntime.dll` (`wails3 task fetch:onnxruntime`); CI currently has no packaging jobs (they would need `makensis`/MakeAppx); after a Dockerfile change run `wails3 task setup:docker` to rebuild the `wails-cross` image. The Silero VAD model is committed at `assets/models/silero_vad.onnx` (2,204,103 bytes, sha256 `f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31`), embedded and materialized to disk when needed; path override — `LILY_VAD_MODEL_PATH`. Each `VoiceSession` gets its own detector/ONNX session from `VoiceActivityDetectorFactory`.
-- **Windows-first**: MinGW-w64 for cgo; `onnxruntime.dll`; Discord voice libraries (planned, not in `go.mod`: `disgo`, `godave/golibdave` + `libdave` per `libdave/release.txt` v0.3.0 — v1.1.0, `libdave_install.ps1`). Linux later: GTK4/WebKitGTK, ALSA/PulseAudio, `libdave_install.sh`. CI runs one Windows job `windows-cgo` under the CGO-only contract per [ADR-0005](../decisions/0005-cgo-audio-build.md), [testing.md](../standards/testing.md): MinGW-w64 (image `C:\mingw64\bin`, MSYS2 fallback), Wails bindings, Node 26 frontend build + lint, ONNX Runtime cache/fetch, `CGO_ENABLED=1`, `go build ./...`, `go test -race -timeout 10m ./...`, golangci-lint v2.16.0. The former `windows-nocgo` job was removed; a Linux job returns when the project moves to Linux.
-
-## MVP and future boundaries
-
-| In the MVP | Outside the MVP (future / planned) |
-|---|---|
-| Text chat via an OpenAI-compatible LLM with app tools (`create_conversation`), a chat-history context budget (`context_window`, whole-unit trimming, `ErrContextBudgetExhausted`), startup recovery of interrupted replies, single tool registry in `conversation/app`; assistant reasoning blocks and per-call tool-call cards (persisted artifacts, `preserveThinking` reasoning replay), assistant Markdown replies (no HTML, URL allowlist, inert image chips, highlighted code blocks), Onest font and CSS-only motion — [ADR-0022](../decisions/0022-lively-chat-rendering.md); the chat display hides known TTS sound tags (display only; stored text/history/TTS input verbatim) | "Vision" feature: VLLM as the "eyes" of the text-only main model (screen, webcam) — [features/vision.md](../features/vision.md) |
-| Voice loop with always-on linear acoustic echo cancellation (SpeexDSP 1.2.1, cgo) and user-facing noise suppression toggle + 0–40 dB level, Silero VAD, OpenAI-compatible STT/TTS, `omnivoice` TTS (streaming PCM, one-shot WAV optional), user-configurable single-limit phrase splitting (`ttsPhraseLimitRunes`, 20–1000, default 120), mic on/off (transcription-only semantics), negotiated playback format, voice event spool (SQLite) | Wake-word, streaming STT; `bargeIn` default stays off until the AEC hardware smoke gate |
-| Barge-in in the MVP: optional decision-model arbiter (`arbiterProfileId`), `yield`/`continue`/`retort` with batch user messages and a main-LLM retort; volume, barge-in toggle, noise suppression toggle + dB level, speech phrase length limit, free-text TTS voice, decision/retort prompts | Voice picker (provider voice list), additional voice settings |
-| Voice devices and monitoring: microphone/speaker selection (`audioInputDevice`/`audioOutputDevice`, no capture fallback, one playback fallback retry), microphone level monitor (`voice.micLevel`, ephemeral), output volume | |
-| Settings in a tabbed IA (Model with context-window row and `maxTokens` limit, Audio with devices/meter/volume, Voice with speech/interaction cards and collapsed advanced prompts, Engine profiles incl. optional USD price params; auto-save 300 ms); engine profiles in the app (`profiles.json`, schema-driven params, `ProfilesService`); history, reply statistics (`message_stats`), usage ledger (`usage_records`) and voice event spool in SQLite | Channel bindings API/repository (`channel_bindings` table reserved); OpenCode/Discord integrations; temporary **audio** spool in Temp (optional; by default — memory with bounded buffers) |
-| Dialogue statistics (implemented): per-reply hover/focus meta line + click-expanded detail (tokens, estimate + breakdown, speed, time split, tools, context, model), context-occupancy ring + token count in the composer, collapsible right stats panel (Overall + per-profile views, collapsed by default, session-only) with a per-message **Messages** block (accordion per message: id, local date-time, text, LLM/STT/TTS/decision statistics; decision response JSON + muted interrupted assistant text; Unattributed section — [ADR-0020](../decisions/0020-per-message-statistics.md)); metering of LLM steps, tools, decision, STT and TTS with `message_id` attribution for all kinds, decision answer snapshot/fallback, USD cost estimates and unpriced-call counts; failed/cancelled calls included; P2: cross-session dashboard, bundled price table/currency change, TTS audio-minute pricing, per-step timeline | Cross-session/period dashboard and conversation-list totals; price sync/currency conversion; retention/aggregation jobs; export |
-| Journal log-viewer window (separate Wails window over the rotating JSON Lines `lily.log`, legacy text lines rendered raw, live recording-level control with env lock, display-only level/search filters, polling updates, whole-file load ≤ 25 MiB with fixed-row virtualization) | Log export/clear, regex search, structured attribute filters, remote log shipping; log levels per subsystem |
-| Secrets in the OS keyring with `.env`/env fallback (`process env > keyring > .env`); scalar `config.json` | i18n, frontend component tests (Vitest planned; pure store modules have a `node:test` suite in CI), Linux desktop, macOS; non-Windows keyring backends |
-
-Accepted decisions and their consequences — [product-decisions.md](../product-decisions.md). Profiles/secrets — [ADR-0009](../decisions/0009-profiles-and-secrets.md); decision-model arbiter — [ADR-0010](../decisions/0010-decision-model-arbiter.md); streaming TTS — [ADR-0011](../decisions/0011-streaming-tts.md); decision context-window budget — [ADR-0012](../decisions/0012-decision-context-budget.md); echo cancellation — [ADR-0013](../decisions/0013-echo-cancellation.md); LLM context-window budget — [ADR-0014](../decisions/0014-llm-context-budget.md); audio devices and mic monitor — [ADR-0015](../decisions/0015-audio-devices-and-mic-monitor.md); dialogue statistics and metering — [ADR-0016](../decisions/0016-dialogue-statistics.md); Journal window and JSON Lines logging — [ADR-0017](../decisions/0017-journal-window-and-jsonl-log.md); TTS phrase length limit — [ADR-0018](../decisions/0018-tts-phrase-limit.md); per-message statistics — [ADR-0020](../decisions/0020-per-message-statistics.md); lively chat rendering — [ADR-0022](../decisions/0022-lively-chat-rendering.md).
+- [contexts.md](contexts.md), [domain-model.md](domain-model.md), [ports.md](ports.md)
+- Contracts: [conversation-contracts.md](conversation-contracts.md),
+  [voice-contracts.md](voice-contracts.md), [settings-contracts.md](settings-contracts.md),
+  [statistics.md](statistics.md), [journal.md](journal.md)
+- [runtime.md](runtime.md), [persistence.md](persistence.md),
+  [project-structure.md](project-structure.md), [engines.md](engines.md)
+- [product-decisions.md](../product-decisions.md),
+  [ADR-0002 modular monolith](../decisions/0002-modular-monolith-ddd.md)

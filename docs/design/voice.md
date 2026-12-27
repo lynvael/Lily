@@ -1,0 +1,165 @@
+# Voice Experience
+
+Status: Current
+Scope: microphone, playback and interruption experience — mic enable/disable semantics, the chat voice
+state indicator, barge-in feedback, echo/noise suppression controls as the user meets them, TTS phrase
+limit experience and pending hardware gates. Control-level detail is in [settings.md](settings.md);
+shared UX in [ui-ux.md](ui-ux.md).
+
+## Microphone control
+
+- **Single activation point**: one microphone on/off button in the composer (`MicButton`, labels "Turn
+  microphone on"/"Turn microphone off", `aria-pressed`); it calls `VoiceService.SetMicIntent(sequence,
+  conversationID)` through `voiceStore`. The intent carries the open conversation id for on (it must
+  exist: new conversations come from the model's `create_conversation` app tool — `conversation.created`
+  starts selecting it — or the UI "Create conversation" action) and an empty id for off.
+- The button treats `micDesired || micEnabled` as on, so Off stays reachable while capture is still
+  opening; a pending disable keeps it disabled (`busy`) until ack or error.
+- Disabled when the mic is off and no conversation is active, with title "Select or create a
+  conversation first". While voice is unavailable the button is disabled with title "Voice is
+  unavailable in this build".
+- VAD segmentation happens in Go. The UI stays on the chat screen: voice turns are ordinary messages in
+  that conversation, `reply.*` events stream the answer, and `voice.transcript {conversationId, text}`
+  reports the recognized text (shown as an optimistic user message, reconciled on the terminal event —
+  see [chat.md](chat.md)).
+- The mic button stays usable while a reply streams.
+
+## Mic on/off semantics
+
+- Mic off means only "do not transcribe speech to text and do not send it to chat". It closes capture and
+  makes barge-in impossible, but it does **not** cancel Lily's current reply, playback or TTS and does
+  **not** end the voice session; the answer keeps playing and the state moves to `idle` only after it
+  finishes.
+- Mic on makes capture/VAD active, including during `speaking` when barge-in is enabled.
+- While the mic is on, switching the active conversation in the sidebar is guarded: `chatStore` waits
+  for the `voiceStore.guardConversationTarget(id)` ack (target row spinner + sr-only "Switching…",
+  `aria-busy`) before committing, then re-targets the session with a new intent. Clearing the active
+  conversation sends Off (empty id); deleting the active conversation sends Off before clearing the
+  thread; deleting a pending target cancels that selection and restores the guard for the active
+  conversation.
+- A `false` ack or error reconciles the logical `micDesired` state to the actual reported
+  `micEnabled`/`conversationId` and surfaces the error in the indicator.
+
+## Voice state indicator
+
+- `VoiceIndicator` in the chat header shows `listening → capturing → transcribing → arbitrating →
+  thinking → speaking`, fed only by `voice.state` events `{state, sessionId, conversationId,
+  micEnabled, error?}` from Go; no UI timers or guesses.
+- Labels: "Listening…", "Capturing speech…", "Transcribing…", "Deciding how to respond…", "Thinking…",
+  "Speaking…"; "Mic on"/"Mic off" are shown independently of the turn state.
+- It renders nothing while idle with the mic off and no error/interruption; `role="status"
+  aria-live="polite"`. Errors appear as a dismissible error line in the indicator, `role="alert"`.
+- Voice errors are stored in `voiceStore.error`; a failed status request instead shows an alert with
+  "Retry".
+
+## Barge-in and interruption
+
+- **Switch**: Settings → Voice "Voice barge-in (hands-free)" (`bargeIn`, default off until the manual
+  hardware smoke gate passes) — [settings.md](settings.md). Off is the half-duplex fallback: speech
+  during Lily's reply is ignored.
+- **When on**: you can speak while Lily is speaking, with speakers or headphones; Lily's own voice is
+  removed from the microphone. Echo cancellation is always on with the microphone (no off switch); its
+  mechanics, tuning and echo-processing limits belong to
+  [barge-in.md](../architecture/barge-in.md) and
+  [echo-cancellation.md](../architecture/echo-cancellation.md)
+  ([ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md)). The noise suppression switch
+  and slider are described in [settings.md](settings.md).
+- **What you see**: a phrase spoken during playback either stops Lily and is answered, lets the current
+  reply finish and is answered afterwards, or receives an in-character retort reply (yield / continue /
+  retort). No arbiter profile is selected by default; without one speech during `speaking` yields
+  immediately. Decision rules, arbiter fallback and batching belong to
+  [barge-in.md](../architecture/barge-in.md).
+- **Feedback**: `voice.interruption {sessionId, conversationId, decision, transcript}` (legacy
+  `emotion`/`style`/`retort` fields removed; a Go contract test pins the payload fields). The indicator
+  shows "Barge-in: Lily stopped/continued/retorted" with the transcript in the title; `arbitrating` is
+  shown as "Deciding how to respond…" while the decision model runs.
+
+## Devices, monitor and playback
+
+- Settings → Audio holds the microphone/speaker selects, microphone level meter and output volume
+  ([settings.md](settings.md#audio-tab)). Device IDs are opaque OS strings and may change when hardware
+  is re-enumerated; a saved ID for an unplugged device stays selected as "Unavailable device — select
+  another".
+- Capture never falls back to another microphone; the failure is shown. Playback retries once with the
+  system default device when the selected output is invalid/unavailable.
+- The selected input applies from the next time the mic is turned on; the selected output from the next
+  voice reply (a reply already playing is not interrupted). Output volume applies immediately.
+- The microphone level meter follows `voice.micLevel` (normalized 0..1, ~10 Hz) while the Audio tab is
+  open. The monitor taps the active capture stream when the mic is on and otherwise opens its own
+  capture stream on the selected input for the duration of the tab, so an OS microphone-in-use indicator
+  may appear; the meter is best-effort and not replayed after reconnect.
+- Monitor start and `voice.micLevel {level, error?}` errors surface in the Audio card (`voiceStore.
+  monitorError`) as an alert with "Retry". A capture `Read` error on the live mic turns the mic off and
+  reports `microphone is unavailable: <cause>` in `voice.state` (dismissible in the indicator).
+- Playback requests 48 kHz stereo as the desired format; the adapter reports the negotiated
+  `PlaybackStream.Info()` and the pipeline converts clips to it, so the device format is not assumed.
+
+## TTS phrase length
+
+- Settings → Voice has the "Phrase length limit" slider (20–1000 runes, step 10, default 120) with a
+  live `<N> characters` readout ([settings.md](settings.md)). The soft limit makes Lily wait until at
+  least that many characters of a reply are buffered, then speak up to the next sentence boundary.
+- Applies from the next voice reply; an in-flight reply keeps its current splitter. Streaming TTS is the
+  backend; there is no other visible feedback.
+
+## Errors
+
+- Missing active STT/TTS profile, provider failure, empty LLM reply (`ReplyFailed` from `thinking`),
+  TTS/synthesis failure (`SpeakingFailed` from `speaking`) or a failed `SetMicIntent` call are reported
+  by Go; the UI shows the message (dismissible indicator line, or the mic button title for availability)
+  and the session returns to `listening` (or `idle` if mic off).
+- Mic off never cancels the current reply. The stream is never blocked by voice: deltas render
+  incrementally, status is a separate indicator, the chat stays scrollable.
+- **Voice unavailable** (`!cgo` stub — builds are CGO-only): `GetVoiceStatus().available=false`,
+  `GetAudioDevices()` reports unavailable with empty lists, `StartMicMonitor` returns an error, a
+  microphone-on `SetMicIntent` returns an error, empty-id Off is accepted. The UI hides/disables local
+  voice controls from backend status, not a frontend build flag: `MicButton` disabled with the
+  unavailable title; `VoiceIndicator` hidden unless the status request failed (then alert + "Retry");
+  the Audio tab shows the unavailable note and disables its controls.
+
+## Voice states
+
+| State | UI |
+|---|---|
+| mic off and idle (voice available) | `VoiceIndicator` hidden; `MicButton` outline |
+| mic on, listening/capturing/transcribing | `MicButton` active (`aria-pressed`, primary ring); indicator shows the state label and "Mic on"/"Mic off" |
+| thinking / speaking (mic off) | indicator keeps showing the reply; mic off never cancels it; playback continues |
+| speaking with barge-in (`bargeIn=true`) | capture stays active; "Deciding how to respond…" while `arbitrating`; inline "Barge-in: Lily stopped/continued/retorted" |
+| mic intent pending | button shows effective on (`micDesired || micEnabled`); Off stays reachable while capture opens; a pending disable stays disabled; `false` ack/error reconciles desired to actual |
+| voice unavailable | mic button disabled, title "Voice is unavailable in this build"; status failure → alert + "Retry" |
+| voice error | dismissible error line in the indicator, `role="alert"`; state returns from Go; capture-error `voice.state` with `micEnabled=false` clears desired on |
+
+## Limitations and pending gates
+
+- **Hardware gate**: `bargeIn` stays default off until the manual hardware smoke gate passes; turn it
+  off for half-duplex if Lily still interrupts herself on some hardware. A headset's hardware mute
+  switch is invisible to the backend — while muted there is no echo and no near-end speech.
+- **Echo-dominance gate**: [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md) is
+  Shadow-only developer instrumentation (off by default, no muting, no user-visible control); hardware
+  measurement P3/P6 is pending and only owner evidence changes the gate.
+- Calibration and tuning limits are owned by [echo-cancellation.md](../architecture/echo-cancellation.md) —
+  [Known limitations](../architecture/echo-cancellation.md#known-limitations).
+- **Non-blocking stream**: deltas render incrementally; voice status is a separate indicator.
+- **Future**: wake-word, streaming STT, a TTS voice picker when a provider exposes voices. No extra
+  voice screens: controls live in chat and Settings.
+
+## Verification and pending gates
+
+- Rules rely on `frontend/src/features/voice/**`, `stores/voiceStore.ts` and
+  `stores/chatVoiceCoordinator.ts` (the last covered by `node:test`); component and voice UI tests are
+  pending ([testing.md](../standards/testing.md)).
+- Voice timing, hardware and measurement verification follow [testing-voice.md](../standards/testing-voice.md);
+  the manual hardware smoke gate above is the remaining UX-relevant gate.
+
+## References
+
+- [ADR-0007 barge-in arbiter](../decisions/0007-barge-in-arbiter.md),
+  [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md),
+  [ADR-0015 audio devices and mic monitor](../decisions/0015-audio-devices-and-mic-monitor.md),
+  [ADR-0018 TTS phrase length limit](../decisions/0018-tts-phrase-limit.md),
+  [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md)
+- [audio-pipeline.md](../architecture/audio-pipeline.md) — voice lifecycle and playback;
+  [barge-in.md](../architecture/barge-in.md);
+  [echo-cancellation.md](../architecture/echo-cancellation.md) —
+  [Known limitations](../architecture/echo-cancellation.md#known-limitations)
+- [settings.md](settings.md); [chat.md](chat.md); [ui-ux.md](ui-ux.md)

@@ -1,0 +1,257 @@
+# Frontend state and synchronization
+
+Status: Current
+Scope: frontend state ownership and synchronization — stores and pure state modules, Wails events,
+concurrency, stale-response rejection, retry and recovery. Boundaries and bindings:
+[frontend.md](frontend.md). Visible behaviour: the design documents ([ui-ux](../design/ui-ux.md),
+[chat](../design/chat.md), [settings](../design/settings.md), [voice](../design/voice.md),
+[statistics](../design/statistics.md), [journal](../design/journal.md)). Validation:
+[settings-contracts.md](../architecture/settings-contracts.md); event semantics:
+[conversation-contracts.md](../architecture/conversation-contracts.md),
+[voice-contracts.md](../architecture/voice-contracts.md),
+[statistics.md](../architecture/statistics.md), [journal.md](../architecture/journal.md).
+
+## State ownership
+
+Stores are Zustand slices of feature state (selectors, no business rules); pure modules hold the
+testable state math (`node:test`-covered where marked).
+
+| Store or module | Owns |
+|---|---|
+| `chatStore` | Active conversation, thread, `streamingMessageId`, error banner, `pendingConversationId`, history flags, `failedSends`; delegates reply transitions to `replyEvent.ts` |
+| `voiceStore` | Actual vs desired mic state, error, devices, `micLevel`, `monitorError` |
+| `settingsStore` | Settings DTO, draft, save queue |
+| `profilesStore` | Profiles snapshot, cached secret statuses, reload after mutations |
+| `uiStore` | Screen, theme (`lily.theme`), session-only statistics panel state and width |
+| `integrationStore` (planned) | Discord integration state |
+| `stores/replyEvent.ts` (tested) | Pure reply-event reducer used by `chatStore` |
+| `stores/chatVoiceCoordinator.ts` (tested) + `chatVoice.ts` | Pure voice-guard orchestration; `chatVoice.ts` is the single binding that reads `voiceStore` |
+| `stores/settingsSave.ts` (tested) | Pure save-queue helpers keyed by typed `SETTINGS_FIELD_MAP` (its keys derive `SETTINGS_FIELDS`) |
+| `features/settings/settingsDraft.ts` (tested) | Pure settings defaults, mapping, sync, validators |
+| `features/chat/statsResource.ts` (tested) | Pure latest-request-wins resource |
+
+Settings persist only through Go (`SettingsService`), never `localStorage`; browser storage keys
+are limited to `lily.theme`, `lily.journal.bounds` and `lily.micIntentSequence`; statistics panel
+state is session-only.
+
+## Wails event synchronization
+
+- Reply and voice subscriptions are app-level (`useReplyEvents`, `useVoiceEvents`, also
+  `voice.micLevel` → `voiceStore.applyMicLevel`); `Events.On` subscriptions unsubscribe in
+  `useEffect`.
+- `conversation.created` from `create_conversation`: `chatStore.handleConversationCreated` starts
+  selecting the new conversation before reloading the list (`selectConversation(id)`, then awaits
+  `loadConversations()` and the selection) so a `voice.state` event for it cannot retarget back
+  to the origin; `voice/app` switches its session target too and emits `voice.state`.
+- `chatStore.applyReplyEvent` ignores non-active conversations; switching clears
+  `streamingMessageId` and loads stored messages.
+- `voice.state` drives actual state and errors; a settled event with an error and
+  `micEnabled=false` clears the desired on state (capture auto-off). `voice.micLevel` is an
+  ephemeral normalized `[0,1]` sample, never spooled.
+- `voice.transcript` adds an optimistic user message (`applyVoiceTranscript`, `temp_voice_` id,
+  dedupe) and reconciles on the voice-turn terminal `reply.*` from `GetConversation` (voice
+  artifacts arrive there).
+
+## Reply event reducer
+
+`stores/replyEvent.ts` exports `applyReplyEventToMessages`, `applyReplyEventToMessage`,
+`settleRunningToolCalls`, `contextAfterTerminal`, `ensureAssistantMessage`, `emptyMessageFields`;
+`chatStore.applyReplyEvent` delegates message transitions to it.
+
+- `reply.reasoning` appends its `delta` to `message.reasoning`.
+- `reply.tool` upserts the call by `id` in `message.toolCalls`; a running call gains its final
+  status, result and duration from the next snapshot.
+- Terminal reply events locally settle any still-running calls to `failed`/`cancelled`
+  (`isError: true` on failed) in the store.
+- Terminal `stats` and `contextAfterTerminal` merge `Conversation.context` (occupancy from the
+  last assistant message with stats); the terminal payload `stats` is optional.
+  `ensureAssistantMessage` covers an event before the snapshot; `emptyMessageFields` keeps
+  normalized empty defaults. Event semantics:
+  [conversation-contracts.md](../architecture/conversation-contracts.md#chat-ui-contract);
+  rendering: [chat.md](../design/chat.md#reasoning-and-tool-calls).
+
+## Chat history and snapshot races
+
+- `sendMessage` resolves `false` (refused) before `messagesLoaded` or while the active
+  conversation is pending deletion or tombstoned; the composer restores the draft when the send
+  is refused. A locked conversation disables the composer and header Stop.
+- Flags: `messagesLoaded` distinguishes a loaded (possibly empty) conversation from an
+  unloaded/failed one; `historyError` renders an alert + Retry (`retryLoadMessages`);
+  `historyFetching` disables Retry and shows "Loading history…" while a fetch is in flight.
+- A single snapshot-fetch scheduler allows one authoritative fetch at a time (initial load or
+  reconcile) plus one coalesced pending refresh marker; switching conversation invalidates the
+  in-flight fetch and may start a new RPC while the invalidated one settles; reconcile waits
+  while sending, streaming or a voice turn is active.
+- Snapshots never overwrite live-touched messages (`liveMessagesVersion`,
+  `mergeSnapshotMessages`); an assistant stream that overlapped a load is marked so its terminal
+  event requests a reconcile (the live copy can lack earlier reasoning/tool artifacts).
+- Error banners carry source identity: a successful reconcile clears only the history-failure
+  banner it recovered from, never a newer unrelated error.
+
+## Tombstones and deletion
+
+- Deleting a conversation tombstones it: late events and actions are refused, and stale list
+  responses cannot resurrect it.
+- Delete invalidates the conversation's fetch and pending reconcile before `disableMic` on the
+  deleted active conversation, then clears the thread.
+- Deleting the active conversation turns the mic off before clearing the thread; deleting a
+  pending switch target invalidates that selection and re-guards the active conversation (or
+  turns the mic off when none is active).
+
+## Failed-send retention
+
+Failed sends are retained per conversation in `failedSends: Record<string, FailedSend>` with
+`{conversationId, text, error}`; visible copy and layout:
+[chat.md](../design/chat.md#sending-failures-and-retention).
+
+- A non-active, non-tombstoned rejection keeps the trimmed `text` and error without a banner; an
+  active rejection drops the optimistic message and sets the banner; a tombstoned conversation
+  is never retained.
+- Returning to a conversation with a retained failure restores its text into the draft only when
+  the draft is empty (a non-empty draft is never overwritten; the error still shows from the
+  retained record). A restored failure moves into `Composer` state and clears the store record
+  (`clearFailedSend`); dismiss or resubmit clears the record too (`sendMessage` deletes
+  `failedSends[activeConversationId]` at submit).
+- Deleted and tombstoned conversations never restore drafts or errors: delete success clears the
+  retention; a delete in flight keeps it so a failed delete can still restore; the inline error
+  stays hidden while locked (`selectActiveConversationLocked`).
+
+## Voice store guards
+
+Visible guard behaviour (target-row spinner, `aria-busy`, "Switching…") is in
+[voice.md](../design/voice.md#mic-onoff-semantics) and [chat.md](../design/chat.md#conversation-list).
+
+- `chatStore` does not import `voiceStore`. `chatVoiceCoordinator.ts` holds the pure guard
+  orchestration over a narrow snapshot (`busy`, `micActive`, `conversationId`,
+  `desiredConversationId`, `guardConversationTarget`, `disableMic`); `chatVoice.ts` is the single
+  binding that reads `voiceStore`.
+- `voiceStore` keeps actual `micEnabled`/`conversationId` (`GetVoiceStatus`/`voice.state`)
+  separate from logical `micDesired`/`desiredConversationId` (true while the user wants the mic
+  on, including while an open is pending). `MicButton` treats `micDesired || micEnabled` as on;
+  a pending disable keeps it disabled via `busy`. A `false` ack or error reconciles the desired
+  state to the actual reported state and surfaces the error.
+- Intent sequences come from `nextMicIntentSequence()`: a positive safe high-water persisted in
+  `localStorage` `lily.micIntentSequence`, floored by `Date.now() * 1000` so a renderer reload
+  still exceeds the backend's last accepted sequence.
+- `chatStore.selectConversation` calls `chatVoice.guardConversationTarget(id)` before switching:
+  when a guard promise is needed it sets `pendingConversationId`, awaits the guard and commits
+  only if this selection is still current and the guard resolved `true`. `guardConversationTarget`
+  returns `null` when the switch is already safe, or a promise that waits for/requests the
+  authoritative intent ack (Off when mic is desired off, enable/re-target when desired on).
+- Startup auto-selection of the first conversation passes `skipVoiceSync: true` (unless a voice
+  intent is in flight) so a status-only `micEnabled` does not retarget the mic. Deleting a
+  pending target invalidates that selection and re-guards the active conversation (or turns the
+  mic off when none is active); deleting the active conversation turns the mic off before
+  clearing the thread. `chatVoiceCoordinator.test.ts` covers guard skip, restore, stray-mic and
+  shutdown.
+
+## Settings draft and autosave
+
+Visible save states, footer priority and copy: [settings.md](../design/settings.md#auto-save-and-footer).
+
+- Settings edits are debounced 300 ms (`SETTINGS_SAVE_DEBOUNCE_MS` in `settingsStore.ts`; no Save
+  button); pending edits flush on leaving the settings screen and on `beforeunload`. Profile
+  create/update/delete and secret set/clear are immediate calls (no debounce).
+- Pure helpers `stores/settingsSave.ts` (`runSettingsOperations`, `planAfterFlush`,
+  `deriveSaveStatus`, `isRetryAvailable`) are keyed by typed `SETTINGS_FIELD_MAP` (its keys
+  derive `SETTINGS_FIELDS`). Saves are serialized batches (one at a time, latest value wins);
+  successful writes are never requeued; in-flight edits are protected.
+- Statuses: `idle`, `pending`, `saving`, `write-failed`, `refresh-failed`, `saved`. Dismissing the
+  error text never implies success: a failed write or post-write reload keeps its non-Saved
+  status and Retry availability.
+- Partial failure retries only the failed fields, with the next edit or by Retry. A failed
+  `getSettings()` re-read after successful writes shows the error and Retry repeats only the
+  refresh (no writes are resent). Invalid values are not sent.
+- Draft and sync: `settingsDraft.ts` (`syncSettingsDraft`, validators, `contextWindowFor`) and
+  `useSettingsDraft.ts` wire draft state for `SettingsScreen.tsx`. The form re-syncs from the
+  re-read `GetSettings()` after saves without overwriting edits made meanwhile.
+  `validateParamsDraft(draft, contextWindow)` adds `maxTokens <= floor(contextWindow/4)` using
+  `DEFAULT_MAX_TOKENS = 2048` when Max tokens is empty (blocks saving).
+- Tests: `settingsSave.test.ts` and `settingsDraft.test.ts`.
+
+## Profile store and forms
+
+- `profilesStore` keeps the snapshot (`profiles`, `engines`, `keyringAvailable`), caches secret
+  statuses and reloads after mutations. `EngineProfilesCard` stays mounted while another tab is
+  active (`forceMount`, `hidden`) so form edits and secret inputs survive tab switches.
+- `profileParams.ts` and `profileSecrets.ts` hold the form logic: derived key name read-only in
+  create and edit modes; a missing descriptor keeps existing params with an inline error and
+  Save/Create disabled; `buildProfileParams` emits explicit `true`/`false`; schema defaults
+  prefill a new profile; an absent stored numeric/integer value stays empty when editing and
+  empty fields are omitted from saved params (clearing `context_window` saves without the key —
+  "no trimming", [ADR-0014 LLM context budget](../decisions/0014-llm-context-budget.md)); `step`
+  only sets the number input attribute (no client step validation). Visible states:
+  [settings.md](../design/settings.md#engine-profiles-tab).
+
+## Statistics resource
+
+- `features/chat/statsResource.ts` + `useStatsResource.ts`: a pure latest-request-wins resource
+  with its own sequence, stale-response and stale-failure ignore, and `invalidate`. `StatsPanel`
+  runs two independent instances (`getDialogueUsage` summary, `getDialogueMessages` Messages
+  block), so one failure or stale response never crosses resources; `statsResource.test.ts`
+  covers stale-ignore, invalidate and independent instances.
+- `uiStore` holds the session-only `statsPanelOpen`, `statsPanelSelection` and `statsPanelWidth`;
+  `chatStore` merges `Conversation.context` for the composer context indicator (design:
+  [statistics.md](../design/statistics.md#data-lifecycle)).
+- Pure `statsFormat.ts`, `statsSeries.ts` and `statsTheme.ts` have no React or store access:
+  formatting rounds for display only, storage stays integer micro-USD and milliseconds, and
+  unknown values render as `—` or stay hidden, never `0`.
+
+## Journal stream controller
+
+`features/journal/journalStream.ts` exports `JournalStream` and the React binding
+`useJournalStream(source)` (`{state, setPaused, retryLoad, retryLive}`). Module constants carry
+the limits shown in
+[journal.md](../design/journal.md#polling-live-updates-follow-and-pause)
+(`JOURNAL_TAIL_MAX_LINES`, `JOURNAL_TAIL_MAX_BYTES`, `JOURNAL_BACKFILL_CHUNK_BYTES`,
+`JOURNAL_LIVE_CHUNK_BYTES`, `JOURNAL_POLL_INTERVAL_MS`, `JOURNAL_SNAPSHOT_POLL_INTERVAL_MS`,
+`JOURNAL_POLL_MAX_BACKOFF_MS`, `JOURNAL_PAUSE_MAX_LINES`, `JOURNAL_PAUSE_MAX_BYTES`,
+`JOURNAL_PARSE_SLICE_LINES`).
+
+- The controller loads the tail, backfills older chunks from offset 0, parses in slices with idle
+  yields and runs a single-flight poll, suspended while the window is hidden and resumed
+  immediately; error backoff is `min(4000, max(1500, delay*2))`, reset on success; a missing
+  current file yields `noFile` with continued polling.
+- Rotation on `batch.rotated`, a changed generation or `liveOffset > fileSizeBytes` pushes a
+  rotation item, sets `rotating` for 700 ms and resets offset and generation. Pause buffers raw
+  lines up to 5000 lines / 512 KiB; overflow drops the buffer; resume reloads the tail on
+  overflow or `pausedRotation`, else appends the buffered lines. The previous-log snapshot polls
+  every 1500 ms with `maxBytes: 1` and a replacement note.
+- `useJournalWindowBounds` persists geometry to `lily.journal.bounds` debounced 300 ms;
+  `useVirtualWindow(rowCount, element)` uses `scrollTop`/`clientHeight` plus `ResizeObserver`.
+
+## Lifecycle and failure handling
+
+- Subscriptions are removed on unmount; reply events for non-active conversations are ignored;
+  terminal voice turns reconcile from `GetConversation`; bound-method errors are surfaced without
+  unhandled promise rejections.
+- `CodeBlock` copy attempts use a counter so superseded completions are ignored, and a mounted
+  guard skips state updates after unmount ([chat.md](../design/chat.md#markdown-replies)).
+- `mockBackend.setMicIntent` validates a positive safe-integer sequence, returns `false` at or
+  below the high-water mark or when superseded, treats an empty conversation ID as Off, rejects an
+  unknown conversation and updates the mock voice state and events
+  ([frontend.md](frontend.md#backend-selection-and-mock-parity)).
+
+## Verification and pending gates
+
+- Covered by `node:test`: `stores/settingsSave.ts`, `features/settings/settingsDraft.ts`,
+  `features/chat/statsResource.ts`, `stores/replyEvent.ts`, `stores/chatVoiceCoordinator.ts`.
+- Pending: no DOM/React runner or Vitest yet; component-level state behaviour (history scheduler,
+  failed-send retention, voice guards in components, profiles store, Journal controller) is
+  verified by review and manual checks — policy in [testing.md](testing.md).
+
+## References
+
+- [frontend.md](frontend.md) — architecture, boundaries, bindings, Wails contract, mock parity
+- [settings-contracts.md](../architecture/settings-contracts.md);
+  [conversation-contracts.md](../architecture/conversation-contracts.md);
+  [voice-contracts.md](../architecture/voice-contracts.md);
+  [statistics.md](../architecture/statistics.md); [journal.md](../architecture/journal.md)
+- [ui-ux.md](../design/ui-ux.md), [chat.md](../design/chat.md), [settings.md](../design/settings.md),
+  [voice.md](../design/voice.md), [statistics.md](../design/statistics.md),
+  [journal.md](../design/journal.md)
+- [ADR-0014 LLM context budget](../decisions/0014-llm-context-budget.md),
+  [ADR-0016 dialogue statistics](../decisions/0016-dialogue-statistics.md),
+  [ADR-0017 journal window and JSONL log](../decisions/0017-journal-window-and-jsonl-log.md),
+  [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
+  [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md)

@@ -1,0 +1,298 @@
+# Conversation contracts
+
+Status: Current
+Scope: conversation context public contracts: LLM port, dialogue bridge, `conversation/app` reply
+API and stream semantics, assistant reasoning/tool-call artifacts and chat UI mapping.
+
+## LLM port
+
+`conversation/ports` declares `ChatModel`, `ChatStream`, `ChatModelFactory`; signatures live in
+code.
+
+- `ChatMessage`: `ToolCallID` for `RoleTool` results, never-serialized `Name`, `ToolCalls` on an
+  assistant tool-call message, assistant-only `ReasoningContent` replayed as `reasoning_content`
+  on history replay. `ChatRequest.Messages` excludes system and includes transient tool messages;
+  empty `Tools` = no tools offered; `TokenUsage` subsets are 0 = not reported;
+  `ChatChunk.ReasoningDelta` carries a provider reasoning fragment; deltas may be empty;
+  `FinishReason` only in the final chunk.
+- `Recv()` yields chunks as they arrive (`io.EOF` after normal completion, the error after
+  error/cancellation); `Close()` releases. `Stream(ctx, req)` may emit one full-text chunk for
+  non-streaming providers; `Close()` releases engine resources; one engine is built per turn and
+  owned and closed by the calling turn after its last stream.
+- Adapter wire obligations (tool definitions in `tools`, streamed `delta.tool_calls`, `RoleTool`
+  serialization, `reasoning_content` send/parse precedence, unsupported tools →
+  `ErrUnsupportedCapability`/`ErrInvalidRequest`): [providers.md](providers.md),
+  [engines.md](engines.md), [ADR-0006 app tools](../decisions/0006-app-tools.md).
+- Extensions `ContextWindowReporter.ContextWindowTokens() int` (0 = unknown; missing/`<= 0` = no
+  trimming, else history trims to the window,
+  [ADR-0014 LLM context budget](../decisions/0014-llm-context-budget.md)) and
+  `ModelReporter.ModelName() string` (`adapters/llm/openai.OpenAI`; absent = empty snapshot).
+- `UsageEntry` (kind `llm`/`tool`, tool, outcome, duration, TTFT 0 = not measured, tokens,
+  `TokensKnown`) via `UsageRecorder.RecordUsage(ctx, conversationID, messageID, entries)` (nil
+  no-op; `WithUsageRecorder`); no profile id — the adapter resolves the active LLM profile at
+  record time ([ADR-0016 dialogue statistics](../decisions/0016-dialogue-statistics.md)).
+- Sentinels (`errors.Is`): `ErrProviderUnavailable`, `ErrProviderUnauthorized`, `ErrRateLimited`,
+  `ErrContextLengthExceeded`, `ErrInvalidRequest`, `ErrUnsupportedCapability`; adapters map
+  provider statuses/errors ([ports.md](ports.md#shared-error-semantics)).
+
+## Profile and repository ports
+
+`ConversationRepository` (`Get`, `Save`, `Delete`, `List`; sentinel `ErrNotFound`; `List` sorted by
+`UpdatedAt`) is `adapters/persistence/sqlite` ([persistence.md](persistence.md)); no alternatives
+planned; the service saves after every aggregate change. `ProfileProvider` and `ReplyPreferences`
+are declared here and implemented over `settings/app`
+([settings-contracts.md](settings-contracts.md#preferences-consumed-by-other-contexts));
+nil/missing `ReplyPreferences` defaults to `true`.
+
+## Dialogue port
+
+Narrow consumer-owned port from `voice/app` to the conversation context: `voice/app` depends on it
+only, `internal/voice/**` imports no `internal/conversation/**` packages, and
+`internal/bootstrap/dialogue.go` wraps `*conversation/app.Service` as the only adapter.
+
+`DialogueEventKind` (wire string): `DialogueStarted` (`started`), `DialogueDelta` (`delta`),
+`DialogueDone` (`done`), `DialogueFailed` (`failed`), `DialogueCancelled` (`cancelled`),
+`DialogueConversationCreated` (`conversation_created`). `DialogueEvent` carries `Kind`,
+`MessageID`, `UserMessageIDs` (`started`), `Delta`, `Text` (`done`), `Err` (`failed`),
+`ConversationID`, `Title`. `Recv()` returns `io.EOF` after the terminal event; `Close()` requests
+cancellation. `SendMessages(ctx, conversationID, texts, directive)`; `Messages(ctx,
+conversationID, limit)` returns the last `limit` messages chronologically (`limit <= 0` checks
+existence only).
+
+- Invalid/unknown conversation ID → `ErrDialogueNotFound` (`voice/ports` sentinel, `errors.Is`; the
+  adapter wraps `ErrNotFound` and parse errors). `Messages(ctx, id, 0)` checks existence for
+  microphone enable; the arbiter asks for 12.
+- `SendMessages` calls `SendUserMessages`: `texts` become separate user messages in order, then
+  one streaming reply with the optional transient `Directive`. `RecordAssistantMessage` was
+  removed: a retort is an ordinary reply
+  ([ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md)).
+- `UserMessageIDs` on `DialogueStarted` aligns the batch's user message ids with the sent texts
+  (`ReplyEvent.UserMessageIDs`) so `voice/app` binds deferred STT usage
+  ([ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md)).
+- `Close()` follows the non-blocking `ReplyStream.Close()` behavior below. The bridge skips
+  `ReplyReasoning`/`ReplyToolCall`: those updates stay out of the voice bridge and its event spool;
+  voice turns read stored artifacts.
+
+## Public conversation API
+
+Consumers (the voice dialogue adapter, UI, future integrations) call `conversation/app`; domain
+and repositories are not exposed outward.
+
+`ReplyEventKind` (wire string): `ReplyStarted` (`started`), `ReplyDelta` (`delta`),
+`ReplyReasoning` (`reasoning`), `ReplyToolCall` (`tool_call`), `ReplyDone` (`done`), `ReplyFailed`
+(`failed`), `ReplyCancelled` (`cancelled`), `ReplyConversationCreated` (`conversation_created`).
+`ReplyEvent` carries `Kind`, `MessageID`, `ConversationID`; `ReplyStarted` adds `UserMessageIDs`
+(aligned with sent texts), `ReplyReasoning` `Reasoning`, `ReplyToolCall` `ToolCall` (running
+snapshot, then final), `ReplyDone` `Text`, `ReplyFailed` `Err`, `ReplyConversationCreated`
+`Title`; terminal events carry `Stats` (nil when none). `Recv()` returns `io.EOF` after the
+terminal event; `Close()` requests cancellation without waiting for settlement.
+
+`SendMessageCommand{ConversationID, Text, Directive}` and `SendUserMessagesCommand` (`Texts
+[]string`); `Directive` is transient, never persisted. `NewService(store, chat, profiles, opts
+...Option)` takes the repository, `ChatModelFactory`, `ProfileProvider`; options include
+`WithLogger`, `WithTools`, `WithClock`, `WithUsageRecorder` (nil = no ledger writes),
+`WithReplyPreferences` (nil preserves stored reasoning). Methods: `CreateConversation`,
+`SendMessage`, `SendUserMessages`, `RecordAssistantMessage`, `GetConversation`,
+`ListConversations`, `DeleteConversation`, `CancelGeneration`, `Shutdown`,
+`RecoverInterruptedGenerations`.
+
+App tools: the registry is built once in `NewService` from `create_conversation` plus an optional
+`WithTools` overlay (custom tools can shadow built-ins); definitions go to the model each turn;
+execution is bounded to max 4 tool rounds per user message. `AppTool` has `Definition()` and
+`Execute(ctx, call) (ToolResult, error)`; `ToolResult{Content, IsError, Events}` (`Events
+[]ReplyEvent`, emitted on the active reply stream on tool success); `ToolRegistry` has
+`Definitions()` and `Lookup(name)`.
+
+## SendMessages use case
+
+`SendMessage` and `SendUserMessages` validate the active profile and build the chat model
+**before** writing (missing/empty `ModelProfile` or build failure returns an error, no
+persistence). `SendUserMessages` validates every text in `Texts` (empty batch or blank text →
+`ErrEmptyMessage`, no mutation), appends each text as a separate `AppendUserMessage` in order,
+begins the assistant reply placeholder (`pending` → `streaming`) and saves the aggregate **once**
+in one transaction, then returns a `ReplyStream`; `SendMessage` is the single-text form.
+
+While the stream is read, `ChatChunk.TextDelta` becomes `ReplyDelta` and non-empty
+`ChatChunk.ReasoningDelta` becomes `ReplyReasoning`. `AppendAssistantReasoning` emits immediately
+only the fragment accepted after clipping (provider replay keeps the full stream); reasoning saves
+with the next text delta or the terminal save. Model and tool steps are measured (duration, TTFT,
+usage, finish reason, failed). At the terminal transition the service builds one
+`domain.ReplyStats` (model from `ModelReporter`, LLM profile id, captured context window, ordered
+steps; `nil` when the budget fails before any model call or on restart recovery), persists it with
+the reply's `[]ports.UsageEntry` to `message_stats` in the same transaction, then calls
+`RecordUsage` detached with a 2 s context (best-effort: error logs `usage: record reply`).
+Terminal events carry the same `Stats` pointer. `RecordAssistantMessage` (no `ChatModel`
+generation or user message) validates non-empty text, respects the "≤1 active generation"
+invariant (`ErrGenerationInProgress`) and records a completed assistant message; `voice/app` no
+longer uses it — a retort is an ordinary generated reply.
+
+## Stream emission and terminal claim
+
+- While the stream is open and its context is not cancelled, `emit` blocks when the queue (buffer
+  8) is full (backpressure) and preserves event order.
+- Queued events are never evicted. After `Close()` or context cancellation `emit` never blocks;
+  ordinary events append only while the queue is below the buffer, and once one ordinary event is
+  dropped later ordinary events are rejected (drop latch), so a reader that saw a delta prefix
+  never sees a gap before the terminal event. Critical events (final tool-call snapshots and
+  terminal events) always append FIFO, even above the buffer.
+- `Close()` records the cancellation request before cancelling the context and releasing blocked
+  senders; `Recv()` drains the queue and returns `io.EOF`.
+- One synchronized terminal claim (`terminalClaim`) arbitrates completion, failure and
+  cancellation: the winner writes the single terminal persisted state and emits the single
+  terminal event; a loser does nothing; a post-decision cancel is a no-op. Draining no longer
+  releases the per-conversation lock; `voice/app` still drains to the terminal event/EOF to
+  observe settlement before the next `SendMessages`.
+
+## Reply lifecycle and tool loop
+
+On `FinishToolCalls` the tool loop accumulates `ChatChunk.ToolCalls` by index, executes through
+the registry (unknown tool / invalid arguments / tool error → error tool result returned to the
+model), appends the transient assistant tool-call message and tool-result messages, and calls
+`ChatModel.Stream` again (max 4 rounds; exceeding → `ReplyFailed`).
+
+- Tool-call record IDs are unique across the reply (`normalizeRoundToolCalls`): provider IDs of the
+  round are reserved before synthesis; a missing provider ID is synthesized as `tc_<position>`
+  (1-based, skipping used IDs) on the wire and as the record ID; a colliding provider ID stays on
+  the wire while the record is deduplicated (`<id>_2`, …).
+- Per call: `StartToolCall` saves `running` (save failure finalizes the reply as cancelled when the
+  context is cancelled, else failed) and emits the running snapshot; execution; side-effect events
+  (e.g. `conversation.created`); `FinishToolCall` saves `completed` or `failed` (execution failure
+  / error tool result) with result, `IsError`, duration and emits the final snapshot; a mutation
+  failure moves the reply to `ReplyFailed`.
+- `pendingFinals` tracks tool-call indices whose final snapshot is not emitted (at most one in
+  flight). On a failed/cancelled reply, final snapshots for still-`running` calls are emitted as
+  critical `ReplyToolCall` events before `ReplyFailed`/`ReplyCancelled`; locally finalized
+  snapshots are used when save + reconcile fail. Successful `ToolResult.Events` are emitted on the
+  active stream; terminal kinds are filtered and warned.
+
+Text streamed in a tool-call round stays visible in the same assistant message: deltas become
+`ReplyDelta` and are saved; the round's text and reasoning also travel in the transient assistant
+tool-call message's `Content`/`ReasoningContent` alongside `ToolCalls` (round reasoning always
+goes back); the message completes once with all streamed text (`ReplyDone` carries it). Only that
+message and follow-up tool-result messages are transient (not persisted; recorded artifacts are).
+A stream with tool-call fragments but no `FinishToolCalls`, or `FinishToolCalls` with no calls,
+moves the reply to `ReplyFailed` instead of silently dropping the calls.
+
+`create_conversation` creates a dialogue via the normal path and returns `ReplyConversationCreated`
+in `ToolResult.Events` (emitted on the active stream when it executes; UI event
+`conversation.created {conversationId, title}`), which the `voice/app` dialogue adapter consumes to
+switch `conversationId`. `Directive` is appended to the base system prompt for that turn only and
+never stored. `CancelGeneration` cancels the active generation (terminal event still delivered);
+the UI driver chooses how to deliver `ReplyEvent`. `Shutdown` stops new operations, cancels active
+generations and waits for in-flight work. `RecoverInterruptedGenerations` runs once after
+migrations: `pending`/`streaming` assistant messages become `failed` with reason
+`"interrupted by restart"`; list failure is fatal, individual/corrupt conversation errors are
+logged and skipped.
+
+## Terminal settlement
+
+Terminal settlement is persisted under `context.WithoutCancel(stream.ctx)`. If that `Save` fails,
+the service logs a warning and makes **one** detached retry against a fresh persisted aggregate
+(`store.Get` → same terminal transition → `Save`) while holding the per-conversation lock — one
+attempt, not a time-bounded wait. A failed completion retries as a failure (`FailAssistantReply`,
+`stats = nil`) and emits `ReplyFailed` with the save error; on retry success the reply is persisted
+`failed` and usable again without restart. Failed/cancelled replies retry the same way;
+`ReplyCancelled` is emitted only when the cancel is persisted, else `ReplyFailed`; in-memory
+terminal errors take the same path. Usage entries are recorded once per terminal path regardless
+of persistence outcome. If the retry also fails, the terminal event is still emitted with a
+warning; the reply stays `pending`/`streaming` until startup recovery marks it `failed`
+(`"interrupted by restart"`). Save-failure tests: `internal/conversation/app/service_test.go`.
+
+## Assistant artifacts and reasoning replay
+
+Domain states and restore validation are in [domain-model.md](domain-model.md). Artifacts are
+assistant-only (`reasoning`, ordered `[]ToolCallRecord`), immutable once terminal, no domain
+events. Storage caps in bytes, clipped at a rune boundary: `MaxReasoningBytes = 128 KiB`
+(`128<<10`), `MaxToolArgumentBytes = 16 KiB`, `MaxToolResultBytes = 16 KiB`; clipping latches
+(later reasoning deltas ignored, no error) and `Truncated` is sticky. Only the accepted reasoning
+fragment is emitted live; provider replay keeps the full stream. Details —
+[ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md).
+
+`buildHistory(conv, preserveThinking)` includes user and completed assistant messages only; with
+`preserveThinking` true, stored reasoning is attached as `ChatMessage.ReasoningContent`, else
+omitted (text stays). `Service.preserveThinking` reads the preference once per reply through
+`ReplyPreferences` with a 2 s bounded context (next-reply effect; nil provider or read error warns
+and falls back to `true`). The reply's own tool loop always sends the round's reasoning with its
+tool-call message. The chat-history budget counts `Content`, `ReasoningContent` and tool call
+names/arguments (plus 4-token overhead), so replayed reasoning counts against the window
+([ADR-0014 LLM context budget](../decisions/0014-llm-context-budget.md); algorithm —
+[Chat-history context budget](#chat-history-context-budget)).
+
+The active `ModelProfile` comes through `ProfileProvider`; the composition root's
+`ChatModelFactory` resolves it from the catalog (`settings/app.GetProfile`) on every `Build` before
+building the engine and opening `Stream`. `ReplyStream` owns the instance: on a terminal event,
+error or `Close` it closes `ChatStream` and calls `ChatModel.Close()`. A profile edit applies to
+the next turn; the old engine closes when its last stream finishes or is cancelled. Same per-build
+rule for `TranscriberFactory`/`SynthesizerFactory` (`ProfileID` from `ActiveAudioProfiles`) and
+`DecisionModelFactory`.
+
+## Chat-history context budget
+
+A `ChatModel` that does not implement `ContextWindowReporter` or reports `<= 0` is not trimmed and
+sends history unchanged. With `window > 0`, `conversation/app` plans every request before the
+tool-round loop ([ADR-0014 LLM context budget](../decisions/0014-llm-context-budget.md)):
+
+- Token estimate without a tokenizer: `ceil(runes / 2)` (empty text = 0); constants
+  `requestOverheadTokens = 128`, `messageOverheadTokens = 4`. Output reserve:
+  `min(params.MaxTokens, max(1, window / 4))`; the effective request `max_tokens` is clamped to
+  that reserve.
+- Estimated against the window: the full system prompt (including the transient retort directive
+  when set), tool definitions (name, description, JSON-schema parameters), the current input and
+  the candidate history; each message costs its content and reasoning estimates plus 4 tokens plus
+  its tool-call name/arguments estimates.
+- `available = window − outputReserve − 128 − estimate(system prompt, retort directive, tools)`.
+  `available <= 0` drops tools (warning `conversation: dropping tools to fit context window`) and
+  re-checks; still `<= 0` fails with `ErrContextBudgetExhausted` before any model call (the reply
+  is finalized failed).
+- History units are consecutive user messages plus the assistant messages that follow, with
+  leading assistant-only messages as their own oldest unit. Whole units are taken newest → oldest
+  while they fit; the first older unit that does not fit stops selection (no skipping). The
+  newest unit must fit alone or the request fails with `ErrContextBudgetExhausted`. The current
+  turn's transient tool-call/tool-result tail is never trimmed, and each tool round re-checks
+  `history + transient <= available` (`ErrContextBudgetExhausted` on overflow).
+- Trimming only selects what the request sends; stored history is never modified, and a provider
+  that counts differently still maps to `ErrContextLengthExceeded`.
+
+## Chat UI contract
+
+`internal/ui.ChatService` maps reply stats into the `MessageStats` DTO (on `Message` in
+`GetConversation` and terminal reply payloads; DTO shapes — [statistics.md](statistics.md#per-message-report-and-ui-dtos))
+and maps `ReplyReasoning`/`ReplyToolCall` to Wails events `reply.reasoning`
+(`ReplyReasoningPayload{conversationId, messageId, delta}`) and `reply.tool`
+(`ReplyToolCallPayload{conversationId, messageId, call MessageToolCall}`; nil `ToolCall` skipped).
+`GetConversation` carries `Message.Reasoning` (`json:"reasoning,omitempty"`) and
+`Message.ToolCalls` (`json:"toolCalls"`, always non-nil); `MessageToolCall{ID, Name, Arguments
+(raw JSON text), Result (omitempty), Status, IsError (omitempty), DurationMs, Truncated
+(omitempty)}`; terminal payloads unchanged. `WithMessageCosts` reads ledger costs per conversation
+into `costMicros` + `costBreakdown` (failure warns, cost unset). `Conversation.context
+*ContextOccupancy{usedTokens, windowTokens}` comes from the last assistant message with stats.
+
+## Compatibility and invariants
+
+- `preserveThinking` (default `true`) controls reasoning replay; history never replays reasoning
+  for non-assistant roles. `ChatMessage.Name` is never serialized; `RoleTool` messages serialize
+  only `role`, `tool_call_id`, `content`.
+- `reasoning_details` and signed thinking blocks are not preserved; transient provider tool
+  messages are never persisted while recorded artifacts are. Legacy replies may have nil stats and
+  empty reasoning / nil tool calls; `Stats()`, `Reasoning()`, `ToolCalls()` return copies.
+- A terminal claim emits exactly one terminal event; cancellation never skips settlement.
+
+## Verification and pending gates
+
+- Adapter contract tests on `httptest` servers cover port obligations
+  ([testing.md](../standards/testing.md)); the real-provider suite is manual only
+  ([ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md)).
+- `internal/conversation/app` service tests cover stream emission, terminal claim, artifacts and
+  settle-retry ([ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md)); no
+  pending contract gates; rendering is owned by [design/chat.md](../design/chat.md).
+
+## References
+
+- [ADR-0006 app tools](../decisions/0006-app-tools.md),
+  [ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md),
+  [ADR-0014 LLM context budget](../decisions/0014-llm-context-budget.md),
+  [ADR-0016 dialogue statistics](../decisions/0016-dialogue-statistics.md),
+  [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
+  [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md);
+  [settings-contracts.md](settings-contracts.md), [statistics.md](statistics.md),
+  [persistence.md](persistence.md), [ports.md](ports.md)

@@ -1,216 +1,400 @@
-# Voice Pipeline
+# Voice pipeline
 
-Status: implemented (MVP voice pipeline); up to date (agreed 2026-12-23; updated 2026-12-24 for streaming TTS, decision context budget, two-state booleans, removed legacy interruption fields, graceful shutdown, audit-fix notes, acoustic echo cancellation, provider timeout defaults, allocation-controlled audio hot paths, the voice/app internal split, user-facing noise suppression toggle/dB level, rotating file logging and voice diagnostics, audio device selection and the microphone level monitor; updated 2026-12-25: JSON Lines log file at the shared live recording level, Journal window; updated 2026-12-26: user-configurable TTS phrase length limit and the single-limit `SentenceSplitter` rule, [ADR-0018](../decisions/0018-tts-phrase-limit.md), and the [ADR-0019](../decisions/0019-echo-dominance-gate.md) echo-dominance gate as Shadow-only developer instrumentation (off by default, no muting, `EchoGateEnforce` rejected; P3/P6 owner-hardware measurement pending))
-Date: 2026-12-26
+Status: Current
+Scope: the voice lifecycle from capture to playback — capture, resampling and framing, Silero VAD,
+segmentation, STT and dialogue, phrase splitting, TTS and playback, cancellation, backpressure,
+failure recovery, the audio-spool note and voice diagnostics. Interfaces, buffer ownership, the
+service API and the event spool are in [voice-contracts.md](voice-contracts.md); echo cancellation
+and its gate are in [echo-cancellation.md](echo-cancellation.md); interruption arbitration is in
+[barge-in.md](barge-in.md); logging pipeline and privacy are in [journal.md](journal.md); UX is in
+[design/voice.md](../design/voice.md).
 
-MVP cycle: microphone capture → acoustic echo cancellation (when the cgo build registers an `EchoCancellerFactory`; 48 kHz mono capture, reference tap from playback, [ADR-0013](../decisions/0013-echo-cancellation.md)) → resampling to 16 kHz mono → Silero VAD (ONNX) → speech segment → STT → LLM (via the `voice/ports.Dialogue` port, adapted to `conversation/app` in bootstrap) → TTS (one-shot `Synthesize` or streaming `SynthesizeStream` when the adapter implements `StreamingSynthesizer`; `omnivoice` streams PCM by default, [ADR-0011](../decisions/0011-streaming-tts.md)) → playback (negotiated format via `PlaybackStream.Info()`; streamed chunks converted incrementally by `audio.PlaybackConverter`). Barge-in is in scope and hands-free: while the microphone is on and the `bargeIn` setting is enabled, capture/VAD stay active during `speaking` and AEC removes Lily's own voice from the microphone; without `bargeIn` (default `false` until the manual hardware smoke gate) frames during `speaking` are dropped — the half-duplex fallback. A user phrase during `speaking` is either an immediate interruption or goes through the optional decision-model arbiter (`yield`/`continue`/`retort`; state trimmed to the model's context window, [ADR-0012](../decisions/0012-decision-context-budget.md); [ADR-0007](../decisions/0007-barge-in-arbiter.md), [ADR-0010](../decisions/0010-decision-model-arbiter.md)). Wake-word remains a future feature. Ports — in [ports.md](ports.md), states — in [domain-model.md](domain-model.md), playback/spool decisions — [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md).
+## Lifecycle overview
 
-Voice UX (MVP): Mic on/off/switch (sequenced `VoiceService.SetMicIntent(sequence, conversationID)`, empty ID = Off → `voice/app.Service` → `VoiceSession.EnableMic`/`DisableMic`; app-level `EnableMic`/`DisableMic` remain as wrappers); mic off only stops capture/transcription/sending speech to chat — it does not cancel Lily's current reply, TTS or playback and does not end the voice session. Playback volume control (`playbackVolume` setting → `VoiceService.SetVolume` → `PlaybackStream.SetVolume`), microphone/speaker selection (`audioInputDevice`/`audioOutputDevice` for capture/playback `DeviceID`) with a microphone level meter (`StartMicMonitor`/`StopMicMonitor` → `voice.micLevel`, ephemeral), hands-free barge-in toggle (`bargeIn` setting, default off; linear AEC is always on with the mic), noise suppression toggle + level slider (`noiseSuppression` bool default `true`, `noiseSuppressionDb` integer 0..40 dB default 15; live-applied to the AEC preprocessor, toggle off leaves linear AEC active), speech phrase length limit (`ttsPhraseLimitRunes` integer 20..1000 runes, default 120, UI slider step 10; read per reply, [ADR-0018](../decisions/0018-tts-phrase-limit.md)), free-text TTS voice (`ttsVoice`), and session state indicator from Go. Reference — OpenAI app voice mode (one microphone button, honest state indicator, volume settings). UI details — [frontend.md](../standards/frontend.md), contract — [ports.md](ports.md) ("Voice service API"). One `voice/app.Service` instance owns exactly one voice session by design; future integrations (for example Discord per voice channel) create one Service instance per channel/session rather than sharing a session.
+Capture → AEC (cgo builds register `EchoCancellerFactory`; 48 kHz mono capture, reference tap from
+playback, [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md)) → 16 kHz resample → Silero VAD
+(ONNX) → segment → STT → LLM via `voice/ports.Dialogue` (adapted to `conversation/app` in
+bootstrap) → TTS (one-shot `Synthesize`, or `SynthesizeStream` with `StreamingSynthesizer`;
+`omnivoice` streams PCM by default,
+[ADR-0011 streaming TTS](../decisions/0011-streaming-tts.md)) → playback (format from
+`PlaybackStream.Info()`; streamed chunks via `audio.PlaybackConverter`).
 
-## Schematic
+With the mic on and `bargeIn` enabled, capture/VAD stay active during `speaking` and AEC removes
+Lily's voice; `bargeIn=false` (default until the manual hardware smoke gate) drops `speaking`
+frames (half-duplex). A phrase during `speaking` interrupts immediately or passes the optional
+decision-model arbiter (`yield`/`continue`/`retort`; [ADR-0007 barge-in arbiter](../decisions/0007-barge-in-arbiter.md),
+[ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md),
+[ADR-0012 decision context budget](../decisions/0012-decision-context-budget.md)) — [barge-in.md](barge-in.md). Wake-word
+is future. Ports: [voice-contracts.md](voice-contracts.md), [ports.md](ports.md).
 
-```
-AudioInput.OpenCapture (CaptureRequest{48000,1, DeviceID: audioInputDevice} with AEC active;
-                         zero rates/channels + DeviceID without it → adapter default 16 kHz mono;
-                         shared mode; open error propagates, no fallback to another mic)
-        │  AudioFrame (float32, negotiated format reported by CaptureStream.Info())
-        ▼
- internal/audio: downmix→mono
-   ├─ without AEC: resample→16 kHz, slicing into 512-sample frames (32 ms)
-   └─ with AEC (capture-reader goroutine):
-        resample→48 kHz → 480-sample frames (10 ms)
-        ReferenceReader.ReadWithStatus(480) → ReferenceReadStatus ← ReferenceRing ← playback tap PushRender (malgo callback)
-        EchoCanceller.Process(mic, ref) [SpeexDSP MDF + preprocessor, NCC alignment;
-            preprocessor suppression preference polled ~100 ms, applied live]
-        (ADR-0019 echo gate: Shadow-only developer instrumentation, off by default;
-            evaluates evidence and logs counters, never mutates frames)
-        → resample→16 kHz → 512-sample frames (32 ms)
-        │  frame [512]float32
-        ▼ (mic monitor: downmixed mono frame level stored before AEC in captureLevelBits)
- VAD adapter (Silero ONNX, per-session from VoiceActivityDetectorFactory): ProcessFrame → speechProb
-        │
-        ▼
- Segmenter (rules, internal/voice/app): pre-roll 30 ms, exit frame included in full, max duration
-        │  SpeechSegment (16 kHz mono)
-        ▼
- Single event-loop goroutine owns the session state; helper goroutines post results back
-   ├─ Transcriber.Transcribe ──► Transcript      (StartedAt = processed-frame time since mic enable)
-   ├─ voice/ports.Dialogue.SendMessages(conversationID, texts, Directive?) ──► DialogueStream (deltas; tool events; adapter in bootstrap → conversation/app.SendUserMessages)
-   ├─ SentenceSplitter (internal/voice/app) ──► phrases
-   ├─ Synthesizer.Synthesize or StreamingSynthesizer.SynthesizeStream ──► AudioClip / AudioChunk stream
-   │    (openai: one-shot /v1/audio/speech; omnivoice: POST /v1/audio/speech, streaming pcm default, wav one-shot)
-   └─ AudioOutput.OpenPlayback(PlaybackRequest{DeviceID: audioOutputDevice}) (Write / SetVolume / Drain;
-        PlaybackConverter for streaming chunks; explicit device failing with ErrInvalidDevice/ErrDeviceUnavailable
-        retries once with DeviceID "" + warning)
-        │
-        ▼
- Presentation events (voice.state / voice.transcript / conversation.created / voice.interruption) and
- reply.delta/done/failed/cancelled for voice turns → internal/ui → Wails events
-
- Microphone level monitor (monitor.go, StartMicMonitor(deviceID)/StopMicMonitor):
-   mic on  → tap: ticker emits smoothed level from captureLevelBits (pre-AEC downmixed frame) ~10 Hz
-   mic off → own 16 kHz mono capture stream on deviceID (no AEC); EnableMic/DisableMic hand the
-             monitor over between tap and own stream
-   → optional MicLevelSink (ui.VoiceEventSink) → Wails `voice.micLevel {level, error?}` (never spooled)
-
- Barge-in path (mic enabled + bargeIn setting):
-   speaking ── VAD speech ──► capturing (Interrupted) → transcribing → [arbitrating] → yield|continue|retort
-   arbiter (optional, arbiterProfileId in settings.json → decision profile): decision-model choice call
-   (timeout 1200 ms, outer cap 3 s); error/timeout/low confidence/refusal → yield; outcomes send user
-   phrases as one batch (yield/retort) or queue them and flush at natural reply end (continue)
+```text
+OpenCapture (AEC: {48000, 1, DeviceID}; bypass: zero rates + DeviceID → 16 kHz mono; shared mode)
+  → downmix→mono → [bypass: 16 kHz → 512-sample frames | AEC: 48 kHz → 480-sample frames →
+    ReferenceReader → EchoCanceller.Process → 16 kHz → 512-sample frames]
+  → VAD (Silero ONNX, per-session) → Segmenter → SpeechSegment (mic monitor reads pre-AEC level)
+  → single event loop → Transcriber → Dialogue.SendMessages → SentenceSplitter → Synthesize /
+    SynthesizeStream → AudioOutput.OpenPlayback (Write / SetVolume / Drain)
+  → presentation events → internal/ui → Wails (voice.state, voice.transcript,
+    conversation.created, voice.interruption, reply.delta/done/failed/cancelled)
+Barge-in: speaking → VAD → capturing → transcribing → [arbitrating] → yield|continue|retort
 ```
 
 ## Silero VAD via ONNX Runtime
 
-The source of the model contract is `OnnxWrapper` in the Silero VAD repository: [`src/silero_vad/utils_vad.py`](https://github.com/snakers4/silero-vad/blob/master/src/silero_vad/utils_vad.py) (verified 2026-12-23, tag v6.3). Model: [`src/silero_vad/data/silero_vad.onnx`](https://github.com/snakers4/silero-vad/blob/v6.3/src/silero_vad/data/silero_vad.onnx), MIT license, committed to `assets/models/silero_vad.onnx`: **2,204,103 bytes**, sha256 `f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31` (verified by a test and in CI). The model is also embedded into the binary and materialized to a disk cache file for ONNX Runtime when `LILY_VAD_MODEL_PATH` is not set and the repository file is absent; see [ADR-0005](../decisions/0005-cgo-audio-build.md).
+Contract source: `OnnxWrapper` in
+[`src/silero_vad/utils_vad.py`](https://github.com/snakers4/silero-vad/blob/master/src/silero_vad/utils_vad.py)
+(verified 2026-12-23, tag v6.3). Model
+[`silero_vad.onnx`](https://github.com/snakers4/silero-vad/blob/v6.3/src/silero_vad/data/silero_vad.onnx):
+MIT, committed `assets/models/silero_vad.onnx`, **2,204,103
+bytes**, sha256 `f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31` (test/CI
+verified), also embedded (`lily.VADModel`) and materialized to a disk cache when
+`LILY_VAD_MODEL_PATH` is unset and the repo file is absent
+([ADR-0005 cgo audio build](../decisions/0005-cgo-audio-build.md)). Verified model IO (batch 1, 16 kHz): inputs
+`input [1,576]` (64-sample context + 512 new samples), `state [2,1,128]` LSTM state (zeros at
+start, updated from `stateN`), `sr` scalar int64 `16000`; outputs `output [1,1]` speech
+probability, `stateN [2,1,128]`.
 
-**Model inputs/outputs (verified against the model metadata, batch = 1, 16 kHz):**
+`adapters/vad/sileroonnx`:
 
-| Name | Shape | Type | Meaning |
-|---|---|---|---|
-| `input` | `[1, 576]` | float32 | 64 context samples (tail of the previous frame) + 512 new samples. The adapter itself stores the 64-sample context, like `OnnxWrapper` |
-| `state` | `[2, 1, 128]` | float32 | Recurrent state (LSTM), zeros at session start; the adapter stores and updates it |
-| `sr` | `[]` (scalar) | int64 | Sample rate, always `16000` |
-| `output` (output) | `[1, 1]` | float32 | Speech probability in the frame |
-| `stateN` (output) | `[2, 1, 128]` | float32 | New state for the next frame |
+- Frames are exactly **512 samples** at 16 kHz (32 ms), any other length errors; fixed 16 kHz (the
+  model's 8 kHz/256 mode and `silero_vad_16k_op15.onnx` are unused). Context is the tail of the
+  previous input's last 64 samples, zeros on frame one: `input = concat(prevInput[512:], frame)`;
+  `Reset()` zeroes state and context.
+- **Per-session detector**: `VoiceActivityDetectorFactory.New(ctx)` gives every `VoiceSession`
+  its own `ort.AdvancedSession`, reused `input`/`state`/`sr`/`output`/`stateN` tensors and state —
+  no singleton or global lock; `ProcessFrame` serialized by a per-detector mutex;
+  `intra/inter_op_num_threads = 1`; faster than real time.
+- Resolution: `WithModelPath` → `LILY_VAD_MODEL_PATH` (process env) → `assets/models/silero_vad.onnx`
+  walking up from working/exe dirs (≤8 levels) → embedded copy to
+  `os.UserCacheDir()/Lily/silero_vad.onnx` (temp + rename, reused when valid); size/sha256 checked
+  before load and after materialize; missing/mismatch → `New` error.
+- `ProcessFrame` checks `ctx.Err()` first; `Close()` idempotent. `cgo`-only; `!cgo` registers no
+  factory (`available=false`, tests only). ORT library init runs once in the composition root and
+  is destroyed only after a successful voice `Stop`; version `1.31.1` + `onnxruntime_go` v1.38.0
+  and provisioning in [libraries.md](../standards/libraries.md). Port:
+  [voice-contracts.md](voice-contracts.md#voice-activity-detection).
 
-The input names `input`/`state`/`sr` and the output names `output`/`stateN` are confirmed against the model metadata.
+## Capture, resampling and framing
 
-Details the adapter must replicate:
-- A frame is exactly **512 samples** at 16 kHz (32 ms); the model does not accept any other number of samples. The adapter checks `len(frame) == 512` and returns an error otherwise.
-- Context: the first 64 input samples are the last 64 samples of the previous input (including the context); on the first frame they are zeros. Equivalent: `input = concat(prevInput[512:], frame)`.
-- `state` is initialized to zeros and updated from `stateN`; `Reset()` zeroes the state and context.
-- The pipeline is fixed at 16 kHz; `silero_vad.onnx` from v6.3 also supports 8 kHz (frame 256), but 8 kHz is not used. The separate `silero_vad_16k_op15.onnx` file is not used.
-
-**Adapter implementation** (`adapters/vad/sileroonnx`):
-- `github.com/yalue/onnxruntime_go` v1.38.0 + ONNX Runtime **1.31.1** shared library (not 1.32: its `ORT_API_VERSION` 32 is incompatible with `onnxruntime_go` v1.38.0; [libraries.md](../standards/libraries.md)). `onnxruntime.dll` is not committed; Windows package — `onnxruntime-win-x64-1.31.1.zip`, fetched by `wails3 task fetch:onnxruntime` (`scripts/fetch-onnxruntime.ps1`) into `third_party/onnxruntime/win-x64/onnxruntime.dll` (gitignored). Resolution is explicit path → `LILY_ONNXRUNTIME_PATH` (path to the DLL **file**) → `onnxruntime.dll` next to the executable; the working directory is never searched. The Windows build task copies the provisioned DLL to `bin/onnxruntime.dll` (warning if missing); packaging ships it next to the executable (NSIS install/uninstall; MSIX via MakeAppx `add-package-file.ps1` with the Windows SDK + optional `wails3 tool sign`; cross-docker copies it for windows/amd64, warning otherwise) and requires `fetch:onnxruntime` first — details in [ADR-0005](../decisions/0005-cgo-audio-build.md). `ort.SetSharedLibraryPath` and `ort.InitializeEnvironment` are called once in the composition root (`internal/bootstrap`) with cgo, not in `init()`; `ort.DestroyEnvironment` runs on shutdown only after a successful voice `Stop` (otherwise a warning is logged and the environment is left for process exit).
-- **Per-session VAD**: `voice/ports.VoiceActivityDetectorFactory` (`New(ctx) (VoiceActivityDetector, error)`) is implemented by this adapter; every `VoiceSession` receives a fresh detector with its own `ort.AdvancedSession`, its own `input`/`state`/`sr`/`output`/`stateN` tensors (allocated once and reused) and its own context/state. There is no shared singleton detector and no global lock: sessions are independent; `Reset`/`Close` of one session does not affect another. Within one detector, `ProcessFrame` calls are serialized by a mutex (the tensors are not thread-safe); `intra/inter_op_num_threads = 1` as in the Silero reference; 32 ms of audio is processed substantially faster than real time.
-- Model resolution: explicit `WithModelPath`, then `LILY_VAD_MODEL_PATH` (process environment), then `assets/models/silero_vad.onnx` found walking up from the working directory and the executable directory (up to 8 levels), otherwise the embedded copy from the root `assets.go` (`lily.VADModel`) is written to a per-user disk cache (`os.UserCacheDir()/Lily/silero_vad.onnx`, temp file + rename, reused when valid); size/sha256 are checked against the pinned values (2,204,103 bytes, `f6f4407b...e09b31`) before loading the session and after materializing. Missing or mismatched model → error from `New(ctx)`.
-- `ProcessFrame` checks `ctx.Err()` before the call; `Close()` idempotently destroys the session and tensors. `FrameSize()` returns 512.
-- The package is built only with cgo (`//go:build cgo`); registration in bootstrap is isolated by the `cgo` build tag. The project build/CI contract is CGO-only (`CGO_ENABLED=1`; no-cgo is not a supported build). The `!cgo` stub (`voice_nocgo.go`) keeps compilations working for cross-platform unit tests and reports `VoiceStatus.available=false` (a non-empty `SetMicIntent` returns an error; empty-ID Off is accepted) without pulling in ONNX Runtime. Server/headless mode is out of scope (owner decision 2026-12-24); there is no `server` build tag (`cgo`/`!cgo` plus OS tags in the keyring adapter and `android`/`ios` in the vendored build scaffold only). Decision — [ADR-0005](../decisions/0005-cgo-audio-build.md).
-
-## Capture, resampling, framing
-
-- `voice/app` calls `AudioInput.OpenCapture` with `CaptureRequest{DeviceID: audioInputDevice}` (zero rates/channels) when AEC is bypassed, or `{SampleRate: 48000, Channels: 1, DeviceID: audioInputDevice}` when an `EchoCancellerFactory` is registered (`Dependencies.Echo != nil`; bootstrap passes `speexdsp.NewFactory()` in cgo builds). `audioInputDevice` is read from `AudioPreferences.AudioInputDevice` in `openCapture` (once per microphone open; a read error warns and uses the system default). The `malgo` adapter resolves zero values to its default capture format of **16 kHz mono** and opens the device (the parsed `DeviceID`, or the system default when empty) in **shared mode** (malgo/miniaudio WASAPI). Exclusive mode is never requested, so other applications can keep using the microphone. The device may negotiate a different format: the adapter reports the actual `SampleRate`/`Channels` in `CaptureStream.Info()` (miniaudio device values, falling back to the requested ones), and the pipeline always converts from `Info()`, not from the requested values. A capture open failure propagates — there is **no fallback** to another microphone (an invalid ID → `ErrInvalidDevice`, an explicit-device init failure → `ErrDeviceUnavailable`).
-- **Capture read error**: a `CaptureStream.Read` failure (for example an unplugged device) ends the read loop (warning `voice: capture read failed`) and posts `handleCaptureReadError` → `disableMic(microphoneUnavailable(err))`: the mic is turned off, pending barge-in capture/arbitration is cancelled, `settleSpeakingAfterBargeIn` runs and the final `voice.state` carries the error `microphone is unavailable: <cause>`; an active tap monitor reopens its own stream on its stored device.
-- **Microphone and capture stream**: a microphone-on intent (`SetMicIntent` with a conversation ID/`EnableMic(conversationID)`) opens the capture stream; a microphone-off intent (`SetMicIntent` with empty ID/`DisableMic()`) closes it. While the mic is enabled the stream stays open across turns (it is not reopened per turn) and the device stays in shared mode. Mic off means capture is closed and no speech is transcribed/sent; it never cancels the current LLM reply, TTS or playback.
-- **Internal layout note (implemented split, behavior unchanged)**: `voice/app` `service.go` keeps `Service` construction/options, public API, the command loop and the ownership/invariants note; `capture.go` owns `enableState`, `openedCapture`, `capturePipeline`, the enable/capture/VAD lifecycle (replacing capture logic formerly inline in `service.go`) and sequenced `SetMicIntent` (command-loop sequence acceptance/fencing, off-loop validation and capture open, a second fence before application); `event_buffer.go` owns `eventBuffer` for presentation event queue/spool policy and delivery. `turn.go` keeps turn/playback orchestration, `bargein.go` the arbiter/pending queue, and `aec.go` the echo stage. `VoiceSession` remains the state source of truth; ports and observable behavior are unchanged.
-- **Frame gating / barge-in**: the frame consumer in `voice/app` processes frames in `listening`/`capturing`, and in `speaking` only when the `bargeIn` setting is enabled; otherwise frames are dropped. With `bargeIn=false` (default until the manual hardware smoke gate) `speaking` is the half-duplex fallback. AEC runs whenever the mic is enabled, independent of `bargeIn` and session state; frame gating itself is unchanged. VAD and segmenter are `Reset` when returning to `listening` and when toggling `bargeIn`; a change of `bargeIn` applies to the next frame. Because the device is in shared mode, the open stream keeps the microphone busy at the OS level without locking other applications out.
-- `internal/audio` (pure Go, no cgo) does: downmix to mono (average of channels), resampling to 16 kHz, buffer accumulation and slicing into 512-sample frames. The resampler uses a **box low-pass** (preliminary averaging of `ceil(inRate/outRate)` input samples when downsampling) followed by **linear interpolation**; upsampling is linear interpolation only. The 48→16 kHz ratio is an exact 3-sample group average. Measured placement in the tonal fixture tests: 48→16 kHz — alias attenuation **5.87 dB** for 10 kHz→6 kHz (1 kHz passband amplitude 0.994); 44.1→16 kHz — **10.16 dB** (passband 0.978); 32→16 kHz — **5.06 dB**. Latency is at most one intermediate sample (≤3 input samples; flush tail ≤2 output samples). Streaming in chunks matches a single-pass conversion bit-exactly; output size may differ from the ideal `n*outRate/inRate` by 1–2 samples due to floating-point phase rounding/`Flush`. This is an accepted, deliberate compromise for speech (windowed-sinc remains a possible future improvement inside the package without changing ports). Tests — [resampler_test.go](../../internal/audio/resampler_test.go), [wav_test.go](../../internal/audio/wav_test.go).
-- Supported sample-rate range: **8000..384000 Hz** (`MinSampleRate`/`MaxSampleRate`). In WAV decoding, `rate == 0` → `ErrInvalidWAV`, a rate outside the range is a well-formed but unsupported WAV → `ErrUnsupportedWAV`; the resampler and WAV encoder reject an invalid/out-of-range rate with `ErrInvalidSampleRate`.
-- The capture reader downmixes each frame to mono (`audio.Downmix`). Without AEC it resamples to 16 kHz with a resampler built from `Info().SampleRate` and slices it into 512-sample frames (`audio.NewFramer`). With AEC it feeds the echo stage first (see "Acoustic echo cancellation") and the 48 kHz→16 kHz resampler + framer sit after it. It validates the negotiated rate range (`MinSampleRate`..`MaxSampleRate`) and rejects a non-positive channel count or a VAD frame size other than 512 when the capture is opened.
-- Capture writes frames to a buffered channel (capacity 8 by default, `WithCaptureBufferCapacity`); on overflow, frames are **dropped** and a loss counter is incremented (logged on the first and every 100th drop) — better to lose 32 ms than to accumulate latency. VAD processing is cheap and must not fall behind.
-- **Hot-path allocations and ownership**: the `malgo` capture callback is allocation-free and uses a bounded preallocated capture-frame pool (`frameBufferCapacity = 8` slots normally; each slot covers two 20 ms device periods via `captureFramePeriods = 2`; total pool bytes are clamped to 16 MiB with at least one slot by `captureFrameSlots`); oversized device callbacks are dropped and counted rather than allocating on the audio thread, and consumed frames are recycled on the next `Read`/`Close`. `CaptureStream.Read` is single-consumer and its returned `AudioFrame.Samples` is valid only until the next `Read` or `Close`. The playback callback uses preallocated scratch plus an allocation-free steady-state `sampleQueue` (buffered `spaceWake` and waiter list); `PlaybackStream.Write` does not retain the passed slice. In `voice/app`, the streaming phrase loop reuses `pcmBuf` across `Process`/`Flush`; `audio.PlaybackConverter` grows the caller's reused `dst` (`slices.Grow`) instead of allocating a new slice; the SpeexDSP aligner reuses a per-aligner `estimateScratch` so calibration allocates nothing.
-- The segment time base: `StartedAt` of a `SpeechSegment` is the time offset of the processed frames from `EnableMic()` (monotonic timeline of accepted frames preserved across `Reset`, not wall-clock of the UI).
+- **Open**: `OpenCapture` gets `{DeviceID}` (zero rates) without AEC, or `{SampleRate: 48000,
+  Channels: 1, DeviceID}` with `Dependencies.Echo != nil`. `audioInputDevice` is read in
+  `openCapture` once per mic open (read error warns, default). `malgo` resolves zero to **16 kHz
+  mono** and opens in **shared mode** (malgo/miniaudio WASAPI; exclusive never requested, other
+  apps can use the mic). `CaptureStream.Info()` is authoritative (convert from it, not the
+  request). Open failure propagates — **no fallback** to another mic (invalid ID →
+  `ErrInvalidDevice`; explicit-device init failure → `ErrDeviceUnavailable`).
+- **Read error**: read loop fails (warning `voice: capture read failed`) → `disableMic(
+  "microphone is unavailable: <cause>")`: mic off, pending barge-in cancelled,
+  `settleSpeakingAfterBargeIn`, final `voice.state` carries the error; a tap monitor reopens its
+  own stream.
+- **Lifetime**: mic-on intent opens capture, mic-off intent closes it; stays open across turns,
+  shared mode. Mic off closes capture (no transcription/sending) and never cancels the reply,
+  TTS or playback.
+- **Frame gating**: frames are processed in `listening`/`capturing`, and in `speaking` only with
+  `bargeIn` enabled; otherwise dropped (`bargeIn=false` half-duplex fallback). AEC runs whenever
+  the mic is enabled, independent of `bargeIn` and state. VAD/segmenter `Reset` on return to
+  `listening` and on `bargeIn` toggle; a change applies to the next frame. The device adapter
+  does not know the state machine; `voice/app` decides. Shared mode keeps the mic busy without
+  locking other apps out.
+- **Conversion** (`internal/audio`, pure Go): downmix = channel average; resampler = **box
+  low-pass** (average of `ceil(inRate/outRate)` samples when downsampling) then **linear
+  interpolation** (upsampling linear only); 48→16 kHz is an exact 3-sample average. Measured:
+  48→16 kHz alias attenuation **5.87 dB** for 10 kHz→6 kHz (passband 0.994); 44.1→16 **10.16 dB**
+  (0.978); 32→16 **5.06 dB**. Latency ≤1 intermediate sample (≤3 input; flush tail ≤2 output).
+  Chunked streaming matches single-pass bit-exactly; output size may differ by 1–2 samples
+  (phase rounding/`Flush`). Accepted speech compromise; windowed-sinc is a possible future.
+- **Rates**: **8000..384000 Hz** (`MinSampleRate`/`MaxSampleRate`). WAV: `rate == 0` →
+  `ErrInvalidWAV`, out of range → `ErrUnsupportedWAV`; resampler/WAV encoder reject with
+  `ErrInvalidSampleRate`.
+- **Reader**: validates negotiated rate range, non-positive channels and a VAD frame size other
+  than 512 at open; downmixes, resamples to 16 kHz, slices 512-sample frames; with AEC the echo
+  stage precedes the resampler/framer.
+- **Frames to VAD**: buffered channel, capacity 8 default (`WithCaptureBufferCapacity`); overflow
+  **drops** frames and increments a loss counter (logged first and every 100th) — losing 32 ms
+  beats accumulating latency.
+- **Hot-path allocations**: malgo capture callback allocation-free with a preallocated pool (8
+  slots, 2×20 ms device periods per slot, clamped to 16 MiB, ≥1 slot); oversized callbacks dropped
+  and counted; frames recycle on the next `Read`/`Close`. Playback callback uses scratch and an
+  allocation-free `sampleQueue` (buffered `spaceWake`, waiters). `voice/app` reuses `pcmBuf`;
+  `PlaybackConverter` grows the caller's reused `dst`; the SpeexDSP aligner reuses
+  `estimateScratch` (allocation-free calibration). Slice lifetimes:
+  [voice-contracts.md](voice-contracts.md#audio-io-and-frame-ownership).
+- **Time base**: `SpeechSegment.StartedAt` = processed-frame offset from `EnableMic()` (monotonic
+  timeline preserved across `Reset`, not UI wall clock).
 
 ## Acoustic echo cancellation
 
-AEC removes Lily's own playback from the microphone so barge-in works with speakers (hands-free). Decision and evidence — [ADR-0013](../decisions/0013-echo-cancellation.md).
-
-- **Engine**: vendored upstream **SpeexDSP 1.2.1** (Xiph, BSD-3-Clause; tarball SHA-256 `8c777343e4a6399569c72abc38a95b24db56882c83dbdb6c6424a5f4aeb54d3d`) compiled statically via cgo in the committed Go package `third_party/speexdsp` — six upstream `.c` files (`mdf.c`, `preprocess.c`, `fftwrap.c`, `kiss_fft.c`, `kiss_fftr.c`, `filterbank.c`), headers under `include/speex/` and `include/speexdsp/`, `COPYING`, provenance `README.md`, and the binding (`speexdsp.go` `//go:build cgo`: `Process(mic, ref)`, `Reset`, `Close`, preprocess ctl checks, allocate-first `Reset`; `nocgo.go` validates config then returns `ErrUnavailable`). No Go module dependency, no DLL/prebuilt `.a`, no build script. Details — [libraries.md](../standards/libraries.md).
-- **Adapter** (`adapters/aec/speexdsp`, pure Go): implements `voice/ports.EchoCanceller` on mono 48 kHz frames of 480 samples (10 ms), processed in place; `ports.EchoSampleRate = 48000`, `ports.EchoFrameSize = 480`. `NewFactory` defaults: `WithFilterMs(60)`, `WithGuardMs(10)`, `WithPreprocess(true)`, `WithDenoise(true)`, `WithNoiseSuppress(15)`, residual echo suppression 40 dB inactive / 15 dB double-talk (`WithEchoSuppress`). `New` applies an optional `EchoOptions.Suppression` preference; `Canceller.SetNoiseSuppression` applies a preference live (single-owner canceller goroutine; no-op without a preprocessor, and `Reset` preserves the latest suppression). SpeexDSP 1.2.1 has only int16 entry points, so the binding converts float32 ↔ int16 per frame with the preprocessor attached via `SPEEX_PREPROCESS_SET_ECHO_STATE` (AGC off).
-- **Alignment** (`adapters/aec/speexdsp/align.go`): the raw reference is delayed by `shift = lag − guard` so the echo sits guard samples inside the adaptive filter. `lag` starts from `EchoOptions.LatencyHint` (0 = unknown, the current value because malgo exposes no device latency). Normalized cross-correlation (NCC) calibrates over the last 1 s window after ≥1 s of far-end-active frames (frame RMS ≥ 1e-4, about −80 dBFS) and ≥1.3 s of history, searching lags 0..300 ms and accepting correlation ≥0.2. **First calibration recenters:** the shift moves to `lag − guard` (subject to the 10 ms deadband against the hint/current shift) with one adaptive-filter and preprocessor reset, so the converged filter is centered and has the full span for the echo-path tail (`GuardMs` 10, `FilterMs` 60 unchanged); failed attempts retry after 1 s until the first successful calibration, and once `Calibrated` is set, re-checks (including low-correlation ones) run every 10 s of active far-end. **Later re-checks only realign outside the covered offset window:** the echo offset `lag − shift` in `[guard, min(2*guard, filterSamples−1)]` (default 10..20 ms) is covered by the anchored alignment, so the shift and converged filter stay (the anchor/correlation is updated only if better); outside the window the shift moves only if it differs ≥10 ms from the current shift and the candidate's NCC is at least 0.1 better than `correlationAt` of the anchored lag; only then are the adaptive filter and preprocessor reset and `Realignments` incremented (`guard == 0` is safe: the covered offset is 0, upper bound capped at `filterSamples − 1`). Calibration therefore starts after ~1.0–1.4 s of far-end activity (needs ≥1 s active far-end and 1.3 s of capture history; measured ~1.29 s in `TestCalibrationStall`). `Stats()` reports `Lag`/`Correlation` as the latest accepted measurement (the lag may vary on re-checks), `Shift` as the anchored applied shift (moves only on realignments), `Calibrated` as at least one calibration succeeded, and `Realignments` as the count of applied shift changes only.
-- **Reference ring and tap** (`internal/audio/reference.go`): `ReferenceRing` is a lock-free single-producer/single-consumer ring of interleaved samples stored in atomics — `PushRender` is non-blocking, allocation-free and drops the oldest unread samples on overflow; `ReadTracked(dst, align)` reports samples skipped because the producer overwrote them (even when `dst` is filled) and legacy `Read` delegates to it; frame alignment is preserved. Capacity is the 500 ms default window (`DefaultReferenceRingWindow`) sized from the requested playback format; memory 192 KB at 48 kHz stereo. `ReferenceReader` converts from the negotiated `PlaybackInfo` (downmix + resample to 48 kHz mono) and always fills `dst`, returning silence on underrun. `ReadWithStatus(dst)` returns `ReferenceReadStatus{UnderrunSamples, DroppedSamples, LookaheadSamples, Discontinuous}`: the first read, any partial underrun, a producer overwrite and a playback-format generation change are `Discontinuous`, while missing trailing resampler lookahead (`LookaheadSamples`, input the output does not depend on) is benign; the legacy `Read`/sample path stays bit-exact (including consecutive 441-sample 44.1 kHz blocks) and gaps never reset the resampler. The malgo playback callback pushes `dst` to `PlaybackRequest.Reference` after `queue.read(dst)` — post-volume, post-zero-pad, in the negotiated format.
-- **Wiring** (`internal/voice/app/aec.go`, `capture.go`, `turn.go`): `Dependencies.Echo ports.EchoCancellerFactory` is optional; nil bypasses AEC and keeps the previous path identical. Bootstrap (`voice_cgo.go`) passes `speexdsp.NewFactory()`. A reference ring is created per mic session in `completeEnable` and published via atomics (`referenceRing`/`referenceFormat`/`referenceGen`); `openPlaybackStream` attaches it to `PlaybackRequest.Reference` (nil when bypassed/inactive). The capture-reader goroutine owns the canceller (no other goroutine calls `Process`/`Reset`/`Stats`/`Close`): downmix → resample to 48 kHz → 480-sample frames → `ReferenceReader.Read` → `EchoCanceller.Process` → 48 kHz→16 kHz → 512-sample framer → `p.frames` → unchanged gate/VAD/segmenter. The reader is rebuilt whenever a playback stream publishes a new negotiated `stream.Info()` generation (the ring is not cleared; the worker drains continuously). The user suppression preference is read once in `newEchoStage` (fallback `{Enabled: true, Db: 15}` plus a warning on error) and passed via `EchoOptions.Suppression`; `captureEchoStage` then polls `AudioPreferences.NoiseSuppression` every 10 echo frames (~100 ms on the capture-reader goroutine), calls `SetNoiseSuppression` only when `Enabled`/`Db` changed, keeps the previous configuration on a read error (warning logged once until a read succeeds), is quiet on context cancellation and safe when disabled/closed/bypassed, with no per-frame allocations.
-- **Lifecycle and failure handling**: `DisableMic`/`Stop` close the canceller/ring after the reader stops and log final stats. A factory error logs Warn `voice: echo canceller unavailable, continuing without aec` once with `error` and releases the ring (legacy bypass); a failure constructing the 48 kHz output or capture resampler logs Warn `voice: aec output resampler, continuing without aec` or `voice: aec capture resampler, continuing without aec` with `error` and also falls back to bypass. A `Process` error leaves the frame unreliable: the frame is restored, `Reset` is attempted once per failing-frame episode (cleared after any successful frame), logging Warn `voice: aec process failed, resetting` with `error`, and the same frame is retried; a persistent error closes the canceller, releases the ring, logs Warn `voice: aec disabled after process failure` (with `error` and the same numeric stats fields) and switches to the bypass path (flushing the partial 48 kHz frame and resampler tail so no audio is lost). Conversation switches, `bargeIn` toggles and noise suppression changes do not reset AEC (suppression changes only update the preprocessor ctls; `Reset` would preserve the latest values).
-- **Logging**: numeric fields only — `voice: aec alignment` (Info, logged only on `Calibrated`/`Realignments` transitions, throttled to stats checks every 100 processed frames) and `voice: aec stopped` at close, with `lag`, `shift`, `correlation`, `calibrated`, `realignments`, `ring_dropped`, `ring_underrun`. A failed suppression preference read is logged once (without user text/secrets) until a read succeeds. Debug diagnostics (see "Diagnostics and logging"): `voice: aec enabled` once after the stage is built (`capture_rate`, `capture_channels`, `suppression_enabled`, `suppression_db`) and `voice: aec levels` every 100 processed echo frames (~1 s: `raw_rms`, `clean_rms`, `ref_rms`, `calibrated`, `lag_ms`, `correlation`, `realignments`, `suppression_enabled`, `suppression_db`, and always `echo_coherence`, `echo_supported`, `echo_fresh`, `echo_lag_confirmed`, `echo_ref_active`, `gated`, `gate_engaged` — zero/false when the gate is Off, populated in Shadow); the `voice: aec gate configured`/`voice: aec gate` report lines are Shadow-only and are listed under "Echo-dominance gate (Shadow-only)". The RMS values are computed only at that boundary (and per frame while the gate is enabled for its counters), so the default-off per-frame path stays allocation-free. `realignments` counts applied shift changes only, while `lag_ms`/`correlation` show the latest accepted measurement and may bounce between near-equal side peaks without a reset; `shift` is the anchored applied delay.
-- **Echo-dominance gate (Shadow-only developer instrumentation, [ADR-0019](../decisions/0019-echo-dominance-gate.md))**: production default is `EchoGateOff` (zero value): no evidence is requested (`EchoOptions.Evidence=false`), no gate state is kept and no gate logs are emitted. A developer can pass `voiceapp.WithEchoGate(EchoGateConfig{...})` to `voiceapp.NewService` — for a measurement session by temporarily editing `internal/bootstrap/voice_cgo.go` — with `Mode: EchoGateShadow` (the only enabled mode; `EchoGateConfig.Validate` rejects `EchoGateEnforce` with an error matching both `ErrInvalidEchoGateConfig` and `ErrEchoGateEnforceDisabled` via `errors.Is` — neither sentinel wraps the other — and `NewService` rejects the same configuration). Shadow requires explicit `CoherenceThreshold` in `(0,1]` and `CoherenceReleaseThreshold` in `(0, threshold)`, with optional `SilenceFloorRMS` in `[0,1]`, `OnsetFrames`/`HoldFrames` ≥ 0 (no guessed defaults). There is no env override, config/settings key or UI control (owner decision 24 remains the only user DSP surface). **Shadow never mutates frames**: `evaluate` returns `gated=false`, the counters keep `gated_frames=0`, and the cleaned frame is forwarded unchanged to the shared framer (a bootstrap cgo test checks Off vs Shadow are sample-identical over a fixed interval and keep identical transcripts/interruption). Port (`internal/voice/ports/echo.go`): `EchoEvidence{RefActive, Supported, Fresh, LagConfirmed, Coherence, CleanRMS, WindowSamples, IntervalFrames}` (zero value = no evidence = pass; `EchoRefActiveRMS = 1e-4`, about −80 dBFS), `EchoOptions.Evidence` opt-in (the adapter allocates evidence buffers only when requested), `EchoCanceller.Process` returns `(EchoEvidence, error)`, and `InvalidateEvidence()` clears the evidence window/lag trust without resetting the filter or alignment. Adapter (`adapters/aec/speexdsp/evidence.go`): rolling coherence of the cleaned output against the raw reference delayed by the measured lag (`refLag`) plus the preprocessor WOLA output delay (one 480-sample frame when `Preprocess` is attached), with defaults `WithEvidenceWindow(250 ms)` / `WithEvidenceInterval(10 ms)` (both 10–1000 ms); `Supported` needs calibrated alignment, a complete continuous active-reference window and no reset/realignment/calibration change; `Fresh` is true only on frames that compute coherence (held values never authorize); after a reference gap, lag confirmation needs at least a full aligner window plus max-lag search of post-gap processed samples (~1.3 s of processed audio, counted per processed frame rather than active-reference samples) and a read-only `anchorCorrelation` at the anchored lag passing the minimum correlation; it is retried per processed frame without resetting filter or shift, so it can take longer or never succeed; no vendored C changes. App (`internal/voice/app/echo_gate.go`, `aec.go`): reference discontinuity/generation change resets gate state and calls `InvalidateEvidence` (no AEC reset); `Reset`-retry and error frames pass zero evidence; unsupported/inactive/lag-unconfirmed/discontinuous evidence passes and resets the decision state, while held (non-fresh) supported evidence is neutral and passes; fresh supported lag-confirmed active observations follow the rule: unengaged, `OnsetFrames` consecutive onset observations (near-empty `CleanRMS < SilenceFloorRMS` or coherence `>= threshold`) engage the gate and the engaging frame counts as would-gate; while engaged, a fresh observation that is near-empty or has coherence `>= release_threshold` keeps it engaged, refreshes the hold to `HoldFrames` and counts as would-gate, while a contradictory observation (neither condition) passes immediately and consumes one hold frame, with the next contradiction disengaging once the allowance is exhausted; hold state never authorizes on its own. Debug logs (numeric/boolean/enum only): `voice: aec gate configured` once (`mode`, `shadow_only: true`, `threshold`, `release_threshold`, `silence_floor`, `onset_frames`, `hold_frames`); `voice: aec gate` per 100 processed frames plus a final partial report (`final: true`) on close/bypass (`mode`, `final`, `processed_frames`, `supported_frames`, `fresh_frames`, `ref_active_frames`, `ref_gap_frames`, `lag_unconfirmed_frames`, `would_gate_frames`, `gated_frames`, `echo_coherence_min/max/mean`, `raw_rms_min/max`, `clean_rms_min/max`, `ref_rms_min/max`, last `ref_rms`/`raw_rms`/`clean_rms`, `evidence_window_ms`, `evidence_interval_ms`, `threshold`, `release_threshold`, `silence_floor`, `onset_frames`, `hold_frames`, `engaged`); `voice: aec levels` always includes the evidence/gate fields listed above (zero/false when Off, populated in Shadow), and `voice: aec gate configured`/`voice: aec gate` are emitted only in Shadow. P3/P6 owner-hardware measurement is pending; no Enforce/muting mode exists and `bargeIn` stays default `false`.
-- **Settings/UX**: linear AEC stays always on with the microphone and has no off switch or filter/guard tuning. The only user DSP controls are the noise suppression `Switch` "Noise suppression" (`noiseSuppression`, default `true`; hint "Suppresses background noise and Lily's residual echo from the microphone.") and the `Slider` "Noise suppression level" (`noiseSuppressionDb`, integer 0–40 dB, step 1, default 15, disabled while the toggle is off; hint "Maximum attenuation 0–40 dB; higher values suppress more but may make interrupting harder.") in Settings → Voice; both auto-save through the existing 300 ms debounce. Mapping: toggle off → `SPEEX_PREPROCESS_SET_DENOISE=0` (preprocessor suppression gains bypassed; linear AEC still runs); toggle on → `SPEEX_PREPROCESS_SET_NOISE_SUPPRESS = db` (ceiling; Speex estimates background noise adaptively internally — no separate Auto control), inactive residual echo `SPEEX_PREPROCESS_SET_ECHO_SUPPRESS = db + 25` dB and active/double-talk `SPEEX_PREPROCESS_SET_ECHO_SUPPRESS_ACTIVE = db`; db=15 yields the tuned 15/40/15 defaults, db is clamped 0..40 at the adapter, and disabled configs keep the mapped ceilings so re-enable restores them. Live changes are polled every ~100 ms as wired above. `bargeIn` stays the barge-in toggle, labelled "Voice barge-in (hands-free)" (`frontend/src/features/settings/SettingsScreen.tsx`) with a hint that it works with speakers or headphones, that Lily cancels her own voice, that turning it off gives half-duplex if she still interrupts herself, and that a headset's hardware mute switch is invisible to Lily. Its default stays `false` until the manual hardware smoke pass (P6), which is still pending.
-- **Known limitations**: (a) a playback stream already open when the mic is enabled (`DisableMic` → `EnableMic` during `speaking`) keeps its original nil/previous reference until the next stream opens, so AEC gets no reference for the rest of that reply; (b) ring capacity is sized from the requested playback format — a larger negotiated rate/channel count shrinks the effective window proportionally (bounded and correct); (c) NCC calibration runs synchronously on the capture-reader goroutine (~30 ms non-race), absorbed by the ring/capture queue; (d) 0.1% clock drift degrades the residual, the 60/10 tuning is hardware-specific, the 120/30 tolerance profile is a fallback option; (e) a hardware mic mute is invisible — while muted there is no echo and no near-end; (f) int16 Speex API precision at very low levels; (g) `LatencyHint` is always 0 today (malgo exposes no device latency), so NCC calibrates after ~1.0–1.4 s of far-end activity (needs ≥1 s active far-end and 1.3 s of capture history; measured ~1.29 s in `TestCalibrationStall`); (h) the first calibration pays one adaptive-filter/preprocessor reset to recenter the shift, and the tail fit relies on that centered filter (old shift-0 alignment truncated echo-path tails); (i) the 0.1 NCC hysteresis ignores in-span side lobes: a genuine echo-path change inside the covered offset window does not move the anchored shift, and larger changes need a clear ≥0.1 correlation margin; (j) the manual hardware smoke pass (P6) is still pending with the 60/10 defaults unchanged; (k) the ADR-0019 echo-dominance gate is Shadow-only developer instrumentation (off by default, no muting, `EchoGateEnforce` rejected): its rolling coherence window is an aggregate and can stay high for up to one evidence window after near-end onset (affecting `would_gate`/`gate_engaged` counters only), speech below `SilenceFloorRMS` is treated as near-empty for `would_gate`, post-gap lag confirmation needs at least ~1.3 s of post-gap processed history (full aligner window plus max-lag search) and a passing anchor correlation (can take longer or never succeed), startup/uncalibrated/reset/refill intervals report no supported evidence and pass (not gate coverage or threshold evidence), AEC bypass and missing-reference paths have no evidence, Shadow never mutes so echo-only leak windows still reach VAD/STT as today ("no echo-only VAD/STT" remains a pending P6 acceptance criterion for a future Enforce mode, not delivered by Shadow), and P3/P6 hardware measurement is still pending (`bargeIn` stays default `false`).
-
-## Audio devices and microphone monitor
-
-Device selection and the level meter ([ADR-0015](../decisions/0015-audio-devices-and-mic-monitor.md), product decision 26):
-
-- **Device IDs**: `audioInputDevice`/`audioOutputDevice` (trimmed, ≤256 runes, stored in `settings.json`) are opaque strings; `""` = system default. The settings aggregate never parses them; the malgo adapter parses a non-empty ID with `ma.ParseDeviceID` (invalid → `ErrInvalidDevice`) and passes it via `SubConfig.DeviceID` (pointer with `runtime.KeepAlive` after `ma.InitDevice`); an init failure for an explicit device wraps `ErrDeviceUnavailable` with the ID. The default path (empty ID) is unchanged.
-- **Listing**: `malgo.Adapter.ListAudioDevices` creates its own `ma.InitContext`, calls `Context.Devices(Capture)` and `Context.Devices(Playback)`, maps each device to `{ID: info.ID.String() (hex), Name: info.Name(), IsDefault: info.IsDefault != 0}`, and frees the context; init/`Devices` failures wrap `ErrDeviceUnavailable`. `voice/app.Service.ListAudioDevices` runs off the command loop; no lister → `ErrDeviceUnavailable`; unavailable service → `ErrUnavailable`. `ui.VoiceService.GetAudioDevices` returns `{available: false, inputs: [], outputs: []}` without listing when voice is unavailable.
-- **Apply timing**: the input device is read per `EnableMic` (`openCapture`); the output device is read per playback stream (`openPlaybackStream`, once per reply). A reply already playing is not interrupted. Playback volume still applies immediately.
-- **Playback fallback**: when the read `DeviceID` is non-empty and `OpenPlayback` fails with `ErrInvalidDevice` or `ErrDeviceUnavailable` (`isDeviceError`), `openPlaybackStream` logs a warning `voice: playback device unavailable, falling back to default` with `device` and `error`, retries once with `DeviceID: ""`, and otherwise surfaces the normal playback error. A preference read error warns and uses the default; no other error is retried.
-- **Monitor ownership**: `voice/app/monitor.go`, loop-owned state (`Service.monitor`), public API `StartMicMonitor(ctx, deviceID) error` / `StopMicMonitor(ctx) error`. Start tears down a previous monitor, then either taps the active capture (`capture != nil && session.MicEnabled()`) or opens its own capture stream (`16 kHz` mono, `DeviceID`) off the loop. An own-stream open in flight is tokenized: a later start/stop supersedes it (`ErrMonitorSuperseded` for the superseded caller, which is still returned and treated as success in `ui.VoiceService.StartMicMonitor`), and a monitor error while stopping reports `ErrStopped`.
-- **Tap vs own stream**: while tapping, the ticker reads `captureLevelBits` — the normalized level of the last downmixed capture frame, stored by the capture reader **before AEC** and reset when the capture changes (`completeEnable`/`disableMic`) so a new session does not show a stale value. On `EnableMic` an own-stream monitor is closed and replaced by a tap (`onMicEnabled`); on `DisableMic` a tap monitor is closed and opens its own stream again on the stored device (`onMicDisabled`). A stale read error from a replaced run is ignored by the `(state, run)` identity check in `handleMonitorReadError`.
-- **Level math**: RMS from `segmentLevel` (floor `1e-7`) → `20*log10(rms)` dBFS clamped to `[-60, 0]` → `(db + 60) / 60` in `[0, 1]`. Smoothing per tick: attack `0.6` when the raw level rises, release `0.15` when it falls, clamped `[0, 1]`. The ticker emits every `100 ms` by default (`WithMicLevelInterval` test option; `micLevelInterval <= 0` → `ErrInvalidOption`).
-- **Events**: `emitMicLevel` calls the optional `MicLevelSink` (asserted from the `EventSink` passed to `WithEventSink`; `nil` drops samples), bypassing `eventBuffer`, the SQLite spool and the replay queue; `voice/app.VoiceMicLevelEvent{Level, Error}` is mapped by `ui.VoiceEventSink.VoiceMicLevel` to the Wails event `voice.micLevel` with `VoiceMicLevelPayload{level, error?}`. `StopMicMonitor` emits a final `{level: 0}`; service `Stop`/supersede does not. Context cancellation is quiet.
-- **Monitor errors**: an own-stream `Read` error logs a warning `voice: monitor capture read failed`, ends the monitor and emits `voice.micLevel` with `level: 0` and `error: "microphone is unavailable: <cause>"`. A start error (for example `ErrUnavailable` under `!cgo`) is returned by `StartMicMonitor` and shown by the UI through `voiceStore.monitorError`.
-- **Unavailable stub**: `unavailableVoiceBackend` (bootstrap) returns `ListAudioDevices` empty lists with no error (`available` stays false from `GetVoiceStatus`), `StartMicMonitor` returns `ErrUnavailable`, `StopMicMonitor` returns nil.
-- **UI wiring**: Settings → Audio (`AudioSettingsSection`) loads devices on mount, starts the monitor on the current input device once devices are loaded and audio is usable, re-starts on input-device change or Retry (start supersedes), and stops on unmount or when audio becomes unusable. The meter shows `voiceStore.micLevel` (`role="meter"`, 0–100). See [frontend.md](../standards/frontend.md), [ui-ux.md](../design/ui-ux.md).
-
-## Diagnostics and logging
-
-- **Where**: `slog` records go to stderr as **text** and to the rotating file `<configDir>/lily.log` (`%APPDATA%\Lily\lily.log` on Windows) as **JSON Lines** (`time` RFC3339Nano, uppercase `level`, `msg`, attributes top-level), both filtered by one shared live recording level (`config.json` `logLevel`, fresh-install default `debug`; `.env`/process-env `LILY_LOG_LEVEL` overrides and locks the UI control). Debug diagnostics therefore land on disk when Debug is the recording level, even for the GUI binary (`-H windowsgui`) with no visible stderr; the level is changed live in the Journal window without a restart, and no new config keys or env vars are introduced. The file is unbuffered, appended across restarts, capped at 25 MiB with one `lily.log.1` backup; bootstrap falls back to stderr-only with a warning if the file cannot be opened. Wails' own logger is discarded (`application.Options.Logger = slog.New(slog.DiscardHandler)`), so Wails emits no records to stderr or the file; Lily's own logger and shared recording level are unchanged. Legacy text lines already in the file stay readable in the Journal as raw lines. Mechanism — [project-structure.md](project-structure.md) ("Configuration and environment"), [ADR-0017](../decisions/0017-journal-window-and-jsonl-log.md).
-- **Device-related warnings**: `voice: read audio input device preference, using default` / `voice: read audio output device preference, using default` (preference read errors), `voice: playback device unavailable, falling back to default` (`device`, `error`), `voice: capture read failed` and `voice: monitor capture read failed` (own-stream monitor read errors).
-- **Purpose**: diagnose echo during barge-in (playback triggering VAD/STT) and silent barge-in branches. All diagnostic attributes are numeric, boolean or derived values; **never** transcript text, TTS input, secrets or raw audio (`text_len` is a rune count only). Echo/barge-in triage reads `voice: aec enabled`/`voice: aec levels` (are `raw_rms`/`clean_rms` falling while `ref_rms` is active; `calibrated`, `lag_ms`, `correlation`, `realignments`; suppression state; `voice: aec levels` always carries `echo_coherence`, `echo_supported`, `echo_fresh`, `echo_lag_confirmed`, `echo_ref_active`, `gated`, `gate_engaged` — zero/false when the gate is Off, populated in Shadow), then the Shadow-only gate reports `voice: aec gate configured`/`voice: aec gate` (`would_gate_frames` vs `gated_frames` = 0, `supported_frames`/`fresh_frames`/`ref_active_frames`/`ref_gap_frames`/`lag_unconfirmed_frames`, coherence and RMS extrema, config echo), then `voice: vad speech started`/`voice: vad speech discarded`/`voice: vad segment` (probability, duration, RMS/peak, session state, `barge_in`), `voice: barge-in speech ignored` (`reason` = `barge-in disabled` or `no active playback`) and `voice: stt result` (duration, RMS/peak, elapsed, `ok`, `error`/`empty`, `text_len`/`has_arbiter`).
-- **VAD (Debug)** (`capture.go`): `voice: vad speech started` (`vad_prob`, `state`, `barge_in`); `voice: vad speech discarded` (`vad_prob`, `state`); `voice: vad segment` (`vad_prob`, `duration_ms`, `rms`, `peak`, `started_at_ms`, `state`, `barge_in`); `voice: barge-in speech ignored` (`reason`) for the two branches in `handleSpeechStarted` that previously returned silently. RMS/peak come from the shared allocation-free `segmentLevel(samples)` helper.
-- **STT** (`turn.go`): Debug `voice: stt result` (`interrupting`, `audio_duration_ms`, `rms`, `peak`, `elapsed_ms`, `ok`; success adds `text_len` and `has_arbiter`; error adds `error` and `empty` for `ErrEmptyTranscript`). The existing Info `voice: empty transcript, no speech` additionally carries `duration_ms`, `rms`, `peak`, `interrupting`, `elapsed_ms`; the Warn `voice: transcription failed` adds `error` plus the same fields. AEC Debug events are listed in "Acoustic echo cancellation".
+Linear AEC removes Lily's own playback from the microphone; always on with the mic in cgo builds,
+no off switch. Engine, alignment, reference ring, noise suppression, limitations and the
+Shadow-only echo-dominance gate: [echo-cancellation.md](echo-cancellation.md).
 
 ## Speech segmentation
 
-Segmenter rules (not in the engine) follow the logic of Silero `VADIterator`/`get_speech_timestamps` with the defaults:
-- `threshold = 0.5` — speech start probability; `negThreshold = 0.35` (`max(threshold-0.15, 0.01)`) — exit threshold.
-- `minSpeechDuration = 250 ms`, `minSilenceDuration = 100 ms`, `speechPad = 30 ms` (pre-roll and minimum tail).
-- `maxSegmentDuration = 30 s` (configurable; protection against endless speech) — forced segment completion while preserving the current buffer.
-- Validation (`SegmenterConfig.Validate`): `threshold` in `(0, 1]`, `negThreshold` strictly positive and below `threshold`, positive durations, `speechPad >= 0`, `maxSegmentDuration >= minSpeechDuration`, and `maxSegmentDuration` at least one VAD frame (`MaxSegmentSamples >= FrameSize`, i.e. 32 ms); violations return `ErrInvalidSegmenterConfig`.
-- The segmenter keeps a ring buffer of the last 30 ms and the accumulated segment; states: `silence → speech → trailingSilence`.
-- The frame on which the exit threshold triggers is always included in the segment **in full**; the tail is `max(SpeechPad, exitFrameSamples)`, capped by the available trailing samples and the remaining room up to `maxSegmentDuration`. So the tail is at least one exit frame (32 ms) long, or `SpeechPad` when that is larger.
-- A segment shorter than `minSpeechDuration` is discarded (`SpeechDiscarded`), the session returns to `listening`.
-- In `capturing`, segments are not sent until the turn worker is free; while the turn worker is busy, frames are dropped outside `listening`/`capturing`/`speaking` (with barge-in the separate `speaking → capturing` path handles a user phrase; see "Barge-in and arbiter"). The capture stream itself stays open while mic is enabled.
-- The segmenter and `SentenceSplitter` live in `internal/voice/app` (pure Go, table-tested without cgo); `SpeechSegment.StartedAt` is the offset of the processed frames from `EnableMic()`.
+Rules (in the app, not the engine) follow Silero `VADIterator`/`get_speech_timestamps`:
+`threshold = 0.5` (start), `negThreshold = 0.35` (`max(threshold-0.15, 0.01)`, exit),
+`minSpeechDuration = 250 ms`, `minSilenceDuration = 100 ms`, `speechPad = 30 ms` (pre-roll and
+minimum tail), `maxSegmentDuration = 30 s` (configurable; forced completion preserving the
+buffer). `SegmenterConfig.Validate`: `threshold` in `(0,1]`, `negThreshold > 0` and `< threshold`,
+positive durations, `speechPad >= 0`, `maxSegmentDuration >= minSpeechDuration`, at least one VAD
+frame (`MaxSegmentSamples >= FrameSize`, 32 ms) — else `ErrInvalidSegmenterConfig`.
+
+- Ring buffer of the last 30 ms plus the accumulated segment; states `silence → speech →
+  trailingSilence`.
+- The exit-trigger frame is always included **in full**; tail = `max(SpeechPad, exitFrameSamples)`
+  capped by available trailing samples and room to `maxSegmentDuration` (at least one exit frame,
+  32 ms, or `SpeechPad` when larger).
+- Segments shorter than `minSpeechDuration` are discarded (`SpeechDiscarded`) → `listening`.
+- In `capturing`, segments wait for a free turn worker; while busy, frames are dropped outside
+  `listening`/`capturing`/`speaking` (barge-in uses the `speaking → capturing` path). Capture
+  stays open while mic is enabled. Segmenter and `SentenceSplitter` live in `internal/voice/app`
+  (pure Go, table-tested without cgo).
 
 ## STT and dialogue
 
-- `voice/app` talks to the conversation context only through the consumer-owned `voice/ports.Dialogue` port; `internal/voice/**` imports no `internal/conversation/**` packages. The adapter `internal/bootstrap/dialogue.go` wraps `conversation/app.Service` (ID parsing, event/error mapping, `ErrDialogueNotFound`).
-- `voice/app.Service.SetMicIntent(ctx, sequence, conversationID)` receives the sequenced microphone intent from the UI (positive sequence; empty ID = Off; non-empty ID is the currently open, existing conversation — whitespace → `ErrInvalidConversationID`, unavailable → `ErrUnavailable`, unknown → `ErrDialogueNotFound` checked via `Dialogue.Messages(ctx, id, 0)`, which only verifies existence; `sequence <= 0` → `ErrInvalidMicSequence`). The highest sequence accepted on the command loop wins; stale/superseded intents return `(false, nil)`. New conversations are created by the model's `create_conversation` app tool ([ADR-0006](../decisions/0006-app-tools.md)) or manually by the UI "New conversation" action — not implicitly by the first speech segment. Enabling while the mic is already enabled: the same `conversationID` is an idempotent no-op (`true`); a different `conversationID` switches the session target to the new conversation — the in-flight reply stays in the origin conversation and is not cancelled, an in-flight capture/STT/arbiter attempt is not cancelled either, the pending utterance queue is cleared, VAD/segmenter are `Reset`, and `voice.state` is emitted with the new `conversationId`; subsequent turns use the new conversation. Off while already off is accepted as applied (`true`). The app-level `EnableMic`/`DisableMic` wrappers retain the same open/close behavior (and `EnableMic` returns `ErrEnableSuperseded` on a superseded concurrent open). Voice turns (the user transcript and the assistant reply) are ordinary messages in the current target conversation — the UI stays on the chat screen and receives the usual `reply.*` events for the streamed reply. The user transcript is emitted to the UI as `voice.transcript {conversationId, text}`; `voice.state {state, sessionId, conversationId, micEnabled, error?}` carries the conversation and mic flag. On the Go side `voice/app.Service` publishes presentation events through `voice/app.EventSink` (`VoiceState`, `VoiceTranscript`, `VoiceConversationCreated`, `VoiceInterruption`, `VoiceReplyDelta`, `VoiceReplyDone`, `VoiceReplyFailed`, `VoiceReplyCancelled`); `internal/ui.VoiceEventSink` maps them to the Wails events above (including `VoiceConversationCreated` → `conversation.created`) and to `reply.delta`/`reply.done`/`reply.failed`/`reply.cancelled` with the same camelCase payloads as `ChatService` (`conversationId`, `messageId`, plus `delta`/`text`/`error`). `voice/app` does not know about Wails; the reply events are an internal UI-bridge contract.
-- When the model calls `create_conversation` during any chat (text or voice), `conversation/app` puts `ReplyConversationCreated` into the stream (`ToolResult.Events`); the UI maps it to `conversation.created {conversationId, title}` and selects/refreshes the new conversation. `voice/app` consumes the same stream event (`DialogueConversationCreated`), emits `VoiceConversationCreated` / `conversation.created` and `voice.state`, and switches the session target to the new `conversationId`; the current reply finishes in the origin conversation and subsequent turns use the new conversation.
-- Before a voice turn, `voice/app` obtains the active `ProfileID`s via `voice/ports.ActiveAudioProfiles` (an adapter over `settings/app`) and builds `Transcriber`/`Synthesizer` with the corresponding factories for that `ProfileID`; a profile change in settings applies to the next turn, no profile selected → `ErrNoActiveProfile` (turn error, return to `listening`/`idle`). The `bargeIn` setting, noise suppression preference, selected input/output devices and the TTS phrase length limit (read per reply) are read through `voice/ports.AudioPreferences` (adapter over `settings/app`).
-- Segment → `Transcriber.Transcribe(ctx, TranscribeRequest{Audio, Language, Prompt})`. An empty/whitespace-only transcript is **no speech**, not a failure: `NoSpeechDetected` returns to `listening` (or `idle` if mic off; a barge-in capture returns to `speaking` and keeps the current reply/playback) with `voice.state` carrying no error, and no transcript, dialogue message or `voice.interruption`. A real STT error (build/network/status/no active profile) → `TranscriptionFailed` with the same return transitions and `voice.state` error `"transcription failed"`. `voice/app` currently sends `Language: ""` and `Prompt: ""`. For `openai` STT, `Profile.Model` is required (`ErrInvalidRequest` when empty); `POST {endpoint}/audio/transcriptions` receives a multipart `file` (WAV 16 kHz mono PCM16, `audio.wav`), `model`, `response_format=json`, and optionally `language` and `prompt`. The language is resolved as request `Language` → `Profile.Params.language` → omitted (the tag is trimmed, reduced to its primary subtag before `-`/`_` and lowercased); `prompt` is forwarded only when non-empty after trim; `Transcript.Language` is always `""`.
-- Text → `voice/ports.Dialogue.SendMessages(conversationID, texts, directive)` (the adapter calls `conversation/app.Service.SendUserMessages`) for the conversation selected by the current `conversationId`: `texts` is a batch of separate user messages appended in order (one phrase for a normal turn, pending phrases plus the current phrase for `yield`/`retort`, or all pending phrases on a natural `continue` flush); `directive` is empty except for `retort` (the effective retort prompt, transient). `VoiceSession.TranscriptReady(t, arbiterAvailable, now)` → `thinking` (or `arbitrating` for a barge-in capture with an arbiter).
-- The `DialogueStream` (`ReplyStream` behind the adapter) is read until the terminal event; deltas are accumulated and split into phrases by `SentenceSplitter` under a single limit: `ttsPhraseLimitRunes` in the settings (integer 20..1000 runes, default 120, UI slider 20–1000 step 10), or `SentenceSplitterConfig.SoftLimitRunes` as a static `WithSentenceSplitterConfig` override for tests/advanced use. `voice/app` reads the limit once per reply through `AudioPreferences.TTSPhraseLimitRunes` (2 s bounded context) when creating the turn's splitter, so a settings change applies from the next reply; an in-flight reply keeps its splitter. A read error or non-positive value logs a warning and falls back to `DefaultSentenceSplitterConfig()` (120); the turn never fails because of this setting. While the buffered text is below the limit nothing is emitted, even when sentence boundaries have already arrived. Once the buffered text reaches the limit, a phrase is emitted at the first sentence boundary (`.`/`!`/`?`/`…` with grouped terminators and closing quotes/brackets, or newline) whose end position (rune count from the buffer start, after closers) is at or beyond the limit; the crossing sentence is included whole, so a phrase may slightly exceed the limit. There is no comma/space or hard cut: boundary-less text below or above the limit stays buffered until an eligible boundary appears or the reply ends. After an emission the remainder starts fresh from length 0 and follows the same rule; `Flush` at reply end emits all remaining buffered text as one trimmed phrase regardless of length. Empty/whitespace-only fragments are never emitted. A reply shorter than the limit (e.g. 52 runes under the default 120) is therefore voiced as one phrase at reply end (`DialogueDone`) ([ADR-0018](../decisions/0018-tts-phrase-limit.md)). On `DialogueFailed` — session `ReplyFailed`, return to `listening` (or `idle` if mic off). An empty LLM reply (no phrases to voice) is also `ReplyFailed` from `thinking` (never `SpeakingStarted`).
+- **Isolation**: conversation access only through `voice/ports.Dialogue`; no
+  `internal/conversation/**` imports under `internal/voice/**`; bootstrap
+  `internal/bootstrap/dialogue.go` adapts `conversation/app.Service` (ID parsing, error mapping,
+  `ErrDialogueNotFound`) — [conversation-contracts.md](conversation-contracts.md#dialogue-port).
+- **Mic intents**: `SetMicIntent(ctx, sequence, conversationID)` (positive sequence; empty =
+  Off); highest accepted sequence wins, stale intents return `(false, nil)`; validation and
+  conversation-switch semantics are in
+  [voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery). New
+  conversations come from the `create_conversation` app tool
+  ([ADR-0006 app tools](../decisions/0006-app-tools.md)) or the UI, never implicitly from a first segment.
+- **Conversation created**: stream event `DialogueConversationCreated` (from
+  `ReplyConversationCreated`) → `VoiceConversationCreated` / `conversation.created` and
+  `voice.state`, switching the session target; the current reply finishes in the origin
+  conversation.
+- **Profiles**: `ActiveAudioProfiles` yields the active `ProfileID`s; factories build per turn;
+  settings changes apply next turn; none selected → `ErrNoActiveProfile` (turn error →
+  `listening`/`idle`). `bargeIn`, noise suppression, devices and the phrase limit are read via
+  `AudioPreferences`
+  ([voice-contracts.md](voice-contracts.md#active-profiles-and-audio-preferences)).
+- **STT**: `Transcribe(ctx, TranscribeRequest{Audio, Language, Prompt})`; `voice/app` sends
+  `Language: ""`, `Prompt: ""`. Empty/whitespace transcript is **no speech**, not failure:
+  `NoSpeechDetected` → `listening` (`idle` if mic off; a barge-in capture → `speaking`, reply
+  kept), no error/transcript/message/`voice.interruption`. A real STT error →
+  `TranscriptionFailed`, same transitions, `voice.state` error `"transcription failed"`. Adapter
+  parameters: [voice-contracts.md](voice-contracts.md#speech-ports),
+  [providers.md](providers.md).
+- **Dialogue**: `SendMessages(conversationID, texts, directive)` (adapter →
+  `conversation/app.Service.SendUserMessages`) appends `texts` in order as separate user messages
+  (one phrase normally; pending + current for `yield`/`retort`; all pending on a natural
+  `continue` flush) and generates one streamed reply; `directive` empty except `retort`.
+  `TranscriptReady(t, arbiterAvailable, now)` → `thinking` (or `arbitrating`). Voice turns are
+  ordinary messages; UI stays on chat and consumes `reply.*`
+  ([voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery)).
+- **Phrase split**: deltas accumulate; `SentenceSplitter` splits under one limit —
+  `ttsPhraseLimitRunes` (integer 20..1000, default 120; slider step 10) or static
+  `WithSentenceSplitterConfig` override. The limit is read once per reply via
+  `AudioPreferences.TTSPhraseLimitRunes` (2 s bounded context) when the turn's splitter is
+  created; read error or non-positive warns and uses `DefaultSentenceSplitterConfig()` (120); the
+  turn never fails for this. Below the limit nothing is emitted, even past sentence boundaries.
+  Once buffered text reaches the limit, a phrase is emitted at the first sentence boundary
+  (`.`/`!`/`?`/`…` with grouped terminators and closing quotes/brackets, or newline) whose end
+  position (runes from buffer start, after closers) is at or beyond the limit; the crossing
+  sentence is included whole (a phrase may slightly exceed the limit). No comma/space or hard cut
+  — boundary-less text stays buffered until an eligible boundary or reply end. After emission the
+  remainder restarts at length 0; `Flush` emits all remaining buffered text as one trimmed phrase;
+  empty/whitespace fragments are never emitted. A reply shorter than the limit is one phrase at
+  `DialogueDone` ([ADR-0018 TTS phrase limit](../decisions/0018-tts-phrase-limit.md)).
+- **Failures**: `DialogueFailed` → `ReplyFailed` → `listening`/`idle`. An empty LLM reply (no
+  phrases) is `ReplyFailed` from `thinking` (never `SpeakingStarted`).
 
 ## TTS and playback
 
-- `Synthesizer.Synthesize` is called **sequentially** per phrase; if the built synthesizer implements `ports.StreamingSynthesizer` (the `omnivoice` adapter), the worker calls `SynthesizeStream` for that phrase and consumes chunks until `io.EOF` instead of one `Synthesize` call. Synthesized phrases are placed into a bounded playback phrase queue (capacity 4 by default, `WithPhraseQueueCapacity`); when it is full, the reply loop pauses reading/queueing — natural backpressure, without unbounded memory. A `Synthesizer` instance is built once per turn (first phrase) and reused for the following phrases of that turn; it is closed when the playback worker finishes or fails. Streaming details — [ADR-0011](../decisions/0011-streaming-tts.md).
-- **Streaming path**: the playback stream is opened on the first non-empty chunk with a valid sample rate (`8000..384000`) — after `SpeakingStarted` — and each converted chunk is written immediately (`PlaybackStream.Write` provides backpressure); playback does not wait for `io.EOF`. The chunk sample rate must stay constant for the stream (empty chunks are skipped; an invalid rate or a change between chunks is a playback error). Conversion uses `audio.PlaybackConverter` (streaming resampler + upmix) per phrase; `Flush` emits the resampler tail at EOF. Multiple phrases reuse the same playback stream with a fresh converter per phrase. An empty stream (no non-empty chunk) is an error (`voice: empty synthesis stream`) so the session never stays `speaking` silently. Barge-in, cancel and `Stop` close the clip stream (aborting the HTTP request) as well as the playback stream. **One-shot path** (non-streaming synthesizers such as `openai` TTS): the first playback stream is opened only **after** the first phrase has been synthesized; the worker calls `Synthesize` first and `OpenPlayback` (`AudioOutput.OpenPlayback`) afterwards, then reads the negotiated `PlaybackStream.Info()`, validates it (rate `8000..384000` Hz, channels `>= 1`) and writes the converted clip. `OpenPlayback` receives the **desired** playback format (**48 kHz / 2 channels** by default; `WithPlaybackFormat(sampleRate, channels)` overrides only the desired request) and the selected output `DeviceID` (read from `AudioPreferences.AudioOutputDevice`; one system-default retry on `ErrInvalidDevice`/`ErrDeviceUnavailable`, see "Audio devices and microphone monitor"). The `malgo` adapter reads the negotiated client format from `dev.SampleRate()`/`dev.PlaybackChannels()` (falling back to the requested values), validates it, sizes its queue by the actual format and reports it from `Info()`; `Write` accepts interleaved float32 in that format ([ADR-0008](../decisions/0008-voice-playback-and-event-spool.md)).
-- `ttsVoice` mapping: `voice/app` reads `AudioPreferences.TTSVoice(ctx)` once per turn when the synthesizer is built (not per `SynthesizeRequest`); a non-empty value is mapped to `SynthesizeRequest.Voice`, an empty value leaves `Voice` empty so the adapter uses the profile/engine default. A settings change applies to the next turn (the request also sends `Language: ""` and `Speed: 0`).
-- `openai` TTS: `Profile.Model` is required; `POST {endpoint}/audio/speech` with `response_format: "wav"`; `voice` = request `Voice` → `params.voice` → default `alloy`; `params.instructions` is forwarded if set; `speed` is forwarded only if > 0 and must be within `[0.25, 4.0]` (otherwise `ErrInvalidRequest` before any HTTP call).
-- For `omnivoice`, the adapter calls `POST {endpoint}/v1/audio/speech` (the profile `endpoint` is the base URL **without** `/v1`) with `input` (the phrase as is — inline sound tags `[laughter]` etc. are supported), `instructions`/`language`/`response_format` from the profile (`mita`/`ru`/`pcm` by default), passes `speed` (optional `0.25..4.0`; request `Speed > 0` wins; `duration` overrides speed on the server) and optional `voice` (a server-registered cloned voice name; empty by default and omitted from the request, resolved from request `Voice` → profile `params.voice`; `instructions`, default `mita`, drives voice design/selection); optional profile params: `seed`, `num_step` (`steps` is accepted as an alias; `num_step` wins), `guidance_scale`, `t_shift`, `denoise`, `preprocess_prompt`, `chunk_duration`, `chunk_threshold`, `duration` (must be in `(0, 300]` seconds); `denoise`/`preprocess_prompt` are plain two-state booleans (default `false`, unset = `false`, no tri-state) and are always sent explicitly as `false`/`true`; `language` is normalized to the lowercase primary subtag; the contract and fields — [engines.md](engines.md). `response_format` is `pcm` (default) or `wav`: `pcm` streams chunked s16le 24 kHz mono in real time (`SynthesizeStream` reads chunks incrementally with odd-byte carry; closing/canceling aborts synthesis on the server; streaming PCM has no total-size cap by default, uses a 60 s stream idle timeout that resets on progress (`WithStreamIdleTimeout`), and an optional explicit positive `WithTimeout` caps the whole streamed body; idle expiry returns `ErrProviderUnavailable` wrapping `httpx.ErrIdleTimeout`); one-shot `Synthesize` (including the WAV fallback from `SynthesizeStream`) defaults to a 180 s whole-request timeout and supports both `pcm` (s16le decode, odd-length error, 64 MiB body limit) and `wav` (decoded with `DecodeWAV`, rate from the header). `wav` has no streaming wire format and is wrapped as a single-chunk stream by `SynthesizeStream`. Other formats → `ErrUnsupportedCapability`.
-- The one-shot audio pipeline converts the `AudioClip` (mono, engine rate) to the negotiated playback format from `PlaybackStream.Info()` with `audio.ToPlayback`; a clip with a channel count other than 0 or 1 or an out-of-range sample rate is rejected before playback. Streamed chunks are converted per phrase with `audio.PlaybackConverter` (streaming resampler + upmix; `Flush` at EOF), which matches `ToPlayback` for the full phrase.
-- `PlaybackStream.Write` blocks on buffer fill and does not retain the passed slice; playback volume initialization: at construction `voice/app.Service` reads the initial value through `AudioPreferences.PlaybackVolume` (an adapter over `settings/app` in bootstrap; the unavailable backend stub reads it via `readPlaybackVolume`), which becomes `VoiceStatus.Volume`; `SetVolume` updates the live authoritative volume and applies it to the open `PlaybackStream`; enabling the mic/opening a playback stream applies the current in-memory volume (a stale debounced settings value must not overwrite live `SetVolume`); later UI changes apply immediately and are persisted through the 300 ms debounced settings save. The `malgo` playback queue applies the volume at read time (to buffered and subsequent samples), holds two seconds of the negotiated format clamped to 16 MiB, and `Drain` waits for the queue to empty plus a 50 ms device-period tail. `Drain` runs at the end of the last phrase; the playback worker then closes the `PlaybackStream` and the `Synthesizer` **before** it posts the done notification. Only after that does the loop run `SpeakingFinished` → `listening` if `micEnabled` else `idle`, emit `voice.state`, reset VAD when listening, and start the pending queued utterance via `StartPendingTurn` (or leave the session idle). On a TTS/synthesis or playback error during `speaking` — `SpeakingFailed` → `listening`/`idle` (error reported to the UI in `voice.state`; if the reply stream had not emitted its terminal event yet, `reply.failed` is emitted as well).
-- A `retort` outcome has no special TTS/record path in `voice/app`: it cancels the current turn exactly like `yield`, sends the pending phrases plus the current phrase as one batch with the effective retort prompt as `Directive`, and the resulting reply is an ordinary assistant message — persisted, streamed with `reply.*` and voiced through the normal TTS/playback path. If the main LLM generation fails, it is an ordinary failed turn; a playback failure after `reply.done` is reported via `voice.state` as for any reply. The retort directive is never stored in the conversation, and `voice.interruption` carries only `{sessionId, conversationId, decision, transcript}` (legacy `emotion`/`style`/`retort` fields are removed).
-- The one-shot path starts playback after the first phrase is synthesized; with streaming TTS playback starts on the first streamed chunk. For short replies the latency = STT + first LLM token + first TTS (one-shot: full phrase; streaming: first chunk). TTS pipelining can start in parallel with reading the LLM (phrase queue), but playback order is strictly sequential. The pending utterance queue holds at most 4 entries (`maxPendingUtterances`); a further queued phrase is dropped with a warning. On a natural reply end (`SpeakingFinished` → `listening` if mic is on), all pending phrases are sent as one batch through `StartPendingTurn` and answered with one ordinary reply (no directive).
-
-## Barge-in and arbiter
-
-Scope: **in the MVP**, hands-free — acoustic echo cancellation is implemented and always on with the microphone ([ADR-0013](../decisions/0013-echo-cancellation.md)). `bargeIn=false` (default until the manual hardware smoke gate) keeps the half-duplex fallback (frames during `speaking` are dropped). With `bargeIn=true` and mic enabled, capture/VAD stay active during `speaking`; the capture device remains in shared mode. Toggling `bargeIn` while mic is on resets VAD/segmenter.
-
-Flow:
-
-1. During `speaking`, VAD detects user speech → `VoiceSession.Interrupted(now)` (`speaking → capturing`, event `BargeInDetected`, marker `interrupting=true`). `voice/app` enters barge-in only when an active turn with an open playback run exists (`turn != nil && turn.playback != nil`); speech detected in `speaking` without one (for example the gap between a retort decision and its playback) is ignored. Playback/TTS keep running until a decision.
-2. Speech ends → `capturing → transcribing`; STT produces the user phrase. `DisableMic` during `capturing`/`transcribing`/`arbitrating` cancels the barge-in capture/arbitration, returns to `speaking` (Lily continues) and clears the pending queue. If the barge-in speech is discarded as too short (`SpeechDiscarded`), the STT returns an empty transcript (`NoSpeechDetected`) or STT fails (`TranscriptionFailed`) while `interrupting=true`, the session also clears `interrupting` and returns to `speaking` without cancelling the current reply/playback.
-   A failure of the active turn (reply failure, stream error or playback/TTS error) that happens while the session is in `capturing`/`transcribing`/`arbitrating` is **deferred**: the turn and its playback stay alive until the interruption decision. A reply-kind failure stops further stream handling (the generation is cancelled, `reply.failed` is emitted immediately with the error) and a playback-kind failure closes the deferred ack and cancels playback; after the decision is applied the stored failure is applied or the turn settles to `speaking` (`settleSpeakingAfterBargeIn`): `continue`/`retort` that leave playback already finished/failed finish or fail the turn, `yield` replaces the turn anyway. `Interrupted` is never entered without an active turn/playback, so a stray `speaking` state cannot start a barge-in capture.
-3. **No arbiter** (empty `arbiterProfileId`): immediate `yield` — `TranscriptReady(t, false, now)` transitions `transcribing → thinking`, clears `interrupting` and emits `InterruptionDecided{yield}`. With an arbiter configured, an arbiter error/timeout/low confidence/refusal/invalid response also yields: the decision is normalized to `yield`, `InterruptionDecided(yield)` moves `arbitrating → thinking`. In both cases playback/TTS and the current LLM generation are cancelled, the old `DialogueStream` is drained to its terminal event/`io.EOF` (settlement; see "Cancellation, errors, backpressure"), the pending queue is cleared and the pending phrases plus the current phrase are sent in order as one batch of separate user messages via `Dialogue.SendMessages(..., directive="")` — an ordinary reply with no instruction. This path emits `voice.interruption {sessionId, conversationId, decision: yield, transcript}`.
-4. **Arbiter enabled** (`arbiterProfileId` in `settings.json` → a `decision` profile; `adapters/arbiter/decision` implements `voice/ports.InterruptionArbiter` over `adapters/decision/decisions`): the settings snapshot `ArbiterConfig{DecisionProfileID, DecisionInstructions, MainSystemPrompt, RetortPrompt}` is taken when the barge-in capture starts (`AudioPreferences.ArbiterConfig`), and `TranscriptReady(t, true, now)` transitions `transcribing → arbitrating`. The arbiter is a single decision-model call:
-   - The decision model is built per decision through `DecisionModelFactory` and closed afterwards. Request: `POST {endpoint}/decisions` with `model`, `state` and one question in the object-keyed `questions` map: `"interruption_decision": {type: "choice", instructions: DecisionInstructions (or DefaultSystemPrompt), criteria: {"yield": null, "continue": null, "retort": null}}` (a question object has only `type`/`instructions`/`criteria`; `criteria` maps each option key to a description string or `null`, here `null` because the option keys are self-explanatory). State is a JSON object `{systemPrompt?, context?, currentReply?, userPhrase}`: `systemPrompt` is the main `defaultModel.systemPrompt` and is omitted when empty; `context` is the last 12 messages of the conversation (`role: text`); `currentReply` is the accumulated reply text so far; `userPhrase` is the transcript. The state is trimmed to the model's context window by the arbiter budget ([ADR-0012](../decisions/0012-decision-context-budget.md)): profile `context_window` (default 16384 tokens; fallback 16384 if the model reports none); reserves 256 output + 128 request tokens; estimate `ceil(runes/2)`; `usableTokens = window − 256 − 128 − estimate(instructions)`; shares `systemPrompt 15%`, `context 35%`, `currentReply 25%`, `userPhrase 25%`; leftover water-fill `userPhrase → currentReply → context → systemPrompt`; `userPhrase`/`systemPrompt` keep head, `currentReply`/`context` keep tail (context drops whole oldest lines; rune-tail of the newest line if it alone exceeds the budget); `usableTokens <= 0` → error wrapping `ErrInvalidConfig` → `voice/app` warns and falls back to `yield`. `Authorization: Bearer` is sent only when the profile's secret is non-empty.
-   - Response: `{"answers": {"interruption_decision": {"type": "choice", "choice", "confidence", "probabilities"}}, "usage"?: {"input_tokens", "output_tokens"}, "refusal"?, "id", "model", "provider"}` — `answers` is an object keyed by question name (the legacy array shape, empty or null `answers` are rejected); a non-empty `refusal` (not part of the documented Jev success response) is still treated as refusal; Jev `usage` input/output tokens are parsed and returned alongside semantic errors; body limited to 64 KiB; error snippets read at most 4096 bytes, redact the secret before and after truncation and are capped at 400 runes (`internal/platform/httpx`). Unknown choice, missing answer, invalid confidence/probabilities → error; `refusal` → error; `confidence < confidence_threshold` (profile param, default 0.5) → low confidence error. Any error, timeout, low confidence, refusal or cancelled context is treated as `yield`. Timeouts: decision stage 1200 ms in the adapter (`DefaultDecisionTimeout`), outer cap 3 s in `voice/app` (`defaultArbiterTimeout`, `WithArbiterTimeout`).
-   - Prompts: `DecisionInstructions` empty → `DefaultSystemPrompt`; a custom `arbiterSystemPrompt` fully replaces it (the three option keys stay fixed). The retort directive is the custom `arbiterRetortPrompt` when set, otherwise `DefaultRetortPrompt` (= `voice/ports.RetortPrompt`). Both built-in prompts are exposed read-only to the UI (`arbiterDefaultPrompt`, `arbiterRetortDefaultPrompt`) with Reset to default; both settings are trimmed ≤8000 runes. The `voice.interruption` event is emitted with the normalized decision and transcript before the state transition; decision errors are logged (no user text/secrets).
-   - `continue`: `InterruptionDecided(continue)` → `speaking`; keep generation and playback (Lily finishes the current reply); the phrase is appended to the pending queue in `voice/app` (bounded to 4 entries). When the reply finishes naturally (`SpeakingFinished` → `listening` if mic on), all pending phrases are sent in order as one batch of separate user messages via `StartPendingTurn` + `Dialogue.SendMessages(..., directive="")`, answered by one ordinary reply with no instruction. If mic is disabled or the conversation changes before that, the queue is cleared.
-   - `yield`: `InterruptionDecided(yield)` → `thinking`; cancel playback/TTS and the current LLM generation; cancel and **drain** the old `DialogueStream` to its terminal event/`io.EOF` (settlement and terminal ordering; the lock no longer depends on draining because `Close()` makes `emit` non-blocking); clear the pending queue and send the pending phrases plus the current phrase in order as one batch of separate user messages (`Directive` empty) → ordinary reply.
-   - `retort`: `InterruptionDecided(retort)` → `thinking` (same as `yield`); cancel playback/TTS and the current LLM generation, drain the old `DialogueStream`, clear the pending queue and send pending phrases plus the current phrase as one batch with the effective retort prompt as `Directive`. The main LLM appends the directive to its system prompt for that reply only; the answer is an ordinary assistant message (persisted, streamed, voiced); the directive is never stored in the conversation. There is no separate retort message, no `RecordAssistantMessage` call and no standalone retort TTS; if the main LLM reply fails, it is an ordinary failed turn.
-5. `voice.state` includes `arbitrating`; `voice.interruption {sessionId, conversationId, decision, transcript}` is emitted when the decision is made (legacy `emotion`/`style`/`retort` fields are removed from `VoiceInterruptionEvent` and `VoiceInterruptionPayload`; a contract test in `internal/voice/app/event_contract_test.go` pins the event kinds and payload field sets against `internal/ui/dto.go`). Voice turns mirror the reply stream as the same `reply.*` events as text turns (`reply.delta` per delta, `reply.done` on completion, `reply.failed`, `reply.cancelled`), so the UI shows voice turns as ordinary chat messages; `yield`/`retort` cancel the previous reply with `reply.cancelled` and the batch reply streams as a new assistant message.
+- **Synthesis**: `Synthesize` sequentially per phrase; with a `StreamingSynthesizer`
+  (`omnivoice`) the worker calls `SynthesizeStream` to `io.EOF`. Phrase queue capacity 4 default
+  (`WithPhraseQueueCapacity`); a full queue pauses reply reading — natural backpressure. One
+  `Synthesizer` per turn (built at the first phrase), reused, closed when the playback worker
+  finishes/fails ([ADR-0011 streaming TTS](../decisions/0011-streaming-tts.md)).
+- **Streaming path**: playback opens on the first non-empty chunk with a valid rate
+  (`8000..384000`) after `SpeakingStarted`; chunks written immediately (backpressure from
+  `Write`), not waiting for `io.EOF`. Empty chunks skipped; invalid rate or a rate change is a
+  playback error. `PlaybackConverter` (streaming resampler + upmix) converts per phrase; `Flush`
+  emits the resampler tail; multiple phrases reuse the stream with a fresh converter. An empty
+  stream errors (`voice: empty synthesis stream`). Barge-in, cancel and `Stop` close the clip
+  stream (aborting HTTP) and the playback stream.
+- **One-shot path** (`openai` TTS): playback opens after the first phrase is synthesized;
+  worker synthesizes, `OpenPlayback`, validates `Info()` (rate `8000..384000`, channels `>= 1`),
+  writes the clip converted by `audio.ToPlayback` (channels not 0/1 or out-of-range rate rejected
+  before playback).
+- **Playback request**: desired format **48 kHz / 2 channels** (`WithPlaybackFormat` overrides
+  only the request) plus output `DeviceID` (one system-default retry on
+  `ErrInvalidDevice`/`ErrDeviceUnavailable`, see [devices](#audio-devices-and-microphone-monitor)).
+  `malgo` reads the negotiated format (`dev.SampleRate()`/`dev.PlaybackChannels()`, falling back
+  to the request), validates and sizes its queue by it, reports it in `Info()`; `Write` takes
+  interleaved float32 in that format
+  ([ADR-0008 voice playback and event spool](../decisions/0008-voice-playback-and-event-spool.md)).
+- **Voice**: `AudioPreferences.TTSVoice(ctx)` read once per turn at synthesizer build;
+  non-empty → `SynthesizeRequest.Voice`, empty → profile/engine default; requests send
+  `Language: ""`, `Speed: 0`. Provider parameters:
+  [voice-contracts.md](voice-contracts.md#speech-ports).
+- **Retort / pending**: `retort` has no special TTS/record path (ordinary assistant message). A
+  natural reply end flushes pending phrases via `StartPendingTurn` as one batch → one ordinary
+  reply; the pending queue (max 4; further phrases dropped with a warning) belongs to
+  [barge-in.md](barge-in.md).
+- **Latency**: one-shot starts after the first phrase; streaming on the first chunk. Short-reply
+  latency = STT + first LLM token + first TTS (full phrase / first chunk). TTS pipelining
+  overlaps LLM reading; playback order is strictly sequential.
+- **Volume and queue**: initial volume from `AudioPreferences.PlaybackVolume` (unavailable stub:
+  `readPlaybackVolume`) initializes `VoiceStatus.Volume`; live `SetVolume` is authoritative and
+  applies to the open `PlaybackStream`; enabling the mic or opening a stream applies the
+  in-memory volume (a stale debounced value must not overwrite it); later UI changes apply
+  immediately and persist after the 300 ms debounce. `malgo` applies volume at read time, holds
+  two seconds of the negotiated format clamped to 16 MiB; `Drain` waits for queue empty plus a
+  50 ms device-period tail.
+- **Completion**: after `Drain` the worker closes `PlaybackStream` and `Synthesizer` **before**
+  posting done; then the loop runs `SpeakingFinished` → `listening` if `micEnabled` else `idle`,
+  emits `voice.state`, resets VAD when listening, starts `StartPendingTurn` (or idle). A TTS or
+  playback error during `speaking` → `SpeakingFailed` → `listening`/`idle` (error in
+  `voice.state`; `reply.failed` too if the stream had not terminated). A playback failure after
+  `reply.done` reports only via `voice.state`.
 
 ## Cancellation, errors, backpressure
 
-- Two independent cancel scopes per active turn: `genCtx` (LLM generation: `ReplyStream.Close`/`CancelGeneration` → `ChatStream.Close` → HTTP requests) and `playbackCtx` (TTS worker + phrase queue + `PlaybackStream.Close`). Cancelling playback/TTS does not have to kill generation; the barge-in decision table is: `continue` cancels neither; `yield` cancels both; `retort` cancels both and starts the batch reply with the transient retort directive; arbiter failure/timeout/low confidence/refusal behaves as `yield`. `DisableMic` cancels neither; hard `Stop`/app shutdown/`ctx` cancels both.
-- `ReplyStream.Close()` records the cancellation request before cancelling the context and releasing blocked senders, and makes the stream's `emit` non-blocking: while the stream is open and not cancelled, `emit` applies backpressure (buffer 8) and preserves order. Queued events are never evicted; after `Close()` / context cancellation ordinary events append only while below the buffer, and once one is dropped later ordinary events are rejected (drop latch) so a reader that saw a delta prefix never observes a gap before the terminal event; critical events (final tool snapshots and terminal events) always append FIFO. A single synchronized terminal claim decides completion/failure/cancel so the winner writes one terminal state and event, and `Recv()` drains the queue then returns `io.EOF`. The generation still settles the aggregate and emits its terminal `ReplyCancelled`/`ReplyFailed` event, but it can no longer be pinned by a non-reading caller, so draining the old stream is no longer required to release the per-conversation lock. `voice/app` still drains `Recv()` to the terminal event/`io.EOF` on `yield`/`retort` to observe settlement and order terminal events before `SendMessages` for the next batch in the same conversation; `DialogueStream` skips `ReplyReasoning`/`ReplyToolCall` events so reasoning and tool snapshots never enter the voice bridge or spool (`voice` turns reconcile artifacts after the terminal event, [ADR-0022](../decisions/0022-lively-chat-rendering.md)).
-- Capture is not blocked on downstream: the frame channel is small with dropping (capacity 8); there is one event-loop goroutine that owns all mutable session/turn state, with helper goroutines for blocking port calls (capture reader, VAD processor, STT, reply reader, playback worker, arbiter, conversation calls) that post results back through the loop's command queue. Adapter errors do not crash the session: they are logged (without user text/secrets), translated into a UI event/state and return the session to `listening` (or `idle` if mic is off), except for `Stop`. Transition mapping: STT failure → `TranscriptionFailed`; an empty transcript is no speech → `NoSpeechDetected` (no error state or message); empty LLM reply / `ReplyFailed` → `ReplyFailed` from `thinking`; TTS/synthesis failure during playback → `SpeakingFailed` from `speaking`; arbiter failure → `yield`.
-- Presentation events are delivered asynchronously by a separate event goroutine through a bounded queue: memory holds the oldest FIFO prefix of up to 256 events, the tail spills to SQLite (`voice/ports.EventSpool`, up to 768 records, total cap 1024). A new non-priority event over the cap is dropped; priority events (`VoiceStateEvent` and terminal reply events `VoiceReplyDone`/`Failed`/`Cancelled`) evict the oldest non-priority event (memory first, then spool via `EvictOldestNonPriority`, otherwise the oldest overall via `Pop`), preserving FIFO order as refilled records move from the spool into the tail of memory. Spool calls use a 2 s timeout; spool errors and drops are warned with throttling (first and every 100th). A `nil` spool keeps the memory-only fallback (256 events; the oldest `voice.state` is dropped first, otherwise the oldest event). Payloads are the JSON envelope `{"v":1,"kind","data"}` over the 8 event types (`voice.state`, `voice.transcript`, `conversation.created`, `voice.interruption`, `reply.delta`, `reply.done`, `reply.failed`, `reply.cancelled`); corrupt records are skipped on refill. A panic in the `EventSink` implementation is recovered and logged without crashing the pipeline. Event sink implementations must not call back into the service synchronously. One-shot stop drains accepted commands in order (the gate rejects new commands) before the loop exits; the final event drain includes spilled records. The spool is cleared at application startup before the voice service is created (a failure is logged as a warning); shutdown order stays voice Stop with final drain → `conversation/app.Shutdown` → `db.Close`. Details — [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md).
-- All goroutines are owned by `voice/app.Service` and finish on `Stop`/`ctx`; goroutine leaks are not allowed (verified by tests with fake ports). `Stop` is idempotent, cancels the current turn/playback, cancels a pending mic enable, closes capture, and closes the event queue after emitting a final `voice.state` when the session was active.
+- **Cancel scopes**: `genCtx` (LLM generation: `ReplyStream.Close`/`CancelGeneration` →
+  `ChatStream.Close`) and `playbackCtx` (TTS worker, phrase queue, `PlaybackStream.Close`).
+  `continue` cancels neither; `yield`/`retort` cancel both; arbiter failure/timeout/low
+  confidence/refusal behaves as `yield`; `DisableMic` cancels neither; hard `Stop`/shutdown/`ctx`
+  cancels both — [barge-in.md](barge-in.md#outcomes).
+- **Old stream settlement**: closing the old reply stream and its terminal claim are owned by
+  [conversation-contracts.md](conversation-contracts.md#stream-emission-and-terminal-claim);
+  `voice/app` still drains `Recv()` to terminal/`io.EOF` on `yield`/`retort` to observe settlement
+  and order terminal events before `SendMessages`. `DialogueStream` skips
+  `ReplyReasoning`/`ReplyToolCall` and the bridge never spools them
+  ([ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md)).
+- **Event loop and errors**: capture is not blocked on downstream (dropping frame channel,
+  capacity 8). One event-loop goroutine owns mutable session/turn state; helper goroutines
+  (capture reader, VAD processor, STT, reply reader, playback worker, arbiter, conversation
+  calls) post results back. Adapter errors never crash the session: logged without user
+  text/secrets, mapped to UI events/state, session returns to `listening` (or `idle` if mic off)
+  except `Stop`. Mapping: STT failure → `TranscriptionFailed`; empty transcript →
+  `NoSpeechDetected` (no error); empty LLM reply/`ReplyFailed` → `ReplyFailed` from `thinking`;
+  TTS/playback failure → `SpeakingFailed` from `speaking`; arbiter failure → `yield`; capture
+  read error → mic off with `microphone is unavailable: <cause>`.
+- **Presentation events**: the event buffer and SQLite spool policy (256 memory + 768 spill, cap
+  1024, priority eviction, 2 s spool timeout, throttled warnings, `voice.micLevel` exclusion) is
+  in
+  [voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery)
+  ([ADR-0008 voice playback and event spool](../decisions/0008-voice-playback-and-event-spool.md)). A panicking sink is
+  recovered and logged; sinks must not call back into the service synchronously. One-shot stop
+  drains accepted commands in order before exit; the final drain includes spilled records. The
+  spool is cleared at startup before the voice service is created (failure warns). Shutdown
+  order: voice `Stop` with final drain → `conversation/app.Shutdown` → `db.Close`.
+- **Goroutines**: owned by `voice/app.Service`, finish on `Stop`/`ctx`; leaks not allowed
+  (fake-port tests). `Stop` is idempotent, cancels the current turn/playback and pending mic
+  enable, closes capture, closes the event queue after a final `voice.state` when active.
+
+## Audio devices and microphone monitor
+
+[ADR-0015 audio devices and mic monitor](../decisions/0015-audio-devices-and-mic-monitor.md)
+(product decision 26). The full device and monitor contract — IDs and malgo parsing, listing,
+monitor ownership and tap-versus-own-stream handover, level math, events, errors and the
+unavailable stub — is in
+[voice-contracts.md](voice-contracts.md#audio-devices-and-microphone-monitor); UX is in
+[design/voice.md](../design/voice.md#devices-monitor-and-playback). Pipeline-facing rules:
+
+- **Apply timing**: the input device is read per `EnableMic` (`openCapture`); the output device
+  per playback stream (`openPlaybackStream`, once per reply). A playing reply is not interrupted;
+  volume applies immediately. A preference read error warns and uses the default.
+- **Open failures**: capture never falls back to another microphone (the open error propagates);
+  playback with a non-empty `DeviceID` that fails with `ErrInvalidDevice`/`ErrDeviceUnavailable`
+  logs warning `voice: playback device unavailable, falling back to default` (`device`, `error`),
+  retries once with `DeviceID: ""`, else surfaces the error; nothing else is retried.
+- **Monitor**: while the mic is on the monitor taps the active capture and reads the level before
+  AEC (`captureLevelBits`, reset on capture change); otherwise it opens its own 16 kHz mono
+  stream on the selected device. `EnableMic`/`DisableMic` hand it over between own stream and tap;
+  a superseded start returns `ErrMonitorSuperseded` (treated as success by the UI); a monitor
+  error while stopping reports `ErrStopped`. The ticker defaults to 100 ms
+  (`WithMicLevelInterval`; non-positive → `ErrInvalidOption`); `voice.micLevel` events bypass the
+  event buffer, spool and replay queue (never spooled), and an own-stream read error emits
+  `error: "microphone is unavailable: <cause>"`.
+
+## Diagnostics and logging
+
+Log destinations, shared live level, rotation and privacy: [journal.md](journal.md). Voice
+policy: attributes are numeric, boolean or derived only — **never** transcript text, TTS input,
+secrets or raw audio (`text_len` is a rune count). Purpose: diagnose echo during barge-in and
+silent barge-in branches. Triage: `voice: aec enabled`/`voice: aec levels` (`raw_rms`/
+`clean_rms`/`ref_rms`, `calibrated`, `lag_ms`, `correlation`, `realignments`, suppression, and
+always `echo_coherence`, `echo_supported`, `echo_fresh`, `echo_lag_confirmed`, `echo_ref_active`,
+`gated`, `gate_engaged` — zero/false when Off, populated in Shadow), Shadow gate reports
+([echo-cancellation.md](echo-cancellation.md)), then:
+
+- **VAD (Debug)**: `voice: vad speech started` (`vad_prob`, `state`, `barge_in`); `voice: vad
+  speech discarded` (`vad_prob`, `state`); `voice: vad segment` (`vad_prob`, `duration_ms`,
+  `rms`, `peak`, `started_at_ms`, `state`, `barge_in`); `voice: barge-in speech ignored`
+  (`reason` = `barge-in disabled` or `no active playback`). RMS/peak via allocation-free
+  `segmentLevel`.
+- **STT (Debug)**: `voice: stt result` (`interrupting`, `audio_duration_ms`, `rms`, `peak`,
+  `elapsed_ms`, `ok`; success adds `text_len`, `has_arbiter`; error adds `error`, `empty` for
+  `ErrEmptyTranscript`). Info `voice: empty transcript, no speech`: `duration_ms`, `rms`, `peak`,
+  `interrupting`, `elapsed_ms`; Warn `voice: transcription failed` adds `error` + same fields.
+- **Device warnings**: `voice: read audio input device preference, using default` /
+  `voice: read audio output device preference, using default`; `voice: playback device
+  unavailable, falling back to default` (`device`, `error`); `voice: capture read failed`;
+  `voice: monitor capture read failed`.
+- AEC diagnostics: [echo-cancellation.md](echo-cancellation.md#diagnostics-and-logging).
 
 ## Memory and temporary audio spool
 
-- MVP default: audio is not persisted at all; segments, `AudioClip`s and queues live in memory with bounded buffers (see backpressure above). No audio archive is kept. This is separate from the presentation **event** spool (`voice_event_spool` in SQLite, 256 memory + 768 spill): it stores UI events, not audio.
-- Future (optional mechanism for memory shortage): temporary spool of long segments/clips to files in the OS `Temp` folder via a separate internal interface (not visible beyond the `AudioInput`/`AudioOutput`/`Synthesizer` ports). Requirements: files are created only when explicitly enabled and when a memory threshold is exceeded; deleted immediately after use and on startup/abnormal termination (garbage collection); access rights only for the current user; content encryption on disk if possible; content is never logged and never enters history; the mechanism is covered by tests (creation, deletion, leak on cancellation/error). Disabled by default.
+- **MVP**: audio is not persisted; segments, `AudioClip`s and queues live in memory with bounded
+  buffers; no audio archive. Separate from the presentation **event** spool (`voice_event_spool`:
+  UI events, not audio).
+- **Future (optional, disabled by default)**: temporary spool of long segments/clips to files in
+  the OS `Temp` folder behind a separate internal interface (hidden from
+  `AudioInput`/`AudioOutput`/`Synthesizer`). Requirements: created only when explicitly enabled
+  and memory is short; deleted after use and on startup/abnormal termination (GC); current-user
+  access only; encryption on disk if possible; never logged, never in history; tests cover
+  creation, deletion and cancellation/error leaks.
 
-## Wake-word (future, not in MVP)
+## Wake word (future, not in MVP)
 
-**Wake-word.** An alternative trigger for opening the microphone on top of an already open `AudioInput`/VAD (local model/detector, a separate adapter); in the MVP the trigger is only the microphone button. Requires a separate decision on the engine and port; does not affect the current ports. Echo cancellation (AEC) is implemented and always on with the microphone ([ADR-0013](../decisions/0013-echo-cancellation.md)); the half-duplex `bargeIn=false` fallback remains ([ADR-0007](../decisions/0007-barge-in-arbiter.md)).
+**Wake-word.** An alternative trigger for opening the microphone on top of an already open
+`AudioInput`/VAD (local model/detector, separate adapter); in the MVP the trigger is only the mic
+button. Requires a separate engine/port decision; does not affect current ports. AEC is always
+on with the mic ([echo-cancellation.md](echo-cancellation.md)); the half-duplex `bargeIn=false`
+fallback remains ([barge-in.md](barge-in.md)). Related: [name-trigger.md](../features/name-trigger.md).
 
-The VAD/ONNX decision — [ADR-0004](../decisions/0004-audio-vad-onnx.md); cgo boundary, per-session ORT, provisioning and CI — [ADR-0005](../decisions/0005-cgo-audio-build.md); app tools — [ADR-0006](../decisions/0006-app-tools.md); barge-in mechanics — [ADR-0007](../decisions/0007-barge-in-arbiter.md); profiles/secrets — [ADR-0009](../decisions/0009-profiles-and-secrets.md); decision-model arbiter and outcome semantics — [ADR-0010](../decisions/0010-decision-model-arbiter.md); decision context-window budget — [ADR-0012](../decisions/0012-decision-context-budget.md); streaming PCM TTS and incremental playback — [ADR-0011](../decisions/0011-streaming-tts.md); acoustic echo cancellation — [ADR-0013](../decisions/0013-echo-cancellation.md); echo-dominance gate instrumentation — [ADR-0019](../decisions/0019-echo-dominance-gate.md); audio devices and the microphone monitor — [ADR-0015](../decisions/0015-audio-devices-and-mic-monitor.md); pipeline tests — [testing.md](../standards/testing.md); adopted voice UX decisions — [product-decisions.md](../product-decisions.md) (items 10, 11, 12, 13, 18, 20, 23, 24, 26).
+## Verification and pending gates
+
+Strategy, fixtures, timing budgets and the P3/P6 matrix: [testing-voice.md](../standards/testing-voice.md);
+general rules: [testing.md](../standards/testing.md); real-provider suite manual only
+([ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md)). **Pending hardware gates**:
+`bargeIn` stays default `false` until the manual hardware smoke gate passes; the echo-dominance
+gate is Shadow-only pending P3/P6 owner-hardware measurement — unverified scope, required
+evidence and consequence of failure are owned by
+[echo-cancellation.md](echo-cancellation.md#verification-and-pending-gates).
+
+## Compatibility
+
+- Nil `EchoCancellerFactory` bypasses AEC and keeps the legacy 16 kHz capture path; the legacy
+  reference `Read` path is sample/resampler bit-exact.
+- `!cgo` stubs are for compilation/unit tests only (`available=false`, empty device lists,
+  `StartMicMonitor` → `ErrUnavailable`); build/CI contract is CGO-only
+  ([voice-contracts.md](voice-contracts.md#compatibility)).
+- Streaming STT is future (separate `StreamingTranscriber`; `Transcriber` unchanged);
+  `StreamingSynthesizer` is optional and non-streaming adapters stay one-shot.
+- Audio is never persisted; `voice_event_spool` stores presentation events only.
+
+## References
+
+- [ADR-0004 local VAD on ONNX Runtime](../decisions/0004-audio-vad-onnx.md),
+  [ADR-0005 cgo audio build](../decisions/0005-cgo-audio-build.md),
+  [ADR-0006 app tools](../decisions/0006-app-tools.md),
+  [ADR-0007 barge-in arbiter](../decisions/0007-barge-in-arbiter.md),
+  [ADR-0008 voice playback and event spool](../decisions/0008-voice-playback-and-event-spool.md),
+  [ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md),
+  [ADR-0011 streaming TTS](../decisions/0011-streaming-tts.md),
+  [ADR-0012 decision context budget](../decisions/0012-decision-context-budget.md),
+  [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md),
+  [ADR-0015 audio devices and mic monitor](../decisions/0015-audio-devices-and-mic-monitor.md),
+  [ADR-0018 TTS phrase limit](../decisions/0018-tts-phrase-limit.md),
+  [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md),
+  [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md)
+- [voice-contracts.md](voice-contracts.md), [echo-cancellation.md](echo-cancellation.md),
+  [barge-in.md](barge-in.md), [journal.md](journal.md), [ports.md](ports.md),
+  [conversation-contracts.md](conversation-contracts.md), [engines.md](engines.md),
+  [providers.md](providers.md), [testing-voice.md](../standards/testing-voice.md),
+  [libraries.md](../standards/libraries.md), [design/voice.md](../design/voice.md)
