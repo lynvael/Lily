@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Check, Loader2 } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/tabs";
@@ -9,13 +9,16 @@ import {
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useProfilesStore } from "../../stores/profilesStore";
 import { useVoiceStore } from "../../stores/voiceStore";
+import { AdvancedSettingsSection } from "./AdvancedSettingsSection";
 import { AudioSettingsSection } from "./AudioSettingsSection";
 import { EngineProfilesCard } from "./EngineProfilesCard";
 import { ModelSettingsSection } from "./ModelSettingsSection";
+import type { ParamsDraft } from "./sampling";
 import { VoiceSettingsSection } from "./VoiceSettingsSection";
+import { useDefaultModelController } from "./useDefaultModelController";
 import { useSettingsDraft } from "./useSettingsDraft";
 
-type SettingsTab = "model" | "audio" | "voice" | "profiles";
+type SettingsTab = "model" | "audio" | "voice" | "advanced" | "profiles";
 
 function TabErrorDot() {
   return (
@@ -48,19 +51,23 @@ export function SettingsScreen() {
 
   const [tab, setTab] = useState<SettingsTab>("model");
   const [promptsOpen, setPromptsOpen] = useState(false);
+  const [advancedFocus, setAdvancedFocus] = useState<keyof ParamsDraft | null>(null);
 
   const {
     draft,
     updateField,
     contextWindow,
     validationErrors,
-    modelInvalid,
+    maxTokensContextError,
+    advancedInvalid,
     voiceInvalid,
     ttsVoiceError,
     arbiterPromptError,
     arbiterRetortPromptError,
     hasValidationErrors,
   } = useSettingsDraft(settings, profilesSnapshot);
+
+  const defaultModel = useDefaultModelController(draft, updateField, profilesSnapshot);
 
   useEffect(() => {
     void load();
@@ -79,7 +86,14 @@ export function SettingsScreen() {
     };
   }, [flushPending]);
 
+  const clearAdvancedFocus = useCallback(() => setAdvancedFocus(null), []);
+
   const openProfilesTab = (): void => setTab("profiles");
+
+  const openAdvancedParam = (field: keyof ParamsDraft): void => {
+    setTab("advanced");
+    setAdvancedFocus(field);
+  };
 
   const onPlaybackVolumeChange = (values: number[]): void => {
     const percent = values[0] ?? 0;
@@ -147,25 +161,35 @@ export function SettingsScreen() {
             onValueChange={(value) => setTab(value as SettingsTab)}
             className="gap-6"
           >
-            <TabsList>
-              <TabsTrigger value="model">
+            <TabsList className="h-auto max-w-full flex-wrap justify-start">
+              <TabsTrigger value="model" className="flex-none">
                 Model
-                {modelInvalid && <TabErrorDot />}
               </TabsTrigger>
-              <TabsTrigger value="audio">Audio</TabsTrigger>
-              <TabsTrigger value="voice">
+              <TabsTrigger value="audio" className="flex-none">
+                Audio
+              </TabsTrigger>
+              <TabsTrigger value="voice" className="flex-none">
                 Voice
                 {voiceInvalid && <TabErrorDot />}
               </TabsTrigger>
-              <TabsTrigger value="profiles">Engine profiles</TabsTrigger>
+              <TabsTrigger value="advanced" className="flex-none">
+                Advanced
+                {advancedInvalid && <TabErrorDot />}
+              </TabsTrigger>
+              <TabsTrigger value="profiles" className="flex-none">
+                Engine profiles
+              </TabsTrigger>
             </TabsList>
 
             <TabsContent value="model" className="flex flex-col gap-6">
               <ModelSettingsSection
                 draft={draft}
                 updateField={updateField}
-                validationErrors={validationErrors}
+                onLlmProfileChange={defaultModel.changeLlmProfileId}
+                onSystemPromptChange={defaultModel.changeSystemPrompt}
                 contextWindow={contextWindow}
+                maxTokensContextError={maxTokensContextError}
+                onReviewMaxTokens={() => openAdvancedParam("maxTokens")}
                 profilesSnapshot={profilesSnapshot}
                 profilesLoading={profilesLoading}
                 onOpenProfiles={openProfilesTab}
@@ -188,8 +212,20 @@ export function SettingsScreen() {
                 draft={draft}
                 updateField={updateField}
                 ttsVoiceError={ttsVoiceError}
-                arbiterPromptError={arbiterPromptError}
-                arbiterRetortPromptError={arbiterRetortPromptError}
+                profilesSnapshot={profilesSnapshot}
+                profilesLoading={profilesLoading}
+                onOpenProfiles={openProfilesTab}
+              />
+            </TabsContent>
+
+            <TabsContent value="advanced" className="flex flex-col gap-6">
+              <AdvancedSettingsSection
+                draft={draft}
+                updateField={updateField}
+                validationErrors={validationErrors}
+                onParamFieldChange={defaultModel.changeParamField}
+                focusField={advancedFocus}
+                onFocusHandled={clearAdvancedFocus}
                 profilesSnapshot={profilesSnapshot}
                 profilesLoading={profilesLoading}
                 onOpenProfiles={openProfilesTab}
@@ -197,6 +233,8 @@ export function SettingsScreen() {
                 onPromptsOpenChange={setPromptsOpen}
                 arbiterDefaultPrompt={settings.arbiterDefaultPrompt}
                 arbiterRetortDefaultPrompt={settings.arbiterRetortDefaultPrompt}
+                arbiterPromptError={arbiterPromptError}
+                arbiterRetortPromptError={arbiterRetortPromptError}
               />
             </TabsContent>
 

@@ -1,13 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ProfilesSnapshot, Settings } from "../../lib/backend";
-import { validateParamsDraft } from "./sampling";
+import { defaultModelValuesFromDraft } from "./defaultModelGroup";
+import { validateSettingsTabs } from "./settingsValidation";
 import {
   contextWindowFor,
   draftValuesFromSettings,
   emptySettingsDraft,
   syncSettingsDraft,
-  validateArbiterPrompt,
-  validateTTSVoice,
   type DraftField,
   type DraftValues,
   type EditedDraftValues,
@@ -48,36 +47,22 @@ export function useSettingsDraft(
     [profilesSnapshot, draft.llmProfileId],
   );
 
-  const validationErrors = useMemo(
-    () => validateParamsDraft(draft.params, contextWindow),
-    [draft.params, contextWindow],
+  const validation = useMemo(
+    () =>
+      validateSettingsTabs({
+        model: defaultModelValuesFromDraft(draft),
+        contextWindow,
+        ttsVoice: draft.ttsVoice,
+        arbiterSystemPrompt: draft.arbiterSystemPrompt,
+        arbiterRetortPrompt: draft.arbiterRetortPrompt,
+      }),
+    [draft, contextWindow],
   );
-  const modelInvalid = Object.keys(validationErrors).length > 0;
-  const ttsVoiceError = useMemo(() => validateTTSVoice(draft.ttsVoice), [draft.ttsVoice]);
-  const arbiterPromptError = useMemo(
-    () => validateArbiterPrompt(draft.arbiterSystemPrompt),
-    [draft.arbiterSystemPrompt],
-  );
-  const arbiterRetortPromptError = useMemo(
-    () => validateArbiterPrompt(draft.arbiterRetortPrompt),
-    [draft.arbiterRetortPrompt],
-  );
-  const voiceInvalid =
-    ttsVoiceError !== null ||
-    arbiterPromptError !== null ||
-    arbiterRetortPromptError !== null;
-  const hasValidationErrors = modelInvalid || voiceInvalid;
 
   return {
     draft,
     updateField,
     contextWindow,
-    validationErrors,
-    modelInvalid,
-    voiceInvalid,
-    ttsVoiceError,
-    arbiterPromptError,
-    arbiterRetortPromptError,
-    hasValidationErrors,
+    ...validation,
   };
 }

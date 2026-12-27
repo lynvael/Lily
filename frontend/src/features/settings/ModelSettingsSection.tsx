@@ -7,7 +7,6 @@ import {
   CardHeader,
   CardTitle,
 } from "../../components/ui/card";
-import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
 import {
   Select,
@@ -18,30 +17,19 @@ import {
 } from "../../components/ui/select";
 import { Switch } from "../../components/ui/switch";
 import { Textarea } from "../../components/ui/textarea";
-import type {
-  ProfilesSnapshot,
-  UpdateDefaultModelArgs,
-} from "../../lib/backend";
+import type { ProfilesSnapshot } from "../../lib/backend";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { ProfilesEmptyHint } from "./ProfilesEmptyHint";
-import {
-  buildUpdateParams,
-  MAX_STOP_SEQUENCES,
-  PARAM_FIELDS,
-  validateParamsDraft,
-  type ParamsDraft,
-} from "./sampling";
-import {
-  contextWindowFor,
-  type DraftValues,
-  type UpdateDraftField,
-} from "./settingsDraft";
+import type { DraftValues, UpdateDraftField } from "./settingsDraft";
 
 interface ModelSettingsSectionProps {
   draft: DraftValues;
   updateField: UpdateDraftField;
-  validationErrors: Partial<Record<keyof ParamsDraft, string>>;
+  onLlmProfileChange: (value: string) => void;
+  onSystemPromptChange: (value: string) => void;
   contextWindow: number;
+  maxTokensContextError: string | null;
+  onReviewMaxTokens: () => void;
   profilesSnapshot: ProfilesSnapshot | null;
   profilesLoading: boolean;
   onOpenProfiles: () => void;
@@ -50,13 +38,15 @@ interface ModelSettingsSectionProps {
 export function ModelSettingsSection({
   draft,
   updateField,
-  validationErrors,
+  onLlmProfileChange,
+  onSystemPromptChange,
   contextWindow,
+  maxTokensContextError,
+  onReviewMaxTokens,
   profilesSnapshot,
   profilesLoading,
   onOpenProfiles,
 }: ModelSettingsSectionProps) {
-  const updateDefaultModel = useSettingsStore((state) => state.updateDefaultModel);
   const updatePreserveThinking = useSettingsStore(
     (state) => state.updatePreserveThinking,
   );
@@ -65,59 +55,6 @@ export function ModelSettingsSection({
     () => profilesSnapshot?.profiles.filter((profile) => profile.type === "llm") ?? [],
     [profilesSnapshot],
   );
-
-  const enqueueDefaultModel = (next: {
-    llmProfileId: string;
-    systemPrompt: string;
-    params: ParamsDraft;
-  }): void => {
-    // Invalid values are not sent: inline errors stay visible and the last
-    // saved values remain in effect.
-    if (
-      !next.llmProfileId ||
-      Object.keys(
-        validateParamsDraft(
-          next.params,
-          contextWindowFor(profilesSnapshot, next.llmProfileId),
-        ),
-      ).length > 0
-    ) {
-      return;
-    }
-    const args: UpdateDefaultModelArgs = {
-      llmProfileId: next.llmProfileId,
-      systemPrompt: next.systemPrompt,
-      params: buildUpdateParams(next.params),
-    };
-    updateDefaultModel(args);
-  };
-
-  const onLlmProfileChange = (value: string): void => {
-    updateField("llmProfileId", value);
-    enqueueDefaultModel({
-      llmProfileId: value,
-      systemPrompt: draft.systemPrompt,
-      params: draft.params,
-    });
-  };
-
-  const onSystemPromptChange = (value: string): void => {
-    updateField("systemPrompt", value);
-    enqueueDefaultModel({
-      llmProfileId: draft.llmProfileId,
-      systemPrompt: value,
-      params: draft.params,
-    });
-  };
-
-  const onParamsChange = (next: ParamsDraft): void => {
-    updateField("params", next);
-    enqueueDefaultModel({
-      llmProfileId: draft.llmProfileId,
-      systemPrompt: draft.systemPrompt,
-      params: next,
-    });
-  };
 
   const onPreserveThinkingChange = (checked: boolean): void => {
     updateField("preserveThinking", checked);
@@ -129,7 +66,7 @@ export function ModelSettingsSection({
       <CardHeader>
         <CardTitle>Default model</CardTitle>
         <CardDescription>
-          LLM profile, system prompt and default generation parameters.
+          LLM profile, context window, system prompt and reasoning.
         </CardDescription>
       </CardHeader>
 
@@ -186,6 +123,23 @@ export function ModelSettingsSection({
             >
               Open Engine profiles
             </Button>
+            {maxTokensContextError && (
+              <div className="flex max-w-64 flex-col items-start gap-1 text-left text-xs text-destructive sm:items-end sm:text-right">
+                <p id="max-tokens-context-cue">
+                  Max tokens in Advanced: {maxTokensContextError}.
+                </p>
+                <Button
+                  type="button"
+                  variant="link"
+                  size="xs"
+                  className="h-auto p-0 text-destructive"
+                  onClick={onReviewMaxTokens}
+                  aria-describedby="max-tokens-context-cue"
+                >
+                  Fix Max tokens in Advanced
+                </Button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -216,80 +170,6 @@ export function ModelSettingsSection({
             rows={4}
           />
         </div>
-
-        <fieldset className="flex flex-col gap-3">
-          <legend className="mb-1 text-sm font-medium">Generation parameters</legend>
-          <p className="-mt-1 text-xs text-muted-foreground">
-            Leave a field empty to keep the parameter unset (null) and use the backend
-            default; 0 is an explicit value.
-          </p>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            {PARAM_FIELDS.map((field) => {
-              const fieldError = validationErrors[field.key];
-              const inputId = `params-${field.key}`;
-              return (
-                <div key={field.key} className="flex flex-col gap-1.5">
-                  <Label htmlFor={inputId}>{field.label}</Label>
-                  <Input
-                    id={inputId}
-                    type="number"
-                    inputMode="decimal"
-                    value={draft.params[field.key]}
-                    min={field.min}
-                    max={field.max}
-                    step={field.integer ? 1 : "any"}
-                    onChange={(event) =>
-                      onParamsChange({ ...draft.params, [field.key]: event.target.value })
-                    }
-                    aria-invalid={fieldError ? true : undefined}
-                    aria-describedby={
-                      fieldError ? `${inputId}-error` : `${inputId}-hint`
-                    }
-                    placeholder="—"
-                  />
-                  {fieldError ? (
-                    <p id={`${inputId}-error`} className="text-xs text-destructive">
-                      {fieldError}
-                    </p>
-                  ) : (
-                    <p
-                      id={`${inputId}-hint`}
-                      className="text-xs text-muted-foreground"
-                    >
-                      {field.hint}
-                    </p>
-                  )}
-                </div>
-              );
-            })}
-
-            <div className="flex flex-col gap-1.5 sm:col-span-2">
-              <Label htmlFor="params-stop">Stop sequences</Label>
-              <Input
-                id="params-stop"
-                value={draft.params.stop}
-                onChange={(event) =>
-                  onParamsChange({ ...draft.params, stop: event.target.value })
-                }
-                aria-invalid={validationErrors.stop ? true : undefined}
-                aria-describedby={
-                  validationErrors.stop ? "params-stop-error" : "params-stop-hint"
-                }
-                placeholder="For example: STOP, END"
-              />
-              {validationErrors.stop ? (
-                <p id="params-stop-error" className="text-xs text-destructive">
-                  {validationErrors.stop}
-                </p>
-              ) : (
-                <p id="params-stop-hint" className="text-xs text-muted-foreground">
-                  Stops generation on substrings, comma-separated (up to{" "}
-                  {MAX_STOP_SEQUENCES}).
-                </p>
-              )}
-            </div>
-          </div>
-        </fieldset>
       </CardContent>
     </Card>
   );

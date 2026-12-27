@@ -131,14 +131,26 @@ export function validateParamsDraft(
   // Backend clamps maxTokens to a quarter of context_window as well, and
   // materializes DEFAULT_MAX_TOKENS when the field is empty.
   if (contextWindow > 0 && !errors.maxTokens) {
-    const limit = Math.floor(contextWindow / 4);
-    const effective =
-      draft.maxTokens.trim() === "" ? DEFAULT_MAX_TOKENS : Number(draft.maxTokens);
-    if (effective > limit) {
-      errors.maxTokens = `At most ${limit} (a quarter of the ${contextWindow}-token context window)`;
+    const limitMessage = maxTokensContextWindowError(draft.maxTokens, contextWindow);
+    if (limitMessage) {
+      errors.maxTokens = limitMessage;
     }
   }
   return errors;
+}
+
+export function maxTokensContextWindowError(
+  raw: string,
+  contextWindow: number,
+): string | null {
+  if (contextWindow <= 0) {
+    return null;
+  }
+  const limit = Math.floor(contextWindow / 4);
+  const effective = raw.trim() === "" ? DEFAULT_MAX_TOKENS : Number(raw);
+  return effective > limit
+    ? `At most ${limit} (a quarter of the ${contextWindow}-token context window)`
+    : null;
 }
 
 /** domain.maxStopSequences — at most 4 strings. */
