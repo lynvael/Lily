@@ -7,6 +7,7 @@ export const chatVoice = createChatVoiceCoordinator({
     return {
       busy: state.busy,
       micActive: state.micDesired || state.micEnabled,
+      micDesired: state.micDesired,
       conversationId: state.conversationId,
       desiredConversationId: state.desiredConversationId,
     };

@@ -4,6 +4,8 @@ export interface VoiceNavigationSnapshot {
   busy: boolean;
   /** True while the microphone is enabled or desired on (pending open included). */
   micActive: boolean;
+  /** Logical microphone intent; false while turning off or off. */
+  micDesired: boolean;
   conversationId: string | null;
   desiredConversationId: string | null;
 }
@@ -36,6 +38,14 @@ export interface ChatVoiceCoordinator {
   disableStrayMic: (activeAtStart: string | null) => Promise<boolean> | null;
   /** Turns the mic off when it is active; null when there is nothing to stop. */
   shutdownMic: () => Promise<boolean> | null;
+  /**
+   * Points an active mic from a moved origin to the new destination. Keeps a
+   * newer explicit target and never turns the mic off.
+   */
+  transferConversationTarget: (
+    originId: string,
+    destinationId: string,
+  ) => Promise<boolean> | null;
 }
 
 export function createChatVoiceCoordinator(
@@ -75,5 +85,19 @@ export function createChatVoiceCoordinator(
 
     shutdownMic: () =>
       source.snapshot().micActive ? source.disableMic() : null,
+
+    transferConversationTarget: (originId, destinationId) => {
+      const snapshot = source.snapshot();
+      if (!snapshot.micDesired) {
+        return null;
+      }
+      if (
+        snapshot.desiredConversationId !== null &&
+        snapshot.desiredConversationId !== originId
+      ) {
+        return null;
+      }
+      return source.guardConversationTarget(destinationId);
+    },
   };
 }

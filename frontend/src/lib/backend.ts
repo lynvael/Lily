@@ -315,10 +315,20 @@ export type ReplyEventDTO =
       stats?: MessageStats;
     };
 
-/** Event emitted by the create_conversation app tool. */
+/** Event emitted by the create_conversation app tool (or a voice create). */
 export interface ConversationCreatedEvent {
   conversationId: string;
   title: string;
+  /** Stable assistant reply ID; present on an exchange move (not legacy create). */
+  messageId?: string;
+  /** Ordered user message IDs of the moved exchange. */
+  userMessageIds?: string[];
+  /** Previous owner of the moved exchange. */
+  originConversationId?: string;
+  /** True when the empty origin was deleted in the transfer transaction. */
+  originDeleted?: boolean;
+  /** Immutable exchange snapshot committed at the transfer boundary. */
+  messages?: Message[];
 }
 
 export type VoiceState =
@@ -583,6 +593,8 @@ export interface Backend {
   /** Starts generation; returns the assistant message ID, deltas arrive via onReplyEvent. */
   sendMessage(conversationID: string, text: string): Promise<string>;
   cancelGeneration(conversationID: string): Promise<void>;
+  /** Cancels the active reply by stable reply ID across an exchange move. */
+  cancelReply(conversationID: string, messageID: string): Promise<void>;
   getSettings(): Promise<Settings>;
   updateDefaultModel(args: UpdateDefaultModelArgs): Promise<void>;
   selectSTTProfile(id: string): Promise<void>;

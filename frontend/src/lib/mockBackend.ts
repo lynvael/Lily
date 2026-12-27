@@ -9,14 +9,14 @@
 //   "/slow ..." — a slow stream with reasoning and a running tool call (checks
 //                 the indicator, the running card and cancellation: cancelling
 //                 marks the call cancelled and keeps the reasoning);
-//   "/new [title]" — creates a conversation and emits conversation.created
-//                    (the origin reply keeps streaming in its conversation);
+//   "/new [title]" — creates a conversation and moves the exchange into it
+//                    (conversation.created carries move metadata/snapshot);
 //   "/tags ..." — streams a reply with TTS sound tags (including a tag split
 //                 across deltas and bracket text that must stay visible);
 //   "/think ..." — streams reasoning deltas, then an answer (no tool calls);
 //   "/tool [title]" — streams reasoning, then a create_conversation tool call
 //                     running → completed with arguments/result JSON/duration,
-//                     then the answer.
+//                     moves the exchange into the new conversation, then answers.
 //
 // Voice is simulated while the microphone is on: a timer-driven loop walks
 // listening → capturing → transcribing → thinking → speaking → listening and
@@ -1273,6 +1273,8 @@ interface Generation {
   timer: ReturnType<typeof setTimeout> | null;
   runningToolCall: MessageToolCall | null;
   toolStartedAt: number;
+  assistantMessageId: string;
+  originConversationId: string;
 }
 
 function delay(ms: number): Promise<void> {
@@ -2030,21 +2032,7 @@ class MockBackend implements Backend {
     conversation.messages.push(userMessage, assistantMessage);
     conversation.updatedAt = timestamp;
 
-    this.startStreaming(conversation, assistantMessage.id, text);
-
-    if (text.trim().startsWith("/new")) {
-      const title = text.trim().replace(/^\/new\s*/, "").trim() || "New conversation";
-      const created: Conversation = {
-        id: this.nextId("conv"),
-        title,
-        createdAt: timestamp,
-        updatedAt: timestamp,
-        messages: [],
-        context: null,
-      };
-      this.conversations.set(created.id, created);
-      this.emitConversationCreated({ conversationId: created.id, title: created.title });
-    }
+    this.startStreaming(conversation, assistantMessage.id, text, [userMessage.id]);
 
     return assistantMessage.id;
   }
@@ -2052,6 +2040,20 @@ class MockBackend implements Backend {
   async cancelGeneration(conversationID: string): Promise<void> {
     await delay(LATENCY_MS / 2);
     this.cancel(conversationID);
+  }
+
+  async cancelReply(conversationID: string, messageID: string): Promise<void> {
+    await delay(LATENCY_MS / 2);
+    for (const [ownerId, generation] of this.generations) {
+      if (
+        generation.assistantMessageId === messageID &&
+        (ownerId === conversationID || generation.originConversationId === conversationID)
+      ) {
+        this.cancel(ownerId);
+        return;
+      }
+    }
+    throw new Error(`reply not found: ${messageID}`);
   }
 
   async getSettings(): Promise<Settings> {
@@ -2742,7 +2744,7 @@ class MockBackend implements Backend {
     ]);
 
     this.emitVoiceTranscript({ conversationId: conversationID, text });
-    this.startStreaming(conversation, assistantMessage.id, text);
+    this.startStreaming(conversation, assistantMessage.id, text, [userMessage.id]);
   }
 
   private cancel(conversationID: string): void {
@@ -3108,7 +3110,12 @@ class MockBackend implements Backend {
     void source;
   }
 
-  private startStreaming(conversation: Conversation, messageID: string, userText: string): void {
+  private startStreaming(
+    conversation: Conversation,
+    messageID: string,
+    userText: string,
+    exchangeUserMessageIds: string[],
+  ): void {
     const trimmed = userText.trim();
     const command = trimmed.match(/^\/(fail|slow|new|tags|think|tool)\b/)?.[1] ?? "";
     const fails = command === "fail";
@@ -3136,9 +3143,13 @@ class MockBackend implements Backend {
       timer: null,
       runningToolCall: null,
       toolStartedAt: 0,
+      assistantMessageId: messageID,
+      originConversationId: conversation.id,
     };
     this.generations.set(conversation.id, generation);
 
+    let currentConversation = conversation;
+    let currentConversationId = conversation.id;
     const assistant = conversation.messages.find((message) => message.id === messageID);
     if (!assistant) {
       this.generations.delete(conversation.id);
@@ -3184,15 +3195,16 @@ class MockBackend implements Backend {
       assistant.reasoning += delta;
       assistant.status = "streaming";
       assistant.updatedAt = now();
+      currentConversation.updatedAt = assistant.updatedAt;
       this.emit({
         kind: "reasoning",
-        conversationId: conversation.id,
+        conversationId: currentConversationId,
         messageId: messageID,
         delta,
       });
     };
 
-    const upsertToolCall = (call: MessageToolCall): void => {
+    const setToolCall = (call: MessageToolCall): void => {
       const index = assistant.toolCalls.findIndex((item) => item.id === call.id);
       if (index >= 0) {
         assistant.toolCalls[index] = call;
@@ -3201,12 +3213,95 @@ class MockBackend implements Backend {
       }
       assistant.status = "streaming";
       assistant.updatedAt = now();
+      currentConversation.updatedAt = assistant.updatedAt;
+    };
+
+    const emitToolCall = (call: MessageToolCall): void => {
       this.emit({
         kind: "tool",
-        conversationId: conversation.id,
+        conversationId: currentConversationId,
         messageId: messageID,
         call: structuredClone(call),
       });
+    };
+
+    const upsertToolCall = (call: MessageToolCall): void => {
+      setToolCall(call);
+      emitToolCall(call);
+    };
+
+    const performExchangeMove = (
+      rawTitle: string,
+      prepare?: (destinationId: string) => void,
+    ): string => {
+      const destinationId = this.nextId("conv");
+      prepare?.(destinationId);
+      const exchangeIds = [...exchangeUserMessageIds, messageID];
+      const exchangeSet = new Set(exchangeIds);
+      const byId = new Map(
+        currentConversation.messages.map((message) => [message.id, message]),
+      );
+      const exchange = exchangeIds
+        .map((id) => byId.get(id))
+        .filter((message): message is Message => message !== undefined);
+      assistant.status = "streaming";
+      assistant.stats = null;
+      assistant.updatedAt = now();
+      const snapshot = structuredClone(exchange);
+      const originId = currentConversationId;
+      currentConversation.messages = currentConversation.messages.filter(
+        (message) => !exchangeSet.has(message.id),
+      );
+      const originDeleted = currentConversation.messages.length === 0;
+      const timestamp = now();
+      const destination: Conversation = {
+        id: destinationId,
+        title: rawTitle.trim() || "New conversation",
+        createdAt: timestamp,
+        updatedAt: assistant.updatedAt,
+        messages: exchange,
+        context: null,
+      };
+      const originUsage = this.usageRecords.get(originId) ?? [];
+      const movedUsage = originUsage.filter(
+        (record) => record.messageId !== undefined && exchangeSet.has(record.messageId),
+      );
+      const retainedUsage = originUsage.filter((record) => !movedUsage.includes(record));
+      if (originDeleted) {
+        this.conversations.delete(originId);
+        this.usageRecords.delete(originId);
+      } else {
+        this.usageRecords.set(originId, retainedUsage);
+      }
+      this.conversations.set(destinationId, destination);
+      this.usageRecords.set(destinationId, [
+        ...(this.usageRecords.get(destinationId) ?? []),
+        ...movedUsage,
+      ]);
+      const movedGeneration = this.generations.get(originId);
+      if (movedGeneration) {
+        this.generations.delete(originId);
+        this.generations.set(destinationId, movedGeneration);
+      }
+      currentConversation = destination;
+      currentConversationId = destinationId;
+      const followVoice = this.voiceConversationId === originId;
+      if (followVoice) {
+        this.voiceConversationId = destinationId;
+      }
+      this.emitConversationCreated({
+        conversationId: destinationId,
+        title: destination.title,
+        messageId: messageID,
+        userMessageIds: [...exchangeUserMessageIds],
+        originConversationId: originId,
+        ...(originDeleted ? { originDeleted: true } : {}),
+        messages: snapshot,
+      });
+      if (followVoice) {
+        this.emitVoiceState();
+      }
+      return destinationId;
     };
 
     const script: Array<{ delay: number; run: () => void }> = [];
@@ -3243,27 +3338,32 @@ class MockBackend implements Backend {
       if (!base) {
         return;
       }
-      let conversationId: string;
       if (toolDemo) {
-        const created: Conversation = {
-          id: this.nextId("conv"),
-          title: toolTitle,
-          createdAt: now(),
-          updatedAt: now(),
-          messages: [],
-          context: null,
-        };
-        this.conversations.set(created.id, created);
-        this.emitConversationCreated({ conversationId: created.id, title: created.title });
-        conversationId = created.id;
-      } else {
-        // `/slow` has no real create_conversation side effect; synthesize the result only.
-        conversationId = `conv_synthetic_${toolCallId}`;
+        const completedHolder: { call: MessageToolCall | null } = { call: null };
+        performExchangeMove(toolTitle, (destinationId) => {
+          const completed: MessageToolCall = {
+            ...base,
+            status: "completed",
+            result: JSON.stringify({ conversationId: destinationId, title: toolTitle }),
+            durationMs: Math.max(0, Date.now() - generation.toolStartedAt),
+          };
+          generation.runningToolCall = null;
+          completedHolder.call = completed;
+          setToolCall(completed);
+        });
+        if (completedHolder.call) {
+          emitToolCall(completedHolder.call);
+        }
+        return;
       }
+      // `/slow` has no real create_conversation side effect; synthesize the result only.
       const completed: MessageToolCall = {
         ...base,
         status: "completed",
-        result: JSON.stringify({ conversationId, title: toolTitle }),
+        result: JSON.stringify({
+          conversationId: `conv_synthetic_${toolCallId}`,
+          title: toolTitle,
+        }),
         durationMs: Math.max(0, Date.now() - generation.toolStartedAt),
       };
       generation.runningToolCall = null;
@@ -3284,16 +3384,16 @@ class MockBackend implements Backend {
           generation.runningToolCall = null;
           upsertToolCall(failedCall);
         }
-        this.generations.delete(conversation.id);
+        this.generations.delete(currentConversationId);
         const stats = statsForReply();
-        this.recordReplyUsage(conversation.id, stats, "failed", messageID);
+        this.recordReplyUsage(currentConversationId, stats, "failed", messageID);
         assistant.status = "failed";
         assistant.stats = stats;
         assistant.updatedAt = now();
-        conversation.updatedAt = now();
+        currentConversation.updatedAt = now();
         this.emit({
           kind: "failed",
-          conversationId: conversation.id,
+          conversationId: currentConversationId,
           messageId: messageID,
           error: "Provider unavailable (demo error from the /fail trigger)",
           stats: structuredClone(stats),
@@ -3303,15 +3403,21 @@ class MockBackend implements Backend {
       if (toolDemo) {
         push(650, completeToolCall);
       }
+      if (createsConversation) {
+        push(0, () => {
+          performExchangeMove(toolTitle);
+        });
+      }
       const chunks = reply.match(/[\s\S]{1,7}/g) ?? [];
       chunks.forEach((chunk, chunkIndex) => {
         push(chunkIndex === 0 ? (slow ? 250 : 65) : slow ? 220 : 65, () => {
           assistant.status = "streaming";
           assistant.content += chunk;
           assistant.updatedAt = now();
+          currentConversation.updatedAt = assistant.updatedAt;
           this.emit({
             kind: "delta",
-            conversationId: conversation.id,
+            conversationId: currentConversationId,
             messageId: messageID,
             delta: chunk,
           });
@@ -3321,16 +3427,16 @@ class MockBackend implements Backend {
         push(60, completeToolCall);
       }
       push(120, () => {
-        this.generations.delete(conversation.id);
+        this.generations.delete(currentConversationId);
         const stats = statsForReply();
-        this.recordReplyUsage(conversation.id, stats, "ok", messageID);
+        this.recordReplyUsage(currentConversationId, stats, "ok", messageID);
         assistant.status = "completed";
         assistant.stats = stats;
         assistant.updatedAt = now();
-        conversation.updatedAt = now();
+        currentConversation.updatedAt = now();
         this.emit({
           kind: "done",
-          conversationId: conversation.id,
+          conversationId: currentConversationId,
           messageId: messageID,
           text: reply,
           stats: structuredClone(stats),

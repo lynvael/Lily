@@ -26,6 +26,7 @@ function makeVoiceSource(initial: Partial<VoiceNavigationSnapshot> = {}) {
   const snapshot: VoiceNavigationSnapshot = {
     busy: false,
     micActive: false,
+    micDesired: false,
     conversationId: null,
     desiredConversationId: null,
     ...initial,
@@ -241,4 +242,95 @@ test("each decision reads the current snapshot instead of a cached value", async
 
   voices.disable.resolve(true);
   assert.equal(await shutdown, true);
+});
+
+test("transferConversationTarget retargets an active mic from the moved origin without disabling it", () => {
+  const voices = makeVoiceSource({
+    micActive: true,
+    micDesired: true,
+    conversationId: "conv-origin",
+    desiredConversationId: "conv-origin",
+  });
+  const coordinator = createChatVoiceCoordinator(voices.source);
+  const guard = deferred<boolean>();
+  voices.setGuardResult(guard.promise);
+
+  const transfer = coordinator.transferConversationTarget("conv-origin", "conv-dest");
+
+  assert.equal(transfer, guard.promise);
+  assert.deepEqual(voices.calls, ["snapshot", "guard:conv-dest"]);
+
+  const alreadyTargeting = makeVoiceSource({
+    micActive: true,
+    micDesired: true,
+    conversationId: "conv-dest",
+    desiredConversationId: "conv-dest",
+  });
+  const alreadyCoordinator = createChatVoiceCoordinator(alreadyTargeting.source);
+  assert.equal(
+    alreadyCoordinator.transferConversationTarget("conv-origin", "conv-dest"),
+    null,
+  );
+  assert.deepEqual(alreadyTargeting.calls, ["snapshot"]);
+});
+
+test("transferConversationTarget keeps a newer explicit voice target", () => {
+  const voices = makeVoiceSource({
+    micActive: true,
+    micDesired: true,
+    conversationId: "conv-origin",
+    desiredConversationId: "conv-other",
+  });
+  const coordinator = createChatVoiceCoordinator(voices.source);
+
+  assert.equal(
+    coordinator.transferConversationTarget("conv-origin", "conv-dest"),
+    null,
+  );
+  assert.deepEqual(voices.calls, ["snapshot"]);
+});
+
+test("transferConversationTarget never turns the mic off", () => {
+  const off = makeVoiceSource({
+    micActive: true,
+    micDesired: false,
+    conversationId: "conv-origin",
+    desiredConversationId: null,
+  });
+  const offCoordinator = createChatVoiceCoordinator(off.source);
+  assert.equal(
+    offCoordinator.transferConversationTarget("conv-origin", "conv-dest"),
+    null,
+  );
+  assert.deepEqual(off.calls, ["snapshot"]);
+
+  const idle = makeVoiceSource({
+    micActive: false,
+    micDesired: false,
+    conversationId: null,
+    desiredConversationId: null,
+  });
+  const idleCoordinator = createChatVoiceCoordinator(idle.source);
+  assert.equal(
+    idleCoordinator.transferConversationTarget("conv-origin", "conv-dest"),
+    null,
+  );
+  assert.deepEqual(idle.calls, ["snapshot"]);
+});
+
+test("transferConversationTarget follows a status-only mic from a null desired target", () => {
+  const voices = makeVoiceSource({
+    micActive: true,
+    micDesired: true,
+    conversationId: "conv-origin",
+    desiredConversationId: null,
+  });
+  const coordinator = createChatVoiceCoordinator(voices.source);
+  const guard = deferred<boolean>();
+  voices.setGuardResult(guard.promise);
+
+  const transfer = coordinator.transferConversationTarget("conv-origin", "conv-dest");
+
+  assert.equal(transfer, guard.promise);
+  assert.deepEqual(voices.calls, ["snapshot", "guard:conv-dest"]);
 });

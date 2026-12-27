@@ -15,6 +15,14 @@ import {
   emptyMessageFields,
 } from "./replyEvent";
 import { chatVoice } from "./chatVoice";
+import {
+  isStaleMovedReplyEvent,
+  mergeSnapshotMessages,
+  moveActivationView,
+  planConversationMove,
+  snapshotLoadFailure,
+  streamingAssistantId,
+} from "./chatMove";
 
 const VOICE_TEMP_PREFIX = "temp_voice_";
 
@@ -96,6 +104,9 @@ export const useChatStore = create<ChatState>()((set, get) => {
   const deletedIds = new Set<string>();
   // Dedupe repeated voice.transcript events for the same utterance.
   let lastVoiceTranscriptKey: string | null = null;
+  const handledMoveDestinations = new Set<string>();
+  // Reply ID → origin conversation; late events with the origin owner are stale.
+  const movedReplyOrigins = new Map<string, string>();
   // Identity of the current error banner: reconcile success clears only the
   // history-failure banner it recovered from, never a newer unrelated error.
   let errorBannerSeq = 0;
@@ -131,43 +142,8 @@ export const useChatStore = create<ChatState>()((set, get) => {
     }
   };
 
-  const mergeSnapshotMessages = (
-    snapshotMessages: Message[],
-    currentMessages: Message[],
-    startVersion: number,
-  ): Message[] => {
-    const snapshotIds = new Set(snapshotMessages.map((message) => message.id));
-    const currentById = new Map(currentMessages.map((message) => [message.id, message]));
-    const merged = snapshotMessages.map((message) => {
-      if (!liveTouchedAfter(message.id, startVersion)) {
-        return message;
-      }
-      return currentById.get(message.id) ?? message;
-    });
-    const result = [...merged];
-    let liveRun: Message[] = [];
-    for (const message of currentMessages) {
-      if (snapshotIds.has(message.id)) {
-        if (liveRun.length > 0) {
-          const index = result.findIndex((item) => item.id === message.id);
-          if (index >= 0) {
-            result.splice(index, 0, ...liveRun);
-          } else {
-            result.push(...liveRun);
-          }
-          liveRun = [];
-        }
-        continue;
-      }
-      if (liveTouchedAfter(message.id, startVersion)) {
-        liveRun.push(message);
-      }
-    }
-    if (liveRun.length > 0) {
-      result.push(...liveRun);
-    }
-    return result;
-  };
+  const touchedAfter = (startVersion: number) => (id: string): boolean =>
+    liveTouchedAfter(id, startVersion);
 
   const pumpPending = (): Promise<void> | null => {
     const conversationId = pendingReconcileId;
@@ -255,7 +231,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         }
         const liveChanged = liveMessagesVersion !== startVersion;
         const messages = liveChanged
-          ? mergeSnapshotMessages(snapshotMessages, current.messages, startVersion)
+          ? mergeSnapshotMessages(snapshotMessages, current.messages, touchedAfter(startVersion))
           : snapshotMessages;
         liveMessagesVersion += 1;
         liveMessageVersions.clear();
@@ -268,6 +244,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
           context: liveChanged
             ? current.context ?? conversation.context ?? null
             : conversation.context ?? null,
+          streamingMessageId: streamingAssistantId(messages),
           loadingMessages: false,
           historyFetching: false,
           messagesLoaded: true,
@@ -282,7 +259,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         const messages = mergeSnapshotMessages(
           snapshotMessages,
           current.messages,
-          startVersion,
+          touchedAfter(startVersion),
         );
         markOverlappedStreams(messages);
         liveMessagesVersion += 1;
@@ -290,6 +267,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         set({
           messages,
           context: current.context ?? conversation.context ?? null,
+          streamingMessageId: current.streamingMessageId ?? streamingAssistantId(messages),
           loadingMessages: false,
           historyFetching: false,
           messagesLoaded: true,
@@ -303,6 +281,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
       set({
         messages: snapshotMessages,
         context: conversation.context ?? null,
+        streamingMessageId: streamingAssistantId(snapshotMessages),
         loadingMessages: false,
         historyFetching: false,
         messagesLoaded: true,
@@ -329,12 +308,18 @@ export const useChatStore = create<ChatState>()((set, get) => {
           });
         }
       } else {
+        const current = get();
+        const failure = snapshotLoadFailure(
+          { messages: current.messages, messagesLoaded: current.messagesLoaded },
+          message,
+        );
         set({
+          messages: failure.messages,
           loadingMessages: false,
           historyFetching: false,
-          messagesLoaded: false,
-          ...errorBanner(message, true),
-          historyError: message,
+          messagesLoaded: failure.messagesLoaded,
+          historyError: failure.historyError,
+          ...errorBanner(message, failure.historyBanner),
         });
       }
     } finally {
@@ -754,7 +739,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
     },
 
     cancelGeneration: async () => {
-      const { activeConversationId, cancelling } = get();
+      const { activeConversationId, cancelling, streamingMessageId } = get();
       if (
         !activeConversationId ||
         cancelling ||
@@ -766,7 +751,11 @@ export const useChatStore = create<ChatState>()((set, get) => {
       set({ cancelling: true });
       try {
         // The terminal UI state waits for reply.cancelled instead of assuming it.
-        await getBackend().cancelGeneration(activeConversationId);
+        if (streamingMessageId) {
+          await getBackend().cancelReply(activeConversationId, streamingMessageId);
+        } else {
+          await getBackend().cancelGeneration(activeConversationId);
+        }
       } catch (error) {
         if (!isInactive(activeConversationId)) {
           set({ ...errorBanner(errorMessage(error)) });
@@ -778,6 +767,9 @@ export const useChatStore = create<ChatState>()((set, get) => {
     },
 
     applyReplyEvent: (event) => {
+      if (isStaleMovedReplyEvent(event, movedReplyOrigins)) {
+        return;
+      }
       if (isInactive(event.conversationId)) {
         return;
       }
@@ -905,11 +897,133 @@ export const useChatStore = create<ChatState>()((set, get) => {
     },
 
     handleConversationCreated: async (event) => {
-      // ADR-0006: select the new conversation before the async sidebar refresh
-      // so a voice.state event for it cannot retarget back to the origin.
-      const selection = get().selectConversation(event.conversationId);
+      const state = get();
+      const plan = planConversationMove(
+        {
+          activeConversationId: state.activeConversationId,
+          pendingConversationId: state.pendingConversationId,
+          selectionTargetId,
+          voiceTurnConversationId: state.voiceTurnConversationId,
+          conversations: state.conversations,
+          failedSends: state.failedSends,
+        },
+        event,
+        {
+          seenDestinationIds: handledMoveDestinations,
+          now: new Date().toISOString(),
+        },
+      );
+      if (plan.kind === "not-move") {
+        // Legacy create event without move metadata: select the new conversation
+        // before the sidebar refresh so a voice.state event cannot retarget back.
+        const selection = get().selectConversation(event.conversationId);
+        await get().loadConversations();
+        await selection;
+        return;
+      }
+      if (plan.kind === "duplicate") {
+        return;
+      }
+
+      handledMoveDestinations.add(plan.destinationId);
+      if (event.messageId && plan.originId) {
+        movedReplyOrigins.set(event.messageId, plan.originId);
+      }
+      if (plan.tombstoneOriginId) {
+        deletedIds.add(plan.tombstoneOriginId);
+      }
+
+      if (plan.activatesDestination) {
+        selectionRequestSeq += 1;
+        selectionTargetId = plan.destinationId;
+        fetchSeq += 1;
+        inFlight = null;
+        pendingReconcileId = null;
+        const snapshot = plan.messages;
+        if (snapshot !== null) {
+          liveMessagesVersion += 1;
+          liveMessageVersions.clear();
+          overlappedStreamMessageIds.clear();
+          lastVoiceTranscriptKey = null;
+        }
+        set((current) => {
+          const view = moveActivationView(
+            {
+              messages: current.messages,
+              streamingMessageId: current.streamingMessageId,
+            },
+            plan,
+          );
+          return {
+            activeConversationId: plan.destinationId,
+            pendingConversationId: plan.pendingConversationId,
+            conversations: plan.conversations,
+            failedSends: plan.failedSends,
+            deletedConversationIds:
+              plan.tombstoneOriginId &&
+              !current.deletedConversationIds.includes(plan.tombstoneOriginId)
+                ? [...current.deletedConversationIds, plan.tombstoneOriginId]
+                : current.deletedConversationIds,
+            voiceTurnConversationId: plan.voiceTurnConversationId,
+            messages: view.messages,
+            context: null,
+            messagesLoaded: view.messagesLoaded,
+            loadingMessages: view.loadingMessages,
+            historyFetching: false,
+            historyError: null,
+            streamingMessageId: view.streamingMessageId,
+            ...errorBanner(null),
+          };
+        });
+        if (snapshot === null) {
+          // The voice move carries no snapshot: keep the live prefix and
+          // optimistic batch visible, then merge the destination history.
+          void fetchSnapshot(plan.destinationId, "load");
+          void requestReconcile(plan.destinationId);
+        } else {
+          // The snapshot is the transfer-boundary prefix; reconcile once the
+          // reply/voice turn settles through the single-fetch scheduler.
+          void requestReconcile(plan.destinationId);
+        }
+        const guard = plan.originId
+          ? chatVoice.transferConversationTarget(plan.originId, plan.destinationId)
+          : null;
+        const reload = get().loadConversations();
+        if (guard) {
+          try {
+            await guard;
+          } catch (error) {
+            if (
+              get().activeConversationId === plan.destinationId &&
+              !deletedIds.has(plan.destinationId)
+            ) {
+              set({ ...errorBanner(errorMessage(error)) });
+            }
+          }
+        }
+        await reload;
+        return;
+      }
+
+      if (plan.tombstoneOriginId) {
+        invalidateConversation(plan.tombstoneOriginId);
+      }
+      if (plan.invalidateSelection) {
+        selectionRequestSeq += 1;
+        selectionTargetId = plan.navigationTargetId;
+      }
+      set((current) => ({
+        conversations: plan.conversations,
+        failedSends: plan.failedSends,
+        deletedConversationIds:
+          plan.tombstoneOriginId &&
+          !current.deletedConversationIds.includes(plan.tombstoneOriginId)
+            ? [...current.deletedConversationIds, plan.tombstoneOriginId]
+            : current.deletedConversationIds,
+        pendingConversationId: plan.pendingConversationId,
+        voiceTurnConversationId: plan.voiceTurnConversationId,
+      }));
       await get().loadConversations();
-      await selection;
     },
 
     dismissError: () => set({ ...errorBanner(null) }),

@@ -79,6 +79,7 @@ interface ChatServiceModule {
   DeleteConversation(id: string): Promise<void>;
   SendMessage(conversationID: string, text: string): Promise<string>;
   CancelGeneration(conversationID: string): Promise<void>;
+  CancelReply(conversationID: string, messageID: string): Promise<void>;
 }
 
 interface SettingsServiceModule {
@@ -531,6 +532,11 @@ interface ReplyCancelledPayload {
 interface ConversationCreatedPayload {
   conversationId: string;
   title: string;
+  messageId?: string;
+  userMessageIds?: string[];
+  originConversationId?: string;
+  originDeleted?: boolean;
+  messages?: Message[];
 }
 interface VoiceStatePayload {
   state: VoiceState;
@@ -1055,6 +1061,10 @@ export function createWailsBackend(): Backend {
       await (await loadChatService()).CancelGeneration(conversationID);
     },
 
+    async cancelReply(conversationID, messageID) {
+      await (await loadChatService()).CancelReply(conversationID, messageID);
+    },
+
     async getSettings() {
       return normalizeSettings(await (await loadSettingsService()).GetSettings());
     },
@@ -1344,9 +1354,19 @@ export function createWailsBackend(): Backend {
     onConversationCreated(handler) {
       return Events.On("conversation.created", (ev) => {
         const data = ev.data as ConversationCreatedPayload;
+        const userMessageIds = stringArrayOf(data.userMessageIds);
         const event: ConversationCreatedEvent = {
           conversationId: data.conversationId,
           title: data.title,
+          ...(data.messageId ? { messageId: data.messageId } : {}),
+          ...(userMessageIds.length > 0 ? { userMessageIds } : {}),
+          ...(data.originConversationId
+            ? { originConversationId: data.originConversationId }
+            : {}),
+          ...(data.originDeleted ? { originDeleted: true } : {}),
+          ...(Array.isArray(data.messages)
+            ? { messages: data.messages.map((message) => normalizeMessage(message)) }
+            : {}),
         };
         handler(event);
       });
