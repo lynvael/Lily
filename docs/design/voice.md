@@ -56,12 +56,18 @@ shared UX in [ui-ux.md](ui-ux.md).
   aria-live="polite"`. Errors appear as a dismissible error line in the indicator, `role="alert"`.
 - Voice errors are stored in `voiceStore.error`; a failed status request instead shows an alert with
   "Retry".
+- Planned (item 58, not implemented): this indicator moves out of the chat header into the composer
+  voice panel ([Planned voice panel placement](#planned-voice-panel-placement)); the chat header
+  then carries no voice elements.
 
 ## Barge-in and interruption
 
 - **Switch**: Settings → Voice "Voice barge-in (hands-free)" (`bargeIn`, default off until the manual
   hardware smoke gate passes) — [settings.md](settings.md). Off is the half-duplex fallback: speech
-  during Lily's reply is ignored.
+  during Lily's reply is ignored. Planned (item 55, not implemented): the default is barge-in on
+  (interrupting Lily counts as a new message); `bargeIn` stays default `false` until the
+  echo-cancellation fix (in progress) and the P6 hardware verification pass (see Limitations and
+  pending gates).
 - **When on**: you can speak while Lily is speaking, with speakers or headphones; Lily's own voice is
   removed from the microphone. Echo cancellation is always on with the microphone (no off switch); its
   mechanics, tuning and echo-processing limits belong to
@@ -113,6 +119,10 @@ shared UX in [ui-ux.md](ui-ux.md).
   TTS/synthesis failure (`SpeakingFailed` from `speaking`) or a failed `SetMicIntent` call are reported
   by Go; the UI shows the message (dismissible indicator line, or the mic button title for availability)
   and the session returns to `listening` (or `idle` if mic off).
+- Planned (item 61, not implemented): voice errors follow the general error wording policy —
+  localizable explanation visible immediately + expandable `Details` (original bounded,
+  secret-redacted diagnostic text, plain text only) + `Retry` where applicable (failed status fetch
+  or capture/monitor start); no `Retry` when the fix is an action. `Stop` is a status, not an error.
 - Mic off never cancels the current reply. The stream is never blocked by voice: deltas render
   incrementally, status is a separate indicator, the chat stays scrollable.
 - **Voice unavailable** (`!cgo` stub — builds are CGO-only): `GetVoiceStatus().available=false`,
@@ -134,11 +144,66 @@ shared UX in [ui-ux.md](ui-ux.md).
 | voice unavailable | mic button disabled, title "Voice is unavailable in this build"; status failure → alert + "Retry" |
 | voice error | dismissible error line in the indicator, `role="alert"`; state returns from Go; capture-error `voice.state` with `micEnabled=false` clears desired on |
 
+## Planned voice panel placement
+
+Accepted, not implemented (Luno's design decision, item 58, 2026-12-27). Current behavior above
+still renders `VoiceIndicator` and `MicButton` in the chat header and composer.
+
+- **One compact voice panel at the composer, owned by the main window** — not by `ChatScreen`; the
+  chat header carries no voice elements.
+- **Chat layout**: the panel sits directly above the message composer, outside the scroll area.
+  Left: mic toggle button (40×40) with its actual state and a small unobtrusive live input-level
+  mini-meter. Centre: voice cycle state with a distinct icon and short label (`Listening…`,
+  `Capturing speech…`, `Transcribing…`, `Thinking…`, `Speaking…`, `Deciding how to respond…`),
+  with the interruption outcome (`Lily stopped/continued/retorted`) as a secondary line only when
+  it happened. Right: `Stop playback`, shown while there is speech to stop. Below the panel: voice
+  errors in full text with close, `role="alert"`, the explanation visible immediately and technical
+  details expandable (`Details`, item 61), and `Retry` for a failed status request (no truncation,
+  no toasts or modals).
+- **Independent states**: mic on/off and Lily speaking are independent; mic off does not stop
+  Lily's speech. `Stop playback` (item 50) immediately stops TTS of the current reply without
+  cancelling generation or disabling the mic; the header `Stop` stays the generation stop.
+- **Connecting**: `Connecting microphone…` on a neutral button, cancellable; active accent and
+  `Mic on` only after capture is confirmed; `Mic off` is not shown before disable is confirmed.
+- **Level meter** (item 49): a calm real input-signal mini-bar, non-clickable, no decorative
+  animation, not announced by screen readers.
+- **Settings**: while a voice session is active, connecting, or needs attention, the same panel
+  stays at the bottom of the main area; when the mic is off and no session is active, the Settings
+  panel is hidden. Chat then shows only the neutral mic button at the composer.
+- **Settings toggles** (items 48, 54): Settings → Voice has two independent persistent toggles,
+  `Microphone` (voice input; disabling removes the mic button and level meter) and `Lily's voice`
+  (TTS playback; disabling keeps voice input working); both disabled = plain text UI; both enabled
+  by default. The Chat mic button controls the current capture session, not the global permission;
+  technical unavailability is distinguished from user disable (reason shown at the disabled
+  control). Enabling the mic for a conversation stays available only in Chat; Settings can stop an
+  already active capture session. Journal gets no voice controls.
+- **Rejected alternatives**: header chip (competes with title/typing/stop/stats, far from the
+  mic); mic-button-only indicator (cannot explain transcribe/speak with the mic off); Chat-only
+  panel (hides active capture in Settings); permanent global sidebar indicator (detaches the
+  control from input, depends on future sidebar collapse).
+- **Implementation split** (left to implementers): backend — reliable capture start/end events,
+  playback-stop capability, conversational level source; frontend — shared panel layout, width
+  adaptation, meter smoothing, focus and accessibility.
+- Does not change the P6 gate for `bargeIn` (item 55).
+
+## Planned voice UX (accepted, not implemented)
+
+- **Voice panel, voice-disable toggles, `Stop playback` and the input-level mini-meter** (items
+  48–50, 54): see [Planned voice panel placement](#planned-voice-panel-placement).
+- **Default interruption behavior** (items 45, 55): interrupting Lily counts as a new message; the
+  arbiter and interruption-behavior settings move into the Advanced settings group
+  ([settings.md](settings.md#layout-and-tabs)).
+
 ## Limitations and pending gates
 
 - **Hardware gate**: `bargeIn` stays default off until the manual hardware smoke gate passes; turn it
   off for half-duplex if Lily still interrupts herself on some hardware. A headset's hardware mute
   switch is invisible to the backend — while muted there is no echo and no near-end speech.
+  **Default barge-in on (item 55)**: the owner decision is default barge-in on (interrupting Lily
+  counts as a new message); `bargeIn` default stays `false` until the echo-cancellation fix (in
+  progress) and the manual P6 hardware verification pass. This is an implementation dependency, not
+  an open owner question; on the owner's hardware Lily's own phrase leaked at 100% volume and
+  caused a yield.
 - **Echo-dominance gate**: [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md) is
   Shadow-only developer instrumentation (off by default, no muting, no user-visible control); hardware
   measurement P3/P6 is pending and only owner evidence changes the gate.
@@ -168,4 +233,5 @@ shared UX in [ui-ux.md](ui-ux.md).
   [barge-in.md](../architecture/barge-in.md);
   [echo-cancellation.md](../architecture/echo-cancellation.md) —
   [Known limitations](../architecture/echo-cancellation.md#known-limitations)
-- [settings.md](settings.md); [chat.md](chat.md); [ui-ux.md](ui-ux.md)
+- [settings.md](settings.md); [chat.md](chat.md); [ui-ux.md](ui-ux.md);
+  [product-decisions.md](../product-decisions.md) — items 45, 48–50, 54–55, 58, 61

@@ -21,6 +21,10 @@ honesty, accessibility and mock parity. Ledger attribution and pricing are owned
   the panel remounts per conversation. Closing returns focus to the header toggle.
 - No modal, no separate screen. Nothing is summed across incompatible units (cost in USD is the only
   universal sum); unknown values are hidden, "—", or a muted "not reported" stub — never 0.
+- Planned (item 40, not implemented): the composer context-occupancy ring also toggles the panel — a
+  second click while the panel is open closes it (today it always opens with **Overall** selected;
+  [chat.md](chat.md#context-occupancy-ring)). The first statistics screen content stays as it is
+  (tokens and breakdown); per-message statistics stay hover/focus-revealed only (item 39).
 - Recharts and the chart components exist only in the lazy panel chunk.
 
 ### Layout modes
@@ -176,6 +180,9 @@ messages without reply stats and without metered groups are omitted.
 - Summary states: loading `Loading statistics…` (`role="status"`, spinner) → error text (`role="alert"`) +
   outline "Retry" → no conversation `No conversation selected.` → empty `No usage recorded for this
   dialogue yet.` (legacy conversations) → Overall/Profile views. No manual refresh beyond Retry.
+- Planned (item 61, not implemented): statistics errors (summary and Messages block) follow the
+  general error wording policy — localizable explanation + expandable `Details` (plain-text
+  diagnostic) + `Retry` repeating the failed load; data, charts and honesty rules are unchanged.
 - **Chart honesty**: charts are display-only over backend-reported values; tiles/cards without data are
   omitted; unknown values are hidden/"—"/muted "not reported" stub (never 0); unpriced calls are
   excluded from cost and noted; every cost is labelled an estimate; tokens, audio and characters are
@@ -238,4 +245,4 @@ in the panel's error state.
   [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
   [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md)
 - [chat.md](chat.md) — per-reply meta/detail and context-occupancy ring; [ui-ux.md](ui-ux.md) — shared
-  visual language
+  visual language; [product-decisions.md](../product-decisions.md) — items 39–40, 61

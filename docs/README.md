@@ -65,18 +65,22 @@ Status: Current for all six documents.
 
 ## Product decisions
 
-[product-decisions.md](product-decisions.md) — Status: Current. Owner register: 36 numbered
+[product-decisions.md](product-decisions.md) — Status: Current. Owner register: 62 numbered
 decisions, dropped scope, process decisions, unresolved gates.
 
 ## Planned features and integrations
 
-Status: Planned for all five; none is implemented.
+Status: Planned for all nine; none is implemented.
 
 | Document | Owns |
 |---|---|
 | [vision](features/vision.md) | Screen and webcam visual input; not MVP |
 | [name-trigger](features/name-trigger.md) | Name trigger; design not started |
 | [silent-replies](features/silent-replies.md) | Silent-reply outcome; design not started |
+| [message-queue](features/message-queue.md) | Next messages sent while a reply streams (per-conversation queue); UX decided, architecture not started |
+| [message-undo-redo](features/message-undo-redo.md) | Message-level undo/redo of edits and rollbacks; design not started |
+| [localization](features/localization.md) | Russian UI localization (English UI is current); design not started |
+| [small-model](features/small-model.md) | Auxiliary small-model setting (conversation auto-titles); shape and title policy decided, architecture not started |
 | [opencode](integrations/opencode.md) | OpenCode tool/subagent direction, protocol notes, risks |
 | [discord](integrations/discord.md) | Discord text/voice mapping, permissions, limitations, security |
 

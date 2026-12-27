@@ -207,6 +207,10 @@ in-memory level (`info` initially), and appends a synthetic record about every 1
 - Recording-level status renders both beside the select and in the footer (two status nodes; a screen
   reader may announce it twice); the rotation divider lives inside the `role="listbox"` DOM
   (non-blocking conformance nit).
+- Record text stays technical and verbatim (never rewritten or translated). Planned (item 61, not
+  implemented): the Journal viewer's own errors (load, live stop, level save, copy) follow the
+  general error wording policy — localizable explanation + expandable `Details` + `Retry` where
+  applicable.
 - Frontend Journal modules have no unit tests yet (Vitest planned).
 
 ## Verification and pending gates
@@ -222,4 +226,4 @@ in-memory level (`info` initially), and appends a synthetic record about every 1
 - [ADR-0017 journal window and JSONL log](../decisions/0017-journal-window-and-jsonl-log.md) — Journal
   decisions
 - [frontend.md](../standards/frontend.md#journal-window-implemented) — Journal module detail
-- [ui-ux.md](ui-ux.md); [product-decisions.md](../product-decisions.md) (decision 33)
+- [ui-ux.md](ui-ux.md); [product-decisions.md](../product-decisions.md) (decisions 33, 61)

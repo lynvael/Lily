@@ -15,12 +15,25 @@ engine parameter forms and write-only secrets. Validation/update semantics:
 - `Tabs`: **Model**, **Audio**, **Voice**, **Engine profiles** (default `model`). Model and Voice
   triggers show a small destructive dot (`TabErrorDot`, sr-only "(has validation errors)") while their
   fields are invalid.
+- Planned (item 45, not implemented): an Advanced settings group gathers generation parameters and
+  the Decision model (today on the Model and Voice tabs) together with the arbiter and
+  interruption-behavior settings.
 - Settings edits auto-save 300 ms after the last change (no Save button); profile create/edit/delete and
   secret set/clear are immediate calls with their own inline statuses. The Engine profiles tab keeps its
   content mounted (`forceMount`, hidden when inactive) so in-progress forms and secret inputs survive
   tab switches.
 - Screen states: first load → centered spinner "Loading settings…"; load failure with no data → error
   text (or "Could not load settings.") + outline "Retry".
+- Planned (item 60, not implemented): the conversation list is hidden in Settings, so the same single
+  background-generation indicator as in the sidebar appears on the `Chat` nav item while any reply
+  is generating (static incomplete-ring icon in the accent color, tooltip `Generating reply`,
+  screen-reader text, polite state-change announcement;
+  [chat.md](chat.md#conversation-list)).
+- Planned (item 61, not implemented): settings errors use a localizable explanation + expandable
+  `Details` (original bounded, secret-redacted diagnostic text, plain text only) + `Retry` where
+  applicable; errors stay field-level or in the footer. `Retry` repeats the specific failed
+  operation (settings refresh or only the failed fields); no `Retry` when the fix is an action (bad
+  key, missing profile, validation error). The current verbatim wording below stays until shipped.
 
 ## Auto-save and footer
 
@@ -41,7 +54,15 @@ Card "Default model", description "LLM profile, system prompt and default genera
 
 - **LLM profile**: `Select` ("LLM profile", placeholder "Select a profile"); options show
   `profile.model || profile.id` with endpoint as muted suffix; from the profiles snapshot; empty list →
-  "No profiles configured — " + inline link button "open Engine profiles".
+  "No profiles configured — " + inline link button "open Engine profiles". A setup wizard for a
+  missing LLM profile is deferred future work (item 53); the inline hint stays.
+- **Small model** (planned, item 62, not implemented): one optional `Select` under the main LLM
+  profile, default `Off`; options are existing `llm` profiles (including the main one if
+  consciously chosen); a dedicated new profile type and silent use of the main model are rejected.
+  Hint `Used to generate conversation titles. May incur additional usage costs.` Choosing another
+  provider is visible (the first exchange content will be sent to it). Scope now: only conversation
+  auto-titles; no other auxiliary tasks or separate selectors designed ahead. Title policy and
+  implementation-left items: [small-model](../features/small-model.md).
 - **Context window** (read-only): bordered muted box, label "Context window", hint "Set on the LLM
   profile (context_window); conversation history is trimmed to fit."; right side `${window} tokens` or,
   without a positive `params.context_window`, "Not set — conversation history is not trimmed", plus "Open
@@ -108,6 +129,13 @@ is unavailable.".
 
 Two cards; invalid fields show the Voice-tab error dot and footer "Fix invalid fields to save".
 
+- Planned (items 48, 54, not implemented): two independent persistent toggles — `Microphone` (voice
+  input; disabling removes the mic button and level meter) and `Lily's voice` (TTS playback;
+  disabling keeps voice input working); both disabled = plain text UI; both enabled by default.
+  Technical unavailability is distinguished from user disable (reason shown at the disabled
+  control); Settings can stop an already active capture session
+  ([voice.md](voice.md#planned-voice-panel-placement)).
+
 **Speech** — "Speech recognition and speech synthesis. Changes apply to the next voice turn.":
 
 - **STT profile** and **TTS profile** side-by-side `Select`s over `type: "stt"` / `"tts"` profiles, `model
@@ -131,7 +159,9 @@ Two cards; invalid fields show the Voice-tab error dot and footer "Fix invalid f
   her own voice from the microphone; turn off for half-duplex if she still interrupts herself. A
   headset's hardware mute switch isn't visible to Lily, so barge-in cannot work while muted.". Linear
   echo cancellation is always on with the microphone and has no off switch
-  ([ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md)).
+  ([ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md)). Planned (item 55, not
+  implemented): default barge-in on; `bargeIn` stays default `false` until the echo-cancellation fix
+  and the P6 hardware verification pass.
 - **Noise suppression**: `Switch` `noiseSuppression` (default on), hint "Suppresses background noise and
   Lily's residual echo from the microphone."; below it `Slider` "Noise suppression level"
   (`noiseSuppressionDb`, 0–40 dB, step 1, default 15) showing `<db> dB`, disabled while the switch is
@@ -142,7 +172,10 @@ Two cards; invalid fields show the Voice-tab error dot and footer "Fix invalid f
   "None (no arbiter; yield immediately)". Helper text: "Optional decision model that picks yield,
   continue or retort when you speak during playback; retort replies are written by the main LLM with the
   retort prompt under “Decision and retort prompts (advanced)”. Empty = Lily yields immediately. Used
-  when voice barge-in is on.". Empty list → "open Engine profiles".
+  when voice barge-in is on.". Empty list → "open Engine profiles". Planned (item 45, not
+  implemented): the Decision model, arbiter settings and interruption-behavior settings move into the
+  Advanced settings group; the default interruption behavior is that interrupting Lily counts as a
+  new message.
 - **Decision and retort prompts (advanced)**: `Collapsible` (collapsed by default), trigger is an
   outline full-width button with "Decision and retort prompts (advanced)" and a chevron. Expanded:
   - **Built-in decision prompt**: read-only scrollable `<pre>` showing `arbiterDefaultPrompt` from
@@ -171,6 +204,11 @@ Profiles and keys apply to the next message or voice turn.", header "Add profile
   profile? Delete / Cancel"); a backend "in use" error (`ErrProfileInUse`) shows by the confirmation and
   the profile stays. Successful delete also removes its derived keyring credential in Go (best effort;
   env/`.env` entries stay). Loading "Loading profiles…"; load error + "Retry".
+- Planned (item 46, not implemented): editing an engine profile opens in a separate dialog/modal
+  window instead of the inline form (accepted exception to "minimum of modals").
+- Planned (item 61, not implemented): profile form errors, device-list errors and monitor errors
+  switch to the localizable explanation + expandable `Details` + `Retry` wording; field errors stay
+  field-level, `Retry` repeats only the failed call where it helps.
 - **Profile form** (inline): Type select (LLM/STT/TTS/Decision; disabled in edit, hint "Type and ID
   cannot be changed after creation."), Profile ID (unique per type; pattern
   `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`), Engine select from that type's descriptors (hint "DisplayName
@@ -232,9 +270,18 @@ Profiles and keys apply to the next message or voice turn.", header "Add profile
   blocked with "At most N (a quarter of the W-token context window)".
 - No arbiter profile by default (`arbiterProfileId` empty): any speech during `speaking` yields
   immediately; deleting the selected profile is blocked while in use.
-- `bargeIn` stays default off until the manual hardware smoke gate passes ([voice.md](voice.md)).
+- `bargeIn` stays default off until the echo-cancellation fix and the manual P6 hardware
+  verification pass (item 55 accepts default barge-in on; [voice.md](voice.md)).
 - Browser mock fakes audio devices, a simulated ~100 ms microphone monitor stream and the
   `preserveThinking` setting (`DEFAULT_PRESERVE_THINKING`).
+- UI copy is English only; Russian localization is accepted, feature doc only (item 47,
+  [localization](../features/localization.md)).
+- No `Small model` selector yet: conversations keep "New conversation"; the setting (item 62) is
+  accepted and planned, and manual rename (item 56) is a separate near-term task.
+- Planned but not implemented: the Advanced settings group (item 45), the two voice-disable toggles
+  (items 48, 54), the profile edit modal (item 46), default barge-in on (item 55), the `Small model`
+  selector (item 62), the background-generation `Chat` nav marker (item 60) and the error wording
+  policy (item 61).
 
 ## Verification and pending gates
 
@@ -252,4 +299,5 @@ Profiles and keys apply to the next message or voice turn.", header "Add profile
   [ADR-0014 LLM context budget](../decisions/0014-llm-context-budget.md),
   [ADR-0015 audio devices and mic monitor](../decisions/0015-audio-devices-and-mic-monitor.md),
   [ADR-0018 TTS phrase length limit](../decisions/0018-tts-phrase-limit.md)
-- [ui-ux.md](ui-ux.md); [voice.md](voice.md); [chat.md](chat.md)
+- [ui-ux.md](ui-ux.md); [voice.md](voice.md); [chat.md](chat.md);
+  [product-decisions.md](../product-decisions.md) — items 37, 45–48, 53–55, 58, 60–62

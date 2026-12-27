@@ -195,7 +195,8 @@ fields are camelCase from the JSON tags of `internal/ui/dto.go`.
 - In an unsupported `!cgo` compilation (builds are CGO-only) voice is unavailable; voice controls
   are hidden or disabled from backend status, not a frontend build flag
   ([voice-contracts.md](../architecture/voice-contracts.md)).
-- Not implemented in the frontend: i18n (UI copy is English), Discord UI
+- Not implemented in the frontend: i18n (UI copy is English; Russian localization accepted —
+  item 47, [localization](../features/localization.md)), Discord UI
   (`features/integrations`), the future OpenCode window, streaming STT partials, Vitest and
   component tests. Streaming TTS is a backend capability
   ([ADR-0011 streaming TTS](../decisions/0011-streaming-tts.md)) with no UI control; linear echo
@@ -252,7 +253,8 @@ the binding/DTO contract by [architecture/journal.md](../architecture/journal.md
   ([chat.md](../design/chat.md#sound-tags)).
 - Errors of bound methods and `failed` events are shown to the user (inline/banner) without
   unhandled promise rejections; cancellation is an explicit action, not a timeout.
-- No i18n yet: UI copy is English; Russian localization is future i18n. Accessibility baseline
+- No i18n yet: UI copy is English; Russian localization is accepted and planned (item 47,
+  [localization](../features/localization.md)). Accessibility baseline
   and per-screen rules: [ui-ux.md](../design/ui-ux.md) and the design documents.
 
 ## Tests and checks
@@ -282,7 +284,8 @@ Vitest and a browser runner are planned, not installed.
 
 Wake-word, streaming STT (separate port interface; the current STT pipeline is one request per
 segment), a TTS voice picker (free-text `ttsVoice` in the MVP; list when a provider exposes
-voices), i18n, Discord UI (`IntegrationService`, `features/integrations`), OpenCode as a future
+voices), i18n (accepted, item 47, [localization](../features/localization.md)), Discord UI
+(`IntegrationService`, `features/integrations`), OpenCode as a future
 app tool/subagent with its own separate dialogue window (not an in-chat screen), Vitest/component
 tests, Journal extras not in the MVP (regex search, structured attribute filters, log export or
 clear), and moving to TypeScript 7 after a toolchain check.

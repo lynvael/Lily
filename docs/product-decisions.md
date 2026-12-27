@@ -1,13 +1,16 @@
 # Owner decisions
 
-Status: Current (agreed 2026-12-23; items 20–36 approved through 2026-12-26; item 12 amended 2026-12-27 by ADR-0023)
-Scope: owner-approved, excluded or deferred decisions by stable number (1–36; never reused).
+Status: Current (agreed 2026-12-23; items 20–36 approved through 2026-12-26; items 37–62 approved
+2026-12-27; item 12 amended 2026-12-27 by ADR-0023)
+Scope: owner-approved, excluded or deferred decisions by stable number (1–62; never reused).
 Behavior and limits live in the linked architecture, standards and design documents; rationale in
 the linked ADRs. Pending gates: [Pending gates](#pending-gates-and-unverified-items).
 
 No blocking questions remain from 2026-12-23. Items 1–19 (except future items 1, 5, 9, 14) and
 items 20–36 are implemented; item 12's 2026-12-27 amendment (ADR-0023) is implemented, and item
-13's default flip plus the P3/P6 gate remain pending. The
+13's default flip plus the P3/P6 gate remain pending. Items 37–62 record the owner's answers to the
+2026-12-27 UI/UX audit (Luno, two rounds and four follow-up decisions); each item states whether it
+keeps the current behavior or is planned and not implemented. The
 [ADR-0019 echo-dominance gate](decisions/0019-echo-dominance-gate.md) is Shadow-only developer
 instrumentation (off by default, never mutates frames, `EchoGateEnforce` rejected, P3/P6
 pending); `bargeIn` defaults to `false` until P6.
@@ -205,6 +208,183 @@ pending); `bargeIn` defaults to `false` until P6.
   (ADR-0022). [conversation-contracts](architecture/conversation-contracts.md),
   [ADR-0022 lively chat rendering](decisions/0022-lively-chat-rendering.md).
 
+## Accepted decisions (items 37–62, UI/UX audit 2026-12-27)
+
+- **37 — Persona comes from the user's prompt; the UI imposes none.** Accepted (principle; no UI
+  change): Lily's character and persona are defined by the user's prompt; the interface adds no
+  personality of its own. [design/ui-ux](design/ui-ux.md#ux-principles),
+  [design/settings](design/settings.md#model-tab).
+- **38 — Keep the purple accent; interface density unchanged.** Accepted (status quo): the
+  `primary` purple accent stays; the owner has no density preference, so the current density stays.
+  [design/ui-ux](design/ui-ux.md).
+- **39 — Per-message statistics stay hover/focus-revealed.** Accepted (status quo): assistant-bubble
+  meta and detail stay hidden until hover/focus, as implemented (31); no always-visible variant.
+  [design/chat](design/chat.md#per-reply-statistics).
+- **40 — Statistics panel stays on-demand; the context ring toggles it.** Accepted; the panel stays
+  collapsed by default and session-only (32) and the first statistics screen content is unchanged
+  (tokens and breakdown). Planned, not implemented: clicking the composer context-occupancy ring
+  while the panel is open closes it (currently it always opens the panel with **Overall**
+  selected). [design/statistics](design/statistics.md),
+  [design/chat](design/chat.md#context-occupancy-ring).
+- **41 — Conversation deletion requires confirmation.** Accepted; planned, not implemented: deleting
+  a conversation asks for confirmation first (a confirm dialog is an accepted exception to
+  "minimum of modals"). [design/chat](design/chat.md#conversation-list),
+  [design/ui-ux](design/ui-ux.md#ux-principles).
+- **42 — Send the next message while a reply streams; queued messages wait.** Accepted; planned,
+  not implemented: sending during a stream is allowed and queued messages wait in a per-conversation
+  queue. Feature doc only for now: implementation and architecture are decided later, and an
+  architecture review is pending ([message queue](features/message-queue.md)).
+  [design/chat](design/chat.md#composer), [design/ui-ux](design/ui-ux.md#ux-principles).
+- **43 — Message actions: Copy, Retry, Edit.** Accepted; planned UI work, not implemented.
+  Message-level undo/redo of user edits and rollbacks is a separate future feature, feature doc
+  only for now ([message undo/redo](features/message-undo-redo.md)).
+  [design/chat](design/chat.md#message-thread).
+- **44 — Reasoning blocks collapsed by default.** Accepted; planned, not implemented. The streaming
+  clarification is resolved by 57: reasoning blocks never auto-open, manual click only (today:
+  auto-open while streaming, collapse when settled, 36).
+  [design/chat](design/chat.md#reasoning-and-tool-calls).
+- **45 — Advanced settings group; interrupting Lily counts as a new message.** Accepted; planned,
+  not implemented: generation parameters and the Decision model move into an Advanced settings
+  group, which also holds arbiter and interruption-behavior settings; the default interruption
+  behavior is that interrupting Lily counts as a new message (55 confirms default barge-in on).
+  The `bargeIn` implementation default stays `false` until the echo fix and P6 hardware
+  verification (55, [Pending gates](#pending-gates-and-unverified-items)).
+  [design/settings](design/settings.md#layout-and-tabs),
+  [design/voice](design/voice.md#planned-voice-ux-accepted-not-implemented).
+- **46 — Engine profile editing in a modal dialog.** Accepted; planned, not implemented: editing an
+  engine profile opens in a separate dialog/modal window (accepted exception to "minimum of
+  modals"). [design/settings](design/settings.md#engine-profiles-tab).
+- **47 — Russian localization.** Accepted; planned, not implemented: the UI needs Russian; the
+  English UI stays until i18n is built. Feature doc only for now: implementation and architecture
+  are decided later ([localization](features/localization.md)).
+  [design/ui-ux](design/ui-ux.md#ux-principles).
+- **48 — Voice can be disabled in settings; enabled by default.** Accepted; planned, not
+  implemented: scope resolved by 54 — two separate settings (microphone off; Lily's voice off),
+  both enabled by default.
+  [design/voice](design/voice.md#planned-voice-ux-accepted-not-implemented).
+- **49 — Live signal-level visualization during conversation.** Accepted (desirable, unobtrusive);
+  planned: an unobtrusive live input-level mini-meter in the voice panel (58).
+  [design/voice](design/voice.md#planned-voice-panel-placement).
+- **50 — Immediate stop-playback button for Lily's speech.** Accepted (desirable); planned: the
+  `Stop playback` button in the voice panel (58) stops TTS playback without cancelling generation
+  or disabling the mic. [design/voice](design/voice.md#planned-voice-panel-placement).
+- **51 — Conversation auto-titles via a future small-model setting.** Accepted (future): a "small
+  model" settings option picks an LLM model for auxiliary tasks such as auto-titling
+  conversations; not now. Manual rename is accepted separately (56); new conversations keep "New
+  conversation" until one of them ships. [small model](features/small-model.md),
+  [design/chat](design/chat.md#conversation-list).
+- **52 — Answer presentation stays chat bubbles.** Accepted (status quo): Lily's answers keep the
+  current chat-bubble presentation; free-form document styling is rejected for now.
+  [design/chat](design/chat.md#message-thread).
+- **53 — Onboarding setup wizard deferred.** Accepted (deferred, not planned now): no setup wizard
+  for a missing LLM profile; the existing "open Engine profiles" hint stays. Future work, not an
+  open question. [design/ui-ux](design/ui-ux.md#known-limitations-and-ux-backlog),
+  [design/settings](design/settings.md#model-tab).
+- **54 — Two separate voice-disable settings.** Accepted; planned, not implemented: two independent
+  persistent toggles in Settings → Voice — `Microphone` (voice input; disabling removes the mic
+  button and level meter) and `Lily's voice` (TTS playback; voice input keeps working); both
+  disabled = plain text UI; both enabled by default. The Chat mic button controls the current
+  capture session, not the global permission; technical unavailability is distinguished from user
+  disable (reason shown at the disabled control). Enabling the mic for a conversation stays
+  available only in Chat; Settings can stop an already active capture session.
+  [design/voice](design/voice.md#planned-voice-panel-placement),
+  [design/settings](design/settings.md#voice-tab).
+- **55 — Default barge-in on; echo fix is the implementation dependency.** Accepted: the default is
+  barge-in on (interrupting Lily counts as a new message; arbiter and interruption-behavior settings
+  stay in Advanced, 45). Implementation dependency, not an owner question: `bargeIn` default is
+  currently `false` until the echo-cancellation fix (in progress) and the P6 hardware verification
+  pass ([Pending gates](#pending-gates-and-unverified-items)).
+  [design/voice](design/voice.md#limitations-and-pending-gates),
+  [echo-cancellation](architecture/echo-cancellation.md).
+- **56 — Manual conversation rename.** Accepted; planned, not implemented: manual rename of a
+  conversation is UI work to do now (domain `Rename` exists, no UI yet). Auto-titles stay future
+  (51). [design/chat](design/chat.md#conversation-list).
+- **57 — Reasoning blocks and tool-call cards only on manual click.** Accepted; planned, not
+  implemented: reasoning blocks and tool-call cards are collapsed/hidden by default and shown only
+  by manual click — no auto-open while streaming and no auto-collapse logic. Current behavior
+  (36): the reasoning block auto-opens while streaming and collapses when settled; tool-call cards
+  auto-open unless completed. Resolves the 44 clarification.
+  [design/chat](design/chat.md#reasoning-and-tool-calls).
+- **58 — One compact voice panel at the composer, owned by the main window.** Accepted (Luno design
+  recommendation, 2026-12-27); planned, not implemented. No voice elements in the chat header; one
+  voice panel sits above the composer in chat and stays at the bottom of the main area in Settings
+  while a voice session is active, connecting or needs attention (hidden otherwise). Left: mic
+  toggle (40×40) with its actual state and a live input-level mini-meter; centre: voice cycle state
+  with the interruption outcome as a secondary line only when it happened; right: `Stop playback`
+  while there is speech to stop; below: voice errors in full text, `role="alert"`, `Retry` for a
+  failed status request. Mic on/off and Lily speaking are independent; `Stop playback` stops TTS
+  without cancelling generation or disabling the mic. Rejected alternatives and the implementation
+  split: [design/voice](design/voice.md#planned-voice-panel-placement). Does not change the P6
+  gate for `bargeIn` (55). [design/voice](design/voice.md#planned-voice-panel-placement),
+  [design/ui-ux](design/ui-ux.md#planned-voice-panel).
+- **59 — Queued-message display and behavior.** Accepted (Luno, 2026-12-27); planned, not
+  implemented. A compact queue strip sits above the composer, outside the message scroll area;
+  top-to-bottom order: message feed (with the streaming reply) → queue → voice panel → composer.
+  Each row: one-line message preview + keyboard-accessible `Remove from queue` button; shared
+  heading/label `Queued (N)`; bounded height with scrolling on overflow. FIFO, one message per
+  reply; a message enters the history only when actually sent; removal only (no edit or reorder in
+  v1). A successful reply automatically sends the next queued message; `Stop`, cancellation or an
+  error pause the queue keeping the texts and show a `Resume queue` action; retrying a failed reply
+  does not resume the queue without user consent. Switching chats or Settings does not affect the
+  queue; confirmed conversation deletion deletes its queue; session-only storage (no auto-send
+  after app restart). Count changes and pause are announced with `aria-live="polite"`. Resolves the
+  item 42 display question; architecture review stays pending
+  ([message queue](features/message-queue.md)). [design/chat](design/chat.md#composer),
+  [design/ui-ux](design/ui-ux.md#open-questions-for-the-owner).
+- **60 — Background generation marker in the sidebar and Settings.** Accepted (Luno, 2026-12-27);
+  planned, not implemented. A non-active sidebar conversation row shows a small static
+  incomplete-ring icon in the accent color, left of the row actions, with tooltip `Generating
+  reply` and screen-reader text; no pulse, no token counter, no completion badge, no unread marker;
+  it does not reuse or confuse the `Switching…` spinner and is not shown on the active conversation
+  (state is visible in the thread). In Settings the conversation list is hidden, so the same single
+  indicator appears on the `Chat` nav item while any reply is generating. State change is a polite
+  announcement, with no per-token or repeated-on-navigation announcements. Implementation note: the
+  current contract ignores events of inactive conversations when updating the feed, so a reliable
+  background-generation state source is an implementation decision.
+  [design/chat](design/chat.md#conversation-list),
+  [design/ui-ux](design/ui-ux.md#cross-screen-states).
+- **61 — Error wording: localizable explanation, expandable `Details`, `Retry` where applicable.**
+  Accepted (Luno, 2026-12-27); planned, not implemented; replaces the current verbatim-only wording.
+  Example: "The provider rejected the API key. Check the selected LLM profile." + `▸ Details`. The
+  explanation says what failed and what the user can do; unknown causes get an honest generic
+  wording, no guessed cause. `Details` holds the original bounded, secret-redacted diagnostic text,
+  plain text only — no Markdown, HTML or active links, and no translation of provider text. One
+  error, one primary place: an error of a specific reply lives under that message (no duplicate
+  banner); errors not tied to a message stay in the chat banner; Settings keeps field-level errors
+  or the footer; Audio, Statistics and the voice panel show errors locally; voice error explanation
+  is visible immediately with technical details expandable. Exception: Journal records stay
+  technical and verbatim; the Journal viewer's own errors follow the general policy. `Retry`
+  repeats the specific failed operation (history load, statistics load, status fetch, settings
+  refresh or only the failed fields; for generation the accepted message `Retry` without
+  re-adding the user message); no pointless `Retry` when the fix is an action (bad key, missing
+  profile, validation error). `Stop` is a status, not an error. Explanation strings are
+  translatable; provider diagnostic text is not. Resolves the error-wording question.
+  [design/ui-ux](design/ui-ux.md#errors-and-feedback),
+  [design/chat](design/chat.md#message-thread),
+  [design/voice](design/voice.md#errors).
+- **62 — Small model setting and conversation auto-title policy.** Accepted (Luno, 2026-12-27);
+  planned, not implemented. One optional selector `Small model` in Settings → Model, under the
+  main LLM profile; default `Off`; options are existing `llm` profiles, including the main one if
+  consciously chosen. A dedicated new profile type is rejected; silent use of the main model is
+  rejected (hidden costs). Hint: `Used to generate conversation titles. May incur additional usage
+  costs.` Choosing another provider is visible (the first exchange content will be sent to it).
+  Scope now: only conversation auto-titles; no other auxiliary tasks or separate selectors designed
+  ahead. Title policy: one background request after the first successfully completed exchange (not
+  blocking the next reply); short title without quotes, Markdown or explanations; up to 60
+  characters; in the language of the first substantive user message, independent of UI language;
+  only for conversations that still carry the automatic title. Manual rename always wins
+  permanently, including when a request is already in flight; explicit titles from
+  `create_conversation` are never overwritten. Feature off → stays `New conversation`; enabled but
+  generation failed → locally truncated first user message, no modal, no repeat paid requests, no
+  silent fallback to the main model. Costs are recorded against the actually used profile, in
+  overall statistics, with the distinguishable purpose `Conversation title`; not added to a
+  specific reply's statistics or context occupancy. Manual rename (56) stays a separate near-term
+  task. Implementation-left: backend storage of the auxiliary profile link, protection of manual
+  titles from late results, background execution, ledger purpose classification. Resolves the
+  small-model open questions ([small model](features/small-model.md)).
+  [design/settings](design/settings.md#model-tab),
+  [design/ui-ux](design/ui-ux.md#open-questions-for-the-owner).
+
 ## Process decisions (owner-confirmed 2026-12-26)
 
 - **FSD-lite for the frontend**: keep `app → features → components → components/ui` with
@@ -243,9 +423,21 @@ pending); `bargeIn` defaults to `false` until P6.
   ([opencode](integrations/opencode.md)).
 - **Channel bindings API**: `channel_bindings` table exists in migration 1; integrations context and
   `ChannelBindingRepository` planned ([persistence](architecture/persistence.md)).
-- **Frontend i18n** (Russian later); **TTS voice picker** (MVP free-text `ttsVoice`; list when a
-  provider exposes voices); **component tests** (Vitest planned; pure store modules have `node:test`
-  in CI).
+- **Message queue** (next messages sent while a reply streams, per conversation): future, feature
+  doc only ([message-queue](features/message-queue.md)); display and behavior decided (42, 59),
+  implementation and architecture pending.
+- **Message undo/redo** of user edits and rollbacks: future, not implemented
+  ([message-undo-redo](features/message-undo-redo.md)); separate from the planned message actions
+  (43).
+- **Localization** (Russian i18n; English UI is current): future, feature doc only
+  ([localization](features/localization.md)); implementation and architecture pending (47).
+- **Small-model setting** for conversation auto-titles: future, not implemented; shape and title
+  policy decided (51, 62; [small-model](features/small-model.md)); implementation and architecture
+  pending; manual rename is accepted separately (56).
+- **Onboarding setup wizard** for a missing LLM profile: deferred future work (53); the existing
+  "open Engine profiles" hint stays.
+- **TTS voice picker** (MVP free-text `ttsVoice`; list when a provider exposes voices);
+  **component tests** (Vitest planned; pure store modules have `node:test` in CI).
 
 ## Pending gates and unverified items
 
@@ -253,7 +445,11 @@ pending); `bargeIn` defaults to `false` until P6.
   rejected and the [ADR-0019 echo-dominance gate](decisions/0019-echo-dominance-gate.md) stays
   Shadow-only developer instrumentation (off by default, never mutes) until the manual P6 hardware
   smoke pass; P3/P6 owner-hardware measurement is pending and only owner evidence changes a gate.
-  Unverified scope, evidence and failure consequence:
+  Item 55 accepts default barge-in on (interrupting Lily counts as a new message); `bargeIn` stays
+  default `false` until the echo-cancellation fix (in progress) and the manual P6 hardware
+  verification pass — an implementation dependency, not an open owner question
+  ([design/voice](design/voice.md#limitations-and-pending-gates)). Unverified scope, evidence and
+  failure consequence:
   [echo-cancellation](architecture/echo-cancellation.md#verification-and-pending-gates),
   [testing-voice](standards/testing-voice.md#hardware-measurement-gates).
 - **External OpenCode authentication**: Bearer pairing token vs Basic `opencode:<password>`,
@@ -262,11 +458,14 @@ pending); `bargeIn` defaults to `false` until P6.
 - **Frontend component/Vitest tests** planned for every design surface (pure store modules have
   `node:test`; [testing](standards/testing.md)); the real-provider integration suite is manual only,
   never in CI ([testing-integration](standards/testing-integration.md)).
-- **Open owner questions** (non-blocking): [UX](design/ui-ux.md#open-questions-for-the-owner),
+- **Open owner questions** (non-blocking):
   [vision](features/vision.md#mvp-status-and-open-questions),
   [name trigger](features/name-trigger.md#open-questions-owner),
   [silent replies](features/silent-replies.md#open-questions-owner),
+  [message undo/redo](features/message-undo-redo.md#open-questions-owner),
+  [localization](features/localization.md#open-questions-owner),
   [OpenCode server ownership](integrations/opencode.md#risks-and-revalidation-before-implementation).
+  The UX, message-queue and small-model questions are resolved (items 59–62).
 - **Other unverified facts**: none; the `omnivoice` PCM response is verified as chunked s16le 24 kHz
   mono streaming ([ADR-0011 streaming TTS](decisions/0011-streaming-tts.md)).
 - **Resolved earlier**: Silero VAD ONNX inputs/outputs and pinned checksum (11,

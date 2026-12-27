@@ -25,11 +25,18 @@ panel: [statistics.md](statistics.md).
   `role="log"` `aria-label="Conversation messages"`; `system` messages filtered out.
 - Bubble: caption "You"/"Lily"; user right-aligned plain text in `primary`; assistant left-aligned in
   `muted` Markdown, preceded by reasoning block and tool-call cards; no timestamps, avatars, copy or
-  retry controls.
+  retry controls. Answer presentation stays chat bubbles (item 52; free-form document styling rejected
+  for now). Planned (item 43, not implemented): per-message actions Copy, Retry and Edit;
+  message-level undo/redo is a separate future feature, feature doc only
+  ([message-undo-redo](../features/message-undo-redo.md)).
 - `pending`/`streaming` with empty display text → three typing dots (`aria-label="Typing"`, 1.2 s
   `pulse-dot`, 0.2 s stagger, static under reduced motion); with text → dots below the text.
 - `failed` → destructive tint + inline "Generation failed — please try again." (error in banner);
-  `cancelled` → muted "Generation stopped."; `completed` → plain bubble.
+  `cancelled` → muted "Generation stopped."; `completed` → plain bubble. Planned (item 61, not
+  implemented): an error of a specific reply lives under that message — localizable explanation,
+  expandable `Details` (plain-text diagnostic, no Markdown/HTML/links), `Retry` (repeat the reply
+  without re-adding the user message) — with no duplicate banner; errors not tied to a message stay
+  in the banner. Retrying a failed reply does not resume a paused queue without user consent.
 - New bubbles fade/slide in only when appended after history settles; history load and switch never
   animate.
 
@@ -81,6 +88,10 @@ panel: [statistics.md](statistics.md).
   details": **Arguments** JSON, "Running…" while running, else **Result** JSON only when non-empty, plus
   a neutral muted "Tool payload truncated" note whenever truncated — independent of result and running
   state. Persisted records render statically; manual toggles reset on message-list key change.
+- Planned (items 44, 57, not implemented): reasoning blocks and tool-call cards are collapsed/hidden by
+  default and shown only by manual click — no auto-open while streaming and no auto-collapse logic.
+  Current behavior (above): the reasoning block auto-opens while streaming and collapses when settled;
+  tool-call cards auto-open unless completed.
 - Updates via `reply.reasoning`/`reply.tool`; replay/truncation in
   [conversation-contracts.md](../architecture/conversation-contracts.md). Voice turns show reasoning/tool
   cards only after completion (terminal reconcile). Skills out of scope.
@@ -91,9 +102,26 @@ panel: [statistics.md](statistics.md).
   scrolls; `aria-label="Message"`); `ContextIndicator` between textarea and Send; 40×40 primary
   `SendHorizontal` (`aria-label="Send message"`). `Enter` sends, `Shift+Enter` newline; whitespace-only
   not sent; Send disabled when trimmed input is empty.
+- Planned (item 58, not implemented): the compact voice panel sits directly above the composer,
+  outside the scroll area; the chat header then carries no voice elements
+  ([voice.md](voice.md#planned-voice-panel-placement)).
+- Planned (items 42, 59, not implemented): a compact queue strip sits above the composer, outside
+  the message scroll area. Top-to-bottom order: message feed (with the streaming reply) → queue →
+  voice panel → composer. Each row: one-line message preview + keyboard-accessible `Remove from
+  queue` button; shared heading/label `Queued (N)`; bounded height with scrolling on overflow.
+  FIFO, one message per reply; a message enters the history only when actually sent; removal only
+  (no edit or reorder in v1). A successful reply automatically sends the next queued message;
+  `Stop`, cancellation or an error pause the queue keeping the texts and showing a `Resume queue`
+  action; retrying a failed reply does not resume the queue without user consent. Switching chats
+  or Settings does not affect the queue; confirmed conversation deletion deletes its queue;
+  session-only storage (no auto-send after app restart). Count changes and pause are announced
+  with `aria-live="polite"` ([message-queue](../features/message-queue.md)).
 - Disabled: no active conversation; history not loaded (`messagesLoaded`); sending/streaming; pending
   deletion/tombstoned (header Stop also disabled). Mic stays usable while streaming. Refused submit
   restores the draft.
+- Planned (items 42, 59, not implemented): the next message can be sent while a reply streams and
+  waits in a per-conversation queue; display and behavior are decided (above) and an architecture
+  review is pending ([message-queue](../features/message-queue.md)).
 - Placeholders: no conversation "Select or create a conversation first"; locked "This conversation is
   being deleted"; history loading/refreshing "Loading conversation…"; history load failure "Conversation
   history failed to load — retry to send"; streaming "Lily is typing — wait for the reply or stop
@@ -114,6 +142,19 @@ panel: [statistics.md](statistics.md).
   conversation turns the mic off, clears the thread and selects the next one if any; deleting a pending
   switch target cancels that selection and restores the guard. List errors surface in the chat
   `ErrorBanner`.
+- Planned (items 41, 56, not implemented): deleting a conversation asks for confirmation first; manual
+  conversation rename is accepted and planned now (domain `Rename` exists, no UI yet); auto-titles
+  await the small-model setting whose selector and title policy are decided (items 51, 62,
+  [small-model](../features/small-model.md)).
+- Planned (item 60, not implemented): a non-active conversation row shows a small static
+  incomplete-ring icon in the accent color, left of the row actions, with tooltip `Generating reply`
+  and screen-reader text; no pulse, no token counter, no completion badge, no unread marker; it does
+  not reuse or confuse the `Switching…` spinner and is not shown on the active conversation (state
+  is visible in the thread). In Settings the conversation list is hidden, so the same single
+  indicator appears on the `Chat` nav item while any reply is generating. State change is a polite
+  announcement, no per-token or repeated-on-navigation announcements. Implementation note: the
+  current contract ignores events of inactive conversations when updating the feed, so a reliable
+  background-generation state source is an implementation decision.
 
 ## Sending, failures and retention
 
@@ -125,6 +166,9 @@ panel: [statistics.md](statistics.md).
   composer with dismiss `X` (`aria-label="Dismiss send error"`), hidden while locked.
 - Dismiss/resubmit clears the record. Deleted/tombstoned conversations never restore drafts or errors;
   delete success clears retention, a delete in flight keeps it. Success reloads conversations.
+  Planned (item 61, not implemented): this message-level error follows the general wording policy
+  (localizable explanation + expandable `Details`, `Retry` only where it repeats the failed
+  operation).
 
 ## Streaming, voice turns and app tools
 
@@ -176,7 +220,8 @@ panel: [statistics.md](statistics.md).
 - 14 px SVG ring (`aria-hidden`, arc `used/window`, neutral, `text-destructive` at ≥ 90%) + token count
   in thousands (`20k`, `3.4k`, below 1k `840`, ≥ 1M `1.2M`). Ghost `<button>` `aria-label`/`title`
   "Context: 20.4k of 128k tokens, 16%. Open statistics" (window unset: "Context: 20.4k tokens (window
-  not set). Open statistics"); click opens the panel if closed and selects **Overall**.
+  not set). Open statistics"); click opens the panel if closed and selects **Overall**. Planned
+  (item 40, not implemented): a second click while the panel is open closes it.
 - Hidden (`null`): no stats yet, unknown tokens, invalid value. Window unset (0): count only, no ring,
   click still opens. Streaming: last completed reply dimmed with "Updates when the reply finishes."
   appended to the label. Failed/cancelled with reported tokens show them; a terminal event without
@@ -189,6 +234,9 @@ panel: [statistics.md](statistics.md).
 - Overflowing code `<pre>` gets `tabIndex=0` + label; Copy button `aria-label`/`title` + sr-only live
   status; meta trigger `aria-expanded`/`aria-controls`; detail uses `<h3>`; ring button `aria-label` +
   `title` with `aria-hidden` SVG; light `--hljs-*` values ≥ 4.5:1.
+- Planned (items 59, 60): queue count changes and pause use `aria-live="polite"`; the background
+  generation marker carries screen-reader text and announces state changes politely, without
+  per-token or repeated-on-navigation announcements.
 - Gaps: typing dots not announced as status; conversation rows use `aria-current="true"`.
 
 ## Browser mock mode
@@ -220,7 +268,8 @@ panel: [statistics.md](statistics.md).
 
 - [conversation-contracts.md](../architecture/conversation-contracts.md) — reply lifecycle and artifacts
 - [frontend.md](../standards/frontend.md), [ports.md](../architecture/ports.md), [ui-ux.md](ui-ux.md),
-  [voice.md](voice.md), [statistics.md](statistics.md)
+  [voice.md](voice.md), [statistics.md](statistics.md); [product-decisions.md](../product-decisions.md)
+  — items 40–44, 51–52, 56–62; [message-queue](../features/message-queue.md)
 - [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
   [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
   [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),
