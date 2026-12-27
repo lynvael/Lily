@@ -115,10 +115,13 @@ shared UX in [ui-ux.md](ui-ux.md).
 
 ## Errors
 
-- Missing active STT/TTS profile, provider failure, empty LLM reply (`ReplyFailed` from `thinking`),
-  TTS/synthesis failure (`SpeakingFailed` from `speaking`) or a failed `SetMicIntent` call are reported
-  by Go; the UI shows the message (dismissible indicator line, or the mic button title for availability)
-  and the session returns to `listening` (or `idle` if mic off).
+- Missing active STT/TTS profile, TTS/synthesis failure (`SpeakingFailed` from `speaking`),
+  transcription failure or a failed `SetMicIntent` call are reported by Go in `voice.state`; the UI
+  shows the message (dismissible indicator line, or the mic button title for availability) and the
+  session returns to `listening` (or `idle` if mic off). Provider and empty-LLM-reply failures are
+  reported once through `reply.failed` in chat, while the voice state transition is emitted without
+  a duplicate `voice.state` error. A playback failure that aborts a reply before its stream terminal
+  emits `reply.cancelled` so chat reconciles, and the playback error itself stays in `voice.state`.
 - Planned (item 61, not implemented): voice errors follow the general error wording policy —
   localizable explanation visible immediately + expandable `Details` (original bounded,
   secret-redacted diagnostic text, plain text only) + `Retry` where applicable (failed status fetch

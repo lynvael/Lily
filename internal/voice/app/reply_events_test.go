@@ -58,7 +58,7 @@ func TestReplyEventsEmptyAndFailed(t *testing.T) {
 		env.waitReplyState(0, 1, 0)
 		env.waitFor("listening after empty reply", func() bool {
 			ev, ok := env.sink.lastState()
-			return ok && ev.State == domain.VoiceListening && ev.Error == "empty reply"
+			return ok && ev.State == domain.VoiceListening && ev.Error == ""
 		})
 		failures := env.sink.replyFailuresSnapshot()
 		require.Len(t, failures, 1)
@@ -78,7 +78,7 @@ func TestReplyEventsEmptyAndFailed(t *testing.T) {
 		env.waitReplyState(0, 1, 0)
 		env.waitFor("listening after provider failure", func() bool {
 			ev, ok := env.sink.lastState()
-			return ok && ev.State == domain.VoiceListening && ev.Error == "reply failed"
+			return ok && ev.State == domain.VoiceListening && ev.Error == ""
 		})
 		failures := env.sink.replyFailuresSnapshot()
 		require.Len(t, failures, 1)
@@ -139,6 +139,34 @@ func TestReplyEventsEmptyAndFailed(t *testing.T) {
 				require.Equal(t, msgID, deltas[0].MessageID)
 			})
 		}
+	})
+}
+
+func TestReplyEventsPlaybackFailureBeforeTerminalEmitsCancelled(t *testing.T) {
+	env := newTestEnv(t)
+	env.sttFactory.setTranscribeFn(newTranscriptScript("hello").fn)
+	controlled := env.addControlledReply()
+	env.ttsFactory.setSynthFn(func(context.Context, ports.SynthesizeRequest) (ports.AudioClip, error) {
+		return ports.AudioClip{}, errors.New("synthesis failed")
+	})
+	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
+	env.enableMic()
+	mark := env.stateMark()
+	env.feedSegment(8)
+	controlled.sendDelta("Long answer.")
+
+	env.waitStateError(domain.VoiceListening, "speech synthesis failed")
+	env.waitReplyState(0, 0, 1)
+
+	cancels := env.sink.replyCancelsSnapshot()
+	require.Len(t, cancels, 1)
+	require.NotEmpty(t, cancels[0].MessageID)
+	require.Empty(t, env.sink.replyFailuresSnapshot())
+	require.Empty(t, env.sink.replyDonesSnapshot())
+	require.True(t, containsState(env.stateNamesAfter(mark), domain.VoiceSpeaking))
+	env.waitFor("cancelled message reconciled", func() bool {
+		messages := env.messages(env.convID)
+		return len(messages) == 2 && messages[1].Status == statusCancelled
 	})
 }
 

@@ -465,10 +465,12 @@ targets the origin) the session target to the destination, emits `VoiceConversat
 then `voice.state` when the target moved; the same reply continues in the destination and a newer
 explicit user navigation is preserved. Voice turns emit
 `reply.delta` per delta, `reply.done` on stream completion, `reply.failed` on a reply/empty-reply
-failure (also when a playback failure precedes the stream's terminal event) and `reply.cancelled`
-for an interrupted reply; a retort uses the same ordinary `reply.*` stream. The reply terminal is
-tied to the LLM stream, so a TTS/playback error after `reply.done` is reported only via the
-`voice.state` error. All are presentation events, not domain events. A contract test
+failure and `reply.cancelled` for an interrupted reply or when a playback failure aborts a reply
+before its stream terminal; a retort uses the same ordinary `reply.*` stream. Reply-owned failures
+are not repeated as a `voice.state` error: the state transition is still emitted with an empty
+error, leaving the error in the reply terminal event. TTS/playback errors are voice-owned and stay
+local: they are reported only via the `voice.state` error, also when they occur after `reply.done`.
+All are presentation events, not domain events. A contract test
 (`internal/voice/app/event_contract_test.go`) parses `internal/ui/dto.go` and asserts event kinds
 and payload JSON field sets match the voice event structs.
 

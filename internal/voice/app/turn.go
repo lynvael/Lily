@@ -86,11 +86,12 @@ type turnState struct {
 	terminalKind     ports.DialogueEventKind
 	terminalReceived bool
 
-	failure        *turnFailure
-	failureApplied bool
-	replyFailed    bool
-	messageID      string
-	replyTerminal  bool
+	failure            *turnFailure
+	failureApplied     bool
+	replyFailed        bool
+	replyErrorReported bool
+	messageID          string
+	replyTerminal      bool
 
 	accumulated strings.Builder
 	splitter    *SentenceSplitter
@@ -179,6 +180,7 @@ func (s *Service) emitReplyFailed(turn *turnState, messageID, errMsg string) {
 		messageID = turn.messageID
 	}
 	turn.replyTerminal = true
+	turn.replyErrorReported = true
 	s.enqueueEvent(VoiceReplyFailedEvent{
 		ConversationID: turn.owner.current(),
 		MessageID:      messageID,
@@ -1394,8 +1396,22 @@ func (s *Service) applyTurnFailure(turn *turnState, failure turnFailure) {
 		return
 	}
 	s.discardDomainEvents()
-	s.emitReplyFailed(turn, "", replyFailureText(&failure))
-	s.emitState(failure.message)
+	switch failure.kind {
+	case turnFailurePlayback:
+		s.emitReplyCancelled(turn, "")
+		s.emitState(failure.message)
+	case turnFailureReply:
+		if !turn.replyErrorReported {
+			s.emitReplyFailed(turn, "", replyFailureText(&failure))
+		}
+		if turn.replyErrorReported {
+			s.emitState("")
+		} else {
+			s.emitState(failure.message)
+		}
+	default:
+		s.emitState(failure.message)
+	}
 	s.resetVADIfListening()
 	s.maybeStartPending()
 }

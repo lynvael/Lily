@@ -107,8 +107,8 @@ func TestDeferredFailureDuringBargeIn(t *testing.T) {
 		playback bool
 		stream   bool
 	}{
-		{name: "reply failed", kind: turnFailureReply, wantErr: "reply failed"},
-		{name: "stream error", kind: turnFailureReply, wantErr: "reply failed", stream: true},
+		{name: "reply failed", kind: turnFailureReply, wantErr: ""},
+		{name: "stream error", kind: turnFailureReply, wantErr: "", stream: true},
 		{name: "playback failed", kind: turnFailurePlayback, wantErr: "speech synthesis failed", playback: true},
 	}
 	decisions := []struct {
