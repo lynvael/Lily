@@ -220,3 +220,19 @@ export function deriveSaveStatus(input: SaveStatusInput): SaveStatus {
 export function isRetryAvailable(status: SaveStatus): boolean {
   return status === "write-failed" || status === "refresh-failed";
 }
+
+export type SaveFailureOperation = "settings.save" | "settings.refresh";
+
+export function saveFailureOperation(status: SaveStatus): SaveFailureOperation | null {
+  if (status === "write-failed") {
+    return "settings.save";
+  }
+  if (status === "refresh-failed") {
+    return "settings.refresh";
+  }
+  return null;
+}
+
+export function saveFailureFallback(operation: SaveFailureOperation): string {
+  return operation === "settings.save" ? "Not saved" : "Could not reload settings";
+}

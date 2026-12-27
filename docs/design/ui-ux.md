@@ -21,10 +21,11 @@ limitations and owner questions (none open). Screen behaviour: [chat.md](chat.md
   `GetSettings()` without overwriting edits made meanwhile; voice state only from `voice.state`, no UI
   timers.
 - **Minimum of modals**: no dialogs or overlays; errors and statuses appear inline next to the
-  action that caused them. Accepted exceptions: a confirmation dialog before deleting a
-  conversation (item 41, implemented as a Radix alert dialog with `Cancel` focused, Esc dismiss
-  and focus returned to the delete button) and a modal dialog for editing an engine profile
-  (item 46, planned, not implemented).
+  action that caused them. Accepted exceptions, both implemented: a confirmation dialog before
+  deleting a conversation (item 41, Radix alert dialog with `Cancel` focused, Esc dismiss and focus
+  returned to the delete button) and a controlled Radix dialog in the main window for editing an
+  engine profile (item 46; outside dismissal prevented, focus trapped and restored to the trigger,
+  pending save/key mutations block dismissal and duplicate submits). Adding a profile stays inline.
 - **English UI now; Russian accepted for future i18n** (item 47,
   [localization](../features/localization.md)): UI copy is English until i18n is built; Russian
   localization is planned, not implemented; strings quoted verbatim.
@@ -59,9 +60,11 @@ limitations and owner questions (none open). Screen behaviour: [chat.md](chat.md
 ## Startup error screen
 
 - A failed `initBackend()` before React mounts replaces the app with a full-screen `Lily cannot start`
-  heading and the error text; the text is the recovery instruction (no retry button or other chrome).
-- Typical cause: production build without generated bindings — the text carries the `wails3 generate
-  bindings` hint. Production never falls back to the browser mock.
+  heading and an `ErrorNotice` (`startup`: explanation "Lily could not start." + action, native
+  `Details` with the bounded original diagnostic, and no `Retry` button; restarting the application is
+  the action in the copy).
+- Typical cause: production build without generated bindings — the diagnostic carries the `wails3
+  generate bindings` hint. Production never falls back to the browser mock.
 
 ## Shared visual language
 
@@ -115,7 +118,10 @@ CSS only, no animation library; tokens in `@theme`:
   `aria-pressed` toggles; `aria-expanded`/`aria-controls` for the statistics panel toggles.
 - **Dialogs**: the delete confirmation is a Radix alert dialog: `Cancel` takes focus on open, Esc
   dismisses, focus returns to the delete button, and the confirm action keeps the row's in-flight
-  state with focus moved to the nearest row or `New` after deletion.
+  state with focus moved to the nearest row or `New` after deletion. The engine-profile edit dialog is
+  a Radix dialog in the main window: focus is contained while open, Esc/Cancel/Close close only when
+  no save or key operation is pending, outside interaction is prevented, and focus returns to the Edit
+  trigger (or `Add profile`).
 - **Never colour-only**: statuses pair an icon with an sr-only word; unknown values show `—` or a muted
   "not reported" stub, never `0`.
 - **Keyboard**: native focus order; Enter sends, Shift+Enter newline; Journal keys in
@@ -127,31 +133,47 @@ CSS only, no animation library; tokens in `@theme`:
 ## Errors and feedback
 
 - **Placement**: one error, one primary place, inline next to the action; no toasts or modal error
-  dialogs. Chat failures not tied to a message (list/select/create/delete/send/cancel rejects,
-  `reply.failed`, failed event without `messageId`) → `chatStore.error` → `ErrorBanner`
-  ([chat.md](chat.md)). Planned (item 61, not implemented): an error of a specific reply lives under
-  that message, with no duplicate banner. Settings load failure takes the screen, save failure →
-  sticky footer, field validation inline ([settings.md](settings.md)). Voice errors → dismissible
-  `VoiceIndicator` line, mic-button title when unavailable, or alert + "Retry" for a failed status
-  request ([voice.md](voice.md)); planned (items 58, 61): the explanation appears immediately in the
-  voice panel with technical details expandable. Audio-tab, statistics-panel and Journal-viewer
-  errors stay local; backend init failure shows the startup screen.
-- **Wording (planned, item 61, not implemented)**: localizable explanation + expandable `Details` +
-  `Retry` where applicable. Example: "The provider rejected the API key. Check the selected LLM
-  profile." + `▸ Details`. The explanation says what failed and what the user can do; unknown causes
-  get an honest generic wording, no guessed cause. `Details` holds the original bounded,
-  secret-redacted diagnostic text, plain text only — no Markdown, HTML, active links, and no
-  translation of provider text. `Retry` repeats the specific failed operation (history load,
-  statistics load, status fetch, settings refresh or only the failed fields; for generation the
-  accepted message `Retry` without re-adding the user message); no pointless `Retry` when the fix
-  is an action (bad key, missing profile, validation error). `Stop` is a status, not an error.
-  Exception: Journal records stay technical and verbatim; the Journal viewer's own errors follow
-  this policy. Explanation strings are translatable; provider diagnostic text is not
-  ([localization](../features/localization.md)).
-- **Wording (current implementation)**: short English sentences ("Generation failed — please try
-  again.", "Generation stopped.", "Could not load settings.", fallback "Unknown error");
-  provider/backend errors pass through as text from Go (`errorMessage` in
-  `frontend/src/lib/utils.ts`); the UI neither translates nor classifies them.
+  dialogs. Chat failures not tied to a message (conversation list/create/rename/delete/send/cancel
+  rejects, `reply.failed` without `messageId`) → `chatStore.error` (`UiFailure`) → `ErrorBanner`
+  ([chat.md](chat.md)). An error of a specific reply lives under that message (`ErrorNotice`
+  `reply.generate` with no duplicate banner), with session-only diagnostics keyed by message id; no
+  fake `Retry` until item 43's real retry ships ([chat.md](chat.md#message-thread)). Retained send
+  failures show in the composer notice, not the banner; active send rejections show in the banner.
+  Settings load failure takes the screen with `Retry`, save/reload failure → sticky footer
+  `ErrorNotice` with `Retry`/`Dismiss`, field validation inline ([settings.md](settings.md)).
+  Profile list load/reload (`profiles.load`) has a reload-only `Retry` (also locally inside the edit
+  dialog after a save reload failure, never resubmitting the save); profile save (`profiles.save`)
+  and delete/in-use (`profiles.delete`) show `Details` and no `Retry` button because the existing
+  Save/Create or Delete action remains; secret set/clear failures are local `ErrorNotice`s whose
+  `Retry` appears only while the input/key still allows a meaningful repeat; client/field
+  validation stays inline. Voice
+  runtime errors → dismissible `VoiceIndicator` notice; a failed status request is the only voice
+  error with `Retry`; the mic button shows only availability/reason titles, never raw error text
+  ([voice.md](voice.md)). Audio-tab, statistics-panel (summary and Messages block independently),
+  Journal-viewer errors and the profile edit dialog's reload-after-save error stay local. Backend
+  init failure shows the startup screen.
+- **Wording policy (item 61, implemented)**: the shared `UiFailure` closed operation set maps each
+  failure to an English explanation and action pair (`lib/uiFailure.ts`); unknown/foreign operations
+  fall back to generic wording. The explanation says what failed and what the user can do from the
+  operation, never guessed from provider text; unknown causes get honest generic wording. An optional
+  diagnostic is only the original error message string (no objects, stacks, causes or metadata),
+  capped at 2048 Unicode code points with a truncation marker. `ErrorNotice`
+  (`components/common/ErrorNotice.tsx`) renders the explanation + action, then a native `<details>`
+  "Details" containing a plain `<pre>` only when a real diagnostic exists — no Markdown, HTML,
+  active links or translation of provider text. `Retry`, `Retrying…` and `Dismiss` are caller-owned
+  props; `Retry` appears only where it repeats the specific failed operation (history/list loads,
+  settings refresh or failed fields, profile list load/reload (`profiles.load`), secret set/clear
+  only while the input/key still allows repetition, audio devices/monitor/volume, statistics
+  summary/messages, voice status, Journal init/read/level/location; for generation the accepted
+  message retry without re-adding the user message, deferred to item 43). No `Retry` when the fix is
+  an action (bad key, missing profile, validation error), for profile save/delete (the Save/Create
+  and Delete actions remain), or for mutations/send/cancel/voice runtime/startup. `Dismiss`
+  hides only that notice and never implies success. `ErrorNotice` defaults to `role="alert"` and
+  passes `role="none"` when an ancestor is already a live region, so one error is not announced
+  twice. `Stop` is a status, not an error. Explanation strings are English now and prepared for
+  future translation; provider diagnostic text stays untranslated
+  ([localization](../features/localization.md)). Exception: Journal log records stay technical and
+  verbatim; only the Journal viewer's own errors follow this policy.
 - **No secrets reach the UI**: DTOs carry only profile metadata and derived secret status (`hasSecret`,
   `secretSource`, `keyringStored`, `keyringAvailable`), snapshot-level `ProfilesSnapshot.keyringAvailable`
   and static `EngineDescriptor.capabilities` (incl. `soundTags`). Keys are write-only (`SetSecret`) in the
@@ -168,8 +190,8 @@ State tables live in the five sibling design documents. Shared states:
 | Sidebar | loading, empty list | "Loading…" / "No conversations yet — create the first one." |
 | Sidebar | list error | chat `ErrorBanner` (visible on the chat screen only) |
 | Sidebar / Settings nav | background generation in another conversation (item 60) | non-active row: static incomplete-ring icon in the accent color, tooltip `Generating reply`, accessible description; in Settings the same single indicator on the `Chat` nav item; polite state-change announcement without navigation spam |
-| Errors | wording policy (planned, item 61) | localizable explanation + expandable `Details` + `Retry` where applicable; one primary place per error |
-| Startup | backend init failure | full-screen `Lily cannot start` heading + error text (bindings hint) |
+| Errors | wording policy (item 61) | `UiFailure` English explanation + action, native `Details` with bounded original diagnostic only when real, `Retry` only for retryable read/operation, caller `Dismiss`, no duplicate live announcement; one primary place per error |
+| Startup | backend init failure | full-screen `Lily cannot start` heading + `ErrorNotice` (`startup`, explanation + `Details`, no `Retry`; bindings hint) |
 
 ## Planned voice panel
 
@@ -182,8 +204,9 @@ rejected alternatives: [voice.md](voice.md#planned-voice-panel-placement).
   toggle button (40×40) with its actual state and live input-level mini-meter on the left, the
   voice cycle state with the interruption outcome as a secondary line in the centre, `Stop
   playback` on the right while there is speech to stop; voice errors below the panel
-  (`role="alert"`, no toasts or modals) with the explanation visible immediately and technical
-  details expandable (item 61).
+  (`role="alert"`, no toasts or modals) using the same `ErrorNotice` policy as the current
+  indicator (explanation visible immediately, `Details` expandable, `Retry` only for the failed
+  status fetch).
 - **Settings**: the same panel stays at the bottom of the main area while a voice session is
   active, connecting, or needs attention; hidden when the mic is off and no session is active.
   Chat then shows only the neutral mic button at the composer. Enabling the mic for a conversation
@@ -203,15 +226,19 @@ rejected alternatives: [voice.md](voice.md#planned-voice-panel-placement).
 ## Known limitations and UX backlog
 
 Accepted owner decisions (2026-12-27, items 37–62 in
-[product-decisions.md](../product-decisions.md)): items 40, 41, 43 (Copy), 44, 56, 57 and 60 are
-implemented; the limitations below are the accepted items that are not implemented yet.
+[product-decisions.md](../product-decisions.md)): items 40, 41, 43 (Copy), 44, 45 (Advanced settings
+group), 46 (profile edit dialog), 56, 57, 60 and 61 (shared error wording; per-message `Retry`
+deferred to item 43) are implemented; the limitations below are the accepted items that are not
+implemented yet.
 
 - **No message undo/redo**: deleting a conversation now asks for confirmation (item 41) but cannot
   be undone, and deleting during a stream calls no cancel from the UI (mock cancels internally;
   real behavior depends on Go). Message-level undo/redo is a future feature, feature doc only (43,
   [message-undo-redo](../features/message-undo-redo.md)).
-- **No retry or edit for messages**: per-message Copy exists (item 43, implemented); Retry and Edit
-  are accepted and planned, so "try again" still leaves the user retyping.
+- **No retry or edit for messages**: per-message Copy exists (item 43, implemented); a failed reply
+  shows its own notice under the bubble (item 61, explanation + `Details`) without a `Retry` button
+  until the real message `Retry` ships with item 43; Edit is also still planned, so "try again" still
+  leaves the user retyping.
 - **No conversation auto-titles**: manual rename is implemented (item 56); new conversations keep
   "New conversation" until the future small-model setting ships, whose selector and title policy
   are decided (items 51, 62, [small-model](../features/small-model.md)).
@@ -223,22 +250,27 @@ implemented; the limitations below are the accepted items that are not implement
 - **No voice settings or voice panel**: two voice-disable toggles (`Microphone`, `Lily's voice`,
   items 48, 54), the composer voice panel with `Stop playback` and the input-level mini-meter (items
   49–50, 58) are accepted and planned; the chat-header `VoiceIndicator` moves into the panel.
+  Interruption controls already live in Settings → Advanced (item 45, implemented).
 - **English-only UI**: Russian localization is accepted, feature doc only (item 47,
   [localization](../features/localization.md)).
 - **Background stream not shown live**: the sidebar and Settings `Chat` nav show the static
   background-generation marker (item 60, implemented), but settings or another conversation still
   drop the live thread view; returning mid-stream picks it up on the next delta.
 - **Error banner only on chat**: sidebar load/delete errors appear there, not from settings. Per-reply
-  errors move under the message with the error wording policy (item 61, planned).
+  errors now live under the message; chat banner `Retry` is limited to conversation-list and history
+  loads (item 61).
 - **Theme control** only in the sidebar header; no theme setting, no "system" option.
 - **No responsive/min-size work**: fixed `w-72` sidebar, 1200×800 window, no minimum size; narrow layouts
   undesigned (params grid collapses at `sm`, sidebar does not).
-- **Raw backend errors** shown verbatim, sometimes duplicated with "Generation failed". Localizable
-  explanation + expandable `Details` + `Retry` where applicable is accepted and planned (item 61).
+- **Item 61 residual**: per-message reply `Retry` awaits item 43; all other error surfaces named in
+  [Errors and feedback](#errors-and-feedback), including Engine profiles list, save, delete and
+  secret operations, use the shared `ErrorNotice` policy.
 - **Mock mode** (`VITE_BACKEND=mock` or dev server without bindings): in-memory mock, no demo indicator,
-  not persisted; see [chat.md](chat.md#browser-mock-mode), [statistics.md](statistics.md),
-  [journal.md](journal.md); production shows the startup error screen. Frontend tests: `node:test` for
-  pure modules only; component/Vitest planned ([frontend.md](../standards/frontend.md)).
+  not persisted; failure flags simulate chat, voice, settings, statistics, Journal and startup errors
+  (documented in [chat.md](chat.md#browser-mock-mode), [statistics.md](statistics.md),
+  [journal.md](journal.md), [frontend.md](../standards/frontend.md)); production shows the startup
+  error screen. Frontend tests: `node:test` for pure modules only; component/Vitest planned
+  ([frontend.md](../standards/frontend.md)).
 
 ## Open questions for the owner
 
@@ -254,8 +286,9 @@ decisions (2026-12-27):
 ## Verification and pending gates
 
 - Implemented UX facts come from `frontend/src/**` and `internal/bootstrap/app.go`; UI rules are verified
-  by review and the pure-module tests named above. Component/Vitest tests are pending for every design
-  surface ([testing.md](../standards/testing.md)).
+  by review and pure-module tests (`uiFailure`, `bannerError`, `replyFailures`, `defaultModelGroup`,
+  `settingsValidation`, `profileDialog`, `settingsSave` and the other modules named above).
+  Component/Vitest tests are pending for every design surface ([testing.md](../standards/testing.md)).
 - Pending hardware gates: voice barge-in stays default off until the manual hardware smoke gate passes
   ([voice.md](voice.md); [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md)); item
   55 accepts default barge-in on as the implementation dependency on the echo fix and P6

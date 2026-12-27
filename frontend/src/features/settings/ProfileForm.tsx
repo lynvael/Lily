@@ -7,11 +7,12 @@ import {
   type FormEvent,
 } from "react";
 import { Check, KeyRound, Loader2, X } from "lucide-react";
+import { ErrorNotice } from "../../components/common/ErrorNotice";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
 import type { EngineProfile, ProfileInput } from "../../lib/backend";
-import { errorMessage } from "../../lib/utils";
+import { uiFailureFrom, type UiFailure } from "../../lib/uiFailure";
 import { useProfilesStore } from "../../stores/profilesStore";
 import { ProfileIdentityFields } from "./ProfileIdentityFields";
 import { ProfileParamsSection } from "./ProfileParamsSection";
@@ -61,7 +62,7 @@ function SecretSection({ secretRef, locked, onBusyChange }: SecretSectionProps) 
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState<"set" | "clear" | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [secretError, setSecretError] = useState<UiFailure | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -85,7 +86,7 @@ function SecretSection({ secretRef, locked, onBusyChange }: SecretSectionProps) 
     setBusy("set");
     onBusyChange?.(true);
     setMessage(null);
-    setError(null);
+    setSecretError(null);
     try {
       await setSecretAction(ref, value);
       if (!mountedRef.current) {
@@ -97,7 +98,7 @@ function SecretSection({ secretRef, locked, onBusyChange }: SecretSectionProps) 
       if (!mountedRef.current) {
         return;
       }
-      setError(errorMessage(caught));
+      setSecretError(uiFailureFrom("secret.set", caught));
     } finally {
       busyRef.current = null;
       if (mountedRef.current) {
@@ -115,7 +116,7 @@ function SecretSection({ secretRef, locked, onBusyChange }: SecretSectionProps) 
     setBusy("clear");
     onBusyChange?.(true);
     setMessage(null);
-    setError(null);
+    setSecretError(null);
     try {
       await clearSecretAction(ref);
       if (!mountedRef.current) {
@@ -126,7 +127,7 @@ function SecretSection({ secretRef, locked, onBusyChange }: SecretSectionProps) 
       if (!mountedRef.current) {
         return;
       }
-      setError(errorMessage(caught));
+      setSecretError(uiFailureFrom("secret.clear", caught));
     } finally {
       busyRef.current = null;
       if (mountedRef.current) {
@@ -135,6 +136,22 @@ function SecretSection({ secretRef, locked, onBusyChange }: SecretSectionProps) 
       onBusyChange?.(false);
     }
   };
+
+  const retrySecret =
+    secretError === null
+      ? undefined
+      : !inputDisabled &&
+          (secretError.operation === "secret.set"
+            ? value.trim() !== ""
+            : status.keyringStored)
+        ? () => {
+            if (secretError.operation === "secret.set") {
+              void onSet();
+            } else {
+              void onClear();
+            }
+          }
+        : undefined;
 
   return (
     <div className="flex flex-col gap-3 rounded-lg border p-4">
@@ -219,10 +236,13 @@ function SecretSection({ secretRef, locked, onBusyChange }: SecretSectionProps) 
           {message}
         </p>
       )}
-      {error && (
-        <p role="alert" className="text-xs text-destructive">
-          {error}
-        </p>
+      {secretError && (
+        <ErrorNotice
+          operation={secretError.operation}
+          diagnostic={secretError.diagnostic}
+          onRetry={retrySecret}
+          retrying={busy !== null}
+        />
       )}
     </div>
   );
@@ -265,7 +285,7 @@ export function ProfileForm({
   const [submitted, setSubmitted] = useState(false);
   const [saving, setSaving] = useState(false);
   const [secretBusy, setSecretBusy] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<UiFailure | null>(null);
   const [savedMessage, setSavedMessage] = useState<string | null>(
     initialSavedMessage ?? null,
   );
@@ -374,7 +394,7 @@ export function ProfileForm({
       if (!mountedRef.current) {
         return;
       }
-      setSubmitError(errorMessage(caught));
+      setSubmitError(uiFailureFrom("profiles.save", caught));
     } finally {
       savingRef.current = false;
       if (mountedRef.current) {
@@ -488,9 +508,10 @@ export function ProfileForm({
         </p>
       )}
       {submitError && (
-        <p role="alert" className="text-xs text-destructive">
-          {submitError}
-        </p>
+        <ErrorNotice
+          operation={submitError.operation}
+          diagnostic={submitError.diagnostic}
+        />
       )}
 
       <div className="flex items-center justify-end gap-2">

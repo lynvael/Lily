@@ -1,5 +1,6 @@
 import type { RefObject } from "react";
 import { X } from "lucide-react";
+import { ErrorNotice } from "../../components/common/ErrorNotice";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
@@ -141,12 +142,13 @@ export function JournalControls({
             {levelHelp}
           </p>
           {!envLocked && levelError !== null ? (
-            <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
-              <span>Could not change logging level: {levelError}</span>
-              <Button type="button" variant="outline" size="xs" onClick={onRetryLevel}>
-                Retry
-              </Button>
-            </div>
+            <ErrorNotice
+              operation="journal.level"
+              diagnostic={levelError}
+              onRetry={onRetryLevel}
+              retrying={levelSaving}
+              className="px-3 py-2 text-xs"
+            />
           ) : !envLocked && levelNote === "restart" ? (
             <p className="text-xs text-muted-foreground">
               {formatSavedNextStartNote(restartActiveLevel)}

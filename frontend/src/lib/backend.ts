@@ -686,6 +686,28 @@ export function getBackend(): Backend {
   return instance;
 }
 
+/** Mock-only startup failure trigger for the browser startup error screen. */
+function mockStartupFailure(): Error | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  try {
+    const raw = window.localStorage.getItem("lily.startup.mockInitError");
+    if (!raw || raw === "0") {
+      return null;
+    }
+    if (raw === "long") {
+      return new Error(`mock startup failed: ${"x".repeat(3000)}`);
+    }
+    if (raw === "1") {
+      return new Error("mock backend init failed (lily.startup.mockInitError)");
+    }
+    return new Error(raw);
+  } catch {
+    return null;
+  }
+}
+
 async function createBackend(): Promise<Backend> {
   const forced = import.meta.env.VITE_BACKEND;
 
@@ -698,6 +720,10 @@ async function createBackend(): Promise<Backend> {
     return createWailsBackend();
   }
   if (import.meta.env.DEV || forced === "mock") {
+    const startupFailure = mockStartupFailure();
+    if (startupFailure !== null) {
+      throw startupFailure;
+    }
     const { mockBackend } = await import("./mockBackend");
     return mockBackend;
   }

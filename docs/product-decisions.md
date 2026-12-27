@@ -11,8 +11,9 @@ items 20–36 are implemented; item 12's 2026-12-27 amendment (ADR-0023) is impl
 13's default flip plus the P3/P6 gate remain pending. Items 37–62 record the owner's answers to the
 2026-12-27 UI/UX audit (Luno, two rounds and four follow-up decisions); each item states whether it
 is implemented, keeps the current behavior, or is planned and not implemented. Items 40, 41, 43
-(Copy), 44, 56, 57 and 60 are implemented; item 43 (Retry/Edit) and items 45–55, 58, 59, 61 and 62
-remain planned or future. The
+(Copy), 44, 45 (Advanced settings group), 46, 56, 57, 60 and 61 (except per-message Retry tied to
+item 43) are implemented; item 43 (Retry/Edit), items 47–55, 58, 59 and 62 remain planned or future;
+item 45's default interruption behavior remains tied to item 55's P6 default flip. The
 [ADR-0019 echo-dominance gate](decisions/0019-echo-dominance-gate.md) is Shadow-only developer
 instrumentation (off by default, never mutates frames, `EchoGateEnforce` rejected, P3/P6
 pending); `bargeIn` defaults to `false` until P6.
@@ -146,8 +147,9 @@ pending); `bargeIn` defaults to `false` until P6.
   [audio-pipeline](architecture/audio-pipeline.md),
   [ADR-0015 audio devices and mic monitor](decisions/0015-audio-devices-and-mic-monitor.md).
 - **27 — Settings UX/IA refresh.** Implemented: wider column (896 px), tabs Model/Audio/Voice/Engine
-  profiles, advanced arbiter prompts collapsed, sticky save footer; no new npm dependencies; Engine
-  profiles stays mounted so drafts and secrets survive; 300 ms auto-save unchanged.
+  profiles (extended by item 45 to Model/Audio/Voice/Advanced/Engine profiles), advanced arbiter
+  prompts collapsed, sticky save footer; no new npm dependencies; Engine profiles stays mounted so
+  drafts and secrets survive; 300 ms auto-save unchanged.
   [design/settings](design/settings.md), [frontend-state](standards/frontend-state.md).
 - **28 — Sound tags hidden only in chat display.** Implemented: UI-only hiding in assistant text;
   stored text, `reply.*`, LLM history and TTS input verbatim; tags from `Capabilities.SoundTags`;
@@ -254,17 +256,30 @@ pending); `bargeIn` defaults to `false` until P6.
 - **44 — Reasoning blocks collapsed by default.** Accepted; implemented with 57: reasoning blocks
   start collapsed and never auto-open, manual click only, streaming or settled (36 defined the
   cards themselves). [design/chat](design/chat.md#reasoning-and-tool-calls).
-- **45 — Advanced settings group; interrupting Lily counts as a new message.** Accepted; planned,
-  not implemented: generation parameters and the Decision model move into an Advanced settings
-  group, which also holds arbiter and interruption-behavior settings; the default interruption
-  behavior is that interrupting Lily counts as a new message (55 confirms default barge-in on).
-  The `bargeIn` implementation default stays `false` until the echo fix and P6 hardware
-  verification (55, [Pending gates](#pending-gates-and-unverified-items)).
-  [design/settings](design/settings.md#layout-and-tabs),
-  [design/voice](design/voice.md#planned-voice-ux-accepted-not-implemented).
-- **46 — Engine profile editing in a modal dialog.** Accepted; planned, not implemented: editing an
-  engine profile opens in a separate dialog/modal window (accepted exception to "minimum of
-  modals"). [design/settings](design/settings.md#engine-profiles-tab).
+- **45 — Advanced settings group; interrupting Lily counts as a new message.** Accepted; the
+  Advanced settings group is implemented: five tabs Model/Audio/Voice/Advanced/Engine profiles.
+  Advanced holds Generation parameters and Interruptions (the voice barge-in switch, Decision model
+  and the collapsible Decision and retort prompts disclosure with invalid prompts discoverable via
+  Review prompts). Model keeps the LLM profile, context window, preserve reasoning and system
+  prompt; Voice keeps STT/TTS profiles, TTS voice, phrase limit and noise suppression. Model and
+  Advanced edits save as one grouped `UpdateDefaultModel` write with validation dots on Voice and
+  Advanced and a Model Max tokens context cue linking to Advanced; an empty LLM profile is valid
+  on a fresh install. No new interruption preference exists; the default interruption behavior is
+  that interrupting Lily counts as a new message when barge-in is on (no Decision model selected
+  stops Lily and treats speech as a new message; 55 confirms default barge-in on). The `bargeIn`
+  implementation default stays `false` until the echo fix and P6 hardware verification (55,
+  [Pending gates](#pending-gates-and-unverified-items)).
+  [design/settings](design/settings.md#advanced-tab),
+  [design/voice](design/voice.md#barge-in-and-interruption).
+- **46 — Engine profile editing in a modal dialog.** Accepted; implemented: editing an engine
+  profile opens a controlled Radix dialog in the main window (accepted exception to "minimum of
+  modals"), while adding stays inline and delete confirmation stays inline. Creating a profile
+  transitions into the edit dialog with "Profile saved."; saving an edit keeps the dialog open with
+  "Profile saved."; Cancel/Close/Esc discard only unsaved profile fields while API-key Set/Clear
+  remain immediate, persisted operations independent of the dialog. Outside dismissal is
+  prevented; pending profile save or key mutations block dismissal and duplicate submits; focus is
+  trapped and restored to the trigger; a reload-after-save error stays local with Retry repeating
+  only the reload. [design/settings](design/settings.md#engine-profiles-tab).
 - **47 — Russian localization.** Accepted; planned, not implemented: the UI needs Russian; the
   English UI stays until i18n is built. Feature doc only for now: implementation and architecture
   are decided later ([localization](features/localization.md)).
@@ -301,10 +316,11 @@ pending); `bargeIn` defaults to `false` until P6.
   [design/voice](design/voice.md#planned-voice-panel-placement),
   [design/settings](design/settings.md#voice-tab).
 - **55 — Default barge-in on; echo fix is the implementation dependency.** Accepted: the default is
-  barge-in on (interrupting Lily counts as a new message; arbiter and interruption-behavior settings
-  stay in Advanced, 45). Implementation dependency, not an owner question: `bargeIn` default is
-  currently `false` until the echo-cancellation fix (in progress) and the P6 hardware verification
-  pass ([Pending gates](#pending-gates-and-unverified-items)).
+  barge-in on (interrupting Lily counts as a new message; arbiter and interruption controls are in
+  Advanced, 45, implemented; no new interruption preference exists). Implementation dependency, not
+  an owner question: `bargeIn` default is currently `false` until the echo-cancellation fix (in
+  progress) and the P6 hardware verification pass
+  ([Pending gates](#pending-gates-and-unverified-items)).
   [design/voice](design/voice.md#limitations-and-pending-gates),
   [echo-cancellation](architecture/echo-cancellation.md).
 - **56 — Manual conversation rename.** Accepted; implemented end-to-end:
@@ -359,21 +375,32 @@ pending); `bargeIn` defaults to `false` until P6.
   [design/chat](design/chat.md#conversation-list),
   [design/ui-ux](design/ui-ux.md#cross-screen-states).
 - **61 — Error wording: localizable explanation, expandable `Details`, `Retry` where applicable.**
-  Accepted (Luno, 2026-12-27); planned, not implemented; replaces the current verbatim-only wording.
-  Example: "The provider rejected the API key. Check the selected LLM profile." + `▸ Details`. The
-  explanation says what failed and what the user can do; unknown causes get an honest generic
-  wording, no guessed cause. `Details` holds the original bounded, secret-redacted diagnostic text,
-  plain text only — no Markdown, HTML or active links, and no translation of provider text. One
-  error, one primary place: an error of a specific reply lives under that message (no duplicate
-  banner); errors not tied to a message stay in the chat banner; Settings keeps field-level errors
-  or the footer; Audio, Statistics and the voice panel show errors locally; voice error explanation
-  is visible immediately with technical details expandable. Exception: Journal records stay
-  technical and verbatim; the Journal viewer's own errors follow the general policy. `Retry`
-  repeats the specific failed operation (history load, statistics load, status fetch, settings
-  refresh or only the failed fields; for generation the accepted message `Retry` without
-  re-adding the user message); no pointless `Retry` when the fix is an action (bad key, missing
-  profile, validation error). `Stop` is a status, not an error. Explanation strings are
-  translatable; provider diagnostic text is not. Resolves the error-wording question.
+  Accepted (Luno, 2026-12-27); implemented, with one residual noted below. Shared frontend
+  `UiFailure` closed operation set maps failures to English explanation + action copy and never
+  guesses a cause from provider text; unknown/foreign operations use generic wording. The optional
+  diagnostic keeps only an original message string (no objects, stacks, causes or metadata),
+  capped at 2048 code points; `ErrorNotice` shows the copy plus a native `Details` `<pre>` only
+  when a real diagnostic exists, plain text with no Markdown, HTML, active links or provider-text
+  translation. `Retry`/`Dismiss` are caller-owned, and `role="none"` is used inside ancestor live
+  regions so no error is announced twice. One error, one primary place: a specific reply failure
+  lives under that message (`reply.generate`) with session-only diagnostics keyed by message id
+  that survive reconcile and exchange moves and are cleaned with the conversation; historical
+  failures are generic with no `Details`; there is no fake `Retry` (real message `Retry` is
+  deferred to item 43). Message-less failures stay in the chat banner; banner `Retry` exists only
+  for read operations (conversation list and history loads), never mutations or send; retained
+  sends show a composer notice with no `Retry`. Settings load/footer use the policy with Retry for
+  the refresh or only failed fields; profile list load/reload (`profiles.load`) has a reload-only
+  `Retry` (including the local reload-after-save error in the edit dialog, which never resubmits the
+  save); profile save (`profiles.save`) and delete/in-use (`profiles.delete`) show `Details` and no
+  `Retry` button because the Save/Create or Delete action remains; secret set/clear failures are
+  local `ErrorNotice`s with `Retry` only while the input/key still allows meaningful repetition;
+  client/field validation stays inline; audio devices/monitor/volume errors stay local with local
+  Retry; statistics summary and Messages block have separate local Retry; voice runtime errors are
+  dismissible while only a failed status fetch has Retry; the mic button carries no raw error
+  title. Journal viewer init/read/level/location errors use the policy while log records stay
+  technical and verbatim; startup shows the policy with no Retry. `Stop` is a status, not an error.
+  Residual: per-message `Retry` awaits item 43. Explanation strings are English now and prepared
+  for future translation; provider diagnostic text is not.
   [design/ui-ux](design/ui-ux.md#errors-and-feedback),
   [design/chat](design/chat.md#message-thread),
   [design/voice](design/voice.md#errors).

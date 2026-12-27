@@ -1,7 +1,7 @@
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { ChevronDown, Loader2, MessageSquare } from "lucide-react";
 import { cn } from "cn";
-import { Button } from "../../components/ui/button";
+import { ErrorNotice } from "../../components/common/ErrorNotice";
 import type {
   DecisionCall,
   DecisionDetail,
@@ -390,12 +390,13 @@ export function StatsMessagesBlock({
   messages: DialogueMessages | null;
   loading: boolean;
   error: string | null;
-  onRetry: () => void;
+  onRetry: () => void | Promise<void>;
   profileKind?: string;
   profileId?: string;
   profileModel?: string;
 }) {
   const [openIds, setOpenIds] = useState<Set<string>>(() => new Set());
+  const [retryingDiagnostic, setRetryingDiagnostic] = useState<string | null>(null);
   const profilesSnapshot = useProfilesStore((state) => state.snapshot);
   const soundTags = useMemo(() => collectSoundTags(profilesSnapshot), [profilesSnapshot]);
   const scope = useMemo<ProfileScope | null>(
@@ -436,24 +437,33 @@ export function StatsMessagesBlock({
     <p className="text-xs text-muted-foreground">No messages with statistics in this scope yet.</p>
   );
 
+  const diagnostic = error ?? (loading ? retryingDiagnostic : null);
+  const retrying = retryingDiagnostic !== null && loading;
+  const handleRetry = (): void => {
+    if (error !== null) {
+      setRetryingDiagnostic(error);
+    }
+    void Promise.resolve(onRetry()).finally(() => {
+      setRetryingDiagnostic(null);
+    });
+  };
+
   let body: ReactNode;
-  if (loading && messages === null) {
+  if (diagnostic !== null) {
+    body = (
+      <ErrorNotice
+        operation="statistics.messages"
+        diagnostic={diagnostic}
+        onRetry={handleRetry}
+        retrying={retrying}
+      />
+    );
+  } else if (loading && messages === null) {
     body = (
       <p className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
         <Loader2 className="size-3.5 animate-spin" aria-hidden />
         Loading messages…
       </p>
-    );
-  } else if (error) {
-    body = (
-      <div className="flex flex-col items-start gap-2">
-        <p role="alert" className="text-xs break-words text-destructive">
-          {error}
-        </p>
-        <Button type="button" variant="outline" size="sm" onClick={onRetry}>
-          Retry
-        </Button>
-      </div>
     );
   } else if (rows.length === 0 && unattributed.length === 0) {
     body = emptyState;

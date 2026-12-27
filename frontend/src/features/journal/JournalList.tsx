@@ -8,6 +8,7 @@ import {
   type RefObject,
 } from "react";
 import { Loader2 } from "lucide-react";
+import { ErrorNotice } from "../../components/common/ErrorNotice";
 import { Button } from "../../components/ui/button";
 import { cn } from "cn";
 import {
@@ -412,21 +413,14 @@ export function JournalList({
           {loadingLabel}
         </div>
       ) : readError !== null ? (
-        <div
-          role="alert"
-          className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-sm"
-        >
-          <p className="font-medium">Could not read the log file.</p>
-          <p className="max-w-lg break-words text-muted-foreground">{readError}</p>
-          <Button
-            ref={retryLoadButtonRef}
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={onRetryLoad}
-          >
-            Retry
-          </Button>
+        <div className="flex flex-1 items-center justify-center p-6">
+          <ErrorNotice
+            operation="journal.read"
+            diagnostic={readError}
+            onRetry={onRetryLoad}
+            retryRef={retryLoadButtonRef}
+            className="w-full max-w-xl"
+          />
         </div>
       ) : noFile ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-1 p-6 text-center text-sm text-muted-foreground">

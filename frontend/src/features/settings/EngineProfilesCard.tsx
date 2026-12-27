@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { KeyRound, Loader2, Pencil, Plus, Trash2, X } from "lucide-react";
+import { ErrorNotice } from "../../components/common/ErrorNotice";
 import { Button } from "../../components/ui/button";
 import {
   Card,
@@ -17,7 +18,7 @@ import {
   DialogTitle,
 } from "../../components/ui/dialog";
 import type { EngineProfile } from "../../lib/backend";
-import { errorMessage } from "../../lib/utils";
+import { uiFailureFrom, type UiFailure } from "../../lib/uiFailure";
 import { useProfilesStore } from "../../stores/profilesStore";
 import { ProfileForm } from "./ProfileForm";
 import {
@@ -73,7 +74,7 @@ export function EngineProfilesCard() {
   const [editing, setEditing] = useState<ProfileEditingState | null>(null);
   const [formBusy, setFormBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<ConfirmDelete | null>(null);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<UiFailure | null>(null);
   const [deleting, setDeleting] = useState(false);
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const dialogReturnFocusRef = useRef<HTMLButtonElement | null>(null);
@@ -106,7 +107,7 @@ export function EngineProfilesCard() {
           : current,
       );
     } catch (caught) {
-      setDeleteError(errorMessage(caught));
+      setDeleteError(uiFailureFrom("profiles.delete", caught));
     } finally {
       setDeleting(false);
     }
@@ -208,9 +209,11 @@ export function EngineProfilesCard() {
                 </Button>
               </div>
               {deleteError && (
-                <p role="alert" className="max-w-xs text-right text-xs text-destructive">
-                  {deleteError}
-                </p>
+                <ErrorNotice
+                  operation={deleteError.operation}
+                  diagnostic={deleteError.diagnostic}
+                  className="max-w-sm"
+                />
               )}
             </div>
           ) : (
@@ -281,25 +284,21 @@ export function EngineProfilesCard() {
           )}
 
           {!snapshot && error && !loading && (
-            <div className="flex flex-wrap items-center gap-3">
-              <p role="alert" className="text-sm text-destructive">
-                {error}
-              </p>
-              <Button type="button" variant="outline" size="sm" onClick={() => void reload()}>
-                Retry
-              </Button>
-            </div>
+            <ErrorNotice
+              operation="profiles.load"
+              diagnostic={error}
+              onRetry={() => void reload()}
+              retrying={loading}
+            />
           )}
 
           {snapshot && error && (
-            <div className="flex flex-wrap items-center gap-3">
-              <p role="alert" className="text-xs text-destructive">
-                {error}
-              </p>
-              <Button type="button" variant="outline" size="xs" onClick={() => void reload()}>
-                Retry
-              </Button>
-            </div>
+            <ErrorNotice
+              operation="profiles.load"
+              diagnostic={error}
+              onRetry={() => void reload()}
+              retrying={loading}
+            />
           )}
 
           {snapshot &&
@@ -375,20 +374,13 @@ export function EngineProfilesCard() {
             </DialogHeader>
 
             {snapshot && error && (
-              <div className="flex flex-wrap items-center gap-3 border-b px-6 py-3">
-                <p role="alert" className="min-w-0 text-xs text-destructive">
-                  Could not reload profiles: {error}
-                </p>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  onClick={() => void reload()}
-                  disabled={loading}
-                >
-                  {loading && <Loader2 className="size-3 animate-spin" aria-hidden />}
-                  Retry
-                </Button>
+              <div className="border-b px-6 py-3">
+                <ErrorNotice
+                  operation="profiles.load"
+                  diagnostic={error}
+                  onRetry={() => void reload()}
+                  retrying={loading}
+                />
               </div>
             )}
 

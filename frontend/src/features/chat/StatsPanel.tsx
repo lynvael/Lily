@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChartColumn, Loader2, X } from "lucide-react";
 import { cn } from "cn";
+import { ErrorNotice } from "../../components/common/ErrorNotice";
 import { Button } from "../../components/ui/button";
 import {
   Select,
@@ -61,6 +62,18 @@ export function StatsPanel({
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scopeTriggerRef = useRef<HTMLButtonElement>(null);
   const [autoFocusProfileBack, setAutoFocusProfileBack] = useState(false);
+  const [retryingSummary, setRetryingSummary] = useState<string | null>(null);
+
+  const summaryDiagnostic = error ?? (loading ? retryingSummary : null);
+  const summaryRetrying = retryingSummary !== null && loading;
+  const retrySummary = (): void => {
+    if (error !== null) {
+      setRetryingSummary(error);
+    }
+    void loadUsage(activeConversationId).finally(() => {
+      setRetryingSummary(null);
+    });
+  };
 
   // Load on open and whenever the active conversation changes (the panel is
   // remounted per conversation by ChatScreen, so local state starts empty).
@@ -169,7 +182,16 @@ export function StatsPanel({
   }, [effectiveSelection]);
 
   let body: ReactNode;
-  if (loading && !usage) {
+  if (summaryDiagnostic !== null) {
+    body = (
+      <ErrorNotice
+        operation="statistics.summary"
+        diagnostic={summaryDiagnostic}
+        onRetry={retrySummary}
+        retrying={summaryRetrying}
+      />
+    );
+  } else if (loading && !usage) {
     body = (
       <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
         <Loader2 className="size-4 animate-spin" aria-hidden />
@@ -178,22 +200,6 @@ export function StatsPanel({
     );
   } else if (!activeConversationId) {
     body = <p className="text-sm text-muted-foreground">No conversation selected.</p>;
-  } else if (error) {
-    body = (
-      <div className="flex flex-col items-start gap-2">
-        <p role="alert" className="text-xs break-words text-destructive">
-          {error}
-        </p>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => void loadUsage(activeConversationId)}
-        >
-          Retry
-        </Button>
-      </div>
-    );
   } else if (!usage || !hasDialogueUsage(usage)) {
     body = (
       <p className="text-sm text-muted-foreground">No usage recorded for this dialogue yet.</p>
@@ -207,7 +213,7 @@ export function StatsPanel({
         messages={messages}
         messagesLoading={messagesLoading}
         messagesError={messagesError}
-        onMessagesRetry={() => void loadMessages(activeConversationId)}
+        onMessagesRetry={() => loadMessages(activeConversationId)}
       />
     );
   } else {
@@ -220,7 +226,7 @@ export function StatsPanel({
         messages={messages}
         messagesLoading={messagesLoading}
         messagesError={messagesError}
-        onMessagesRetry={() => void loadMessages(activeConversationId)}
+        onMessagesRetry={() => loadMessages(activeConversationId)}
       />
     );
   }

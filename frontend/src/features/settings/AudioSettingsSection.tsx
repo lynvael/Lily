@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { Button } from "../../components/ui/button";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ErrorNotice } from "../../components/common/ErrorNotice";
 import {
   Card,
   CardContent,
@@ -16,7 +16,8 @@ import {
   SelectValue,
 } from "../../components/ui/select";
 import { Slider } from "../../components/ui/slider";
-import type { AudioDevice } from "../../lib/backend";
+import { getBackend, type AudioDevice } from "../../lib/backend";
+import { errorMessage } from "../../lib/utils";
 import { useVoiceStore } from "../../stores/voiceStore";
 import { cn } from "cn";
 
@@ -68,6 +69,9 @@ export function AudioSettingsSection({
   const stopMicMonitor = useVoiceStore((state) => state.stopMicMonitor);
 
   const [monitorRetry, setMonitorRetry] = useState(0);
+  const [volumeError, setVolumeError] = useState<string | null>(null);
+  const [volumeRetrying, setVolumeRetrying] = useState(false);
+  const volumeAttemptRef = useRef(0);
 
   // Stale bindings report devices.available=false while voice status may still
   // say available; trust the device probe once it has loaded.
@@ -116,6 +120,34 @@ export function AudioSettingsSection({
     !audioUsable || (!devicesLoaded && !devicesError) || devicesLoading;
   const levelPercent = audioUsable ? Math.round(micLevel * 100) : 0;
   const volumePercent = Math.round(playbackVolume * 100);
+
+  const applyLiveVolume = async (volume: number): Promise<void> => {
+    if (!voiceAvailable) {
+      return;
+    }
+    const attempt = ++volumeAttemptRef.current;
+    setVolumeRetrying(true);
+    try {
+      await getBackend().setVoiceVolume(volume);
+      if (attempt === volumeAttemptRef.current) {
+        setVolumeError(null);
+      }
+    } catch (error) {
+      if (attempt === volumeAttemptRef.current) {
+        setVolumeError(errorMessage(error));
+      }
+    } finally {
+      if (attempt === volumeAttemptRef.current) {
+        setVolumeRetrying(false);
+      }
+    }
+  };
+
+  const onVolumeChange = (values: number[]): void => {
+    onPlaybackVolumeChange(values);
+    const percent = values[0] ?? 0;
+    void applyLiveVolume(percent / 100);
+  };
 
   return (
     <Card>
@@ -186,12 +218,12 @@ export function AudioSettingsSection({
         </div>
 
         {devicesError && (
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-xs text-destructive">{devicesError}</p>
-            <Button variant="outline" size="xs" onClick={() => void loadAudioDevices()}>
-              Retry
-            </Button>
-          </div>
+          <ErrorNotice
+            operation="audio.devices"
+            diagnostic={devicesError}
+            onRetry={() => void loadAudioDevices()}
+            retrying={devicesLoading}
+          />
         )}
 
         <div className="flex flex-col gap-2">
@@ -214,19 +246,13 @@ export function AudioSettingsSection({
             />
           </div>
           {monitorError ? (
-            <div className="flex items-center justify-between gap-3">
-              <p className="text-xs text-destructive" role="alert">
-                {monitorError}
-              </p>
-              <Button
-                variant="outline"
-                size="xs"
-                onClick={() => setMonitorRetry((count) => count + 1)}
-                disabled={!audioUsable}
-              >
-                Retry
-              </Button>
-            </div>
+            <ErrorNotice
+              operation="audio.monitor"
+              diagnostic={monitorError}
+              onRetry={
+                audioUsable ? () => setMonitorRetry((count) => count + 1) : undefined
+              }
+            />
           ) : (
             <p className="text-xs text-muted-foreground">
               {!audioUsable
@@ -252,13 +278,23 @@ export function AudioSettingsSection({
             max={100}
             step={1}
             value={[volumePercent]}
-            onValueChange={onPlaybackVolumeChange}
+            onValueChange={onVolumeChange}
           />
           <p className="text-xs text-muted-foreground">
             {voiceStatusLoaded && !voiceAvailable
               ? "Live playback is unavailable in this build; the value is still saved."
               : "Applies to playback immediately and is saved automatically."}
           </p>
+          {volumeError && (
+            <ErrorNotice
+              operation="audio.volume"
+              diagnostic={volumeError}
+              onRetry={
+                voiceAvailable ? () => void applyLiveVolume(playbackVolume) : undefined
+              }
+              retrying={volumeRetrying}
+            />
+          )}
         </div>
       </CardContent>
     </Card>

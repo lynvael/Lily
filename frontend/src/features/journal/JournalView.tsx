@@ -72,6 +72,7 @@ export function JournalView({
   const [newCount, setNewCount] = useState(0);
   const [listElement, setListElement] = useState<HTMLDivElement | null>(null);
   const [copyNotice, setCopyNotice] = useState<CopyNotice>(EMPTY_COPY_NOTICE);
+  const [locationError, setLocationError] = useState<string | null>(null);
   const [levelChoice, setLevelChoice] = useState<RecordingLevel | null>(null);
   const [levelRetry, setLevelRetry] = useState<RecordingLevel | null>(null);
   const [levelSaving, setLevelSaving] = useState(false);
@@ -87,6 +88,7 @@ export function JournalView({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const levelTriggerRef = useRef<HTMLButtonElement | null>(null);
   const retryLoadButtonRef = useRef<HTMLButtonElement | null>(null);
+  const locationAttemptRef = useRef(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const savedFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const initialFocusDoneRef = useRef(false);
@@ -295,6 +297,8 @@ export function JournalView({
     setNewCount(0);
     setFollowing(true);
     setCopyNotice(EMPTY_COPY_NOTICE);
+    locationAttemptRef.current += 1;
+    setLocationError(null);
     lastLiveCountRef.current = 0;
     onRefreshInfo();
   };
@@ -338,20 +342,33 @@ export function JournalView({
   };
 
   const handleOpenLocation = (): void => {
+    const attempt = ++locationAttemptRef.current;
     void getBackend()
       .openJournalLocation(source)
-      .catch((error: unknown) => {
-        showCopyNotice("error", `Could not open the log file location: ${errorMessage(error)}`);
-      });
+      .then(
+        () => {
+          if (aliveRef.current && attempt === locationAttemptRef.current) {
+            setLocationError(null);
+          }
+        },
+        (error: unknown) => {
+          if (aliveRef.current && attempt === locationAttemptRef.current) {
+            setLocationError(errorMessage(error));
+          }
+        },
+      );
   };
 
   const saveRecordingLevel = (next: RecordingLevel, activeBefore: RecordingLevel): void => {
     if (!aliveRef.current || levelSaving) {
       return;
     }
+    const retryingFailedLevel = levelRetry === next;
     setLevelChoice(next);
     setLevelRetry(null);
-    setLevelError(null);
+    if (!retryingFailedLevel) {
+      setLevelError(null);
+    }
     setLevelNote(null);
     setLevelSaving(true);
     void getBackend()
@@ -505,6 +522,7 @@ export function JournalView({
         fileSizeBytes={headerFileSizeBytes}
         visibleCount={shownLineCount}
         copyNotice={copyNotice}
+        locationError={locationError}
         onSourceChange={handleSourceChange}
         onCopyVisible={handleCopyVisible}
         onOpenLocation={handleOpenLocation}
@@ -580,7 +598,6 @@ export function JournalView({
         shownCount={snapshotMode ? totalLineCount : debouncedShown}
         totalCount={snapshotMode ? totalLineCount : debouncedTotal}
         levelSaving={levelSaving}
-        levelError={levelError}
         savedFlash={savedFlash}
         onRetryLive={stream.retryLive}
         onBackToCurrent={() => handleSourceChange("current")}

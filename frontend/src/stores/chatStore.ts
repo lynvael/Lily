@@ -9,6 +9,7 @@ import {
   type VoiceTranscriptEvent,
 } from "../lib/backend";
 import { errorMessage } from "../lib/utils";
+import { uiFailureFrom, type UiFailure } from "../lib/uiFailure";
 import {
   applyReplyEventToMessages,
   contextAfterTerminal,
@@ -40,6 +41,19 @@ import {
   markGenerating,
   transferGenerating,
 } from "./backgroundGeneration";
+import {
+  movedReplyMessageIds,
+  recordReplyFailure,
+  removeConversationReplyFailures,
+  transferReplyFailures,
+  type ReplyFailures,
+} from "./replyFailures";
+import {
+  createBannerTracking,
+  isBannerOwnedBy,
+  trackBanner,
+  type BannerOwner,
+} from "./bannerError";
 import { validateConversationTitle } from "../lib/conversationTitle";
 import {
   applyConversationRename,
@@ -83,7 +97,10 @@ interface ChatState {
   generationAnnouncement: { seq: number; text: string } | null;
   /** Conversation of the active voice turn (for transcript/reply reconcile). */
   voiceTurnConversationId: string | null;
-  error: string | null;
+  /** Chat banner failure (errors not tied to a message). */
+  error: UiFailure | null;
+  /** Session-only reply diagnostics keyed by assistant message id. */
+  replyFailures: ReplyFailures;
   /** Failed sends retained per conversation until dismissed or resubmitted. */
   failedSends: Record<string, FailedSend>;
   /** Session-only composer drafts keyed by conversation id. */
@@ -137,10 +154,9 @@ export const useChatStore = create<ChatState>()((set, get) => {
   const handledMoveDestinations = new Set<string>();
   // Reply ID → origin conversation; late events with the origin owner are stale.
   const movedReplyOrigins = new Map<string, string>();
-  // Identity of the current error banner: reconcile success clears only the
-  // history-failure banner it recovered from, never a newer unrelated error.
-  let errorBannerSeq = 0;
-  let historyBannerSeq: number | null = null;
+  // Identity of the current error banner: a successful reload clears only the
+  // banner it recovered from, never a newer unrelated error.
+  let bannerTracking = createBannerTracking();
   let generationAnnouncementSeq = 0;
   // Locally completed renames still waiting for a list response to include them.
   const pendingConversationRenames = new Map<string, PendingConversationRename>();
@@ -179,12 +195,18 @@ export const useChatStore = create<ChatState>()((set, get) => {
   };
 
   const errorBanner = (
-    message: string | null,
-    history = false,
-  ): { error: string | null } => {
-    errorBannerSeq += 1;
-    historyBannerSeq = history && message !== null ? errorBannerSeq : null;
-    return { error: message };
+    failure: UiFailure | null,
+    owner?: BannerOwner,
+  ): { error: UiFailure | null } => {
+    bannerTracking = trackBanner(bannerTracking, failure !== null, owner);
+    return { error: failure };
+  };
+
+  const clearOwnedBanner = (owner: BannerOwner): { error?: UiFailure | null } => {
+    if (isBannerOwnedBy(bannerTracking, owner)) {
+      return errorBanner(null);
+    }
+    return {};
   };
 
   const isInactive = (conversationId: string): boolean =>
@@ -304,8 +326,6 @@ export const useChatStore = create<ChatState>()((set, get) => {
         liveMessageVersions.clear();
         overlappedStreamMessageIds.clear();
         markOverlappedStreams(messages);
-        const clearsHistoryBanner =
-          historyBannerSeq !== null && historyBannerSeq === errorBannerSeq;
         set({
           messages,
           context: liveChanged
@@ -316,7 +336,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
           historyFetching: false,
           messagesLoaded: true,
           historyError: null,
-          ...(clearsHistoryBanner ? errorBanner(null) : {}),
+          ...clearOwnedBanner("history"),
         });
         return;
       }
@@ -339,6 +359,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
           historyFetching: false,
           messagesLoaded: true,
           historyError: null,
+          ...clearOwnedBanner("history"),
         });
         return;
       }
@@ -353,6 +374,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         historyFetching: false,
         messagesLoaded: true,
         historyError: null,
+        ...clearOwnedBanner("history"),
       });
     } catch (error) {
       if (fetchSeq !== seq || isInactive(conversationId)) {
@@ -364,13 +386,12 @@ export const useChatStore = create<ChatState>()((set, get) => {
           set({
             loadingMessages: false,
             historyFetching: false,
-            ...errorBanner(message),
+            ...errorBanner(uiFailureFrom("history.load", error), "history"),
           });
         } else {
           set({
             loadingMessages: false,
             historyFetching: false,
-            ...errorBanner(message, true),
             historyError: message,
           });
         }
@@ -386,7 +407,9 @@ export const useChatStore = create<ChatState>()((set, get) => {
           historyFetching: false,
           messagesLoaded: failure.messagesLoaded,
           historyError: failure.historyError,
-          ...errorBanner(message, failure.historyBanner),
+          ...(failure.historyError === null
+            ? errorBanner(uiFailureFrom("history.load", error), "history")
+            : {}),
         });
       }
     } finally {
@@ -418,6 +441,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
     generationAnnouncement: null,
     voiceTurnConversationId: null,
     error: null,
+    replyFailures: {},
     failedSends: {},
     drafts: {},
 
@@ -439,7 +463,11 @@ export const useChatStore = create<ChatState>()((set, get) => {
           pendingConversationRenames.delete(settledId);
         }
         const conversations = reconciled.conversations;
-        set({ conversations, loadingList: false });
+        set({
+          conversations,
+          loadingList: false,
+          ...clearOwnedBanner("conversation-list"),
+        });
 
         const { activeConversationId, pendingConversationId } = get();
         const firstSelectable = conversations.find(
@@ -453,7 +481,13 @@ export const useChatStore = create<ChatState>()((set, get) => {
         if (listRequestSeq !== requestSeq) {
           return;
         }
-        set({ loadingList: false, ...errorBanner(errorMessage(error)) });
+        set({
+          loadingList: false,
+          ...errorBanner(
+            uiFailureFrom("conversation.list", error),
+            "conversation-list",
+          ),
+        });
       }
     },
 
@@ -482,7 +516,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
                 !deletingIds.has(id) &&
                 !deletedIds.has(id)
               ) {
-                set({ ...errorBanner(errorMessage(error)) });
+                set({ ...errorBanner(uiFailureFrom("voice.runtime", error)) });
               }
             }
             if (
@@ -520,7 +554,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
               !deletingIds.has(id) &&
               !deletedIds.has(id)
             ) {
-              set({ ...errorBanner(errorMessage(error)) });
+              set({ ...errorBanner(uiFailureFrom("voice.runtime", error)) });
             }
           }
           if (
@@ -608,7 +642,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
       ) {
         return;
       }
-      set({ loadingMessages: true, historyError: null, ...errorBanner(null) });
+      set({ loadingMessages: true, historyError: null });
       await fetchSnapshot(activeConversationId, "load");
     },
 
@@ -627,7 +661,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         }));
         await get().selectConversation(conversation.id);
       } catch (error) {
-        set({ ...errorBanner(errorMessage(error)) });
+        set({ ...errorBanner(uiFailureFrom("conversation.create", error)) });
       }
     },
 
@@ -649,7 +683,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
       try {
         await getBackend().renameConversation(id, validation.title);
       } catch (error) {
-        set({ ...errorBanner(errorMessage(error)) });
+        set({ ...errorBanner(uiFailureFrom("conversation.rename", error)) });
         return false;
       }
       if (deletedIds.has(id) || deletingIds.has(id)) {
@@ -719,7 +753,9 @@ export const useChatStore = create<ChatState>()((set, get) => {
       }
       if (deleteResult.status === "rejected") {
         deletingIds.delete(id);
-        const banner = errorBanner(errorMessage(deleteResult.reason));
+        const banner = errorBanner(
+          uiFailureFrom("conversation.delete", deleteResult.reason),
+        );
         set((state) => ({
           deletingConversationIds: state.deletingConversationIds.filter(
             (deletingId) => deletingId !== id,
@@ -747,6 +783,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
             (deletingId) => deletingId !== id,
           ),
           failedSends,
+          replyFailures: removeConversationReplyFailures(state.replyFailures, id),
           drafts: removeConversationDraft(state.drafts, id),
           ...(state.deletedConversationIds.includes(id)
             ? {}
@@ -792,6 +829,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
             historyFetching: false,
             streamingMessageId: null,
             voiceTurnConversationId: null,
+            ...clearOwnedBanner("history"),
           });
           if (!preservePendingSelection) {
             const next = conversations.find(
@@ -880,7 +918,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
             },
           }));
         } else {
-          const banner = errorBanner(message);
+          const banner = errorBanner(uiFailureFrom("conversation.send", error));
           set((state) => ({
             sending: false,
             messages: state.messages.filter((entry) => entry.id !== tempId),
@@ -913,7 +951,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         }
       } catch (error) {
         if (!isInactive(activeConversationId)) {
-          set({ ...errorBanner(errorMessage(error)) });
+          set({ ...errorBanner(uiFailureFrom("reply.cancel", error)) });
         }
       } finally {
         set({ cancelling: false });
@@ -929,6 +967,18 @@ export const useChatStore = create<ChatState>()((set, get) => {
         return;
       }
       setGenerating(applyReplyEventToGenerating(get().generatingConversationIds, event), true);
+      if (event.kind === "failed" && event.messageId) {
+        const messageId = event.messageId;
+        set((state) => {
+          const replyFailures = recordReplyFailure(
+            state.replyFailures,
+            messageId,
+            event.conversationId,
+            event.error,
+          );
+          return replyFailures === state.replyFailures ? state : { replyFailures };
+        });
+      }
       if (isInactive(event.conversationId)) {
         return;
       }
@@ -974,7 +1024,9 @@ export const useChatStore = create<ChatState>()((set, get) => {
       if (!event.messageId) {
         set({
           streamingMessageId: null,
-          ...(event.kind === "failed" ? errorBanner(event.error) : {}),
+          ...(event.kind === "failed"
+            ? errorBanner(uiFailureFrom("reply.generate", event.error))
+            : {}),
         });
         reconcileTerminalIfUnloaded();
         scheduleTerminalReconcile();
@@ -998,12 +1050,10 @@ export const useChatStore = create<ChatState>()((set, get) => {
         case "done":
         case "failed":
         case "cancelled": {
-          const banner = event.kind === "failed" ? errorBanner(event.error) : {};
           set((state) => ({
             messages: applyReplyEventToMessages(state.messages, event, timestamp),
             context: contextAfterTerminal(state.context, event.stats),
             streamingMessageId: null,
-            ...banner,
           }));
           reconcileTerminalIfUnloaded();
           markOverlappedTerminal(messageId);
@@ -1085,6 +1135,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
       }
 
       handledMoveDestinations.add(plan.destinationId);
+      const movedIds = new Set(movedReplyMessageIds(event));
       if (event.messageId && plan.originId) {
         movedReplyOrigins.set(event.messageId, plan.originId);
       }
@@ -1141,6 +1192,12 @@ export const useChatStore = create<ChatState>()((set, get) => {
               !current.deletedConversationIds.includes(plan.tombstoneOriginId)
                 ? [...current.deletedConversationIds, plan.tombstoneOriginId]
                 : current.deletedConversationIds,
+            replyFailures: transferReplyFailures(current.replyFailures, {
+              originId: plan.originId,
+              destinationId: plan.destinationId,
+              movedMessageIds: movedIds,
+              originDeleted: plan.tombstoneOriginId !== null,
+            }),
             voiceTurnConversationId: plan.voiceTurnConversationId,
             messages: view.messages,
             context: null,
@@ -1174,7 +1231,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
               get().activeConversationId === plan.destinationId &&
               !deletedIds.has(plan.destinationId)
             ) {
-              set({ ...errorBanner(errorMessage(error)) });
+              set({ ...errorBanner(uiFailureFrom("voice.runtime", error)) });
             }
           }
         }
@@ -1195,6 +1252,12 @@ export const useChatStore = create<ChatState>()((set, get) => {
         drafts: plan.tombstoneOriginId
           ? removeConversationDraft(current.drafts, plan.tombstoneOriginId)
           : current.drafts,
+        replyFailures: transferReplyFailures(current.replyFailures, {
+          originId: plan.originId,
+          destinationId: plan.destinationId,
+          movedMessageIds: movedIds,
+          originDeleted: plan.tombstoneOriginId !== null,
+        }),
         deletedConversationIds:
           plan.tombstoneOriginId &&
           !current.deletedConversationIds.includes(plan.tombstoneOriginId)

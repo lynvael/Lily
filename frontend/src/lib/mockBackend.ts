@@ -17,7 +17,23 @@
 //   "/tool [title]" — streams reasoning, then a create_conversation tool call
 //                     running → completed with arguments/result JSON/duration,
 //                     moves the exchange into the new conversation, then answers.
-// localStorage `lily.chat.mockSendError=1` makes SendMessage reject.
+// localStorage `lily.chat.mockSendError=1` makes SendMessage reject;
+// `lily.chat.mockListError=1` makes ListConversations reject;
+// `lily.chat.mockHistoryError=1` makes GetConversation reject;
+// `lily.chat.mockFailPartial=1` makes `/fail` stream partial text before failing.
+//
+// Voice mock flags: `lily.voice.mockStatusError=1` makes GetVoiceStatus reject;
+// `lily.voice.mockStateError=1` makes a mic cycle end with a voice.state error;
+// `lily.voice.mockDevicesError=1` makes GetAudioDevices reject;
+// `lily.voice.mockMonitorError=1` makes StartMicMonitor reject;
+// `lily.voice.mockVolumeError=1` makes SetVoiceVolume reject.
+//
+// Settings mock flags: `lily.settings.mockLoadError=1` makes GetSettings reject;
+// `lily.settings.mockRefreshError=1` makes GetSettings reject after writes;
+// `lily.settings.mockSaveError=1` makes settings update calls reject.
+//
+// Statistics mock flags: `lily.stats.mockSummaryError=1` makes GetDialogueUsage reject;
+// `lily.stats.mockMessagesError=1` makes GetDialogueMessages reject.
 //
 // Voice is simulated while the microphone is on: a timer-driven loop walks
 // listening → capturing → transcribing → thinking → speaking → listening and
@@ -1290,9 +1306,10 @@ function delay(ms: number): Promise<void> {
 // Journal mock: canned JSONL lines, a fake previous log, synthetic appends
 // every ~1 s, an in-memory recording level, and optional simulated states via
 // localStorage (`lily.journal.mockEnvLock=1`, `lily.journal.mockNoFile=1`,
-// `lily.journal.mockRestartRequired=1`, `lily.journal.mockLevelError=1`,
-// `lily.journal.mockRotateEvery=<n>`, `lily.journal.mockRotateOnce=1`,
-// `lily.journal.mockOverflow=1`).
+// `lily.journal.mockInitError=1`, `lily.journal.mockReadError=1`,
+// `lily.journal.mockLocationError=1`, `lily.journal.mockRestartRequired=1`,
+// `lily.journal.mockLevelError=1`, `lily.journal.mockRotateEvery=<n>`,
+// `lily.journal.mockRotateOnce=1`, `lily.journal.mockOverflow=1`).
 
 const MOCK_JOURNAL_LATENCY_MS = 40;
 const MOCK_JOURNAL_APPEND_MS = 1000;
@@ -1323,6 +1340,12 @@ function mockPositiveIntFlag(key: string): number | null {
   }
   const value = Number(raw);
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : null;
+}
+
+function throwIfMockSettingsSaveError(): void {
+  if (mockStorageFlag("lily.settings.mockSaveError") === "1") {
+    throw new Error("mock settings save failed (lily.settings.mockSaveError)");
+  }
 }
 
 function createMockJournalLines(): { current: string[]; previous: string[] } {
@@ -1906,6 +1929,9 @@ class MockBackend implements Backend {
 
   async listConversations(): Promise<ConversationSummary[]> {
     await delay(LATENCY_MS);
+    if (mockStorageFlag("lily.chat.mockListError") === "1") {
+      throw new Error("mock list failed (lily.chat.mockListError)");
+    }
     return this.sortedSummaries();
   }
 
@@ -1926,6 +1952,9 @@ class MockBackend implements Backend {
 
   async getConversation(id: string): Promise<Conversation> {
     await delay(LATENCY_MS);
+    if (mockStorageFlag("lily.chat.mockHistoryError") === "1") {
+      throw new Error("mock history failed (lily.chat.mockHistoryError)");
+    }
     const conversation = this.conversations.get(id);
     if (!conversation) {
       throw new Error(`conversation not found: ${id}`);
@@ -1942,6 +1971,9 @@ class MockBackend implements Backend {
 
   async getDialogueUsage(conversationID: string): Promise<DialogueUsage> {
     await delay(LATENCY_MS);
+    if (mockStorageFlag("lily.stats.mockSummaryError") === "1") {
+      throw new Error("mock statistics summary failed (lily.stats.mockSummaryError)");
+    }
     const conversation = this.conversations.get(conversationID);
     if (!conversation) {
       throw new Error(`conversation not found: ${conversationID}`);
@@ -1951,6 +1983,9 @@ class MockBackend implements Backend {
 
   async getDialogueMessages(conversationID: string): Promise<DialogueMessages> {
     await delay(LATENCY_MS);
+    if (mockStorageFlag("lily.stats.mockMessagesError") === "1") {
+      throw new Error("mock statistics messages failed (lily.stats.mockMessagesError)");
+    }
     const conversation = this.conversations.get(conversationID);
     if (!conversation) {
       throw new Error(`conversation not found: ${conversationID}`);
@@ -2085,11 +2120,18 @@ class MockBackend implements Backend {
 
   async getSettings(): Promise<Settings> {
     await delay(LATENCY_MS);
+    if (mockStorageFlag("lily.settings.mockLoadError") === "1") {
+      throw new Error("mock settings load failed (lily.settings.mockLoadError)");
+    }
+    if (mockStorageFlag("lily.settings.mockRefreshError") === "1") {
+      throw new Error("mock settings refresh failed (lily.settings.mockRefreshError)");
+    }
     return structuredClone(this.settings);
   }
 
   async updateDefaultModel(args: UpdateDefaultModelArgs): Promise<void> {
     await delay(LATENCY_MS * 2);
+    throwIfMockSettingsSaveError();
     // null/missing → backend default; an explicit value (including 0) is preserved.
     const p = args.params;
     this.settings = {
@@ -2113,6 +2155,7 @@ class MockBackend implements Backend {
 
   async selectSTTProfile(id: string): Promise<void> {
     await delay(LATENCY_MS);
+    throwIfMockSettingsSaveError();
     if (id !== "" && !this.profiles.some((profile) => profile.type === "stt" && profile.id === id)) {
       throw new Error(`STT profile not found: ${id}`);
     }
@@ -2121,6 +2164,7 @@ class MockBackend implements Backend {
 
   async selectTTSProfile(id: string): Promise<void> {
     await delay(LATENCY_MS);
+    throwIfMockSettingsSaveError();
     if (id !== "" && !this.profiles.some((profile) => profile.type === "tts" && profile.id === id)) {
       throw new Error(`TTS profile not found: ${id}`);
     }
@@ -2129,6 +2173,7 @@ class MockBackend implements Backend {
 
   async selectArbiterProfile(id: string): Promise<void> {
     await delay(LATENCY_MS);
+    throwIfMockSettingsSaveError();
     if (
       id !== "" &&
       !this.profiles.some((profile) => profile.type === "decision" && profile.id === id)
@@ -2140,6 +2185,7 @@ class MockBackend implements Backend {
 
   async updateArbiterSystemPrompt(prompt: string): Promise<void> {
     await delay(LATENCY_MS);
+    throwIfMockSettingsSaveError();
     const trimmed = prompt.trim();
     if ([...trimmed].length > MAX_ARBITER_PROMPT_LENGTH) {
       throw new Error(`Arbiter system prompt must be at most ${MAX_ARBITER_PROMPT_LENGTH} characters`);
@@ -2149,6 +2195,7 @@ class MockBackend implements Backend {
 
   async updateArbiterRetortPrompt(prompt: string): Promise<void> {
     await delay(LATENCY_MS);
+    throwIfMockSettingsSaveError();
     const trimmed = prompt.trim();
     if ([...trimmed].length > MAX_ARBITER_PROMPT_LENGTH) {
       throw new Error(`Arbiter retort prompt must be at most ${MAX_ARBITER_PROMPT_LENGTH} characters`);
@@ -2158,6 +2205,7 @@ class MockBackend implements Backend {
 
   async updatePlaybackVolume(volume: number): Promise<void> {
     await delay(LATENCY_MS);
+    throwIfMockSettingsSaveError();
     if (!Number.isFinite(volume) || volume < 0 || volume > 1) {
       throw new Error("Playback volume must be between 0 and 1");
     }
@@ -2167,6 +2215,7 @@ class MockBackend implements Backend {
 
   async updateTTSVoice(voice: string): Promise<void> {
     await delay(LATENCY_MS);
+    throwIfMockSettingsSaveError();
     const trimmed = voice.trim();
     if ([...trimmed].length > MAX_TTS_VOICE_LENGTH) {
       throw new Error(`TTS voice must be at most ${MAX_TTS_VOICE_LENGTH} characters`);
@@ -2176,16 +2225,19 @@ class MockBackend implements Backend {
 
   async updateBargeIn(enabled: boolean): Promise<void> {
     await delay(LATENCY_MS);
+    throwIfMockSettingsSaveError();
     this.settings = { ...this.settings, bargeIn: enabled };
   }
 
   async updateNoiseSuppression(enabled: boolean): Promise<void> {
     await delay(LATENCY_MS);
+    throwIfMockSettingsSaveError();
     this.settings = { ...this.settings, noiseSuppression: enabled };
   }
 
   async updateNoiseSuppressionDb(db: number): Promise<void> {
     await delay(LATENCY_MS);
+    throwIfMockSettingsSaveError();
     if (!Number.isFinite(db) || !Number.isInteger(db) || db < 0 || db > 40) {
       throw new Error("Noise suppression level must be an integer between 0 and 40 dB");
     }
@@ -2194,6 +2246,7 @@ class MockBackend implements Backend {
 
   async updateTTSPhraseLimitRunes(runes: number): Promise<void> {
     await delay(LATENCY_MS);
+    throwIfMockSettingsSaveError();
     if (
       !Number.isFinite(runes) ||
       !Number.isInteger(runes) ||
@@ -2209,6 +2262,7 @@ class MockBackend implements Backend {
 
   async updatePreserveThinking(enabled: boolean): Promise<void> {
     await delay(LATENCY_MS);
+    throwIfMockSettingsSaveError();
     if (typeof enabled !== "boolean") {
       throw new Error("preserveThinking must be a boolean");
     }
@@ -2217,6 +2271,7 @@ class MockBackend implements Backend {
 
   async selectAudioInputDevice(id: string): Promise<void> {
     await delay(LATENCY_MS);
+    throwIfMockSettingsSaveError();
     if (id !== "" && !MOCK_AUDIO_DEVICES.inputs.some((device) => device.id === id)) {
       throw new Error(`audio input device not found: ${id}`);
     }
@@ -2225,6 +2280,7 @@ class MockBackend implements Backend {
 
   async selectAudioOutputDevice(id: string): Promise<void> {
     await delay(LATENCY_MS);
+    throwIfMockSettingsSaveError();
     if (id !== "" && !MOCK_AUDIO_DEVICES.outputs.some((device) => device.id === id)) {
       throw new Error(`audio output device not found: ${id}`);
     }
@@ -2500,6 +2556,9 @@ class MockBackend implements Backend {
 
   async getVoiceStatus(): Promise<VoiceStatus> {
     await delay(VOICE_LATENCY_MS);
+    if (mockStorageFlag("lily.voice.mockStatusError") === "1") {
+      throw new Error("mock voice status failed (lily.voice.mockStatusError)");
+    }
     return {
       state: this.voiceState,
       available: true,
@@ -2513,11 +2572,17 @@ class MockBackend implements Backend {
       throw new Error("Playback volume must be between 0 and 1");
     }
     await delay(0);
+    if (mockStorageFlag("lily.voice.mockVolumeError") === "1") {
+      throw new Error("mock volume change failed (lily.voice.mockVolumeError)");
+    }
     this.voiceVolume = volume;
   }
 
   async getAudioDevices(): Promise<AudioDevices> {
     await delay(VOICE_LATENCY_MS);
+    if (mockStorageFlag("lily.voice.mockDevicesError") === "1") {
+      throw new Error("mock audio devices failed (lily.voice.mockDevicesError)");
+    }
     return structuredClone(MOCK_AUDIO_DEVICES);
   }
 
@@ -2526,6 +2591,9 @@ class MockBackend implements Backend {
     await delay(VOICE_LATENCY_MS);
     if (generation !== this.micMonitorGeneration) {
       return;
+    }
+    if (mockStorageFlag("lily.voice.mockMonitorError") === "1") {
+      throw new Error("mock mic monitor failed (lily.voice.mockMonitorError)");
     }
     if (deviceId !== "" && !MOCK_AUDIO_DEVICES.inputs.some((device) => device.id === deviceId)) {
       throw new Error(`audio input device not found: ${deviceId}`);
@@ -2605,6 +2673,12 @@ class MockBackend implements Backend {
     };
 
     if (!(await stillRunning(VOICE_LISTEN_MS, true))) {
+      return;
+    }
+    if (mockStorageFlag("lily.voice.mockStateError") === "1") {
+      this.micEnabled = false;
+      this.voiceState = "idle";
+      this.emitVoiceState("microphone is unavailable: mock capture error");
       return;
     }
     this.updateVoiceState("capturing");
@@ -3004,6 +3078,9 @@ class MockBackend implements Backend {
   async getJournalInfo(): Promise<JournalInfo> {
     this.ensureJournalReady();
     await delay(MOCK_JOURNAL_LATENCY_MS);
+    if (mockStorageFlag("lily.journal.mockInitError") === "1") {
+      throw new Error("mock journal init failed (lily.journal.mockInitError)");
+    }
     const noFile = this.mockJournalNoFile();
     const envLocked = this.mockJournalEnvLocked();
     const restartRequired = mockStorageFlag("lily.journal.mockRestartRequired") === "1";
@@ -3025,6 +3102,9 @@ class MockBackend implements Backend {
   async readJournalTail(req: JournalTailRequest): Promise<JournalTail> {
     this.ensureJournalReady();
     await delay(MOCK_JOURNAL_LATENCY_MS);
+    if (mockStorageFlag("lily.journal.mockReadError") === "1") {
+      throw new Error("mock journal read failed (lily.journal.mockReadError)");
+    }
     if (this.mockJournalNoFile()) {
       const path = req.source === "previous" ? MOCK_BACKUP_PATH : MOCK_LOG_PATH;
       throw new Error(`open ${path}: no such file or directory`);
@@ -3066,6 +3146,9 @@ class MockBackend implements Backend {
   async readJournalSince(req: JournalSinceRequest): Promise<JournalBatch> {
     this.ensureJournalReady();
     await delay(MOCK_JOURNAL_LATENCY_MS / 2);
+    if (mockStorageFlag("lily.journal.mockReadError") === "1") {
+      throw new Error("mock journal read failed (lily.journal.mockReadError)");
+    }
     if (this.mockJournalNoFile()) {
       const path = req.source === "previous" ? MOCK_BACKUP_PATH : MOCK_LOG_PATH;
       throw new Error(`open ${path}: no such file or directory`);
@@ -3152,6 +3235,9 @@ class MockBackend implements Backend {
 
   async openJournalLocation(source: JournalSource): Promise<void> {
     void source;
+    if (mockStorageFlag("lily.journal.mockLocationError") === "1") {
+      throw new Error("mock open location failed (lily.journal.mockLocationError)");
+    }
   }
 
   private startStreaming(
@@ -3415,6 +3501,21 @@ class MockBackend implements Backend {
     };
 
     if (fails) {
+      if (mockStorageFlag("lily.chat.mockFailPartial") === "1") {
+        const partial = "Partial answer before the error.";
+        push(120, () => {
+          assistant.status = "streaming";
+          assistant.content += partial;
+          assistant.updatedAt = now();
+          currentConversation.updatedAt = assistant.updatedAt;
+          this.emit({
+            kind: "delta",
+            conversationId: currentConversationId,
+            messageId: messageID,
+            delta: partial,
+          });
+        });
+      }
       push(400, () => {
         const base = runningTool;
         if (base) {

@@ -1,7 +1,8 @@
 import { useEffect, useRef, type KeyboardEvent } from "react";
-import { SendHorizontal, X } from "lucide-react";
+import { SendHorizontal } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Textarea } from "../../components/ui/textarea";
+import { ErrorNotice } from "../../components/common/ErrorNotice";
 import { MicButton } from "../voice";
 import { useChatStore, selectActiveConversationLocked } from "../../stores/chatStore";
 import { ContextIndicator } from "./ContextIndicator";
@@ -96,22 +97,12 @@ export function Composer() {
   return (
     <div className="border-t px-6 py-4">
       {activeFailure && (
-        <div
-          role="alert"
-          className="mb-3 flex items-start justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/10 px-4 py-2.5 text-sm text-foreground"
-        >
-          <span className="min-w-0 break-words">
-            Message not sent: {activeFailure.message}
-          </span>
-          <button
-            type="button"
-            aria-label="Dismiss send error"
-            onClick={activeFailure.dismiss}
-            className="shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <X className="size-4" aria-hidden />
-          </button>
-        </div>
+        <ErrorNotice
+          operation="conversation.send"
+          diagnostic={activeFailure.message}
+          onDismiss={activeFailure.dismiss}
+          className="mb-3"
+        />
       )}
       <div className="flex items-end gap-2">
         <MicButton />

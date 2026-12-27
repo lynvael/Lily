@@ -19,7 +19,8 @@ implemented, Retry and Edit are planned.
   ([chat.md](../design/chat.md#message-thread)).
 - A failed send can be resent from the retained draft
   ([chat.md](../design/chat.md#sending-failures-and-retention)); a failed reply stays a failed
-  message with its error and the banner text.
+  message with its own failure notice under the bubble (explanation + session-only `Details`, no
+  `Retry` until message retry ships with item 43).
 
 ## Target behavior (rough)
 

@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { Check, Loader2 } from "lucide-react";
+import { ErrorNotice } from "../../components/common/ErrorNotice";
 import { Button } from "../../components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import {
   deriveSaveStatus,
   isRetryAvailable,
+  saveFailureFallback,
+  saveFailureOperation,
 } from "../../stores/settingsSave";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useProfilesStore } from "../../stores/profilesStore";
-import { useVoiceStore } from "../../stores/voiceStore";
 import { AdvancedSettingsSection } from "./AdvancedSettingsSection";
 import { AudioSettingsSection } from "./AudioSettingsSection";
 import { EngineProfilesCard } from "./EngineProfilesCard";
@@ -99,9 +101,8 @@ export function SettingsScreen() {
     const percent = values[0] ?? 0;
     const volume = percent / 100;
     updateField("playbackVolume", volume);
-    // Live playback volume applies immediately; persistence goes through the
-    // shared 300 ms debounced settings save.
-    void useVoiceStore.getState().setVolume(volume);
+    // Persistence goes through the shared 300 ms debounced settings save;
+    // live playback volume is applied by the Audio card.
     updatePlaybackVolume(volume);
   };
 
@@ -115,22 +116,23 @@ export function SettingsScreen() {
     updateAudioOutputDevice(id);
   };
 
-  if (loading && !settings) {
-    return (
-      <div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
-        <Loader2 className="size-4 animate-spin" aria-hidden />
-        Loading settings…
-      </div>
-    );
-  }
-
   if (!settings) {
+    if (loading || error === null) {
+      return (
+        <div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="size-4 animate-spin" aria-hidden />
+          Loading settings…
+        </div>
+      );
+    }
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
-        <p className="text-sm text-destructive">{error ?? "Could not load settings."}</p>
-        <Button variant="outline" size="sm" onClick={() => void load()}>
-          Retry
-        </Button>
+      <div className="flex h-full flex-col items-center justify-center p-8">
+        <ErrorNotice
+          operation="settings.load"
+          diagnostic={error}
+          onRetry={() => void load()}
+          className="w-full max-w-md"
+        />
       </div>
     );
   }
@@ -144,6 +146,7 @@ export function SettingsScreen() {
   });
   const isSaving = saveStatus === "saving" || saveStatus === "pending";
   const retryAvailable = isRetryAvailable(saveStatus);
+  const footerFailure = saveFailureOperation(saveStatus);
 
   return (
     <div className="flex h-full flex-col">
@@ -256,43 +259,43 @@ export function SettingsScreen() {
           role="status"
           aria-live="polite"
         >
-          <div className="flex min-w-0 items-center gap-2">
-            {isSaving ? (
-              <span className="flex items-center gap-2 text-muted-foreground">
-                <Loader2 className="size-4 animate-spin" aria-hidden />
-                Saving…
-              </span>
-            ) : saveStatus === "write-failed" || saveStatus === "refresh-failed" ? (
-              error ? (
-                <button
-                  type="button"
-                  onClick={dismissError}
-                  className="truncate text-left text-destructive hover:underline"
-                  title={error}
-                >
-                  {error}
-                </button>
-              ) : (
-                <span className="truncate text-destructive">
-                  {saveStatus === "write-failed"
-                    ? "Not saved"
-                    : "Could not reload settings"}
-                </span>
-              )
-            ) : hasValidationErrors ? (
-              <span className="text-muted-foreground">Fix invalid fields to save</span>
-            ) : saveStatus === "saved" ? (
-              <span className="flex items-center gap-1.5 text-muted-foreground">
-                <Check className="size-4 text-primary" aria-hidden />
-                Saved
-              </span>
-            ) : null}
-          </div>
+          {footerFailure && error ? (
+            <ErrorNotice
+              role="none"
+              operation={footerFailure}
+              diagnostic={error}
+              onRetry={retrySave}
+              onDismiss={dismissError}
+              className="w-full"
+            />
+          ) : (
+            <>
+              <div className="flex min-w-0 items-center gap-2">
+                {isSaving ? (
+                  <span className="flex items-center gap-2 text-muted-foreground">
+                    <Loader2 className="size-4 animate-spin" aria-hidden />
+                    Saving…
+                  </span>
+                ) : footerFailure ? (
+                  <span className="truncate text-destructive">
+                    {saveFailureFallback(footerFailure)}
+                  </span>
+                ) : hasValidationErrors ? (
+                  <span className="text-muted-foreground">Fix invalid fields to save</span>
+                ) : saveStatus === "saved" ? (
+                  <span className="flex items-center gap-1.5 text-muted-foreground">
+                    <Check className="size-4 text-primary" aria-hidden />
+                    Saved
+                  </span>
+                ) : null}
+              </div>
 
-          {retryAvailable && (
-            <Button variant="outline" size="sm" onClick={retrySave}>
-              Retry
-            </Button>
+              {retryAvailable && (
+                <Button variant="outline" size="sm" onClick={retrySave}>
+                  Retry
+                </Button>
+              )}
+            </>
           )}
         </div>
       </div>

@@ -17,8 +17,14 @@ panel: [statistics.md](statistics.md).
   `aria-controls="stats-panel"`).
 - `StreamingIndicator`: three dots "Lily is typing…", `role="status" aria-live="polite"`, "Stop" →
   "Stopping…" disabled while cancel is in flight; terminal state awaited via `reply.cancelled`.
-- `ErrorBanner`: `role="alert"` strip below the header, destructive tint, error text + close `X`
-  (`aria-label="Close error"`) clearing `chatStore.error`.
+- `ErrorBanner`: renders the shared `ErrorNotice` (`role="alert"`) below the header from
+  `chatStore.error` (`UiFailure`): explanation + action, native `Details` when a bounded original
+  diagnostic exists, close `X` (`aria-label`/`title` "Dismiss error") clearing the banner. `Retry`
+  is shown only for read operations that can be repeated: `conversation.list` (`loadConversations`,
+  disabled/`Retrying…` while loading) and `history.load` (`retryLoadMessages`, while fetching);
+  mutation, send, cancel and message-less `reply.generate` failures have no `Retry`. A successful
+  owned reload clears only the banner it recovered from
+  ([frontend-state.md](../standards/frontend-state.md#errors-and-diagnostics)).
 
 ## Message thread
 
@@ -36,16 +42,24 @@ panel: [statistics.md](statistics.md).
   "Copy message"/"Copy failed", and an sr-only `role="status"` line "Copied to clipboard"/"Copy
   failed". Clipboard write uses the shared helper (`features/chat/clipboard.ts`):
   `navigator.clipboard` with Wails `Clipboard.SetText` fallback. Planned (item 43, not
-  implemented): per-message Retry and Edit; message-level undo/redo is a separate future feature,
-  feature doc only ([message-undo-redo](../features/message-undo-redo.md)).
+  implemented): per-message Retry and Edit; real reply `Retry` is deferred to item 43. Message-level
+  undo/redo is a separate future feature, feature doc only
+  ([message-undo-redo](../features/message-undo-redo.md)).
 - `pending`/`streaming` with empty display text → three typing dots (`aria-label="Typing"`, 1.2 s
   `pulse-dot`, 0.2 s stagger, static under reduced motion); with text → dots below the text.
-- `failed` → destructive tint + inline "Generation failed — please try again." (error in banner);
-  `cancelled` → muted "Generation stopped."; `completed` → plain bubble. Planned (item 61, not
-  implemented): an error of a specific reply lives under that message — localizable explanation,
-  expandable `Details` (plain-text diagnostic, no Markdown/HTML/links), `Retry` (repeat the reply
-  without re-adding the user message) — with no duplicate banner; errors not tied to a message stay
-  in the banner. Retrying a failed reply does not resume a paused queue without user consent.
+- `failed` → destructive tint and an `ErrorNotice` (`reply.generate`, `role="none"` inside the
+  `role="log"` thread) directly under the bubble, with no duplicate banner. Copy: "Lily could not
+  finish the reply. Check the selected model profile in Settings, then send your message again.";
+  `Details` appears only when the session recorded a real diagnostic for that message id; a
+  historical failed message shows the generic explanation with no `Details`. A `reply.failed` event
+  with a `messageId` stores its bounded diagnostic in session-only `chatStore.replyFailures` keyed by
+  message id; entries survive snapshot reconcile and exchange moves (moved ids follow the exchange)
+  and are removed when the conversation is deleted. A `reply.failed` without a message id falls back
+  to the chat banner (`reply.generate`, no `Retry`). The failed reply notice has no `Retry` button:
+  real message retry is deferred to item 43; no fake `Retry` is shown. Retrying a failed reply does
+  not resume a paused queue without user consent.
+- `cancelled` → muted "Generation stopped." (a status, not an error); `completed` → plain bubble.
+  Errors not tied to a message stay in the banner.
 - New bubbles fade/slide in only when appended after history settles; history load and switch never
   animate.
 
@@ -190,13 +204,14 @@ panel: [statistics.md](statistics.md).
   that conversation's draft only when no newer draft exists.
 - A reject for a conversation the user already left shows no banner: trimmed text and error are retained
   per conversation. On return the text is restored into the draft only when the draft is empty (never
-  overwritten) and the error shows in an inline `role="alert"` `Message not sent: …` bar above the
-  composer with dismiss `X` (`aria-label="Dismiss send error"`), hidden while locked.
+  overwritten) and the error shows in an inline `ErrorNotice` (`conversation.send`, `role="alert"`)
+  above the composer: "Could not send the message. Try sending it again." with `Details` when a
+  bounded diagnostic exists and dismiss `X` (`aria-label`/`title` "Dismiss error"); no `Retry` is
+  shown (resending the draft is the action). The notice is hidden while locked.
+- An active send reject removes the optimistic message, sets the banner (`conversation.send`, no
+  `Retry`) and restores the trimmed text under the same empty-draft rule.
 - Dismiss/resubmit clears the record. Deleted/tombstoned conversations never restore drafts or errors;
   delete success clears retention and draft, a delete in flight keeps them. Success reloads conversations.
-  Planned (item 61, not implemented): this message-level error follows the general wording policy
-  (localizable explanation + expandable `Details`, `Retry` only where it repeats the failed
-  operation).
 
 ## Streaming, voice turns and app tools
 
@@ -265,8 +280,10 @@ panel: [statistics.md](statistics.md).
 
 ## Accessibility
 
-- Thread `role="log"`; streaming/voice `role="status"`; banner and voice errors `role="alert"`; reasoning
-  `aria-live="off"`; tool status `aria-hidden` icon + sr-only word; truncated note is text.
+- Thread `role="log"`; streaming/voice `role="status"`; banner and voice errors `role="alert"`; failed
+  reply notices use `role="none"` inside the thread log so they are read with the thread and not
+  announced twice; reasoning `aria-live="off"`; tool status `aria-hidden` icon + sr-only word;
+  truncated note is text.
 - Overflowing code `<pre>` gets `tabIndex=0` + label; Copy buttons (code and messages) `aria-label`/
   `title` + sr-only `role="status"` feedback; meta trigger `aria-expanded`/`aria-controls`; detail
   uses `<h3>`; ring button `aria-label` + `title` with `aria-hidden` SVG, `aria-expanded` and
@@ -291,8 +308,13 @@ panel: [statistics.md](statistics.md).
   answer), `/tool [title]` (`create_conversation` running → exchange move with
   `conversation.created` → completed, then answer in the new conversation); `/think`, `/fail`,
   `/slow` are navigation-free.
-- localStorage `lily.chat.mockSendError=1` makes `SendMessage` reject (checks active and inactive
-  failed-send retention/restore).
+- Mock failure flags (localStorage): `lily.chat.mockSendError=1` makes `SendMessage` reject (checks
+  active and inactive failed-send retention/restore); `lily.chat.mockListError=1` makes
+  `ListConversations` reject; `lily.chat.mockHistoryError=1` makes `GetConversation` reject;
+  `lily.chat.mockFailPartial=1` makes `/fail` stream partial text before failing. Voice, settings,
+  statistics and Journal failure flags are listed in
+  [frontend.md](../standards/frontend.md#backend-selection-and-mock-parity); `lily.startup.mockInitError=1`
+  simulates the startup error (value `long` produces an oversized diagnostic for truncation).
 - Mock rename mirrors the trim and 1..200-rune validation, fails for an unknown conversation and
   updates `updatedAt`; mock delete and reply events feed the same background-generation state.
 - Seeded history holds persisted reasoning/tool artifacts (completed, failed, truncated, running); the
@@ -305,9 +327,10 @@ panel: [statistics.md](statistics.md).
 - Rules come from `frontend/src/features/chat/**`, `stores/chatStore.ts` and `stores/chatMove.ts`;
   shared limits in [ui-ux.md](ui-ux.md). `node:test` covers `features/chat/statsResource.ts`,
   `stores/replyEvent.ts`, `stores/chatMove.ts`, `stores/chatVoiceCoordinator.ts`,
-  `stores/chatDrafts.ts`, `stores/backgroundGeneration.ts`, `stores/conversationRename.ts` and
+  `stores/chatDrafts.ts`, `stores/backgroundGeneration.ts`, `stores/conversationRename.ts`,
+  `stores/replyFailures.ts`, `stores/bannerError.ts`, `lib/uiFailure.ts` and
   `lib/conversationTitle.ts`; formatting/rendering helpers and component focus behaviour (copy
-  feedback, delete confirmation, rename editor, marker) are untested (Vitest planned).
+  feedback, delete confirmation, rename editor, marker, failed notice) are untested (Vitest planned).
 - Live reasoning/tool streaming and stats parity are mock-only until the manual real-provider suite is
   run ([testing-integration.md](../standards/testing-integration.md),
   [testing.md](../standards/testing.md)).

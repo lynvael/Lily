@@ -18,10 +18,12 @@ testable state math (`node:test`-covered where marked).
 
 | Store or module | Owns |
 |---|---|
-| `chatStore` | Active conversation, thread, `streamingMessageId`, error banner, `pendingConversationId`, history flags, `failedSends`, session-only per-conversation `drafts`, `generatingConversationIds` and `generationAnnouncement`; delegates reply transitions to `replyEvent.ts`, conversation moves to `chatMove.ts`, draft/failed-send helpers to `chatDrafts.ts`, background-generation tracking to `backgroundGeneration.ts` and rename overlays to `conversationRename.ts` |
-| `voiceStore` | Actual vs desired mic state, error, devices, `micLevel`, `monitorError` |
-| `settingsStore` | Settings DTO, draft, save queue |
-| `profilesStore` | Profiles snapshot, cached secret statuses, reload after mutations |
+| `chatStore` | Active conversation, thread, `streamingMessageId`, error banner (a `UiFailure` or null), session-only `replyFailures` keyed by assistant message id, `pendingConversationId`, history flags, `failedSends`, session-only per-conversation `drafts`, `generatingConversationIds` and `generationAnnouncement`; delegates reply transitions to `replyEvent.ts`, conversation moves to `chatMove.ts`, draft/failed-send helpers to `chatDrafts.ts`, background-generation tracking to `backgroundGeneration.ts`, rename overlays to `conversationRename.ts`, banner ownership to `bannerError.ts` and reply-failure tracking to `replyFailures.ts` |
+| `voiceStore` | Actual vs desired mic state, separate `statusError` (failed status request, the only voice Retry) and `error` (runtime `voice.state`/mic-intent failure), devices, `micLevel`, `monitorError` |
+| `settingsStore` | Settings DTO, draft, save queue and diagnostic `error` text |
+| `profilesStore` | Profiles snapshot, cached secret statuses, reload after mutations, list error text |
+| `stores/bannerError.ts` (tested) | Pure banner ownership tracking (`history`, `conversation-list`) so a successful reload clears only the failure it owns |
+| `stores/replyFailures.ts` (tested) | Pure session-only reply diagnostic map keyed by message id: record/clear bounded diagnostic, transfer on exchange move, remove on conversation delete |
 | `uiStore` | Screen, theme (`lily.theme`), session-only statistics panel state and width |
 | `integrationStore` (planned) | Discord integration state |
 | `stores/replyEvent.ts` (tested) | Pure reply-event reducer used by `chatStore` |
@@ -30,8 +32,11 @@ testable state math (`node:test`-covered where marked).
 | `stores/backgroundGeneration.ts` (tested) | Pure generating-conversation set transitions (`markGenerating`, `clearGenerating`, `applyReplyEventToGenerating`, `transferGenerating`, `isGenerating`, `showGeneratingMarker`) and polite announcement phrasing (`describeGeneratingChange`) |
 | `stores/conversationRename.ts` (tested) + `lib/conversationTitle.ts` (tested) | Pure optimistic rename application/re-sort, stale-list reconciliation overlay and shared title validation (trim, 1..200 runes; also used by the mock) |
 | `stores/chatVoiceCoordinator.ts` (tested) + `chatVoice.ts` | Pure voice-guard orchestration; `chatVoice.ts` is the single binding that reads `voiceStore` |
-| `stores/settingsSave.ts` (tested) | Pure save-queue helpers keyed by typed `SETTINGS_FIELD_MAP` (its keys derive `SETTINGS_FIELDS`) |
+| `stores/settingsSave.ts` (tested) | Pure save-queue helpers keyed by typed `SETTINGS_FIELD_MAP` (its keys derive `SETTINGS_FIELDS`) and failure operation mapping (`settings.save`/`settings.refresh`) |
 | `features/settings/settingsDraft.ts` (tested) | Pure settings defaults, mapping, sync, validators |
+| `features/settings/defaultModelGroup.ts` (tested) | Pure default-model group serialization across Model and Advanced (`llmProfileId`, `systemPrompt`, `params` with nullable per-field params) and context-window re-validation |
+| `features/settings/settingsValidation.ts` (tested) | Pure tab validation ownership: parameter and prompt errors → Advanced, `ttsVoice` → Voice, Model Max tokens context cue, empty LLM profile valid |
+| `features/settings/profileDialog.ts` (tested) | Pure profile create/edit/dialog state: create success transitions to edit, edit save stays open, stale save/snapshot guards |
 | `features/chat/statsResource.ts` (tested) | Pure latest-request-wins resource |
 
 Settings persist only through Go (`SettingsService`), never `localStorage`; browser storage keys
@@ -129,8 +134,13 @@ Visible marker, tooltip and announcement copy: [chat.md](../design/chat.md#conve
 - Snapshots never overwrite live-touched messages (`liveMessagesVersion`,
   `mergeSnapshotMessages`); an assistant stream that overlapped a load is marked so its terminal
   event requests a reconcile (the live copy can lack earlier reasoning/tool artifacts).
-- Error banners carry source identity: a successful reconcile clears only the history-failure
-  banner it recovered from, never a newer unrelated error.
+- Error banners carry source identity through `bannerError.ts`: a successful history or
+  conversation-list reload clears only the history/list banner it recovered from, never a newer
+  unrelated error. A `reply.failed` with a `messageId` records a session diagnostic in
+  `replyFailures` and shows under that message without a banner; a message-less `reply.failed`
+  sets the `reply.generate` banner. Reply diagnostics survive snapshot reconcile and follow mapped
+  message ids on exchange moves, and are removed when their conversation is deleted (tombstoned move
+  origin handling mirrors failed-send retention).
 
 ## Tombstones and deletion
 
@@ -138,7 +148,8 @@ Visible marker, tooltip and announcement copy: [chat.md](../design/chat.md#conve
   responses cannot resurrect it. An origin auto-deleted by an exchange move is tombstoned on the
   move notification without invoking the delete workflow or shutting down the mic.
 - Delete invalidates the conversation's fetch and pending reconcile before `disableMic` on the
-  deleted active conversation, then clears the thread.
+  deleted active conversation, then clears the thread. Delete success also removes that
+  conversation's session `replyFailures` entries, drafts and failed sends.
 - Deleting the active conversation turns the mic off before clearing the thread; deleting a
   pending switch target invalidates that selection and re-guards the active conversation (or
   turns the mic off when none is active).
@@ -198,7 +209,10 @@ Visible guard behaviour (target-row spinner, `aria-busy`, "Switching…") is in
   separate from logical `micDesired`/`desiredConversationId` (true while the user wants the mic
   on, including while an open is pending). `MicButton` treats `micDesired || micEnabled` as on;
   a pending disable keeps it disabled via `busy`. A `false` ack or error reconciles the desired
-  state to the actual reported state and surfaces the error.
+  state to the actual reported state and surfaces the error. `statusError` (failed
+  `GetVoiceStatus`) is stored separately from runtime `error` (`voice.state`/mic intent), so only
+  the status failure offers `Retry`; audio device/monitor/live-volume failures live in their own
+  fields/state and never appear as `voice.state` errors.
 - Intent sequences come from `nextMicIntentSequence()`: a positive safe high-water persisted in
   `localStorage` `lily.micIntentSequence`, floored by `Date.now() * 1000` so a renderer reload
   still exceeds the backend's last accepted sequence.
@@ -229,7 +243,10 @@ Visible save states, footer priority and copy: [settings.md](../design/settings.
   successful writes are never requeued; in-flight edits are protected.
 - Statuses: `idle`, `pending`, `saving`, `write-failed`, `refresh-failed`, `saved`. Dismissing the
   error text never implies success: a failed write or post-write reload keeps its non-Saved
-  status and Retry availability.
+  status and Retry availability. The footer `ErrorNotice` is `role="none"` inside the footer's
+  `role="status"` region; `saveFailureOperation` maps the status to `settings.save` or
+  `settings.refresh`, and after dismissal `saveFailureFallback` keeps "Not saved"/"Could not reload
+  settings" with the outline Retry. `retrySave` repeats only the failed fields or the refresh.
 - Partial failure retries only the failed fields, with the next edit or by Retry. A failed
   `getSettings()` re-read after successful writes shows the error and Retry repeats only the
   refresh (no writes are resent). Invalid values are not sent.
@@ -237,14 +254,30 @@ Visible save states, footer priority and copy: [settings.md](../design/settings.
   `useSettingsDraft.ts` wire draft state for `SettingsScreen.tsx`. The form re-syncs from the
   re-read `GetSettings()` after saves without overwriting edits made meanwhile.
   `validateParamsDraft(draft, contextWindow)` adds `maxTokens <= floor(contextWindow/4)` using
-  `DEFAULT_MAX_TOKENS = 2048` when Max tokens is empty (blocks saving).
+  `DEFAULT_MAX_TOKENS = 2048` when Max tokens is empty (blocks saving). Model and Advanced edits
+  go through `useDefaultModelController`/`defaultModelGroup.ts`, which build the complete
+  default-model group and one `UpdateDefaultModel` payload; an empty LLM profile is valid.
 - Tests: `settingsSave.test.ts` and `settingsDraft.test.ts`.
 
 ## Profile store and forms
 
 - `profilesStore` keeps the snapshot (`profiles`, `engines`, `keyringAvailable`), caches secret
   statuses and reloads after mutations. `EngineProfilesCard` stays mounted while another tab is
-  active (`forceMount`, `hidden`) so form edits and secret inputs survive tab switches.
+  active (`forceMount`, `hidden`) so the inline create form and secret inputs survive tab switches.
+  Editing opens a controlled Radix `Dialog` state (`profileDialog.ts`): create success transitions
+  to the edit dialog with "Profile saved."; edit save keeps the dialog open with "Profile saved.";
+  stale save completions for a closed/other selection are ignored; `syncEditingProfile` updates the
+  selected profile only from a settled error-free snapshot and keeps a stale snapshot from
+  overwriting the saved selection. Form or secret busy state blocks dialog dismissal (Esc/close)
+  and duplicate submits; outside dismissal is prevented; focus is trapped and restored to the Edit
+  trigger or `Add profile`. Cancel/Close discards only unsaved form fields; immediate secret Set/
+  Clear calls are independent and persisted. Profile errors use `ErrorNotice`: list load/reload and
+  the local reload-after-save error in the dialog use `profiles.load` with a reload-only `Retry`
+  (never resubmitting the save, without closing the dialog or discarding input); save failures use
+  `profiles.save` with no `Retry` button (Save/Create remains); delete/in-use failures use
+  `profiles.delete` with no `Retry` (confirmation and profile stay); secret failures use local
+  `secret.set`/`secret.clear` notices with `Retry` only while the input/key still allows a
+  meaningful repeat. Client/field validation remains inline.
 - `profileParams.ts` and `profileSecrets.ts` hold the form logic: derived key name read-only in
   create and edit modes; a missing descriptor keeps existing params with an inline error and
   Save/Create disabled; `buildProfileParams` emits explicit `true`/`false`; schema defaults
@@ -260,7 +293,11 @@ Visible save states, footer priority and copy: [settings.md](../design/settings.
   with its own sequence, stale-response and stale-failure ignore, and `invalidate`. `StatsPanel`
   runs two independent instances (`getDialogueUsage` summary, `getDialogueMessages` Messages
   block), so one failure or stale response never crosses resources; `statsResource.test.ts`
-  covers stale-ignore, invalidate and independent instances.
+  covers stale-ignore, invalidate and independent instances. Their error states are separate
+  `ErrorNotice` operations (`statistics.summary` / `statistics.messages`) with independent local
+  `Retry` calls that reload only their own resource. During a retry the notice stays mounted with
+  the retained diagnostic and a disabled `Retry` (`Retrying…`, `aria-busy`) until the promise
+  settles.
 - `uiStore` holds the session-only `statsPanelOpen`, `statsPanelSelection` and `statsPanelWidth`;
   `chatStore` merges `Conversation.context` for the composer context indicator (design:
   [statistics.md](../design/statistics.md#data-lifecycle)).
@@ -291,6 +328,31 @@ the limits shown in
 - `useJournalWindowBounds` persists geometry to `lily.journal.bounds` debounced 300 ms;
   `useVirtualWindow(rowCount, element)` uses `scrollTop`/`clientHeight` plus `ResizeObserver`.
 
+## Errors and diagnostics
+
+- `lib/uiFailure.ts` owns the closed `FailureOperation` set and the English explanation/action copy
+  map; unknown or non-own operations fall back to generic wording. `uiFailureFrom(operation, error)`
+  and `extractDiagnostic` keep only an original message string (no objects, stacks, causes or
+  metadata), reject blank/"Unknown error", and cap at 2048 code points with a truncation suffix.
+  Tests assert explanations do not infer causes from diagnostic text.
+- `components/common/ErrorNotice.tsx` renders the copy, native `Details`/`<pre>` only for a real
+  diagnostic, and caller-owned `Retry` (`Retrying…`, `aria-busy`) / `Dismiss`; default role is
+  `alert`, with `role="none"` inside ancestor live regions (footer status, message log, footer).
+- Chat banner (`UiFailure | null`) exposes Retry only for `history.load` and `conversation.list`
+  reads; mutations, send, cancel and message-less `reply.generate` have none. Retained send errors
+  are local (`conversation.send`, dismiss only). Per-reply diagnostics are session-only in
+  `replyFailures`; they never cross conversations, follow exchange moves and are removed on delete.
+- Voice: `statusError` (`voice.status`) is Retryable; runtime `error` (`voice.runtime`) is
+  dismissible only. Audio device/monitor/volume failures stay local to the Audio card with local
+  Retry (`audio.devices`, `audio.monitor`, `audio.volume`), and volume failures guard stale attempts.
+- Settings footer failure operations come from save status; load uses `settings.load`. Profile
+  surfaces use `profiles.load` (reload-only Retry), `profiles.save` and `profiles.delete` (no Retry
+  button; form Save/Create or Delete remains), and local `secret.set`/`secret.clear` with Retry
+  only while the input key or stored key still permits a meaningful repeat. Journal viewer uses
+  `journal.init`, `journal.read`, `journal.level`, `journal.location`; open-location ignores stale
+  responses via an attempt counter and clears/invalidates on source change; startup uses `startup`
+  with no Retry. Journal log records remain verbatim and are not `UiFailure` text.
+
 ## Lifecycle and failure handling
 
 - Subscriptions are removed on unmount; reply events for non-active conversations are ignored;
@@ -310,12 +372,16 @@ the limits shown in
 ## Verification and pending gates
 
 - Covered by `node:test`: `stores/settingsSave.ts`, `features/settings/settingsDraft.ts`,
-  `features/chat/statsResource.ts`, `stores/replyEvent.ts`, `stores/chatMove.ts`,
-  `stores/chatVoiceCoordinator.ts`, `stores/chatDrafts.ts`, `stores/backgroundGeneration.ts`,
-  `stores/conversationRename.ts`, `lib/conversationTitle.ts`, `features/journal/journalFormat.ts`.
+  `features/settings/defaultModelGroup.ts`, `features/settings/settingsValidation.ts`,
+  `features/settings/profileDialog.ts`, `features/chat/statsResource.ts`, `stores/replyEvent.ts`,
+  `stores/chatMove.ts`, `stores/chatVoiceCoordinator.ts`, `stores/chatDrafts.ts`,
+  `stores/backgroundGeneration.ts`, `stores/conversationRename.ts`, `stores/bannerError.ts`,
+  `stores/replyFailures.ts`, `lib/uiFailure.ts`, `lib/conversationTitle.ts`,
+  `features/journal/journalFormat.ts`.
 - Pending: no DOM/React runner or Vitest yet; component-level state behaviour (history scheduler,
-  failed-send retention, voice guards in components, profiles store, Journal controller) is
-  verified by review and manual checks — policy in [testing.md](testing.md).
+  failed-send retention, voice guards in components, profiles store/dialog, ErrorNotice live
+  regions and focus, Journal controller) is verified by review and manual checks — policy in
+  [testing.md](testing.md).
 
 ## References
 

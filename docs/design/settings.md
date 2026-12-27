@@ -1,8 +1,8 @@
 # Settings
 
 Status: Current
-Scope: settings screen — tabbed layout, auto-save feedback, Model, Audio, Voice and Engine profiles tabs,
-engine parameter forms and write-only secrets. Validation/update semantics:
+Scope: settings screen — tabbed layout, auto-save feedback, Model, Audio, Voice, Advanced and Engine
+profiles tabs, engine parameter forms, profile edit dialog and write-only secrets. Validation/update semantics:
 [settings-contracts.md](../architecture/settings-contracts.md); retry and concurrent-edit handling:
 [frontend-state.md](../standards/frontend-state.md). Shared UX: [ui-ux.md](ui-ux.md); voice behaviour:
 [voice.md](voice.md).
@@ -12,45 +12,69 @@ engine parameter forms and write-only secrets. Validation/update semantics:
 - Full-height flex column: scrollable area with a centered column (`max-w-4xl`, 896 px) and a sticky
   status footer pinned below it on every tab. Header "Settings", subtitle "Changes are saved
   automatically and apply to the next message or voice turn.".
-- `Tabs`: **Model**, **Audio**, **Voice**, **Engine profiles** (default `model`). Model and Voice
-  triggers show a small destructive dot (`TabErrorDot`, sr-only "(has validation errors)") while their
-  fields are invalid.
-- Planned (item 45, not implemented): an Advanced settings group gathers generation parameters and
-  the Decision model (today on the Model and Voice tabs) together with the arbiter and
-  interruption-behavior settings.
+- `Tabs`: **Model**, **Audio**, **Voice**, **Advanced**, **Engine profiles** (default `model`). Voice
+  and Advanced triggers show a small destructive dot (`TabErrorDot`, sr-only "(has validation errors)")
+  while their fields are invalid. Model has no validation dot: its fields are the LLM profile,
+  context window, preserve reasoning and system prompt, none of which carry local validation; the
+  Max tokens quarter-window rule lives on Advanced but is surfaced on Model as a cue (below). An empty
+  LLM profile is valid (fresh install shows no error state).
+- Validation ownership: generation parameters and the custom arbiter prompts belong to Advanced;
+  `ttsVoice` belongs to Voice; Max tokens' context-window limit belongs to Advanced and additionally
+  appears as a Model cue linking to the field. Generation parameters and the Decision model moved
+  from Model/Voice into Advanced (item 45, implemented).
 - Settings edits auto-save 300 ms after the last change (no Save button); profile create/edit/delete and
-  secret set/clear are immediate calls with their own inline statuses. The Engine profiles tab keeps its
-  content mounted (`forceMount`, hidden when inactive) so in-progress forms and secret inputs survive
-  tab switches.
-- Screen states: first load → centered spinner "Loading settings…"; load failure with no data → error
-  text (or "Could not load settings.") + outline "Retry".
+  secret set/clear are immediate calls with their own inline statuses. Model and Advanced edits build
+  one default-model group (`llmProfileId`, `systemPrompt`, `params`) and send one grouped
+  `UpdateDefaultModel` write with nullable per-field params; an edit on either tab serializes the
+  complete latest group. The Engine profiles tab keeps its content mounted (`forceMount`, hidden when
+  inactive) so in-progress create forms and secret inputs survive tab switches; editing a profile
+  opens a controlled modal dialog instead (Engine profiles tab).
+- Screen states: first load → centered spinner "Loading settings…"; load failure with no data →
+  `ErrorNotice` (`settings.load`: explanation + action, native `Details` when a diagnostic exists,
+  `Retry`) in a centered card.
 - The conversation list is hidden in Settings, so the same single background-generation indicator
   as in the sidebar appears on the `Chat` nav item while any reply is generating (item 60,
   implemented: static incomplete-ring icon in the accent color, tooltip `Generating reply`,
   accessible description via `aria-describedby`, polite state-change announcement without
   navigation spam; [chat.md](chat.md#conversation-list)).
-- Planned (item 61, not implemented): settings errors use a localizable explanation + expandable
-  `Details` (original bounded, secret-redacted diagnostic text, plain text only) + `Retry` where
-  applicable; errors stay field-level or in the footer. `Retry` repeats the specific failed
-  operation (settings refresh or only the failed fields); no `Retry` when the fix is an action (bad
-  key, missing profile, validation error). The current verbatim wording below stays until shipped.
+- Settings load and save/reload errors use the shared `ErrorNotice` wording policy (item 61): English
+  explanation and action copy from the closed `UiFailure` operations, native `Details` only when a
+  bounded original diagnostic exists, caller-owned `Retry`/`Dismiss`, and no duplicate live
+  announcements. Field-level validation stays inline under its field. `Retry` repeats only the specific
+  failed operation (settings refresh or the failed fields); no `Retry` when the fix is an action (bad
+  key, missing profile, validation error). Engine profile surfaces follow the same policy: profile
+  list load/reload errors use `profiles.load` with `Details` and a reload-only `Retry`; save errors use
+  `profiles.save` with `Details` and no `Retry` button (the Save/Create action remains); delete/in-use
+  errors use `profiles.delete` with `Details` and no `Retry` (confirmation stays visible); secret
+  set/clear failures use local `ErrorNotice`s with `Details` and `Retry` only while the input/key
+  still allows a meaningful repeat. Field/client validation stays inline.
 
 ## Auto-save and footer
 
 - Footer (`role="status" aria-live="polite"`): status left; outline "Retry" right whenever a write failed
-  or a reload after writes failed and no save is in progress (also after the error text is dismissed).
-- Priority: saving/pending → spinner + "Saving…"; failed write/reload → destructive truncated clickable
-  error text (click dismisses only the text, full text in `title`), or fallback "Not saved" / "Could not
-  reload settings" once dismissed; any invalid field → "Fix invalid fields to save"; saved → check icon +
-  "Saved"; else empty. Dismissing an error never implies success.
+  or a reload after writes failed and no save is in progress (also after the error notice is dismissed).
+- Failure state: a failed write or post-write reload renders an `ErrorNotice` with `role="none"` inside
+  the footer's status region (operation `settings.save` or `settings.refresh`, explanation + action,
+  native `Details` with the diagnostic, `Retry` calling `retrySave`, close `X` with label/title
+  "Dismiss error" calling `dismissError`). Dismissing hides only the diagnostic text: the footer keeps a
+  fallback "Not saved" / "Could not reload settings" and the outline "Retry" remains until a retry
+  succeeds. Dismissing an error never implies success.
+- Priority: saving/pending → spinner + "Saving…" (the failure notice is not shown while saving); failed
+  write/reload → the `ErrorNotice` above, or the fallback once dismissed; any invalid field → "Fix
+  invalid fields to save"; saved → check icon + "Saved"; else empty.
 - Edits are debounced (`SETTINGS_SAVE_DEBOUNCE_MS` 300 ms), saved in serialized batches (latest value
   wins), and flushed when leaving the screen or on `beforeunload`. Invalid values are not sent. The form
   re-syncs from re-read `GetSettings()` after saves without overwriting edits made meanwhile. A failed
-  save is retried together with the next edit; a failed reload is retried by "Retry" alone.
+  save is retried together with the next edit; a failed reload is retried by "Retry" alone (no writes
+  are re-sent).
 
 ## Model tab
 
-Card "Default model", description "LLM profile, system prompt and default generation parameters.".
+Card "Default model", description "LLM profile, context window, system prompt and reasoning.".
+
+The Model tab keeps only the LLM profile, context window, preserve reasoning and system prompt; the
+Generation parameters moved to Advanced (item 45, implemented) and are saved together with the Model
+fields in one grouped `UpdateDefaultModel` payload.
 
 - **LLM profile**: `Select` ("LLM profile", placeholder "Select a profile"); options show
   `profile.model || profile.id` with endpoint as muted suffix; from the profiles snapshot; empty list →
@@ -67,33 +91,16 @@ Card "Default model", description "LLM profile, system prompt and default genera
   profile (context_window); conversation history is trimmed to fit."; right side `${window} tokens` or,
   without a positive `params.context_window`, "Not set — conversation history is not trimmed", plus "Open
   Engine profiles" switching to that tab. Reads the selected profile's stored value (not engine
-  capabilities).
+  capabilities). When Max tokens in Advanced violates the quarter-window rule, the box also shows the
+  cue "Max tokens in Advanced: <error>." and a link button "Fix Max tokens in Advanced" that switches
+  to Advanced, focuses the Max tokens input and scrolls it into view. This cue uses the same
+  context-window validation (including the materialized default `2048` when Max tokens is empty) and
+  does not add a Model error dot; the field error and dot stay on Advanced.
 - **Preserve reasoning**: bordered `Switch` row, label "Preserve reasoning" (`htmlFor`), hint "Send saved
   reasoning back to the model in the conversation history. Applies from the next reply." linked with
   `aria-describedby`; default on; auto-saves via the 300 ms debounce (`updatePreserveThinking`); applies
   from the next reply (the current reply's own tool-loop round reasoning is always sent).
 - **System prompt**: `Textarea` (4 rows), placeholder "Define how Lily should behave…".
-- **Generation params**: fieldset "Generation parameters", note "Leave a field empty to keep the
-  parameter unset (null) and use the backend default; 0 is an explicit value.". Values are edited as
-  strings in a two-column grid; empty → `null` in the update, `0` is explicit. `GetSettings` returns
-  materialized defaults, so fields show numbers on load; only `seed` is nullable (`""` when null).
-
-| Field | Rule | Hint / key error |
-|---|---|---|
-| Temperature | 0…2 | "0 — precise, 2 — creative" |
-| Top P | (0…1] | "Probability mass of tokens"; "Value must be greater than 0" |
-| Top K | integer ≥ 0 | "0 — no limit" |
-| Max tokens | integer ≥ 1; with a context window also `≤ floor(window / 4)` | "Reply length limit"; "At most N (a quarter of the W-token context window)" |
-| Presence penalty | −2…2 | "Penalty for topics already mentioned" |
-| Frequency penalty | −2…2 | "Penalty for frequent repetitions" |
-| Seed | integer | "Reproducible replies" |
-| Stop sequences | comma-separated, ≤ 4 | placeholder "For example: STOP, END"; hint "Stops generation on substrings, comma-separated (up to 4)." |
-
-- Live validation before sending: "Enter a number", "Whole number required", "Number is too large",
-  "Minimum N", "Maximum N", "At most 4 sequences", and the context limit (using the backend's
-  materialized default `2048` when Max tokens is empty). Invalid fields get `aria-invalid` and replace
-  their hint with the error via `aria-describedby`; footer "Fix invalid fields to save"; Model tab error
-  dot.
 
 ## Audio tab
 
@@ -107,18 +114,22 @@ is unavailable.".
   (`""`); options are the device name with " (default)" for the default device. A saved ID not in the
   list adds "Unavailable device — select another" (or "Loading devices…" before the first load settles)
   so the saved value stays visible and switchable. Hints: "Applies the next time you turn the microphone
-  on." (input), "Applies to the next voice reply." (output). Device-list errors show error + "Retry".
-  Changes queue the debounced settings save.
+  on." (input), "Applies to the next voice reply." (output). Device-list errors show an `ErrorNotice`
+  (`audio.devices`) with explanation, optional `Details` and `Retry` that reloads devices only; changes
+  queue the debounced settings save.
 - **Microphone level**: label "Microphone level" + meter (`role="meter"`, `aria-labelledby`,
   `aria-valuemin=0`, `aria-valuemax=100`, `aria-valuenow=<rounded level × 100>`), filled by
   `voice.micLevel` (0..1) with a 100 ms transition. Hint "Microphone is picking up sound." above 3%,
   else "Speak to test the microphone." (or "Microphone test is unavailable."). A monitor/start error
-  replaces the hint with a destructive `role="alert"` line + "Retry" that restarts the monitor; the meter
-  is dimmed while the error shows.
+  replaces the hint with an `ErrorNotice` (`audio.monitor`, explanation + optional `Details`); `Retry`
+  restarts the monitor only while audio is usable; the meter is dimmed while the error shows.
 - **Output volume** (after a border): label "Output volume" + numeric `N%`; `Slider` 0–100% mapped to
-  `playbackVolume` 0..1, step 1; calls `VoiceService.SetVolume` immediately (live playback), persistence
-  via the debounced save; hint "Applies to playback immediately and is saved automatically." (or "Live
-  playback is unavailable in this build; the value is still saved." when `available=false`).
+  `playbackVolume` 0..1, step 1; applies live playback immediately through `SetVoiceVolume` and
+  persistence via the debounced save; hint "Applies to playback immediately and is saved automatically."
+  (or "Live playback is unavailable in this build; the value is still saved." when `available=false`).
+  A live `SetVoiceVolume` failure shows a local `ErrorNotice` (`audio.volume`, explanation + optional
+  `Details`) below the control; `Retry` repeats the live volume call with the current value when voice
+  is available, and stale attempts ignore older results.
 - **Monitor lifecycle**: on mount the tab loads `GetAudioDevices()`; once loaded and audio usable it
   calls `StartMicMonitor(currentInputDevice)`. Changing the input device or Retry restarts it (start
   supersedes the previous monitor in Go; no stop→start race). Leaving the tab (unmount) or audio becoming
@@ -152,32 +163,70 @@ Two cards; invalid fields show the Voice-tab error dot and footer "Fix invalid f
   its Thumb). Auto-saves and an in-flight reply keeps its splitter —
   [ADR-0018 TTS phrase length limit](../decisions/0018-tts-phrase-limit.md).
 
-**Interaction** — "Voice barge-in, noise suppression and the interruption decision model.":
+**Noise suppression** — "Reduces background noise and Lily's residual echo on the microphone input.
+Changes apply live.":
 
-- **Voice barge-in (hands-free)**: `Switch` `bargeIn` (default off until the manual hardware smoke gate),
-  hint "Lets you interrupt Lily while she is speaking — works with speakers or headphones. Lily cancels
-  her own voice from the microphone; turn off for half-duplex if she still interrupts herself. A
-  headset's hardware mute switch isn't visible to Lily, so barge-in cannot work while muted.". Linear
-  echo cancellation is always on with the microphone and has no off switch
-  ([ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md)). Planned (item 55, not
-  implemented): default barge-in on; `bargeIn` stays default `false` until the echo-cancellation fix
-  and the P6 hardware verification pass.
 - **Noise suppression**: `Switch` `noiseSuppression` (default on), hint "Suppresses background noise and
   Lily's residual echo from the microphone."; below it `Slider` "Noise suppression level"
   (`noiseSuppressionDb`, 0–40 dB, step 1, default 15) showing `<db> dB`, disabled while the switch is
   off, hint "Maximum attenuation 0–40 dB; higher values suppress more but may make interrupting
   harder.". Only these two controls exist (no Auto mode, filter/guard or barge-in threshold tuning);
   changes auto-save and apply live; the switch off leaves linear echo cancellation running.
+
+## Advanced tab
+
+Two cards; invalid generation parameters or custom prompts light the Advanced-tab error dot and the
+footer "Fix invalid fields to save". Generation parameters and the default-model fields on the Model tab
+save as one grouped `UpdateDefaultModel` write.
+
+**Generation parameters** — card description "Leave a field empty to keep the parameter unset (null)
+and use the backend default; 0 is an explicit value.":
+
+- Fieldset "Generation parameters"; values are edited as strings in a two-column grid; empty → `null`
+  in the update, `0` is explicit. `GetSettings` returns materialized defaults, so fields show numbers
+  on load; only `seed` is nullable (`""` when null).
+
+| Field | Rule | Hint / key error |
+|---|---|---|
+| Temperature | 0…2 | "0 — precise, 2 — creative" |
+| Top P | (0…1] | "Probability mass of tokens"; "Value must be greater than 0" |
+| Top K | integer ≥ 0 | "0 — no limit" |
+| Max tokens | integer ≥ 1; with a context window also `≤ floor(window / 4)` | "Reply length limit"; "At most N (a quarter of the W-token context window)" |
+| Presence penalty | −2…2 | "Penalty for topics already mentioned" |
+| Frequency penalty | −2…2 | "Penalty for frequent repetitions" |
+| Seed | integer | "Reproducible replies" |
+| Stop sequences | comma-separated, ≤ 4 | placeholder "For example: STOP, END"; hint "Stops generation on substrings, comma-separated (up to 4)." |
+
+- Live validation before sending: "Enter a number", "Whole number required", "Number is too large",
+  "Minimum N", "Maximum N", "At most 4 sequences", and the context limit (using the backend's
+  materialized default `2048` when Max tokens is empty). Invalid fields get `aria-invalid` and replace
+  their hint with the error via `aria-describedby`; footer "Fix invalid fields to save"; Advanced tab
+  error dot. A context-window failure is also cued on the Model tab.
+
+**Interruptions** — card description "Voice barge-in and the optional decision model that handles
+interruptions.":
+
+- **Voice barge-in (hands-free)**: `Switch` `bargeIn` (default off until the manual hardware smoke gate),
+  hint "Lets you interrupt Lily while she is speaking — works with speakers or headphones. Lily cancels
+  her own voice from the microphone; turn off for half-duplex if she still interrupts herself. A
+  headset's hardware mute switch isn't visible to Lily, so barge-in cannot work while muted.". Linear
+  echo cancellation is always on with the microphone and has no off switch
+  ([ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md)). No new interruption preference
+  exists; the default interruption behavior (interrupting Lily counts as a new message) depends on
+  default barge-in on (item 55, P6 gate); `bargeIn` stays default `false` until the echo-cancellation
+  fix and the P6 hardware verification pass.
 - **Decision model (interruption arbiter)**: `Select` over `type: "decision"` profiles only; first item
-  "None (no arbiter; yield immediately)". Helper text: "Optional decision model that picks yield,
-  continue or retort when you speak during playback; retort replies are written by the main LLM with the
-  retort prompt under “Decision and retort prompts (advanced)”. Empty = Lily yields immediately. Used
-  when voice barge-in is on.". Empty list → "open Engine profiles". Planned (item 45, not
-  implemented): the Decision model, arbiter settings and interruption-behavior settings move into the
-  Advanced settings group; the default interruption behavior is that interrupting Lily counts as a
-  new message.
-- **Decision and retort prompts (advanced)**: `Collapsible` (collapsed by default), trigger is an
-  outline full-width button with "Decision and retort prompts (advanced)" and a chevron. Expanded:
+  "None (treat interruption as a new message)". Helper text: "Optional decision model that picks
+  yield, continue or retort when you speak during playback; retort replies are written by the main LLM
+  with the retort prompt under “Decision and retort prompts”. With barge-in on and no Decision model
+  selected, Lily stops speaking and treats what you say as a new message. Used when voice barge-in is
+  on.". Empty list → "open Engine profiles".
+- **Decision and retort prompts**: `Collapsible` (collapsed by default; open state is local to the
+  Settings screen and survives tab switches), trigger is an outline full-width button with "Decision
+  and retort prompts" and a chevron. An invalid custom prompt while the disclosure is closed shows "One
+  of the custom prompts is invalid." with a "Review prompts" link beside the trigger; the link opens the
+  disclosure and focuses the offending textarea (decision prompt first, else retort), and the trigger is
+  described by the invalid text. Expanded:
   - **Built-in decision prompt**: read-only scrollable `<pre>` showing `arbiterDefaultPrompt` from
     `GetSettings()` (fallback "Built-in prompt is provided by the backend.").
   - **Custom decision prompt (replaces built-in)**: `Textarea` `arbiterSystemPrompt` (placeholder "Leave
@@ -201,16 +250,41 @@ Profiles and keys apply to the next message or voice turn.", header "Add profile
   profiles yet."). Each row: `id`, secret badge (`Key: env|.env|keyring|none`; tooltip `Key <ref>:
   <source label> (stored in keyring)` or without that suffix), engine display name/id, endpoint, model,
   derived key name (`LILY_<TYPE>_<ID>`), Edit and Delete. Delete uses inline confirmation ("Delete this
-  profile? Delete / Cancel"); a backend "in use" error (`ErrProfileInUse`) shows by the confirmation and
-  the profile stays. Successful delete also removes its derived keyring credential in Go (best effort;
-  env/`.env` entries stay). Loading "Loading profiles…"; load error + "Retry".
-- Planned (item 46, not implemented): editing an engine profile opens in a separate dialog/modal
-  window instead of the inline form (accepted exception to "minimum of modals").
-- Planned (item 61, not implemented): profile form errors, device-list errors and monitor errors
-  switch to the localizable explanation + expandable `Details` + `Retry` wording; field errors stay
-  field-level, `Retry` repeats only the failed call where it helps.
-- **Profile form** (inline): Type select (LLM/STT/TTS/Decision; disabled in edit, hint "Type and ID
-  cannot be changed after creation."), Profile ID (unique per type; pattern
+  profile? Delete / Cancel") and stays inline even while the edit dialog is available; a delete or
+  backend "in use" error (`ErrProfileInUse`) shows an `ErrorNotice` (`profiles.delete`, explanation +
+  action, native `Details` with the diagnostic when present, no `Retry` button) under the
+  confirmation, the confirmation stays visible and the profile stays; the Delete button remains to
+  repeat the action. Successful delete also
+  removes its derived keyring credential in Go (best effort; env/`.env` entries stay). Loading "Loading
+  profiles…"; initial load or reload failure shows an `ErrorNotice` (`profiles.load`, explanation +
+  action, native `Details` when a diagnostic exists, `Retry` calling the profiles reload only), both
+  with and without an existing snapshot.
+- **Add profile stays inline** (item 46, implemented): "Add profile" opens the `ProfileForm` inline at
+  the bottom of the card (`mode="create"`, header "New profile", "Cancel" and "Close profile form").
+  A successful create transitions the saved profile into the edit dialog opened with "Profile saved."
+  as the initial status (the create form closes). While a profile save or key operation is pending,
+  row actions and Add are disabled.
+- **Edit profile opens a modal dialog** (item 46, implemented): Edit opens a controlled Radix `Dialog`
+  in the main window (not a separate native window) titled "Edit profile: <id>", description "Update
+  connection, parameters and API key. Type and ID cannot be changed after creation.", close button
+  aria-label "Close profile dialog", content `max-w-2xl` with a scrollable form body. Type and ID stay
+  locked in edit mode.
+  - Dismissal and pending work: outside pointer/interaction dismissal is prevented; `Cancel`/`Close`,
+  the header close button and Esc close only when no profile save or key operation is pending; while
+    pending, Esc is prevented and close/cancel controls are disabled, and duplicate submits are
+    ignored. A `Close` or `Cancel` discards only unsaved profile fields (the form unmounts/resets);
+    API-key `Set`/`Replace` and `Clear` are immediate, persisted operations independent of the dialog
+    and are not reverted by `Cancel`/`Close` (the key section states this). The server-reload error
+    after a save is local to the dialog: an `ErrorNotice` (`profiles.load`, explanation + action,
+    native `Details` with the diagnostic, `Retry` rerunning the profiles reload only); it never
+    resubmits the profile save and does not close the dialog or discard form input.
+  - Save behavior: an edit save keeps the dialog open and the form shows "Profile saved."; a snapshot
+    sync updates the selected profile only when the reload succeeded and keeps a stale snapshot from
+    overwriting the saved selection; a save completion for a closed or another selected profile is
+    ignored. Focus is trapped by the dialog and restored on close to the Edit button that opened it,
+    or to `Add profile` when that trigger is gone.
+- **Profile form** (shared by inline create and edit dialog): Type select (LLM/STT/TTS/Decision;
+  disabled in edit, hint "Type and ID cannot be changed after creation."), Profile ID (unique per type; pattern
   `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`), Engine select from that type's descriptors (hint "DisplayName
   (id): description"; unregistered saved engine shows `<engine> (not registered)`), Endpoint, Model,
   read-only key-name section, API key section, then engine parameters. There is **no Secret reference
@@ -218,9 +292,15 @@ Profiles and keys apply to the next message or voice turn.", header "Add profile
   section appears once the id is valid). Unknown descriptor: existing parameters are kept and the form
   shows `Engine descriptor unavailable for "<engine>"; existing parameters are preserved and saving is
   disabled.` (edit) or `Engine descriptor unavailable for "<engine>"; select a registered engine.`
-  (create), Save/Create disabled. Buttons "Create profile"/"Save profile". Decision placeholders like
-  `https://openrouter.ai/api/v1`, model `typesafe/jev-1.14`. "Profile saved." on success; backend
-  validation errors (incl. derived-reference collisions) inline under the form.
+  (create), Save/Create disabled. Buttons "Create profile"/"Save profile" (and `Cancel` in create /
+  `Close` in edit); form aria-label "New profile" or "Edit profile <id>". Decision placeholders like
+  `https://openrouter.ai/api/v1`, model `typesafe/jev-1.14`. "Profile saved." on success (status line
+  with check icon). A create/update failure (including backend validation or derived-reference
+  collisions) shows `ErrorNotice` (`profiles.save`, explanation + action, native `Details` with the
+  diagnostic when present, no `Retry` button — the Save/Create button remains to retry the action);
+  form input stays, and editing a field clears the notice. Client/field validation (ID pattern,
+  required fields, parameter specs, unavailable descriptor) stays inline under its field or the form
+  without `ErrorNotice`.
 - **Engine parameters** (from `EngineDescriptor.params` when non-empty): string/number/integer inputs
   (min/max/step from the spec, integer step 1), boolean `Switch` (schema default `false`, no tri-state,
   sent explicitly as `true`/`false`), enum `Select` (optional empty item `Default (<value>)` when the
@@ -239,20 +319,34 @@ Profiles and keys apply to the next message or voice turn.", header "Add profile
   (snapshot-level `keyringAvailable` probe, works on a fresh install with zero profiles): notice "Keyring
   is unavailable; the key is read from environment or .env only." with controls disabled. When
   env/`.env` provides the key: notice that it overrides the keyring and saving here will not change the
-  effective key while `<ref>` is set externally. Inline "Key stored."/"Key cleared."; Set/Replace
-  disabled for an empty value, Clear disabled unless `keyringStored`; input clears after save; the key
-  value is never shown. Old generic names (`OPENAI_API_KEY`, `OPENROUTER_API_KEY`) are not read for
-  profiles; keys are entered per profile or set under the derived env/`.env` name.
+  effective key while `<ref>` is set externally. The key section states "Set and Clear apply
+  immediately and are not reverted by Cancel or Close; only unsaved profile fields are discarded.".
+  Inline "Key stored."/"Key cleared."; a set/clear failure shows a local `ErrorNotice`
+  (`secret.set`/`secret.clear`, explanation + action, native `Details` with the diagnostic when
+  present); `Retry` appears only while the repeat is still meaningful and controls are enabled — for
+  `secret.set` the password input still has a non-empty value, for `secret.clear` the key is still
+  `keyringStored`. While a key operation is pending the input and buttons are disabled, the form shows
+  "Key operation in progress…" when locked, and profile/dialog dismissal and saves are blocked.
+  Set/Replace disabled for an empty value, Clear disabled unless `keyringStored`; input clears after
+  save; the key value is never shown. Old generic names (`OPENAI_API_KEY`, `OPENROUTER_API_KEY`) are
+  not read for profiles; keys are entered per profile or set under the derived env/`.env` name.
 
 ## Accessibility
 
-- Radix `Tabs` triggers; invalid tabs carry the sr-only "(has validation errors)" next to a decorative
-  dot; the footer is `role="status" aria-live="polite"`.
+- Radix `Tabs` triggers; invalid Voice and Advanced triggers carry the sr-only "(has validation errors)"
+  next to a decorative dot; the footer is `role="status" aria-live="polite"` and its failure notice uses
+  `role="none"` inside the live region to avoid a duplicate announcement.
 - Params and `ttsVoice` use `aria-invalid`/`aria-describedby` and replace their hint with the error;
-  device selects use `Label htmlFor`; the meter is `role="meter"` with `aria-labelledby` and
-  `aria-valuemin/max/now`; `Slider` forwards `aria-describedby` to its Thumb.
-- Advanced prompts use a `Collapsible` button (chevron `aria-hidden`); all controls are native and in
-  focus order; param labels use standard Latin names (Temperature, Top P, …).
+  the Model Max tokens cue uses `aria-describedby`; device selects use `Label htmlFor`; the meter is
+  `role="meter"` with `aria-labelledby` and `aria-valuemin/max/now`; `Slider` forwards
+  `aria-describedby` to its Thumb.
+- Interruption prompts use a `Collapsible` button (chevron `aria-hidden`); a closed disclosure with an
+  invalid prompt is described by its "One of the custom prompts is invalid." note and the "Review
+  prompts" link opens and focuses the offending textarea. All controls are native and in focus order;
+  param labels use standard Latin names (Temperature, Top P, …).
+- The profile edit dialog uses Radix Dialog focus containment; focus returns to the Edit trigger (or
+  Add profile). Pending save/secret operations disable dismissal controls and prevent Esc. The edit
+  dialog is an accepted exception to "minimum of modals" (item 46).
 
 ## Limitations and pending gates
 
@@ -279,16 +373,20 @@ Profiles and keys apply to the next message or voice turn.", header "Add profile
 - No `Small model` selector yet: new conversations keep "New conversation" until the setting
   (item 62, accepted and planned) ships; manual conversation rename is implemented separately
   (item 56).
-- Planned but not implemented: the Advanced settings group (item 45), the two voice-disable toggles
-  (items 48, 54), the profile edit modal (item 46), default barge-in on (item 55), the `Small model`
-  selector (item 62) and the error wording policy (item 61).
+- Item 61 residual: per-message reply `Retry` remains item 43 work; all settings and profile surfaces
+  use the shared `ErrorNotice` policy, and field/client validation stays inline.
+- Planned but not implemented: the two voice-disable toggles (items 48, 54), default barge-in on and
+  its interruption default (item 55), and the `Small model` selector (item 62).
 
 ## Verification and pending gates
 
 - Rules rely on `frontend/src/features/settings/**` and `stores/settingsSave.ts`; `node:test` covers
   `stores/settingsSave.ts` (statuses `idle`/`pending`/`saving`/`write-failed`/`refresh-failed`/`saved`;
-  error dismissal keeps a failed write/reload non-Saved and retryable) and
-  `features/settings/settingsDraft.ts`; other helpers and component tests are pending (Vitest planned,
+  failure operation mapping; error dismissal keeps a failed write/reload non-Saved and retryable),
+  `features/settings/settingsDraft.ts`, `defaultModelGroup.ts` (grouped serialize, empty LLM profile,
+  context-window quarter rule), `settingsValidation.ts` (tab dots, closed-prompt invalid, Model cue)
+  and `profileDialog.ts` (create-to-edit transition, save stays open, stale save/snapshot guards);
+  other helpers and component tests are pending (Vitest planned,
   [testing.md](../standards/testing.md)).
 
 ## References
@@ -299,5 +397,6 @@ Profiles and keys apply to the next message or voice turn.", header "Add profile
   [ADR-0014 LLM context budget](../decisions/0014-llm-context-budget.md),
   [ADR-0015 audio devices and mic monitor](../decisions/0015-audio-devices-and-mic-monitor.md),
   [ADR-0018 TTS phrase length limit](../decisions/0018-tts-phrase-limit.md)
-- [ui-ux.md](ui-ux.md); [voice.md](voice.md); [chat.md](chat.md);
+- [ui-ux.md](ui-ux.md) ([errors and feedback](ui-ux.md#errors-and-feedback)); [voice.md](voice.md);
+  [chat.md](chat.md);
   [product-decisions.md](../product-decisions.md) — items 37, 45–48, 53–56, 58, 60–62

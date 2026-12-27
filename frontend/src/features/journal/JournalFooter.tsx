@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Button } from "../../components/ui/button";
+import { ErrorNotice } from "../../components/common/ErrorNotice";
 import type { JournalSource } from "../../lib/backend";
 import {
   formatPausedStatus,
@@ -21,7 +21,6 @@ interface JournalFooterProps {
   shownCount: number;
   totalCount: number;
   levelSaving: boolean;
-  levelError: string | null;
   savedFlash: boolean;
   onRetryLive: () => void;
   onBackToCurrent: () => void;
@@ -48,11 +47,28 @@ export function JournalFooter({
   shownCount,
   totalCount,
   levelSaving,
-  levelError,
   savedFlash,
   onRetryLive,
   onBackToCurrent,
 }: JournalFooterProps) {
+  if (!snapshotMode && liveError !== null) {
+    return (
+      <footer className="shrink-0 border-t bg-card/20 px-4 py-1.5 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-0.5">
+          <ErrorNotice
+            operation="journal.read"
+            diagnostic={liveError}
+            onRetry={onRetryLive}
+            className="min-w-0 flex-1 px-3 py-2 text-xs"
+          />
+          <span role="status" className="shrink-0 tabular-nums">
+            {formatRecordCounts(shownCount, totalCount)}
+          </span>
+        </div>
+      </footer>
+    );
+  }
+
   const statusSegments: ReactNode[] = [];
   let action: ReactNode | null = null;
 
@@ -68,14 +84,6 @@ export function JournalFooter({
       >
         Back to current log
       </button>
-    );
-  } else if (liveError !== null) {
-    statusSegments.push(<span key="live-error">Live updates stopped — {liveError}</span>);
-    statusSegments.push(<span key="counts">{formatRecordCounts(shownCount, totalCount)}</span>);
-    action = (
-      <Button type="button" variant="outline" size="xs" onClick={onRetryLive}>
-        Retry
-      </Button>
     );
   } else if (paused) {
     const pausedText = formatPausedStatus({
@@ -105,8 +113,6 @@ export function JournalFooter({
 
   if (levelSaving) {
     statusSegments.push(<span key="level-status">Saving…</span>);
-  } else if (levelError !== null) {
-    statusSegments.push(<span key="level-status">Could not change logging level</span>);
   } else if (savedFlash) {
     statusSegments.push(<span key="level-status">Saved</span>);
   }

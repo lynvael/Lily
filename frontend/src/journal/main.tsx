@@ -22,5 +22,7 @@ void initBackend()
   })
   .catch((error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
-    root.render(<JournalUnavailable error={message} />);
+    root.render(
+      <JournalUnavailable error={message} onRetry={() => window.location.reload()} />,
+    );
   });

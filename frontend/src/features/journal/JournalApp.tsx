@@ -88,12 +88,17 @@ export default function JournalApp() {
       );
   }, []);
 
+  const retryInit = useCallback((): void => {
+    setBootError(null);
+    refreshInfo();
+  }, [refreshInfo]);
+
   const handleRecordingLevelSaved = useCallback((level: RecordingLevel): void => {
     setInfo((previous) => (previous ? { ...previous, recordingLevel: level } : previous));
   }, []);
 
   if (bootError !== null) {
-    return <JournalUnavailable error={bootError} />;
+    return <JournalUnavailable error={bootError} onRetry={retryInit} />;
   }
 
   if (info === null) {

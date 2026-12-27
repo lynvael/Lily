@@ -1,4 +1,5 @@
 import { Copy, FolderOpen } from "lucide-react";
+import { ErrorNotice } from "../../components/common/ErrorNotice";
 import { Button } from "../../components/ui/button";
 import { Label } from "../../components/ui/label";
 import {
@@ -22,6 +23,7 @@ interface JournalHeaderProps {
   fileSizeBytes: number;
   visibleCount: number;
   copyNotice: { kind: "idle" | "copied" | "error"; text: string };
+  locationError: string | null;
   onSourceChange: (source: JournalSource) => void;
   onCopyVisible: () => void;
   onOpenLocation: () => void;
@@ -34,6 +36,7 @@ export function JournalHeader({
   fileSizeBytes,
   visibleCount,
   copyNotice,
+  locationError,
   onSourceChange,
   onCopyVisible,
   onOpenLocation,
@@ -113,6 +116,14 @@ export function JournalHeader({
           ) : null}
         </div>
       </div>
+      {locationError !== null ? (
+        <ErrorNotice
+          operation="journal.location"
+          diagnostic={locationError}
+          onRetry={onOpenLocation}
+          className="mt-2 px-3 py-2 text-xs"
+        />
+      ) : null}
     </header>
   );
 }

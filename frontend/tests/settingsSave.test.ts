@@ -8,6 +8,8 @@ import {
   mergeUpdates,
   planAfterFlush,
   runSettingsOperations,
+  saveFailureFallback,
+  saveFailureOperation,
   SETTINGS_FIELDS,
   type DraftEdit,
   type PendingUpdates,
@@ -420,4 +422,19 @@ test("isRetryAvailable is limited to failed writes and failed refreshes", () => 
   assert.equal(isRetryAvailable("pending"), false);
   assert.equal(isRetryAvailable("saving"), false);
   assert.equal(isRetryAvailable("saved"), false);
+});
+
+test("save failure operation distinguishes failed writes from failed refreshes", () => {
+  assert.equal(saveFailureOperation("write-failed"), "settings.save");
+  assert.equal(saveFailureOperation("refresh-failed"), "settings.refresh");
+  for (const status of ["idle", "pending", "saving", "saved"] as const) {
+    assert.equal(saveFailureOperation(status), null, status);
+  }
+});
+
+test("dismissed save failures keep a non-Saved fallback label", () => {
+  assert.equal(saveFailureFallback("settings.save"), "Not saved");
+  assert.equal(saveFailureFallback("settings.refresh"), "Could not reload settings");
+  assert.notEqual(saveFailureFallback("settings.save"), "Saved");
+  assert.notEqual(saveFailureFallback("settings.refresh"), "Saved");
 });

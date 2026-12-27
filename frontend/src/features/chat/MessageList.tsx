@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Button } from "../../components/ui/button";
+import { ErrorNotice } from "../../components/common/ErrorNotice";
 import { useChatStore } from "../../stores/chatStore";
 import { MessageBubble } from "./MessageBubble";
 
@@ -104,20 +104,13 @@ export function MessageList() {
       {loadingMessages ? (
         <p className="py-4 text-sm text-muted-foreground">Loading messages…</p>
       ) : !messagesLoaded ? (
-        <div className="flex flex-col items-start gap-2 py-4">
-          <p role="alert" className="text-sm break-words text-destructive">
-            {historyError ?? "Could not load this conversation."}
-          </p>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={historyFetching}
-            onClick={() => void retryLoadMessages()}
-          >
-            {historyFetching ? "Loading history…" : "Retry"}
-          </Button>
-        </div>
+        <ErrorNotice
+          operation="history.load"
+          diagnostic={historyError ?? undefined}
+          onRetry={() => void retryLoadMessages()}
+          retrying={historyFetching}
+          className="my-4 max-w-xl"
+        />
       ) : messages.length === 0 ? (
         <p className="py-4 text-sm text-muted-foreground">
           This conversation is empty — write the first message.

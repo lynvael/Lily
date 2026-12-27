@@ -1,5 +1,4 @@
-import { X } from "lucide-react";
-import { Button } from "../../components/ui/button";
+import { ErrorNotice } from "../../components/common/ErrorNotice";
 import type { InterruptionDecision, VoiceState } from "../../lib/backend";
 import { useVoiceStore } from "../../stores/voiceStore";
 import { cn } from "cn";
@@ -29,34 +28,27 @@ export function VoiceIndicator() {
   const state = useVoiceStore((storeState) => storeState.state);
   const micEnabled = useVoiceStore((storeState) => storeState.micEnabled);
   const error = useVoiceStore((storeState) => storeState.error);
+  const statusError = useVoiceStore((storeState) => storeState.statusError);
   const interruption = useVoiceStore((storeState) => storeState.interruption);
   const loading = useVoiceStore((storeState) => storeState.loading);
   const loadStatus = useVoiceStore((storeState) => storeState.loadStatus);
   const dismissError = useVoiceStore((storeState) => storeState.dismissError);
 
-  // A failed status request must stay visible even though voice is unavailable.
-  if (!available) {
-    if (!error) {
-      return null;
-    }
+  // A failed status request is the only voice error with a meaningful Retry.
+  if (statusError) {
     return (
-      <div
-        role="alert"
-        className="flex max-w-sm items-center gap-2 text-xs text-destructive"
-      >
-        <span className="truncate" title={error}>
-          {error}
-        </span>
-        <Button
-          variant="outline"
-          size="xs"
-          onClick={() => void loadStatus()}
-          disabled={loading}
-        >
-          Retry
-        </Button>
-      </div>
+      <ErrorNotice
+        operation="voice.status"
+        diagnostic={statusError}
+        onRetry={() => void loadStatus()}
+        retrying={loading}
+        className="max-w-sm"
+      />
     );
+  }
+
+  if (!available && !error) {
+    return null;
   }
 
   const active = state !== "idle" || micEnabled;
@@ -92,22 +84,12 @@ export function VoiceIndicator() {
       )}
 
       {error && (
-        <span
-          role="alert"
-          className="flex max-w-xs items-center gap-1.5 text-xs text-destructive"
-        >
-          <span className="truncate" title={error}>
-            {error}
-          </span>
-          <button
-            type="button"
-            aria-label="Dismiss voice error"
-            onClick={dismissError}
-            className="shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <X className="size-3" aria-hidden />
-          </button>
-        </span>
+        <ErrorNotice
+          operation="voice.runtime"
+          diagnostic={error}
+          onDismiss={dismissError}
+          className="max-w-sm"
+        />
       )}
     </div>
   );

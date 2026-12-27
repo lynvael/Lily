@@ -29,13 +29,20 @@ in [ui-ux.md](ui-ux.md). Module-level frontend detail:
    ` — rotates soon` at ≥ 95%), the log path (mono, middle-truncated to 72 chars, full path in `title`),
    the `Log file` select (`Current log (lily.log)` / `Previous log (lily.log.1)`, previous disabled when
    no backup exists), buttons `Copy` (visible raw records, disabled at 0, title `Copy N visible
-   records`) and `Open file location` (title "Open the log file location"), and the inline copy notice
-   element (`role="status"` / `role="alert"`; strings and clear timers in States).
+   records`) and `Open file location` (title "Open the log file location"), the inline copy notice
+   element (`role="status"` / `role="alert"`; strings and clear timers in States), and below the
+   header row a local `ErrorNotice` for a failed `Open file location` (`journal.location`,
+   explanation + optional `Details`, `Retry` calling the open-location call again for the current
+   source). Each open-location attempt increments an attempt counter and only its response applies
+   while it is the latest attempt; switching the log source clears the location error and
+   invalidates any in-flight attempt, so a stale source response cannot set or clear the error.
 2. **Controls**: **Recording level** (`Select` Debug/Info/Warn/Error with per-level help: "Records Debug
    and above — everything, including voice diagnostics — to lily.log and stderr.", "Records Info, Warn
    and Error to lily.log and stderr.", "Records Warn and Error only to lily.log and stderr.", "Records
    Error only to lily.log and stderr."; disabled and visually explained when `levelEditable` is false;
-   inline status text beside the select, error line + `Retry` element). **Show** (`Select`: `All levels
+   inline status text beside the select, and on failure an `ErrorNotice` `journal.level` with
+   explanation + optional `Details`, `Retry` retrying the attempted level, `Retrying…` while saving).
+   **Show** (`Select`: `All levels
    (Debug)`, `Info and above`, `Warn and above`, `Error only`; hint names the level, e.g. "Showing Info
    and above — lower-level records are hidden."). **Search** (`Input type="search"` placeholder "Search
    records…", `aria-label="Search log records"`, clear `X` `aria-label="Clear search"`;
@@ -52,9 +59,11 @@ in [ui-ux.md](ui-ux.md). Module-level frontend detail:
    `Close record` (`aria-label="Close record"`); body is a scrollable pre-wrapped monospace `<pre>`. A
    raw/unparsable line shows raw text; a record shows pretty JSON including `time`/`level`/`msg`/`source`.
 5. **Footer**: one `role="status" aria-live="polite"` region (no `aria-atomic`) holding `·`-separated
-   status segments and a trailing level-status segment (state strings in States); the action controls
-   `Back to current log` (snapshot mode) and `Retry` (live error) sit **outside** the status region after
-   a separator. Counts debounce 500 ms.
+   status segments and a trailing level-status segment (state strings in States); the `Back to current
+   log` action (snapshot mode) sits **outside** the status region after a separator. While live
+   updates are stopped by an error, the footer instead shows a local `ErrorNotice` (`journal.read`,
+   explanation + optional `Details`, `Retry` calling the live retry) beside a status count span; the
+   list stays usable and this notice is not inside the status region. Counts debounce 500 ms.
 
 ## Row anatomy and level chips
 
@@ -91,14 +100,14 @@ in [ui-ux.md](ui-ux.md). Module-level frontend detail:
 | State | UI |
 |---|---|
 | Journal loading (first `getJournalInfo`) | full-window `role="status"` spinner + `Loading journal…` |
-| Journal unavailable (backend init before mount, first info load failed, full-window fallback) | heading `Journal unavailable` + error + `Retry` (reload) + `The main Lily window is still usable.` |
+| Journal unavailable (backend init before mount, first info load failed, full-window fallback) | heading `Journal unavailable` + `ErrorNotice` (`journal.init`: explanation + optional `Details`, `Retry` re-running init/info refresh or reloading after a backend-init failure) + `The main Lily window is still usable.` |
 | Loading log (tail read) | list area `role="status"` spinner + `Loading log…` (backfill continues silently on top) |
 | No log file yet (missing current file on first tail or live poll) | `No log file yet — records appear here as Lily writes them.` + full path; polling flips to the list when the file appears |
 | Empty log file (0 bytes) | `The log file is empty — Lily writes records to this file as it runs.` |
 | Bytes but no complete line yet (e.g. a torn line) | `The log file has no complete lines yet — records appear here once a line finishes writing.` |
-| Read error (tail/backfill failure other than missing file) | `role="alert"` `Could not read the log file.` + error + `Retry` (retry load) |
+| Read error (tail/backfill failure other than missing file) | `ErrorNotice` (`journal.read`, `role="alert"`: explanation "Could not read the Journal log.", optional `Details`, `Retry` retrying the load; initial focus goes to that Retry when no row is selectable) |
 | No matches (filters exclude every loaded line) | `No records match the current filters.` + `Reset filters` (clears search, Show = All levels) |
-| Live stopped (poll error) | footer `Live updates stopped — {error}` + `N shown of M records` + `Retry` outside the status region; list stays usable; backoff in Polling |
+| Live stopped (poll error) | footer `ErrorNotice` (`journal.read`: explanation + optional `Details`, `Retry` calling the live retry) beside `N shown of M records`; notice outside the status region; list stays usable; backoff in Polling |
 | Paused | footer `Paused — N new records`, `Paused — new records exceed the buffer; resume to reload` on overflow (no count claim when the exact number is unknown), or `Paused — log rotated; resume to reload` after a paused rotation, plus counts; `Resume` reloads the tail on overflow/rotation, else appends buffered lines |
 | Snapshot (previous log) | footer `Snapshot · Previous log (lily.log.1) · N records` + `Back to current log` outside the status region; counts show previous-log totals; replaced backup → reload + status "Previous log was replaced by a newer rotation." |
 | Rotating | rotation divider inserted (`Log rotated at HH:MM:SS …` + `View previous log`); footer `Log file is rotating…` for 700 ms |
@@ -107,9 +116,10 @@ in [ui-ux.md](ui-ux.md). Module-level frontend detail:
 | Level saving / saved | select disabled; `Saving…` beside the select and in the footer; `Saved` flash (2 s) both places + "Applies to records written from now on." after a live save; `getJournalInfo` refreshed |
 | Env-locked level (`env`/`dotenv`) | select disabled; help `Controlled by the LILY_LOG_LEVEL environment variable.`; no save controls active |
 | Level not live (mock/legacy `appliedLive=false`; production always live) | note `Saved — applies from the next start (currently recording X).`; also shown initially when the info reports `restartRequired`/`!appliesLive` and editable, while production always applies live |
-| Level save error | select re-enabled on the current level; `role="alert"` `Could not change logging level: {error}` + `Retry` (retries the attempted level); footer `Could not change logging level`; running level unchanged when persist failed |
-| Level save refused because locked (race) | error alert with the backend message; select syncs to `getJournalInfo` on next focus |
-| Copy notice | header `role="status"` `Copied N records` / `Copied record` / `Copied raw line`; `role="alert"` destructive `Could not copy to clipboard.` / `Could not open the log file location: …`; notices clear after 2 s, errors after 5 s |
+| Level save error | select re-enabled on the current level; `ErrorNotice` (`journal.level`, `role="alert"`: explanation "Could not change the recording level.", optional `Details`, `Retry` retries the attempted level, `Retrying…` while saving); running level unchanged when persist failed; no duplicate footer level-error line |
+| Level save refused because locked (race) | `ErrorNotice` `journal.level` with the backend diagnostic; select syncs to `getJournalInfo` on next focus |
+| Location error | header `ErrorNotice` (`journal.location`, `role="alert"`: explanation + optional `Details`, `Retry` calling open-location again for the current source); separate from the copy notice; cleared on success or source change; an attempt counter + source change guard ignores stale responses so an old attempt never sets or clears the error after a source switch |
+| Copy notice | header `role="status"` `Copied N records` / `Copied record` / `Copied raw line`; `role="alert"` destructive `Could not copy to clipboard.`; notices clear after 2 s, errors after 5 s (copy failures stay short inline notices, not `ErrorNotice`) |
 | Legacy/raw line | neutral `—` chip, raw text in row and detail; hidden under `Show` filters other than `All levels (Debug)` |
 
 ## Keyboard
@@ -140,15 +150,19 @@ in [ui-ux.md](ui-ux.md). Module-level frontend detail:
   list navigation moves DOM focus to the newly selected rendered row (`preventScroll`, then minimal
   scroll). Known non-blocking nit: the rotation divider and its button remain inside the listbox DOM.
 - Status text stays outside action buttons: footer segments in one polite `role="status"` region (no
-  `aria-atomic`) with `Back to current log`/`Retry` outside after a separator; header copy notices are
+  `aria-atomic`) with `Back to current log` outside after a separator; the live-stopped footer
+  `ErrorNotice` sits beside a count status span, not inside the status region. Viewer errors use
+  `ErrorNotice` (`journal.init`/`journal.read`/`journal.level`/`journal.location`, `role="alert"`,
+  native `Details` for diagnostics, caller-owned `Retry`); header copy notices are
   `role="status"`/`role="alert"`; `Saving…`/`Saved` beside the level select are repeated in the footer
-  (minor duplicate-announcement nit); loading screens are statuses; read errors are `role="alert"`.
-  Search has a visible label + `aria-label`; the level select is described by its help and `aria-invalid`
-  on error; chip labels are text (`DEBUG`/`INFO`/`WARN`/`ERROR`/`—`), not color-only (error rows also
-  have a destructive left border).
+  (minor duplicate-announcement nit); loading screens are statuses. Search has a visible label +
+  `aria-label`; the level select is described by its help and `aria-invalid` on error; chip labels
+  are text (`DEBUG`/`INFO`/`WARN`/`ERROR`/`—`), not color-only (error rows also have a destructive
+  left border).
 - Initial focus: on first settled load focus goes to the selected/listbox row when selectable rows
-  exist, else `Retry` on a read error, else the Recording level trigger when editable; "Reset filters"
-  stays focusable in the no-matches state. Other focus moves are in Keyboard.
+  exist, else `Retry` on a read error (`retryLoadButtonRef`), else the Recording level trigger when
+  editable; "Reset filters" stays focusable in the no-matches state. Other focus moves are in
+  Keyboard.
 - Contrast (solid chips, opaque, independent of row background; OKLCH→sRGB→WCAG): `WARN` 6.32:1 light /
   9.56:1 dark, `ERROR` 5.11:1 / 5.21:1, `DEBUG` 4.84:1 / 5.55:1, `INFO` 12.81:1 / 12.66:1 — all ≥ 4.5:1
   on normal and selected rows. No animations beyond the existing spinner.
@@ -183,7 +197,9 @@ window is not resizable below the minimum.
 
 `mockBackend.ts` (browser development): `lily.journal.mockEnvLock=1` locks the level (`levelLockedReason:
 "env"`, `setRecordingLevel` throws); `lily.journal.mockNoFile=1` makes reads fail with a no-such-file
-error; `lily.journal.mockRestartRequired=1` returns `appliedLive: false`; `lily.journal.mockLevelError=1`
+error; `lily.journal.mockInitError=1` makes journal info fail; `lily.journal.mockReadError=1` makes
+tail/since reads fail (read error); `lily.journal.mockLocationError=1` makes open-location fail;
+`lily.journal.mockRestartRequired=1` returns `appliedLive: false`; `lily.journal.mockLevelError=1`
 makes `setRecordingLevel` throw a config-write error; `lily.journal.mockRotateEvery=<n>` rotates after n
 synthetic appends; `lily.journal.mockRotateOnce=1` forces one rotation on the next append;
 `lily.journal.mockOverflow=1` appends one oversized (>512 KiB) record once on the next append (checks
@@ -209,17 +225,19 @@ in-memory level (`info` initially), and appends a synthetic record about every 1
 - Recording-level status renders both beside the select and in the footer (two status nodes; a screen
   reader may announce it twice); the rotation divider lives inside the `role="listbox"` DOM
   (non-blocking conformance nit).
-- Record text stays technical and verbatim (never rewritten or translated). Planned (item 61, not
-  implemented): the Journal viewer's own errors (load, live stop, level save, copy) follow the
-  general error wording policy — localizable explanation + expandable `Details` + `Retry` where
-  applicable.
-- Frontend Journal modules have no unit tests yet (Vitest planned).
+- Record text stays technical and verbatim (never rewritten or translated). The Journal viewer's own
+  init, read (initial load and live stop), recording-level and open-location errors follow the shared
+  `ErrorNotice` policy (item 61: English explanation + action, native `Details` with the bounded
+  original diagnostic when present, `Retry` where it repeats the failed call). Copy failures stay
+  short inline header notices (`Could not copy to clipboard.`) without `Details`.
+- Frontend Journal modules have no unit tests yet (Vitest planned; `lib/uiFailure.ts` covers the
+  Journal operation copy).
 
 ## Verification and pending gates
 
-- Rules rely on `frontend/journal.html`, `frontend/src/journal/**` and `frontend/src/features/journal/**`;
-  behaviour was verified by implementation and manual checking; component tests are pending
-  ([testing.md](../standards/testing.md)).
+- Rules rely on `frontend/journal.html`, `frontend/src/journal/**`, `frontend/src/features/journal/**`
+  and `frontend/src/components/common/ErrorNotice.tsx`; behaviour was verified by implementation and
+  manual checking; component tests are pending ([testing.md](../standards/testing.md)).
 - Pending: none hardware-related for the Journal; the logging contract (redaction, rotation, read
   guarantees) is verified under [architecture/journal.md](../architecture/journal.md).
 

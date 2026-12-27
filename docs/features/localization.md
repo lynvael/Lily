@@ -16,10 +16,13 @@ for now: implementation and architecture are decided later.
   ([ui-ux.md](../design/ui-ux.md#ux-principles)).
 - No i18n library, message catalog or language setting exists; frontend stack and checks are in
   [frontend.md](../standards/frontend.md).
-- Provider and backend errors pass through as text from Go; the UI neither translates nor
-  classifies them ([ui-ux.md](../design/ui-ux.md#errors-and-feedback)). Planned (item 61, not
-  implemented): explanations become translatable strings while provider diagnostic text stays
-  verbatim and untranslated in `Details`.
+- The item 61 error wording policy is implemented with English explanation/action copy in the
+  closed `UiFailure` copy map (`frontend/src/lib/uiFailure.ts`) and `ErrorNotice`
+  ([ui-ux.md](../design/ui-ux.md#errors-and-feedback)). Explanations and actions are the strings
+  future i18n translates; provider diagnostic text stays verbatim and untranslated in native
+  `Details`. All error surfaces, including engine profiles load/save/delete and secret set/clear,
+  use this copy map; there is no message catalog or language switch yet. Client/field validation
+  strings stay inline; per-message reply `Retry` awaits item 43.
 - Documentation language stays English (repository rule).
 
 ## Target behavior (rough)

@@ -85,6 +85,9 @@ interface VoiceStoreState {
   conversationId: string | null;
   loading: boolean;
   busy: boolean;
+  /** Error of the last getVoiceStatus request (the only voice error with Retry). */
+  statusError: string | null;
+  /** Error reported by voice.state or a mic intent call. */
   error: string | null;
   lastTranscript: string | null;
   interruption: VoiceInterruptionEvent | null;
@@ -350,6 +353,7 @@ export const useVoiceStore = create<VoiceStoreState>()((set, get) => {
     conversationId: null,
     loading: false,
     busy: false,
+    statusError: null,
     error: null,
     lastTranscript: null,
     interruption: null,
@@ -372,6 +376,7 @@ export const useVoiceStore = create<VoiceStoreState>()((set, get) => {
           desiredConversationId: null,
           loading: false,
           statusLoaded: true,
+          statusError: null,
           error: null,
         });
       } catch (error) {
@@ -379,7 +384,8 @@ export const useVoiceStore = create<VoiceStoreState>()((set, get) => {
           loading: false,
           statusLoaded: true,
           available: false,
-          error: errorMessage(error),
+          statusError: errorMessage(error),
+          error: null,
         });
       }
     },

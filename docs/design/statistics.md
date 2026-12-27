@@ -167,9 +167,14 @@ messages without reply stats and without metered groups are omitted.
 - The accordion list sits in a bounded scrollable sub-panel (`max-h-80`, ~320 px, `overflow-y-auto
   overscroll-contain`, bordered; padding keeps focus rings visible); expanded accordions (incl. decision
   JSON) scroll inside it while card header, loading/error/empty states and Unattributed stay outside.
-- States: loading "Loading messages…" (`role="status"`, spinner), error text (`role="alert"`) + "Retry",
-  empty "No messages with statistics in this scope yet.". The block loads independently of the summary,
-  so a message-list failure never hides Overall/profile totals. Open state is component-local.
+- States: loading "Loading messages…" (`role="status"`, spinner), error `ErrorNotice`
+  (`statistics.messages`, `role="alert"`: explanation + action, optional `Details`, `Retry` calling
+  the Messages reload only), empty "No messages with statistics in this scope yet.". During a
+  retry the existing notice stays mounted (the previous diagnostic is retained while loading) and
+  its `Retry` button is disabled with `Retrying…`, a spinner and `aria-busy` until the reload
+  settles; success replaces it with data and failure shows the new diagnostic. The block loads
+  independently of the summary, so a message-list failure never hides Overall/profile totals. Open
+  state is component-local.
 
 ## Data lifecycle
 
@@ -178,12 +183,17 @@ messages without reply stats and without metered groups are omitted.
   guard) on open and when the active conversation changes, with a 500 ms debounced refresh while open on
   terminal `reply.*` events of the active conversation and on `voice.state` transitions to
   `listening`/`idle` (voice calls finished); stale responses are ignored.
-- Summary states: loading `Loading statistics…` (`role="status"`, spinner) → error text (`role="alert"`) +
-  outline "Retry" → no conversation `No conversation selected.` → empty `No usage recorded for this
-  dialogue yet.` (legacy conversations) → Overall/Profile views. No manual refresh beyond Retry.
-- Planned (item 61, not implemented): statistics errors (summary and Messages block) follow the
-  general error wording policy — localizable explanation + expandable `Details` (plain-text
-  diagnostic) + `Retry` repeating the failed load; data, charts and honesty rules are unchanged.
+- Summary states: loading `Loading statistics…` (`role="status"`, spinner) → error `ErrorNotice`
+  (`statistics.summary`, `role="alert"`: explanation + action, optional `Details`, `Retry` reloading
+  the summary only) → no conversation `No conversation selected.` → empty `No usage recorded for
+  this dialogue yet.` (legacy conversations) → Overall/Profile views. During a summary retry the
+  existing notice stays mounted and its `Retry` button is disabled with `Retrying…` and `aria-busy`
+  until the reload settles; success shows the view and failure shows the new diagnostic. No manual
+  refresh beyond `Retry`.
+- Item 61 sharing: summary and Messages block use the same `UiFailure`/`ErrorNotice` wording policy
+  as other screens, with separate operations (`statistics.summary`, `statistics.messages`) and
+  separate local `Retry` actions over the two independent resources; one block's failure or retry
+  never retries or hides the other. Data, charts and honesty rules are unchanged.
 - **Chart honesty**: charts are display-only over backend-reported values; tiles/cards without data are
   omitted; unknown values are hidden/"—"/muted "not reported" stub (never 0); unpriced calls are
   excluded from cost and noted; every cost is labelled an estimate; tokens, audio and characters are
@@ -204,7 +214,8 @@ messages without reply stats and without metered groups are omitted.
   trigger, header toggle and accordions; profile rows expose `aria-pressed`; the message body region is
   labelled "Message <id> statistics".
 - Section headings are real (`h2`, `h3`; Messages block `h4`, groups `h5`, detail `h6`); loading is
-  `role="status"`, errors `role="alert"`; numbers are not `aria-live`.
+  `role="status"`, errors are `ErrorNotice` `role="alert"` with native `Details` for diagnostics;
+  numbers are not `aria-live`.
 - Chart SVG labels, ring-center hiding and sparkline label: see
   [Charts and palette](#charts-and-palette).
 - Resize handle is a focusable `role="separator"`; overlay mode keeps the chat body `inert` and the
@@ -219,7 +230,10 @@ history with persisted reasoning and tool-call artifacts (completed, failed, tru
 per-conversation derived usage records (LLM + tool + STT + TTS + decision, including an unpriced case)
 returned by `getDialogueUsage`, and per-message statistics (`getDialogueMessages`: seeded per-message
 groups, live voice attribution of STT/TTS/decision records to messages, a decision call with answer
-snapshot + raw response JSON, an unattributed record); cost/aggregation mirrors Go. Without generated
+snapshot + raw response JSON, an unattributed record); cost/aggregation mirrors Go. Failure flags:
+`lily.stats.mockSummaryError=1` makes `getDialogueUsage` reject and
+`lily.stats.mockMessagesError=1` makes `getDialogueMessages` reject (full mock flag list:
+[frontend.md](../standards/frontend.md#backend-selection-and-mock-parity)). Without generated
 `usageservice` bindings, `getDialogueUsage` throws the actionable `wails3 generate bindings` error shown
 in the panel's error state.
 
@@ -232,8 +246,8 @@ in the panel's error state.
 - Panel width and selection are session-only; the panel is chat-screen-only and has no full responsive
   redesign beyond the layout modes (see Panel model). With the panel closed only the composer context
   indicator and per-message hover meta show statistics.
-- Statistics formatting/chart helpers have no unit tests yet (Vitest planned; `statsResource.ts` and
-  `stores/replyEvent.ts` are covered by `node:test`).
+- Statistics formatting/chart helpers have no unit tests yet (Vitest planned; `statsResource.ts`,
+  `stores/replyEvent.ts` and `lib/uiFailure.ts` are covered by `node:test`).
 - Per-message statistics ([ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md))
   cover metered kinds only (LLM reply stats, STT, TTS, decision; tool records stay in Overall); decision
   response JSON is stored locally, bounded to the provider cap (64 KiB); calls without a known message id

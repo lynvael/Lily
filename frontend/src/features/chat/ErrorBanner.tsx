@@ -1,28 +1,39 @@
-import { X } from "lucide-react";
+import { ErrorNotice } from "../../components/common/ErrorNotice";
 import { useChatStore } from "../../stores/chatStore";
 
 export function ErrorBanner() {
   const error = useChatStore((state) => state.error);
   const dismissError = useChatStore((state) => state.dismissError);
+  const loadingList = useChatStore((state) => state.loadingList);
+  const historyFetching = useChatStore((state) => state.historyFetching);
+  const loadConversations = useChatStore((state) => state.loadConversations);
+  const retryLoadMessages = useChatStore((state) => state.retryLoadMessages);
 
   if (!error) {
     return null;
   }
 
+  let retry: { onRetry: () => void; retrying: boolean } | undefined;
+  if (error.operation === "conversation.list") {
+    retry = {
+      onRetry: () => void loadConversations(),
+      retrying: loadingList,
+    };
+  } else if (error.operation === "history.load") {
+    retry = {
+      onRetry: () => void retryLoadMessages(),
+      retrying: historyFetching,
+    };
+  }
+
   return (
-    <div
-      role="alert"
-      className="mx-6 mt-3 flex items-start justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/10 px-4 py-2.5 text-sm text-foreground"
-    >
-      <span className="min-w-0 break-words">{error}</span>
-      <button
-        type="button"
-        aria-label="Close error"
-        onClick={dismissError}
-        className="shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <X className="size-4" aria-hidden />
-      </button>
-    </div>
+    <ErrorNotice
+      operation={error.operation}
+      diagnostic={error.diagnostic}
+      onRetry={retry?.onRetry}
+      retrying={retry?.retrying}
+      onDismiss={dismissError}
+      className="mx-6 mt-3"
+    />
   );
 }

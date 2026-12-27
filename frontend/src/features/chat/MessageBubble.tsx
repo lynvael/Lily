@@ -1,6 +1,8 @@
 import { memo, useMemo } from "react";
 import type { Message } from "../../lib/backend";
 import { cn } from "cn";
+import { ErrorNotice } from "../../components/common/ErrorNotice";
+import { useChatStore } from "../../stores/chatStore";
 import { useProfilesStore } from "../../stores/profilesStore";
 import { CopyMessageButton } from "./CopyMessageButton";
 import { MarkdownMessage } from "./MarkdownMessage";
@@ -40,6 +42,9 @@ export const MessageBubble = memo(function MessageBubble({
   const streaming = message.status === "streaming";
   const profilesSnapshot = useProfilesStore((state) => state.snapshot);
   const soundTags = useMemo(() => collectSoundTags(profilesSnapshot), [profilesSnapshot]);
+  const replyFailureDiagnostic = useChatStore(
+    (state) => state.replyFailures[message.id]?.diagnostic,
+  );
 
   // Sound tags stay in stored content and history; they are hidden only here.
   const displayContent = useMemo(() => {
@@ -112,9 +117,12 @@ export const MessageBubble = memo(function MessageBubble({
       </div>
 
       {message.status === "failed" && (
-        <span className="px-1 text-xs text-destructive">
-          Generation failed — please try again.
-        </span>
+        <ErrorNotice
+          operation="reply.generate"
+          diagnostic={replyFailureDiagnostic}
+          role="none"
+          className="max-w-[85%]"
+        />
       )}
       {message.status === "cancelled" && (
         <span className="px-1 text-xs text-muted-foreground">Generation stopped.</span>

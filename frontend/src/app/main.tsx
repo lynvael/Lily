@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import { ErrorNotice } from "../components/common/ErrorNotice";
 import { initBackend } from "../lib/backend";
 import "../styles/globals.css";
 
@@ -23,9 +24,9 @@ void initBackend()
     const message = error instanceof Error ? error.message : String(error);
     root.render(
       <main className="flex min-h-screen items-center justify-center p-6">
-        <div className="max-w-md space-y-2 text-center">
-          <h1 className="text-lg font-semibold">Lily cannot start</h1>
-          <p className="text-sm text-muted-foreground">{message}</p>
+        <div className="w-full max-w-md space-y-3">
+          <h1 className="text-center text-lg font-semibold">Lily cannot start</h1>
+          <ErrorNotice operation="startup" diagnostic={message} className="text-left" />
         </div>
       </main>,
     );

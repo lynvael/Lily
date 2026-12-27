@@ -31,16 +31,20 @@ the voice controls) and the separate Journal window.
 ## Module boundaries (FSD-lite)
 
 `frontend/src/`: `app/` (entry, screen composition/routing), `journal/` (second entry:
-`initBackend` → `JournalApp` or `JournalUnavailable`), `components/` (`ui/` shadcn primitives
-only, `common/` shared presentational), `features/` (`chat`, `journal`, `voice`, `settings`;
-`integrations` planned), `stores/` (Zustand slices + pure state modules), `lib/` (`backend.ts`
-DTO mirrors and `initBackend`/`getBackend`, `wailsBackend.ts`, `mockBackend.ts`, `defaults.ts`
-Go-mirror defaults and limits, `conversationTitle.ts` title trim/1..200-rune validation shared
-with the mock, `openExternal.ts`, `utils.ts`), `styles/` (Tailwind entry, theme
-tokens, font, motion, highlight.js tokens), `tests/` (`node:test` for pure modules); shared
-`hooks/` are planned. `features/chat/clipboard.ts` + `useCopyFeedback.ts` are the shared
-clipboard feedback helper (`navigator.clipboard` with Wails `Clipboard.SetText` fallback) used by
-both code blocks and per-message Copy.
+`initBackend` → `JournalApp` or `JournalUnavailable`), `components/` (`ui/` shadcn/Radix
+primitives only, `common/` shared presentational: `ErrorNotice`, `GeneratingMarker`, `ThemeToggle`),
+`features/` (`chat`, `journal`, `voice`, `settings`; `integrations` planned), `stores/` (Zustand
+slices + pure state modules), `lib/` (`backend.ts` DTO mirrors and `initBackend`/`getBackend`,
+`wailsBackend.ts`, `mockBackend.ts`, `defaults.ts` Go-mirror defaults and limits,
+`uiFailure.ts` closed failure-operation copy map and bounded diagnostic extraction,
+`conversationTitle.ts` title trim/1..200-rune validation shared with the mock, `openExternal.ts`,
+`utils.ts`), `styles/` (Tailwind entry, theme tokens, font, motion, highlight.js tokens),
+`tests/` (`node:test` for pure modules); shared `hooks/` are planned.
+`features/chat/clipboard.ts` + `useCopyFeedback.ts` are the shared clipboard feedback helper
+(`navigator.clipboard` with Wails `Clipboard.SetText` fallback) used by both code blocks and
+per-message Copy. `components/common/ErrorNotice.tsx` is the shared error presentation used by
+every screen; `stores/bannerError.ts` and `stores/replyFailures.ts` hold pure banner-ownership and
+session reply-diagnostic helpers.
 
 - Import direction: `app` → `features` → `components` → `components/ui`; `stores` and `lib` do
   not depend on `features` or `components`.
@@ -116,7 +120,16 @@ both code blocks and per-message Copy.
     scheduled callbacks, cancellation and voice target); `/slow` stays navigation-free
     ([ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md));
   - `renameConversation` shares `validateConversationTitle` (trimmed 1..200 runes), rejects an
-    unknown conversation and updates `updatedAt`, matching `ChatService.RenameConversation`.
+    unknown conversation and updates `updatedAt`, matching `ChatService.RenameConversation`;
+  - failure flags (localStorage): chat `lily.chat.mockSendError=1` (send reject),
+    `lily.chat.mockListError=1` (list reject), `lily.chat.mockHistoryError=1` (history reject),
+    `lily.chat.mockFailPartial=1` (`/fail` partial stream); voice `lily.voice.mockStatusError=1`,
+    `lily.voice.mockStateError=1`, `lily.voice.mockDevicesError=1`, `lily.voice.mockMonitorError=1`,
+    `lily.voice.mockVolumeError=1`; settings `lily.settings.mockLoadError=1`,
+    `lily.settings.mockRefreshError=1`, `lily.settings.mockSaveError=1`; statistics
+    `lily.stats.mockSummaryError=1`, `lily.stats.mockMessagesError=1`; Journal flags in
+    [journal.md](../design/journal.md#browser-mock-flags); startup
+    `lily.startup.mockInitError=1` (value `long` for an oversized diagnostic) in `lib/backend.ts`.
 
 ## Contract with Go
 
@@ -183,8 +196,12 @@ fields are camelCase from the JSON tags of `internal/ui/dto.go`.
   schemas come from `ProfilesService.GetProfiles()` (no profile lists in the settings DTO).
   `UpdateDefaultModel` returns `void` (the partial merge lives in
   `settings/app.UpdateDefaultModelPatch`), so the UI re-reads `GetSettings()` after saving.
-  Custom arbiter prompts are trimmed, ≤8000 runes, empty = built-in. Validation, defaults and
-  update semantics: [settings-contracts.md](../architecture/settings-contracts.md); retry and
+  Model and Advanced edits build one default-model group (`llmProfileId`, `systemPrompt`, `params`)
+  with nullable per-field params and send one grouped `UpdateDefaultModel` call; the client validates
+  generation params and custom prompts (Advanced) and `ttsVoice` (Voice), surfaces the Max tokens
+  quarter-window cue on Model linked to Advanced, and accepts an empty LLM profile on a fresh
+  install. Custom arbiter prompts are trimmed, ≤8000 runes, empty = built-in. Validation, defaults
+  and update semantics: [settings-contracts.md](../architecture/settings-contracts.md); retry and
   concurrent edits: [frontend-state.md](frontend-state.md#settings-draft-and-autosave).
 - Profiles: `normalizeCapabilities` fills missing/legacy capabilities so older bindings still
   load; secret values are write-only and never returned; `CreateProfile`/`UpdateProfile` take
@@ -261,8 +278,22 @@ the binding/DTO contract by [architecture/journal.md](../architecture/journal.md
   outline; highlighting uses only the fence language. TTS sound tags are hidden in the chat
   display only; stored text, history, `reply.*` payloads and TTS input remain verbatim
   ([chat.md](../design/chat.md#sound-tags)).
-- Errors of bound methods and `failed` events are shown to the user (inline/banner) without
-  unhandled promise rejections; cancellation is an explicit action, not a timeout.
+- Errors of bound methods and `failed` events are shown to the user without unhandled promise
+  rejections through the shared policy (`lib/uiFailure.ts`, `components/common/ErrorNotice.tsx`):
+  a closed `FailureOperation` set maps to English explanation + action copy, never guessing a cause
+  from provider text; optional diagnostics keep only the original message string (no objects,
+  stacks or metadata), capped at 2048 code points; `ErrorNotice` shows explanation/action plus a
+  native `Details` `<pre>` only when such a diagnostic exists, with caller-owned `Retry`/`Dismiss`
+  and `role="none"` inside ancestor live regions to avoid duplicate announcements. Retry repeats
+  only the failed read/retryable operation; mutations, sends, cancel, voice runtime errors and
+  startup have no Retry. Profile surfaces: `profiles.load` has reload-only Retry (including the
+  local reload-after-save error, which never resubmits the save); `profiles.save` and
+  `profiles.delete` have no Retry button because Save/Create or Delete remains; secret set/clear
+  Retry only while the input/key still allows a meaningful repeat; client/field validation stays
+  inline. Statistics retries keep their `ErrorNotice` mounted with `Retrying…`/`aria-busy`; Journal
+  open-location ignores stale responses after a source change or newer attempt. Failed reply
+  notices store session-only diagnostics keyed by message id and have no fake Retry until item 43.
+  Journal log records stay verbatim. Cancellation is an explicit action, not a timeout.
 - No i18n yet: UI copy is English; Russian localization is accepted and planned (item 47,
   [localization](../features/localization.md)). Accessibility baseline
   and per-screen rules: [ui-ux.md](../design/ui-ux.md) and the design documents.
@@ -271,9 +302,11 @@ the binding/DTO contract by [architecture/journal.md](../architecture/journal.md
 
 Mandatory gates: `tsc --noEmit`, `npm run lint` (`eslint .`, flat config) and `vite build`.
 Frontend tests use the built-in Node runner (`npm test` → `node --test tests/`) over pure modules
-only: `settingsSave`, `settingsDraft`, `statsResource`, `replyEvent`, `chatVoiceCoordinator`,
-`chatMove`, `chatDrafts`, `backgroundGeneration`, `conversationRename`, `journalFormat`
-(`frontend/tests/`; `conversationRename` also covers `lib/conversationTitle.ts`). No DOM/React
+only: `settingsSave`, `settingsDraft`, `defaultModelGroup`, `settingsValidation`, `profileDialog`,
+`statsResource`, `replyEvent`, `chatVoiceCoordinator`, `chatMove`, `chatDrafts`,
+`backgroundGeneration`, `conversationRename`, `bannerError`, `replyFailures`, `uiFailure`,
+`journalFormat` (`frontend/tests/`; `conversationRename` also covers
+`lib/conversationTitle.ts`). No DOM/React
 environment and no Vitest in `package.json`/lock yet; Vitest and component tests are **planned**
 (policy: [testing.md](testing.md)). Pure modules ready for
 future tests: `statsFormat.ts`, `statsSeries.ts`, `statsTheme.ts`, the Journal pure modules,

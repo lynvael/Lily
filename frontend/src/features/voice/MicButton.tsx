@@ -14,7 +14,7 @@ export function MicButton() {
   const micDesired = useVoiceStore((state) => state.micDesired);
   const busy = useVoiceStore((state) => state.busy);
   const loading = useVoiceStore((state) => state.loading);
-  const error = useVoiceStore((state) => state.error);
+  const statusError = useVoiceStore((state) => state.statusError);
   const enableMic = useVoiceStore((state) => state.enableMic);
   const disableMic = useVoiceStore((state) => state.disableMic);
   const activeConversationId = useChatStore((state) => state.activeConversationId);
@@ -30,8 +30,8 @@ export function MicButton() {
 
   const label = micOn ? "Turn microphone off" : "Turn microphone on";
   const title = !available
-    ? error
-      ? `Voice is unavailable: ${error}`
+    ? statusError
+      ? "Voice is unavailable"
       : "Voice is unavailable in this build"
     : !activeConversationId && !micOn
       ? "Select or create a conversation first"

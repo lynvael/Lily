@@ -18,7 +18,9 @@ shared UX in [ui-ux.md](ui-ux.md).
   opening; a pending disable keeps it disabled (`busy`) until ack or error.
 - Disabled when the mic is off and no conversation is active, with title "Select or create a
   conversation first". While voice is unavailable the button is disabled with title "Voice is
-  unavailable in this build".
+  unavailable in this build"; when the status request failed it shows "Voice is unavailable"
+  instead. The button never puts the raw backend error text in its title; errors appear in
+  `VoiceIndicator`.
 - VAD segmentation happens in Go. The UI stays on the chat screen: voice turns are ordinary messages in
   that conversation, `reply.*` events stream the answer, and `voice.transcript {conversationId, text}`
   reports the recognized text (shown as an optimistic user message, reconciled on the terminal event —
@@ -53,21 +55,27 @@ shared UX in [ui-ux.md](ui-ux.md).
 - Labels: "Listening…", "Capturing speech…", "Transcribing…", "Deciding how to respond…", "Thinking…",
   "Speaking…"; "Mic on"/"Mic off" are shown independently of the turn state.
 - It renders nothing while idle with the mic off and no error/interruption; `role="status"
-  aria-live="polite"`. Errors appear as a dismissible error line in the indicator, `role="alert"`.
-- Voice errors are stored in `voiceStore.error`; a failed status request instead shows an alert with
-  "Retry".
+  aria-live="polite"`.
+- Runtime vs status errors are separate: a failed `GetVoiceStatus` stores `statusError` and the
+  indicator renders `ErrorNotice` (`voice.status`, explanation + action, optional `Details`,
+  `Retry` calling `loadStatus`, `Retrying…` while loading) — the only voice error with `Retry`.
+  Voice errors reported by `voice.state` or a mic-intent call live in `voiceStore.error` and render
+  `ErrorNotice` (`voice.runtime`, explanation + optional `Details`, dismiss `X` only, no `Retry`).
+  Both default to `role="alert"`.
 - Planned (item 58, not implemented): this indicator moves out of the chat header into the composer
   voice panel ([Planned voice panel placement](#planned-voice-panel-placement)); the chat header
   then carries no voice elements.
 
 ## Barge-in and interruption
 
-- **Switch**: Settings → Voice "Voice barge-in (hands-free)" (`bargeIn`, default off until the manual
-  hardware smoke gate passes) — [settings.md](settings.md). Off is the half-duplex fallback: speech
-  during Lily's reply is ignored. Planned (item 55, not implemented): the default is barge-in on
-  (interrupting Lily counts as a new message); `bargeIn` stays default `false` until the
-  echo-cancellation fix (in progress) and the P6 hardware verification pass (see Limitations and
-  pending gates).
+- **Switch**: Settings → Advanced → Interruptions "Voice barge-in (hands-free)" (`bargeIn`, default off
+  until the manual hardware smoke gate passes) — [settings.md](settings.md#advanced-tab). Off is the
+  half-duplex fallback: speech during Lily's reply is ignored. No new interruption preference exists;
+  the Decision model and decision/retort prompts sit beside the switch, and with barge-in on and no
+  Decision model selected Lily stops speaking and treats what you say as a new message. Planned
+  (item 55, not implemented): the default is barge-in on (interrupting Lily counts as a new message);
+  `bargeIn` stays default `false` until the echo-cancellation fix (in progress) and the P6 hardware
+  verification pass (see Limitations and pending gates).
 - **When on**: you can speak while Lily is speaking, with speakers or headphones; Lily's own voice is
   removed from the microphone. Echo cancellation is always on with the microphone (no off switch); its
   mechanics, tuning and echo-processing limits belong to
@@ -99,9 +107,13 @@ shared UX in [ui-ux.md](ui-ux.md).
   open. The monitor taps the active capture stream when the mic is on and otherwise opens its own
   capture stream on the selected input for the duration of the tab, so an OS microphone-in-use indicator
   may appear; the meter is best-effort and not replayed after reconnect.
-- Monitor start and `voice.micLevel {level, error?}` errors surface in the Audio card (`voiceStore.
-  monitorError`) as an alert with "Retry". A capture `Read` error on the live mic turns the mic off and
-  reports `microphone is unavailable: <cause>` in `voice.state` (dismissible in the indicator).
+- Audio errors stay local to the Audio card: device-list failure `ErrorNotice` (`audio.devices`,
+  `Retry` reloads devices only), monitor start / `voice.micLevel {level, error?}` failure
+  `ErrorNotice` (`audio.monitor`, `Retry` only while audio is usable), live volume `SetVoiceVolume`
+  failure `ErrorNotice` (`audio.volume`, `Retry` repeats the live call with the current value; stale
+  attempts ignored). A capture `Read` error on the live mic turns the mic off and reports
+  `microphone is unavailable: <cause>` in `voice.state` (`voice.runtime`, dismissible in the
+  indicator, no `Retry`).
 - Playback requests 48 kHz stereo as the desired format; the adapter reports the negotiated
   `PlaybackStream.Info()` and the pipeline converts clips to it, so the device format is not assumed.
 
@@ -117,15 +129,19 @@ shared UX in [ui-ux.md](ui-ux.md).
 
 - Missing active STT/TTS profile, TTS/synthesis failure (`SpeakingFailed` from `speaking`),
   transcription failure or a failed `SetMicIntent` call are reported by Go in `voice.state`; the UI
-  shows the message (dismissible indicator line, or the mic button title for availability) and the
-  session returns to `listening` (or `idle` if mic off). Provider and empty-LLM-reply failures are
-  reported once through `reply.failed` in chat, while the voice state transition is emitted without
-  a duplicate `voice.state` error. A playback failure that aborts a reply before its stream terminal
-  emits `reply.cancelled` so chat reconciles, and the playback error itself stays in `voice.state`.
-- Planned (item 61, not implemented): voice errors follow the general error wording policy —
-  localizable explanation visible immediately + expandable `Details` (original bounded,
-  secret-redacted diagnostic text, plain text only) + `Retry` where applicable (failed status fetch
-  or capture/monitor start); no `Retry` when the fix is an action. `Stop` is a status, not an error.
+  shows an `ErrorNotice` (`voice.runtime`: explanation + action, `Details` with the bounded original
+  diagnostic when present, dismiss `X`, no `Retry`) and the session returns to `listening` (or
+  `idle` if mic off). The mic button title carries only the availability reason (see Microphone
+  control). A failed `GetVoiceStatus` is separate (`voice.status`) and has `Retry`. Audio device,
+  monitor and live-volume errors stay local to the Audio card with their own `Retry` rules.
+- Provider and empty-LLM-reply failures are reported once through `reply.failed` in chat (the
+  failed reply notice in [chat.md](chat.md#message-thread)), while the voice state transition is
+  emitted without a duplicate `voice.state` error. A playback failure that aborts a reply before its
+  stream terminal emits `reply.cancelled` so chat reconciles, and the playback error itself stays in
+  `voice.state`.
+- Item 61 wording policy applies: English explanation/action copy from the closed `UiFailure`
+  operations, `Details` only for a real bounded original message string (plain text, untranslated),
+  no guessed cause, no `Retry` when the fix is an action. `Stop` is a status, not an error.
 - Mic off never cancels the current reply. The stream is never blocked by voice: deltas render
   incrementally, status is a separate indicator, the chat stays scrollable.
 - **Voice unavailable** (`!cgo` stub — builds are CGO-only): `GetVoiceStatus().available=false`,
@@ -144,8 +160,8 @@ shared UX in [ui-ux.md](ui-ux.md).
 | thinking / speaking (mic off) | indicator keeps showing the reply; mic off never cancels it; playback continues |
 | speaking with barge-in (`bargeIn=true`) | capture stays active; "Deciding how to respond…" while `arbitrating`; inline "Barge-in: Lily stopped/continued/retorted" |
 | mic intent pending | button shows effective on (`micDesired || micEnabled`); Off stays reachable while capture opens; a pending disable stays disabled; `false` ack/error reconciles desired to actual |
-| voice unavailable | mic button disabled, title "Voice is unavailable in this build"; status failure → alert + "Retry" |
-| voice error | dismissible error line in the indicator, `role="alert"`; state returns from Go; capture-error `voice.state` with `micEnabled=false` clears desired on |
+| voice unavailable | mic button disabled, title "Voice is unavailable in this build" (or "Voice is unavailable" after a failed status request); status failure → `ErrorNotice` alert + "Retry" |
+| voice error | dismissible `ErrorNotice` (`voice.runtime`) in the indicator, `role="alert"`, no "Retry"; state returns from Go; capture-error `voice.state` with `micEnabled=false` clears desired on |
 
 ## Planned voice panel placement
 
@@ -193,20 +209,21 @@ still renders `VoiceIndicator` and `MicButton` in the chat header and composer.
 
 - **Voice panel, voice-disable toggles, `Stop playback` and the input-level mini-meter** (items
   48–50, 54): see [Planned voice panel placement](#planned-voice-panel-placement).
-- **Default interruption behavior** (items 45, 55): interrupting Lily counts as a new message; the
-  arbiter and interruption-behavior settings move into the Advanced settings group
-  ([settings.md](settings.md#layout-and-tabs)).
+- **Default barge-in on** (item 55; item 45's default interruption behavior): interrupting Lily
+  counts as a new message. `bargeIn` stays default `false` until the echo-cancellation fix and P6
+  hardware verification. The arbiter and interruption controls already live in the Advanced settings
+  group (item 45, [settings.md](settings.md#advanced-tab)); no new interruption preference exists.
 
 ## Limitations and pending gates
 
 - **Hardware gate**: `bargeIn` stays default off until the manual hardware smoke gate passes; turn it
   off for half-duplex if Lily still interrupts herself on some hardware. A headset's hardware mute
   switch is invisible to the backend — while muted there is no echo and no near-end speech.
-  **Default barge-in on (item 55)**: the owner decision is default barge-in on (interrupting Lily
-  counts as a new message); `bargeIn` default stays `false` until the echo-cancellation fix (in
-  progress) and the manual P6 hardware verification pass. This is an implementation dependency, not
-  an open owner question; on the owner's hardware Lily's own phrase leaked at 100% volume and
-  caused a yield.
+  **Default barge-in on (item 55, carrying item 45's default interruption behavior)**: the owner
+  decision is default barge-in on (interrupting Lily counts as a new message); `bargeIn` default
+  stays `false` until the echo-cancellation fix (in progress) and the manual P6 hardware
+  verification pass. This is an implementation dependency, not an open owner question; on the
+  owner's hardware Lily's own phrase leaked at 100% volume and caused a yield.
 - **Echo-dominance gate**: [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md) is
   Shadow-only developer instrumentation (off by default, no muting, no user-visible control); hardware
   measurement P3/P6 is pending and only owner evidence changes the gate.
@@ -219,8 +236,9 @@ still renders `VoiceIndicator` and `MicButton` in the chat header and composer.
 ## Verification and pending gates
 
 - Rules rely on `frontend/src/features/voice/**`, `stores/voiceStore.ts` and
-  `stores/chatVoiceCoordinator.ts` (the last covered by `node:test`); component and voice UI tests are
-  pending ([testing.md](../standards/testing.md)).
+  `stores/chatVoiceCoordinator.ts` (the last covered by `node:test`; `lib/uiFailure.ts` covers the
+  `voice.status`/`voice.runtime`/`audio.*` copy and diagnostic rules); component and voice UI tests
+  are pending ([testing.md](../standards/testing.md)).
 - Voice timing, hardware and measurement verification follow [testing-voice.md](../standards/testing-voice.md);
   the manual hardware smoke gate above is the remaining UX-relevant gate.
 
@@ -236,5 +254,6 @@ still renders `VoiceIndicator` and `MicButton` in the chat header and composer.
   [barge-in.md](../architecture/barge-in.md);
   [echo-cancellation.md](../architecture/echo-cancellation.md) —
   [Known limitations](../architecture/echo-cancellation.md#known-limitations)
-- [settings.md](settings.md); [chat.md](chat.md); [ui-ux.md](ui-ux.md);
-  [product-decisions.md](../product-decisions.md) — items 45, 48–50, 54–55, 58, 61
+- [settings.md](settings.md) ([Advanced tab](settings.md#advanced-tab)); [chat.md](chat.md);
+  [ui-ux.md](ui-ux.md); [frontend-state.md](../standards/frontend-state.md#errors-and-diagnostics)
+- [product-decisions.md](../product-decisions.md) — items 45, 48–50, 54–55, 58, 61
