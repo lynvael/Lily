@@ -1,30 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy, X } from "lucide-react";
-import { Clipboard } from "@wailsio/runtime";
 import { cn } from "cn";
 import { Button } from "../../components/ui/button";
 import { languageFromClassName } from "./markdownStream";
-
-const COPY_FEEDBACK_MS = 1600;
-
-type CopyState = "idle" | "copied" | "failed";
-
-async function writeClipboard(text: string): Promise<boolean> {
-  if (typeof navigator !== "undefined" && navigator.clipboard) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      // Fall back to the Wails clipboard (webview permission differences).
-    }
-  }
-  try {
-    await Clipboard.SetText(text);
-    return true;
-  } catch {
-    return false;
-  }
-}
+import { useCopyFeedback } from "./useCopyFeedback";
 
 export function CodeBlock({
   code,
@@ -36,13 +15,10 @@ export function CodeBlock({
   children: ReactNode;
 }) {
   const language = languageFromClassName(className) ?? "text";
-  const [copyState, setCopyState] = useState<CopyState>("idle");
+  const { copyState, copy: copyText } = useCopyFeedback();
   const [scrollable, setScrollable] = useState(false);
   const preRef = useRef<HTMLPreElement>(null);
   const codeRef = useRef<HTMLElement>(null);
-  const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const copyAttemptRef = useRef(0);
-  const mountedRef = useRef(true);
 
   useEffect(() => {
     const pre = preRef.current;
@@ -59,36 +35,8 @@ export function CodeBlock({
     return () => observer.disconnect();
   }, []);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (resetTimerRef.current !== null) {
-        clearTimeout(resetTimerRef.current);
-        resetTimerRef.current = null;
-      }
-    };
-  }, []);
-
   const copy = (): void => {
-    const attempt = ++copyAttemptRef.current;
-    if (resetTimerRef.current !== null) {
-      clearTimeout(resetTimerRef.current);
-      resetTimerRef.current = null;
-    }
-    setCopyState("idle");
-    void writeClipboard(code).then((ok) => {
-      if (!mountedRef.current || attempt !== copyAttemptRef.current) {
-        return;
-      }
-      setCopyState(ok ? "copied" : "failed");
-      resetTimerRef.current = setTimeout(() => {
-        resetTimerRef.current = null;
-        if (mountedRef.current && attempt === copyAttemptRef.current) {
-          setCopyState("idle");
-        }
-      }, COPY_FEEDBACK_MS);
-    });
+    copyText(code);
   };
 
   const copied = copyState === "copied";

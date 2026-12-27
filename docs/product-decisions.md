@@ -10,7 +10,9 @@ No blocking questions remain from 2026-12-23. Items 1–19 (except future items 
 items 20–36 are implemented; item 12's 2026-12-27 amendment (ADR-0023) is implemented, and item
 13's default flip plus the P3/P6 gate remain pending. Items 37–62 record the owner's answers to the
 2026-12-27 UI/UX audit (Luno, two rounds and four follow-up decisions); each item states whether it
-keeps the current behavior or is planned and not implemented. The
+is implemented, keeps the current behavior, or is planned and not implemented. Items 40, 41, 43
+(Copy), 44, 56, 57 and 60 are implemented; item 43 (Retry/Edit) and items 45–55, 58, 59, 61 and 62
+remain planned or future. The
 [ADR-0019 echo-dominance gate](decisions/0019-echo-dominance-gate.md) is Shadow-only developer
 instrumentation (off by default, never mutates frames, `EchoGateEnforce` rejected, P3/P6
 pending); `bargeIn` defaults to `false` until P6.
@@ -220,29 +222,38 @@ pending); `bargeIn` defaults to `false` until P6.
 - **39 — Per-message statistics stay hover/focus-revealed.** Accepted (status quo): assistant-bubble
   meta and detail stay hidden until hover/focus, as implemented (31); no always-visible variant.
   [design/chat](design/chat.md#per-reply-statistics).
-- **40 — Statistics panel stays on-demand; the context ring toggles it.** Accepted; the panel stays
-  collapsed by default and session-only (32) and the first statistics screen content is unchanged
-  (tokens and breakdown). Planned, not implemented: clicking the composer context-occupancy ring
-  while the panel is open closes it (currently it always opens the panel with **Overall**
-  selected). [design/statistics](design/statistics.md),
+- **40 — Statistics panel stays on-demand; the context ring toggles it.** Accepted; implemented:
+  the panel stays collapsed by default and session-only (32) and the first statistics screen
+  content is unchanged (tokens and breakdown). The composer context-occupancy ring toggles the
+  panel closed/open (`aria-expanded`, `aria-controls="stats-panel"`, label action `Open
+  statistics`/`Close statistics`): while closed it opens the panel with **Overall** selected,
+  while open a click closes it. Closing from the panel does not steal focus from a control that
+  stays mounted. [design/statistics](design/statistics.md),
   [design/chat](design/chat.md#context-occupancy-ring).
-- **41 — Conversation deletion requires confirmation.** Accepted; planned, not implemented: deleting
-  a conversation asks for confirmation first (a confirm dialog is an accepted exception to
-  "minimum of modals"). [design/chat](design/chat.md#conversation-list),
+- **41 — Conversation deletion requires confirmation.** Accepted; implemented: deleting a
+  conversation asks for confirmation first (Radix alert dialog; an accepted exception to "minimum
+  of modals"): `Delete conversation?`, description `Delete "<title>"? This cannot be undone.`,
+  `Cancel` focused by default, destructive `Delete`; Esc dismisses and focus returns to the row's
+  delete button. Confirming keeps the row's in-flight state (spinner, disabled actions, row busy)
+  and after deletion focuses the nearest remaining row at the same position or `New` (a failed
+  delete returns focus to the delete button). [design/chat](design/chat.md#conversation-list),
   [design/ui-ux](design/ui-ux.md#ux-principles).
 - **42 — Send the next message while a reply streams; queued messages wait.** Accepted; planned,
   not implemented: sending during a stream is allowed and queued messages wait in a per-conversation
   queue. Feature doc only for now: implementation and architecture are decided later, and an
   architecture review is pending ([message queue](features/message-queue.md)).
   [design/chat](design/chat.md#composer), [design/ui-ux](design/ui-ux.md#ux-principles).
-- **43 — Message actions: Copy, Retry, Edit.** Accepted; planned UI work, not implemented.
+- **43 — Message actions: Copy, Retry, Edit.** Accepted; Copy implemented, Retry and Edit planned,
+  not implemented. Per-message Copy exists on user and assistant bubbles: it copies user plain
+  text or the assistant's visible text (sound tags hidden, as displayed), is revealed on hover or
+  focus and always on touch, shows `Copy` → `Copied` or `Copy failed` with sr-only status, and uses
+  the shared clipboard helper with Wails fallback. Retry and Edit remain planned UI work.
   Message-level undo/redo of user edits and rollbacks is a separate future feature, feature doc
   only for now ([message undo/redo](features/message-undo-redo.md)).
   [design/chat](design/chat.md#message-thread).
-- **44 — Reasoning blocks collapsed by default.** Accepted; planned, not implemented. The streaming
-  clarification is resolved by 57: reasoning blocks never auto-open, manual click only (today:
-  auto-open while streaming, collapse when settled, 36).
-  [design/chat](design/chat.md#reasoning-and-tool-calls).
+- **44 — Reasoning blocks collapsed by default.** Accepted; implemented with 57: reasoning blocks
+  start collapsed and never auto-open, manual click only, streaming or settled (36 defined the
+  cards themselves). [design/chat](design/chat.md#reasoning-and-tool-calls).
 - **45 — Advanced settings group; interrupting Lily counts as a new message.** Accepted; planned,
   not implemented: generation parameters and the Decision model move into an Advanced settings
   group, which also holds arbiter and interruption-behavior settings; the default interruption
@@ -270,8 +281,8 @@ pending); `bargeIn` defaults to `false` until P6.
   or disabling the mic. [design/voice](design/voice.md#planned-voice-panel-placement).
 - **51 — Conversation auto-titles via a future small-model setting.** Accepted (future): a "small
   model" settings option picks an LLM model for auxiliary tasks such as auto-titling
-  conversations; not now. Manual rename is accepted separately (56); new conversations keep "New
-  conversation" until one of them ships. [small model](features/small-model.md),
+  conversations; not now. Manual rename is implemented separately (56); new conversations keep
+  "New conversation" until auto-titles ship. [small model](features/small-model.md),
   [design/chat](design/chat.md#conversation-list).
 - **52 — Answer presentation stays chat bubbles.** Accepted (status quo): Lily's answers keep the
   current chat-bubble presentation; free-form document styling is rejected for now.
@@ -296,15 +307,17 @@ pending); `bargeIn` defaults to `false` until P6.
   pass ([Pending gates](#pending-gates-and-unverified-items)).
   [design/voice](design/voice.md#limitations-and-pending-gates),
   [echo-cancellation](architecture/echo-cancellation.md).
-- **56 — Manual conversation rename.** Accepted; planned, not implemented: manual rename of a
-  conversation is UI work to do now (domain `Rename` exists, no UI yet). Auto-titles stay future
-  (51). [design/chat](design/chat.md#conversation-list).
-- **57 — Reasoning blocks and tool-call cards only on manual click.** Accepted; planned, not
-  implemented: reasoning blocks and tool-call cards are collapsed/hidden by default and shown only
-  by manual click — no auto-open while streaming and no auto-collapse logic. Current behavior
-  (36): the reasoning block auto-opens while streaming and collapses when settled; tool-call cards
-  auto-open unless completed. Resolves the 44 clarification.
-  [design/chat](design/chat.md#reasoning-and-tool-calls).
+- **56 — Manual conversation rename.** Accepted; implemented end-to-end:
+  `ChatService.RenameConversation(id, title)` plus the app use case under the conversation lock
+  (trimmed 1..200 runes, updates `updatedAt`; empty/overlong → `ErrInvalidTitle`, missing →
+  `ErrNotFound`); inline accessible pencil editor in the sidebar row, Enter saves, Esc/blur
+  cancels, local validation plus `ErrorBanner` for backend errors, optimistic summary reorder
+  with stale-list reconciliation. Auto-titles stay future (51).
+  [design/chat](design/chat.md#conversation-list).
+- **57 — Reasoning blocks and tool-call cards only on manual click.** Accepted; implemented:
+  reasoning blocks and tool-call cards start collapsed and are shown only by manual click — no
+  auto-open while streaming and no auto-collapse or status-driven open state. Resolves the 44
+  clarification. [design/chat](design/chat.md#reasoning-and-tool-calls).
 - **58 — One compact voice panel at the composer, owned by the main window.** Accepted (Luno design
   recommendation, 2026-12-27); planned, not implemented. No voice elements in the chat header; one
   voice panel sits above the composer in chat and stays at the bottom of the main area in Settings
@@ -332,15 +345,17 @@ pending); `bargeIn` defaults to `false` until P6.
   ([message queue](features/message-queue.md)). [design/chat](design/chat.md#composer),
   [design/ui-ux](design/ui-ux.md#open-questions-for-the-owner).
 - **60 — Background generation marker in the sidebar and Settings.** Accepted (Luno, 2026-12-27);
-  planned, not implemented. A non-active sidebar conversation row shows a small static
-  incomplete-ring icon in the accent color, left of the row actions, with tooltip `Generating
-  reply` and screen-reader text; no pulse, no token counter, no completion badge, no unread marker;
-  it does not reuse or confuse the `Switching…` spinner and is not shown on the active conversation
-  (state is visible in the thread). In Settings the conversation list is hidden, so the same single
-  indicator appears on the `Chat` nav item while any reply is generating. State change is a polite
-  announcement, with no per-token or repeated-on-navigation announcements. Implementation note: the
-  current contract ignores events of inactive conversations when updating the feed, so a reliable
-  background-generation state source is an implementation decision.
+  implemented. A non-active sidebar conversation row shows a small static incomplete-ring icon in
+  the accent color, left of the row actions, with tooltip `Generating reply` and an accessible
+  description (sr-only or `aria-describedby`); no pulse, no token counter, no completion badge, no
+  unread marker; it does not reuse or confuse the `Switching…` spinner and is not shown on the
+  active conversation (state is visible in the thread). In Settings the conversation list is
+  hidden, so the same single indicator appears on the `Chat` nav item while any reply is
+  generating. The store tracks generating conversations from send start and reply events before
+  the active-conversation filter, clears on terminal/delete/send failure, transfers on an exchange
+  move and marks a conversation when the user navigates away mid-stream. State changes are
+  announced politely (`Generating reply in "<title>"` / `Reply finished in "<title>"`, counts for
+  several conversations), with no per-token or repeated-on-navigation announcements.
   [design/chat](design/chat.md#conversation-list),
   [design/ui-ux](design/ui-ux.md#cross-screen-states).
 - **61 — Error wording: localizable explanation, expandable `Details`, `Retry` where applicable.**
@@ -378,8 +393,8 @@ pending); `bargeIn` defaults to `false` until P6.
   generation failed → locally truncated first user message, no modal, no repeat paid requests, no
   silent fallback to the main model. Costs are recorded against the actually used profile, in
   overall statistics, with the distinguishable purpose `Conversation title`; not added to a
-  specific reply's statistics or context occupancy. Manual rename (56) stays a separate near-term
-  task. Implementation-left: backend storage of the auxiliary profile link, protection of manual
+  specific reply's statistics or context occupancy. Manual rename (56) is implemented separately.
+  Implementation-left: backend storage of the auxiliary profile link, protection of manual
   titles from late results, background execution, ledger purpose classification. Resolves the
   small-model open questions ([small model](features/small-model.md)).
   [design/settings](design/settings.md#model-tab),
@@ -427,13 +442,13 @@ pending); `bargeIn` defaults to `false` until P6.
   doc only ([message-queue](features/message-queue.md)); display and behavior decided (42, 59),
   implementation and architecture pending.
 - **Message undo/redo** of user edits and rollbacks: future, not implemented
-  ([message-undo-redo](features/message-undo-redo.md)); separate from the planned message actions
-  (43).
+  ([message-undo-redo](features/message-undo-redo.md)); separate from the message actions (43:
+  Copy implemented; Retry and Edit planned).
 - **Localization** (Russian i18n; English UI is current): future, feature doc only
   ([localization](features/localization.md)); implementation and architecture pending (47).
 - **Small-model setting** for conversation auto-titles: future, not implemented; shape and title
   policy decided (51, 62; [small-model](features/small-model.md)); implementation and architecture
-  pending; manual rename is accepted separately (56).
+  pending; manual rename is implemented (56).
 - **Onboarding setup wizard** for a missing LLM profile: deferred future work (53); the existing
   "open Engine profiles" hint stays.
 - **TTS voice picker** (MVP free-text `ttsVoice`; list when a provider exposes voices);

@@ -9,16 +9,18 @@ for auxiliary tasks such as conversation auto-titling; current state and open qu
 
 Owner idea (2026-12-27, item 51 in [product-decisions.md](../product-decisions.md)): a settings
 option to pick an LLM model for auxiliary tasks such as auto-titling conversations. Not built and
-not in the MVP. Manual conversation rename is accepted separately (item 56, planned UI work);
-auto-titles stay future. Item 62 (Luno, 2026-12-27) decides the setting's shape and the title
-policy below.
+not in the MVP. Manual conversation rename is implemented separately (item 56); auto-titles stay
+future. Item 62 (Luno, 2026-12-27) decides the setting's shape and the title policy below.
 
 ## Current state
 
 - Conversations get the fixed title "New conversation" when created
   ([chat.md](../design/chat.md#conversation-list)).
 - `Conversation.Rename(title, now)` exists in the domain
-  (`internal/conversation/domain/conversation.go`); no use case or UI exposes rename.
+  (`internal/conversation/domain/conversation.go`) and is exposed by
+  `conversation/app.Service.RenameConversation` and `ui.ChatService.RenameConversation`; the
+  sidebar inline editor and `chatStore.renameConversation` provide manual rename
+  ([chat.md](../design/chat.md#conversation-list)).
 - The model creates conversations through the `create_conversation` app tool
   ([ADR-0006 app tools](../decisions/0006-app-tools.md),
   [ADR-0023](../decisions/0023-move-exchange-on-create-conversation.md)); no automatic title
@@ -48,8 +50,7 @@ policy below.
 - **Costs**: recorded against the actually used profile, in overall statistics, with the
   distinguishable purpose `Conversation title`; not added to a specific reply's statistics or
   context occupancy.
-- **Manual rename**: stays a separate near-term task (item 56); it does not wait for the small
-  model.
+- **Manual rename**: implemented separately (item 56); it does not wait for the small model.
 
 ## Open questions (owner)
 

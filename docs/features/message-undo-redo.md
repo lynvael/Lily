@@ -8,14 +8,14 @@ current state and open questions. Implementation and architecture are decided la
 
 Owner decision (2026-12-27, item 43 in [product-decisions.md](../product-decisions.md)):
 message-level undo/redo of user edits and rollbacks is a separate future feature, feature doc
-only for now. The planned per-message actions Copy, Retry and Edit (item 43) are separate and do
-not include undo/redo.
+only for now. The per-message actions (item 43) are separate and do not include undo/redo: Copy is
+implemented, Retry and Edit are planned.
 
 ## Current state
 
 - `conversation` stores messages without any edit, delete, rollback or undo operation: none exists
   in the domain, app service or Wails bindings.
-- The chat UI has no per-message actions at all: no copy, retry, edit or undo controls
+- The chat UI has per-message Copy only; no retry, edit or undo controls
   ([chat.md](../design/chat.md#message-thread)).
 - A failed send can be resent from the retained draft
   ([chat.md](../design/chat.md#sending-failures-and-retention)); a failed reply stays a failed

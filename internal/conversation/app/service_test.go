@@ -828,6 +828,71 @@ func TestListConversations(t *testing.T) {
 	require.Len(t, summaries, 2)
 }
 
+func TestRenameConversation(t *testing.T) {
+	t.Run("trims title and advances updatedAt", func(t *testing.T) {
+		now := fixedTestTime()
+		svc, store, _ := setupWithOptions(t, &fakeChatModel{}, app.WithClock(func() time.Time { return now }))
+		id := createConversation(t, svc)
+		later := fixedTestTime().Add(time.Hour)
+		now = later
+
+		require.NoError(t, svc.RenameConversation(context.Background(), id, "  Renamed  "))
+
+		stored, err := store.Get(context.Background(), id)
+		require.NoError(t, err)
+		require.Equal(t, "Renamed", stored.Title())
+		require.Equal(t, later, stored.UpdatedAt())
+		got, err := svc.GetConversation(context.Background(), id)
+		require.NoError(t, err)
+		require.Equal(t, "Renamed", got.Title())
+		require.Equal(t, later, got.UpdatedAt())
+	})
+
+	invalidTitles := []struct {
+		name  string
+		title string
+	}{
+		{name: "empty title", title: "   "},
+		{name: "overlong title", title: strings.Repeat("я", 201)},
+	}
+	for _, tc := range invalidTitles {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, store, _ := setup(t, &fakeChatModel{})
+			id := createConversation(t, svc)
+			before := store.saveCount()
+
+			err := svc.RenameConversation(context.Background(), id, tc.title)
+			require.ErrorIs(t, err, domain.ErrInvalidTitle)
+			require.ErrorContains(t, err, "conversation: rename "+string(id))
+			require.Equal(t, before, store.saveCount())
+			stored, err := store.Get(context.Background(), id)
+			require.NoError(t, err)
+			require.Equal(t, "Chat", stored.Title())
+		})
+	}
+
+	t.Run("missing conversation", func(t *testing.T) {
+		svc, _, _ := setup(t, &fakeChatModel{})
+		missing, err := domain.NewConversationID()
+		require.NoError(t, err)
+
+		err = svc.RenameConversation(context.Background(), missing, "Renamed")
+		require.ErrorIs(t, err, ports.ErrNotFound)
+		require.ErrorContains(t, err, "conversation: rename "+string(missing))
+	})
+
+	t.Run("save failure propagated", func(t *testing.T) {
+		svc, store, _ := setup(t, &fakeChatModel{})
+		id := createConversation(t, svc)
+		boom := errors.New("disk full")
+		store.setSaveErr(boom)
+
+		err := svc.RenameConversation(context.Background(), id, "Renamed")
+		require.ErrorIs(t, err, boom)
+		require.ErrorContains(t, err, "conversation: rename "+string(id))
+	})
+}
+
 func TestSendMessageToolDefinitions(t *testing.T) {
 	custom := &fakeTool{definition: ports.ToolDefinition{
 		Name:        "custom_tool",

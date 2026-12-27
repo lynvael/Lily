@@ -35,9 +35,12 @@ the voice controls) and the separate Journal window.
 only, `common/` shared presentational), `features/` (`chat`, `journal`, `voice`, `settings`;
 `integrations` planned), `stores/` (Zustand slices + pure state modules), `lib/` (`backend.ts`
 DTO mirrors and `initBackend`/`getBackend`, `wailsBackend.ts`, `mockBackend.ts`, `defaults.ts`
-Go-mirror defaults and limits, `openExternal.ts`, `utils.ts`), `styles/` (Tailwind entry, theme
+Go-mirror defaults and limits, `conversationTitle.ts` title trim/1..200-rune validation shared
+with the mock, `openExternal.ts`, `utils.ts`), `styles/` (Tailwind entry, theme
 tokens, font, motion, highlight.js tokens), `tests/` (`node:test` for pure modules); shared
-`hooks/` are planned.
+`hooks/` are planned. `features/chat/clipboard.ts` + `useCopyFeedback.ts` are the shared
+clipboard feedback helper (`navigator.clipboard` with Wails `Clipboard.SetText` fallback) used by
+both code blocks and per-message Copy.
 
 - Import direction: `app` → `features` → `components` → `components/ui`; `stores` and `lib` do
   not depend on `features` or `components`.
@@ -111,7 +114,9 @@ tokens, font, motion, highlight.js tokens), `tests/` (`node:test` for pure modul
   - `/tool` and `/new` perform the same exchange move as `create_conversation` (reparented
     messages, usage re-attribution, `conversation.created` move metadata + snapshot, retargeted
     scheduled callbacks, cancellation and voice target); `/slow` stays navigation-free
-    ([ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md)).
+    ([ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md));
+  - `renameConversation` shares `validateConversationTitle` (trimmed 1..200 runes), rejects an
+    unknown conversation and updates `updatedAt`, matching `ChatService.RenameConversation`.
 
 ## Contract with Go
 
@@ -122,7 +127,7 @@ fields are camelCase from the JSON tags of `internal/ui/dto.go`.
 
 | Service | Frontend scope |
 |---|---|
-| `ChatService` | Send, streamed reply, `CancelGeneration`/`CancelReply`, history; events `reply.*`, `conversation.created`; `Message.stats`/`reasoning`/`toolCalls`; `Conversation.context` |
+| `ChatService` | Send, streamed reply, `CancelGeneration`/`CancelReply`, history, `RenameConversation`; events `reply.*`, `conversation.created`; `Message.stats`/`reasoning`/`toolCalls`; `Conversation.context` |
 | `UsageService` | `GetDialogueUsage`, `GetDialogueMessages` ([statistics.md](../architecture/statistics.md)) |
 | `SettingsService` | Settings DTO and immediate update methods (no server-side debounce) |
 | `ProfilesService` | Profile CRUD, descriptors with capabilities, derived read-only `secretRef`, write-only secret status/set/clear, snapshot `keyringAvailable` |
@@ -138,6 +143,11 @@ fields are camelCase from the JSON tags of `internal/ui/dto.go`.
   variants `reasoning` and `tool` in `src/lib/backend.ts`; `wailsBackend.onReplyEvent` subscribes
   `reply.reasoning` and `reply.tool`, routes them to the same handler and normalizes
   `MessageToolCall`. Reducer: [frontend-state.md](frontend-state.md#reply-event-reducer).
+- `RenameConversation(id, title)` trims and validates 1..200 runes in the backend and updates
+  `updatedAt`; the frontend validates locally first and surfaces backend rejects in the chat
+  `ErrorBanner`. `wailsBackend.renameConversation` throws
+  `ChatService.RenameConversation is missing from generated bindings: run wails3 generate bindings`
+  when an older binding set lacks the method.
 - `Message.reasoning` (omitted when empty) and `Message.toolCalls` (always an array) are mirrored;
   `wailsBackend` normalizes legacy/missing values to `""`/`[]` and `getConversation` normalizes.
   `preserveThinking` is mirrored (`updatePreserveThinking(enabled)`); a missing field defaults to
@@ -262,9 +272,10 @@ the binding/DTO contract by [architecture/journal.md](../architecture/journal.md
 Mandatory gates: `tsc --noEmit`, `npm run lint` (`eslint .`, flat config) and `vite build`.
 Frontend tests use the built-in Node runner (`npm test` → `node --test tests/`) over pure modules
 only: `settingsSave`, `settingsDraft`, `statsResource`, `replyEvent`, `chatVoiceCoordinator`,
-`chatMove`, `chatDrafts`, `journalFormat` (`frontend/tests/`). No DOM/React environment and no
-Vitest in `package.json`/lock yet; Vitest and component tests are **planned** (policy:
-[testing.md](testing.md)). Pure modules ready for
+`chatMove`, `chatDrafts`, `backgroundGeneration`, `conversationRename`, `journalFormat`
+(`frontend/tests/`; `conversationRename` also covers `lib/conversationTitle.ts`). No DOM/React
+environment and no Vitest in `package.json`/lock yet; Vitest and component tests are **planned**
+(policy: [testing.md](testing.md)). Pure modules ready for
 future tests: `statsFormat.ts`, `statsSeries.ts`, `statsTheme.ts`, the Journal pure modules,
 `markdownStream.ts`, `lib/openExternal.ts`, `useThrottledValue.ts`. CI builds, lints and tests
 the frontend in the single Windows CGO-only job `windows-cgo` (`npm ci`, `npm run build`,

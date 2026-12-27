@@ -9,12 +9,14 @@ const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 /**
  * Compact context-occupancy indicator in the composer row: token count in
  * thousands plus a small ring (% of the stored window). Clicking opens the
- * dialogue-statistics panel with Overall selected.
+ * dialogue-statistics panel with Overall selected, or closes it when open.
  */
 export function ContextIndicator() {
   const context = useChatStore((state) => state.context);
   const streaming = useChatStore((state) => state.streamingMessageId !== null);
+  const statsPanelOpen = useUiStore((state) => state.statsPanelOpen);
   const openStatsPanel = useUiStore((state) => state.openStatsPanel);
+  const closeStatsPanel = useUiStore((state) => state.closeStatsPanel);
 
   if (!context) {
     return null;
@@ -27,11 +29,12 @@ export function ContextIndicator() {
   const hasWindow = Number.isFinite(windowTokens) && windowTokens > 0;
   const ratio = hasWindow ? contextRatio(usedTokens, windowTokens) : null;
   const percent = ratio != null ? formatPercent(ratio) : null;
+  const action = statsPanelOpen ? "Close statistics" : "Open statistics";
 
   const baseLabel =
     hasWindow && ratio != null && percent
-      ? `Context: ${formatTokens(usedTokens)} of ${formatTokens(windowTokens)} tokens, ${percent}. Open statistics`
-      : `Context: ${formatTokens(usedTokens)} tokens (window not set). Open statistics`;
+      ? `Context: ${formatTokens(usedTokens)} of ${formatTokens(windowTokens)} tokens, ${percent}. ${action}`
+      : `Context: ${formatTokens(usedTokens)} tokens (window not set). ${action}`;
   const label = streaming ? `${baseLabel} Updates when the reply finishes.` : baseLabel;
 
   const high = ratio != null && ratio >= 0.9;
@@ -41,8 +44,16 @@ export function ContextIndicator() {
   return (
     <button
       type="button"
-      onClick={() => openStatsPanel(STATS_OVERALL_SELECTION)}
+      onClick={() => {
+        if (statsPanelOpen) {
+          closeStatsPanel();
+        } else {
+          openStatsPanel(STATS_OVERALL_SELECTION);
+        }
+      }}
       aria-label={label}
+      aria-expanded={statsPanelOpen}
+      aria-controls="stats-panel"
       title={label}
       className={cn(
         "inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors",

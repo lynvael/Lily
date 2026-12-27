@@ -13,18 +13,18 @@ honesty, accessibility and mock parity. Ledger attribution and pricing are owned
   `uiStore.statsPanelOpen`. Lazy-loaded (`React.lazy`) inside `Suspense` with `StatsPanelFallback` (same
   panel classes, spinner + sr-only `Loading statistics…`).
 - Header toggle next to `VoiceIndicator`/`StreamingIndicator` (`aria-label`/`title` "Toggle dialogue
-  statistics", `aria-expanded`, `aria-controls="stats-panel"`) opens/closes; sticky panel header
-  "Dialogue statistics" (`h2`) with close `X` ("Close statistics") and the scope `Select`; scrolling
-  body.
+  statistics", `aria-expanded`, `aria-controls="stats-panel"`) opens/closes; the composer context
+  ring does the same with `aria-expanded`/`aria-controls`; sticky panel header "Dialogue statistics"
+  (`h2`) with close `X` ("Close statistics") and the scope `Select`; scrolling body.
 - Collapsed by default on every start; `statsPanelOpen`, `statsPanelSelection`, `statsPanelWidth` are
   session-only in `uiStore` (never `localStorage`). Scope resets to Overall on conversation switch and
   the panel remounts per conversation. Closing returns focus to the header toggle.
 - No modal, no separate screen. Nothing is summed across incompatible units (cost in USD is the only
   universal sum); unknown values are hidden, "—", or a muted "not reported" stub — never 0.
-- Planned (item 40, not implemented): the composer context-occupancy ring also toggles the panel — a
-  second click while the panel is open closes it (today it always opens with **Overall** selected;
-  [chat.md](chat.md#context-occupancy-ring)). The first statistics screen content stays as it is
-  (tokens and breakdown); per-message statistics stay hover/focus-revealed only (item 39).
+- The composer context-occupancy ring toggles the panel (item 40): while closed it opens the panel
+  with **Overall** selected, while open a click closes it ([chat.md](chat.md#context-occupancy-ring)).
+  The first statistics screen content stays as it is (tokens and breakdown); per-message statistics
+  stay hover/focus-revealed only (item 39).
 - Recharts and the chart components exist only in the lazy panel chunk.
 
 ### Layout modes
@@ -62,8 +62,9 @@ STATS_PANEL_MIN_CHAT_WIDTH` (360); bounds: min `STATS_PANEL_MIN_WIDTH` 320, defa
   changed to a profile or a profile row clicked — never on back), so resolving a stored selection after
   async load never steals focus.
 - User-initiated profile selection focuses "All statistics"; back focuses the scope trigger; closing
-  focuses the header toggle. When overlay turns on while focus is in the chat body (or on `body`), focus
-  moves to the header toggle.
+  focuses the header toggle only when the close removed the focused control (focus fell to `body`);
+  controls that stay mounted (for example the context ring that closed the panel) keep focus. When
+  overlay turns on while focus is in the chat body (or on `body`), focus moves to the header toggle.
 
 ### Scope selector
 

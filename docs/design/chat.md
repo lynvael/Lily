@@ -1,9 +1,10 @@
 # Chat
 
 Status: Current
-Scope: chat screen — layout, thread, assistant Markdown, hidden sound tags, reasoning blocks and
-tool-call cards, composer, conversation list, send-failure retention, per-reply statistics,
-context-occupancy ring, mock triggers. Shared UX: [ui-ux.md](ui-ux.md); voice: [voice.md](voice.md);
+Scope: chat screen — layout, thread, per-message copy, assistant Markdown, hidden sound tags,
+reasoning blocks and tool-call cards, composer, conversation list (delete confirmation, rename,
+background generation marker), send-failure retention, per-reply statistics, context-occupancy
+ring, mock triggers. Shared UX: [ui-ux.md](ui-ux.md); voice: [voice.md](voice.md);
 panel: [statistics.md](statistics.md).
 
 ## Layout and header
@@ -24,11 +25,19 @@ panel: [statistics.md](statistics.md).
 - `MessageList`: auto-scrolls to bottom on message change only within 120 px of the bottom; wrapper
   `role="log"` `aria-label="Conversation messages"`; `system` messages filtered out.
 - Bubble: caption "You"/"Lily"; user right-aligned plain text in `primary`; assistant left-aligned in
-  `muted` Markdown, preceded by reasoning block and tool-call cards; no timestamps, avatars, copy or
-  retry controls. Answer presentation stays chat bubbles (item 52; free-form document styling rejected
-  for now). Planned (item 43, not implemented): per-message actions Copy, Retry and Edit;
-  message-level undo/redo is a separate future feature, feature doc only
-  ([message-undo-redo](../features/message-undo-redo.md)).
+  `muted` Markdown, preceded by reasoning block and tool-call cards; no timestamps or avatars.
+  Answer presentation stays chat bubbles (item 52; free-form document styling rejected for now).
+- Per-message **Copy** (`CopyMessageButton`, item 43) sits below a bubble whenever its display text
+  is non-empty: a user message copies its plain text; an assistant message copies its visible text
+  after sound-tag hiding, as displayed. Opacity-hidden until hover, `focus-within` or
+  `focus-visible`, always visible on touch (`hover: none`) and while showing feedback; in the tab
+  order. `Copy` → `Copied` or destructive `Copy failed` for ~1.6 s (shared `useCopyFeedback`,
+  superseded completions ignored); `aria-label` "Copy message"/"Copy failed, try again", `title`
+  "Copy message"/"Copy failed", and an sr-only `role="status"` line "Copied to clipboard"/"Copy
+  failed". Clipboard write uses the shared helper (`features/chat/clipboard.ts`):
+  `navigator.clipboard` with Wails `Clipboard.SetText` fallback. Planned (item 43, not
+  implemented): per-message Retry and Edit; message-level undo/redo is a separate future feature,
+  feature doc only ([message-undo-redo](../features/message-undo-redo.md)).
 - `pending`/`streaming` with empty display text → three typing dots (`aria-label="Typing"`, 1.2 s
   `pulse-dot`, 0.2 s stagger, static under reduced motion); with text → dots below the text.
 - `failed` → destructive tint + inline "Generation failed — please try again." (error in banner);
@@ -78,20 +87,19 @@ panel: [statistics.md](statistics.md).
 - Order: reasoning → tool cards → Markdown text → captions (failed/cancelled) → per-reply stats. Both use
   the shared `Collapsible` (height/opacity, off under reduced motion) and stay in the tab order; statuses
   are icons + sr-only words, never colour-only.
-- **Reasoning block**: "Thinking…" with a live dot while streaming, "Thought process" settled; auto-open
-  while streaming, history starts collapsed, manual click overrides; hidden when empty; `aria-live="off"`;
-  body `role="region" aria-label="Reasoning"`, `max-h-64` scrollable, muted pre-wrapped raw text.
+- Both cards start collapsed and open only on manual click, whether streaming or settled (items 44,
+  57): there is no auto-open while streaming, no auto-collapse when settled and no status-driven
+  open state; a manual toggle stays as chosen until the message list remounts.
+- **Reasoning block**: "Thinking…" with a live dot while streaming, "Thought process" settled; hidden
+  when empty; `aria-live="off"`; body `role="region" aria-label="Reasoning"`, `max-h-64` scrollable,
+  muted pre-wrapped raw text.
 - **Tool-call card**: one per recorded call; trigger shows tool icon (`MessageSquarePlus` for
   `create_conversation`, `Wrench` otherwise), monospace tool name, duration (finished, or a running
-  call's measured duration), status icon + sr-only Running/Completed/Failed/Cancelled; auto-open unless
-  completed (failed/cancelled stay open), manual toggle overrides. Body `role="region"` "<tool> call
-  details": **Arguments** JSON, "Running…" while running, else **Result** JSON only when non-empty, plus
-  a neutral muted "Tool payload truncated" note whenever truncated — independent of result and running
-  state. Persisted records render statically; manual toggles reset on message-list key change.
-- Planned (items 44, 57, not implemented): reasoning blocks and tool-call cards are collapsed/hidden by
-  default and shown only by manual click — no auto-open while streaming and no auto-collapse logic.
-  Current behavior (above): the reasoning block auto-opens while streaming and collapses when settled;
-  tool-call cards auto-open unless completed.
+  call's measured duration), status icon + sr-only Running/Completed/Failed/Cancelled. Body
+  `role="region"` "<tool> call details": **Arguments** JSON, "Running…" while running, else
+  **Result** JSON only when non-empty, plus a neutral muted "Tool payload truncated" note whenever
+  truncated — independent of result and running state. Persisted records render statically; manual
+  toggles reset on message-list key change.
 - Updates via `reply.reasoning`/`reply.tool`; replay/truncation in
   [conversation-contracts.md](../architecture/conversation-contracts.md). Voice turns show reasoning/tool
   cards only after completion (terminal reconcile). Skills out of scope.
@@ -135,26 +143,44 @@ panel: [statistics.md](statistics.md).
 
 - `ConversationList` (sidebar, chat only): header "Conversations" + ghost "New" ("Create conversation").
   Full-width truncated buttons; active has `aria-current`; a guarded switch waiting for the voice intent
-  ack shows a spinner + sr-only "Switching…" (`aria-busy`) on the target row; delete icon (`aria-label`
-  "Delete conversation \"…\"") on hover/focus-within only. Loading "Loading…"; empty "No conversations
-  yet — create the first one.".
+  ack shows a spinner + sr-only "Switching…" (`aria-busy`) on the target row; hover/focus-within row
+  actions: rename pencil (`aria-label` "Rename conversation \"…\"", title "Rename conversation") and
+  delete (`aria-label` "Delete conversation \"…\"", `aria-haspopup="dialog"`). Loading "Loading…";
+  empty "No conversations yet — create the first one.".
 - New conversations get the fixed title "New conversation" and are selected. Deleting the active
   conversation turns the mic off, clears the thread and selects the next one if any; deleting a pending
   switch target cancels that selection and restores the guard. List errors surface in the chat
   `ErrorBanner`.
-- Planned (items 41, 56, not implemented): deleting a conversation asks for confirmation first; manual
-  conversation rename is accepted and planned now (domain `Rename` exists, no UI yet); auto-titles
-  await the small-model setting whose selector and title policy are decided (items 51, 62,
-  [small-model](../features/small-model.md)).
-- Planned (item 60, not implemented): a non-active conversation row shows a small static
-  incomplete-ring icon in the accent color, left of the row actions, with tooltip `Generating reply`
-  and screen-reader text; no pulse, no token counter, no completion badge, no unread marker; it does
-  not reuse or confuse the `Switching…` spinner and is not shown on the active conversation (state
-  is visible in the thread). In Settings the conversation list is hidden, so the same single
-  indicator appears on the `Chat` nav item while any reply is generating. State change is a polite
-  announcement, no per-token or repeated-on-navigation announcements. Implementation note: the
-  current contract ignores events of inactive conversations when updating the feed, so a reliable
-  background-generation state source is an implementation decision.
+- Deleting asks for confirmation first (item 41, Radix `AlertDialog`): title `Delete conversation?`,
+  description `Delete "<title>"? This cannot be undone.`, `Cancel` focused on open and destructive
+  `Delete`; `Cancel` or Esc dismisses and returns focus to the row's delete button (outside clicks
+  do not dismiss the alert dialog). Confirming closes the dialog and keeps the row's in-flight state
+  (disabled delete button with spinner, `aria-busy`, tooltip "Deleting conversation", sr-only
+  "Deleting…" on the row). After deletion the nearest remaining row at the same position (or `New`
+  when the list is empty) receives focus unless focus already moved elsewhere; a failed delete
+  returns focus to the delete button. Rows stay present until the delete settles.
+- Manual rename (item 56): the pencil swaps the row for an inline form with a prefilled, selected
+  input (`aria-label="Conversation title"`). Enter saves; Esc or blur cancels (not while a save is
+  in flight). Local validation before sending (`validateConversationTitle`: trimmed 1..200 runes):
+  "Title cannot be empty." / "Title must be 200 characters or fewer." in an inline `role="alert"`
+  with `aria-invalid`/`aria-describedby`; unchanged titles just close. On save the input is
+  read-only with `aria-busy`, success closes and returns focus to the row, focus stays in the form
+  on failure; backend rejects surface in the chat `ErrorBanner`. A successful rename updates the
+  summary optimistically (new title and `updatedAt`, list re-sorted newest first) and a pending
+  overlay re-applies it over list responses that predate it until a response carries the new title.
+- Auto-titles await the small-model setting whose selector and title policy are decided (items 51,
+  62, [small-model](../features/small-model.md)).
+- Background generation marker (item 60): a non-active, non-busy row shows a small static
+  incomplete-ring icon (`LoaderCircle`, accent `text-primary`) left of the row actions, with
+  tooltip `Generating reply` and an accessible description (sr-only or `aria-describedby`); no
+  pulse, no token counter, no completion badge, no unread marker; it does not reuse the `Switching…`
+  spinner and is not shown on the active conversation (state is visible in the thread). In
+  Settings the conversation list is hidden, so the same single indicator appears on the `Chat` nav
+  item while any reply is generating. State changes are announced through a single polite
+  `role="status"` region in the sidebar (`Generating reply in "<title>"` / `Reply finished in
+  "<title>"`; without a title `Generating reply` / `Reply finished`; plural counts for several
+  conversations); no per-token or repeated-on-navigation announcements. The state comes from
+  `chatStore.generatingConversationIds` (see [Streaming, voice turns and app tools](#streaming-voice-turns-and-app-tools)).
 
 ## Sending, failures and retention
 
@@ -175,7 +201,12 @@ panel: [statistics.md](statistics.md).
 ## Streaming, voice turns and app tools
 
 - Reply/voice subscriptions are app-level: opening settings never interrupts a reply. `applyReplyEvent`
-  ignores non-active conversations; switching clears `streamingMessageId` and loads stored messages.
+  updates background-generation tracking for every conversation before the active-conversation
+  filter, then ignores non-active conversations for the feed; switching clears
+  `streamingMessageId` and loads stored messages. Generating state is marked when a send starts
+  and on non-terminal reply events with a message ID, cleared on terminal replies, delete and
+  send failure, transferred with an exchange move, and marked (with a polite announcement) when
+  the user leaves a still-streaming conversation; events for deleted conversations are ignored.
 - Voice turns: `voice.transcript` for the active conversation appends an optimistic user message (ids
   `temp_voice_`, duplicates deduped); on terminal `reply.done`/`reply.failed`/`reply.cancelled`,
   `chatStore` reconciles from `GetConversation`, replacing it with the stored message (voice artifacts
@@ -220,10 +251,13 @@ panel: [statistics.md](statistics.md).
   completion` provider tokens vs stored `context_window` captured at request time), from
   `Conversation.context`, merged live on terminal `reply.*` (`chatStore`).
 - 14 px SVG ring (`aria-hidden`, arc `used/window`, neutral, `text-destructive` at ≥ 90%) + token count
-  in thousands (`20k`, `3.4k`, below 1k `840`, ≥ 1M `1.2M`). Ghost `<button>` `aria-label`/`title`
-  "Context: 20.4k of 128k tokens, 16%. Open statistics" (window unset: "Context: 20.4k tokens (window
-  not set). Open statistics"); click opens the panel if closed and selects **Overall**. Planned
-  (item 40, not implemented): a second click while the panel is open closes it.
+  in thousands (`20k`, `3.4k`, below 1k `840`, ≥ 1M `1.2M`). Ghost `<button>` toggles the statistics
+  panel (item 40): `aria-expanded`, `aria-controls="stats-panel"`, `aria-label`/`title` "Context:
+  20.4k of 128k tokens, 16%. Open statistics" while closed (window unset: "Context: 20.4k tokens
+  (window not set). Open statistics") and "… Close statistics" while open. Clicking while closed
+  opens the panel with **Overall** selected; clicking while open closes it. Closing the panel
+  returns focus to the header toggle only when the close removed the focused control (focus falls
+  to `body`); a control that stays mounted keeps focus.
 - Hidden (`null`): no stats yet, unknown tokens, invalid value. Window unset (0): count only, no ring,
   click still opens. Streaming: last completed reply dimmed with "Updates when the reply finishes."
   appended to the label. Failed/cancelled with reported tokens show them; a terminal event without
@@ -233,13 +267,19 @@ panel: [statistics.md](statistics.md).
 
 - Thread `role="log"`; streaming/voice `role="status"`; banner and voice errors `role="alert"`; reasoning
   `aria-live="off"`; tool status `aria-hidden` icon + sr-only word; truncated note is text.
-- Overflowing code `<pre>` gets `tabIndex=0` + label; Copy button `aria-label`/`title` + sr-only live
-  status; meta trigger `aria-expanded`/`aria-controls`; detail uses `<h3>`; ring button `aria-label` +
-  `title` with `aria-hidden` SVG; light `--hljs-*` values ≥ 4.5:1.
-- Planned (items 59, 60): queue count changes and pause use `aria-live="polite"`; the background
-  generation marker carries screen-reader text and announces state changes politely, without
+- Overflowing code `<pre>` gets `tabIndex=0` + label; Copy buttons (code and messages) `aria-label`/
+  `title` + sr-only `role="status"` feedback; meta trigger `aria-expanded`/`aria-controls`; detail
+  uses `<h3>`; ring button `aria-label` + `title` with `aria-hidden` SVG, `aria-expanded` and
+  `aria-controls="stats-panel"`; message Copy revealed on hover/focus and always on touch; rename
+  form input labelled with `aria-invalid`/`aria-describedby` error; delete confirmation is a Radix
+  `alertdialog` with focused `Cancel`, Esc dismiss and focus restored to the delete button; light
+  `--hljs-*` values ≥ 4.5:1.
+- Background generation marker has tooltip + accessible description (sr-only or `aria-describedby`)
+  and its state changes are announced once through a polite sidebar status region, without
   per-token or repeated-on-navigation announcements.
-- Gaps: typing dots not announced as status; conversation rows use `aria-current="true"`.
+- Planned (item 59): queue count changes and pause use `aria-live="polite"`.
+- Gaps: typing dots not announced as status; conversation rows use `aria-current="true"`; delete
+  dialog has no outside-click dismissal (Radix alert dialog default).
 
 ## Browser mock mode
 
@@ -253,6 +293,8 @@ panel: [statistics.md](statistics.md).
   `/slow` are navigation-free.
 - localStorage `lily.chat.mockSendError=1` makes `SendMessage` reject (checks active and inactive
   failed-send retention/restore).
+- Mock rename mirrors the trim and 1..200-rune validation, fails for an unknown conversation and
+  updates `updatedAt`; mock delete and reply events feed the same background-generation state.
 - Seeded history holds persisted reasoning/tool artifacts (completed, failed, truncated, running); the
   mock also fakes audio devices and mic monitor, per-reply stats, usage records, `preserveThinking`.
   Missing `usageservice` bindings make `getDialogueUsage` throw the `wails3 generate bindings` hint.
@@ -263,7 +305,9 @@ panel: [statistics.md](statistics.md).
 - Rules come from `frontend/src/features/chat/**`, `stores/chatStore.ts` and `stores/chatMove.ts`;
   shared limits in [ui-ux.md](ui-ux.md). `node:test` covers `features/chat/statsResource.ts`,
   `stores/replyEvent.ts`, `stores/chatMove.ts`, `stores/chatVoiceCoordinator.ts`,
-  `stores/chatDrafts.ts`; formatting/rendering helpers are untested (Vitest planned).
+  `stores/chatDrafts.ts`, `stores/backgroundGeneration.ts`, `stores/conversationRename.ts` and
+  `lib/conversationTitle.ts`; formatting/rendering helpers and component focus behaviour (copy
+  feedback, delete confirmation, rename editor, marker) are untested (Vitest planned).
 - Live reasoning/tool streaming and stats parity are mock-only until the manual real-provider suite is
   run ([testing-integration.md](../standards/testing-integration.md),
   [testing.md](../standards/testing.md)).

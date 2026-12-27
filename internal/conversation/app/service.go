@@ -296,6 +296,30 @@ func (s *Service) ListConversations(ctx context.Context) ([]ports.ConversationSu
 	return summaries, nil
 }
 
+// RenameConversation validates and trims title, updates the conversation
+// header and persists the aggregate under the conversation lock.
+func (s *Service) RenameConversation(ctx context.Context, id domain.ConversationID, title string) error {
+	if !s.begin() {
+		return fmt.Errorf("conversation: rename %s: %w", id, ErrStopped)
+	}
+	defer s.end()
+
+	lock := s.lockConversation(id)
+	defer s.unlockConversation(id, lock)
+
+	conv, err := s.store.Get(ctx, id)
+	if err != nil {
+		return fmt.Errorf("conversation: rename %s: %w", id, err)
+	}
+	if err := conv.Rename(title, s.clock()); err != nil {
+		return fmt.Errorf("conversation: rename %s: %w", id, err)
+	}
+	if err := s.store.Save(ctx, conv); err != nil {
+		return fmt.Errorf("conversation: rename %s: %w", id, err)
+	}
+	return nil
+}
+
 // SendMessage appends the user message, opens a chat stream for the active
 // profile and returns a ReplyStream. The returned stream owns the chat model
 // and closes it after the terminal event or Close.

@@ -92,12 +92,16 @@ export function ChatScreen() {
     }
   }, [activeConversationId, setStatsPanelSelection]);
 
-  // Closing the panel returns focus to the header toggle instead of dropping it to <body>.
+  // Closing the panel returns focus to the header toggle only when the close
+  // removed the focused control; controls that stay mounted keep their focus.
   useEffect(() => {
     const wasOpen = statsPanelWasOpenRef.current;
     statsPanelWasOpenRef.current = statsPanelOpen;
     if (wasOpen && !statsPanelOpen) {
-      toggleButtonRef.current?.focus();
+      const active = document.activeElement;
+      if (active === null || active === document.body) {
+        toggleButtonRef.current?.focus();
+      }
     }
   }, [statsPanelOpen]);
 

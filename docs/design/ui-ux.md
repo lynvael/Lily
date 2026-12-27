@@ -20,9 +20,11 @@ limitations and owner questions (none open). Screen behaviour: [chat.md](chat.md
   `reply.cancelled`; settings auto-save 300 ms after the last edit (no Save button) and re-sync from
   `GetSettings()` without overwriting edits made meanwhile; voice state only from `voice.state`, no UI
   timers.
-- **Minimum of modals**: no dialogs or overlays; errors and statuses appear inline next to the action
-  that caused them. Accepted exceptions (planned, not implemented): a confirmation dialog before
-  deleting a conversation (item 41) and a modal dialog for editing an engine profile (item 46).
+- **Minimum of modals**: no dialogs or overlays; errors and statuses appear inline next to the
+  action that caused them. Accepted exceptions: a confirmation dialog before deleting a
+  conversation (item 41, implemented as a Radix alert dialog with `Cancel` focused, Esc dismiss
+  and focus returned to the delete button) and a modal dialog for editing an engine profile
+  (item 46, planned, not implemented).
 - **English UI now; Russian accepted for future i18n** (item 47,
   [localization](../features/localization.md)): UI copy is English until i18n is built; Russian
   localization is planned, not implemented; strings quoted verbatim.
@@ -108,8 +110,12 @@ CSS only, no animation library; tokens in `@theme`:
   shadcn Button); hover-revealed actions stay keyboard-reachable (`focus-within`/`focus-visible`).
 - **Semantics**: `aria-current` on nav and active conversation; `aria-label` on icon buttons;
   `aria-hidden` decorative icons; `role="log"` thread; `role="status" aria-live="polite"` for streaming,
-  voice indicator and settings status; `role="alert"` for error banner and voice errors; `aria-invalid`/
-  `aria-describedby` invalid fields; `aria-pressed` toggles.
+  voice indicator, copy feedback, settings status and background-generation announcements;
+  `role="alert"` for error banner and voice errors; `aria-invalid`/`aria-describedby` invalid fields;
+  `aria-pressed` toggles; `aria-expanded`/`aria-controls` for the statistics panel toggles.
+- **Dialogs**: the delete confirmation is a Radix alert dialog: `Cancel` takes focus on open, Esc
+  dismisses, focus returns to the delete button, and the confirm action keeps the row's in-flight
+  state with focus moved to the nearest row or `New` after deletion.
 - **Never colour-only**: statuses pair an icon with an sr-only word; unknown values show `—` or a muted
   "not reported" stub, never `0`.
 - **Keyboard**: native focus order; Enter sends, Shift+Enter newline; Journal keys in
@@ -161,7 +167,7 @@ State tables live in the five sibling design documents. Shared states:
 |---|---|---|
 | Sidebar | loading, empty list | "Loading…" / "No conversations yet — create the first one." |
 | Sidebar | list error | chat `ErrorBanner` (visible on the chat screen only) |
-| Sidebar / Settings nav | background generation in another conversation (planned, item 60) | non-active row: static incomplete-ring icon in the accent color, tooltip `Generating reply`, sr-only text; in Settings the same single indicator on the `Chat` nav item |
+| Sidebar / Settings nav | background generation in another conversation (item 60) | non-active row: static incomplete-ring icon in the accent color, tooltip `Generating reply`, accessible description; in Settings the same single indicator on the `Chat` nav item; polite state-change announcement without navigation spam |
 | Errors | wording policy (planned, item 61) | localizable explanation + expandable `Details` + `Retry` where applicable; one primary place per error |
 | Startup | backend init failure | full-screen `Lily cannot start` heading + error text (bindings hint) |
 
@@ -196,36 +202,32 @@ rejected alternatives: [voice.md](voice.md#planned-voice-panel-placement).
 
 ## Known limitations and UX backlog
 
-The planned items are accepted owner decisions (2026-12-27, items 37–62 in
-[product-decisions.md](../product-decisions.md)) that are not implemented yet.
+Accepted owner decisions (2026-12-27, items 37–62 in
+[product-decisions.md](../product-decisions.md)): items 40, 41, 43 (Copy), 44, 56, 57 and 60 are
+implemented; the limitations below are the accepted items that are not implemented yet.
 
-- **No delete confirmation or undo**: one click removes a conversation; deleting during a stream calls no
-  cancel from the UI (mock cancels internally; real behavior depends on Go). Confirmation is accepted
-  and planned (item 41); message-level undo/redo is a future feature, feature doc only (43,
+- **No message undo/redo**: deleting a conversation now asks for confirmation (item 41) but cannot
+  be undone, and deleting during a stream calls no cancel from the UI (mock cancels internally;
+  real behavior depends on Go). Message-level undo/redo is a future feature, feature doc only (43,
   [message-undo-redo](../features/message-undo-redo.md)).
-- **No retry/regenerate/copy** for failed or completed messages; "try again" leaves the user retyping.
-  Message actions Copy, Retry and Edit are accepted and planned (item 43).
-- **No conversation rename** (domain `Rename`, no UI); new conversations keep "New conversation".
-  Manual rename is accepted and planned now (item 56); auto-titles await the future small-model
-  setting, whose selector and title policy are decided (items 51, 62,
-  [small-model](../features/small-model.md)).
+- **No retry or edit for messages**: per-message Copy exists (item 43, implemented); Retry and Edit
+  are accepted and planned, so "try again" still leaves the user retyping.
+- **No conversation auto-titles**: manual rename is implemented (item 56); new conversations keep
+  "New conversation" until the future small-model setting ships, whose selector and title policy
+  are decided (items 51, 62, [small-model](../features/small-model.md)).
 - **No onboarding without an LLM profile**: only the hint "open Engine profiles"; sending fails in the
   banner. A setup wizard is deferred future work (item 53), not planned now.
 - **No compose/queue while streaming**: the composer is disabled during a stream; a per-conversation
   queue is accepted, feature doc only, with display and behavior decided (items 42, 59,
   [message-queue](../features/message-queue.md)), architecture review pending.
-- **Reasoning blocks and tool-call cards auto-open**: reasoning auto-opens while streaming and
-  tool-call cards auto-open unless completed; collapsed/hidden by default with manual click only is
-  accepted and planned (items 44, 57).
-- **Context ring only opens the panel**: closing on a second click is accepted and planned (item 40).
 - **No voice settings or voice panel**: two voice-disable toggles (`Microphone`, `Lily's voice`,
   items 48, 54), the composer voice panel with `Stop playback` and the input-level mini-meter (items
   49–50, 58) are accepted and planned; the chat-header `VoiceIndicator` moves into the panel.
 - **English-only UI**: Russian localization is accepted, feature doc only (item 47,
   [localization](../features/localization.md)).
-- **Background stream invisible**: settings or another conversation drop the live view; returning
-  mid-stream picks it up on the next delta. A background-generation marker in the sidebar and on the
-  Settings `Chat` nav item is accepted and planned (item 60).
+- **Background stream not shown live**: the sidebar and Settings `Chat` nav show the static
+  background-generation marker (item 60, implemented), but settings or another conversation still
+  drop the live thread view; returning mid-stream picks it up on the next delta.
 - **Error banner only on chat**: sidebar load/delete errors appear there, not from settings. Per-reply
   errors move under the message with the error wording policy (item 61, planned).
 - **Theme control** only in the sidebar header; no theme setting, no "system" option.
@@ -244,7 +246,7 @@ None. The four remaining UI/UX questions from the 2026-12-27 second round are re
 decisions (2026-12-27):
 
 - **Next-message queue display** — item 59 ([message-queue](../features/message-queue.md)).
-- **Background generation marker** — item 60.
+- **Background generation marker** — item 60 (implemented).
 - **Error wording** — item 61 ([Errors and feedback](#errors-and-feedback)).
 - **Small-model setting details** — item 62
   ([small-model](../features/small-model.md#open-questions-owner)).

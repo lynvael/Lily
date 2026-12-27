@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -53,9 +54,24 @@ type fakeChatBackend struct {
 	conversations    map[domain.ConversationID]domain.Conversation
 	stream           conversationapp.ReplyStream
 	sendErr          error
+	renameErr        error
 	cancelReplyErr   error
+	clock            func() time.Time
+	renamed          []renamedCall
 	cancelled        []domain.ConversationID
 	cancelledReplies []cancelledReplyCall
+}
+
+type renamedCall struct {
+	id    domain.ConversationID
+	title string
+}
+
+func (f *fakeChatBackend) now() time.Time {
+	if f.clock != nil {
+		return f.clock()
+	}
+	return time.Now()
 }
 
 func (f *fakeChatBackend) CreateConversation(_ context.Context, title string) (domain.Conversation, error) {
@@ -63,7 +79,7 @@ func (f *fakeChatBackend) CreateConversation(_ context.Context, title string) (d
 	if err != nil {
 		return domain.Conversation{}, err
 	}
-	conv, err := domain.NewConversation(id, title, time.Now())
+	conv, err := domain.NewConversation(id, title, f.now())
 	if err != nil {
 		return domain.Conversation{}, err
 	}
@@ -92,6 +108,22 @@ func (f *fakeChatBackend) ListConversations(_ context.Context) ([]ports.Conversa
 		out = append(out, ports.ConversationSummary{ID: conv.ID(), Title: conv.Title(), UpdatedAt: conv.UpdatedAt()})
 	}
 	return out, nil
+}
+
+func (f *fakeChatBackend) RenameConversation(_ context.Context, id domain.ConversationID, title string) error {
+	if f.renameErr != nil {
+		return f.renameErr
+	}
+	conv, ok := f.conversations[id]
+	if !ok {
+		return ports.ErrNotFound
+	}
+	if err := conv.Rename(title, f.now()); err != nil {
+		return err
+	}
+	f.conversations[id] = conv
+	f.renamed = append(f.renamed, renamedCall{id: id, title: title})
+	return nil
 }
 
 func (f *fakeChatBackend) DeleteConversation(_ context.Context, id domain.ConversationID) error {
@@ -599,6 +631,87 @@ func TestChatServiceConversationCRUD(t *testing.T) {
 	require.Error(t, err)
 
 	require.Error(t, svc.DeleteConversation("bogus"))
+}
+
+func TestChatServiceRenameConversation(t *testing.T) {
+	t.Run("success trims title and advances updatedAt", func(t *testing.T) {
+		now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+		backend := &fakeChatBackend{
+			conversations: map[domain.ConversationID]domain.Conversation{},
+			clock:         func() time.Time { return now },
+		}
+		svc := ui.NewChatService(backend, &fakeEmitter{})
+		conv, err := svc.CreateConversation("Chat")
+		require.NoError(t, err)
+		later := now.Add(time.Hour)
+		now = later
+
+		require.NoError(t, svc.RenameConversation(conv.ID, "  Renamed  "))
+
+		id := domain.ConversationID(conv.ID)
+		stored := backend.conversations[id]
+		require.Equal(t, "Renamed", stored.Title())
+		require.Equal(t, later, stored.UpdatedAt())
+		require.Equal(t, []renamedCall{{id: id, title: "  Renamed  "}}, backend.renamed)
+	})
+
+	t.Run("invalid id", func(t *testing.T) {
+		backend := &fakeChatBackend{conversations: map[domain.ConversationID]domain.Conversation{}}
+		svc := ui.NewChatService(backend, &fakeEmitter{})
+
+		err := svc.RenameConversation("not-an-id", "Renamed")
+		require.ErrorContains(t, err, "ui: rename conversation")
+		require.Empty(t, backend.renamed)
+	})
+
+	t.Run("missing conversation", func(t *testing.T) {
+		backend := &fakeChatBackend{conversations: map[domain.ConversationID]domain.Conversation{}}
+		svc := ui.NewChatService(backend, &fakeEmitter{})
+		id, err := domain.NewConversationID()
+		require.NoError(t, err)
+
+		err = svc.RenameConversation(string(id), "Renamed")
+		require.ErrorIs(t, err, ports.ErrNotFound)
+		require.ErrorContains(t, err, "ui: rename conversation "+string(id))
+	})
+
+	invalidTitles := []struct {
+		name  string
+		title string
+	}{
+		{name: "empty title", title: "   "},
+		{name: "overlong title", title: strings.Repeat("я", 201)},
+	}
+	for _, tc := range invalidTitles {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &fakeChatBackend{conversations: map[domain.ConversationID]domain.Conversation{}}
+			svc := ui.NewChatService(backend, &fakeEmitter{})
+			conv, err := svc.CreateConversation("Chat")
+			require.NoError(t, err)
+
+			err = svc.RenameConversation(conv.ID, tc.title)
+			require.ErrorIs(t, err, domain.ErrInvalidTitle)
+			require.ErrorContains(t, err, "ui: rename conversation "+conv.ID)
+			stored := backend.conversations[domain.ConversationID(conv.ID)]
+			require.Equal(t, "Chat", stored.Title())
+			require.Empty(t, backend.renamed)
+		})
+	}
+
+	t.Run("backend error propagated", func(t *testing.T) {
+		boom := errors.New("boom")
+		backend := &fakeChatBackend{
+			conversations: map[domain.ConversationID]domain.Conversation{},
+			renameErr:     boom,
+		}
+		svc := ui.NewChatService(backend, &fakeEmitter{})
+		id, err := domain.NewConversationID()
+		require.NoError(t, err)
+
+		err = svc.RenameConversation(string(id), "Renamed")
+		require.ErrorIs(t, err, boom)
+		require.ErrorContains(t, err, "ui: rename conversation "+string(id))
+	})
 }
 
 type fakeSettingsBackend struct {

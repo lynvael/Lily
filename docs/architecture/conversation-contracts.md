@@ -103,7 +103,10 @@ boundary; text path only); terminal events carry `Stats` (nil when none). `Recv(
 `WithLogger`, `WithTools`, `WithClock`, `WithUsageRecorder` (nil = no ledger writes),
 `WithReplyPreferences` (nil preserves stored reasoning). Methods: `CreateConversation`,
 `SendMessage`, `SendUserMessages`, `RecordAssistantMessage`, `GetConversation`,
-`ListConversations`, `DeleteConversation`, `CancelGeneration`,
+`ListConversations`, `RenameConversation` (under the conversation lock: loads the aggregate,
+validates and trims the title via domain `Rename` — empty or over 200 runes is
+`ErrInvalidTitle` — and saves; a missing conversation is `ports.ErrNotFound`),
+`DeleteConversation`, `CancelGeneration`,
 `CancelReply(ctx, conversationID, expectedReplyID)` (resolves the active generation by the stable
 reply ID; `conversationID` must be the generation's current or original owner), `Shutdown`,
 `RecoverInterruptedGenerations`.
@@ -311,7 +314,9 @@ path). `ChatService.pump` stamps each event with the event's own ownership (the 
 owner only backs the transport-error payload and stats/cost lookups); `CancelReply(conversationID,
 messageID)` is the reply-ID-qualified cancel binding (generation resolved by the stable reply ID;
 `conversationID` must be the current or original owner), while `CancelGeneration(conversationID)`
-is unchanged.
+is unchanged. `RenameConversation(id, title)` parses the id via
+`domain.ParseConversationID` and wraps parse and backend errors (`ui: rename conversation …`);
+validation (`domain.ErrInvalidTitle`) and not-found (`ports.ErrNotFound`) stay `errors.Is`-matchable.
 
 ## Compatibility and invariants
 

@@ -2,6 +2,7 @@ import { memo, useMemo } from "react";
 import type { Message } from "../../lib/backend";
 import { cn } from "cn";
 import { useProfilesStore } from "../../stores/profilesStore";
+import { CopyMessageButton } from "./CopyMessageButton";
 import { MarkdownMessage } from "./MarkdownMessage";
 import { closeOpenFence } from "./markdownStream";
 import { MessageStats } from "./MessageStats";
@@ -68,9 +69,8 @@ export const MessageBubble = memo(function MessageBubble({
   return (
     <div
       className={cn(
-        "flex flex-col gap-1",
+        "group/msg flex flex-col gap-1",
         isUser ? "items-end" : "items-start",
-        isAssistant && "group/msg",
         fresh && "motion-safe:animate-message-in",
       )}
     >
@@ -118,6 +118,11 @@ export const MessageBubble = memo(function MessageBubble({
       )}
       {message.status === "cancelled" && (
         <span className="px-1 text-xs text-muted-foreground">Generation stopped.</span>
+      )}
+      {displayContent !== "" && (
+        <div className={cn("flex px-1", isUser && "justify-end")}>
+          <CopyMessageButton text={displayContent} />
+        </div>
       )}
       {showStats && stats && <MessageStats stats={stats} />}
     </div>

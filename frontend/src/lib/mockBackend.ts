@@ -81,6 +81,10 @@ import {
   MAX_TTS_VOICE_LENGTH,
   MIN_TTS_PHRASE_LIMIT_RUNES,
 } from "./defaults";
+import {
+  MAX_CONVERSATION_TITLE_LENGTH,
+  validateConversationTitle,
+} from "./conversationTitle";
 
 const LATENCY_MS = 180;
 const VOICE_LATENCY_MS = 60;
@@ -1989,6 +1993,24 @@ class MockBackend implements Backend {
       messages: structuredClone(messages),
       unattributed: structuredClone(buildMessageKindGroups(unattributedRecords)),
     };
+  }
+
+  async renameConversation(id: string, title: string): Promise<void> {
+    await delay(LATENCY_MS);
+    const conversation = this.conversations.get(id);
+    if (!conversation) {
+      throw new Error(`conversation not found: ${id}`);
+    }
+    const validation = validateConversationTitle(title);
+    if (!validation.ok) {
+      throw new Error(
+        validation.reason === "empty"
+          ? "title is empty"
+          : `title longer than ${MAX_CONVERSATION_TITLE_LENGTH} characters`,
+      );
+    }
+    conversation.title = validation.title;
+    conversation.updatedAt = now();
   }
 
   async deleteConversation(id: string): Promise<void> {

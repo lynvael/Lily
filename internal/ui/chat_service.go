@@ -20,6 +20,7 @@ type ChatBackend interface {
 	SendMessage(ctx context.Context, cmd conversationapp.SendMessageCommand) (conversationapp.ReplyStream, error)
 	GetConversation(ctx context.Context, id domain.ConversationID) (domain.Conversation, error)
 	ListConversations(ctx context.Context) ([]ports.ConversationSummary, error)
+	RenameConversation(ctx context.Context, id domain.ConversationID, title string) error
 	DeleteConversation(ctx context.Context, id domain.ConversationID) error
 	CancelGeneration(ctx context.Context, id domain.ConversationID) error
 	CancelReply(ctx context.Context, conversationID domain.ConversationID, expectedReplyID domain.MessageID) error
@@ -91,6 +92,17 @@ func (s *ChatService) GetConversation(id string) (Conversation, error) {
 		return Conversation{}, fmt.Errorf("ui: get conversation %s: %w", id, err)
 	}
 	return toConversationDTO(conv, s.messageCosts(convID)), nil
+}
+
+func (s *ChatService) RenameConversation(id string, title string) error {
+	convID, err := domain.ParseConversationID(id)
+	if err != nil {
+		return fmt.Errorf("ui: rename conversation: %w", err)
+	}
+	if err := s.chat.RenameConversation(context.Background(), convID, title); err != nil {
+		return fmt.Errorf("ui: rename conversation %s: %w", id, err)
+	}
+	return nil
 }
 
 func (s *ChatService) DeleteConversation(id string) error {

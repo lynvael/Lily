@@ -24,11 +24,11 @@ engine parameter forms and write-only secrets. Validation/update semantics:
   tab switches.
 - Screen states: first load → centered spinner "Loading settings…"; load failure with no data → error
   text (or "Could not load settings.") + outline "Retry".
-- Planned (item 60, not implemented): the conversation list is hidden in Settings, so the same single
-  background-generation indicator as in the sidebar appears on the `Chat` nav item while any reply
-  is generating (static incomplete-ring icon in the accent color, tooltip `Generating reply`,
-  screen-reader text, polite state-change announcement;
-  [chat.md](chat.md#conversation-list)).
+- The conversation list is hidden in Settings, so the same single background-generation indicator
+  as in the sidebar appears on the `Chat` nav item while any reply is generating (item 60,
+  implemented: static incomplete-ring icon in the accent color, tooltip `Generating reply`,
+  accessible description via `aria-describedby`, polite state-change announcement without
+  navigation spam; [chat.md](chat.md#conversation-list)).
 - Planned (item 61, not implemented): settings errors use a localizable explanation + expandable
   `Details` (original bounded, secret-redacted diagnostic text, plain text only) + `Retry` where
   applicable; errors stay field-level or in the footer. `Retry` repeats the specific failed
@@ -276,12 +276,12 @@ Profiles and keys apply to the next message or voice turn.", header "Add profile
   `preserveThinking` setting (`DEFAULT_PRESERVE_THINKING`).
 - UI copy is English only; Russian localization is accepted, feature doc only (item 47,
   [localization](../features/localization.md)).
-- No `Small model` selector yet: conversations keep "New conversation"; the setting (item 62) is
-  accepted and planned, and manual rename (item 56) is a separate near-term task.
+- No `Small model` selector yet: new conversations keep "New conversation" until the setting
+  (item 62, accepted and planned) ships; manual conversation rename is implemented separately
+  (item 56).
 - Planned but not implemented: the Advanced settings group (item 45), the two voice-disable toggles
   (items 48, 54), the profile edit modal (item 46), default barge-in on (item 55), the `Small model`
-  selector (item 62), the background-generation `Chat` nav marker (item 60) and the error wording
-  policy (item 61).
+  selector (item 62) and the error wording policy (item 61).
 
 ## Verification and pending gates
 
@@ -300,4 +300,4 @@ Profiles and keys apply to the next message or voice turn.", header "Add profile
   [ADR-0015 audio devices and mic monitor](../decisions/0015-audio-devices-and-mic-monitor.md),
   [ADR-0018 TTS phrase length limit](../decisions/0018-tts-phrase-limit.md)
 - [ui-ux.md](ui-ux.md); [voice.md](voice.md); [chat.md](chat.md);
-  [product-decisions.md](../product-decisions.md) — items 37, 45–48, 53–55, 58, 60–62
+  [product-decisions.md](../product-decisions.md) — items 37, 45–48, 53–56, 58, 60–62

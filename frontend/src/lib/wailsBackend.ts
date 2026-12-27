@@ -76,6 +76,7 @@ interface ChatServiceModule {
   ListConversations(): Promise<ConversationSummary[]>;
   CreateConversation(title: string): Promise<Conversation>;
   GetConversation(id: string): Promise<Conversation>;
+  RenameConversation(id: string, title: string): Promise<void>;
   DeleteConversation(id: string): Promise<void>;
   SendMessage(conversationID: string, text: string): Promise<string>;
   CancelGeneration(conversationID: string): Promise<void>;
@@ -1047,6 +1048,17 @@ export function createWailsBackend(): Backend {
 
     async getConversation(id) {
       return normalizeConversation(await (await loadChatService()).GetConversation(id));
+    },
+
+    async renameConversation(id, title) {
+      const service = await loadChatService();
+      const fn = (service as unknown as Record<string, unknown>).RenameConversation;
+      if (typeof fn !== "function") {
+        throw new Error(
+          "ChatService.RenameConversation is missing from generated bindings: run `wails3 generate bindings`",
+        );
+      }
+      await (fn as (id: string, title: string) => Promise<void>).call(service, id, title);
     },
 
     async deleteConversation(id) {

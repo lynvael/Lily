@@ -32,6 +32,20 @@ import {
   type ConversationDrafts,
   type StoredFailedSend,
 } from "./chatDrafts";
+import {
+  applyReplyEventToGenerating,
+  clearGenerating,
+  describeGeneratingChange,
+  isGenerating,
+  markGenerating,
+  transferGenerating,
+} from "./backgroundGeneration";
+import { validateConversationTitle } from "../lib/conversationTitle";
+import {
+  applyConversationRename,
+  reconcileConversationRenames,
+  type PendingConversationRename,
+} from "./conversationRename";
 
 const VOICE_TEMP_PREFIX = "temp_voice_";
 
@@ -63,6 +77,10 @@ interface ChatState {
   cancelling: boolean;
   /** ID of the assistant message currently streaming (null — no stream). */
   streamingMessageId: string | null;
+  /** Conversations with an active or pending reply, including the active one. */
+  generatingConversationIds: string[];
+  /** Latest polite announcement of a background generation state change. */
+  generationAnnouncement: { seq: number; text: string } | null;
   /** Conversation of the active voice turn (for transcript/reply reconcile). */
   voiceTurnConversationId: string | null;
   error: string | null;
@@ -78,6 +96,8 @@ interface ChatState {
   ) => Promise<void>;
   retryLoadMessages: () => Promise<void>;
   createConversation: () => Promise<void>;
+  /** Resolves false when refused, invalid or the backend rename failed. */
+  renameConversation: (id: string, title: string) => Promise<boolean>;
   deleteConversation: (id: string) => Promise<void>;
   /** Resolves false when the send is refused (locked conversation, busy, not loaded). */
   sendMessage: (text: string) => Promise<boolean>;
@@ -121,6 +141,43 @@ export const useChatStore = create<ChatState>()((set, get) => {
   // history-failure banner it recovered from, never a newer unrelated error.
   let errorBannerSeq = 0;
   let historyBannerSeq: number | null = null;
+  let generationAnnouncementSeq = 0;
+  // Locally completed renames still waiting for a list response to include them.
+  const pendingConversationRenames = new Map<string, PendingConversationRename>();
+
+  const titleOfConversation = (id: string): string | undefined =>
+    get().conversations.find((conversation) => conversation.id === id)?.title;
+
+  const announceGenerating = (ids: string[]): void => {
+    const text = describeGeneratingChange([], ids, titleOfConversation);
+    if (text === null) {
+      return;
+    }
+    generationAnnouncementSeq += 1;
+    set({
+      generationAnnouncement: { seq: generationAnnouncementSeq, text },
+    });
+  };
+
+  const setGenerating = (next: string[], announce: boolean): void => {
+    const previous = get().generatingConversationIds;
+    if (next === previous) {
+      return;
+    }
+    const patch: {
+      generatingConversationIds: string[];
+      generationAnnouncement?: { seq: number; text: string };
+    } = { generatingConversationIds: next };
+    if (announce) {
+      const text = describeGeneratingChange(previous, next, titleOfConversation);
+      if (text !== null) {
+        generationAnnouncementSeq += 1;
+        patch.generationAnnouncement = { seq: generationAnnouncementSeq, text };
+      }
+    }
+    set(patch);
+  };
+
   const errorBanner = (
     message: string | null,
     history = false,
@@ -357,6 +414,8 @@ export const useChatStore = create<ChatState>()((set, get) => {
     sending: false,
     cancelling: false,
     streamingMessageId: null,
+    generatingConversationIds: [],
+    generationAnnouncement: null,
     voiceTurnConversationId: null,
     error: null,
     failedSends: {},
@@ -366,12 +425,20 @@ export const useChatStore = create<ChatState>()((set, get) => {
       const requestSeq = ++listRequestSeq;
       set({ loadingList: true });
       try {
-        const conversations = (await getBackend().listConversations()).filter(
+        const listed = (await getBackend().listConversations()).filter(
           (conversation) => !deletedIds.has(conversation.id),
         );
         if (listRequestSeq !== requestSeq) {
           return;
         }
+        const reconciled = reconcileConversationRenames(
+          listed,
+          pendingConversationRenames,
+        );
+        for (const settledId of reconciled.settledIds) {
+          pendingConversationRenames.delete(settledId);
+        }
+        const conversations = reconciled.conversations;
         set({ conversations, loadingList: false });
 
         const { activeConversationId, pendingConversationId } = get();
@@ -479,6 +546,17 @@ export const useChatStore = create<ChatState>()((set, get) => {
       ) {
         return;
       }
+      const previous = get();
+      const previousActiveId = previous.activeConversationId;
+      const backgroundGeneratingId =
+        previousActiveId !== null &&
+        previousActiveId !== id &&
+        !deletingIds.has(previousActiveId) &&
+        !deletedIds.has(previousActiveId) &&
+        (previous.streamingMessageId !== null ||
+          isGenerating(previous.generatingConversationIds, previousActiveId))
+          ? previousActiveId
+          : null;
       fetchSeq += 1;
       inFlight = null;
       pendingReconcileId = null;
@@ -509,6 +587,13 @@ export const useChatStore = create<ChatState>()((set, get) => {
           ...banner,
         };
       });
+      if (backgroundGeneratingId !== null) {
+        setGenerating(
+          markGenerating(get().generatingConversationIds, backgroundGeneratingId),
+          false,
+        );
+        announceGenerating([backgroundGeneratingId]);
+      }
       await fetchSnapshot(id, "load");
     },
 
@@ -544,6 +629,46 @@ export const useChatStore = create<ChatState>()((set, get) => {
       } catch (error) {
         set({ ...errorBanner(errorMessage(error)) });
       }
+    },
+
+    renameConversation: async (id, title) => {
+      if (deletingIds.has(id) || deletedIds.has(id)) {
+        return false;
+      }
+      const existing = get().conversations.find((conversation) => conversation.id === id);
+      if (!existing) {
+        return false;
+      }
+      const validation = validateConversationTitle(title);
+      if (!validation.ok) {
+        return false;
+      }
+      if (validation.title === existing.title) {
+        return true;
+      }
+      try {
+        await getBackend().renameConversation(id, validation.title);
+      } catch (error) {
+        set({ ...errorBanner(errorMessage(error)) });
+        return false;
+      }
+      if (deletedIds.has(id) || deletingIds.has(id)) {
+        return false;
+      }
+      const updatedAt = new Date().toISOString();
+      pendingConversationRenames.set(id, {
+        title: validation.title,
+        updatedAt,
+      });
+      set((state) => ({
+        conversations: applyConversationRename(
+          state.conversations,
+          id,
+          validation.title,
+          updatedAt,
+        ),
+      }));
+      return true;
     },
 
     deleteConversation: async (id) => {
@@ -609,7 +734,9 @@ export const useChatStore = create<ChatState>()((set, get) => {
       listRequestSeq += 1;
       deletedIds.add(id);
       deletingIds.delete(id);
+      pendingConversationRenames.delete(id);
       invalidateConversation(id);
+      setGenerating(clearGenerating(get().generatingConversationIds, id), false);
       set((state) => {
         const failedSends = { ...state.failedSends };
         delete failedSends[id];
@@ -719,6 +846,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
           ...clearBanner,
         };
       });
+      setGenerating(markGenerating(get().generatingConversationIds, activeConversationId), false);
 
       try {
         await getBackend().sendMessage(activeConversationId, trimmed);
@@ -728,6 +856,7 @@ export const useChatStore = create<ChatState>()((set, get) => {
         return true;
       } catch (error) {
         // The message was not stored by the backend — drop the optimistic copy.
+        setGenerating(clearGenerating(get().generatingConversationIds, activeConversationId), false);
         liveMessagesVersion += 1;
         liveMessageVersions.delete(tempId);
         const message = errorMessage(error);
@@ -793,9 +922,13 @@ export const useChatStore = create<ChatState>()((set, get) => {
     },
 
     applyReplyEvent: (event) => {
-      if (isStaleMovedReplyEvent(event, movedReplyOrigins)) {
+      if (
+        isStaleMovedReplyEvent(event, movedReplyOrigins) ||
+        deletedIds.has(event.conversationId)
+      ) {
         return;
       }
+      setGenerating(applyReplyEventToGenerating(get().generatingConversationIds, event), true);
       if (isInactive(event.conversationId)) {
         return;
       }
@@ -957,7 +1090,16 @@ export const useChatStore = create<ChatState>()((set, get) => {
       }
       if (plan.tombstoneOriginId) {
         deletedIds.add(plan.tombstoneOriginId);
+        pendingConversationRenames.delete(plan.tombstoneOriginId);
       }
+      setGenerating(
+        transferGenerating(
+          get().generatingConversationIds,
+          plan.originId,
+          plan.destinationId,
+        ),
+        false,
+      );
 
       if (plan.activatesDestination) {
         selectionRequestSeq += 1;

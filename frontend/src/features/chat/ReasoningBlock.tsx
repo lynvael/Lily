@@ -14,20 +14,15 @@ export function ReasoningBlock({
   reasoning: string;
   streaming: boolean;
 }) {
-  // null = follow the automatic state (open while streaming, collapsed when settled).
-  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  // Manual click only: never auto-opens while streaming or auto-collapses when settled.
+  const [open, setOpen] = useState(false);
 
   if (reasoning === "") {
     return null;
   }
 
-  const open = userOpen ?? streaming;
-  const handleOpenChange = (next: boolean): void => {
-    setUserOpen(next);
-  };
-
   return (
-    <Collapsible open={open} onOpenChange={handleOpenChange} className="w-full max-w-[85%]">
+    <Collapsible open={open} onOpenChange={setOpen} className="w-full max-w-[85%]">
       <div
         className="rounded-2xl rounded-bl-sm border border-border bg-background/50"
         aria-live="off"

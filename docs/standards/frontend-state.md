@@ -18,7 +18,7 @@ testable state math (`node:test`-covered where marked).
 
 | Store or module | Owns |
 |---|---|
-| `chatStore` | Active conversation, thread, `streamingMessageId`, error banner, `pendingConversationId`, history flags, `failedSends`, session-only per-conversation `drafts`; delegates reply transitions to `replyEvent.ts`, conversation moves to `chatMove.ts` and draft/failed-send helpers to `chatDrafts.ts` |
+| `chatStore` | Active conversation, thread, `streamingMessageId`, error banner, `pendingConversationId`, history flags, `failedSends`, session-only per-conversation `drafts`, `generatingConversationIds` and `generationAnnouncement`; delegates reply transitions to `replyEvent.ts`, conversation moves to `chatMove.ts`, draft/failed-send helpers to `chatDrafts.ts`, background-generation tracking to `backgroundGeneration.ts` and rename overlays to `conversationRename.ts` |
 | `voiceStore` | Actual vs desired mic state, error, devices, `micLevel`, `monitorError` |
 | `settingsStore` | Settings DTO, draft, save queue |
 | `profilesStore` | Profiles snapshot, cached secret statuses, reload after mutations |
@@ -27,6 +27,8 @@ testable state math (`node:test`-covered where marked).
 | `stores/replyEvent.ts` (tested) | Pure reply-event reducer used by `chatStore` |
 | `stores/chatMove.ts` (tested) | Pure conversation-move planning (`planConversationMove`), live/snapshot merging (`mergeLiveMessage`, `mergeSnapshotMessages`) and stale-move helpers |
 | `stores/chatDrafts.ts` (tested) | Pure per-conversation draft helpers (`setConversationDraft`, `restoreConversationDraft`, `removeConversationDraft`, `restoreFailedSendOnActivation`, `resolveFailedSend`) |
+| `stores/backgroundGeneration.ts` (tested) | Pure generating-conversation set transitions (`markGenerating`, `clearGenerating`, `applyReplyEventToGenerating`, `transferGenerating`, `isGenerating`, `showGeneratingMarker`) and polite announcement phrasing (`describeGeneratingChange`) |
+| `stores/conversationRename.ts` (tested) + `lib/conversationTitle.ts` (tested) | Pure optimistic rename application/re-sort, stale-list reconciliation overlay and shared title validation (trim, 1..200 runes; also used by the mock) |
 | `stores/chatVoiceCoordinator.ts` (tested) + `chatVoice.ts` | Pure voice-guard orchestration; `chatVoice.ts` is the single binding that reads `voiceStore` |
 | `stores/settingsSave.ts` (tested) | Pure save-queue helpers keyed by typed `SETTINGS_FIELD_MAP` (its keys derive `SETTINGS_FIELDS`) |
 | `features/settings/settingsDraft.ts` (tested) | Pure settings defaults, mapping, sync, validators |
@@ -64,8 +66,29 @@ state is session-only.
     origin. An active mic desired on the origin is moved to the destination through
     `chatVoice.transferConversationTarget(originId, destinationId)` (only while mic is desired and
     the target is still origin or null; never disables the mic; a newer explicit target is kept).
-- `chatStore.applyReplyEvent` ignores non-active conversations; switching clears
+- `chatStore.applyReplyEvent` updates background-generation tracking for every conversation before
+  the inactive filter, then ignores non-active conversations for the feed; switching clears
   `streamingMessageId` and loads stored messages.
+
+## Background generation tracking
+
+Visible marker, tooltip and announcement copy: [chat.md](../design/chat.md#conversation-list).
+
+- `generatingConversationIds` lists every conversation with an active or pending reply, including
+  the active one; `showGeneratingMarker` hides the marker on the active row and on busy
+  (pending/delete) rows. State is independent of `streamingMessageId`, which only tracks the
+  active feed.
+- Marking happens when a send starts, when non-terminal reply events with a message ID arrive (from
+  any conversation, before the active filter; events for tombstoned/deleted conversations are
+  ignored), and when the user leaves a previously active conversation that is still streaming or
+  generating (with a polite announcement). Clearing happens on terminal `reply.done`/`failed`/
+  `cancelled`, delete, and send failure; an exchange move transfers the origin's state to the
+  destination.
+- Every change compares the previous and next list through `describeGeneratingChange` and stores
+  one polite announcement (`generationAnnouncement` `{seq, text}`) in the sidebar's single
+  `role="status"` region: `Generating reply in "<title>"` / `Reply finished in "<title>"`, a
+  title-less variant, and plural counts for several conversations. Navigation alone does not
+  re-announce and repeated events that do not change the list produce no announcement.
 - `voice.state` drives actual state and errors; a settled event with an error and
   `micEnabled=false` clears the desired on state (capture auto-off). `voice.micLevel` is an
   ephemeral normalized `[0,1]` sample, never spooled.
@@ -119,6 +142,25 @@ state is session-only.
 - Deleting the active conversation turns the mic off before clearing the thread; deleting a
   pending switch target invalidates that selection and re-guards the active conversation (or
   turns the mic off when none is active).
+
+## Conversation rename
+
+Visible editor, validation copy and focus behaviour: [chat.md](../design/chat.md#conversation-list).
+
+- `chatStore.renameConversation(id, title)` resolves `false` for a deleting/tombstoned or unknown
+  conversation and for invalid input (`validateConversationTitle`: trimmed, 1..200 runes); an
+  unchanged trimmed title resolves `true` without a call. Backend errors set the chat
+  `ErrorBanner` and resolve `false`.
+- Success stores a pending `{title, updatedAt}` overlay and applies it optimistically to the
+  summary list (title and `updatedAt` set, list re-sorted newest first); the editor closes only
+  after the store confirms success. `loadConversations` re-applies pending overlays over list
+  responses that predate the rename via `reconcileConversationRenames` and drops an overlay once
+  the response carries the new title; deleting or tombstoning a conversation drops its overlay.
+- The inline editor lives in `ConversationList` (local state); the delete confirmation dialog
+  (`AlertDialog`) leaves the store's delete workflow unchanged and only guards focus: `Cancel` is
+  focused, Esc dismisses and focus returns to the delete trigger, confirm closes the dialog while
+  the row shows its in-flight state, and after deletion focus moves to the nearest remaining row
+  at the same index or `New` unless focus already moved elsewhere.
 
 ## Failed-send retention
 
@@ -254,8 +296,12 @@ the limits shown in
 - Subscriptions are removed on unmount; reply events for non-active conversations are ignored;
   terminal voice turns reconcile from `GetConversation`; bound-method errors are surfaced without
   unhandled promise rejections.
-- `CodeBlock` copy attempts use a counter so superseded completions are ignored, and a mounted
-  guard skips state updates after unmount ([chat.md](../design/chat.md#markdown-replies)).
+- `CodeBlock` and `CopyMessageButton` share `useCopyFeedback` (`features/chat/useCopyFeedback.ts`):
+  each copy attempt uses a counter so superseded completions are ignored, a mounted guard skips
+  state updates after unmount, and feedback resets after `COPY_FEEDBACK_MS` 1.6 s; the clipboard
+  write is `features/chat/clipboard.ts` (`navigator.clipboard` with Wails `Clipboard.SetText`
+  fallback). Rendering: [chat.md](../design/chat.md#markdown-replies),
+  [chat.md](../design/chat.md#message-thread).
 - `mockBackend.setMicIntent` validates a positive safe-integer sequence, returns `false` at or
   below the high-water mark or when superseded, treats an empty conversation ID as Off, rejects an
   unknown conversation and updates the mock voice state and events
@@ -265,7 +311,8 @@ the limits shown in
 
 - Covered by `node:test`: `stores/settingsSave.ts`, `features/settings/settingsDraft.ts`,
   `features/chat/statsResource.ts`, `stores/replyEvent.ts`, `stores/chatMove.ts`,
-  `stores/chatVoiceCoordinator.ts`, `stores/chatDrafts.ts`, `features/journal/journalFormat.ts`.
+  `stores/chatVoiceCoordinator.ts`, `stores/chatDrafts.ts`, `stores/backgroundGeneration.ts`,
+  `stores/conversationRename.ts`, `lib/conversationTitle.ts`, `features/journal/journalFormat.ts`.
 - Pending: no DOM/React runner or Vitest yet; component-level state behaviour (history scheduler,
   failed-send retention, voice guards in components, profiles store, Journal controller) is
   verified by review and manual checks — policy in [testing.md](testing.md).

@@ -66,19 +66,14 @@ function PayloadSection({ label, json }: { label: string; json: string }) {
 }
 
 export function ToolCallCard({ call }: { call: MessageToolCall }) {
-  // null = automatic (open unless completed); a manual toggle overrides it.
-  const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const open = userOpen ?? call.status !== "completed";
-
-  const handleOpenChange = (next: boolean): void => {
-    setUserOpen(next);
-  };
+  // Manual click only: never auto-opens by status and never auto-collapses.
+  const [open, setOpen] = useState(false);
 
   const showDuration = call.status !== "running" || call.durationMs > 0;
   const result = call.result ?? "";
 
   return (
-    <Collapsible open={open} onOpenChange={handleOpenChange} className="w-full max-w-[85%]">
+    <Collapsible open={open} onOpenChange={setOpen} className="w-full max-w-[85%]">
       <div className="rounded-2xl rounded-bl-sm border border-border bg-background/50">
         <CollapsibleTrigger
           type="button"

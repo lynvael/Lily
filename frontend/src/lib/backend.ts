@@ -589,6 +589,8 @@ export interface Backend {
   listConversations(): Promise<ConversationSummary[]>;
   createConversation(title: string): Promise<Conversation>;
   getConversation(id: string): Promise<Conversation>;
+  /** Renames a conversation; the title is trimmed and must be 1..200 runes. */
+  renameConversation(id: string, title: string): Promise<void>;
   deleteConversation(id: string): Promise<void>;
   /** Starts generation; returns the assistant message ID, deltas arrive via onReplyEvent. */
   sendMessage(conversationID: string, text: string): Promise<string>;
