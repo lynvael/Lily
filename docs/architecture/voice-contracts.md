@@ -150,7 +150,24 @@ underrun/stale silence), `Supported` (coherence from a complete continuous windo
 alignment and confirmed lag), `Fresh` (measured on this `Process` call), `LagConfirmed` (aligned
 echo delay trusted for this frame — post-gap confirmation), `Coherence` (0..1 energy-normalized
 correlation of cleaned output vs delayed raw reference), `CleanRMS`, `WindowSamples` (zero when
-disabled), `IntervalFrames` (zero when disabled).
+disabled), `IntervalFrames` (zero when disabled), `Provisional` (`ProvisionalEchoEvidence`:
+observation-only startup/reconvergence evidence from a bounded delay-search correlation
+independent of calibration; diagnostics only, never gate input, zero value means unavailable; a
+failed provisional search reports `Fresh=false` with zero candidate fields).
+`ProvisionalEchoEvidence` fields: `RefActive` (reference frame active playback), `Fresh` (new
+candidate computed on this `Process` call; false holds the previous candidate or means
+unavailable — a computation with negligible window energy or no admissible reference reports
+`Fresh=false` with zero candidate fields), `Coherence` (0..1 energy-normalized correlation of the
+cleaned output window vs the reference delayed by `LagSamples`), `LagSamples` (candidate
+reference-to-mic echo delay in samples at `EchoSampleRate`, excluding the preprocessor output
+delay, which the estimator accounts for internally), `LagStable` (consecutive fresh candidates
+stayed within the estimator's stability tolerance; false until enough fresh updates exist),
+`SecondPeakCoherence`/`SecondPeakLagSamples` (highest correlation and delay at a competing peak
+separated from `LagSamples` by the estimator's exclusion), `MaxLagSamples` (highest delay
+searched for this candidate, bounded by available active history; `0` on the first candidate,
+which searches acoustic lag 0 only until the preprocessor output delay is covered),
+`WindowSamples`/`IntervalFrames` (provisional window and update cadence; zero when evidence is
+disabled).
 
 `EchoCanceller` removes echo in place. `Process(mic, ref []float32) (EchoEvidence, error)`: mono
 48 kHz slices of `EchoFrameSize` samples; writes the cleaned signal to `mic` and returns per-frame
@@ -158,11 +175,12 @@ evidence. On an error the evidence is zero and the frame is unreliable: the call
 retry once, then bypass. Panics (frame length mismatch, `Process` after `Close`) are programmer
 errors, not recovered. One owner goroutine calls `Process`, `Reset`, `Stats` and `Close`; the
 type is not safe for concurrent use. `InvalidateEvidence()` clears the rolling evidence window
-and marks the currently aligned lag untrusted (if calibration had completed) without changing
-alignment, the adaptive filter or suppression. `Reset()` clears the adaptive filter and
-calibration history, keeping the current alignment as starting point and preserving the latest
-noise suppression configuration. `SetNoiseSuppression(config)` applies live to the preprocessor;
-no-op when the engine has no preprocessor, and subsequent `Reset` calls keep it. `Stats()
+and the provisional startup-evidence window and marks the currently aligned lag untrusted (if
+calibration had completed) without changing alignment, the adaptive filter or suppression.
+`Reset()` clears the adaptive filter and calibration history, keeping the current alignment as
+starting point and preserving the latest noise suppression configuration.
+`SetNoiseSuppression(config)` applies live to the preprocessor; no-op when the engine has no
+preprocessor, and subsequent `Reset` calls keep it. `Stats()
 EchoStats`. `Close()` releases native resources; idempotent; `Process` panics after `Close`.
 `EchoCancellerFactory.New(ctx, opts EchoOptions)` creates one canceller per voice session (own
 adaptive filter and alignment state).
@@ -171,7 +189,9 @@ Semantics: `voice/app.Dependencies.Echo` is optional `EchoCancellerFactory`; `ni
 and keeps the legacy capture path. Bootstrap `voice_cgo.go` passes `speexdsp.NewFactory()`. One
 canceller per mic session on the capture-reader goroutine, the only caller of
 `Process`/`Reset`/`Stats`/`SetNoiseSuppression`/`Close`; the playback callback reaches only
-`RenderReference.PushRender` on the reference ring. With AEC active `voice/app` requests 48 kHz
+`RenderReference.PushRender` on the reference ring. Provisional startup evidence is diagnostics
+only (never gate input); its estimator bounds, invalidation rules and log fields are owned by
+[echo-cancellation.md](echo-cancellation.md). With AEC active `voice/app` requests 48 kHz
 mono capture and runs the echo stage before 16 kHz resampling/framing; the reference ring is per
 mic session, attached to `PlaybackRequest.Reference` in `openPlaybackStream` (nil when
 bypassed/inactive), and rebuilt on every newly published negotiated `PlaybackInfo` generation.
@@ -534,7 +554,9 @@ Per-message attribution, deferred STT release rules, ledger mapping, pricing and
   ([ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md)).
 - Pending hardware gates: barge-in stays default `false` until the manual hardware smoke gate; the
   echo-dominance gate is Shadow-only developer instrumentation pending P3/P6 owner-hardware
-  measurement ([echo-cancellation.md](echo-cancellation.md), [barge-in.md](barge-in.md)).
+  measurement ([echo-cancellation.md](echo-cancellation.md), [barge-in.md](barge-in.md));
+  observation-only provisional startup evidence is diagnostics only and authorizes no Enforce
+  mode.
 - `voice_cgo.go` `WithEchoGate` is a temporary developer edit (no env/config/settings/UI key).
 - Exchange-move voice behavior is covered by `internal/voice/app/exchange_move_test.go` (turn
   owner/session target, preserved newer navigation, move during cancellation/deferred send,

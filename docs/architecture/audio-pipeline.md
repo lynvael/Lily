@@ -125,8 +125,9 @@ probability, `stateN [2,1,128]`.
 ## Acoustic echo cancellation
 
 Linear AEC removes Lily's own playback from the microphone; always on with the mic in cgo builds,
-no off switch. Engine, alignment, reference ring, noise suppression, limitations and the
-Shadow-only echo-dominance gate: [echo-cancellation.md](echo-cancellation.md).
+no off switch. Engine, alignment, reference ring, noise suppression, limitations, the Shadow-only
+echo-dominance gate and the observation-only provisional startup evidence (diagnostics only,
+never gate input): [echo-cancellation.md](echo-cancellation.md).
 
 ## Speech segmentation
 
@@ -325,8 +326,14 @@ secrets or raw audio (`text_len` is a rune count). Purpose: diagnose echo during
 silent barge-in branches. Triage: `voice: aec enabled`/`voice: aec levels` (`raw_rms`/
 `clean_rms`/`ref_rms`, `calibrated`, `lag_ms`, `correlation`, `realignments`, suppression, and
 always `echo_coherence`, `echo_supported`, `echo_fresh`, `echo_lag_confirmed`, `echo_ref_active`,
-`gated`, `gate_engaged` — zero/false when Off, populated in Shadow), Shadow gate reports
-([echo-cancellation.md](echo-cancellation.md)), then:
+`echo_provisional_fresh`, `echo_provisional_coherence`, `echo_provisional_lag_ms`,
+`echo_provisional_lag_stable`, `echo_provisional_second_peak_coherence`,
+`echo_provisional_second_peak_lag_ms`, `gated`, `gate_engaged` — zero/false when Off, populated in
+Shadow), Shadow gate reports (`voice: aec gate` including `provisional_*` counters and extrema)
+and observation-only provisional candidate lines `voice: aec provisional` (Shadow-only, one per
+fresh provisional update: `coherence`, `lag_ms`, `lag_stable`, `second_peak_coherence`,
+`second_peak_lag_ms`, `max_lag_ms`, `window_ms`, `interval_ms`, `clean_rms`; never gate input —
+[echo-cancellation.md](echo-cancellation.md)), then:
 
 - **VAD (Debug)**: `voice: vad speech started` (`vad_prob`, `state`, `barge_in`); `voice: vad
   speech discarded` (`vad_prob`, `state`); `voice: vad segment` (`vad_prob`, `duration_ms`,

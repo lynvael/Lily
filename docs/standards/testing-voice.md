@@ -44,7 +44,19 @@ tails). `CGO_ENABLED=1` for cgo tests; `!cgo` validates config then returns `Err
   states and cgo fixtures (echo-only high vs double-talk low coherence, reset/inactive reference, leak window,
   realignment invalidation, post-gap lag confirmation, `InvalidateEvidence` keeping alignment/filter); default
   off returns zero evidence and no buffers; `Process` with evidence allocation-free; bindings cover ctl
-  round-trip, live `SetSuppression`, no-preprocessor no panic.
+  round-trip, live `SetSuppression`, no-preprocessor no panic. Provisional startup estimator: pure-Go
+  delay search before calibration (reported window/interval, exact first fresh frame at
+  `(window+outputDelay)/frame - 1` with `MaxLagSamples=0`, next fresh candidate 100 ms later, lag
+  within 32 samples, unstable then stable after 3 updates), off-grid delay sweep over offsets 0..15
+  samples on speech-like and white-noise references (every offset detected with high coherence,
+  correct refined lag within 1 sample, stable candidates), off-grid competing-peak exclusion,
+  near-end speech lowering coherence, lag-jump stability reset, failed search (zero-energy clean
+  window) reporting `Fresh=false` with zero candidate fields, inactive-reference and explicit
+  invalidation clearing/refill at the exact frame, zero allocations; cgo fixtures: warm-up echo-only
+  detected before the first calibration (exact first fresh frame, lag ~48 ms) while established
+  evidence stays unsupported, warm-up double-talk lowers coherence, `InvalidateEvidence` and
+  realignment invalidate then refill provisional without changing `Stats`, and Off-vs-On output and
+  `Stats` bit-identical (`TestProvisional*` in `provisional_test.go`/`provisional_cgo_test.go`).
 
 ## AEC wiring and Shadow gate
 
@@ -68,6 +80,15 @@ tails). `CGO_ENABLED=1` for cgo tests; `!cgo` validates config then returns `Err
   never mutates audio (VAD frames keep cleaned samples, `gated=false`, `gated_frames=0`, gate/levels fields
   match); reference discontinuity or generation reset calls `InvalidateEvidence`; Shadow requests
   `EchoOptions.Evidence`, Off does not.
+- Provisional diagnostics (`provisional_diagnostics_test.go`): one `voice: aec provisional` Debug
+  line per fresh provisional update with `coherence`, `lag_ms`, `lag_stable`,
+  `second_peak_coherence`, `second_peak_lag_ms`, `max_lag_ms`, `window_ms`, `interval_ms`,
+  `clean_rms`; `echo_provisional_*` fields in `voice: aec levels`; `provisional_*` counters/extrema
+  in `voice: aec gate` from fresh updates only (held values ignored); unsupported established
+  evidence with a high fresh provisional candidate never engages or counts
+  (`fresh_frames`/`would_gate_frames`/`gated_frames` 0, `engaged` false) and VAD frames stay
+  unchanged; `EchoGateOff` emits no provisional line and zero/false provisional levels fields;
+  discontinuity and inactive-provisional-reference observations are not aggregated.
 - Bootstrap (`aec_e2e_test.go`, `cgo`): real SpeexDSP with synthetic speaker echo; echo-only yields 0 of 110
   VAD frames above 0.012 RMS (max 0.0002), no interruption or transcript; double-talk yields "stop" and sends
   the batch; preferences `{true, 15}`. Off-vs-Shadow (`aec_gate_e2e_test.go`, `cgo`): 20-frame interval
@@ -157,6 +178,11 @@ P3/P6 gate measurement matrix (ADR-0019):
   `would_gate_frames`/`gate_engaged` only on fresh supported observations and quiet for listening, user-only
   and headphone runs; ref-gap and lag-unconfirmed frames reported separately; coherence extrema from fresh
   usable observations only; no capture-reader frame drops.
+- Provisional startup evidence (`voice: aec provisional`, `provisional_*` counters, `echo_provisional_*`
+  levels fields) is recorded separately as observation-only candidate data: it is not gate coverage or
+  threshold evidence and never feeds a gate decision. P1/P2 echo-only and double-talk measurement data
+  exists only in local git-ignored scaffolding; P6 remains pending and no provisional value sets a
+  threshold or authorizes Enforce.
 
 ## References
 

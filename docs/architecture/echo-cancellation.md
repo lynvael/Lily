@@ -3,9 +3,10 @@
 Status: Current
 Scope: AEC in the voice capture path — vendored SpeexDSP engine and adapter, reference tap and
 ring, NCC alignment and calibration, noise suppression mapping, the Shadow-only echo-dominance
-gate, known limitations and hardware gates. The `voice/ports` interface (`EchoCanceller`,
-`EchoEvidence`, `ReferenceReader`) is in [voice-contracts.md](voice-contracts.md#echo-cancellation);
-capture framing in [audio-pipeline.md](audio-pipeline.md#lifecycle-overview); settings in
+gate and its observation-only provisional startup evidence, known limitations and hardware gates.
+The `voice/ports` interface (`EchoCanceller`, `EchoEvidence`, `ReferenceReader`) is in
+[voice-contracts.md](voice-contracts.md#echo-cancellation); capture framing in
+[audio-pipeline.md](audio-pipeline.md#lifecycle-overview); settings in
 [settings-contracts.md](settings-contracts.md); UX in [design/voice.md](../design/voice.md);
 decisions in [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md) and
 [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md).
@@ -176,6 +177,31 @@ frame, not active-reference samples) and a read-only `anchorCorrelation` at the 
 passing the minimum correlation; retried per processed frame without resetting filter or shift
 (can take longer or never succeed). No vendored C changes.
 
+Provisional startup evidence (`adapters/aec/speexdsp/provisional.go`; port fields in
+[voice-contracts.md](voice-contracts.md#echo-cancellation)): observation-only diagnostic candidate
+carried by the same opt-in `EchoOptions.Evidence` result and independent of calibration, so it
+covers the warm-up before the first calibration and the reconvergence window after
+resets/realignments/invalidations. It is a bounded normalized cross-correlation delay search
+between the cleaned (post-AEC) output and the raw reference with fixed bounds (not developer
+options): 100 ms correlation window, 100 ms update cadence, 16× block-mean low-pass decimated
+coarse search over acoustic lags 0..maxLag (300 ms, bounded by available active history) plus
+full-rate ±16-sample refinement (block averaging keeps arbitrary off-grid delays detectable;
+per-sample decimation would miss delays off the 16-sample grid), lag stability over 3 fresh
+updates within ≤10 ms, and a 5 ms competing-peak exclusion. The first candidate appears once
+active history covers the window plus the preprocessor output delay (~110 ms with `Preprocess`),
+so `MaxLagSamples` is 0 there (acoustic lag 0 only); later updates widen the search as active
+history grows. A search that finds no usable candidate (negligible window energy or no admissible
+reference) reports `Fresh=false` with zero candidate fields, does not count as a stability
+observation, clears pending stability and does not update diagnostics extrema. Preallocated
+bounded history and scratch (clean 4800
+samples, reference 19680 samples = 4800 + 300 ms max lag + 480 output delay), zero steady-state
+allocations; allocated only when `EchoOptions.Evidence` is true (`Off` adds no allocation or
+per-frame work). It never mutates alignment, shift, the adaptive filter, frames or the reference;
+it is invalidated on calibration/lag/shift/realignment changes, `InvalidateEvidence`, `Reset`,
+inactive reference frames and reference discontinuity/generation changes. It is **never gate
+input**: the gate policy ignores `Provisional`, and provisional values are not gate coverage or
+threshold evidence.
+
 Gate policy (`internal/voice/app/echo_gate.go`, `aec.go`): `captureEchoStage` passes evidence to
 `echoGate.evaluate` after `Process` and before the shared framer; the frame is never mutated.
 
@@ -186,6 +212,10 @@ Gate policy (`internal/voice/app/echo_gate.go`, `aec.go`): `captureEchoStage` pa
   the decision state (cannot authorize or carry onset across a gap); held (non-fresh) supported
   evidence is neutral. Fresh observations must be `Supported && RefActive && LagConfirmed` with
   an active reference frame.
+- `EchoEvidence.Provisional` is observation-only diagnostics: `captureEchoStage` logs it and
+  `echoGate` aggregates `provisional_*` counters, but the decision state ignores it — unsupported
+  established evidence with a high provisional candidate never engages, never counts
+  `would_gate_frames` and never mutates frames.
 - Unengaged: an onset observation — near-empty (`CleanRMS < SilenceFloorRMS` when the floor is
   positive) or `Coherence >= CoherenceThreshold` — increments the consecutive onset count and a
   contradictory fresh observation resets it; `OnsetFrames` consecutive onset observations engage
@@ -204,11 +234,19 @@ Logs (Debug; numeric/boolean/enum only): `voice: aec gate configured` once at st
 `would_gate_frames`, `gated_frames`, `echo_coherence_min/max/mean` over fresh usable
 observations, all-frame `raw_rms_min/max`, `clean_rms_min/max`, `ref_rms_min/max`, last
 `ref_rms`/`raw_rms`/`clean_rms`, `evidence_window_ms`, `evidence_interval_ms`, thresholds,
-`silence_floor`, `onset_frames`, `hold_frames`, `engaged`); `voice: aec levels` (every 100
-processed echo frames, ~1 s: `raw_rms`, `clean_rms`, `ref_rms`, `calibrated`, `lag_ms`,
-`correlation`, `realignments`, `suppression_enabled`, `suppression_db`) always includes
-`echo_coherence`, `echo_supported`, `echo_fresh`, `echo_lag_confirmed`, `echo_ref_active`,
-`gated`, `gate_engaged` (zero/false when Off, populated in Shadow). Gate configured/gate lines
+`silence_floor`, `onset_frames`, `hold_frames`, `engaged`, `provisional_fresh_frames`,
+`provisional_stable_frames`, `provisional_coherence_min/max/mean` over fresh provisional
+updates, `provisional_second_peak_max`, `provisional_lag_ms_min/max`); `voice: aec provisional`
+(Shadow-only, one line per fresh provisional update, ~100 ms cadence: `coherence`, `lag_ms`,
+`lag_stable`, `second_peak_coherence`, `second_peak_lag_ms`, `max_lag_ms`, `window_ms`,
+`interval_ms`, `clean_rms`; failed searches report `Fresh=false` and emit no provisional line);
+`voice: aec levels` (every 100 processed echo frames, ~1 s:
+`raw_rms`, `clean_rms`, `ref_rms`, `calibrated`, `lag_ms`, `correlation`, `realignments`,
+`suppression_enabled`, `suppression_db`) always includes `echo_coherence`, `echo_supported`,
+`echo_fresh`, `echo_lag_confirmed`, `echo_ref_active`, `echo_provisional_fresh`,
+`echo_provisional_coherence`, `echo_provisional_lag_ms`, `echo_provisional_lag_stable`,
+`echo_provisional_second_peak_coherence`, `echo_provisional_second_peak_lag_ms`, `gated`,
+`gate_engaged` (zero/false when Off, populated in Shadow). Gate configured/gate/provisional lines
 are Shadow-only; RMS values are computed only at that boundary (and per frame while the gate is
 enabled for its counters), keeping the default-off per-frame path allocation-free.
 
@@ -220,7 +258,9 @@ user text, secrets, transcript or audio: `voice: aec alignment` (Info, only on
 and `voice: aec stopped` at close with `lag`, `shift`, `correlation`, `calibrated`,
 `realignments`, `ring_dropped`, `ring_underrun`; `voice: aec enabled` (Debug) once after stage
 build (`capture_rate`, `capture_channels`, `suppression_enabled`, `suppression_db`);
-`voice: aec levels` as listed above. A failed suppression read logs once until a read succeeds.
+`voice: aec provisional` (Debug, Shadow-only) per fresh provisional update with the numeric and
+boolean fields listed above (`clean_rms` from the same frame); `voice: aec levels` as listed
+above. A failed suppression read logs once until a read succeeds.
 `realignments` counts applied shift changes only; `lag_ms`/`correlation` may bounce between
 near-equal side peaks without a reset; `shift` is the anchored applied delay.
 
@@ -254,7 +294,8 @@ near-equal side peaks without a reset; `shift` is the anchored applied delay.
   `would_gate`; post-gap lag confirmation needs ~1.3 s of post-gap processed history and a
   passing anchor correlation (can take longer or never succeed);
   startup/uncalibrated/reset/refill intervals report no supported evidence and pass (not gate
-  coverage or threshold evidence); AEC bypass and missing-reference paths have no evidence;
+  coverage or threshold evidence; provisional startup candidates are diagnostics only and never
+  gate input); AEC bypass and missing-reference paths have no evidence;
   Shadow never mutes, so echo-only leak windows still reach VAD/STT as today ("no echo-only
   VAD/STT" stays a pending P6 acceptance criterion for a future Enforce mode, not delivered by
   Shadow); P3/P6 hardware measurement is pending and `bargeIn` stays default `false`.
@@ -274,6 +315,10 @@ near-equal side peaks without a reset; `shift` is the anchored applied delay.
   [testing-voice.md](../standards/testing-voice.md#hardware-measurement-gates).
 - **Consequence of failure**: no Enforce mode and no `bargeIn` default flip; `EchoGateEnforce`
   stays rejected and Shadow never mutes; only owner evidence changes these gates.
+- **Provisional evidence**: observation-only startup/refill candidates are diagnostics only —
+  not gate coverage, not threshold evidence — and authorize no Enforce mode. P1/P2 echo-only and
+  double-talk measurement data exists only in local git-ignored scaffolding (not a decision); P6
+  remains pending.
 - **Tests**: adapter fixtures, alignment/NCC, evidence estimator, reference continuity,
   `voice/app` AEC/gate stage tests and bootstrap cgo end-to-end tests are in
   [testing-voice.md](../standards/testing-voice.md).
