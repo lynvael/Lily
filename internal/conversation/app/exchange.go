@@ -15,40 +15,43 @@ import (
 // without saving either conversation.
 var errExchangeOutcomeUnknown = errors.New("conversation: exchange move outcome unknown")
 
-var _ exchangeRequester = (*generationRun)(nil)
+type createConversationResult struct {
+	ConversationID string `json:"conversationId"`
+	Title          string `json:"title"`
+}
 
 // requestCreateConversation is the built-in create_conversation request
 // coordinated by the active generation. The first valid call moves the current
 // exchange into a fresh destination conversation in one transaction; repeated
-// calls return the first destination without another transfer.
+// calls return the committed result content without another transfer.
 func (r *generationRun) requestCreateConversation(
 	ctx context.Context,
 	title string,
-) (createConversationResult, error) {
+) (string, error) {
 	if err := ctx.Err(); err != nil {
-		return createConversationResult{}, err
+		return "", err
 	}
 	now := r.svc.clock()
 	destinationID, err := domain.NewConversationID()
 	if err != nil {
-		return createConversationResult{}, err
+		return "", err
 	}
 	destination, err := domain.NewConversation(destinationID, normalizeConversationTitle(title), now)
 	if err != nil {
-		return createConversationResult{}, err
+		return "", err
 	}
 	if r.moved != nil {
 		return *r.moved, nil
 	}
 
-	result := createConversationResult{
+	encoded, err := json.Marshal(createConversationResult{
 		ConversationID: string(destination.ID()),
 		Title:          destination.Title(),
-	}
-	content, err := json.Marshal(result)
+	})
 	if err != nil {
-		return createConversationResult{}, fmt.Errorf("encode result: %w", err)
+		return "", fmt.Errorf("encode result: %w", err)
 	}
+	content := string(encoded)
 	duration := now.Sub(r.activeTool.startedAt)
 	if duration < 0 {
 		duration = 0
@@ -59,7 +62,7 @@ func (r *generationRun) requestCreateConversation(
 	if err := ctx.Err(); err != nil {
 		r.svc.releaseMoveAttempt(r.gen)
 		r.svc.unlockConversation(destinationID, destinationLock)
-		return createConversationResult{}, err
+		return "", err
 	}
 	move, err := r.conv.PlanExchangeMove(destination, r.userMessageIDs, r.replyID, now)
 	if err == nil {
@@ -69,7 +72,7 @@ func (r *generationRun) requestCreateConversation(
 		err = move.FinishToolCall(
 			r.replyID,
 			r.activeTool.index,
-			string(content),
+			content,
 			domain.ToolCallCompleted,
 			false,
 			duration,
@@ -80,7 +83,7 @@ func (r *generationRun) requestCreateConversation(
 	if err != nil {
 		r.svc.releaseMoveAttempt(r.gen)
 		r.svc.unlockConversation(destinationID, destinationLock)
-		return createConversationResult{}, err
+		return "", err
 	}
 
 	if commitErr := r.svc.store.MoveExchange(ctx, move); commitErr != nil {
@@ -93,12 +96,12 @@ func (r *generationRun) requestCreateConversation(
 				errExchangeOutcomeUnknown,
 				errors.Join(commitErr, reconcileErr),
 			)
-			return createConversationResult{}, r.transferUncertain
+			return "", r.transferUncertain
 		}
 		if !committed {
 			r.svc.releaseMoveAttempt(r.gen)
 			r.svc.unlockConversation(destinationID, destinationLock)
-			return createConversationResult{}, fmt.Errorf("move exchange: %w", commitErr)
+			return "", fmt.Errorf("move exchange: %w", commitErr)
 		}
 	}
 
@@ -115,7 +118,7 @@ func (r *generationRun) requestCreateConversation(
 
 	r.conv = committed
 	r.ownerID = destinationID
-	r.moved = &result
+	r.moved = &content
 	originLock := r.lock
 	r.lock = destinationLock
 	r.svc.unlockConversation(originID, originLock)
@@ -133,7 +136,7 @@ func (r *generationRun) requestCreateConversation(
 		Exchange:             committed.Messages(),
 	})
 	r.toolTransfer = &toolTransfer{duration: duration}
-	return result, nil
+	return content, nil
 }
 
 // moveCommitted reconciles a failed commit against the destination: the move

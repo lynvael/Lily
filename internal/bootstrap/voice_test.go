@@ -13,10 +13,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	arbiterdecision "github.com/lynvael/Lily/adapters/arbiter/decision"
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	conversationports "github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/engines"
+	lilydomain "github.com/lynvael/Lily/internal/lily/domain"
+	lilyports "github.com/lynvael/Lily/internal/lily/ports"
 	"github.com/lynvael/Lily/internal/platform/secrets"
 	settingsapp "github.com/lynvael/Lily/internal/settings/app"
 	settingsdomain "github.com/lynvael/Lily/internal/settings/domain"
@@ -271,14 +272,14 @@ func TestSettingsAudioProfiles(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, "spk-2", outputDevice)
 
-				arbiterCfg, err := profiles.ArbiterConfig(ctx)
+				snapshot, err := (&lilyInterruptionSettings{settings: profiles.settings}).InterruptionSettings(ctx)
 				require.NoError(t, err)
-				require.Equal(t, voiceports.ArbiterConfig{
+				require.Equal(t, lilyports.InterruptionSettings{
 					DecisionProfileID:    "decision-1",
 					DecisionInstructions: "Judge the interruption.",
 					MainSystemPrompt:     "You are Lily.",
 					RetortPrompt:         "Snap back in character.",
-				}, arbiterCfg)
+				}, snapshot)
 			},
 		},
 		{
@@ -301,10 +302,10 @@ func TestSettingsAudioProfiles(t *testing.T) {
 			name:     "empty arbiter config when disabled",
 			settings: settingsdomain.NewSettings(time.Now()),
 			check: func(t *testing.T, profiles *settingsAudioProfiles) {
-				cfg, err := profiles.ArbiterConfig(context.Background())
+				cfg, err := (&lilyInterruptionSettings{settings: profiles.settings}).InterruptionSettings(context.Background())
 				require.NoError(t, err)
 				require.Zero(t, cfg.DecisionProfileID)
-				require.Equal(t, arbiterdecision.DefaultRetortPrompt, cfg.RetortPrompt)
+				require.Empty(t, cfg.RetortPrompt)
 
 				noise, err := profiles.NoiseSuppression(context.Background())
 				require.NoError(t, err)
@@ -356,7 +357,7 @@ func TestSettingsAudioProfiles(t *testing.T) {
 				_, err = profiles.AudioOutputDevice(ctx)
 				require.ErrorContains(t, err, "bootstrap: audio output device preference")
 
-				_, err = profiles.ArbiterConfig(ctx)
+				_, err = (&lilyInterruptionSettings{settings: profiles.settings}).InterruptionSettings(ctx)
 				require.ErrorContains(t, err, "bootstrap: arbiter config")
 			},
 		},
@@ -549,7 +550,7 @@ func TestSettingsSelectArbiterProfileWithEngineCatalog(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, engines.ProfileID("decision-2"), created.ID)
-	require.Greater(t, profileStore.saved, 0)
+	require.Positive(t, profileStore.saved)
 
 	_, err = svc.CreateProfile(ctx, engines.Profile{
 		ID:     "decision-bad",
@@ -587,7 +588,7 @@ func TestRegistryFactoryResolvesProfile(t *testing.T) {
 	_, err = chatFactory.Build(ctx, "stt-1")
 	require.ErrorIs(t, err, settingsdomain.ErrProfileNotFound)
 
-	decisionFactory := &registryFactory[voiceports.DecisionModel]{
+	decisionFactory := &registryFactory[lilyports.DecisionModel]{
 		registry: catalog.decision,
 		lookup:   settingsSvc,
 		kind:     engines.EngineDecision,
@@ -614,7 +615,7 @@ func TestRegistryFactoryResolvesProfile(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, synth.Close())
 
-	emptyFactory := &registryFactory[voiceports.DecisionModel]{registry: catalog.decision, kind: engines.EngineDecision}
+	emptyFactory := &registryFactory[lilyports.DecisionModel]{registry: catalog.decision, kind: engines.EngineDecision}
 	_, err = emptyFactory.Build(ctx, "decision-1")
 	require.ErrorIs(t, err, settingsdomain.ErrProfileNotFound)
 }
@@ -687,6 +688,6 @@ func TestSecretStoreAdapter(t *testing.T) {
 }
 
 func TestArbiterDefaultPromptsAvailable(t *testing.T) {
-	require.NotEmpty(t, arbiterdecision.DefaultSystemPrompt)
-	require.NotEmpty(t, arbiterdecision.DefaultRetortPrompt)
+	require.NotEmpty(t, lilydomain.DefaultDecisionSystemPrompt)
+	require.NotEmpty(t, lilydomain.DefaultRetortPrompt)
 }

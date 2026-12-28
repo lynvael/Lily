@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	arbiterdecision "github.com/lynvael/Lily/adapters/arbiter/decision"
 	"github.com/lynvael/Lily/internal/engines"
-	voiceports "github.com/lynvael/Lily/internal/voice/ports"
+	lilydomain "github.com/lynvael/Lily/internal/lily/domain"
+	lilyports "github.com/lynvael/Lily/internal/lily/ports"
 )
 
 func TestDecisionSmokeIntegration(t *testing.T) {
@@ -36,16 +36,16 @@ func TestDecisionSmokeIntegration(t *testing.T) {
 	})
 
 	state := json.RawMessage(`{"systemPrompt":"You are Lily, a concise voice assistant.","context":"user: hello","currentReply":"I was just telling a long story.","userPhrase":"wait a moment"}`)
-	question := voiceports.DecisionQuestion{
-		Key:    arbiterdecision.DecisionKey,
-		Prompt: arbiterdecision.DefaultSystemPrompt,
+	question := lilyports.DecisionQuestion{
+		Key:    lilyports.DecisionKey,
+		Prompt: lilydomain.DefaultDecisionSystemPrompt,
 		Options: []string{
-			voiceports.DecisionKeyYield,
-			voiceports.DecisionKeyContinue,
-			voiceports.DecisionKeyRetort,
+			lilyports.DecisionKeyYield,
+			lilyports.DecisionKeyContinue,
+			lilyports.DecisionKeyRetort,
 		},
 	}
-	result, err := model.Decide(ctx, voiceports.DecisionRequest{
+	result, err := model.Decide(ctx, lilyports.DecisionRequest{
 		State:    state,
 		Question: question,
 	})
@@ -87,6 +87,9 @@ func TestDecisionSmokeIntegration(t *testing.T) {
 	}
 	if result.Usage != nil && result.Usage.TotalTokens <= 0 {
 		t.Fatal("decision smoke: reported token usage total must be positive")
+	}
+	if result.Threshold < 0 || result.Threshold > 1 {
+		t.Fatalf("decision smoke: reported threshold %v is out of [0,1]", result.Threshold)
 	}
 }
 

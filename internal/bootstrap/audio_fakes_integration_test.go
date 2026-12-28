@@ -499,11 +499,10 @@ func (s *intgDialogueStream) Close() error {
 }
 
 type intgPreferences struct {
-	sttProfile    engines.ProfileID
-	ttsProfile    engines.ProfileID
-	bargeIn       bool
-	arbiterConfig voiceports.ArbiterConfig
-	phraseLimit   int
+	sttProfile  engines.ProfileID
+	ttsProfile  engines.ProfileID
+	bargeIn     bool
+	phraseLimit int
 }
 
 var (
@@ -536,10 +535,6 @@ func (p *intgPreferences) TTSPhraseLimitRunes(context.Context) (int, error) {
 		return 120, nil
 	}
 	return p.phraseLimit, nil
-}
-
-func (p *intgPreferences) ArbiterConfig(context.Context) (voiceports.ArbiterConfig, error) {
-	return p.arbiterConfig, nil
 }
 
 func (p *intgPreferences) NoiseSuppression(context.Context) (voiceports.NoiseSuppression, error) {

@@ -147,7 +147,7 @@ func TestSendMessageToolCallRecords(t *testing.T) {
 		callID             string
 		callName           string
 		arguments          string
-		execute            func(context.Context, ports.ToolCall) (app.ToolResult, error)
+		execute            func(context.Context, ports.ToolCall) (testToolResult, error)
 		wantID             string
 		wantStatus         domain.ToolCallStatus
 		wantIsError        bool
@@ -166,8 +166,8 @@ func TestSendMessageToolCallRecords(t *testing.T) {
 			callID:    "call_1",
 			callName:  "custom",
 			arguments: `{}`,
-			execute: func(context.Context, ports.ToolCall) (app.ToolResult, error) {
-				return app.ToolResult{Content: `{"error":"nope"}`, IsError: true}, nil
+			execute: func(context.Context, ports.ToolCall) (testToolResult, error) {
+				return testToolResult{Content: `{"error":"nope"}`, IsError: true}, nil
 			},
 			wantID:             "call_1",
 			wantStatus:         domain.ToolCallFailed,
@@ -179,8 +179,8 @@ func TestSendMessageToolCallRecords(t *testing.T) {
 			callID:    "call_1",
 			callName:  "custom",
 			arguments: `{}`,
-			execute: func(context.Context, ports.ToolCall) (app.ToolResult, error) {
-				return app.ToolResult{}, errors.New("boom")
+			execute: func(context.Context, ports.ToolCall) (testToolResult, error) {
+				return testToolResult{}, errors.New("boom")
 			},
 			wantID:             "call_1",
 			wantStatus:         domain.ToolCallFailed,
@@ -231,7 +231,7 @@ func TestSendMessageToolCallRecords(t *testing.T) {
 				},
 				[]ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}},
 			)
-			svc, _, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+			svc, _, _ := setupWithTools(t, model, newTestToolRegistry(tool))
 			id := createConversation(t, svc)
 
 			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
@@ -289,11 +289,11 @@ func TestSendMessageToolCallDurationRecorded(t *testing.T) {
 		[]ports.ChatChunk{scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls)},
 		[]ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}},
 	)
-	svc, _, _ := setupWithOptions(
+	svc, _, _ := setupWithTools(
 		t,
 		model,
+		newTestToolRegistry(tool),
 		app.WithClock(steppingClock(step)),
-		app.WithTools(app.NewToolRegistry(tool)),
 	)
 	id := createConversation(t, svc)
 
@@ -314,8 +314,8 @@ func TestSendMessageMultipleToolCallRecordsKeepOrder(t *testing.T) {
 			Name:       "echo",
 			Parameters: json.RawMessage(`{"type":"object"}`),
 		},
-		execute: func(_ context.Context, call ports.ToolCall) (app.ToolResult, error) {
-			return app.ToolResult{Content: call.Arguments}, nil
+		execute: func(_ context.Context, call ports.ToolCall) (testToolResult, error) {
+			return testToolResult{Content: call.Arguments}, nil
 		},
 	}
 	model, _ := newRequestsRecorder(
@@ -330,7 +330,7 @@ func TestSendMessageMultipleToolCallRecordsKeepOrder(t *testing.T) {
 		},
 		[]ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}},
 	)
-	svc, _, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+	svc, _, _ := setupWithTools(t, model, newTestToolRegistry(tool))
 	id := createConversation(t, svc)
 
 	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
@@ -379,7 +379,7 @@ func TestSendMessageToolStartSaveFailureFinalizesRunningCall(t *testing.T) {
 		[]ports.ChatChunk{scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls)},
 		[]ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}},
 	)
-	svc, store, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+	svc, store, _ := setupWithTools(t, model, newTestToolRegistry(tool))
 	id := createConversation(t, svc)
 
 	saveErr := errors.New("disk full")
@@ -595,11 +595,11 @@ func TestSendMessageToolLoopReplaysRoundReasoning(t *testing.T) {
 				},
 				[]ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}},
 			)
-			svc, _, _ := setupWithOptions(
+			svc, _, _ := setupWithTools(
 				t,
 				model,
+				newTestToolRegistry(tool),
 				app.WithReplyPreferences(tc.prefs),
-				app.WithTools(app.NewToolRegistry(tool)),
 			)
 			id := createConversation(t, svc)
 
@@ -641,10 +641,10 @@ func TestSendMessageCancelReconcileEmitsFinalToolSnapshot(t *testing.T) {
 			Name:       "custom",
 			Parameters: json.RawMessage(`{"type":"object"}`),
 		},
-		execute: func(ctx context.Context, _ ports.ToolCall) (app.ToolResult, error) {
+		execute: func(ctx context.Context, _ ports.ToolCall) (testToolResult, error) {
 			close(toolStarted)
 			<-ctx.Done()
-			return app.ToolResult{}, ctx.Err()
+			return testToolResult{}, ctx.Err()
 		},
 	}
 	roundStream := &scriptedStream{chunks: []ports.ChatChunk{
@@ -653,7 +653,7 @@ func TestSendMessageCancelReconcileEmitsFinalToolSnapshot(t *testing.T) {
 	model := &fakeChatModel{streamFn: func(_ context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {
 		return roundStream, nil
 	}}
-	svc, store, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+	svc, store, _ := setupWithTools(t, model, newTestToolRegistry(tool))
 	id := createConversation(t, svc)
 
 	var reconcileFailed atomic.Bool
@@ -706,12 +706,12 @@ func TestSendMessageCancelWhileToolSnapshotBlocked(t *testing.T) {
 			Name:       "custom",
 			Parameters: json.RawMessage(`{"type":"object"}`),
 		},
-		execute: func(_ context.Context, call ports.ToolCall) (app.ToolResult, error) {
+		execute: func(_ context.Context, call ports.ToolCall) (testToolResult, error) {
 			executed.Add(1)
 			if call.ID == "call_1" {
-				return app.ToolResult{Content: `{"ok":true}`, Events: sideEvents}, nil
+				return testToolResult{Content: `{"ok":true}`, Events: sideEvents}, nil
 			}
-			return app.ToolResult{Content: `{"late":true}`}, nil
+			return testToolResult{Content: `{"late":true}`}, nil
 		},
 	}
 	roundStream := &scriptedStream{chunks: []ports.ChatChunk{{
@@ -726,7 +726,7 @@ func TestSendMessageCancelWhileToolSnapshotBlocked(t *testing.T) {
 		streamCalls++
 		return roundStream, nil
 	}}
-	svc, store, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+	svc, store, _ := setupWithTools(t, model, newTestToolRegistry(tool))
 	id := createConversation(t, svc)
 
 	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
@@ -826,7 +826,7 @@ func TestSendMessageToolCallIDNormalization(t *testing.T) {
 				})
 			}
 			model, requests := newRequestsRecorder(rounds...)
-			svc, _, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+			svc, _, _ := setupWithTools(t, model, newTestToolRegistry(tool))
 			id := createConversation(t, svc)
 
 			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
@@ -876,7 +876,7 @@ func TestSendMessageSameRoundToolCallIDsAreUnique(t *testing.T) {
 		}},
 		[]ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}},
 	)
-	svc, _, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+	svc, _, _ := setupWithTools(t, model, newTestToolRegistry(tool))
 	id := createConversation(t, svc)
 
 	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
@@ -915,17 +915,17 @@ func TestSendMessageFailureSaveAndReconcileFailureEmitsLocalFinalToolSnapshot(t 
 			Name:       "custom",
 			Parameters: json.RawMessage(`{"type":"object"}`),
 		},
-		execute: func(_ context.Context, _ ports.ToolCall) (app.ToolResult, error) {
+		execute: func(_ context.Context, _ ports.ToolCall) (testToolResult, error) {
 			close(toolStarted)
 			<-releaseTool
-			return app.ToolResult{Content: `{"ok":true}`}, nil
+			return testToolResult{Content: `{"ok":true}`}, nil
 		},
 	}
 	model, _ := newRequestsRecorder(
 		[]ports.ChatChunk{scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls)},
 		[]ports.ChatChunk{{TextDelta: "unreachable", FinishReason: ports.FinishStop}},
 	)
-	svc, store, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+	svc, store, _ := setupWithTools(t, model, newTestToolRegistry(tool))
 	id := createConversation(t, svc)
 
 	// Fail every save after the tool call started, so the finish save, the
@@ -1021,7 +1021,7 @@ func TestSendMessageReasoningReplayKeepsProviderStreamWhenClipped(t *testing.T) 
 		},
 		[]ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}},
 	)
-	svc, _, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+	svc, _, _ := setupWithTools(t, model, newTestToolRegistry(tool))
 	id := createConversation(t, svc)
 
 	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{

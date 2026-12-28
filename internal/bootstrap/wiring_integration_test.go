@@ -23,6 +23,8 @@ import (
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	convports "github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/engines"
+	lilyapp "github.com/lynvael/Lily/internal/lily/app"
+	lilyports "github.com/lynvael/Lily/internal/lily/ports"
 	"github.com/lynvael/Lily/internal/platform/httpx"
 	settingsapp "github.com/lynvael/Lily/internal/settings/app"
 	settingsdomain "github.com/lynvael/Lily/internal/settings/domain"
@@ -158,18 +160,24 @@ func integrationFailureCategory(err error) string {
 	case errors.Is(err, convports.ErrUnsupportedCapability) ||
 		errors.Is(err, voiceports.ErrUnsupportedCapability):
 		return "unsupported capability"
-	case errors.Is(err, voiceports.ErrDecisionRefused):
+	case errors.Is(err, lilyports.ErrDecisionRefused):
 		return "decision refused"
-	case errors.Is(err, voiceports.ErrDecisionLowConfidence):
+	case errors.Is(err, lilyports.ErrDecisionLowConfidence):
 		return "decision low confidence"
-	case errors.Is(err, voiceports.ErrInvalidDecisionResponse):
+	case errors.Is(err, lilyports.ErrInvalidDecisionResponse):
 		return "invalid decision response"
 	case errors.Is(err, convports.ErrInvalidRequest) ||
-		errors.Is(err, voiceports.ErrInvalidRequest):
+		errors.Is(err, voiceports.ErrInvalidRequest) ||
+		errors.Is(err, lilyports.ErrInvalidRequest):
 		return "invalid request"
 	case errors.Is(err, convports.ErrProviderUnavailable) ||
-		errors.Is(err, voiceports.ErrProviderUnavailable):
+		errors.Is(err, voiceports.ErrProviderUnavailable) ||
+		errors.Is(err, lilyports.ErrProviderUnavailable):
 		return "provider unavailable"
+	case errors.Is(err, lilyports.ErrProviderUnauthorized):
+		return "unauthorized"
+	case errors.Is(err, lilyports.ErrRateLimited):
+		return "rate limited"
 	default:
 		return "unknown error"
 	}
@@ -218,7 +226,7 @@ type integrationRegistries struct {
 	llm      *engines.Registry[convports.ChatModel]
 	stt      *engines.Registry[voiceports.Transcriber]
 	tts      *engines.Registry[voiceports.Synthesizer]
-	decision *engines.Registry[voiceports.DecisionModel]
+	decision *engines.Registry[lilyports.DecisionModel]
 	catalog  *engineCatalog
 }
 
@@ -529,7 +537,12 @@ func newIntegrationConversation(
 	deps engines.BuildDeps,
 	db *sqliteadapter.DB,
 	usageRecorder convports.UsageRecorder,
-) (*conversationapp.Service, *sqliteadapter.ConversationRepository) {
+	lilyOpts ...lilyapp.Option,
+) (
+	*conversationapp.Service,
+	*lilyapp.Service[conversationapp.ReplyStream],
+	*sqliteadapter.ConversationRepository,
+) {
 	t.Helper()
 	logger := integrationLogger(t, cfg)
 	repo := sqliteadapter.NewConversationRepository(db)
@@ -540,10 +553,17 @@ func newIntegrationConversation(
 		kind:     engines.EngineLLM,
 		deps:     deps,
 	}
+	decisionFactory := &registryFactory[lilyports.DecisionModel]{
+		registry: registries.decision,
+		lookup:   settingsSvc,
+		kind:     engines.EngineDecision,
+		deps:     deps,
+	}
 	svc := conversationapp.NewService(
 		repo,
 		chatFactory,
 		provider,
+		newToolExecutor(nil),
 		conversationapp.WithLogger(logger),
 		conversationapp.WithUsageRecorder(usageRecorder),
 		conversationapp.WithReplyPreferences(provider),
@@ -558,7 +578,11 @@ func newIntegrationConversation(
 			)
 		}
 	})
-	return svc, repo
+	lilySvc, err := newLilyService(svc, settingsSvc, decisionFactory, logger, lilyOpts...)
+	if err != nil {
+		t.Fatalf("integration: build lily service: %s", integrationSafeError(cfg, err))
+	}
+	return svc, lilySvc, repo
 }
 
 type integrationReplyResult struct {

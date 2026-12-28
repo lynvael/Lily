@@ -11,8 +11,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	arbiterdecision "github.com/lynvael/Lily/adapters/arbiter/decision"
 	"github.com/lynvael/Lily/internal/engines"
+	lilyapp "github.com/lynvael/Lily/internal/lily/app"
+	lilydomain "github.com/lynvael/Lily/internal/lily/domain"
 	usagedomain "github.com/lynvael/Lily/internal/usage/domain"
 	voiceapp "github.com/lynvael/Lily/internal/voice/app"
 	"github.com/lynvael/Lily/internal/voice/domain"
@@ -32,18 +33,16 @@ func TestArbiterIntegration(t *testing.T) {
 	usage := newIntegrationUsage(t, cfg, db, settingsSvc)
 	logger := integrationLogger(t, cfg)
 
-	decisionFactory := &registryFactory[voiceports.DecisionModel]{
-		registry: registries.decision,
-		lookup:   settingsSvc,
-		kind:     engines.EngineDecision,
-		deps:     deps,
-	}
-	arbiter, err := arbiterdecision.New(
-		decisionFactory,
-		arbiterdecision.WithLogger(logger),
-		arbiterdecision.WithDecisionTimeout(60*time.Second),
+	_, lilySvc, _ := newIntegrationConversation(
+		t,
+		cfg,
+		registries,
+		settingsSvc,
+		deps,
+		db,
+		usage.adapter,
+		lilyapp.WithDecisionTimeout(60*time.Second),
 	)
-	requireIntegrationNoError(t, cfg, err, "build interruption arbiter")
 
 	const bargePhrase = "stop"
 	dialogue := newIntgDialogue(conversationID, "Sure thing. This is a long answer that keeps speaking.")
@@ -54,15 +53,9 @@ func TestArbiterIntegration(t *testing.T) {
 	output := newIntgAudioOutput(voiceports.PlaybackInfo{SampleRate: 48000, Channels: 2}, true)
 	sink := &intgSink{}
 	preferences := &intgPreferences{
-		sttProfile: "stt-fake",
-		ttsProfile: "tts-fake",
-		bargeIn:    true,
-		arbiterConfig: voiceports.ArbiterConfig{
-			DecisionProfileID:    decisionProfile.ID,
-			DecisionInstructions: "",
-			MainSystemPrompt:     "You are Lily.",
-			RetortPrompt:         voiceports.RetortPrompt,
-		},
+		sttProfile:  "stt-fake",
+		ttsProfile:  "tts-fake",
+		bargeIn:     true,
 		phraseLimit: 120,
 	}
 
@@ -70,6 +63,7 @@ func TestArbiterIntegration(t *testing.T) {
 		Conversations: dialogue,
 		Profiles:      preferences,
 		Preferences:   preferences,
+		Interruptions: newLilyInterruption(lilySvc),
 		Transcribers:  sttFactory,
 		Synthesizers:  ttsFactory,
 		VAD:           vadFactory,
@@ -79,7 +73,6 @@ func TestArbiterIntegration(t *testing.T) {
 	},
 		voiceapp.WithLogger(logger),
 		voiceapp.WithEventSink(sink),
-		voiceapp.WithArbiter(arbiter),
 		voiceapp.WithArbiterTimeout(60*time.Second),
 		voiceapp.WithCaptureBufferCapacity(1024),
 	)
@@ -211,7 +204,7 @@ func TestArbiterIntegration(t *testing.T) {
 		require.Equal(t, domain.VoiceThinking, stateAfter.State)
 		requests := waitForIntegrationDialogueRequests(t, dialogue, 2, 10*time.Second)
 		require.Equal(t, []string{bargePhrase}, requests[1].Texts)
-		require.Equal(t, voiceports.RetortPrompt, requests[1].Directive)
+		require.Equal(t, lilydomain.DefaultRetortPrompt, requests[1].Directive)
 		require.Eventually(t, func() bool {
 			return output.streamClosed(0)
 		}, 5*time.Second, 5*time.Millisecond, "interrupted playback cancelled")

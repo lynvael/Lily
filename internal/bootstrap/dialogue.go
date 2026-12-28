@@ -8,15 +8,25 @@ import (
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	convports "github.com/lynvael/Lily/internal/conversation/ports"
+	lilyapp "github.com/lynvael/Lily/internal/lily/app"
 	voiceports "github.com/lynvael/Lily/internal/voice/ports"
 )
 
-// dialogueAdapter adapts conversation/app.Service to voice/ports.Dialogue.
+// dialogueAdapter adapts voice/ports.Dialogue to the shared Lily entry for
+// sending and directly to conversation/app.Service for history.
 type dialogueAdapter struct {
-	service *conversationapp.Service
+	conversations *conversationapp.Service
+	lily          *lilyapp.Service[conversationapp.ReplyStream]
 }
 
 var _ voiceports.Dialogue = (*dialogueAdapter)(nil)
+
+func newDialogueAdapter(
+	conversations *conversationapp.Service,
+	lily *lilyapp.Service[conversationapp.ReplyStream],
+) *dialogueAdapter {
+	return &dialogueAdapter{conversations: conversations, lily: lily}
+}
 
 func (a *dialogueAdapter) SendMessages(
 	ctx context.Context,
@@ -28,8 +38,8 @@ func (a *dialogueAdapter) SendMessages(
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", voiceports.ErrDialogueNotFound, err)
 	}
-	stream, err := a.service.SendUserMessages(ctx, conversationapp.SendUserMessagesCommand{
-		ConversationID: id,
+	stream, err := a.lily.SendMessages(ctx, lilyapp.SendMessagesCommand{
+		ConversationID: string(id),
 		Texts:          texts,
 		Directive:      directive,
 	})
@@ -44,7 +54,7 @@ func (a *dialogueAdapter) Messages(ctx context.Context, conversationID string, l
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", voiceports.ErrDialogueNotFound, err)
 	}
-	conv, err := a.service.GetConversation(ctx, id)
+	conv, err := a.conversations.GetConversation(ctx, id)
 	if err != nil {
 		return nil, mapDialogueError(err)
 	}

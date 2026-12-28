@@ -118,10 +118,10 @@ func TestCancelSaveAndReconcileFailureEmitsLocalFinalToolSnapshot(t *testing.T) 
 			Name:       "custom",
 			Parameters: json.RawMessage(`{"type":"object"}`),
 		},
-		execute: func(ctx context.Context, _ ports.ToolCall) (app.ToolResult, error) {
+		execute: func(ctx context.Context, _ ports.ToolCall) (testToolResult, error) {
 			close(toolStarted)
 			<-ctx.Done()
-			return app.ToolResult{}, ctx.Err()
+			return testToolResult{}, ctx.Err()
 		},
 	}
 	roundStream := &scriptedStream{chunks: []ports.ChatChunk{
@@ -131,12 +131,12 @@ func TestCancelSaveAndReconcileFailureEmitsLocalFinalToolSnapshot(t *testing.T) 
 		return roundStream, nil
 	}}
 	recorder := &recordingUsageRecorder{}
-	svc, store, _ := setupWithOptions(
+	svc, store, _ := setupWithTools(
 		t,
 		model,
+		newTestToolRegistry(tool),
 		app.WithClock(steppingClock(time.Millisecond)),
 		app.WithUsageRecorder(recorder),
-		app.WithTools(app.NewToolRegistry(tool)),
 	)
 	id := createConversation(t, svc)
 

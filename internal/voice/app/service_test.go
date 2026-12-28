@@ -36,6 +36,7 @@ func TestNewServiceValidation(t *testing.T) {
 				Conversations: env.dialogue,
 				Profiles:      env.profiles,
 				Preferences:   env.prefs,
+				Interruptions: env.arbiter,
 			}
 			svc, err := NewService(context.Background(), deps, tc.opts...)
 			require.ErrorIs(t, err, tc.wantErr)
@@ -44,6 +45,15 @@ func TestNewServiceValidation(t *testing.T) {
 	}
 	t.Run("missing required deps", func(t *testing.T) {
 		svc, err := NewService(context.Background(), Dependencies{})
+		require.ErrorIs(t, err, ErrInvalidOption)
+		require.Nil(t, svc)
+	})
+	t.Run("missing interruption policy", func(t *testing.T) {
+		svc, err := NewService(context.Background(), Dependencies{
+			Conversations: env.dialogue,
+			Profiles:      env.profiles,
+			Preferences:   env.prefs,
+		})
 		require.ErrorIs(t, err, ErrInvalidOption)
 		require.Nil(t, svc)
 	})
@@ -195,7 +205,7 @@ func TestHappyPathVoiceTurn(t *testing.T) {
 	last := env.waitLastStateAfter(mark, domain.VoiceListening, "")
 	require.Equal(t, string(env.convID), last.ConversationID)
 	require.True(t, last.MicEnabled)
-	require.Equal(t, "", last.Error)
+	require.Empty(t, last.Error)
 
 	transcripts := env.waitTranscripts(1)
 	require.Equal(t, []VoiceTranscriptEvent{{ConversationID: string(env.convID), Text: "hello there"}}, transcripts)
@@ -220,14 +230,14 @@ func TestHappyPathVoiceTurn(t *testing.T) {
 	require.Len(t, sttReqs, 1)
 	require.Equal(t, 16000, sttReqs[0].Audio.SampleRate)
 	require.NotEmpty(t, sttReqs[0].Audio.Samples)
-	require.Equal(t, "", sttReqs[0].Language)
+	require.Empty(t, sttReqs[0].Language)
 
 	ttsReqs := env.ttsFactory.requestsSnapshot()
 	require.Len(t, ttsReqs, 2)
 	require.Equal(t, []string{"Hi.", "How are you?"}, []string{ttsReqs[0].Text, ttsReqs[1].Text})
 	for _, req := range ttsReqs {
 		require.Equal(t, "alloy-x", req.Voice)
-		require.Equal(t, "", req.Language)
+		require.Empty(t, req.Language)
 		require.Equal(t, 0.0, req.Speed)
 	}
 
@@ -254,7 +264,7 @@ func TestHappyPathVoiceTurn(t *testing.T) {
 	require.Len(t, reqs, 1)
 	require.Equal(t, env.convID, reqs[0].ConversationID)
 	require.Equal(t, "hello there", reqs[0].Text)
-	require.Equal(t, "", reqs[0].Directive)
+	require.Empty(t, reqs[0].Directive)
 }
 
 func TestEmptyTranscriptIsNoSpeech(t *testing.T) {
@@ -269,7 +279,7 @@ func TestEmptyTranscriptIsNoSpeech(t *testing.T) {
 	env.feedSegment(8)
 
 	final := env.waitLastStateAfter(mark, domain.VoiceListening, "")
-	require.Equal(t, "", final.Error)
+	require.Empty(t, final.Error)
 	require.True(t, final.MicEnabled)
 	env.waitFor("stt closed", func() bool { return env.sttFactory.closeCount() == 1 })
 	env.waitFor("vad reset", func() bool { return env.vadFactory.resetCount() > resetsBefore })
@@ -277,7 +287,7 @@ func TestEmptyTranscriptIsNoSpeech(t *testing.T) {
 	states := env.statesAfter(mark)
 	require.True(t, containsState(env.stateNamesAfter(mark), domain.VoiceTranscribing), states)
 	for _, ev := range states {
-		require.Equal(t, "", ev.Error)
+		require.Empty(t, ev.Error)
 	}
 	require.Empty(t, env.sink.transcriptsSnapshot())
 	require.Empty(t, env.dialogue.requestSnapshot())

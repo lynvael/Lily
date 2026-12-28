@@ -29,6 +29,8 @@ type Dependencies struct {
 	Conversations ports.Dialogue
 	Profiles      ports.ActiveAudioProfiles
 	Preferences   ports.AudioPreferences
+	// Interruptions prepares and resolves barge-in decisions through Lily.
+	Interruptions ports.Interruption
 	Transcribers  ports.TranscriberFactory
 	Synthesizers  ports.SynthesizerFactory
 	VAD           ports.VoiceActivityDetectorFactory
@@ -63,7 +65,6 @@ type serviceOptions struct {
 	clock                 func() time.Time
 	logger                *slog.Logger
 	sink                  EventSink
-	arbiter               ports.InterruptionArbiter
 	arbiterTimeout        time.Duration
 	segCfg                SegmenterConfig
 	splitCfg              SentenceSplitterConfig
@@ -102,10 +103,7 @@ func WithEventSink(sink EventSink) Option {
 	return func(o *serviceOptions) { o.sink = sink }
 }
 
-func WithArbiter(arbiter ports.InterruptionArbiter) Option {
-	return func(o *serviceOptions) { o.arbiter = arbiter }
-}
-
+// WithArbiterTimeout sets the outer barge-in deadline, including history.
 func WithArbiterTimeout(timeout time.Duration) Option {
 	return func(o *serviceOptions) { o.arbiterTimeout = timeout }
 }
@@ -168,11 +166,11 @@ func WithEchoGate(cfg EchoGateConfig) Option {
 }
 
 // Concurrency and ownership:
-//   - Immutable after construction: deps, available, cfg, logger, clock, arbiter.
+//   - Immutable after construction: deps, available, cfg, logger, clock.
 //   - Command loop (runLoop) owns session mutations and loop-local fields:
 //     conversationID, capture, enable, intentSeq, pending, attempt, turn
 //     (its turnOwner is synchronized for concurrent playback reads),
-//     captureBargeIn, bargeInConfig, stopping, loopStopping. Every accepted
+//     captureBargeIn, interruptionPreparation, stopping, loopStopping. Every accepted
 //     post runs on this goroutine.
 //   - Capture reader owns its stream, resampler and AEC stage. VAD/segmenter
 //     calls are serialized by capturePipeline.mu; the capture processor posts
@@ -197,7 +195,6 @@ type Service struct {
 	cfg       serviceOptions
 	logger    *slog.Logger
 	clock     func() time.Time
-	arbiter   ports.InterruptionArbiter
 	// micSink receives ephemeral mic level samples; nil drops them.
 	micSink MicLevelSink
 
@@ -233,19 +230,19 @@ type Service struct {
 	session        *domain.VoiceSession
 	conversationID string
 	// capture is the active mic pipeline; captureBargeIn marks that it opened
-	// during playback and bargeInConfig holds the arbiter snapshot for that segment.
+	// during playback and interruptionPreparation holds the speech-onset snapshot.
 	capture      *capturePipeline
 	pending      []pendingUtterance
 	pendingSends []*deferredSend
 	enable       enableState
 	// intentSeq is the highest microphone intent sequence accepted on the loop.
-	intentSeq      int64
-	captureBargeIn bool
-	bargeInConfig  ports.ArbiterConfig
-	attempt        *captureAttempt
-	turn           *turnState
-	monitor        *micMonitorState
-	stopping       bool
+	intentSeq               int64
+	captureBargeIn          bool
+	interruptionPreparation ports.InterruptionPreparation
+	attempt                 *captureAttempt
+	turn                    *turnState
+	monitor                 *micMonitorState
+	stopping                bool
 }
 
 // NewService builds the voice service and starts its event loop.
@@ -253,8 +250,12 @@ func NewService(ctx context.Context, deps Dependencies, opts ...Option) (*Servic
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if deps.Conversations == nil || deps.Profiles == nil || deps.Preferences == nil {
-		return nil, fmt.Errorf("%w: conversations, profiles and preferences are required", ErrInvalidOption)
+	if deps.Conversations == nil || deps.Profiles == nil || deps.Preferences == nil ||
+		deps.Interruptions == nil {
+		return nil, fmt.Errorf(
+			"%w: conversations, profiles, preferences and interruption policy are required",
+			ErrInvalidOption,
+		)
 	}
 	o := serviceOptions{
 		clock:                 time.Now,
@@ -341,7 +342,6 @@ func NewService(ctx context.Context, deps Dependencies, opts ...Option) (*Servic
 		cfg:       o,
 		logger:    o.logger,
 		clock:     o.clock,
-		arbiter:   o.arbiter,
 		cmdWake:   make(chan struct{}, 1),
 		stopped:   make(chan struct{}),
 		loopDone:  make(chan struct{}),

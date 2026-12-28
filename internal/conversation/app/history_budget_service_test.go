@@ -15,6 +15,7 @@ import (
 	app "github.com/lynvael/Lily/internal/conversation/app"
 	"github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/conversation/ports"
+	"github.com/lynvael/Lily/internal/tools"
 )
 
 type windowedChatModel struct {
@@ -70,12 +71,30 @@ func setupWindowed(
 	opts ...app.Option,
 ) (*app.Service, *fakeStore, *fakeChatModel) {
 	t.Helper()
+	return setupWindowedWithTools(t, window, profile, streamFn, nil, opts...)
+}
+
+func setupWindowedWithTools(
+	t *testing.T,
+	window int,
+	profile domain.ModelProfile,
+	streamFn func(context.Context, ports.ChatRequest) (ports.ChatStream, error),
+	custom tools.Registry[app.ReplyEvent],
+	opts ...app.Option,
+) (*app.Service, *fakeStore, *fakeChatModel) {
+	t.Helper()
 	model := &fakeChatModel{streamFn: streamFn}
 	windowed := &windowedChatModel{fakeChatModel: model, window: window}
 	store := newFakeStore()
 	factory := &fakeChatFactory{model: windowed}
 	all := append([]app.Option{app.WithClock(fixedTestTime)}, opts...)
-	svc := app.NewService(store, factory, staticProfileProvider{profile: profile}, all...)
+	svc := app.NewService(
+		store,
+		factory,
+		staticProfileProvider{profile: profile},
+		newTestToolExecutor(custom),
+		all...,
+	)
 	return svc, store, model
 }
 
@@ -260,7 +279,7 @@ func TestSendMessageContextBudgetDropsTools(t *testing.T) {
 		Parameters:  json.RawMessage(`{"type":"object"}`),
 	}}
 	var streamCalls atomic.Int32
-	svc, _, model := setupWindowed(
+	svc, _, model := setupWindowedWithTools(
 		t,
 		1024,
 		compactProfile(),
@@ -275,7 +294,7 @@ func TestSendMessageContextBudgetDropsTools(t *testing.T) {
 				{TextDelta: "done", FinishReason: ports.FinishStop},
 			}}, nil
 		},
-		app.WithTools(app.NewToolRegistry(hugeTool)),
+		newTestToolRegistry(hugeTool),
 		app.WithLogger(logger),
 	)
 	id := createConversation(t, svc)
@@ -339,11 +358,11 @@ func TestSendMessageContextBudgetToolLoopTransientTail(t *testing.T) {
 					Description: "echo",
 					Parameters:  json.RawMessage(`{"type":"object"}`),
 				},
-				execute: func(context.Context, ports.ToolCall) (app.ToolResult, error) {
-					return app.ToolResult{Content: tc.toolContent}, nil
+				execute: func(context.Context, ports.ToolCall) (testToolResult, error) {
+					return testToolResult{Content: tc.toolContent}, nil
 				},
 			}
-			svc, _, _ := setupWindowed(
+			svc, _, _ := setupWindowedWithTools(
 				t,
 				1024,
 				compactProfile(),
@@ -358,7 +377,7 @@ func TestSendMessageContextBudgetToolLoopTransientTail(t *testing.T) {
 						{TextDelta: "done", FinishReason: ports.FinishStop},
 					}}, nil
 				},
-				app.WithTools(app.NewToolRegistry(tool)),
+				newTestToolRegistry(tool),
 			)
 			id := createConversation(t, svc)
 
@@ -388,7 +407,7 @@ func TestSendMessageContextBudgetToolLoopTransientTail(t *testing.T) {
 			require.Len(t, all[0].Messages, 1)
 			require.NotEmpty(t, all[0].Tools)
 			require.NotEmpty(t, all[1].Tools)
-			require.Equal(t, tc.wantMessages, len(all[1].Messages))
+			require.Len(t, all[1].Messages, tc.wantMessages)
 			require.Equal(t, domain.RoleAssistant, all[1].Messages[1].Role)
 			require.Equal(t, domain.RoleTool, all[1].Messages[2].Role)
 			require.Equal(t, tc.toolContent, all[1].Messages[2].Content)
@@ -453,9 +472,9 @@ func TestSendMessageContextBudgetDirectiveEstimated(t *testing.T) {
 			id := createConversation(t, svc)
 
 			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-				ConversationID: id,
-				Text:           strings.Repeat("u", 400),
-				Directive:      tc.directive,
+				ConversationID:      id,
+				Text:                strings.Repeat("u", 400),
+				ComposeSystemPrompt: testComposeSystemPrompt(tc.directive),
 			})
 			require.NoError(t, err)
 			events := collect(t, stream)

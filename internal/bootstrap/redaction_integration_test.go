@@ -20,10 +20,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	arbiterdecision "github.com/lynvael/Lily/adapters/arbiter/decision"
 	"github.com/lynvael/Lily/internal/audio"
 	"github.com/lynvael/Lily/internal/engines"
-	voiceports "github.com/lynvael/Lily/internal/voice/ports"
+	lilyports "github.com/lynvael/Lily/internal/lily/ports"
 )
 
 type integrationSecretLogValuer string
@@ -158,12 +157,12 @@ func TestSecretRedactionIntegration(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = model.Close() })
 
-		_, decideErr := model.Decide(context.Background(), voiceports.DecisionRequest{
+		_, decideErr := model.Decide(context.Background(), lilyports.DecisionRequest{
 			State: json.RawMessage(`{"userPhrase":"wait"}`),
-			Question: voiceports.DecisionQuestion{
-				Key:     arbiterdecision.DecisionKey,
+			Question: lilyports.DecisionQuestion{
+				Key:     lilyports.DecisionKey,
 				Prompt:  "Choose one outcome.",
-				Options: []string{voiceports.DecisionKeyYield, voiceports.DecisionKeyContinue, voiceports.DecisionKeyRetort},
+				Options: []string{lilyports.DecisionKeyYield, lilyports.DecisionKeyContinue, lilyports.DecisionKeyRetort},
 			},
 		})
 		require.Error(t, decideErr)
@@ -403,12 +402,12 @@ func TestSecretRedactionIntegration(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = model.Close() })
 
-	_, err = model.Decide(context.Background(), voiceports.DecisionRequest{
+	_, err = model.Decide(context.Background(), lilyports.DecisionRequest{
 		State: json.RawMessage(`{"userPhrase":"wait"}`),
-		Question: voiceports.DecisionQuestion{
-			Key:     arbiterdecision.DecisionKey,
+		Question: lilyports.DecisionQuestion{
+			Key:     lilyports.DecisionKey,
 			Prompt:  "Choose one outcome.",
-			Options: []string{voiceports.DecisionKeyYield, voiceports.DecisionKeyContinue, voiceports.DecisionKeyRetort},
+			Options: []string{lilyports.DecisionKeyYield, lilyports.DecisionKeyContinue, lilyports.DecisionKeyRetort},
 		},
 	})
 	require.Error(t, err)

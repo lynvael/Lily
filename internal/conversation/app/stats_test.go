@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -279,17 +278,17 @@ func TestSendMessageToolLoopStepsAndEntries(t *testing.T) {
 	}
 	tool := &fakeTool{
 		definition: ports.ToolDefinition{Name: "create_conversation"},
-		execute: func(context.Context, ports.ToolCall) (app.ToolResult, error) {
+		execute: func(context.Context, ports.ToolCall) (testToolResult, error) {
 			clock.Advance(40 * time.Millisecond)
-			return app.ToolResult{Content: `{"ok":true}`}, nil
+			return testToolResult{Content: `{"ok":true}`}, nil
 		},
 	}
-	svc, _, _ := setupWithOptions(
+	svc, _, _ := setupWithTools(
 		t,
 		model,
+		newTestToolRegistry(tool),
 		app.WithClock(clock.Now),
 		app.WithUsageRecorder(recorder),
-		app.WithTools(app.NewToolRegistry(tool)),
 	)
 	convID := createConversation(t, svc)
 	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: convID, Text: "hi"})
@@ -535,17 +534,17 @@ func TestSendMessageToolLoopLimitKeepsSteps(t *testing.T) {
 	}
 	tool := &fakeTool{
 		definition: ports.ToolDefinition{Name: "loop_tool"},
-		execute: func(context.Context, ports.ToolCall) (app.ToolResult, error) {
+		execute: func(context.Context, ports.ToolCall) (testToolResult, error) {
 			clock.Advance(time.Millisecond)
-			return app.ToolResult{Content: `{"ok":true}`}, nil
+			return testToolResult{Content: `{"ok":true}`}, nil
 		},
 	}
-	svc, _, _ := setupWithOptions(
+	svc, _, _ := setupWithTools(
 		t,
 		model,
+		newTestToolRegistry(tool),
 		app.WithClock(clock.Now),
 		app.WithUsageRecorder(recorder),
-		app.WithTools(app.NewToolRegistry(tool)),
 	)
 	convID := createConversation(t, svc)
 	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: convID, Text: "hi"})
@@ -559,5 +558,5 @@ func TestSendMessageToolLoopLimitKeepsSteps(t *testing.T) {
 	require.Equal(t, 4, failed.Stats.ToolCalls()[0].Count)
 	require.Len(t, recorder.snapshot(), 1)
 	require.Len(t, recorder.snapshot()[0].entries, 9)
-	require.True(t, strings.Contains(failed.Err.Error(), "4 rounds"))
+	require.Contains(t, failed.Err.Error(), "4 rounds")
 }

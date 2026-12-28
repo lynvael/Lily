@@ -88,6 +88,7 @@ func TestRecoverInterruptedGenerations(t *testing.T) {
 		recorder,
 		&fakeChatFactory{model: model},
 		staticProfileProvider{profile: testProfile()},
+		newTestToolExecutor(nil),
 		app.WithClock(fixedTestTime),
 	)
 
@@ -148,6 +149,7 @@ func TestRecoverInterruptedGenerationsErrors(t *testing.T) {
 			store,
 			&fakeChatFactory{model: &fakeChatModel{}},
 			staticProfileProvider{profile: testProfile()},
+			newTestToolExecutor(nil),
 			app.WithClock(fixedTestTime),
 		)
 		err := svc.RecoverInterruptedGenerations(context.Background())
@@ -161,6 +163,7 @@ func TestRecoverInterruptedGenerationsErrors(t *testing.T) {
 			store,
 			&fakeChatFactory{model: &fakeChatModel{}},
 			staticProfileProvider{profile: testProfile()},
+			newTestToolExecutor(nil),
 			app.WithClock(fixedTestTime),
 		)
 		ctx, cancel := context.WithCancel(context.Background())
@@ -178,6 +181,7 @@ func TestRecoverInterruptedGenerationsErrors(t *testing.T) {
 			store,
 			&fakeChatFactory{model: &fakeChatModel{}},
 			staticProfileProvider{profile: testProfile()},
+			newTestToolExecutor(nil),
 			app.WithClock(fixedTestTime),
 		)
 

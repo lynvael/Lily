@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -147,33 +146,33 @@ type toolExec struct {
 	failed   bool
 }
 
-func (s *Service) executeTool(ctx context.Context, tools ToolRegistry, call ports.ToolCall) (ToolResult, toolExec) {
+func (s *Service) executeTool(
+	ctx context.Context,
+	tools ports.ToolExecutor[ReplyEvent],
+	call ports.ToolCall,
+	create ports.ToolCreateConversationFunc,
+) (ports.ToolResult[ReplyEvent], toolExec) {
 	start := s.clock()
-	finish := func(result ToolResult, failed bool) (ToolResult, toolExec) {
-		duration := s.clock().Sub(start)
-		if duration < 0 {
-			duration = 0
-		}
-		return result, toolExec{duration: duration, failed: failed}
+	result := tools.Execute(ctx, call, create)
+	duration := s.clock().Sub(start)
+	if duration < 0 {
+		duration = 0
 	}
-	tool, ok := tools.Lookup(call.Name)
-	if !ok {
-		return finish(errorToolResult(fmt.Sprintf("unknown tool %q", call.Name)), true)
+	return result, toolExec{duration: duration, failed: result.IsError}
+}
+
+// sanitizeToolEvent strips exchange move metadata from tool-result events:
+// only the generation's committed move event may carry transfer metadata, so a
+// tool can emit at most the legacy conversation id and title.
+func sanitizeToolEvent(event ReplyEvent) ReplyEvent {
+	if event.Kind != ReplyConversationCreated {
+		return event
 	}
-	if !isJSONObject(call.Arguments) {
-		return finish(
-			errorToolResult(fmt.Sprintf("invalid arguments for tool %q: expected a JSON object", call.Name)),
-			true,
-		)
+	return ReplyEvent{
+		Kind:           ReplyConversationCreated,
+		ConversationID: event.ConversationID,
+		Title:          event.Title,
 	}
-	result, err := tool.Execute(ctx, call)
-	if err != nil {
-		return finish(errorToolResult(fmt.Sprintf("tool %q failed: %v", call.Name, err)), true)
-	}
-	if result.IsError && result.Content == "" {
-		result.Content = encodeToolError(fmt.Sprintf("tool %q failed", call.Name))
-	}
-	return finish(result, result.IsError)
 }
 
 type toolCallAccumulator struct {

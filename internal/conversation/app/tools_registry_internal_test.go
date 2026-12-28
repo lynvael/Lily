@@ -1,7 +1,8 @@
-package app
+package app_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"sync"
 	"testing"
@@ -9,9 +10,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	app "github.com/lynvael/Lily/internal/conversation/app"
 	"github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/engines"
+	"github.com/lynvael/Lily/internal/tools"
 )
 
 type memStore struct {
@@ -132,7 +135,7 @@ func (memModel) Stream(_ context.Context, req ports.ChatRequest) (ports.ChatStre
 		ToolCalls: []ports.ToolCallDelta{{
 			Index:          0,
 			ID:             "call_1",
-			Name:           createConversationToolName,
+			Name:           "create_conversation",
 			ArgumentsDelta: `{"title":"Created"}`,
 		}},
 		FinishReason: ports.FinishToolCalls,
@@ -151,15 +154,15 @@ type memTool struct {
 	name string
 }
 
-func (t memTool) Definition() ports.ToolDefinition {
-	return ports.ToolDefinition{Name: t.name}
+func (t memTool) Definition() tools.Definition {
+	return tools.Definition{Name: t.name}
 }
 
-func (t memTool) Execute(context.Context, ports.ToolCall) (ToolResult, error) {
-	return ToolResult{Content: `{"ok":true}`}, nil
+func (t memTool) Execute(context.Context, tools.Call) (tools.Result[app.ReplyEvent], error) {
+	return tools.Result[app.ReplyEvent]{Content: `{"ok":true}`}, nil
 }
 
-func TestToolRegistryCreatedOnce(t *testing.T) {
+func TestSharedToolExecutorHandlesConcurrentGenerations(t *testing.T) {
 	tests := []struct {
 		name      string
 		withTools bool
@@ -170,19 +173,18 @@ func TestToolRegistryCreatedOnce(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			store := newMemStore()
-			opts := []Option{WithClock(time.Now)}
+			var custom tools.Registry[app.ReplyEvent]
 			if tc.withTools {
-				opts = append(opts, WithTools(NewToolRegistry(memTool{name: "custom"})))
+				custom = newTestToolRegistry(memTool{name: "custom"})
 			}
-			svc := NewService(store, memFactory{}, memProfile{}, opts...)
-			registry := svc.tools
-			tool, ok := registry.Lookup(createConversationToolName)
-			require.True(t, ok)
-			if tc.withTools {
-				customTool, ok := registry.Lookup("custom")
-				require.True(t, ok)
-				require.Equal(t, "custom", customTool.Definition().Name)
-			}
+			executor := newTestToolExecutor(custom)
+			svc := app.NewService(
+				store,
+				memFactory{},
+				memProfile{},
+				executor,
+				app.WithClock(time.Now),
+			)
 
 			const conversations = 4
 			ids := make([]domain.ConversationID, 0, conversations)
@@ -201,7 +203,7 @@ func TestToolRegistryCreatedOnce(t *testing.T) {
 				wg.Add(1)
 				go func(id domain.ConversationID) {
 					defer wg.Done()
-					stream, err := svc.SendMessage(context.Background(), SendMessageCommand{ConversationID: id, Text: "hi"})
+					stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
 					if err != nil {
 						errs <- err
 						return
@@ -209,14 +211,14 @@ func TestToolRegistryCreatedOnce(t *testing.T) {
 					var created bool
 					for {
 						ev, recvErr := stream.Recv()
-						if recvErr == io.EOF {
+						if errors.Is(recvErr, io.EOF) {
 							break
 						}
 						if recvErr != nil {
 							errs <- recvErr
 							return
 						}
-						if ev.Kind == ReplyConversationCreated {
+						if ev.Kind == app.ReplyConversationCreated {
 							created = true
 						}
 					}
@@ -231,14 +233,15 @@ func TestToolRegistryCreatedOnce(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			require.True(t, svc.tools == registry, "tool registry must not be recreated per turn")
-			again, ok := svc.tools.Lookup(createConversationToolName)
-			require.True(t, ok)
-			require.Same(t, tool, again)
+			definitions := executor.Definitions()
+			names := make([]string, 0, len(definitions))
+			for _, definition := range definitions {
+				names = append(names, definition.Name)
+			}
 			if tc.withTools {
-				customAgain, ok := svc.tools.Lookup("custom")
-				require.True(t, ok)
-				require.Equal(t, memTool{name: "custom"}, customAgain)
+				require.Equal(t, []string{"custom", "create_conversation"}, names)
+			} else {
+				require.Equal(t, []string{"create_conversation"}, names)
 			}
 			summaries, err := store.List(context.Background())
 			require.NoError(t, err)

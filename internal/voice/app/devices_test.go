@@ -275,6 +275,7 @@ func TestNewServiceRejectsNonPositiveMicLevelInterval(t *testing.T) {
 		Conversations: env.dialogue,
 		Profiles:      env.profiles,
 		Preferences:   env.prefs,
+		Interruptions: env.arbiter,
 	}
 	svc, err := NewService(context.Background(), deps, WithMicLevelInterval(0))
 	require.ErrorIs(t, err, ErrInvalidOption)

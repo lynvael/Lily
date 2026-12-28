@@ -10,9 +10,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/engines"
+	lilyapp "github.com/lynvael/Lily/internal/lily/app"
 	usagedomain "github.com/lynvael/Lily/internal/usage/domain"
 )
 
@@ -24,7 +24,7 @@ func TestChatIntegration(t *testing.T) {
 	settingsSvc := newIntegrationSettings(t, cfg, registries, integrationSelection{LLM: llmProfile.ID})
 	db := openIntegrationDB(t)
 	usage := newIntegrationUsage(t, cfg, db, settingsSvc)
-	chatSvc, convRepo := newIntegrationConversation(t, cfg, registries, settingsSvc, deps, db, usage.adapter)
+	chatSvc, lilySvc, convRepo := newIntegrationConversation(t, cfg, registries, settingsSvc, deps, db, usage.adapter)
 
 	conversation, err := chatSvc.CreateConversation(context.Background(), "Integration chat")
 	if err != nil {
@@ -32,9 +32,9 @@ func TestChatIntegration(t *testing.T) {
 	}
 	conversationID := conversation.ID()
 	userText := "Say hello in one short sentence."
-	stream, err := chatSvc.SendMessage(context.Background(), conversationapp.SendMessageCommand{
-		ConversationID: conversationID,
-		Text:           userText,
+	stream, err := lilySvc.SendMessages(context.Background(), lilyapp.SendMessagesCommand{
+		ConversationID: string(conversationID),
+		Texts:          []string{userText},
 	})
 	if err != nil {
 		t.Fatalf("send integration message: %s", integrationSafeError(cfg, err))

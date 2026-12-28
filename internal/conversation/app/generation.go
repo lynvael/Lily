@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -20,7 +19,6 @@ func (s *Service) runGeneration(
 	userMessageIDs []domain.MessageID,
 	model ports.ChatModel,
 	profile domain.ModelProfile,
-	directive string,
 	lock *conversationLock,
 ) {
 	run := newGenerationRun(s, stream, gen, conv, replyID, userMessageIDs, model, profile, lock)
@@ -49,7 +47,7 @@ func (s *Service) runGeneration(
 		MessageID:      replyID,
 		UserMessageIDs: userMessageIDs,
 	})
-	if err := run.prepare(directive); err != nil {
+	if err := run.prepare(); err != nil {
 		run.finish(terminalFailed, err)
 		return
 	}
@@ -71,7 +69,7 @@ type generationRun struct {
 	userMessageIDs []domain.MessageID
 	model          ports.ChatModel
 	profile        domain.ModelProfile
-	tools          ToolRegistry
+	tools          ports.ToolExecutor[ReplyEvent]
 	modelName      string
 	systemPrompt   string
 	budget         requestBudget
@@ -91,9 +89,9 @@ type generationRun struct {
 	// transferUncertain holds a commit failure whose outcome could not be
 	// reconciled; the run stops without saving either conversation.
 	transferUncertain error
-	// moved is the first destination of this generation; repeated
-	// create_conversation calls return it without another transfer.
-	moved *createConversationResult
+	// moved is the committed result content of the first destination;
+	// repeated create_conversation calls return it without another transfer.
+	moved *string
 }
 
 type toolExecution struct {
@@ -131,13 +129,13 @@ func newGenerationRun(
 	}
 }
 
-func (r *generationRun) prepare(directive string) error {
+func (r *generationRun) prepare() error {
 	if reporter, ok := r.model.(ports.ModelReporter); ok {
 		r.modelName = reporter.ModelName()
 	}
 	r.tools = r.svc.tools
 	definitions := r.tools.Definitions()
-	r.systemPrompt = effectiveSystemPrompt(r.profile.SystemPrompt, directive)
+	r.systemPrompt = r.profile.SystemPrompt
 	preserveThinking := r.svc.preserveThinking(r.stream.ctx)
 	budget, err := planRequestBudget(
 		r.model,
@@ -268,8 +266,12 @@ func (r *generationRun) runToolCall(call ports.ToolCall, recordID string) bool {
 	r.activeTool = toolExecution{index: index, startedAt: r.svc.clock()}
 	r.toolTransfer = nil
 	r.transferUncertain = nil
-	toolCtx := context.WithValue(r.stream.ctx, exchangeRequesterKey{}, exchangeRequester(r))
-	toolResult, exec := r.svc.executeTool(toolCtx, r.tools, call)
+	toolResult, exec := r.svc.executeTool(
+		r.stream.ctx,
+		r.tools,
+		call,
+		ports.ToolCreateConversationFunc(r.requestCreateConversation),
+	)
 	r.activeTool = toolExecution{}
 	if r.transferUncertain != nil {
 		r.finishUnpersisted(r.transferUncertain)

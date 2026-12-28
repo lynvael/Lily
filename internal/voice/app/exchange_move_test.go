@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"io"
-	"slices"
 	"sync"
 	"testing"
 
@@ -347,41 +346,14 @@ func TestConversationMoveUpdatesPlaybackUsageOwner(t *testing.T) {
 	require.Empty(t, env.messages(env.convID))
 }
 
-type recordingMessagesDialogue struct {
-	ports.Dialogue
-	mu        sync.Mutex
-	requested []string
-}
-
-func (d *recordingMessagesDialogue) Messages(
-	ctx context.Context,
-	conversationID string,
-	limit int,
-) ([]ports.DialogueMessage, error) {
-	if limit > 0 {
-		d.mu.Lock()
-		d.requested = append(d.requested, conversationID)
-		d.mu.Unlock()
-	}
-	return d.Dialogue.Messages(ctx, conversationID, limit)
-}
-
-func (d *recordingMessagesDialogue) snapshot() []string {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	out := make([]string, len(d.requested))
-	copy(out, d.requested)
-	return out
-}
-
 func TestConversationMoveRetargetsArbiterContextAndDecisionUsage(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "interrupt").fn)
-	var arbiterInput ports.ArbiterInput
-	env.arbiter.setDecideFn(func(_ context.Context, _ ports.ArbiterConfig, in ports.ArbiterInput) (ports.ArbiterResult, error) {
+	var arbiterInput testArbiterInput
+	env.arbiter.setDecideFn(func(_ context.Context, _ testArbiterConfig, in testArbiterInput) (testArbiterResult, error) {
 		arbiterInput = in
-		return ports.ArbiterResult{Decision: ports.ArbiterYield}, nil
+		return testArbiterResult{Decision: ports.ArbiterYield}, nil
 	})
 	release := make(chan struct{})
 	env.dialogue.addScript(func(ctx context.Context, _ *fakeDialogue, run *replyRun) {
@@ -396,10 +368,8 @@ func TestConversationMoveRetargetsArbiterContextAndDecisionUsage(t *testing.T) {
 		}
 	})
 	env.dialogue.addReply("After move.")
-	recDialogue := &recordingMessagesDialogue{Dialogue: env.dialogue}
-	env.conversations = recDialogue
 	rec := &recordingVoiceUsage{}
-	env.start(WithArbiter(env.arbiter), WithUsageRecorder(rec), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
+	env.start(WithUsageRecorder(rec), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 
 	env.feedSegment(8)
@@ -420,10 +390,8 @@ func TestConversationMoveRetargetsArbiterContextAndDecisionUsage(t *testing.T) {
 		return ok && ev.State == domain.VoiceListening && ev.Error == "" && ev.ConversationID == destID
 	})
 
-	requested := recDialogue.snapshot()
-	require.Contains(t, requested, destID)
-	require.False(t, slices.Contains(requested, string(env.convID)), "arbiter context must load from the new owner")
-	require.Contains(t, arbiterInput.Context, "assistant: Long answer.")
+	require.Equal(t, destID, arbiterInput.ConversationID)
+	require.Contains(t, arbiterInput.CurrentReply, "Long answer.")
 	decision := rec.decisionSnapshot()[0]
 	require.Equal(t, destID, decision.ConversationID)
 	require.Equal(t, created.MessageID, decision.MessageID)

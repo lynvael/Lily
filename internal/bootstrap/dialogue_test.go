@@ -167,8 +167,15 @@ func newTestDialogueAdapter(t *testing.T) (*dialogueAdapter, *conversationapp.Se
 	t.Helper()
 	store := newDialogueMemStore()
 	model := &dialogueChatModel{}
-	svc := conversationapp.NewService(store, &dialogueChatFactory{model: model}, dialogueProfiles{})
-	return &dialogueAdapter{service: svc}, svc, store, model
+	svc := conversationapp.NewService(
+		store,
+		&dialogueChatFactory{model: model},
+		dialogueProfiles{},
+		newToolExecutor(nil),
+	)
+	settingsSvc := newTestSettingsService(t, &fakeSettingsStore{settings: settingsdomain.NewSettings(time.Now())})
+	lilySvc := newLilyTestService(t, svc, settingsSvc, newTestDecisionFactory())
+	return newDialogueAdapter(svc, lilySvc), svc, store, model
 }
 
 func TestMapDialogueEventKind(t *testing.T) {
@@ -404,7 +411,7 @@ func TestDialogueAdapter(t *testing.T) {
 	require.Equal(t, events[0].MessageID, events[3].MessageID)
 
 	model.mu.Lock()
-	require.Contains(t, model.systemPrompt, "Be brief.")
+	require.Equal(t, "You are Lily.\n\nBe brief.", model.systemPrompt)
 	model.mu.Unlock()
 
 	// The single exchange moved out of the origin and deleted it.

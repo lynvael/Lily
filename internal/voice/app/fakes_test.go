@@ -1588,6 +1588,42 @@ func (p *fakeProfiles) setTTS(id engines.ProfileID, err error) {
 	p.tts, p.ttsErr = id, err
 }
 
+type testArbiterConfig struct {
+	DecisionProfileID    engines.ProfileID
+	DecisionInstructions string
+	MainSystemPrompt     string
+	RetortPrompt         string
+}
+
+type testArbiterInput struct {
+	ConversationID string
+	CurrentReply   string
+	UserPhrase     string
+}
+
+type testDecisionAnswer struct {
+	QuestionKey   string
+	Choice        string
+	Confidence    *float64
+	Threshold     *float64
+	Probabilities map[string]float64
+	Refusal       string
+	ResponseID    string
+	Model         string
+	Provider      string
+	RawResponse   json.RawMessage
+}
+
+type testArbiterResult struct {
+	Decision  ports.ArbiterDecision
+	Directive string
+	Fallback  string
+	Failed    bool
+	Attempted *bool
+	Usage     *ports.DecisionTokenUsage
+	Answer    *testDecisionAnswer
+}
+
 type fakePreferences struct {
 	mu             sync.Mutex
 	bargeIn        bool
@@ -1600,7 +1636,7 @@ type fakePreferences struct {
 	phraseLimitErr error
 	phraseCalls    int
 	playbackErr    error
-	arbiterCfg     ports.ArbiterConfig
+	arbiterCfg     testArbiterConfig
 	arbiterCfgErr  error
 	noise          ports.NoiseSuppression
 	noiseErr       error
@@ -1614,9 +1650,8 @@ func newFakePreferences() *fakePreferences {
 	return &fakePreferences{
 		volume:      1.0,
 		phraseLimit: 120,
-		arbiterCfg: ports.ArbiterConfig{
+		arbiterCfg: testArbiterConfig{
 			DecisionProfileID: "decision-1",
-			RetortPrompt:      ports.RetortPrompt,
 		},
 		noise: ports.NoiseSuppression{Enabled: true, Db: 15},
 	}
@@ -1695,16 +1730,16 @@ func (p *fakePreferences) setPlaybackErr(err error) {
 	p.playbackErr = err
 }
 
-func (p *fakePreferences) ArbiterConfig(_ context.Context) (ports.ArbiterConfig, error) {
+func (p *fakePreferences) arbiterConfigSnapshot() (testArbiterConfig, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.arbiterCfgErr != nil {
-		return ports.ArbiterConfig{}, p.arbiterCfgErr
+		return testArbiterConfig{}, p.arbiterCfgErr
 	}
 	return p.arbiterCfg, nil
 }
 
-func (p *fakePreferences) setArbiterConfig(cfg ports.ArbiterConfig) {
+func (p *fakePreferences) setArbiterConfig(cfg testArbiterConfig) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.arbiterCfg = cfg
@@ -1763,48 +1798,167 @@ func (p *fakePreferences) setAudioOutputDevice(id string, err error) {
 
 type fakeArbiter struct {
 	mu       sync.Mutex
-	decideFn func(ctx context.Context, cfg ports.ArbiterConfig, in ports.ArbiterInput) (ports.ArbiterResult, error)
-	configs  []ports.ArbiterConfig
-	inputs   []ports.ArbiterInput
+	prefs    *fakePreferences
+	decideFn func(ctx context.Context, cfg testArbiterConfig, in testArbiterInput) (testArbiterResult, error)
+	configs  []testArbiterConfig
+	inputs   []testArbiterInput
 }
 
-func (a *fakeArbiter) setDecideFn(fn func(ctx context.Context, cfg ports.ArbiterConfig, in ports.ArbiterInput) (ports.ArbiterResult, error)) {
+type fakeInterruptionPreparation struct {
+	config     testArbiterConfig
+	configured bool
+}
+
+func (p fakeInterruptionPreparation) Configured() bool { return p.configured }
+
+func (a *fakeArbiter) setDecideFn(
+	fn func(ctx context.Context, cfg testArbiterConfig, in testArbiterInput) (testArbiterResult, error),
+) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.decideFn = fn
 }
 
-func (a *fakeArbiter) Decide(
-	ctx context.Context,
-	cfg ports.ArbiterConfig,
-	in ports.ArbiterInput,
-) (ports.ArbiterResult, error) {
-	a.mu.Lock()
-	a.configs = append(a.configs, cfg)
-	a.inputs = append(a.inputs, in)
-	fn := a.decideFn
-	a.mu.Unlock()
-	if fn != nil {
-		return fn(ctx, cfg, in)
+func (a *fakeArbiter) Prepare(context.Context) (ports.InterruptionPreparation, error) {
+	cfg := testArbiterConfig{DecisionProfileID: "decision-1"}
+	if a.prefs != nil {
+		var err error
+		cfg, err = a.prefs.arbiterConfigSnapshot()
+		if err != nil {
+			return nil, err
+		}
 	}
-	return ports.ArbiterResult{Decision: ports.ArbiterYield}, nil
+	return fakeInterruptionPreparation{
+		config:     cfg,
+		configured: strings.TrimSpace(string(cfg.DecisionProfileID)) != "",
+	}, nil
 }
 
-func (a *fakeArbiter) inputSnapshot() []ports.ArbiterInput {
+func (a *fakeArbiter) Resolve(
+	ctx context.Context,
+	preparation ports.InterruptionPreparation,
+	in ports.InterruptionInput,
+) ports.InterruptionResult {
+	prep, ok := preparation.(fakeInterruptionPreparation)
+	if !ok {
+		return ports.InterruptionResult{Decision: ports.ArbiterYield}
+	}
+	input := testArbiterInput{
+		ConversationID: in.ConversationID,
+		CurrentReply:   in.CurrentReply,
+		UserPhrase:     in.UserPhrase,
+	}
+	a.mu.Lock()
+	a.configs = append(a.configs, prep.config)
+	a.inputs = append(a.inputs, input)
+	fn := a.decideFn
+	a.mu.Unlock()
+
+	var (
+		result testArbiterResult
+		err    error
+	)
+	if fn != nil {
+		result, err = fn(ctx, prep.config, input)
+	} else {
+		result = testArbiterResult{Decision: ports.ArbiterYield}
+	}
+	decision := result.Decision
+	fallback := result.Fallback
+	failed := result.Failed
+	if err != nil {
+		decision = ports.ArbiterYield
+		failed = true
+		if fallback == "" {
+			fallback = testFallbackForError(err)
+		}
+	}
+	switch decision {
+	case ports.ArbiterYield, ports.ArbiterContinue, ports.ArbiterRetort:
+	default:
+		decision = ports.ArbiterYield
+		failed = true
+		if fallback == "" {
+			fallback = "invalid_response"
+		}
+	}
+	directive := result.Directive
+	if decision == ports.ArbiterRetort && directive == "" && err == nil {
+		directive = strings.TrimSpace(prep.config.RetortPrompt)
+		if directive == "" {
+			directive = testRetortPrompt
+		}
+	}
+	attempted := true
+	if result.Attempted != nil {
+		attempted = *result.Attempted
+	}
+	return ports.InterruptionResult{
+		Decision:  decision,
+		Directive: directive,
+		Fallback:  fallback,
+		Attempted: attempted,
+		Failed:    failed,
+		ProfileID: prep.config.DecisionProfileID,
+		Tokens:    result.Usage,
+		Detail:    testDecisionDetail(decision, fallback, result.Answer),
+		Err:       err,
+	}
+}
+
+func testFallbackForError(err error) string {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	default:
+		return "provider_error"
+	}
+}
+
+func testDecisionDetail(
+	decision ports.ArbiterDecision,
+	fallback string,
+	answer *testDecisionAnswer,
+) *ports.DecisionDetail {
+	detail := &ports.DecisionDetail{
+		Effective: string(decision),
+		Fallback:  fallback,
+	}
+	if answer == nil {
+		return detail
+	}
+	detail.QuestionKey = answer.QuestionKey
+	detail.ModelChoice = answer.Choice
+	detail.Confidence = answer.Confidence
+	detail.Threshold = answer.Threshold
+	detail.Probabilities = answer.Probabilities
+	detail.Refusal = answer.Refusal
+	detail.ResponseID = answer.ResponseID
+	detail.Model = answer.Model
+	detail.Provider = answer.Provider
+	detail.Response = answer.RawResponse
+	return detail
+}
+
+func (a *fakeArbiter) inputSnapshot() []testArbiterInput {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	out := make([]ports.ArbiterInput, len(a.inputs))
+	out := make([]testArbiterInput, len(a.inputs))
 	copy(out, a.inputs)
 	return out
 }
 
-func (a *fakeArbiter) configSnapshot() []ports.ArbiterConfig {
+func (a *fakeArbiter) configSnapshot() []testArbiterConfig {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	out := make([]ports.ArbiterConfig, len(a.configs))
+	out := make([]testArbiterConfig, len(a.configs))
 	copy(out, a.configs)
 	return out
 }
+
+const testRetortPrompt = "test default retort directive"
 
 // ---- test environment ----
 
@@ -1832,19 +1986,20 @@ func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 	dialogue := newFakeDialogue()
 	convID := dialogue.createConversation("Test conversation")
+	prefs := newFakePreferences()
 	return &testEnv{
 		t:          t,
 		sink:       &recordingSink{},
 		dialogue:   dialogue,
 		convID:     convID,
 		profiles:   newFakeProfiles(),
-		prefs:      newFakePreferences(),
+		prefs:      prefs,
 		input:      newFakeAudioInput(16000, 1),
 		output:     newFakeAudioOutput(),
 		vadFactory: newFakeVADFactory(),
 		sttFactory: newFakeSTTFactory(),
 		ttsFactory: newFakeTTSFactory(),
-		arbiter:    &fakeArbiter{},
+		arbiter:    &fakeArbiter{prefs: prefs},
 	}
 }
 
@@ -1858,10 +2013,14 @@ func (e *testEnv) start(opts ...Option) *testEnv {
 	if conversations == nil {
 		conversations = e.dialogue
 	}
+	if e.arbiter.prefs == nil {
+		e.arbiter.prefs = e.prefs
+	}
 	deps := Dependencies{
 		Conversations: conversations,
 		Profiles:      e.profiles,
 		Preferences:   e.prefs,
+		Interruptions: e.arbiter,
 	}
 	if e.sttFactory != nil {
 		deps.Transcribers = e.sttFactory

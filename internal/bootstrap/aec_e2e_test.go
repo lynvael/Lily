@@ -143,10 +143,6 @@ func (e2ePrefs) TTSVoice(context.Context) (string, error) { return "", nil }
 
 func (e2ePrefs) TTSPhraseLimitRunes(context.Context) (int, error) { return 120, nil }
 
-func (e2ePrefs) ArbiterConfig(context.Context) (voiceports.ArbiterConfig, error) {
-	return voiceports.ArbiterConfig{}, nil
-}
-
 func (e2ePrefs) NoiseSuppression(context.Context) (voiceports.NoiseSuppression, error) {
 	return voiceports.NoiseSuppression{Enabled: true, Db: 15}, nil
 }
@@ -459,6 +455,7 @@ func TestAECEndToEndWithRealAdapter(t *testing.T) {
 		Conversations: dialogue,
 		Profiles:      e2ePrefs{},
 		Preferences:   e2ePrefs{},
+		Interruptions: unconfiguredInterruption{},
 		Transcribers:  sttFactory,
 		Synthesizers:  e2eTTSFactory{},
 		VAD:           vadFactory,

@@ -1,0 +1,19 @@
+// Package ports declares the Lily context's outbound contracts.
+package ports
+
+import "context"
+
+// SendUserMessagesCommand carries one batch of user messages and the pure
+// per-turn system prompt composer prepared by Lily.
+type SendUserMessagesCommand struct {
+	ConversationID      string
+	Texts               []string
+	ComposeSystemPrompt func(basePrompt string) string
+}
+
+// Generation submits one batch of user messages and returns the conversation's
+// reply stream. Stream is the conversation stream type instantiated by
+// bootstrap so Lily does not duplicate its schema.
+type Generation[Stream any] interface {
+	SendUserMessages(ctx context.Context, cmd SendUserMessagesCommand) (Stream, error)
+}

@@ -10,7 +10,6 @@ import (
 	"sync"
 
 	aecspeexdsp "github.com/lynvael/Lily/adapters/aec/speexdsp"
-	arbiterdecision "github.com/lynvael/Lily/adapters/arbiter/decision"
 	"github.com/lynvael/Lily/adapters/audio/malgo"
 	"github.com/lynvael/Lily/adapters/vad/sileroonnx"
 	"github.com/lynvael/Lily/internal/ui"
@@ -56,20 +55,11 @@ func newVoiceBackend(ctx context.Context, deps voiceDependencies) (ui.VoiceBacke
 		// 	HoldFrames:                0,
 		// }),
 	}
-	arbiter, arbiterErr := arbiterdecision.New(
-		deps.decisionModels,
-		arbiterdecision.WithLogger(logger),
-	)
-	if arbiterErr != nil {
-		logger.Warn("voice: arbiter disabled", "error", arbiterErr)
-	} else {
-		opts = append(opts, voiceapp.WithArbiter(arbiter))
-	}
-
 	svc, err := voiceapp.NewService(ctx, voiceapp.Dependencies{
 		Conversations: deps.conversations,
 		Profiles:      profiles,
 		Preferences:   profiles,
+		Interruptions: deps.interruptions,
 		Transcribers:  deps.transcribers,
 		Synthesizers:  deps.synthesizers,
 		VAD:           vadFactory,

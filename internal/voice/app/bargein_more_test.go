@@ -96,13 +96,13 @@ func TestDisableMicDuringBargeInStates(t *testing.T) {
 		env.prefs.setBargeIn(true)
 		env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "phrase").fn)
 		arbiterStarted := make(chan struct{})
-		env.arbiter.setDecideFn(func(ctx context.Context, _ ports.ArbiterConfig, _ ports.ArbiterInput) (ports.ArbiterResult, error) {
+		env.arbiter.setDecideFn(func(ctx context.Context, _ testArbiterConfig, _ testArbiterInput) (testArbiterResult, error) {
 			close(arbiterStarted)
 			<-ctx.Done()
-			return ports.ArbiterResult{}, ctx.Err()
+			return testArbiterResult{}, ctx.Err()
 		})
 		release := make(chan struct{})
-		env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
+		env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 		startSpeakingTurn(t, env, release, "First.")
 		mark := env.stateMark()
 		env.feedSegment(8)
@@ -130,11 +130,11 @@ func TestDisableMicClearsPendingQueue(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "queued").fn)
-	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
-		return ports.ArbiterResult{Decision: ports.ArbiterContinue}, nil
+	env.arbiter.setDecideFn(func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
+		return testArbiterResult{Decision: ports.ArbiterContinue}, nil
 	})
 	release := make(chan struct{})
-	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
+	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	mark := startSpeakingTurn(t, env, release, "First.")
 	env.dialogue.addReply("Should not be sent.")
 
@@ -163,7 +163,7 @@ func TestBargeInTranscriptionFailedKeepsReply(t *testing.T) {
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", errors.New("stt failed")).fn)
 	release := make(chan struct{})
-	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
+	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	startSpeakingTurn(t, env, release, "First.")
 	mark := env.stateMark()
 	env.feedSegment(8)
@@ -191,7 +191,7 @@ func TestBargeInNoSpeechKeepsReply(t *testing.T) {
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "   ").fn)
 	release := make(chan struct{})
-	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
+	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	startSpeakingTurn(t, env, release, "First.")
 	mark := env.stateMark()
 	env.feedSegment(8)
@@ -204,7 +204,7 @@ func TestBargeInNoSpeechKeepsReply(t *testing.T) {
 	require.Len(t, env.dialogue.requestSnapshot(), 1)
 	require.Equal(t, 2, env.sttFactory.closeCount())
 	for _, ev := range env.statesAfter(mark) {
-		require.Equal(t, "", ev.Error)
+		require.Empty(t, ev.Error)
 	}
 
 	close(release)

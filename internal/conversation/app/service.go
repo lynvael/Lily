@@ -60,17 +60,17 @@ type ReplyStream interface {
 
 // SendMessageCommand carries one user message.
 type SendMessageCommand struct {
-	ConversationID domain.ConversationID
-	Text           string
-	Directive      string // optional transient style directive; not persisted
+	ConversationID      domain.ConversationID
+	Text                string
+	ComposeSystemPrompt func(basePrompt string) string // optional per-turn composer
 }
 
 // SendUserMessagesCommand carries a batch of user messages that are appended
 // in order before one assistant reply is generated.
 type SendUserMessagesCommand struct {
-	ConversationID domain.ConversationID
-	Texts          []string
-	Directive      string // optional transient style directive; not persisted
+	ConversationID      domain.ConversationID
+	Texts               []string
+	ComposeSystemPrompt func(basePrompt string) string // optional per-turn composer
 }
 
 // Option configures a Service.
@@ -82,12 +82,6 @@ func WithLogger(logger *slog.Logger) Option {
 
 func WithClock(clock func() time.Time) Option {
 	return func(s *Service) { s.clock = clock }
-}
-
-// WithTools adds app tools to the built-in registry; a tool with the same
-// name as a built-in shadows it.
-func WithTools(registry ToolRegistry) Option {
-	return func(s *Service) { s.customTools = registry }
 }
 
 // WithUsageRecorder appends reply engine/tool usage to the metering ledger;
@@ -142,15 +136,14 @@ type conversationLock struct {
 
 // Service orchestrates conversation aggregates and chat engines.
 type Service struct {
-	store       ports.ConversationRepository
-	chat        ports.ChatModelFactory
-	profiles    ports.ProfileProvider
-	logger      *slog.Logger
-	clock       func() time.Time
-	customTools ToolRegistry
-	usage       ports.UsageRecorder
-	prefs       ports.ReplyPreferences
-	tools       ToolRegistry
+	store    ports.ConversationRepository
+	chat     ports.ChatModelFactory
+	profiles ports.ProfileProvider
+	logger   *slog.Logger
+	clock    func() time.Time
+	usage    ports.UsageRecorder
+	prefs    ports.ReplyPreferences
+	tools    ports.ToolExecutor[ReplyEvent]
 
 	// beforeTerminalClaim is a test seam invoked just before a reply claims its
 	// terminal outcome.
@@ -166,13 +159,20 @@ type Service struct {
 	drained      bool
 }
 
-func NewService(store ports.ConversationRepository, chat ports.ChatModelFactory, profiles ports.ProfileProvider, opts ...Option) *Service {
+func NewService(
+	store ports.ConversationRepository,
+	chat ports.ChatModelFactory,
+	profiles ports.ProfileProvider,
+	tools ports.ToolExecutor[ReplyEvent],
+	opts ...Option,
+) *Service {
 	s := &Service{
 		store:        store,
 		chat:         chat,
 		profiles:     profiles,
 		logger:       slog.Default(),
 		clock:        time.Now,
+		tools:        tools,
 		locks:        map[domain.ConversationID]*conversationLock{},
 		gens:         map[domain.ConversationID]*generation{},
 		byReply:      map[domain.MessageID]*generation{},
@@ -182,12 +182,6 @@ func NewService(store ports.ConversationRepository, chat ports.ChatModelFactory,
 		if opt != nil {
 			opt(s)
 		}
-	}
-	builtin := NewToolRegistry(&createConversationTool{})
-	if s.customTools == nil {
-		s.tools = builtin
-	} else {
-		s.tools = overlayRegistry{primary: s.customTools, fallback: builtin}
 	}
 	return s
 }
@@ -324,20 +318,20 @@ func (s *Service) RenameConversation(ctx context.Context, id domain.Conversation
 // profile and returns a ReplyStream. The returned stream owns the chat model
 // and closes it after the terminal event or Close.
 func (s *Service) SendMessage(ctx context.Context, cmd SendMessageCommand) (ReplyStream, error) {
-	return s.sendUserTexts(ctx, cmd.ConversationID, []string{cmd.Text}, cmd.Directive)
+	return s.sendUserTexts(ctx, cmd.ConversationID, []string{cmd.Text}, cmd.ComposeSystemPrompt)
 }
 
 // SendUserMessages appends every text as a separate user message in order,
-// then starts one assistant reply with the optional transient directive.
+// then starts one assistant reply with the optional per-turn prompt composer.
 func (s *Service) SendUserMessages(ctx context.Context, cmd SendUserMessagesCommand) (ReplyStream, error) {
-	return s.sendUserTexts(ctx, cmd.ConversationID, cmd.Texts, cmd.Directive)
+	return s.sendUserTexts(ctx, cmd.ConversationID, cmd.Texts, cmd.ComposeSystemPrompt)
 }
 
 func (s *Service) sendUserTexts(
 	ctx context.Context,
 	conversationID domain.ConversationID,
 	texts []string,
-	directive string,
+	composeSystemPrompt func(basePrompt string) string,
 ) (ReplyStream, error) {
 	if !s.begin() {
 		return nil, fmt.Errorf("conversation: send %s: %w", conversationID, ErrStopped)
@@ -418,6 +412,9 @@ func (s *Service) sendUserTexts(
 		_ = model.Close()
 		return nil, fmt.Errorf("conversation: send %s: %w", conversationID, err)
 	}
+	if composeSystemPrompt != nil {
+		profile.SystemPrompt = composeSystemPrompt(profile.SystemPrompt)
+	}
 
 	genCtx, cancel := context.WithCancel(context.Background())
 	stream := newReplyStream(genCtx, cancel)
@@ -439,7 +436,7 @@ func (s *Service) sendUserTexts(
 	s.mu.Unlock()
 
 	handedOff = true
-	go s.runGeneration(stream, gen, conv, replyID, userMessageIDs, model, profile, directive, lock)
+	go s.runGeneration(stream, gen, conv, replyID, userMessageIDs, model, profile, lock)
 	return stream, nil
 }
 
@@ -681,16 +678,4 @@ func (s *Service) preserveThinking(ctx context.Context) bool {
 		return true
 	}
 	return preserve
-}
-
-func effectiveSystemPrompt(base, directive string) string {
-	directive = strings.TrimSpace(directive)
-	if directive == "" {
-		return base
-	}
-	base = strings.TrimSpace(base)
-	if base == "" {
-		return directive
-	}
-	return base + "\n\n" + directive
 }

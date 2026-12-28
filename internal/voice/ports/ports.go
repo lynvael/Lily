@@ -119,14 +119,12 @@ type AudioDeviceLister interface {
 
 // AudioPreferences exposes the voice-related settings without importing
 // settings: barge-in toggle, startup playback volume, TTS voice, the TTS
-// phrase split limit read per reply, the selected input/output devices and the
-// arbiter snapshot read at barge-in start.
+// phrase split limit read per reply and the selected input/output devices.
 type AudioPreferences interface {
 	BargeInEnabled(ctx context.Context) (bool, error)
 	PlaybackVolume(ctx context.Context) (float64, error)
 	TTSVoice(ctx context.Context) (string, error)
 	TTSPhraseLimitRunes(ctx context.Context) (int, error)
-	ArbiterConfig(ctx context.Context) (ArbiterConfig, error)
 	NoiseSuppression(ctx context.Context) (NoiseSuppression, error)
 	AudioInputDevice(ctx context.Context) (string, error)
 	AudioOutputDevice(ctx context.Context) (string, error)
@@ -148,26 +146,6 @@ type VoiceActivityDetectorFactory interface {
 	New(ctx context.Context) (VoiceActivityDetector, error)
 }
 
-// Decision option keys used by decision models and the interruption arbiter.
-const (
-	DecisionKeyYield    = "yield"
-	DecisionKeyContinue = "continue"
-	DecisionKeyRetort   = "retort"
-)
-
-// DecisionQuestion is one choice question sent to a decision model.
-type DecisionQuestion struct {
-	Key     string
-	Prompt  string
-	Options []string
-}
-
-// DecisionRequest carries the model state object and one question.
-type DecisionRequest struct {
-	State    json.RawMessage
-	Question DecisionQuestion
-}
-
 // DecisionTokenUsage reports token accounting of one decision model call.
 type DecisionTokenUsage struct {
 	PromptTokens       int
@@ -178,53 +156,6 @@ type DecisionTokenUsage struct {
 	ReasoningTokens    int // subset of completion; 0 = not reported
 }
 
-// DecisionAnswerSnapshot is the parsed provider answer of one decision call.
-// RawResponse is a copy of the raw 2xx response body; Answer stays nil when no
-// body was read or JSON parsing failed.
-type DecisionAnswerSnapshot struct {
-	QuestionKey   string
-	Choice        string
-	Confidence    *float64
-	Threshold     *float64
-	Probabilities map[string]float64
-	Refusal       string
-	ResponseID    string
-	Model         string
-	Provider      string
-	RawResponse   json.RawMessage
-}
-
-// DecisionResult is the model answer for the question. Answer is non-nil
-// whenever a response body was read and parsed, including partial or invalid
-// answers reported through the error.
-type DecisionResult struct {
-	Key           string
-	Choice        string
-	Confidence    float64
-	Probabilities map[string]float64
-	Usage         *DecisionTokenUsage // optional provider usage; nil = unknown
-	Answer        *DecisionAnswerSnapshot
-}
-
-// DecisionModel answers one decision question per call. Implementations must
-// be safe for concurrent calls after construction.
-type DecisionModel interface {
-	Decide(ctx context.Context, req DecisionRequest) (DecisionResult, error)
-	Close() error
-}
-
-// ContextWindowReporter is an optional DecisionModel extension that reports
-// the model's input context window in tokens.
-type ContextWindowReporter interface {
-	ContextWindowTokens() int
-}
-
-// DecisionModelFactory builds a decision model for a decision profile. The
-// caller owns the instance and closes it after the call completes.
-type DecisionModelFactory interface {
-	Build(ctx context.Context, profileID engines.ProfileID) (DecisionModel, error)
-}
-
 type ArbiterDecision string
 
 const (
@@ -233,28 +164,42 @@ const (
 	ArbiterRetort   ArbiterDecision = "retort"
 )
 
-// ArbiterConfig is the settings snapshot used for one barge-in attempt.
-type ArbiterConfig struct {
-	DecisionProfileID    engines.ProfileID // "" = no arbiter
-	DecisionInstructions string            // "" = built-in decision prompt
-	MainSystemPrompt     string            // main LLM system prompt for state
-	RetortPrompt         string            // effective retort directive (custom or built-in)
+// InterruptionPreparation is one settings snapshot taken at speech onset.
+type InterruptionPreparation interface {
+	Configured() bool
 }
 
-// RetortPrompt is the fixed transient directive for retort replies: it is
-// appended to the main system prompt for that reply only and never persisted.
-const RetortPrompt = `The user interrupted you while you were speaking. Respond in character with a short, emotional, annoyed or cheeky comeback that fits the conversation context.`
-
-type ArbiterInput struct {
-	Context      string // recent dialogue context (formatted)
-	CurrentReply string // what Lily is generating/saying (partial or full text)
-	UserPhrase   string // recognized user speech during speaking
+// InterruptionInput carries voice observations for one interruption decision.
+type InterruptionInput struct {
+	ConversationID string
+	CurrentReply   string
+	UserPhrase     string
 }
 
-type ArbiterResult struct {
-	Decision ArbiterDecision
-	Usage    *DecisionTokenUsage     // optional provider usage; nil = unknown
-	Answer   *DecisionAnswerSnapshot // model response snapshot; nil when no body was read
+// InterruptionResult is the effective outcome and usage payload returned by
+// Lily for one interruption attempt.
+type InterruptionResult struct {
+	Decision  ArbiterDecision
+	Directive string
+	Fallback  string
+	Attempted bool
+	Failed    bool
+	Duration  time.Duration
+	ProfileID engines.ProfileID
+	Tokens    *DecisionTokenUsage
+	Detail    *DecisionDetail
+	Err       error
+}
+
+// Interruption prepares a settings snapshot at speech onset and resolves the
+// effective interruption outcome after STT. Bootstrap bridges it to Lily.
+type Interruption interface {
+	Prepare(ctx context.Context) (InterruptionPreparation, error)
+	Resolve(
+		ctx context.Context,
+		preparation InterruptionPreparation,
+		input InterruptionInput,
+	) InterruptionResult
 }
 
 // UsageKind classifies a metered voice-path call.
@@ -330,12 +275,6 @@ type DecisionUsageEntry struct {
 type UsageRecorder interface {
 	RecordSpeechUsage(ctx context.Context, entry SpeechUsageEntry) error
 	RecordDecisionUsage(ctx context.Context, entry DecisionUsageEntry) error
-}
-
-// InterruptionArbiter decides whether a barge-in phrase yields, continues or
-// retorts. A nil arbiter means no arbiter configured → immediate yield.
-type InterruptionArbiter interface {
-	Decide(ctx context.Context, cfg ArbiterConfig, in ArbiterInput) (ArbiterResult, error)
 }
 
 type CaptureRequest struct {

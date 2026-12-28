@@ -9,7 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/lynvael/Lily/internal/voice/ports"
+	lilyports "github.com/lynvael/Lily/internal/lily/ports"
 )
 
 func decisionServer(t *testing.T, responseBody string) *httptest.Server {
@@ -27,7 +27,7 @@ func TestDecideParsesOptionalUsage(t *testing.T) {
 	tests := []struct {
 		name      string
 		usageJSON string
-		want      *ports.DecisionTokenUsage
+		want      *lilyports.DecisionTokenUsage
 	}{
 		{
 			name: "absent usage is unknown",
@@ -36,14 +36,14 @@ func TestDecideParsesOptionalUsage(t *testing.T) {
 		{
 			name:      "jev usage",
 			usageJSON: `,"usage":{"input_tokens":633,"output_tokens":73}`,
-			want: &ports.DecisionTokenUsage{
+			want: &lilyports.DecisionTokenUsage{
 				PromptTokens: 633, CompletionTokens: 73, TotalTokens: 706,
 			},
 		},
 		{
 			name:      "openai style usage",
 			usageJSON: `,"usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":999,"prompt_tokens_details":{"cached_tokens":30},"completion_tokens_details":{"reasoning_tokens":4}}`,
-			want: &ports.DecisionTokenUsage{
+			want: &lilyports.DecisionTokenUsage{
 				PromptTokens: 100, CompletionTokens: 20, TotalTokens: 120,
 				CachedPromptTokens: 30, ReasoningTokens: 4,
 			},
@@ -51,7 +51,7 @@ func TestDecideParsesOptionalUsage(t *testing.T) {
 		{
 			name:      "anthropic style usage",
 			usageJSON: `,"usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":7,"cache_creation_input_tokens":3}`,
-			want: &ports.DecisionTokenUsage{
+			want: &lilyports.DecisionTokenUsage{
 				PromptTokens: 20, CompletionTokens: 5, TotalTokens: 25,
 				CachedPromptTokens: 7, CacheWriteTokens: 3,
 			},
@@ -102,7 +102,7 @@ func TestDecideEmptyUsageIsUnknown(t *testing.T) {
 }
 
 func TestDecideReturnsUsageAlongsideSemanticErrors(t *testing.T) {
-	wantUsage := &ports.DecisionTokenUsage{
+	wantUsage := &lilyports.DecisionTokenUsage{
 		PromptTokens: 80, CompletionTokens: 6, TotalTokens: 86, CachedPromptTokens: 12,
 	}
 	const usageJSON = `,"usage":{"prompt_tokens":80,"completion_tokens":6,"prompt_tokens_details":{"cached_tokens":12}}`
@@ -115,28 +115,22 @@ func TestDecideReturnsUsageAlongsideSemanticErrors(t *testing.T) {
 		{
 			name:    "refused",
 			body:    `{"answers":{},"refusal":"no"` + usageJSON + `}`,
-			wantErr: ports.ErrDecisionRefused,
+			wantErr: lilyports.ErrDecisionRefused,
 		},
 		{
 			name:    "missing answer",
 			body:    `{"answers":{}` + usageJSON + `}`,
-			wantErr: ports.ErrInvalidDecisionResponse,
+			wantErr: lilyports.ErrInvalidDecisionResponse,
 		},
 		{
 			name:    "invalid choice",
 			body:    `{"answers":{"interruption_decision":{"type":"choice","choice":"maybe","confidence":0.9,"probabilities":{"yield":0.9}}}` + usageJSON + `}`,
-			wantErr: ports.ErrInvalidDecisionResponse,
+			wantErr: lilyports.ErrInvalidDecisionResponse,
 		},
 		{
 			name:    "missing confidence",
 			body:    `{"answers":{"interruption_decision":{"type":"choice","choice":"yield","probabilities":{"yield":0.9}}}` + usageJSON + `}`,
-			wantErr: ports.ErrInvalidDecisionResponse,
-		},
-		{
-			name:     "low confidence",
-			body:     `{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":0.1,"probabilities":{"yield":0.1}}}` + usageJSON + `}`,
-			wantErr:  ports.ErrDecisionLowConfidence,
-			wantFull: true,
+			wantErr: lilyports.ErrInvalidDecisionResponse,
 		},
 	}
 	for _, tc := range tests {
@@ -155,17 +149,18 @@ func TestDecideReturnsUsageAlongsideSemanticErrors(t *testing.T) {
 	}
 }
 
-func TestDecideJevUsageReturnedOnLowConfidence(t *testing.T) {
+func TestDecideLowConfidenceReturnsThresholdForLily(t *testing.T) {
 	server := decisionServer(
 		t,
 		`{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":0.1,"probabilities":{"yield":0.1}}},"usage":{"input_tokens":633,"output_tokens":73}}`,
 	)
 	model := buildModel(t, testConfig(server.URL, `{}`))
 	result, err := model.Decide(context.Background(), validRequest())
-	require.ErrorIs(t, err, ports.ErrDecisionLowConfidence)
-	require.Equal(t, &ports.DecisionTokenUsage{
+	require.NoError(t, err)
+	require.Equal(t, &lilyports.DecisionTokenUsage{
 		PromptTokens: 633, CompletionTokens: 73, TotalTokens: 706,
 	}, result.Usage)
 	require.Equal(t, "yield", result.Choice)
 	require.InDelta(t, 0.1, result.Confidence, 1e-9)
+	require.Equal(t, 0.5, result.Threshold)
 }

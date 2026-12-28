@@ -1,4 +1,4 @@
-package decision
+package arbiter
 
 import (
 	"strings"

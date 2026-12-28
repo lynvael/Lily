@@ -560,6 +560,7 @@ func TestNewServiceRejectsEnforceEchoGate(t *testing.T) {
 		Conversations: env.dialogue,
 		Profiles:      env.profiles,
 		Preferences:   env.prefs,
+		Interruptions: env.arbiter,
 	}, WithEchoGate(EchoGateConfig{
 		Mode:                      EchoGateEnforce,
 		CoherenceThreshold:        0.8,
@@ -575,6 +576,7 @@ func TestNewServiceRejectsInvalidEchoGate(t *testing.T) {
 		Conversations: env.dialogue,
 		Profiles:      env.profiles,
 		Preferences:   env.prefs,
+		Interruptions: env.arbiter,
 	}, WithEchoGate(EchoGateConfig{Mode: EchoGateShadow}))
 	require.ErrorIs(t, err, ErrInvalidEchoGateConfig)
 }

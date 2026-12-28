@@ -4,13 +4,70 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 
 	app "github.com/lynvael/Lily/internal/conversation/app"
 	"github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/engines"
+	"github.com/lynvael/Lily/internal/tools"
 )
+
+type testToolResult = tools.Result[app.ReplyEvent]
+
+type testToolExecutor struct {
+	registry tools.Registry[app.ReplyEvent]
+}
+
+var _ ports.ToolExecutor[app.ReplyEvent] = (*testToolExecutor)(nil)
+
+func newTestToolExecutor(custom tools.Registry[app.ReplyEvent]) *testToolExecutor {
+	return &testToolExecutor{
+		registry: tools.NewDefaultRegistry[app.ReplyEvent](custom),
+	}
+}
+
+func newTestToolRegistry(elems ...tools.Tool[app.ReplyEvent]) tools.Registry[app.ReplyEvent] {
+	return tools.NewRegistry[app.ReplyEvent](elems...)
+}
+
+func (e *testToolExecutor) Definitions() []ports.ToolDefinition {
+	definitions := e.registry.Definitions()
+	out := make([]ports.ToolDefinition, 0, len(definitions))
+	for _, definition := range definitions {
+		out = append(out, ports.ToolDefinition{
+			Name:        definition.Name,
+			Description: definition.Description,
+			Parameters:  definition.Parameters,
+		})
+	}
+	return out
+}
+
+func (e *testToolExecutor) Execute(
+	ctx context.Context,
+	call ports.ToolCall,
+	create ports.ToolCreateConversationFunc,
+) ports.ToolResult[app.ReplyEvent] {
+	var createFn tools.CreateConversationFunc
+	if create != nil {
+		createFn = func(ctx context.Context, title string) (string, error) {
+			return create(ctx, title)
+		}
+	}
+	result := tools.Execute(
+		ctx,
+		e.registry,
+		tools.Call{ID: call.ID, Name: call.Name, Arguments: call.Arguments},
+		createFn,
+	)
+	return ports.ToolResult[app.ReplyEvent]{
+		Content: result.Content,
+		IsError: result.IsError,
+		Events:  result.Events,
+	}
+}
 
 type fakeStore struct {
 	mu               sync.Mutex
@@ -331,6 +388,20 @@ func (s *scriptedStream) wasClosed() bool {
 	return s.closed
 }
 
+func testComposeSystemPrompt(directive string) func(basePrompt string) string {
+	return func(basePrompt string) string {
+		directive = strings.TrimSpace(directive)
+		if directive == "" {
+			return basePrompt
+		}
+		basePrompt = strings.TrimSpace(basePrompt)
+		if basePrompt == "" {
+			return directive
+		}
+		return basePrompt + "\n\n" + directive
+	}
+}
+
 type staticProfileProvider struct {
 	profile domain.ModelProfile
 	err     error
@@ -355,22 +426,29 @@ type fakeTool struct {
 	mu         sync.Mutex
 	definition ports.ToolDefinition
 	calls      []ports.ToolCall
-	execute    func(ctx context.Context, call ports.ToolCall) (app.ToolResult, error)
+	execute    func(ctx context.Context, call ports.ToolCall) (testToolResult, error)
 }
 
-func (t *fakeTool) Definition() ports.ToolDefinition {
-	return t.definition
+var _ tools.Tool[app.ReplyEvent] = (*fakeTool)(nil)
+
+func (t *fakeTool) Definition() tools.Definition {
+	return tools.Definition{
+		Name:        t.definition.Name,
+		Description: t.definition.Description,
+		Parameters:  t.definition.Parameters,
+	}
 }
 
-func (t *fakeTool) Execute(ctx context.Context, call ports.ToolCall) (app.ToolResult, error) {
+func (t *fakeTool) Execute(ctx context.Context, call tools.Call) (tools.Result[app.ReplyEvent], error) {
+	portCall := ports.ToolCall{ID: call.ID, Name: call.Name, Arguments: call.Arguments}
 	t.mu.Lock()
-	t.calls = append(t.calls, call)
+	t.calls = append(t.calls, portCall)
 	fn := t.execute
 	t.mu.Unlock()
 	if fn != nil {
-		return fn(ctx, call)
+		return fn(ctx, portCall)
 	}
-	return app.ToolResult{Content: `{"ok":true}`}, nil
+	return testToolResult{Content: `{"ok":true}`}, nil
 }
 
 func (t *fakeTool) recordedCalls() []ports.ToolCall {

@@ -21,7 +21,7 @@ type captureAttempt struct {
 	interrupting   bool
 	transcript     string
 	conversationID string
-	arbiterConfig  ports.ArbiterConfig
+	preparation    ports.InterruptionPreparation
 	hasArbiter     bool
 	sttUsage       *sttUsageHold
 	ctx            context.Context
@@ -202,15 +202,18 @@ func (s *Service) emitReplyCancelled(turn *turnState, messageID string) {
 	})
 }
 
-func (s *Service) startSTT(seg domain.SpeechSegment, interrupting bool, arbiterConfig ports.ArbiterConfig) {
+func (s *Service) startSTT(
+	seg domain.SpeechSegment,
+	interrupting bool,
+	preparation ports.InterruptionPreparation,
+) {
 	ctx, cancel := context.WithCancel(s.ctx)
-	hasArbiter := interrupting &&
-		strings.TrimSpace(string(arbiterConfig.DecisionProfileID)) != ""
+	hasArbiter := interrupting && preparation != nil && preparation.Configured()
 	rms, peak := segmentLevel(seg.Samples)
 	attempt := &captureAttempt{
 		interrupting:   interrupting,
 		conversationID: s.conversationID,
-		arbiterConfig:  arbiterConfig,
+		preparation:    preparation,
 		hasArbiter:     hasArbiter,
 		ctx:            ctx,
 		cancel:         cancel,

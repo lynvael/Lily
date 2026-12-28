@@ -213,14 +213,14 @@ func TestReplyEventsRetortAndQueuedTurn(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "wait").fn)
-	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
-		return ports.ArbiterResult{Decision: ports.ArbiterRetort}, nil
+	env.arbiter.setDecideFn(func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
+		return testArbiterResult{Decision: ports.ArbiterRetort}, nil
 	})
 	release := make(chan struct{})
 	defer close(release)
 	env.dialogue.addBlockingReply(release, "Long answer.")
 	env.dialogue.addReply("Okay.")
-	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
+	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
@@ -252,7 +252,7 @@ func TestReplyEventsRetortAndQueuedTurn(t *testing.T) {
 	reqs := env.dialogue.requestSnapshot()
 	require.Len(t, reqs, 2)
 	require.Equal(t, []string{"wait"}, reqs[1].Texts)
-	require.Equal(t, ports.RetortPrompt, reqs[1].Directive)
+	require.Equal(t, testRetortPrompt, reqs[1].Directive)
 	messages := env.messages(env.convID)
 	require.Equal(t, []string{
 		"user:hello",
@@ -268,13 +268,13 @@ func TestReplyEventsContinueQueuedTurn(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "queued").fn)
-	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
-		return ports.ArbiterResult{Decision: ports.ArbiterContinue}, nil
+	env.arbiter.setDecideFn(func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
+		return testArbiterResult{Decision: ports.ArbiterContinue}, nil
 	})
 	release := make(chan struct{})
 	env.dialogue.addBlockingReply(release, "Long answer.")
 	env.dialogue.addReply("Queued answer.")
-	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
+	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
@@ -305,12 +305,12 @@ func TestReplyEventsDeferredFailureDuringBargeIn(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "phrase").fn)
-	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
-		return ports.ArbiterResult{Decision: ports.ArbiterContinue}, nil
+	env.arbiter.setDecideFn(func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
+		return testArbiterResult{Decision: ports.ArbiterContinue}, nil
 	})
 	controlled := env.addControlledReply()
 	env.dialogue.addReply("After.")
-	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
+	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
@@ -368,15 +368,15 @@ func TestRetortReplyPlaybackFailureEmitsSingleReplyTerminal(t *testing.T) {
 			env := newTestEnv(t)
 			env.prefs.setBargeIn(true)
 			env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "wait").fn)
-			env.arbiter.setDecideFn(func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
-				return ports.ArbiterResult{Decision: ports.ArbiterRetort}, nil
+			env.arbiter.setDecideFn(func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
+				return testArbiterResult{Decision: ports.ArbiterRetort}, nil
 			})
 			release := make(chan struct{})
 			defer close(release)
 			env.dialogue.addBlockingReply(release, "Long answer.")
 			env.dialogue.addReply("After.")
 			tc.setup(env)
-			env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
+			env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 			env.enableMic()
 
 			mark := env.stateMark()
@@ -397,7 +397,7 @@ func TestRetortReplyPlaybackFailureEmitsSingleReplyTerminal(t *testing.T) {
 			reqs := env.dialogue.requestSnapshot()
 			require.Len(t, reqs, 2)
 			require.Equal(t, []string{"wait"}, reqs[1].Texts)
-			require.Equal(t, ports.RetortPrompt, reqs[1].Directive)
+			require.Equal(t, testRetortPrompt, reqs[1].Directive)
 
 			messages := env.messages(env.convID)
 			require.Equal(t, []string{

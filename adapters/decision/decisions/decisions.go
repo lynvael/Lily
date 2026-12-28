@@ -1,4 +1,4 @@
-// Package decisions implements the voice DecisionModel port over a
+// Package decisions implements the Lily DecisionModel port over a
 // TypeSafe Jev POST {endpoint}/decisions choice API.
 package decisions
 

@@ -11,8 +11,8 @@ import (
 	"strings"
 
 	"github.com/lynvael/Lily/internal/engines"
+	"github.com/lynvael/Lily/internal/lily/ports"
 	"github.com/lynvael/Lily/internal/platform/httpx"
-	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
 const (
@@ -223,6 +223,7 @@ func (m *DecisionModel) statusError(ctx context.Context, resp *http.Response) er
 		return fmt.Errorf("%w: decisions: status %d", ports.ErrRateLimited, resp.StatusCode)
 	case httpx.StatusProviderUnavailable:
 		return fmt.Errorf("%w: decisions: status %d", ports.ErrProviderUnavailable, resp.StatusCode)
+	case httpx.StatusInvalidRequest:
 	}
 	snippet := ""
 	if resp.Body != nil {
@@ -308,23 +309,15 @@ func (m *DecisionModel) parseResponse(raw []byte, question ports.DecisionQuestio
 			)
 		}
 	}
-	result := ports.DecisionResult{
+	return ports.DecisionResult{
 		Key:           question.Key,
 		Choice:        answer.Choice,
 		Confidence:    *answer.Confidence,
+		Threshold:     m.threshold,
 		Probabilities: answer.Probabilities,
 		Usage:         usage,
 		Answer:        answerSnapshot,
-	}
-	if *answer.Confidence < m.threshold {
-		return result, fmt.Errorf(
-			"%w: decisions: confidence %.3f below threshold %.3f",
-			ports.ErrDecisionLowConfidence,
-			*answer.Confidence,
-			m.threshold,
-		)
-	}
-	return result, nil
+	}, nil
 }
 
 type decisionUsageDTO struct {

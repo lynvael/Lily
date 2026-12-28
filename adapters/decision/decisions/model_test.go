@@ -14,13 +14,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/lynvael/Lily/adapters/decision/decisions"
 	"github.com/lynvael/Lily/internal/engines"
+	lilyports "github.com/lynvael/Lily/internal/lily/ports"
 	"github.com/lynvael/Lily/internal/platform/httpx"
 	usagedomain "github.com/lynvael/Lily/internal/usage/domain"
-	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
 const testSecret = "super-secret-token-value"
@@ -43,17 +44,17 @@ func testConfig(endpoint, params string) engines.BuildConfig {
 	}
 }
 
-func buildModel(t *testing.T, cfg engines.BuildConfig) ports.DecisionModel {
+func buildModel(t *testing.T, cfg engines.BuildConfig) lilyports.DecisionModel {
 	t.Helper()
 	model, err := decisions.NewDecisionModel(context.Background(), cfg)
 	require.NoError(t, err)
 	return model
 }
 
-func validRequest() ports.DecisionRequest {
-	return ports.DecisionRequest{
+func validRequest() lilyports.DecisionRequest {
+	return lilyports.DecisionRequest{
 		State: json.RawMessage(`{"userPhrase":"hello"}`),
-		Question: ports.DecisionQuestion{
+		Question: lilyports.DecisionQuestion{
 			Key:     "interruption_decision",
 			Prompt:  "Pick one.",
 			Options: []string{"yield", "continue", "retort"},
@@ -280,7 +281,7 @@ func TestDecisionModelContextWindow(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			model := buildModel(t, testConfig("http://127.0.0.1:8088", tc.params))
-			reporter, ok := model.(ports.ContextWindowReporter)
+			reporter, ok := model.(lilyports.ContextWindowReporter)
 			require.True(t, ok)
 			require.Equal(t, tc.want, reporter.ContextWindowTokens())
 			require.NoError(t, model.Close())
@@ -307,11 +308,11 @@ func TestDecisionModelSuccess(t *testing.T) {
 		method = r.Method
 		path = r.URL.Path
 		auth = r.Header.Get("Authorization")
-		require.Equal(t, "application/json", r.Header.Get("Content-Type"))
-		require.Equal(t, "application/json", r.Header.Get("Accept"))
+		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
+		assert.Equal(t, "application/json", r.Header.Get("Accept"))
 		var err error
 		raw, err = io.ReadAll(r.Body)
-		require.NoError(t, err)
+		assert.NoError(t, err)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
 			"id": "rai-dec-1",
@@ -339,7 +340,7 @@ func TestDecisionModelSuccess(t *testing.T) {
 	require.Equal(t, "retort", result.Choice)
 	require.InDelta(t, 0.82, result.Confidence, 1e-9)
 	require.Equal(t, map[string]float64{"yield": 0.1, "continue": 0.08, "retort": 0.82}, result.Probabilities)
-	require.Equal(t, &ports.DecisionTokenUsage{
+	require.Equal(t, &lilyports.DecisionTokenUsage{
 		PromptTokens: 633, CompletionTokens: 73, TotalTokens: 706,
 	}, result.Usage)
 
@@ -424,16 +425,16 @@ func TestDecisionModelAnswerSnapshot(t *testing.T) {
 		params  string
 		body    string
 		wantErr error
-		check   func(t *testing.T, result ports.DecisionResult)
+		check   func(t *testing.T, result lilyports.DecisionResult)
 	}{
 		{
 			name:   "success",
 			params: `{}`,
 			body:   successBody,
-			check: func(t *testing.T, result ports.DecisionResult) {
+			check: func(t *testing.T, result lilyports.DecisionResult) {
 				require.Equal(t, "interruption_decision", result.Key)
 				require.Equal(t, "retort", result.Choice)
-				require.Equal(t, &ports.DecisionTokenUsage{
+				require.Equal(t, &lilyports.DecisionTokenUsage{
 					PromptTokens: 633, CompletionTokens: 73, TotalTokens: 706,
 				}, result.Usage)
 				answer := result.Answer
@@ -455,13 +456,14 @@ func TestDecisionModelAnswerSnapshot(t *testing.T) {
 			},
 		},
 		{
-			name:    "low confidence",
-			params:  `{"confidence_threshold":0.4}`,
-			body:    lowConfidenceBody,
-			wantErr: ports.ErrDecisionLowConfidence,
-			check: func(t *testing.T, result ports.DecisionResult) {
+			name:   "low confidence returns threshold",
+			params: `{"confidence_threshold":0.4}`,
+			body:   lowConfidenceBody,
+			check: func(t *testing.T, result lilyports.DecisionResult) {
 				require.Equal(t, "interruption_decision", result.Key)
 				require.Equal(t, "yield", result.Choice)
+				require.Equal(t, 0.3, result.Confidence)
+				require.Equal(t, 0.4, result.Threshold)
 				answer := result.Answer
 				require.NotNil(t, answer)
 				require.Equal(t, "yield", answer.Choice)
@@ -480,8 +482,8 @@ func TestDecisionModelAnswerSnapshot(t *testing.T) {
 			name:    "refusal",
 			params:  `{}`,
 			body:    refusalBody,
-			wantErr: ports.ErrDecisionRefused,
-			check: func(t *testing.T, result ports.DecisionResult) {
+			wantErr: lilyports.ErrDecisionRefused,
+			check: func(t *testing.T, result lilyports.DecisionResult) {
 				answer := result.Answer
 				require.NotNil(t, answer)
 				require.Equal(t, "policy refusal", answer.Refusal)
@@ -496,8 +498,8 @@ func TestDecisionModelAnswerSnapshot(t *testing.T) {
 			name:    "missing answer",
 			params:  `{}`,
 			body:    missingAnswerBody,
-			wantErr: ports.ErrInvalidDecisionResponse,
-			check: func(t *testing.T, result ports.DecisionResult) {
+			wantErr: lilyports.ErrInvalidDecisionResponse,
+			check: func(t *testing.T, result lilyports.DecisionResult) {
 				answer := result.Answer
 				require.NotNil(t, answer)
 				require.Equal(t, "interruption_decision", answer.QuestionKey)
@@ -513,8 +515,8 @@ func TestDecisionModelAnswerSnapshot(t *testing.T) {
 			name:    "invalid choice",
 			params:  `{}`,
 			body:    invalidChoiceBody,
-			wantErr: ports.ErrInvalidDecisionResponse,
-			check: func(t *testing.T, result ports.DecisionResult) {
+			wantErr: lilyports.ErrInvalidDecisionResponse,
+			check: func(t *testing.T, result lilyports.DecisionResult) {
 				answer := result.Answer
 				require.NotNil(t, answer)
 				require.Equal(t, "dance", answer.Choice)
@@ -526,8 +528,8 @@ func TestDecisionModelAnswerSnapshot(t *testing.T) {
 			name:    "invalid confidence",
 			params:  `{}`,
 			body:    invalidConfidenceBody,
-			wantErr: ports.ErrInvalidDecisionResponse,
-			check: func(t *testing.T, result ports.DecisionResult) {
+			wantErr: lilyports.ErrInvalidDecisionResponse,
+			check: func(t *testing.T, result lilyports.DecisionResult) {
 				answer := result.Answer
 				require.NotNil(t, answer)
 				require.NotNil(t, answer.Confidence)
@@ -540,8 +542,8 @@ func TestDecisionModelAnswerSnapshot(t *testing.T) {
 			name:    "empty body",
 			params:  `{}`,
 			body:    ``,
-			wantErr: ports.ErrInvalidDecisionResponse,
-			check: func(t *testing.T, result ports.DecisionResult) {
+			wantErr: lilyports.ErrInvalidDecisionResponse,
+			check: func(t *testing.T, result lilyports.DecisionResult) {
 				require.Nil(t, result.Answer)
 			},
 		},
@@ -549,8 +551,8 @@ func TestDecisionModelAnswerSnapshot(t *testing.T) {
 			name:    "malformed json",
 			params:  `{}`,
 			body:    `{"answers":`,
-			wantErr: ports.ErrInvalidDecisionResponse,
-			check: func(t *testing.T, result ports.DecisionResult) {
+			wantErr: lilyports.ErrInvalidDecisionResponse,
+			check: func(t *testing.T, result lilyports.DecisionResult) {
 				require.Nil(t, result.Answer)
 			},
 		},
@@ -584,7 +586,7 @@ func TestDecisionModelAnswerNilWhenBodyNotParsed(t *testing.T) {
 
 		model := buildModel(t, testConfig(srv.URL, `{}`))
 		result, err := model.Decide(context.Background(), validRequest())
-		require.ErrorIs(t, err, ports.ErrProviderUnavailable)
+		require.ErrorIs(t, err, lilyports.ErrProviderUnavailable)
 		require.Nil(t, result.Answer)
 	})
 
@@ -597,7 +599,7 @@ func TestDecisionModelAnswerNilWhenBodyNotParsed(t *testing.T) {
 
 		model := buildModel(t, testConfig(srv.URL, `{}`))
 		result, err := model.Decide(context.Background(), validRequest())
-		require.ErrorIs(t, err, ports.ErrInvalidDecisionResponse)
+		require.ErrorIs(t, err, lilyports.ErrInvalidDecisionResponse)
 		require.Nil(t, result.Answer)
 	})
 
@@ -608,7 +610,7 @@ func TestDecisionModelAnswerNilWhenBodyNotParsed(t *testing.T) {
 
 		model := buildModel(t, testConfig(endpoint, `{}`))
 		result, err := model.Decide(context.Background(), validRequest())
-		require.ErrorIs(t, err, ports.ErrProviderUnavailable)
+		require.ErrorIs(t, err, lilyports.ErrProviderUnavailable)
 		require.Nil(t, result.Answer)
 	})
 
@@ -617,7 +619,7 @@ func TestDecisionModelAnswerNilWhenBodyNotParsed(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		result, err := model.Decide(ctx, validRequest())
-		require.ErrorIs(t, err, ports.ErrProviderUnavailable)
+		require.ErrorIs(t, err, lilyports.ErrProviderUnavailable)
 		require.ErrorIs(t, err, context.Canceled)
 		require.Nil(t, result.Answer)
 	})
@@ -632,7 +634,7 @@ func TestDecisionInvalidAnswerDetailPersistsInUsageRecord(t *testing.T) {
 
 	model := buildModel(t, testConfig(srv.URL, `{}`))
 	result, err := model.Decide(context.Background(), validRequest())
-	require.ErrorIs(t, err, ports.ErrInvalidDecisionResponse)
+	require.ErrorIs(t, err, lilyports.ErrInvalidDecisionResponse)
 	require.NotNil(t, result.Answer)
 	require.Equal(t, "interruption_decision", result.Answer.QuestionKey)
 	require.Equal(t, "yield", result.Answer.Choice)
@@ -684,7 +686,7 @@ func TestDecisionModelRefusal(t *testing.T) {
 	cfg.Logger = logger
 	model := buildModel(t, cfg)
 	_, err := model.Decide(context.Background(), validRequest())
-	require.ErrorIs(t, err, ports.ErrDecisionRefused)
+	require.ErrorIs(t, err, lilyports.ErrDecisionRefused)
 	require.NotContains(t, err.Error(), testSecret)
 	require.NotContains(t, logs.String(), testSecret)
 }
@@ -696,15 +698,15 @@ func TestDecisionModelStatusMapping(t *testing.T) {
 		body    string
 		wantErr error
 	}{
-		{name: "unauthorized", status: http.StatusUnauthorized, body: `{"error":"bad key"}`, wantErr: ports.ErrProviderUnauthorized},
-		{name: "forbidden", status: http.StatusForbidden, body: `{"error":"forbidden"}`, wantErr: ports.ErrProviderUnauthorized},
-		{name: "rate limited", status: http.StatusTooManyRequests, body: `slow down`, wantErr: ports.ErrRateLimited},
-		{name: "server error", status: http.StatusInternalServerError, body: `oops`, wantErr: ports.ErrProviderUnavailable},
-		{name: "bad request", status: http.StatusBadRequest, body: `{"error":"bad state"}`, wantErr: ports.ErrInvalidRequest},
-		{name: "not found", status: http.StatusNotFound, body: `missing`, wantErr: ports.ErrInvalidRequest},
-		{name: "payload too large", status: http.StatusRequestEntityTooLarge, body: `too big`, wantErr: ports.ErrInvalidRequest},
-		{name: "unsupported media", status: http.StatusUnsupportedMediaType, body: `bad media`, wantErr: ports.ErrInvalidRequest},
-		{name: "unprocessable", status: http.StatusUnprocessableEntity, body: `invalid`, wantErr: ports.ErrInvalidRequest},
+		{name: "unauthorized", status: http.StatusUnauthorized, body: `{"error":"bad key"}`, wantErr: lilyports.ErrProviderUnauthorized},
+		{name: "forbidden", status: http.StatusForbidden, body: `{"error":"forbidden"}`, wantErr: lilyports.ErrProviderUnauthorized},
+		{name: "rate limited", status: http.StatusTooManyRequests, body: `slow down`, wantErr: lilyports.ErrRateLimited},
+		{name: "server error", status: http.StatusInternalServerError, body: `oops`, wantErr: lilyports.ErrProviderUnavailable},
+		{name: "bad request", status: http.StatusBadRequest, body: `{"error":"bad state"}`, wantErr: lilyports.ErrInvalidRequest},
+		{name: "not found", status: http.StatusNotFound, body: `missing`, wantErr: lilyports.ErrInvalidRequest},
+		{name: "payload too large", status: http.StatusRequestEntityTooLarge, body: `too big`, wantErr: lilyports.ErrInvalidRequest},
+		{name: "unsupported media", status: http.StatusUnsupportedMediaType, body: `bad media`, wantErr: lilyports.ErrInvalidRequest},
+		{name: "unprocessable", status: http.StatusUnprocessableEntity, body: `invalid`, wantErr: lilyports.ErrInvalidRequest},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -724,7 +726,7 @@ func TestDecisionModelStatusMapping(t *testing.T) {
 			require.NotContains(t, err.Error(), testSecret)
 			require.NotContains(t, err.Error(), "Bearer ")
 			require.NotContains(t, logs.String(), testSecret)
-			if tc.wantErr == ports.ErrInvalidRequest {
+			if errors.Is(tc.wantErr, lilyports.ErrInvalidRequest) {
 				require.Contains(t, err.Error(), "decisions: status")
 			}
 		})
@@ -761,9 +763,9 @@ func TestDecisionModelStatusBodyReadCancellation(t *testing.T) {
 	}()
 
 	_, err := model.Decide(ctx, validRequest())
-	require.ErrorIs(t, err, ports.ErrProviderUnavailable)
+	require.ErrorIs(t, err, lilyports.ErrProviderUnavailable)
 	require.ErrorIs(t, err, context.Canceled)
-	require.NotErrorIs(t, err, ports.ErrInvalidRequest)
+	require.NotErrorIs(t, err, lilyports.ErrInvalidRequest)
 }
 
 func TestDecisionModelStatusSnippetRedactsAndCaps(t *testing.T) {
@@ -778,7 +780,7 @@ func TestDecisionModelStatusSnippetRedactsAndCaps(t *testing.T) {
 
 	model := buildModel(t, testConfig(srv.URL, `{}`))
 	_, err := model.Decide(context.Background(), validRequest())
-	require.ErrorIs(t, err, ports.ErrInvalidRequest)
+	require.ErrorIs(t, err, lilyports.ErrInvalidRequest)
 	require.NotContains(t, err.Error(), testSecret)
 	require.Contains(t, err.Error(), "[redacted]")
 	require.LessOrEqual(t, strings.Count(err.Error(), "z"), httpx.MaxSnippetRunes)
@@ -793,7 +795,7 @@ func TestDecisionModelBadRequestSnippet(t *testing.T) {
 
 	model := buildModel(t, testConfig(srv.URL, `{}`))
 	_, err := model.Decide(context.Background(), validRequest())
-	require.ErrorIs(t, err, ports.ErrInvalidRequest)
+	require.ErrorIs(t, err, lilyports.ErrInvalidRequest)
 	require.Contains(t, err.Error(), `state must be an object`)
 }
 
@@ -806,67 +808,67 @@ func TestDecisionModelInvalidAnswerBranches(t *testing.T) {
 		{
 			name:    "empty body",
 			body:    ``,
-			wantErr: ports.ErrInvalidDecisionResponse,
+			wantErr: lilyports.ErrInvalidDecisionResponse,
 		},
 		{
 			name:    "malformed json",
 			body:    `{"answers":`,
-			wantErr: ports.ErrInvalidDecisionResponse,
+			wantErr: lilyports.ErrInvalidDecisionResponse,
 		},
 		{
 			name:    "legacy answers array",
 			body:    `{"answers":[{"key":"interruption_decision","choice":"yield","confidence":0.9}]}`,
-			wantErr: ports.ErrInvalidDecisionResponse,
+			wantErr: lilyports.ErrInvalidDecisionResponse,
 		},
 		{
 			name:    "missing answers",
 			body:    `{"answers":{}}`,
-			wantErr: ports.ErrInvalidDecisionResponse,
+			wantErr: lilyports.ErrInvalidDecisionResponse,
 		},
 		{
 			name:    "null answers",
 			body:    `{"answers":null}`,
-			wantErr: ports.ErrInvalidDecisionResponse,
+			wantErr: lilyports.ErrInvalidDecisionResponse,
 		},
 		{
 			name:    "answer for another key",
 			body:    `{"answers":{"other":{"type":"choice","choice":"yield","confidence":0.9}}}`,
-			wantErr: ports.ErrInvalidDecisionResponse,
+			wantErr: lilyports.ErrInvalidDecisionResponse,
 		},
 		{
 			name:    "choice not in options",
 			body:    `{"answers":{"interruption_decision":{"type":"choice","choice":"dance","confidence":0.9}}}`,
-			wantErr: ports.ErrInvalidDecisionResponse,
+			wantErr: lilyports.ErrInvalidDecisionResponse,
 		},
 		{
 			name:    "missing confidence",
 			body:    `{"answers":{"interruption_decision":{"type":"choice","choice":"yield"}}}`,
-			wantErr: ports.ErrInvalidDecisionResponse,
+			wantErr: lilyports.ErrInvalidDecisionResponse,
 		},
 		{
 			name:    "confidence not a number",
 			body:    `{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":"high"}}}`,
-			wantErr: ports.ErrInvalidDecisionResponse,
+			wantErr: lilyports.ErrInvalidDecisionResponse,
 		},
 		{
 			name:    "confidence above one",
 			body:    `{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":1.2}}}`,
-			wantErr: ports.ErrInvalidDecisionResponse,
+			wantErr: lilyports.ErrInvalidDecisionResponse,
 		},
 		{
 			name:    "confidence below zero",
 			body:    `{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":-0.1}}}`,
-			wantErr: ports.ErrInvalidDecisionResponse,
+			wantErr: lilyports.ErrInvalidDecisionResponse,
 		},
 		{
 			name:    "probabilities not numbers",
 			body:    `{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":0.9,"probabilities":{"yield":"high"}}}}`,
-			wantErr: ports.ErrInvalidDecisionResponse,
+			wantErr: lilyports.ErrInvalidDecisionResponse,
 		},
 		{
 			name:    "probabilities out of range",
 			body:    `{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":0.9,"probabilities":{"yield":1.5}}}}`,
-			wantErr: ports.ErrInvalidDecisionResponse,
+			wantErr: lilyports.ErrInvalidDecisionResponse,
 		},
 	}
 	for _, tc := range tests {
@@ -886,41 +888,52 @@ func TestDecisionModelInvalidAnswerBranches(t *testing.T) {
 
 func TestDecisionModelThreshold(t *testing.T) {
 	tests := []struct {
-		name       string
-		params     string
-		answer     string
-		wantErr    error
-		wantChoice string
+		name           string
+		params         string
+		answer         string
+		wantChoice     string
+		wantConfidence float64
+		wantThreshold  float64
 	}{
 		{
-			name:       "default threshold passes at half",
-			params:     `{}`,
-			answer:     `{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":0.5}}}`,
-			wantChoice: "yield",
+			name:           "default threshold at half",
+			params:         `{}`,
+			answer:         `{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":0.5}}}`,
+			wantChoice:     "yield",
+			wantConfidence: 0.5,
+			wantThreshold:  0.5,
 		},
 		{
-			name:    "default threshold rejects below half",
-			params:  `{}`,
-			answer:  `{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":0.49}}}`,
-			wantErr: ports.ErrDecisionLowConfidence,
+			name:           "default threshold below half",
+			params:         `{}`,
+			answer:         `{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":0.49}}}`,
+			wantChoice:     "yield",
+			wantConfidence: 0.49,
+			wantThreshold:  0.5,
 		},
 		{
-			name:       "custom threshold passes at boundary",
-			params:     `{"confidence_threshold":0.7}`,
-			answer:     `{"answers":{"interruption_decision":{"type":"choice","choice":"continue","confidence":0.7}}}`,
-			wantChoice: "continue",
+			name:           "custom threshold at boundary",
+			params:         `{"confidence_threshold":0.7}`,
+			answer:         `{"answers":{"interruption_decision":{"type":"choice","choice":"continue","confidence":0.7}}}`,
+			wantChoice:     "continue",
+			wantConfidence: 0.7,
+			wantThreshold:  0.7,
 		},
 		{
-			name:    "custom threshold rejects below",
-			params:  `{"confidence_threshold":0.7}`,
-			answer:  `{"answers":{"interruption_decision":{"type":"choice","choice":"continue","confidence":0.69}}}`,
-			wantErr: ports.ErrDecisionLowConfidence,
+			name:           "custom threshold below boundary",
+			params:         `{"confidence_threshold":0.7}`,
+			answer:         `{"answers":{"interruption_decision":{"type":"choice","choice":"continue","confidence":0.69}}}`,
+			wantChoice:     "continue",
+			wantConfidence: 0.69,
+			wantThreshold:  0.7,
 		},
 		{
-			name:       "zero threshold accepts zero confidence",
-			params:     `{"confidence_threshold":0}`,
-			answer:     `{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":0}}}`,
-			wantChoice: "yield",
+			name:           "zero threshold accepts zero confidence",
+			params:         `{"confidence_threshold":0}`,
+			answer:         `{"answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":0}}}`,
+			wantChoice:     "yield",
+			wantConfidence: 0,
+			wantThreshold:  0,
 		},
 	}
 	for _, tc := range tests {
@@ -932,12 +945,10 @@ func TestDecisionModelThreshold(t *testing.T) {
 
 			model := buildModel(t, testConfig(srv.URL, tc.params))
 			result, err := model.Decide(context.Background(), validRequest())
-			if tc.wantErr != nil {
-				require.ErrorIs(t, err, tc.wantErr)
-				return
-			}
 			require.NoError(t, err)
 			require.Equal(t, tc.wantChoice, result.Choice)
+			require.InDelta(t, tc.wantConfidence, result.Confidence, 1e-9)
+			require.InDelta(t, tc.wantThreshold, result.Threshold, 1e-9)
 		})
 	}
 }
@@ -951,7 +962,7 @@ func TestDecisionModelBodyTooLarge(t *testing.T) {
 
 	model := buildModel(t, testConfig(srv.URL, `{}`))
 	_, err := model.Decide(context.Background(), validRequest())
-	require.ErrorIs(t, err, ports.ErrInvalidDecisionResponse)
+	require.ErrorIs(t, err, lilyports.ErrInvalidDecisionResponse)
 	require.Contains(t, err.Error(), "exceeds")
 }
 
@@ -967,7 +978,7 @@ func TestDecisionModelContextTimeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
 	_, err := model.Decide(ctx, validRequest())
-	require.ErrorIs(t, err, ports.ErrProviderUnavailable)
+	require.ErrorIs(t, err, lilyports.ErrProviderUnavailable)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
@@ -978,7 +989,7 @@ func TestDecisionModelNetworkError(t *testing.T) {
 
 	model := buildModel(t, testConfig(endpoint, `{}`))
 	_, err := model.Decide(context.Background(), validRequest())
-	require.ErrorIs(t, err, ports.ErrProviderUnavailable)
+	require.ErrorIs(t, err, lilyports.ErrProviderUnavailable)
 	require.NotContains(t, err.Error(), testSecret)
 }
 
@@ -987,7 +998,7 @@ func TestDecisionModelContextAlreadyCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err := model.Decide(ctx, validRequest())
-	require.ErrorIs(t, err, ports.ErrProviderUnavailable)
+	require.ErrorIs(t, err, lilyports.ErrProviderUnavailable)
 	require.ErrorIs(t, err, context.Canceled)
 }
 
@@ -1000,10 +1011,10 @@ func TestDecisionModelRequestValidation(t *testing.T) {
 	defer srv.Close()
 	model := buildModel(t, testConfig(srv.URL, `{}`))
 
-	valid := func() ports.DecisionRequest {
-		return ports.DecisionRequest{
+	valid := func() lilyports.DecisionRequest {
+		return lilyports.DecisionRequest{
 			State: json.RawMessage(`{"ok":true}`),
-			Question: ports.DecisionQuestion{
+			Question: lilyports.DecisionQuestion{
 				Key:     "k",
 				Prompt:  "Pick.",
 				Options: []string{"a", "b"},
@@ -1012,11 +1023,11 @@ func TestDecisionModelRequestValidation(t *testing.T) {
 	}
 	tests := []struct {
 		name string
-		req  ports.DecisionRequest
+		req  lilyports.DecisionRequest
 	}{
 		{
 			name: "empty key",
-			req: func() ports.DecisionRequest {
+			req: func() lilyports.DecisionRequest {
 				r := valid()
 				r.Question.Key = " "
 				return r
@@ -1024,7 +1035,7 @@ func TestDecisionModelRequestValidation(t *testing.T) {
 		},
 		{
 			name: "empty prompt",
-			req: func() ports.DecisionRequest {
+			req: func() lilyports.DecisionRequest {
 				r := valid()
 				r.Question.Prompt = ""
 				return r
@@ -1032,7 +1043,7 @@ func TestDecisionModelRequestValidation(t *testing.T) {
 		},
 		{
 			name: "too few options",
-			req: func() ports.DecisionRequest {
+			req: func() lilyports.DecisionRequest {
 				r := valid()
 				r.Question.Options = []string{"a"}
 				return r
@@ -1040,7 +1051,7 @@ func TestDecisionModelRequestValidation(t *testing.T) {
 		},
 		{
 			name: "duplicate options",
-			req: func() ports.DecisionRequest {
+			req: func() lilyports.DecisionRequest {
 				r := valid()
 				r.Question.Options = []string{"a", "a"}
 				return r
@@ -1048,7 +1059,7 @@ func TestDecisionModelRequestValidation(t *testing.T) {
 		},
 		{
 			name: "empty option",
-			req: func() ports.DecisionRequest {
+			req: func() lilyports.DecisionRequest {
 				r := valid()
 				r.Question.Options = []string{"a", " "}
 				return r
@@ -1056,7 +1067,7 @@ func TestDecisionModelRequestValidation(t *testing.T) {
 		},
 		{
 			name: "state array",
-			req: func() ports.DecisionRequest {
+			req: func() lilyports.DecisionRequest {
 				r := valid()
 				r.State = json.RawMessage(`[]`)
 				return r
@@ -1064,7 +1075,7 @@ func TestDecisionModelRequestValidation(t *testing.T) {
 		},
 		{
 			name: "state null",
-			req: func() ports.DecisionRequest {
+			req: func() lilyports.DecisionRequest {
 				r := valid()
 				r.State = json.RawMessage(`null`)
 				return r
@@ -1072,7 +1083,7 @@ func TestDecisionModelRequestValidation(t *testing.T) {
 		},
 		{
 			name: "state invalid json",
-			req: func() ports.DecisionRequest {
+			req: func() lilyports.DecisionRequest {
 				r := valid()
 				r.State = json.RawMessage(`{`)
 				return r
@@ -1080,7 +1091,7 @@ func TestDecisionModelRequestValidation(t *testing.T) {
 		},
 		{
 			name: "state empty",
-			req: func() ports.DecisionRequest {
+			req: func() lilyports.DecisionRequest {
 				r := valid()
 				r.State = nil
 				return r
@@ -1091,7 +1102,7 @@ func TestDecisionModelRequestValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			called = false
 			_, err := model.Decide(context.Background(), tc.req)
-			require.ErrorIs(t, err, ports.ErrInvalidRequest)
+			require.ErrorIs(t, err, lilyports.ErrInvalidRequest)
 			require.False(t, called, "invalid request must not reach the provider")
 		})
 	}
@@ -1112,5 +1123,5 @@ func TestNewDecisionModelInvalidProfile(t *testing.T) {
 	cancel()
 	_, err = decisions.NewDecisionModel(ctx, testConfig("http://127.0.0.1:8088", `{}`))
 	require.ErrorIs(t, err, context.Canceled)
-	require.False(t, errors.Is(err, engines.ErrInvalidProfileParams))
+	require.NotErrorIs(t, err, engines.ErrInvalidProfileParams)
 }

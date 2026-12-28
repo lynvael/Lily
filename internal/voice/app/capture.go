@@ -318,7 +318,7 @@ func (s *Service) completeEnable(token uint64, conversationID string, opened *op
 	// previous session's last value for one tick.
 	s.captureLevelBits.Store(0)
 	s.captureBargeIn = false
-	s.bargeInConfig = ports.ArbiterConfig{}
+	s.interruptionPreparation = nil
 	pipeline.readerDone = make(chan struct{})
 	s.wg.Add(2)
 	go s.runCaptureReader(pipeline, opened.resampler)
@@ -362,7 +362,7 @@ func (s *Service) disableMic(errMsg string) {
 		s.logger.Warn("voice: disable mic", "error", err)
 	}
 	s.captureBargeIn = false
-	s.bargeInConfig = ports.ArbiterConfig{}
+	s.interruptionPreparation = nil
 	s.discardDomainEvents()
 	s.emitState(errMsg)
 	s.settleSpeakingAfterBargeIn()
@@ -608,7 +608,7 @@ func (s *Service) handleSpeechStarted(p *capturePipeline, allowBargeIn bool) {
 			return
 		}
 		s.captureBargeIn = false
-		s.bargeInConfig = ports.ArbiterConfig{}
+		s.interruptionPreparation = nil
 	case domain.VoiceSpeaking:
 		if !allowBargeIn {
 			s.logger.Debug("voice: barge-in speech ignored", "reason", "barge-in disabled")
@@ -624,13 +624,13 @@ func (s *Service) handleSpeechStarted(p *capturePipeline, allowBargeIn bool) {
 			s.logger.Warn("voice: barge-in interrupted", "error", err)
 			return
 		}
-		arbiterCfg, err := s.deps.Preferences.ArbiterConfig(s.ctx)
+		preparation, err := s.deps.Interruptions.Prepare(s.ctx)
 		if err != nil {
 			s.logger.Warn("voice: read arbiter config", "error", err)
-			arbiterCfg = ports.ArbiterConfig{}
+			preparation = nil
 		}
 		s.captureBargeIn = true
-		s.bargeInConfig = arbiterCfg
+		s.interruptionPreparation = preparation
 	default:
 		return
 	}
@@ -650,7 +650,7 @@ func (s *Service) handleSpeechDiscarded(p *capturePipeline) {
 		return
 	}
 	s.captureBargeIn = false
-	s.bargeInConfig = ports.ArbiterConfig{}
+	s.interruptionPreparation = nil
 	s.discardDomainEvents()
 	s.emitState("")
 	s.resetVADIfListening()
@@ -674,12 +674,12 @@ func (s *Service) handleSpeechSegment(p *capturePipeline, seg Segment) {
 		return
 	}
 	interrupting := s.captureBargeIn
-	arbiterCfg := s.bargeInConfig
+	preparation := s.interruptionPreparation
 	s.captureBargeIn = false
-	s.bargeInConfig = ports.ArbiterConfig{}
+	s.interruptionPreparation = nil
 	s.discardDomainEvents()
 	s.emitState("")
-	s.startSTT(domainSeg, interrupting, arbiterCfg)
+	s.startSTT(domainSeg, interrupting, preparation)
 }
 
 func (s *Service) resetVADIfListening() {

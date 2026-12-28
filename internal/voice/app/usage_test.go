@@ -183,7 +183,7 @@ func TestTTSOneShotUsage(t *testing.T) {
 	requests := env.ttsFactory.requestsSnapshot()
 	require.Len(t, requests, 1)
 	require.Equal(t, utf8.RuneCountInString(requests[0].Text), entry.CharsIn)
-	require.Greater(t, entry.CharsIn, 0)
+	require.Positive(t, entry.CharsIn)
 }
 
 func TestTTSOneShotFailureUsage(t *testing.T) {
@@ -203,7 +203,7 @@ func TestTTSOneShotFailureUsage(t *testing.T) {
 	require.Equal(t, ports.UsageOutcomeFailed, entry.Outcome)
 	require.False(t, entry.TTFTKnown)
 	require.Zero(t, entry.AudioOut)
-	require.Greater(t, entry.CharsIn, 0)
+	require.Positive(t, entry.CharsIn)
 	require.GreaterOrEqual(t, entry.Duration, time.Duration(0))
 }
 
@@ -264,7 +264,7 @@ func TestTTSStreamingUsage(t *testing.T) {
 			require.True(t, entry.TTFTKnown)
 			require.Zero(t, entry.Duration, "streaming synthesis duration is not stored")
 			require.Equal(t, tc.wantAudio, entry.AudioOut)
-			require.Greater(t, entry.CharsIn, 0)
+			require.Positive(t, entry.CharsIn)
 		})
 	}
 }
@@ -351,18 +351,18 @@ func TestArbiterDecisionUsage(t *testing.T) {
 			env := newTestEnv(t)
 			env.prefs.setBargeIn(true)
 			env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "wait").fn)
-			env.arbiter.setDecideFn(func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
+			env.arbiter.setDecideFn(func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
 				if tc.decideErr != nil {
-					return ports.ArbiterResult{Usage: tc.usage}, tc.decideErr
+					return testArbiterResult{Usage: tc.usage}, tc.decideErr
 				}
-				return ports.ArbiterResult{Decision: ports.ArbiterYield, Usage: tc.usage}, nil
+				return testArbiterResult{Decision: ports.ArbiterYield, Usage: tc.usage}, nil
 			})
 			release := make(chan struct{})
 			defer close(release)
 			env.dialogue.addBlockingReply(release, "Long answer.")
 			env.dialogue.addReply("After.")
 			rec := &recordingVoiceUsage{}
-			env.start(WithArbiter(env.arbiter), WithUsageRecorder(rec), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
+			env.start(WithUsageRecorder(rec), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 			env.enableMic()
 			mark := env.stateMark()
 			env.feedSegment(8)
@@ -385,6 +385,194 @@ func TestArbiterDecisionUsage(t *testing.T) {
 			require.GreaterOrEqual(t, entry.Duration, time.Duration(0))
 		})
 	}
+}
+
+func ptrFloat(v float64) *float64 { return &v }
+
+func TestInterruptionResultDrivesExecutionAndUsage(t *testing.T) {
+	t.Run("custom result drives both", func(t *testing.T) {
+		env := newTestEnv(t)
+		env.prefs.setBargeIn(true)
+		env.prefs.setArbiterConfig(testArbiterConfig{
+			DecisionProfileID: "decision-1",
+			RetortPrompt:      "  snapshot prompt  ",
+		})
+		env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "wait").fn)
+		usage := &ports.DecisionTokenUsage{PromptTokens: 12, CompletionTokens: 3, TotalTokens: 15}
+		answer := &testDecisionAnswer{
+			QuestionKey: "interruption_decision",
+			Choice:      "retort",
+			Threshold:   ptrFloat(0.5),
+		}
+		env.arbiter.setDecideFn(func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
+			return testArbiterResult{
+				Decision:  ports.ArbiterRetort,
+				Directive: "policy directive",
+				Usage:     usage,
+				Answer:    answer,
+			}, nil
+		})
+		release := make(chan struct{})
+		defer close(release)
+		env.dialogue.addBlockingReply(release, "Long answer.")
+		env.dialogue.addReply("Okay.")
+		rec := &recordingVoiceUsage{}
+		env.start(
+			WithUsageRecorder(rec),
+			WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}),
+		)
+		env.enableMic()
+		mark := env.stateMark()
+		env.feedSegment(8)
+		env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+		env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
+
+		env.feedSegment(8)
+		env.waitInterruptions(1)
+		env.waitFor("decision usage", func() bool { return len(rec.decisionSnapshot()) >= 1 })
+		env.waitTurnDone(mark, 4, 2)
+
+		configs := env.arbiter.configSnapshot()
+		require.Len(t, configs, 1)
+		require.Equal(t, "  snapshot prompt  ", configs[0].RetortPrompt)
+		inputs := env.arbiter.inputSnapshot()
+		require.Len(t, inputs, 1)
+		require.Equal(t, "wait", inputs[0].UserPhrase)
+
+		entry := rec.decisionSnapshot()[0]
+		require.Equal(t, ports.UsageOutcomeOK, entry.Outcome)
+		require.True(t, entry.TokensKnown)
+		require.Equal(t, *usage, entry.Tokens)
+		require.NotNil(t, entry.Detail)
+		require.Equal(t, "retort", entry.Detail.Effective)
+		require.Empty(t, entry.Detail.Fallback)
+		require.NotNil(t, entry.Detail.Threshold)
+		require.Equal(t, 0.5, *entry.Detail.Threshold)
+
+		reqs := env.dialogue.requestSnapshot()
+		require.Len(t, reqs, 2)
+		require.Equal(t, "policy directive", reqs[1].Directive)
+	})
+
+	t.Run("failed result drives usage and execution", func(t *testing.T) {
+		env := newTestEnv(t)
+		env.prefs.setBargeIn(true)
+		env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "wait").fn)
+		answer := &testDecisionAnswer{QuestionKey: "interruption_decision", Choice: "continue"}
+		env.arbiter.setDecideFn(func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
+			return testArbiterResult{
+				Decision: ports.ArbiterYield,
+				Fallback: "low_confidence",
+				Failed:   true,
+				Answer:   answer,
+			}, nil
+		})
+		release := make(chan struct{})
+		defer close(release)
+		env.dialogue.addBlockingReply(release, "Long answer.")
+		env.dialogue.addReply("After.")
+		rec := &recordingVoiceUsage{}
+		env.start(
+			WithUsageRecorder(rec),
+			WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}),
+		)
+		env.enableMic()
+		mark := env.stateMark()
+		env.feedSegment(8)
+		env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+		env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
+
+		env.feedSegment(8)
+		env.waitInterruptions(1)
+		env.waitFor("decision usage", func() bool { return len(rec.decisionSnapshot()) >= 1 })
+		env.waitTurnDone(mark, 4, 2)
+
+		entry := rec.decisionSnapshot()[0]
+		require.Equal(t, ports.UsageOutcomeFailed, entry.Outcome)
+		require.NotNil(t, entry.Detail)
+		require.Equal(t, "yield", entry.Detail.Effective)
+		require.Equal(t, "low_confidence", entry.Detail.Fallback)
+
+		reqs := env.dialogue.requestSnapshot()
+		require.Len(t, reqs, 2)
+		require.Empty(t, reqs[1].Directive)
+	})
+}
+
+func ptrBool(v bool) *bool { return &v }
+
+func TestInterruptionResultWithoutAttemptRecordsNoUsage(t *testing.T) {
+	env := newTestEnv(t)
+	env.prefs.setBargeIn(true)
+	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "wait").fn)
+	env.arbiter.setDecideFn(func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
+		return testArbiterResult{Decision: ports.ArbiterYield, Attempted: ptrBool(false)}, nil
+	})
+	release := make(chan struct{})
+	defer close(release)
+	env.dialogue.addBlockingReply(release, "Long answer.")
+	env.dialogue.addReply("After.")
+	rec := &recordingVoiceUsage{}
+	env.start(
+		WithUsageRecorder(rec),
+		WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}),
+	)
+	env.enableMic()
+	mark := env.stateMark()
+	env.feedSegment(8)
+	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
+
+	env.feedSegment(8)
+	interruptions := env.waitInterruptions(1)
+	require.Equal(t, domain.InterruptionYield, interruptions[0].Decision)
+	env.waitTurnDone(mark, 4, 2)
+	require.Empty(t, rec.decisionSnapshot())
+}
+
+func TestInterruptionUsageRecordedBeforeStaleRejection(t *testing.T) {
+	env := newTestEnv(t)
+	env.prefs.setBargeIn(true)
+	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "wait").fn)
+	arbiterStarted := make(chan struct{})
+	env.arbiter.setDecideFn(func(ctx context.Context, _ testArbiterConfig, _ testArbiterInput) (testArbiterResult, error) {
+		close(arbiterStarted)
+		<-ctx.Done()
+		return testArbiterResult{}, ctx.Err()
+	})
+	release := make(chan struct{})
+	defer close(release)
+	env.dialogue.addBlockingReply(release, "Long answer.")
+	env.dialogue.addReply("After.")
+	rec := &recordingVoiceUsage{}
+	env.start(
+		WithUsageRecorder(rec),
+		WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}),
+	)
+	env.enableMic()
+	mark := env.stateMark()
+	env.feedSegment(8)
+	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
+
+	env.feedSegment(8)
+	select {
+	case <-arbiterStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("arbiter did not start")
+	}
+	env.disableMic()
+	env.waitFor("speaking with mic off", func() bool {
+		ev, ok := env.sink.lastState()
+		return ok && ev.State == domain.VoiceSpeaking && !ev.MicEnabled
+	})
+	env.waitFor("decision usage recorded", func() bool { return len(rec.decisionSnapshot()) >= 1 })
+	entry := rec.decisionSnapshot()[0]
+	require.Equal(t, env.convID, entry.ConversationID)
+	require.Equal(t, ports.UsageOutcomeFailed, entry.Outcome)
+	require.NotNil(t, entry.Detail)
+	require.Equal(t, "cancelled", entry.Detail.Fallback)
+	require.Empty(t, env.sink.interruptionsSnapshot())
 }
 
 func TestVoiceUsageRecorderErrorDoesNotBreakPipeline(t *testing.T) {
@@ -540,172 +728,14 @@ func TestPendingSTTUsageQueueOverflowDropsUnattributed(t *testing.T) {
 	require.Len(t, speechEntriesOfKind(rec.speechSnapshot(), ports.UsageKindSTT), maxPendingUtterances+1)
 }
 
-func TestBuildDecisionDetailCopiesAnswer(t *testing.T) {
-	confidence := 0.82
-	threshold := 0.5
-	response := json.RawMessage(`{"id":"resp_1","answers":{"interruption_decision":{"choice":"retort"}}}`)
-	answer := &ports.DecisionAnswerSnapshot{
-		QuestionKey:   "interruption_decision",
-		Choice:        "retort",
-		Confidence:    &confidence,
-		Threshold:     &threshold,
-		Probabilities: map[string]float64{"yield": 0.1, "continue": 0.08, "retort": 0.82},
-		Refusal:       "none",
-		ResponseID:    "resp_1",
-		Model:         "typesafe/jev-1.16",
-		Provider:      "TypeSafe",
-		RawResponse:   response,
-	}
-	result := ports.ArbiterResult{
-		Decision: ports.ArbiterRetort,
-		Usage:    &ports.DecisionTokenUsage{PromptTokens: 10, CompletionTokens: 2, TotalTokens: 12},
-		Answer:   answer,
-	}
-	detail := buildDecisionDetail(result, nil)
-	require.Equal(t, "retort", detail.Effective)
-	require.Empty(t, detail.Fallback)
-	require.Equal(t, "interruption_decision", detail.QuestionKey)
-	require.Equal(t, "retort", detail.ModelChoice)
-	require.NotNil(t, detail.Confidence)
-	require.Equal(t, 0.82, *detail.Confidence)
-	require.NotNil(t, detail.Threshold)
-	require.Equal(t, 0.5, *detail.Threshold)
-	require.Equal(t, map[string]float64{"yield": 0.1, "continue": 0.08, "retort": 0.82}, detail.Probabilities)
-	require.Equal(t, "none", detail.Refusal)
-	require.Equal(t, "resp_1", detail.ResponseID)
-	require.Equal(t, "typesafe/jev-1.16", detail.Model)
-	require.Equal(t, "TypeSafe", detail.Provider)
-	require.JSONEq(t, string(response), string(detail.Response))
-	require.Same(t, answer, result.Answer)
-
-	noAnswer := buildDecisionDetail(ports.ArbiterResult{Decision: ports.ArbiterYield}, nil)
-	require.Equal(t, "yield", noAnswer.Effective)
-	require.Empty(t, noAnswer.Fallback)
-	require.Empty(t, noAnswer.QuestionKey)
-	require.Nil(t, noAnswer.Confidence)
-	require.Nil(t, noAnswer.Threshold)
-	require.Nil(t, noAnswer.Probabilities)
-	require.Empty(t, noAnswer.Refusal)
-	require.Empty(t, noAnswer.ResponseID)
-	require.Empty(t, noAnswer.Model)
-	require.Empty(t, noAnswer.Provider)
-	require.Nil(t, noAnswer.Response)
-}
-
-func TestDecisionFallbackMapping(t *testing.T) {
-	tests := []struct {
-		name          string
-		result        ports.ArbiterResult
-		err           error
-		wantEffective string
-		wantFallback  string
-	}{
-		{
-			name:          "applied decision has no fallback",
-			result:        ports.ArbiterResult{Decision: ports.ArbiterContinue},
-			wantEffective: "continue",
-		},
-		{
-			name:          "invalid decision without error",
-			result:        ports.ArbiterResult{Decision: "dance"},
-			wantEffective: "yield",
-			wantFallback:  "invalid_response",
-		},
-		{
-			name:          "low confidence",
-			result:        ports.ArbiterResult{Decision: ports.ArbiterYield},
-			err:           fmt.Errorf("decision: %w", ports.ErrDecisionLowConfidence),
-			wantEffective: "yield",
-			wantFallback:  "low_confidence",
-		},
-		{
-			name:          "refused",
-			err:           fmt.Errorf("decision: %w", ports.ErrDecisionRefused),
-			wantEffective: "yield",
-			wantFallback:  "refused",
-		},
-		{
-			name:          "invalid response",
-			err:           fmt.Errorf("decision: %w", ports.ErrInvalidDecisionResponse),
-			wantEffective: "yield",
-			wantFallback:  "invalid_response",
-		},
-		{
-			name:          "rate limited",
-			err:           fmt.Errorf("decision: %w", ports.ErrRateLimited),
-			wantEffective: "yield",
-			wantFallback:  "rate_limited",
-		},
-		{
-			name:          "unauthorized",
-			err:           fmt.Errorf("decision: %w", ports.ErrProviderUnauthorized),
-			wantEffective: "yield",
-			wantFallback:  "unauthorized",
-		},
-		{
-			name:          "invalid request",
-			err:           fmt.Errorf("decision: %w", ports.ErrInvalidRequest),
-			wantEffective: "yield",
-			wantFallback:  "invalid_request",
-		},
-		{
-			name:          "provider unavailable",
-			err:           fmt.Errorf("decision: %w", ports.ErrProviderUnavailable),
-			wantEffective: "yield",
-			wantFallback:  "provider_error",
-		},
-		{
-			name:          "generic error",
-			err:           errors.New("unexpected"),
-			wantEffective: "yield",
-			wantFallback:  "provider_error",
-		},
-		{
-			name:          "deadline exceeded",
-			err:           fmt.Errorf("decision: %w", context.DeadlineExceeded),
-			wantEffective: "yield",
-			wantFallback:  "timeout",
-		},
-		{
-			name: "provider error joined with deadline maps to timeout",
-			err: fmt.Errorf(
-				"%w: %w",
-				ports.ErrProviderUnavailable,
-				context.DeadlineExceeded,
-			),
-			wantEffective: "yield",
-			wantFallback:  "timeout",
-		},
-		{
-			name:          "canceled",
-			err:           fmt.Errorf("decision: %w", context.Canceled),
-			wantEffective: "yield",
-			wantFallback:  "cancelled",
-		},
-		{
-			name:          "canceled wins over deadline",
-			err:           errors.Join(context.DeadlineExceeded, context.Canceled),
-			wantEffective: "yield",
-			wantFallback:  "cancelled",
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			detail := buildDecisionDetail(tc.result, tc.err)
-			require.Equal(t, tc.wantEffective, detail.Effective)
-			require.Equal(t, tc.wantFallback, detail.Fallback)
-		})
-	}
-}
-
 func TestArbiterDecisionUsageDetailAndAttribution(t *testing.T) {
 	confidence := 0.82
 	threshold := 0.5
 	rawAnswer := `{"id":"resp_1","model":"jev-1","provider":"TypeSafe","answers":{"interruption_decision":{"type":"choice","choice":"yield","confidence":0.82}}}`
-	answer := func() *ports.DecisionAnswerSnapshot {
+	answer := func() *testDecisionAnswer {
 		c := confidence
 		t := threshold
-		return &ports.DecisionAnswerSnapshot{
+		return &testDecisionAnswer{
 			QuestionKey:   "interruption_decision",
 			Choice:        "yield",
 			Confidence:    &c,
@@ -724,7 +754,7 @@ func TestArbiterDecisionUsageDetailAndAttribution(t *testing.T) {
 	tests := []struct {
 		name         string
 		timeout      time.Duration
-		decide       func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error)
+		decide       func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error)
 		wantOutcome  ports.UsageOutcome
 		wantFallback string
 		wantAnswer   bool
@@ -732,8 +762,8 @@ func TestArbiterDecisionUsageDetailAndAttribution(t *testing.T) {
 	}{
 		{
 			name: "applied decision with answer",
-			decide: func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
-				return ports.ArbiterResult{Decision: ports.ArbiterYield, Usage: usage, Answer: answer()}, nil
+			decide: func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
+				return testArbiterResult{Decision: ports.ArbiterYield, Usage: usage, Answer: answer()}, nil
 			},
 			wantOutcome:  ports.UsageOutcomeOK,
 			wantFallback: "",
@@ -742,8 +772,14 @@ func TestArbiterDecisionUsageDetailAndAttribution(t *testing.T) {
 		},
 		{
 			name: "low confidence keeps answer",
-			decide: func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
-				return ports.ArbiterResult{Decision: ports.ArbiterYield, Usage: usage, Answer: answer()}, ports.ErrDecisionLowConfidence
+			decide: func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
+				return testArbiterResult{
+					Decision: ports.ArbiterYield,
+					Usage:    usage,
+					Answer:   answer(),
+					Fallback: "low_confidence",
+					Failed:   true,
+				}, nil
 			},
 			wantOutcome:  ports.UsageOutcomeFailed,
 			wantFallback: "low_confidence",
@@ -752,8 +788,13 @@ func TestArbiterDecisionUsageDetailAndAttribution(t *testing.T) {
 		},
 		{
 			name: "refusal keeps answer",
-			decide: func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
-				return ports.ArbiterResult{Answer: answer()}, ports.ErrDecisionRefused
+			decide: func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
+				return testArbiterResult{
+					Decision: ports.ArbiterYield,
+					Answer:   answer(),
+					Fallback: "refused",
+					Failed:   true,
+				}, nil
 			},
 			wantOutcome:  ports.UsageOutcomeFailed,
 			wantFallback: "refused",
@@ -761,8 +802,13 @@ func TestArbiterDecisionUsageDetailAndAttribution(t *testing.T) {
 		},
 		{
 			name: "invalid response keeps answer",
-			decide: func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
-				return ports.ArbiterResult{Answer: answer()}, ports.ErrInvalidDecisionResponse
+			decide: func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
+				return testArbiterResult{
+					Decision: ports.ArbiterYield,
+					Answer:   answer(),
+					Fallback: "invalid_response",
+					Failed:   true,
+				}, nil
 			},
 			wantOutcome:  ports.UsageOutcomeFailed,
 			wantFallback: "invalid_response",
@@ -770,27 +816,27 @@ func TestArbiterDecisionUsageDetailAndAttribution(t *testing.T) {
 		},
 		{
 			name: "unknown choice falls back invalid response",
-			decide: func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
-				return ports.ArbiterResult{Decision: "dance", Answer: answer()}, nil
+			decide: func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
+				return testArbiterResult{Decision: "dance", Answer: answer()}, nil
 			},
-			wantOutcome:  ports.UsageOutcomeOK,
+			wantOutcome:  ports.UsageOutcomeFailed,
 			wantFallback: "invalid_response",
 			wantAnswer:   true,
 		},
 		{
 			name:    "timeout without answer",
 			timeout: 20 * time.Millisecond,
-			decide: func(ctx context.Context, _ ports.ArbiterConfig, _ ports.ArbiterInput) (ports.ArbiterResult, error) {
+			decide: func(ctx context.Context, _ testArbiterConfig, _ testArbiterInput) (testArbiterResult, error) {
 				<-ctx.Done()
-				return ports.ArbiterResult{}, ctx.Err()
+				return testArbiterResult{}, ctx.Err()
 			},
 			wantOutcome:  ports.UsageOutcomeFailed,
 			wantFallback: "timeout",
 		},
 		{
 			name: "provider error without answer",
-			decide: func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
-				return ports.ArbiterResult{}, fmt.Errorf("provider: %w", ports.ErrProviderUnavailable)
+			decide: func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
+				return testArbiterResult{}, fmt.Errorf("provider: %w", ports.ErrProviderUnavailable)
 			},
 			wantOutcome:  ports.UsageOutcomeFailed,
 			wantFallback: "provider_error",
@@ -808,7 +854,6 @@ func TestArbiterDecisionUsageDetailAndAttribution(t *testing.T) {
 			env.dialogue.addReply("After.")
 			rec := &recordingVoiceUsage{}
 			opts := []Option{
-				WithArbiter(env.arbiter),
 				WithUsageRecorder(rec),
 				WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}),
 			}
@@ -893,13 +938,12 @@ func TestPendingSTTUsageFlushedUnattributedOnDisableMicAndStop(t *testing.T) {
 			env := newTestEnv(t)
 			env.prefs.setBargeIn(true)
 			env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "queued").fn)
-			env.arbiter.setDecideFn(sequenceDecisions(ports.DecisionKeyContinue))
+			env.arbiter.setDecideFn(sequenceDecisions("continue"))
 			release := make(chan struct{})
 			env.dialogue.addBlockingReply(release, "Long answer.")
 			env.dialogue.addReply("After.")
 			rec := &recordingVoiceUsage{}
 			env.start(
-				WithArbiter(env.arbiter),
 				WithUsageRecorder(rec),
 				WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}),
 			)
@@ -994,8 +1038,8 @@ func TestDeferredSendAbortedOnStopRecordsPendingSTTOnce(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "wait").fn)
-	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
-		return ports.ArbiterResult{Decision: ports.ArbiterYield}, nil
+	env.arbiter.setDecideFn(func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
+		return testArbiterResult{Decision: ports.ArbiterYield}, nil
 	})
 	release := make(chan struct{})
 	env.dialogue.addScript(func(_ context.Context, _ *fakeDialogue, run *replyRun) {
@@ -1007,7 +1051,6 @@ func TestDeferredSendAbortedOnStopRecordsPendingSTTOnce(t *testing.T) {
 	env.dialogue.addReply("After.")
 	rec := &recordingVoiceUsage{}
 	env.start(
-		WithArbiter(env.arbiter),
 		WithUsageRecorder(rec),
 		WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}),
 	)
@@ -1088,15 +1131,14 @@ func TestBargeInContinueBatchAttributesPendingSTTUsage(t *testing.T) {
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "first", "second").fn)
 	env.arbiter.setDecideFn(sequenceDecisions(
-		ports.DecisionKeyContinue,
-		ports.DecisionKeyContinue,
+		"continue",
+		"continue",
 	))
 	release := make(chan struct{})
 	env.dialogue.addBlockingReply(release, "Long answer.")
 	env.dialogue.addReply("Batch answer.")
 	rec := &recordingVoiceUsage{}
 	env.start(
-		WithArbiter(env.arbiter),
 		WithUsageRecorder(rec),
 		WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}),
 	)

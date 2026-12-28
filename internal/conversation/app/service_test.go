@@ -17,6 +17,7 @@ import (
 	"github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/engines"
+	"github.com/lynvael/Lily/internal/tools"
 )
 
 func fixedTestTime() time.Time {
@@ -30,11 +31,21 @@ func setup(t *testing.T, model ports.ChatModel) (*app.Service, *fakeStore, *fake
 
 func setupWithOptions(t *testing.T, model ports.ChatModel, opts ...app.Option) (*app.Service, *fakeStore, *fakeChatFactory) {
 	t.Helper()
+	return setupWithTools(t, model, nil, opts...)
+}
+
+func setupWithTools(
+	t *testing.T,
+	model ports.ChatModel,
+	custom tools.Registry[app.ReplyEvent],
+	opts ...app.Option,
+) (*app.Service, *fakeStore, *fakeChatFactory) {
+	t.Helper()
 	store := newFakeStore()
 	factory := &fakeChatFactory{model: model}
 	profiles := staticProfileProvider{profile: testProfile()}
 	all := append([]app.Option{app.WithClock(fixedTestTime)}, opts...)
-	svc := app.NewService(store, factory, profiles, all...)
+	svc := app.NewService(store, factory, profiles, newTestToolExecutor(custom), all...)
 	return svc, store, factory
 }
 
@@ -47,13 +58,21 @@ func createConversation(t *testing.T, svc *app.Service) domain.ConversationID {
 
 func collect(t *testing.T, stream app.ReplyStream) []app.ReplyEvent {
 	t.Helper()
+	events, err := collectEvents(stream)
+	require.NoError(t, err)
+	return events
+}
+
+func collectEvents(stream app.ReplyStream) ([]app.ReplyEvent, error) {
 	var events []app.ReplyEvent
 	for {
 		ev, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
-			return events
+			return events, nil
 		}
-		require.NoError(t, err)
+		if err != nil {
+			return events, err
+		}
 		events = append(events, ev)
 	}
 }
@@ -413,6 +432,7 @@ func TestSendMessageErrors(t *testing.T) {
 				store,
 				factory,
 				staticProfileProvider{profile: tc.profile},
+				newTestToolExecutor(nil),
 				app.WithClock(fixedTestTime),
 			)
 			id := createConversation(t, svc)
@@ -782,6 +802,7 @@ func TestConcurrentSendsAreSerialized(t *testing.T) {
 	id := createConversation(t, svc)
 
 	var wg sync.WaitGroup
+	errs := make(chan error, 5)
 	for i := range 5 {
 		wg.Add(1)
 		go func(i int) {
@@ -790,12 +811,21 @@ func TestConcurrentSendsAreSerialized(t *testing.T) {
 				ConversationID: id,
 				Text:           "msg",
 			})
-			require.NoError(t, err)
-			collect(t, stream)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if _, err := collectEvents(stream); err != nil {
+				errs <- err
+			}
 			_ = i
 		}(i)
 	}
 	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
 
 	conv, err := svc.GetConversation(context.Background(), id)
 	require.NoError(t, err)
@@ -901,20 +931,20 @@ func TestSendMessageToolDefinitions(t *testing.T) {
 	}}
 	tests := []struct {
 		name      string
-		opts      []app.Option
+		custom    tools.Registry[app.ReplyEvent]
 		wantNames []string
 	}{
 		{name: "builtin registered by default", wantNames: []string{"create_conversation"}},
 		{
 			name:      "custom registry adds tools",
-			opts:      []app.Option{app.WithTools(app.NewToolRegistry(custom))},
+			custom:    newTestToolRegistry(custom),
 			wantNames: []string{"custom_tool", "create_conversation"},
 		},
 		{
 			name: "custom tool shadows builtin",
-			opts: []app.Option{app.WithTools(app.NewToolRegistry(&fakeTool{
+			custom: newTestToolRegistry(&fakeTool{
 				definition: ports.ToolDefinition{Name: "create_conversation"},
-			}))},
+			}),
 			wantNames: []string{"create_conversation"},
 		},
 	}
@@ -925,7 +955,7 @@ func TestSendMessageToolDefinitions(t *testing.T) {
 				gotRequest = req
 				return &scriptedStream{chunks: []ports.ChatChunk{{TextDelta: "ok", FinishReason: ports.FinishStop}}}, nil
 			}}
-			svc, _, _ := setupWithOptions(t, model, tc.opts...)
+			svc, _, _ := setupWithTools(t, model, tc.custom)
 			id := createConversation(t, svc)
 
 			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
@@ -1057,7 +1087,7 @@ func TestSendMessageToolLoopReturnsToolErrorsToModel(t *testing.T) {
 	tests := []struct {
 		name           string
 		call           ports.ToolCall
-		toolResult     app.ToolResult
+		toolResult     testToolResult
 		toolErr        error
 		wantExecuted   bool
 		wantContentHas string
@@ -1092,14 +1122,14 @@ func TestSendMessageToolLoopReturnsToolErrorsToModel(t *testing.T) {
 		{
 			name:           "tool returns error result",
 			call:           ports.ToolCall{ID: "call_1", Name: "custom", Arguments: `{}`},
-			toolResult:     app.ToolResult{Content: `{"error":"handle failed"}`, IsError: true},
+			toolResult:     testToolResult{Content: `{"error":"handle failed"}`, IsError: true},
 			wantExecuted:   true,
 			wantContentHas: `{"error":"handle failed"}`,
 		},
 		{
 			name:           "tool returns empty error result",
 			call:           ports.ToolCall{ID: "call_1", Name: "custom", Arguments: `{}`},
-			toolResult:     app.ToolResult{IsError: true},
+			toolResult:     testToolResult{IsError: true},
 			wantExecuted:   true,
 			wantContentHas: "failed",
 		},
@@ -1111,14 +1141,14 @@ func TestSendMessageToolLoopReturnsToolErrorsToModel(t *testing.T) {
 					Name:       "custom",
 					Parameters: json.RawMessage(`{"type":"object"}`),
 				},
-				execute: func(_ context.Context, _ ports.ToolCall) (app.ToolResult, error) {
+				execute: func(_ context.Context, _ ports.ToolCall) (testToolResult, error) {
 					if tc.toolErr != nil {
-						return app.ToolResult{}, tc.toolErr
+						return testToolResult{}, tc.toolErr
 					}
 					if tc.toolResult.Content != "" || tc.toolResult.IsError {
 						return tc.toolResult, nil
 					}
-					return app.ToolResult{Content: `{"ok":true}`}, nil
+					return testToolResult{Content: `{"ok":true}`}, nil
 				},
 			}
 			model, requests := newRequestsRecorder(
@@ -1127,7 +1157,7 @@ func TestSendMessageToolLoopReturnsToolErrorsToModel(t *testing.T) {
 				},
 				[]ports.ChatChunk{{TextDelta: "Recovered", FinishReason: ports.FinishStop}},
 			)
-			svc, _, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+			svc, _, _ := setupWithTools(t, model, newTestToolRegistry(tool))
 			id := createConversation(t, svc)
 
 			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
@@ -1164,8 +1194,8 @@ func TestSendMessageToolLoopAccumulatesMultipleCalls(t *testing.T) {
 			Name:       "echo",
 			Parameters: json.RawMessage(`{"type":"object"}`),
 		},
-		execute: func(_ context.Context, call ports.ToolCall) (app.ToolResult, error) {
-			return app.ToolResult{Content: call.Arguments}, nil
+		execute: func(_ context.Context, call ports.ToolCall) (testToolResult, error) {
+			return testToolResult{Content: call.Arguments}, nil
 		},
 	}
 	model, requests := newRequestsRecorder(
@@ -1180,7 +1210,7 @@ func TestSendMessageToolLoopAccumulatesMultipleCalls(t *testing.T) {
 		},
 		[]ports.ChatChunk{{TextDelta: "Both done.", FinishReason: ports.FinishStop}},
 	)
-	svc, _, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+	svc, _, _ := setupWithTools(t, model, newTestToolRegistry(tool))
 	id := createConversation(t, svc)
 
 	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
@@ -1226,7 +1256,7 @@ func TestSendMessageToolLoopRoundLimit(t *testing.T) {
 			scriptedToolCallChunk("call_1", "tick", `{}`, ports.FinishToolCalls),
 		}}, nil
 	}}
-	svc, _, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+	svc, _, _ := setupWithTools(t, model, newTestToolRegistry(tool))
 	id := createConversation(t, svc)
 
 	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
@@ -1281,7 +1311,7 @@ func TestSendMessageToolLoopEmptyFinalText(t *testing.T) {
 		[]ports.ChatChunk{scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls)},
 		[]ports.ChatChunk{{FinishReason: ports.FinishStop}},
 	)
-	svc, _, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+	svc, _, _ := setupWithTools(t, model, newTestToolRegistry(tool))
 	id := createConversation(t, svc)
 
 	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
@@ -1318,7 +1348,7 @@ func TestSendMessageToolLoopMixedContent(t *testing.T) {
 		},
 		[]ports.ChatChunk{{TextDelta: "Done.", FinishReason: ports.FinishStop}},
 	)
-	svc, store, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+	svc, store, _ := setupWithTools(t, model, newTestToolRegistry(tool))
 	id := createConversation(t, svc)
 
 	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
@@ -1388,7 +1418,7 @@ func TestSendMessageToolLoopRoundStreamsClosed(t *testing.T) {
 		Name:       "custom",
 		Parameters: json.RawMessage(`{"type":"object"}`),
 	}}
-	svc, _, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+	svc, _, _ := setupWithTools(t, model, newTestToolRegistry(tool))
 	id := createConversation(t, svc)
 
 	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
@@ -1398,7 +1428,7 @@ func TestSendMessageToolLoopRoundStreamsClosed(t *testing.T) {
 	require.True(t, first.wasClosed())
 	require.True(t, second.wasClosed())
 	require.Len(t, contexts, 2)
-	require.True(t, contexts[0] == contexts[1])
+	require.Same(t, contexts[0], contexts[1])
 	require.ErrorIs(t, contexts[0].Err(), context.Canceled)
 }
 
@@ -1436,7 +1466,7 @@ func TestSendMessageToolLoopCancelBetweenRounds(t *testing.T) {
 				streamCalls++
 				return modelStream, nil
 			}}
-			svc, _, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+			svc, _, _ := setupWithTools(t, model, newTestToolRegistry(tool))
 			id := createConversation(t, svc)
 
 			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
@@ -1473,10 +1503,10 @@ func TestSendMessageToolLoopCancelDuringToolExecute(t *testing.T) {
 			Name:       "custom",
 			Parameters: json.RawMessage(`{"type":"object"}`),
 		},
-		execute: func(ctx context.Context, _ ports.ToolCall) (app.ToolResult, error) {
+		execute: func(ctx context.Context, _ ports.ToolCall) (testToolResult, error) {
 			close(toolStarted)
 			<-ctx.Done()
-			return app.ToolResult{}, ctx.Err()
+			return testToolResult{}, ctx.Err()
 		},
 	}
 	roundStream := &scriptedStream{chunks: []ports.ChatChunk{
@@ -1487,7 +1517,7 @@ func TestSendMessageToolLoopCancelDuringToolExecute(t *testing.T) {
 		streamCalls++
 		return roundStream, nil
 	}}
-	svc, _, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+	svc, _, _ := setupWithTools(t, model, newTestToolRegistry(tool))
 	id := createConversation(t, svc)
 
 	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
@@ -1534,7 +1564,7 @@ func TestSendMessageToolLoopUnfinishedToolCalls(t *testing.T) {
 		streamCalls++
 		return roundStream, nil
 	}}
-	svc, _, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+	svc, _, _ := setupWithTools(t, model, newTestToolRegistry(tool))
 	id := createConversation(t, svc)
 
 	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
@@ -1597,14 +1627,15 @@ func TestSendMessageDirective(t *testing.T) {
 				newFakeStore(),
 				&fakeChatFactory{model: model},
 				staticProfileProvider{profile: profile},
+				newTestToolExecutor(nil),
 				app.WithClock(fixedTestTime),
 			)
 			id := createConversation(t, svc)
 
 			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-				ConversationID: id,
-				Text:           "hi",
-				Directive:      tc.directive,
+				ConversationID:      id,
+				Text:                "hi",
+				ComposeSystemPrompt: testComposeSystemPrompt(tc.directive),
 			})
 			require.NoError(t, err)
 			collect(t, stream)
@@ -1627,6 +1658,102 @@ func TestSendMessageDirective(t *testing.T) {
 			require.Equal(t, tc.systemPrompt, (*requests)[1].SystemPrompt)
 		})
 	}
+}
+
+func TestSendMessageComposePromptValidationOrder(t *testing.T) {
+	tests := []struct {
+		name     string
+		text     string
+		profile  domain.ModelProfile
+		buildErr error
+		saveErr  error
+		wantErr  bool
+	}{
+		{name: "empty text", text: "   ", profile: testProfile(), wantErr: true},
+		{name: "no model profile", text: "hi", profile: domain.ModelProfile{}, wantErr: true},
+		{
+			name:     "build failure",
+			text:     "hi",
+			profile:  testProfile(),
+			buildErr: errors.New("bad config"),
+			wantErr:  true,
+		},
+		{
+			name:    "save failure",
+			text:    "hi",
+			profile: testProfile(),
+			saveErr: errors.New("disk full"),
+			wantErr: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newFakeStore()
+			model := &fakeChatModel{}
+			factory := &fakeChatFactory{model: model, buildErr: tc.buildErr}
+			svc := app.NewService(
+				store,
+				factory,
+				staticProfileProvider{profile: tc.profile},
+				newTestToolExecutor(nil),
+				app.WithClock(fixedTestTime),
+			)
+			id := createConversation(t, svc)
+			store.setSaveErr(tc.saveErr)
+			composed := false
+			_, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
+				ConversationID: id,
+				Text:           tc.text,
+				ComposeSystemPrompt: func(basePrompt string) string {
+					composed = true
+					return basePrompt
+				},
+			})
+			require.Error(t, err)
+			require.False(t, composed)
+		})
+	}
+}
+
+func TestSendMessageUsesPerTurnPromptComposer(t *testing.T) {
+	var bases []string
+	model, requests := newRequestsRecorder(
+		[]ports.ChatChunk{{TextDelta: "ok", FinishReason: ports.FinishStop}},
+		[]ports.ChatChunk{{TextDelta: "again", FinishReason: ports.FinishStop}},
+	)
+	profile := testProfile()
+	profile.SystemPrompt = "Base."
+	svc := app.NewService(
+		newFakeStore(),
+		&fakeChatFactory{model: model},
+		staticProfileProvider{profile: profile},
+		newTestToolExecutor(nil),
+		app.WithClock(fixedTestTime),
+	)
+	id := createConversation(t, svc)
+
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
+		ConversationID: id,
+		Text:           "hi",
+		ComposeSystemPrompt: func(basePrompt string) string {
+			bases = append(bases, basePrompt)
+			return "policy:" + basePrompt + "|Be brief."
+		},
+	})
+	require.NoError(t, err)
+	collect(t, stream)
+
+	stream, err = svc.SendMessage(context.Background(), app.SendMessageCommand{
+		ConversationID: id,
+		Text:           "again",
+	})
+	require.NoError(t, err)
+	collect(t, stream)
+
+	require.Equal(t, []string{"Base."}, bases)
+	require.Len(t, *requests, 2)
+	require.Equal(t, "policy:Base.|Be brief.", (*requests)[0].SystemPrompt)
+	require.Equal(t, "Base.", (*requests)[1].SystemPrompt)
 }
 
 func TestShutdownWaitsForActiveGeneration(t *testing.T) {
@@ -1820,9 +1947,9 @@ func TestSendUserMessagesBatch(t *testing.T) {
 	ctx := context.Background()
 
 	stream, err := svc.SendUserMessages(ctx, app.SendUserMessagesCommand{
-		ConversationID: id,
-		Texts:          []string{"first", "second", " third "},
-		Directive:      "Be brief.",
+		ConversationID:      id,
+		Texts:               []string{"first", "second", " third "},
+		ComposeSystemPrompt: testComposeSystemPrompt("Be brief."),
 	})
 	require.NoError(t, err)
 	events := collect(t, stream)
@@ -1916,9 +2043,9 @@ func TestSendUserMessagesValidationIsAtomic(t *testing.T) {
 			savesBefore := store.saveCount()
 
 			_, err = svc.SendUserMessages(context.Background(), app.SendUserMessagesCommand{
-				ConversationID: id,
-				Texts:          tc.texts,
-				Directive:      "directive",
+				ConversationID:      id,
+				Texts:               tc.texts,
+				ComposeSystemPrompt: testComposeSystemPrompt("directive"),
 			})
 			require.ErrorIs(t, err, domain.ErrEmptyMessage)
 			require.Zero(t, streamCalls)

@@ -5,10 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"strings"
 	"sync/atomic"
 
-	arbiterdecision "github.com/lynvael/Lily/adapters/arbiter/decision"
 	"github.com/lynvael/Lily/internal/engines"
 	settingsapp "github.com/lynvael/Lily/internal/settings/app"
 	"github.com/lynvael/Lily/internal/ui"
@@ -24,15 +22,15 @@ func noopVoiceCloser(context.Context) error { return nil }
 
 // voiceDependencies are the inputs shared by the cgo and no-cgo voice wiring.
 type voiceDependencies struct {
-	logger         *slog.Logger
-	decisionModels voiceports.DecisionModelFactory
-	transcribers   voiceports.TranscriberFactory
-	synthesizers   voiceports.SynthesizerFactory
-	settings       *settingsapp.Service
-	conversations  voiceports.Dialogue
-	emitter        ui.EventEmitter
-	spool          voiceports.EventSpool
-	usage          voiceports.UsageRecorder
+	logger        *slog.Logger
+	transcribers  voiceports.TranscriberFactory
+	synthesizers  voiceports.SynthesizerFactory
+	settings      *settingsapp.Service
+	conversations voiceports.Dialogue
+	interruptions voiceports.Interruption
+	emitter       ui.EventEmitter
+	spool         voiceports.EventSpool
+	usage         voiceports.UsageRecorder
 }
 
 var (
@@ -129,23 +127,6 @@ func (a *settingsAudioProfiles) AudioOutputDevice(ctx context.Context) (string, 
 		return "", fmt.Errorf("bootstrap: audio output device preference: %w", err)
 	}
 	return current.AudioOutputDevice(), nil
-}
-
-func (a *settingsAudioProfiles) ArbiterConfig(ctx context.Context) (voiceports.ArbiterConfig, error) {
-	current, err := a.settings.Get(ctx)
-	if err != nil {
-		return voiceports.ArbiterConfig{}, fmt.Errorf("bootstrap: arbiter config: %w", err)
-	}
-	retortPrompt := strings.TrimSpace(current.ArbiterRetortPrompt())
-	if retortPrompt == "" {
-		retortPrompt = arbiterdecision.DefaultRetortPrompt
-	}
-	return voiceports.ArbiterConfig{
-		DecisionProfileID:    current.ArbiterProfile(),
-		DecisionInstructions: current.ArbiterSystemPrompt(),
-		MainSystemPrompt:     current.DefaultModel().SystemPrompt,
-		RetortPrompt:         retortPrompt,
-	}, nil
 }
 
 // unavailableVoiceBackend is the no-cgo/unavailable voice stub: the UI hides

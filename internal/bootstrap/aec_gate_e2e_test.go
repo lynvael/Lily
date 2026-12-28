@@ -188,6 +188,7 @@ func runAECGateScenario(t *testing.T, gate *voiceapp.EchoGateConfig, requireSupp
 		Conversations: dialogue,
 		Profiles:      e2ePrefs{},
 		Preferences:   e2ePrefs{},
+		Interruptions: unconfiguredInterruption{},
 		Transcribers:  sttFactory,
 		Synthesizers:  e2eTTSFactory{},
 		VAD:           vadFactory,

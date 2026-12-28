@@ -205,8 +205,8 @@ func TestPlaybackStreamingBargeInCancelsStream(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "interrupt").fn)
-	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
-		return ports.ArbiterResult{Decision: ports.ArbiterYield}, nil
+	env.arbiter.setDecideFn(func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
+		return testArbiterResult{Decision: ports.ArbiterYield}, nil
 	})
 
 	var (
@@ -241,7 +241,7 @@ func TestPlaybackStreamingBargeInCancelsStream(t *testing.T) {
 	env.dialogue.addBlockingReply(release, "Long answer.")
 	env.dialogue.addReply("After.")
 
-	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
+	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)

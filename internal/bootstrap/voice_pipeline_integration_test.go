@@ -58,7 +58,7 @@ func TestVoicePipelineIntegration(t *testing.T) {
 	})
 	db := openIntegrationDB(t)
 	usage := newIntegrationUsage(t, cfg, db, settingsSvc)
-	chatSvc, convRepo := newIntegrationConversation(t, cfg, registries, settingsSvc, deps, db, usage.adapter)
+	chatSvc, lilySvc, convRepo := newIntegrationConversation(t, cfg, registries, settingsSvc, deps, db, usage.adapter)
 
 	vadFactory, err := sileroonnx.NewFactory()
 	requireIntegrationNoError(t, cfg, err, "build silero vad factory")
@@ -87,9 +87,10 @@ func TestVoicePipelineIntegration(t *testing.T) {
 	logger := integrationLogger(t, cfg)
 
 	created, err := voiceapp.NewService(context.Background(), voiceapp.Dependencies{
-		Conversations: &dialogueAdapter{service: chatSvc},
+		Conversations: newDialogueAdapter(chatSvc, lilySvc),
 		Profiles:      profiles,
 		Preferences:   profiles,
+		Interruptions: newLilyInterruption(lilySvc),
 		Transcribers:  sttFactory,
 		Synthesizers:  ttsFactory,
 		VAD:           vadFactory,

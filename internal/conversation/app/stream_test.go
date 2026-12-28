@@ -30,7 +30,13 @@ func sendAndCollectAsync(t *testing.T, svc *app.Service, id domain.ConversationI
 			close(done)
 			return
 		}
-		done <- collect(t, stream)
+		events, err := collectEvents(stream)
+		if err != nil {
+			t.Errorf("collect: %v", err)
+			close(done)
+			return
+		}
+		done <- events
 	}()
 	return done
 }
@@ -252,9 +258,9 @@ func TestSendMessageCancelWhileFinalToolSnapshotBlocked(t *testing.T) {
 					Name:       "custom",
 					Parameters: json.RawMessage(`{"type":"object"}`),
 				},
-				execute: func(_ context.Context, _ ports.ToolCall) (app.ToolResult, error) {
+				execute: func(_ context.Context, _ ports.ToolCall) (testToolResult, error) {
 					executed.Add(1)
-					return app.ToolResult{Content: `{"ok":true}`, Events: sideEvents}, nil
+					return testToolResult{Content: `{"ok":true}`, Events: sideEvents}, nil
 				},
 			}
 			roundStream := &scriptedStream{chunks: []ports.ChatChunk{
@@ -270,7 +276,7 @@ func TestSendMessageCancelWhileFinalToolSnapshotBlocked(t *testing.T) {
 					{TextDelta: "late", FinishReason: ports.FinishStop},
 				}}, nil
 			}}
-			svc, store, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+			svc, store, _ := setupWithTools(t, model, newTestToolRegistry(tool))
 			id := createConversation(t, svc)
 
 			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
@@ -339,9 +345,9 @@ func TestReplyStreamCancelPreservesQueuedDeltasAndFinalToolSnapshot(t *testing.T
 					Name:       "custom",
 					Parameters: json.RawMessage(`{"type":"object"}`),
 				},
-				execute: func(_ context.Context, _ ports.ToolCall) (app.ToolResult, error) {
+				execute: func(_ context.Context, _ ports.ToolCall) (testToolResult, error) {
 					executed.Add(1)
-					return app.ToolResult{Content: `{"ok":true}`}, nil
+					return testToolResult{Content: `{"ok":true}`}, nil
 				},
 			}
 			roundStream := &scriptedStream{chunks: []ports.ChatChunk{
@@ -369,7 +375,7 @@ func TestReplyStreamCancelPreservesQueuedDeltasAndFinalToolSnapshot(t *testing.T
 					{TextDelta: "late", FinishReason: ports.FinishStop},
 				}}, nil
 			}}
-			svc, store, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+			svc, store, _ := setupWithTools(t, model, newTestToolRegistry(tool))
 			id := createConversation(t, svc)
 
 			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
@@ -419,6 +425,7 @@ func TestReplyStreamCancelPreservesQueuedDeltasAndFinalToolSnapshot(t *testing.T
 					reasoning = append(reasoning, ev.Reasoning)
 				case app.ReplyDelta:
 					text = append(text, ev.Delta)
+				default:
 				}
 			}
 			require.Equal(t, []string{"r1", "r2", "r3"}, reasoning)
@@ -492,6 +499,7 @@ func TestReplyStreamCancelStopsBeforeBufferedChunks(t *testing.T) {
 			reasoning = append(reasoning, ev.Reasoning)
 		case app.ReplyDelta:
 			text = append(text, ev.Delta)
+		default:
 		}
 	}
 	require.Equal(t, []string{"r1", "r2", "r3", "r4"}, reasoning)

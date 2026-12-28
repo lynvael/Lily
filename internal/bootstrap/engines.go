@@ -11,6 +11,7 @@ import (
 	ttsopenai "github.com/lynvael/Lily/adapters/tts/openai"
 	convports "github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/engines"
+	lilyports "github.com/lynvael/Lily/internal/lily/ports"
 	"github.com/lynvael/Lily/internal/settings/domain"
 	settingsports "github.com/lynvael/Lily/internal/settings/ports"
 	voiceports "github.com/lynvael/Lily/internal/voice/ports"
@@ -59,8 +60,8 @@ func newTTSRegistry() (*engines.Registry[voiceports.Synthesizer], error) {
 	return registry, nil
 }
 
-func newDecisionRegistry() (*engines.Registry[voiceports.DecisionModel], error) {
-	registry := engines.NewRegistry[voiceports.DecisionModel](engines.EngineDecision)
+func newDecisionRegistry() (*engines.Registry[lilyports.DecisionModel], error) {
+	registry := engines.NewRegistry[lilyports.DecisionModel](engines.EngineDecision)
 	if err := registry.Register(
 		decisions.DecisionDescriptor(),
 		decisions.NewDecisionModel,
@@ -75,7 +76,7 @@ type engineCatalog struct {
 	llm      *engines.Registry[convports.ChatModel]
 	stt      *engines.Registry[voiceports.Transcriber]
 	tts      *engines.Registry[voiceports.Synthesizer]
-	decision *engines.Registry[voiceports.DecisionModel]
+	decision *engines.Registry[lilyports.DecisionModel]
 }
 
 var _ settingsports.EngineCatalog = (*engineCatalog)(nil)

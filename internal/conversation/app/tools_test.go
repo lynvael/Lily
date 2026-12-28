@@ -135,7 +135,7 @@ func TestCreateConversationTool(t *testing.T) {
 	}
 }
 
-func TestWithToolsShadowsBuiltinCreateConversation(t *testing.T) {
+func TestCustomToolShadowsBuiltinCreateConversation(t *testing.T) {
 	custom := &fakeTool{definition: ports.ToolDefinition{
 		Name:        "create_conversation",
 		Description: "custom",
@@ -146,7 +146,7 @@ func TestWithToolsShadowsBuiltinCreateConversation(t *testing.T) {
 		},
 		[]ports.ChatChunk{{TextDelta: "custom done", FinishReason: ports.FinishStop}},
 	)
-	svc, _, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(custom)))
+	svc, _, _ := setupWithTools(t, model, newTestToolRegistry(custom))
 	id := createConversation(t, svc)
 
 	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
@@ -172,8 +172,8 @@ func TestToolTerminalEventsAreSkipped(t *testing.T) {
 			Name:       "custom",
 			Parameters: json.RawMessage(`{"type":"object"}`),
 		},
-		execute: func(context.Context, ports.ToolCall) (app.ToolResult, error) {
-			return app.ToolResult{
+		execute: func(context.Context, ports.ToolCall) (testToolResult, error) {
+			return testToolResult{
 				Content: `{"ok":true}`,
 				Events: []app.ReplyEvent{
 					{Kind: app.ReplyDone, Text: "fake done"},
@@ -188,7 +188,7 @@ func TestToolTerminalEventsAreSkipped(t *testing.T) {
 		[]ports.ChatChunk{scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls)},
 		[]ports.ChatChunk{{TextDelta: "real", FinishReason: ports.FinishStop}},
 	)
-	svc, _, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+	svc, _, _ := setupWithTools(t, model, newTestToolRegistry(tool))
 	id := createConversation(t, svc)
 
 	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
@@ -212,29 +212,6 @@ func TestToolTerminalEventsAreSkipped(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, terminals)
-}
-
-func TestNewToolRegistry(t *testing.T) {
-	first := &fakeTool{definition: ports.ToolDefinition{Name: "dup", Description: "first"}}
-	second := &fakeTool{definition: ports.ToolDefinition{Name: "dup", Description: "second"}}
-	unnamed := &fakeTool{definition: ports.ToolDefinition{Description: "no name"}}
-	other := &fakeTool{definition: ports.ToolDefinition{Name: "other"}}
-	registry := app.NewToolRegistry(first, nil, second, unnamed, other)
-
-	defs := registry.Definitions()
-	require.Len(t, defs, 2)
-	require.Equal(t, "dup", defs[0].Name)
-	require.Equal(t, "first", defs[0].Description)
-	require.Equal(t, "other", defs[1].Name)
-
-	defs[0].Name = "mutated"
-	require.Equal(t, "dup", registry.Definitions()[0].Name)
-
-	tool, ok := registry.Lookup("dup")
-	require.True(t, ok)
-	require.Same(t, first, tool)
-	_, ok = registry.Lookup("missing")
-	require.False(t, ok)
 }
 
 func lastToolMessage(t *testing.T, requests []ports.ChatRequest) ports.ChatMessage {

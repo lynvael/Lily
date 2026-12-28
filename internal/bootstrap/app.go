@@ -15,13 +15,14 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	lily "github.com/lynvael/Lily"
-	arbiterdecision "github.com/lynvael/Lily/adapters/arbiter/decision"
 	sqliteadapter "github.com/lynvael/Lily/adapters/persistence/sqlite"
 	settingsfile "github.com/lynvael/Lily/adapters/settings/file"
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	convports "github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/engines"
+	lilydomain "github.com/lynvael/Lily/internal/lily/domain"
+	lilyports "github.com/lynvael/Lily/internal/lily/ports"
 	"github.com/lynvael/Lily/internal/platform/config"
 	"github.com/lynvael/Lily/internal/platform/httpx"
 	"github.com/lynvael/Lily/internal/platform/logging"
@@ -186,7 +187,7 @@ func Run(ctx context.Context) error {
 		kind:     engines.EngineTTS,
 		deps:     buildDeps,
 	}
-	decisionFactory := &registryFactory[voiceports.DecisionModel]{
+	decisionFactory := &registryFactory[lilyports.DecisionModel]{
 		registry: decisionRegistry,
 		lookup:   settingsSvc,
 		kind:     engines.EngineDecision,
@@ -198,6 +199,7 @@ func Run(ctx context.Context) error {
 		convRepo,
 		chatFactory,
 		profileProvider,
+		newToolExecutor(nil),
 		conversationapp.WithLogger(logger),
 		conversationapp.WithUsageRecorder(usageRecorder),
 		conversationapp.WithReplyPreferences(profileProvider),
@@ -205,26 +207,30 @@ func Run(ctx context.Context) error {
 	if err := chatSvc.RecoverInterruptedGenerations(ctx); err != nil {
 		return fmt.Errorf("bootstrap: recover interrupted replies: %w", err)
 	}
+	lilySvc, err := newLilyService(chatSvc, settingsSvc, decisionFactory, logger)
+	if err != nil {
+		return fmt.Errorf("bootstrap: lily: %w", err)
+	}
 
 	emitter := &appEmitter{}
 	voiceBackend, newCloser := newVoiceBackend(ctx, voiceDependencies{
-		logger:         logger,
-		decisionModels: decisionFactory,
-		transcribers:   transcriberFactory,
-		synthesizers:   synthesizerFactory,
-		settings:       settingsSvc,
-		conversations:  &dialogueAdapter{service: chatSvc},
-		emitter:        emitter,
-		spool:          voiceSpool,
-		usage:          usageRecorder,
+		logger:        logger,
+		transcribers:  transcriberFactory,
+		synthesizers:  synthesizerFactory,
+		settings:      settingsSvc,
+		conversations: newDialogueAdapter(chatSvc, lilySvc),
+		interruptions: newLilyInterruption(lilySvc),
+		emitter:       emitter,
+		spool:         voiceSpool,
+		usage:         usageRecorder,
 	})
 	closeVoice = newCloser
 
-	chatService := ui.NewChatService(chatSvc, emitter, ui.WithMessageCosts(usageSvc))
+	chatService := ui.NewChatService(newChatBackend(chatSvc, lilySvc), emitter, ui.WithMessageCosts(usageSvc))
 	settingsService := ui.NewSettingsService(
 		settingsSvc,
-		ui.WithArbiterDefaultPrompt(arbiterdecision.DefaultSystemPrompt),
-		ui.WithArbiterRetortDefaultPrompt(arbiterdecision.DefaultRetortPrompt),
+		ui.WithArbiterDefaultPrompt(lilydomain.DefaultDecisionSystemPrompt),
+		ui.WithArbiterRetortDefaultPrompt(lilydomain.DefaultRetortPrompt),
 	)
 	profilesService := ui.NewProfilesService(settingsSvc)
 	voiceService := ui.NewVoiceService(voiceBackend)

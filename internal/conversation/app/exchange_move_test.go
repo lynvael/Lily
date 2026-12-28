@@ -336,6 +336,76 @@ func countKinds(events []app.ReplyEvent, kind app.ReplyEventKind) int {
 	return count
 }
 
+func TestCreateConversationRepeatedCallValidatesBeforeReturningFirstDestination(t *testing.T) {
+	overlong := strings.Repeat("a", 201)
+	model, requests := newRequestsRecorder(
+		[]ports.ChatChunk{
+			scriptedToolCallChunk("call_1", "create_conversation", `{"title":"First"}`, ports.FinishToolCalls),
+		},
+		[]ports.ChatChunk{
+			scriptedToolCallChunk("call_2", "create_conversation", fmt.Sprintf(`{"title":%q}`, overlong), ports.FinishToolCalls),
+		},
+		[]ports.ChatChunk{
+			scriptedToolCallChunk("call_3", "create_conversation", `{"title":"Third"}`, ports.FinishToolCalls),
+		},
+		[]ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}},
+	)
+	svc, store, _ := setup(t, model)
+	originID := createConversation(t, svc)
+
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
+		ConversationID: originID,
+		Text:           "hi",
+	})
+	require.NoError(t, err)
+	events := collect(t, stream)
+
+	require.Equal(t, []app.ReplyEventKind{
+		app.ReplyStarted,
+		app.ReplyToolCall,
+		app.ReplyConversationCreated,
+		app.ReplyToolCall,
+		app.ReplyToolCall,
+		app.ReplyToolCall,
+		app.ReplyToolCall,
+		app.ReplyToolCall,
+		app.ReplyDelta,
+		app.ReplyDone,
+	}, kinds(events))
+	require.Equal(t, 1, store.moveCount())
+
+	move := events[2]
+	destID := move.ConversationID
+	require.Equal(t, "First", move.Title)
+
+	failed := events[5]
+	require.Equal(t, destID, failed.ConversationID)
+	require.Equal(t, domain.ToolCallFailed, failed.ToolCall.Status)
+	require.True(t, failed.ToolCall.IsError)
+	require.Contains(t, failed.ToolCall.Result, "title longer")
+
+	completed := events[7]
+	require.Equal(t, destID, completed.ConversationID)
+	require.Equal(t, domain.ToolCallCompleted, completed.ToolCall.Status)
+	require.False(t, completed.ToolCall.IsError)
+
+	dest, err := store.Get(context.Background(), destID)
+	require.NoError(t, err)
+	messages := dest.Messages()
+	require.Len(t, messages, 2)
+	calls := messages[1].ToolCalls()
+	require.Len(t, calls, 3)
+	require.Equal(t, domain.ToolCallCompleted, calls[0].Status)
+	require.Equal(t, domain.ToolCallFailed, calls[1].Status)
+	require.Equal(t, domain.ToolCallCompleted, calls[2].Status)
+	require.Equal(t, calls[0].Result, calls[2].Result)
+
+	lastRequest := (*requests)[len(*requests)-1]
+	toolMsg := lastRequest.Messages[len(lastRequest.Messages)-1]
+	require.Equal(t, domain.RoleTool, toolMsg.Role)
+	require.Equal(t, calls[0].Result, toolMsg.Content)
+}
+
 func TestCreateConversationRetriesAfterFailedValidation(t *testing.T) {
 	overlong := strings.Repeat("a", 201)
 	model, requests := newRequestsRecorder(
@@ -678,7 +748,7 @@ func TestCreateConversationUnreconciledCommitCancellationWins(t *testing.T) {
 			terminal := events[1]
 			require.Equal(t, originID, terminal.ConversationID)
 			require.Equal(t, started.MessageID, terminal.MessageID)
-			require.Nil(t, terminal.Err)
+			require.NoError(t, terminal.Err)
 			require.Len(t, *requests, 1)
 			require.Equal(t, 0, store.moveCount())
 
@@ -1563,8 +1633,8 @@ func TestCustomToolConversationCreatedEventDoesNotMoveExchange(t *testing.T) {
 			Name:       "custom",
 			Parameters: json.RawMessage(`{"type":"object"}`),
 		},
-		execute: func(context.Context, ports.ToolCall) (app.ToolResult, error) {
-			return app.ToolResult{
+		execute: func(context.Context, ports.ToolCall) (testToolResult, error) {
+			return testToolResult{
 				Content: `{"ok":true}`,
 				Events: []app.ReplyEvent{{
 					Kind:                 app.ReplyConversationCreated,
@@ -1585,7 +1655,7 @@ func TestCustomToolConversationCreatedEventDoesNotMoveExchange(t *testing.T) {
 		},
 		[]ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}},
 	)
-	svc, store, _ := setupWithOptions(t, model, app.WithTools(app.NewToolRegistry(tool)))
+	svc, store, _ := setupWithTools(t, model, newTestToolRegistry(tool))
 	originID := createConversation(t, svc)
 
 	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{

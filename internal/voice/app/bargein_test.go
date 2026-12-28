@@ -55,13 +55,13 @@ func TestBargeInContinueQueuesPendingTurn(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "queued phrase").fn)
-	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
-		return ports.ArbiterResult{Decision: ports.ArbiterContinue}, nil
+	env.arbiter.setDecideFn(func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
+		return testArbiterResult{Decision: ports.ArbiterContinue}, nil
 	})
 	release := make(chan struct{})
 	env.dialogue.addBlockingReply(release, "Long answer.")
 	env.dialogue.addReply("Queued answer.")
-	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
+	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 
 	mark := env.stateMark()
@@ -79,16 +79,16 @@ func TestBargeInContinueQueuesPendingTurn(t *testing.T) {
 
 	inputs := env.arbiter.inputSnapshot()
 	require.Len(t, inputs, 1)
+	require.Equal(t, string(env.convID), inputs[0].ConversationID)
 	require.Equal(t, "queued phrase", inputs[0].UserPhrase)
 	require.Contains(t, inputs[0].CurrentReply, "Long answer.")
-	require.Contains(t, inputs[0].Context, "hello")
 
 	states := env.stateNamesAfter(mark)
 	require.True(t, containsState(states, domain.VoiceCapturing), states)
 	require.True(t, containsState(states, domain.VoiceTranscribing), states)
 	require.True(t, containsState(states, domain.VoiceArbitrating), states)
 	require.True(t, containsState(states, domain.VoiceSpeaking), states)
-	require.Equal(t, 1, len(env.dialogue.requestSnapshot()), "pending phrase must wait for playback to finish")
+	require.Len(t, env.dialogue.requestSnapshot(), 1, "pending phrase must wait for playback to finish")
 
 	close(release)
 	env.waitTurnDone(mark, 4, 2)
@@ -133,14 +133,14 @@ func TestBargeInRetortFlushesBatchWithRetortPrompt(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "wait").fn)
-	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
-		return ports.ArbiterResult{Decision: ports.ArbiterRetort}, nil
+	env.arbiter.setDecideFn(func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
+		return testArbiterResult{Decision: ports.ArbiterRetort}, nil
 	})
 	release := make(chan struct{})
 	defer close(release)
 	env.dialogue.addBlockingReply(release, "Long answer.")
 	env.dialogue.addReply("Okay.")
-	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
+	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 
 	mark := env.stateMark()
@@ -169,7 +169,7 @@ func TestBargeInRetortFlushesBatchWithRetortPrompt(t *testing.T) {
 	reqs := env.dialogue.requestSnapshot()
 	require.Len(t, reqs, 2)
 	require.Empty(t, reqs[0].Directive)
-	require.Equal(t, ports.RetortPrompt, reqs[1].Directive)
+	require.Equal(t, testRetortPrompt, reqs[1].Directive)
 	require.Equal(t, []string{"wait"}, reqs[1].Texts)
 
 	tts := env.ttsFactory.requestsSnapshot()
@@ -194,7 +194,7 @@ func TestBargeInRetortFlushesBatchWithRetortPrompt(t *testing.T) {
 func TestBargeInWithoutArbiterImmediateYield(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setBargeIn(true)
-	env.prefs.setArbiterConfig(ports.ArbiterConfig{})
+	env.prefs.setArbiterConfig(testArbiterConfig{})
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "interrupt").fn)
 	release := make(chan struct{})
 	defer close(release)
@@ -231,39 +231,39 @@ func TestBargeInWithoutArbiterImmediateYield(t *testing.T) {
 
 	reqs := env.dialogue.requestSnapshot()
 	require.Len(t, reqs, 2)
-	require.Equal(t, 2, len(env.sink.transcriptsSnapshot()))
+	require.Len(t, env.sink.transcriptsSnapshot(), 2)
 }
 
 func TestArbiterFallbacksYield(t *testing.T) {
 	tests := []struct {
 		name    string
 		timeout time.Duration
-		decide  func(ctx context.Context, cfg ports.ArbiterConfig, in ports.ArbiterInput) (ports.ArbiterResult, error)
+		decide  func(ctx context.Context, cfg testArbiterConfig, in testArbiterInput) (testArbiterResult, error)
 	}{
 		{
 			name: "arbiter error",
-			decide: func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
-				return ports.ArbiterResult{}, errors.New("arbiter down")
+			decide: func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
+				return testArbiterResult{}, errors.New("arbiter down")
 			},
 		},
 		{
 			name:    "arbiter timeout",
 			timeout: 20 * time.Millisecond,
-			decide: func(ctx context.Context, _ ports.ArbiterConfig, _ ports.ArbiterInput) (ports.ArbiterResult, error) {
+			decide: func(ctx context.Context, _ testArbiterConfig, _ testArbiterInput) (testArbiterResult, error) {
 				<-ctx.Done()
-				return ports.ArbiterResult{}, ctx.Err()
+				return testArbiterResult{}, ctx.Err()
 			},
 		},
 		{
 			name: "invalid decision",
-			decide: func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
-				return ports.ArbiterResult{Decision: "dance"}, nil
+			decide: func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
+				return testArbiterResult{Decision: "dance"}, nil
 			},
 		},
 		{
 			name: "empty decision",
-			decide: func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
-				return ports.ArbiterResult{}, errors.New("bad json")
+			decide: func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
+				return testArbiterResult{}, errors.New("bad json")
 			},
 		},
 	}
@@ -277,7 +277,7 @@ func TestArbiterFallbacksYield(t *testing.T) {
 			defer close(release)
 			env.dialogue.addBlockingReply(release, "First.")
 			env.dialogue.addReply("Second.")
-			opts := []Option{WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1})}
+			opts := []Option{WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1})}
 			if tc.timeout > 0 {
 				opts = append(opts, WithArbiterTimeout(tc.timeout))
 			}
@@ -310,7 +310,7 @@ func TestBargeInSpeechDiscardedKeepsReply(t *testing.T) {
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello").fn)
 	release := make(chan struct{})
 	env.dialogue.addBlockingReply(release, "First.")
-	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
+	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 
 	mark := env.stateMark()
@@ -331,7 +331,7 @@ func TestBargeInSpeechDiscardedKeepsReply(t *testing.T) {
 	})
 	require.Empty(t, env.sink.interruptionsSnapshot())
 	require.Len(t, env.sttFactory.requestsSnapshot(), 1)
-	require.Equal(t, 1, len(env.dialogue.requestSnapshot()))
+	require.Len(t, env.dialogue.requestSnapshot(), 1)
 
 	close(release)
 	env.waitTurnDone(mark, 2, 1)
@@ -342,13 +342,13 @@ func TestBargeInSpeechDiscardedKeepsReply(t *testing.T) {
 func TestBargeInArbiterConfigSnapshot(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setBargeIn(true)
-	oldCfg := ports.ArbiterConfig{
+	oldCfg := testArbiterConfig{
 		DecisionProfileID:    "decision-old",
 		DecisionInstructions: "old instructions",
 		MainSystemPrompt:     "old system",
 		RetortPrompt:         "old retort",
 	}
-	newCfg := ports.ArbiterConfig{
+	newCfg := testArbiterConfig{
 		DecisionProfileID:    "decision-new",
 		DecisionInstructions: "new instructions",
 		MainSystemPrompt:     "new system",
@@ -356,15 +356,15 @@ func TestBargeInArbiterConfigSnapshot(t *testing.T) {
 	}
 	env.prefs.setArbiterConfig(oldCfg)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "first-interrupt", "second-interrupt").fn)
-	env.arbiter.setDecideFn(func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
-		return ports.ArbiterResult{Decision: ports.ArbiterYield}, nil
+	env.arbiter.setDecideFn(func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
+		return testArbiterResult{Decision: ports.ArbiterYield}, nil
 	})
 	release := make(chan struct{})
 	defer close(release)
 	env.dialogue.addBlockingReply(release, "First answer.")
 	env.dialogue.addBlockingReply(release, "Second answer.")
 	env.dialogue.addReply("Third answer.")
-	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
+	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 
 	mark := env.stateMark()
@@ -394,6 +394,8 @@ func TestBargeInArbiterConfigSnapshot(t *testing.T) {
 	require.Len(t, inputs, 2)
 	require.Equal(t, "first-interrupt", inputs[0].UserPhrase)
 	require.Equal(t, "second-interrupt", inputs[1].UserPhrase)
+	require.Equal(t, oldCfg.RetortPrompt, configs[0].RetortPrompt)
+	require.Equal(t, newCfg.RetortPrompt, configs[1].RetortPrompt)
 
 	env.waitFor("third reply queued", func() bool { return len(env.dialogue.requestSnapshot()) == 3 })
 }
@@ -407,7 +409,11 @@ func TestBargeInArbiterConfigReadErrorImmediateYield(t *testing.T) {
 	defer close(release)
 	env.dialogue.addBlockingReply(release, "First answer.")
 	env.dialogue.addReply("Second answer.")
-	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
+	rec := &recordingVoiceUsage{}
+	env.start(
+		WithUsageRecorder(rec),
+		WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}),
+	)
 	env.enableMic()
 
 	mark := env.stateMark()
@@ -420,6 +426,7 @@ func TestBargeInArbiterConfigReadErrorImmediateYield(t *testing.T) {
 	require.Equal(t, domain.InterruptionYield, interruptions[0].Decision)
 	require.Equal(t, "interrupt", interruptions[0].Transcript)
 	require.Empty(t, env.arbiter.inputSnapshot())
+	require.Empty(t, rec.decisionSnapshot())
 	states := env.stateNamesAfter(mark)
 	require.False(t, containsState(states, domain.VoiceArbitrating), states)
 	require.True(t, containsState(states, domain.VoiceThinking), states)
@@ -428,7 +435,7 @@ func TestBargeInArbiterConfigReadErrorImmediateYield(t *testing.T) {
 func TestBargeInEmptyDecisionProfileImmediateYield(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setBargeIn(true)
-	env.prefs.setArbiterConfig(ports.ArbiterConfig{
+	env.prefs.setArbiterConfig(testArbiterConfig{
 		DecisionProfileID: "   ",
 	})
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "interrupt").fn)
@@ -436,7 +443,11 @@ func TestBargeInEmptyDecisionProfileImmediateYield(t *testing.T) {
 	defer close(release)
 	env.dialogue.addBlockingReply(release, "First answer.")
 	env.dialogue.addReply("Second answer.")
-	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
+	rec := &recordingVoiceUsage{}
+	env.start(
+		WithUsageRecorder(rec),
+		WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}),
+	)
 	env.enableMic()
 
 	mark := env.stateMark()
@@ -449,8 +460,77 @@ func TestBargeInEmptyDecisionProfileImmediateYield(t *testing.T) {
 	require.Equal(t, domain.InterruptionYield, interruptions[0].Decision)
 	require.Equal(t, "interrupt", interruptions[0].Transcript)
 	require.Empty(t, env.arbiter.inputSnapshot())
+	require.Empty(t, rec.decisionSnapshot())
 	states := env.stateNamesAfter(mark)
 	require.False(t, containsState(states, domain.VoiceArbitrating), states)
+}
+
+func TestBargeInSnapshotTakenAtSpeechOnset(t *testing.T) {
+	env := newTestEnv(t)
+	env.prefs.setBargeIn(true)
+	oldCfg := testArbiterConfig{
+		DecisionProfileID:    "decision-old",
+		DecisionInstructions: "old instructions",
+		MainSystemPrompt:     "old system",
+		RetortPrompt:         "old retort",
+	}
+	newCfg := testArbiterConfig{
+		DecisionProfileID:    "decision-new",
+		DecisionInstructions: "new instructions",
+		MainSystemPrompt:     "new system",
+		RetortPrompt:         "new retort",
+	}
+	env.prefs.setArbiterConfig(oldCfg)
+	script := newTranscriptScript("hello", "wait")
+	sttStarted := make(chan struct{})
+	sttRelease := make(chan struct{})
+	var once sync.Once
+	env.sttFactory.setTranscribeFn(func(ctx context.Context, req ports.TranscribeRequest) (ports.Transcript, error) {
+		first := false
+		script.mu.Lock()
+		if len(script.items) > 1 {
+			first = true
+		}
+		script.mu.Unlock()
+		if first {
+			return script.fn(ctx, req)
+		}
+		once.Do(func() { close(sttStarted) })
+		select {
+		case <-sttRelease:
+			return script.fn(ctx, req)
+		case <-ctx.Done():
+			return ports.Transcript{}, ctx.Err()
+		}
+	})
+	env.arbiter.setDecideFn(func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
+		return testArbiterResult{Decision: ports.ArbiterYield}, nil
+	})
+	release := make(chan struct{})
+	defer close(release)
+	env.dialogue.addBlockingReply(release, "Long answer.")
+	env.dialogue.addReply("After.")
+	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
+	env.enableMic()
+
+	mark := env.stateMark()
+	env.feedSegment(8)
+	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
+
+	env.feedSegment(8)
+	select {
+	case <-sttStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("barge-in STT did not start")
+	}
+	env.prefs.setArbiterConfig(newCfg)
+	close(sttRelease)
+	env.waitInterruptions(1)
+
+	configs := env.arbiter.configSnapshot()
+	require.Len(t, configs, 1)
+	require.Equal(t, oldCfg, configs[0], "settings snapshot must be taken at speech onset")
 }
 
 func TestBargeInMissingArbiterFallsBackToYield(t *testing.T) {
@@ -498,26 +578,26 @@ func TestBargeInRetortUsesConfiguredRetortPrompt(t *testing.T) {
 		{
 			name:      "empty prompt falls back to built-in",
 			prompt:    "   ",
-			wantAfter: ports.RetortPrompt,
+			wantAfter: testRetortPrompt,
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			env := newTestEnv(t)
 			env.prefs.setBargeIn(true)
-			env.prefs.setArbiterConfig(ports.ArbiterConfig{
+			env.prefs.setArbiterConfig(testArbiterConfig{
 				DecisionProfileID: "decision-1",
 				RetortPrompt:      tc.prompt,
 			})
 			env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "wait").fn)
-			env.arbiter.setDecideFn(func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
-				return ports.ArbiterResult{Decision: ports.ArbiterRetort}, nil
+			env.arbiter.setDecideFn(func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
+				return testArbiterResult{Decision: ports.ArbiterRetort}, nil
 			})
 			release := make(chan struct{})
 			defer close(release)
 			env.dialogue.addBlockingReply(release, "Long answer.")
 			env.dialogue.addReply("Okay.")
-			env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
+			env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 			env.enableMic()
 
 			mark := env.stateMark()
@@ -550,18 +630,18 @@ func (e *testEnv) pendingTexts() []string {
 	return out
 }
 
-func sequenceDecisions(choices ...string) func(context.Context, ports.ArbiterConfig, ports.ArbiterInput) (ports.ArbiterResult, error) {
+func sequenceDecisions(choices ...string) func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
 	var mu sync.Mutex
 	index := 0
-	return func(_ context.Context, _ ports.ArbiterConfig, _ ports.ArbiterInput) (ports.ArbiterResult, error) {
+	return func(_ context.Context, _ testArbiterConfig, _ testArbiterInput) (testArbiterResult, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		if index >= len(choices) {
-			return ports.ArbiterResult{Decision: ports.ArbiterYield}, nil
+			return testArbiterResult{Decision: ports.ArbiterYield}, nil
 		}
 		choice := choices[index]
 		index++
-		return ports.ArbiterResult{Decision: ports.ArbiterDecision(choice)}, nil
+		return testArbiterResult{Decision: ports.ArbiterDecision(choice)}, nil
 	}
 }
 
@@ -570,13 +650,13 @@ func TestBargeInContinueFlushesPendingBatchOnNaturalEnd(t *testing.T) {
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "first", "second").fn)
 	env.arbiter.setDecideFn(sequenceDecisions(
-		ports.DecisionKeyContinue,
-		ports.DecisionKeyContinue,
+		"continue",
+		"continue",
 	))
 	release := make(chan struct{})
 	env.dialogue.addBlockingReply(release, "Long answer.")
 	env.dialogue.addReply("Batch answer.")
-	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
+	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 
 	mark := env.stateMark()
@@ -621,14 +701,14 @@ func TestBargeInYieldFlushesPendingAndCurrent(t *testing.T) {
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "first", "current").fn)
 	env.arbiter.setDecideFn(sequenceDecisions(
-		ports.DecisionKeyContinue,
-		ports.DecisionKeyYield,
+		"continue",
+		"yield",
 	))
 	release := make(chan struct{})
 	defer close(release)
 	env.dialogue.addBlockingReply(release, "Long answer.")
 	env.dialogue.addReply("After yield.")
-	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
+	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 
 	mark := env.stateMark()
@@ -665,20 +745,20 @@ func TestBargeInYieldFlushesPendingAndCurrent(t *testing.T) {
 func TestBargeInRetortFlushesPendingAndCurrentWithConfiguredPrompt(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setBargeIn(true)
-	env.prefs.setArbiterConfig(ports.ArbiterConfig{
+	env.prefs.setArbiterConfig(testArbiterConfig{
 		DecisionProfileID: "decision-1",
 		RetortPrompt:      "  Snap back in character.  ",
 	})
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "first", "current").fn)
 	env.arbiter.setDecideFn(sequenceDecisions(
-		ports.DecisionKeyContinue,
-		ports.DecisionKeyRetort,
+		"continue",
+		"retort",
 	))
 	release := make(chan struct{})
 	defer close(release)
 	env.dialogue.addBlockingReply(release, "Long answer.")
 	env.dialogue.addReply("After retort.")
-	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
+	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 
 	mark := env.stateMark()
@@ -715,13 +795,13 @@ func TestBargeInRetortFlushesPendingAndCurrentWithConfiguredPrompt(t *testing.T)
 func TestBargeInArbiterConfigSnapshotWhileDeciding(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setBargeIn(true)
-	oldCfg := ports.ArbiterConfig{
+	oldCfg := testArbiterConfig{
 		DecisionProfileID:    "decision-1",
 		DecisionInstructions: "old instructions",
 		MainSystemPrompt:     "old system",
 		RetortPrompt:         "old retort",
 	}
-	newCfg := ports.ArbiterConfig{
+	newCfg := testArbiterConfig{
 		DecisionProfileID:    "decision-2",
 		DecisionInstructions: "new instructions",
 		MainSystemPrompt:     "new system",
@@ -732,20 +812,20 @@ func TestBargeInArbiterConfigSnapshotWhileDeciding(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var once sync.Once
-	env.arbiter.setDecideFn(func(ctx context.Context, _ ports.ArbiterConfig, _ ports.ArbiterInput) (ports.ArbiterResult, error) {
+	env.arbiter.setDecideFn(func(ctx context.Context, _ testArbiterConfig, _ testArbiterInput) (testArbiterResult, error) {
 		once.Do(func() { close(entered) })
 		select {
 		case <-release:
-			return ports.ArbiterResult{Decision: ports.ArbiterYield}, nil
+			return testArbiterResult{Decision: ports.ArbiterYield}, nil
 		case <-ctx.Done():
-			return ports.ArbiterResult{}, ctx.Err()
+			return testArbiterResult{}, ctx.Err()
 		}
 	})
 	replyRelease := make(chan struct{})
 	defer close(replyRelease)
 	env.dialogue.addBlockingReply(replyRelease, "Long answer.")
 	env.dialogue.addReply("After.")
-	env.start(WithArbiter(env.arbiter), WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
+	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
 	env.enableMic()
 
 	mark := env.stateMark()
