@@ -16,6 +16,13 @@ import (
 	voiceapp "github.com/lynvael/Lily/internal/voice/app"
 )
 
+// voiceEchoFactory returns the desktop echo canceller factory: progressive
+// sparse multitap during SpeexDSP warm-up and after realignments, crossfading
+// to SpeexDSP once calibrated.
+func voiceEchoFactory() *aecspeexdsp.HybridFactory {
+	return aecspeexdsp.NewHybridFactory()
+}
+
 // newVoiceBackend builds the full voice pipeline. ONNX Runtime initialization
 // failures are reported and leave voice unavailable instead of breaking chat.
 // sileroonnx.Initialize resolves LILY_ONNXRUNTIME_PATH or onnxruntime.dll
@@ -66,7 +73,7 @@ func newVoiceBackend(ctx context.Context, deps voiceDependencies) (ui.VoiceBacke
 		AudioInput:    audio,
 		AudioOutput:   audio,
 		AudioDevices:  audio,
-		Echo:          aecspeexdsp.NewFactory(),
+		Echo:          voiceEchoFactory(),
 		Spool:         deps.spool,
 		Usage:         deps.usage,
 	}, opts...)

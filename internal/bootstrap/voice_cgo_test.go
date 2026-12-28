@@ -9,8 +9,13 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	aecspeexdsp "github.com/lynvael/Lily/adapters/aec/speexdsp"
 	voiceapp "github.com/lynvael/Lily/internal/voice/app"
 )
+
+func TestVoiceEchoFactoryUsesHybrid(t *testing.T) {
+	require.IsType(t, &aecspeexdsp.HybridFactory{}, voiceEchoFactory())
+}
 
 func TestNewVoiceBackendFallsBackWithoutONNXRuntime(t *testing.T) {
 	t.Setenv("LILY_ONNXRUNTIME_PATH", filepath.Join(t.TempDir(), "missing-onnxruntime.dll"))
