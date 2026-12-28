@@ -137,6 +137,10 @@ func (e2ePrefs) ActiveTTSProfile(context.Context) (engines.ProfileID, error) {
 
 func (e2ePrefs) BargeInEnabled(context.Context) (bool, error) { return true, nil }
 
+func (e2ePrefs) MicrophoneEnabled(context.Context) (bool, error) { return true, nil }
+
+func (e2ePrefs) LilyVoiceEnabled(context.Context) (bool, error) { return true, nil }
+
 func (e2ePrefs) PlaybackVolume(context.Context) (float64, error) { return 1, nil }
 
 func (e2ePrefs) TTSVoice(context.Context) (string, error) { return "", nil }

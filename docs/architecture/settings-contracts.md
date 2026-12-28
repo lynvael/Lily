@@ -34,7 +34,8 @@ a profile referenced by settings (`*ProfileInUseError`, `ErrProfileInUse`), and 
 delete best-effort removes the profile's derived keyring secret (`SecretRefFor(kind, id)`,
 detached 2 s timeout, warning on failure; skipped when in use or when validation/save fails).
 `KeyringAvailable` delegates to the secret store (nil store → `false`) and is exposed to the UI.
-The service clears missing profile references on `Load` with warnings.
+The service clears missing profile references on `Load` with warnings while preserving both voice
+capability flags.
 
 ## Settings validation and update semantics
 
@@ -45,21 +46,26 @@ materializes `DefaultGenerationParams`). `RestoreSettings` materializes defaults
 (trimmed, ≤256 runes; longer → `ErrInvalidAudioDevice`). Legacy settings files missing
 `noiseSuppression`/`noiseSuppressionDb` load as `true`/15 (pointer DTO fields); missing
 `ttsPhraseLimitRunes` loads as 120; missing `preserveThinking` loads as `true`; missing
+`microphoneEnabled`/`lilyVoiceEnabled` load as `true` (pointer DTO fields); missing
 `audioInputDevice`/`audioOutputDevice` load as `""`, while explicit `false`/`0` are preserved;
 values outside 0..40 fail with `ErrInvalidNoiseSuppressionDb`, values outside 20..1000 fail with
 `ErrInvalidTTSPhraseLimitRunes` (explicit out-of-range fails load, no silent clamp). There is no
 `ErrSettingsNotFound` sentinel.
 
 `SettingsService` exposes `noiseSuppression`/`noiseSuppressionDb`, `ttsPhraseLimitRunes`,
-`preserveThinking`, `audioInputDevice`/`audioOutputDevice` in the DTO and the immediate methods
-`UpdateNoiseSuppression(enabled)`, `UpdateNoiseSuppressionDb(db)`, `UpdateTTSPhraseLimitRunes(
-runes)`, `UpdatePreserveThinking(enabled)`, `SelectAudioInputDevice(id)`,
-`SelectAudioOutputDevice(id)` alongside the other settings methods. Methods are immediate on the
-backend (no server-side debounce): the frontend debounces all settings edits by 300 ms before
-calling `SettingsService` ([frontend.md](../standards/frontend.md)); volume is applied to playback
-immediately via `VoiceService.SetVolume` while `playbackVolume` is persisted through the same
-debounced update; noise suppression is applied live by the AEC capture-reader poll (~100 ms).
-Profiles are saved immediately by `ProfilesService` (no debounce).
+`preserveThinking`, `microphoneEnabled`, `lilyVoiceEnabled`, `audioInputDevice`/
+`audioOutputDevice` in the DTO and the immediate methods `UpdateNoiseSuppression(enabled)`,
+`UpdateNoiseSuppressionDb(db)`, `UpdateTTSPhraseLimitRunes(runes)`,
+`UpdatePreserveThinking(enabled)`, `UpdateMicrophoneEnabled(enabled)`,
+`UpdateLilyVoiceEnabled(enabled)`, `SelectAudioInputDevice(id)`, `SelectAudioOutputDevice(id)`
+alongside the other settings methods. Methods are immediate on the backend (no server-side
+debounce): the frontend debounces settings edits by 300 ms before calling `SettingsService`, except
+the two voice capability switches, which flush immediately ([frontend.md](../standards/frontend.md));
+volume is applied to playback immediately via `VoiceService.SetVolume` while `playbackVolume` is
+persisted through the same debounced update; noise suppression is applied live by the AEC
+capture-reader poll (~100 ms). The file store serializes both capability booleans through pointer
+DTO fields without `omitempty`, so saved settings always carry them. Profiles are saved
+immediately by `ProfilesService` (no debounce).
 
 Engine profiles are **not** read by `platform/config` anymore: `config.json` is scalar only
 (`dbPath`, `logLevel`), legacy keys are ignored
@@ -84,6 +90,19 @@ before the first load, with a 2 s bound; read errors wrap as
 `true` (preserve); the conversation-side read timing and replay semantics are in
 [conversation-contracts.md](conversation-contracts.md). `preserveThinking` defaults to `true`
 (legacy files missing it load as `true`, explicit `false` kept) and applies from the next reply.
+
+Voice capabilities are read through the same committed lock-free snapshot:
+`settings/app.Service.VoiceCapabilitiesSnapshot() (microphoneEnabled, lilyVoiceEnabled, ok bool)`
+is published on load and every successful commit together with `preserveThinking` and never takes
+the writer lock. Bootstrap `settingsAudioProfiles` implements `AudioPreferences.MicrophoneEnabled`/
+`LilyVoiceEnabled` from it and returns an error wrapping `settings/app.ErrNotLoaded` before the
+first load; `voice/app` treats read errors and not-loaded as disabled (fail closed) and bounds
+reads with a 2 s context. Bootstrap wraps the `ui.SettingsBackend` passed to
+`ui.NewSettingsService`: after a successful `UpdateMicrophoneEnabled`/`UpdateLilyVoiceEnabled`
+commit (writer lock already released) it synchronously calls the voice backend's
+`ApplyVoicePreferences(ctx)`; an unavailable voice backend is a no-op, and reconcile errors are
+logged (`bootstrap: reconcile voice preferences`) without failing persistence
+([ADR-0026](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)).
 Lily consumes settings through its own ports, bridged in bootstrap: `lilyInterruptionSettings`
 implements `lily/ports.InterruptionSettingsProvider` over `settings/app.Get` and returns one
 `InterruptionSettings` snapshot (`DecisionProfileID` from `arbiterProfileId`,
@@ -185,16 +204,19 @@ read-only), returning the fresh status (`env`/`dotenv`/`keyring`/`none`, `keyrin
 - Derived-keyring cleanup on profile delete is best-effort and never blocks or fails the request
   (see Settings and profile storage ports).
 - `PreserveThinking` never blocks on a settings save (lock-free snapshot); the fallback read before
-  the first load is bounded to 2 s.
+  the first load is bounded to 2 s. Voice capability snapshot reads also never block on a save;
+  before the first load they return `ErrNotLoaded` and voice fails closed. A voice reconcile error
+  after a settings commit is logged and never fails the settings write.
 - `Load`/`Save` of `settings.json` and `profiles.json` use atomic writes (temp file + fsync +
   rename); a failed write leaves the previous file intact.
 
 ## Compatibility
 
 - Legacy settings files: missing `noiseSuppression`/`noiseSuppressionDb` → `true`/15, missing
-  `ttsPhraseLimitRunes` → 120, missing `preserveThinking` → `true`, missing audio device IDs →
-  `""`; explicit `false`/`0` preserved; explicit out-of-range values fail load with no silent
-  clamp.
+  `ttsPhraseLimitRunes` → 120, missing `preserveThinking` → `true`, missing
+  `microphoneEnabled`/`lilyVoiceEnabled` → `true`, missing audio device IDs → `""`; explicit
+  `false`/`0` preserved; explicit out-of-range values fail load with no silent clamp. Both
+  capability booleans are always written on save.
 - `profiles.json` remains v1; legacy `secret_ref` is ignored on load and omitted on save; `Save`
   sorts profiles by type then id.
 - `config.json` is scalar only (`dbPath`, `logLevel`); legacy engine-profile keys are ignored.
@@ -208,13 +230,19 @@ read-only), returning the fresh status (`env`/`dotenv`/`keyring`/`none`, `keyrin
   `internal/settings` and adapter tests ([testing.md](../standards/testing.md)).
 - Keyring smoke test (`LILY_KEYRING_SMOKE=1`) is manual and skipped in CI; non-Windows keyring is
   a stub returning `ErrUnavailable`.
+- Voice capabilities: domain/app/UI/bootstrap tests cover defaults, legacy restore, explicit
+  `false`, pointer DTO serialization, lock-free snapshot, update methods, cleanup preservation,
+  `ErrNotLoaded`, fail-closed reads and post-write voice reconcile
+  (`internal/settings`, `adapters/settings/file`, `internal/ui`, `internal/bootstrap`,
+  `frontend/tests/settingsDraft.test.ts`, `settingsSave.test.ts`).
 - No other pending gates.
 
 ## References
 
 - [ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md),
   [ADR-0018 TTS phrase limit](../decisions/0018-tts-phrase-limit.md),
-  [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md)
+  [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
+  [ADR-0026 independent voice capabilities, playback suppression and conversational metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)
 - [domain-model.md](domain-model.md), [engines.md](engines.md),
   [persistence.md](persistence.md), [conversation-contracts.md](conversation-contracts.md),
   [voice-contracts.md](voice-contracts.md), [ports.md](ports.md)

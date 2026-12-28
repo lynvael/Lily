@@ -3,9 +3,10 @@ import { AppSidebar } from "./AppSidebar";
 import { ChatScreen, useReplyEvents } from "../features/chat";
 import { openJournalWindow } from "../features/journal/openJournalWindow";
 import { SettingsScreen } from "../features/settings";
-import { useVoiceEvents } from "../features/voice";
+import { VoicePanel, useVoiceEvents } from "../features/voice";
 import { useChatStore } from "../stores/chatStore";
 import { useProfilesStore } from "../stores/profilesStore";
+import { useSettingsStore } from "../stores/settingsStore";
 import { useUiStore } from "../stores/uiStore";
 import { useVoiceStore } from "../stores/voiceStore";
 
@@ -43,16 +44,23 @@ export default function App() {
   useEffect(() => {
     void Promise.all([
       useChatStore.getState().loadConversations(),
+      useSettingsStore.getState().load(),
       useVoiceStore.getState().loadStatus(),
       useProfilesStore.getState().load(),
     ]).catch(() => undefined);
   }, []);
 
+  const voicePanel = <VoicePanel screen={screen} />;
+
   return (
     <div className="flex h-dvh overflow-hidden bg-background text-foreground">
       <AppSidebar />
       <main className="min-w-0 flex-1">
-        {screen === "chat" ? <ChatScreen /> : <SettingsScreen />}
+        {screen === "chat" ? (
+          <ChatScreen beforeComposer={voicePanel} />
+        ) : (
+          <SettingsScreen bottomPanel={voicePanel} />
+        )}
       </main>
     </div>
   );

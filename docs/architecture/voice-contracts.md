@@ -2,9 +2,10 @@
 
 Status: Current
 Scope: `voice/ports` interfaces and the voice service boundary: speech ports, active profiles and
-audio preferences, VAD, echo cancellation, the interruption-policy port, audio devices and monitor,
-audio I/O and buffer ownership, voice service API, event spool and voice usage entries. Workflow
-behavior (segmentation, playback, barge-in fallback, AEC tuning) is in
+audio preferences, voice capabilities and playback stop, VAD, echo cancellation, the
+interruption-policy port, audio devices and monitor, audio I/O and buffer ownership, voice service
+API, event spool and voice usage entries. Workflow behavior (segmentation, playback, suppressed and
+stopped turns, barge-in fallback, AEC tuning) is in
 [audio-pipeline.md](audio-pipeline.md), [echo-cancellation.md](echo-cancellation.md) and
 [barge-in.md](barge-in.md).
 
@@ -84,11 +85,28 @@ root):
 | Method | Contract and read timing |
 |---|---|
 | `BargeInEnabled(ctx)` | default `false`; read before deciding whether `speaking` frames are processed (barge-in) or dropped (half-duplex fallback); a change applies to the next frame/speech decision and resets VAD/segmenter when mic is on (not AEC) |
+| `MicrophoneEnabled(ctx)` | user microphone capability, default `true`; read when claiming/starting a mic intent, completing an async capture open and starting the monitor; off or unreadable fails closed (`ErrMicrophoneDisabled`); read once more during `ApplyVoicePreferences` |
+| `LilyVoiceEnabled(ctx)` | user spoken-reply capability, default `true`; read once at reply start (off or unreadable makes the turn silent) and again during `ApplyVoicePreferences`; enabling never resurrects a silent turn |
 | `PlaybackVolume(ctx)` | startup volume `[0,1]` read at construction; `VoiceStatus.Volume` initializes from it; live `SetVolume` wins |
 | `TTSVoice(ctx)` | once per turn when the synthesizer is built; non-empty maps to `SynthesizeRequest.Voice`; empty = adapter profile/engine default |
 | `TTSPhraseLimitRunes(ctx)` | phrase split limit, default 120; read once per reply when the turn's `SentenceSplitter` is created (2 s bounded context); read error/non-positive warns and uses `DefaultSentenceSplitterConfig()` (120); `WithSentenceSplitterConfig` is a static override |
 | `NoiseSuppression(ctx)` | toggle + 0..40 dB ceiling; read timing, live apply and error fallback are in [echo-cancellation.md](echo-cancellation.md#noise-suppression) |
 | `AudioInputDevice(ctx)` / `AudioOutputDevice(ctx)` | opaque ID, `""` = system default; read in `openCapture` (per mic open) and `openPlaybackStream` (per stream/reply); read error warns and uses `""` |
+
+`AudioPreferences` is implemented in bootstrap by `settingsAudioProfiles`: capability methods read
+the committed lock-free `settings/app.Service.VoiceCapabilitiesSnapshot()` (never blocking behind
+a save) and return an error wrapping `settings/app.ErrNotLoaded` before the first settings load;
+read errors are logged and fail closed. `voice/app` bounds preference reads with a 2 s context.
+`ApplyVoicePreferences(ctx)` reconciles the committed capabilities at runtime: microphone off or
+unreadable fences pending mic validation/open, stops a tap monitor before disabling capture (so it
+does not reopen), and closes active capture; Lily's voice off or unreadable suppresses the current
+turn's playback. Reconcile reads both preferences and joins their errors while still applying both.
+`settings/app` publishes `microphoneEnabled`/`lilyVoiceEnabled`/`preserveThinking` together in the
+preference snapshot on load and commit. Bootstrap wraps the backend passed to
+`ui.NewSettingsService`: after a successful capability write (settings lock released) it
+synchronously calls voice `ApplyVoicePreferences(ctx)`; an unavailable voice backend is a no-op and
+reconcile errors are logged, never failing the settings write
+([ADR-0026](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)).
 
 After startup the live `SetVolume` value is authoritative (UI persists `playbackVolume` via the
 debounced settings update; a mid-debounce settings read must not overwrite it); enabling the mic
@@ -255,25 +273,40 @@ command loop and needs no active session. The `malgo` adapter lists via its own 
 with `runtime.KeepAlive` after `ma.InitDevice`; explicit-device init failure wraps
 `ErrDeviceUnavailable` with the device ID).
 
-Monitor (`voice/app.Service`, `monitor.go`): `StartMicMonitor(ctx, deviceID)` returns once ready;
-a superseded start returns `ErrMonitorSuperseded`; `StopMicMonitor(ctx)` is idempotent and emits
-final `voice.micLevel {level: 0}`. When the mic is enabled (`capture != nil &&
-session.MicEnabled()`) the monitor taps the active capture stream and reads the level from each
-downmixed frame **before AEC** (`captureLevelBits`, reset on capture change); otherwise it opens
-its own 16 kHz mono capture stream on `deviceID` (`""` = system default) for its lifetime.
-Applying a microphone-on intent (`SetMicIntent`/`EnableMic`) hands an own-stream monitor over to
-tapping; turning the mic off (`SetMicIntent` empty ID/`DisableMic`) reopens the monitor's own
-stream on its stored device; stale read errors are ignored via a run-identity check. Level
-mapping: RMS (`segmentLevel`, floor `1e-7`) → dBFS clamped `[-60, 0]` → `[0, 1]` (`(db + 60) /
-60`) → smoothed per tick (attack `0.6` on rise, release `0.15` on fall). Ticker interval defaults
-to `100 ms` (`WithMicLevelInterval`; must be positive or `NewService` returns `ErrInvalidOption`).
-Events go to the optional `MicLevelSink` asserted from `WithEventSink` (`ui.VoiceEventSink`
-implements it; `nil` drops them), bypassing event buffer, spool and replay queue; the Wails event
-is `voice.micLevel {level, error?}` (`VoiceMicLevelPayload`). An own-stream read error warns, ends
-the monitor and emits `voice.micLevel` with `error` (`microphone is unavailable: <cause>`);
-context cancellation is quiet. Under `!cgo` the backend returns empty lists and `available=false`
-(`GetAudioDevices`), rejects `StartMicMonitor` with `ErrUnavailable` and accepts `StopMicMonitor`
-as a no-op ([ADR-0015 audio devices and mic monitor](../decisions/0015-audio-devices-and-mic-monitor.md)).
+Monitor (`voice/app.Service`, `monitor.go`): confirmed capture owns one automatic level publisher
+and ticker: `voice.micLevel` is emitted during capture without `StartMicMonitor`. The level is
+read from each downmixed capture frame **before AEC** (`captureLevelBits`, reset on capture
+change); the capture pipeline stops/joins its publisher on capture close. `StartMicMonitor(ctx,
+deviceID)` returns once ready; a superseded start returns `ErrMonitorSuperseded`; `StopMicMonitor(
+ctx)` is idempotent. When the mic is enabled (`capture != nil && session.MicEnabled()`) the
+monitor only records its selected device and tap intent — it creates no second ticker and opens no
+second stream while capture is active. Outside capture it opens its own 16 kHz mono capture stream
+on `deviceID` (`""` = system default) and publishes levels from its own ticker. A previous
+publisher is stopped and joined before a new one starts; the sampled level resets between
+captures. Applying a microphone-on intent (`SetMicIntent`/`EnableMic`) hands an own-stream monitor
+over to tapping; turning the mic off (`SetMicIntent` empty ID/`DisableMic`) reopens the monitor's
+own stream on its stored device unless the microphone capability is off/unreadable. Stale read
+errors are ignored via a run-identity check. `StartMicMonitor` fails with
+`ErrMicrophoneDisabled` when the capability is off/unreadable. Level mapping: RMS (`segmentLevel`,
+floor `1e-7`) → dBFS clamped `[-60, 0]` → `[0, 1]` (`(db + 60) / 60`) → smoothed per tick
+(attack `0.6` on rise, release `0.15` on fall). Ticker interval defaults to `100 ms`
+(`WithMicLevelInterval`; must be positive or `NewService` returns `ErrInvalidOption`). Events go
+to the optional `MicLevelSink` asserted from `WithEventSink` (`ui.VoiceEventSink` implements it;
+`nil` drops them), bypassing event buffer, spool and replay queue; the Wails event is
+`voice.micLevel {level, error?}` (`VoiceMicLevelPayload`).
+
+Final-zero rule (amends [ADR-0015](../decisions/0015-audio-devices-and-mic-monitor.md)): the final
+`voice.micLevel {level: 0}` is emitted only when the last level source ends, determined by
+`hasLevelSource()` — a capture publisher, a pending monitor open, or an own-stream monitor
+publisher/stream; a bare tap marker is not a source. Thus `StopMicMonitor` during active capture
+neither zeroes nor disturbs the capture feed, and capture close with a pending own-stream reopen
+keeps the feed alive without a zero until the monitor settles. An own-stream read error warns,
+ends the monitor and emits `voice.micLevel {level: 0, error: "microphone is unavailable:
+<cause>"}`; capture read errors stay `voice.state` (mic off with the error, no `voice.micLevel`
+error); context cancellation is quiet. Under `!cgo` the backend returns empty lists and
+`available=false` (`GetAudioDevices`), rejects `StartMicMonitor` with `ErrUnavailable` and accepts
+`StopMicMonitor` as a no-op ([ADR-0015 audio devices and mic monitor](../decisions/0015-audio-devices-and-mic-monitor.md),
+[ADR-0026](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)).
 
 ## Audio I/O and frame ownership
 
@@ -343,21 +376,35 @@ The UI controls microphone, volume, audio devices and monitor only through `inte
 `VoiceService` wrapper over `voice/app.Service` (linear AEC always on, no off switch; `bargeIn`
 is the hands-free barge-in toggle, default `false` until the hardware smoke gate; noise
 suppression toggle + 0–40 dB level are Settings fields applied live by `voice/app` polling).
+`voice/app.ErrMicrophoneDisabled` is the backend sentinel for a microphone action rejected by the
+`microphoneEnabled` capability (wrapping the preference read error when read fails).
 
 `VoiceStatus{State domain.VoiceState (idle/listening/capturing/transcribing/arbitrating/thinking/
-speaking), Available bool (false in !cgo stubs), MicEnabled bool, Volume float64 [0,1]}`. Service
-methods used by `internal/ui`: `SetMicIntent(ctx, sequence int64, conversationID string) (bool,
-error)` (UI path; empty ID = Off), `EnableMic(ctx, conversationID) error`, `DisableMic(ctx)
-error` (retained app API, not bound to Wails), `GetVoiceStatus() VoiceStatus`, `SetVolume(volume
-float64)`, `ListAudioDevices(ctx) (ports.AudioDevices, error)`, `StartMicMonitor(ctx, deviceID
-string) error`, `StopMicMonitor(ctx) error`.
+speaking), Available bool (false in !cgo stubs), MicEnabled bool, Volume float64 [0,1],
+ConversationID string (current session target; snapshot for reload), PlaybackMessageID string
+(assistant message whose speech is currently playing; empty when none)}`. Service methods used by
+`internal/ui`: `SetMicIntent(ctx, sequence int64, conversationID string) (bool, error)` (UI path;
+empty ID = Off), `EnableMic(ctx, conversationID) error`, `DisableMic(ctx) error` (retained app
+API, not bound to Wails), `GetVoiceStatus() VoiceStatus`, `SetVolume(volume float64)`,
+`StopPlayback(ctx, messageID string) error`, `ApplyVoicePreferences(ctx) error` (internal
+bootstrap reconcile, not bound to Wails), `ListAudioDevices(ctx) (ports.AudioDevices, error)`,
+`StartMicMonitor(ctx, deviceID string) error`, `StopMicMonitor(ctx) error`. `StopPlayback` empty,
+mismatched, stale or already-stopped IDs are no-ops; a matching ID silences the current assistant
+reply's speech without cancelling generation, emitting `reply.cancelled`, disabling the mic or
+emitting TTS usage for unstarted phrases (see [audio-pipeline.md](audio-pipeline.md)).
 
 - `SetMicIntent(sequence, conversationID)`: positive ordering token (`sequence <= 0` →
   `ErrInvalidMicSequence`). Empty `conversationID` = microphone off; non-empty = microphone on for
   that conversation (must exist: whitespace-only → `ErrInvalidConversationID`, unavailable voice
   → `ErrUnavailable`, unknown ID → wrapped `ErrDialogueNotFound` via `Dialogue.Messages(ctx, id,
-  0)`; capture open errors propagate). Ordering: the highest sequence accepted on the command loop
-  wins; older, reused or out-of-order sequences return `(false, nil)` without affecting the mic.
+  0)`; capture open errors propagate). A microphone-on intent when the microphone capability is
+  off or unreadable returns `(false, ErrMicrophoneDisabled)` (wrapping the read error), fences
+  pending validation/open and reconciles capture off; microphone-off intents remain allowed.
+  Enabling the capability again never starts capture. Ordering: the highest sequence accepted on
+  the command loop wins; older, reused or out-of-order sequences return `(false, nil)` without
+  affecting the mic. A newer sequence fences earlier validation before slow work, and the loop
+  re-checks the capability before applying an enable and again when an async capture open
+  completes (an opened stream is closed on denial).
   Accepting a newer sequence fences earlier validation and cancels a pending capture open before
   slow validation/device work, and the loop fences again before applying the enable, so a
   superseded enable returns `(false, nil)` (`ErrEnableSuperseded` maps to `false`, not surfaced);
@@ -378,6 +425,10 @@ string) error`, `StopMicMonitor(ctx) error`.
   with the same validation/open flow returning `voice/app.ErrEnableSuperseded` on a concurrent
   open (while stopping, `ErrStopped` wins). `voice.state`/`voice.transcript` carry the target
   `conversationId`.
+- Settings capability writes: successful `UpdateMicrophoneEnabled`/`UpdateLilyVoiceEnabled`
+  commits call `ApplyVoicePreferences(ctx)` synchronously after the settings lock is released;
+  microphone off/unknown reconciles off and Lily's voice off/unknown suppresses the current turn.
+  See Active profiles and audio preferences and [ADR-0026](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md).
 - Committed exchange move (`DialogueConversationCreated` from `create_conversation`; [ADR-0023
   move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md)): the turn's
   synchronized owner (`turnOwner`) moves to the destination; the session target follows only while
@@ -398,9 +449,13 @@ string) error`, `StopMicMonitor(ctx) error`.
   `listening` → `idle`; the session moves to `idle` when no turn/playback remains. Barge-in is
   impossible while mic is off. `DisableMic()` is the app-level wrapper; `Stop()` is
   app-shutdown/hard teardown only, not bound to the mic button.
-- `GetVoiceStatus()`: state, availability, mic flag, live volume. In `!cgo` `available=false`; a
-  microphone-on `SetMicIntent` returns an error and empty-ID Off is accepted as applied (the UI
-  hides/disables voice controls from this flag, not a build flag). At construction the service
+- `GetVoiceStatus()`: state, availability, mic flag, live volume, `ConversationID` and
+  `PlaybackMessageID` (playback id is published after the playback worker installs and cleared on
+  every detach, including interruption; the original assistant message id survives an exchange
+  move). `voice.state` carries the same `playbackMessageId` and is emitted after the worker
+  installs so subscribing UIs see it. In `!cgo` `available=false`; a microphone-on `SetMicIntent`
+  returns an error and empty-ID Off is accepted as applied (the UI hides/disables voice controls
+  from this flag, not a build flag). At construction the service
   reads initial volume through `AudioPreferences.PlaybackVolume` (unavailable backend gets the
   same value via bootstrap `readPlaybackVolume`; tests may pass `WithInitialVolume`). `SetVolume`
   updates it live, applies it to the open `PlaybackStream`, and persists `playbackVolume` via the
@@ -411,13 +466,16 @@ string) error`, `StopMicMonitor(ctx) error`.
 through (`true` applied, `false` stale/superseded without error) and wraps errors as `ui: set mic
 intent: %w`; `GetAudioDevices()` returns `AudioDevices{available, inputs, outputs}` with
 `AudioDevice{id, name, isDefault}` (unavailable voice: `available=false`, empty non-nil lists, no
-error); `StartMicMonitor(deviceID)` treats `voice/app.ErrMonitorSuperseded` as success and wraps
-other errors as `ui: start mic monitor: %w`; `StopMicMonitor()` wraps errors as `ui: stop mic
-monitor: %w`. `ui.VoiceEventSink` implements `voice/app.EventSink` and `MicLevelSink`, mapping
-`VoiceMicLevelEvent` to Wails `voice.micLevel` (`VoiceMicLevelPayload{level, error?}`).
+error); `StopPlayback(messageID)` wraps errors as `ui: stop playback: %w`; `StartMicMonitor(
+deviceID)` treats `voice/app.ErrMonitorSuperseded` as success and wraps other errors as `ui:
+start mic monitor: %w`; `StopMicMonitor()` wraps errors as `ui: stop mic monitor: %w`. The
+unavailable backend's `StopPlayback` is a no-op and `GetVoiceStatus` returns empty
+`ConversationID`/`PlaybackMessageID`. `ui.VoiceEventSink` implements `voice/app.EventSink` and
+`MicLevelSink`, mapping `VoiceMicLevelEvent` to Wails `voice.micLevel`
+(`VoiceMicLevelPayload{level, error?}`).
 
 Wails events (camelCase payloads from `internal/ui`): `voice.state {state, sessionId,
-conversationId, micEnabled, error?}`; `voice.transcript {conversationId, text}`;
+conversationId, micEnabled, playbackMessageId, error?}`; `voice.transcript {conversationId, text}`;
 `voice.interruption {sessionId, conversationId, decision, transcript}`; `voice.micLevel {level,
 error?}` (ephemeral, never buffered or spooled); `conversation.created` exchange-move notification
 from `create_conversation`: `{conversationId, title, messageId?, userMessageIds?,
@@ -445,7 +503,9 @@ then `voice.state` when the target moved; the same reply continues in the destin
 explicit user navigation is preserved. Voice turns emit
 `reply.delta` per delta, `reply.done` on stream completion, `reply.failed` on a reply/empty-reply
 failure and `reply.cancelled` for an interrupted reply or when a playback failure aborts a reply
-before its stream terminal; a retort uses the same ordinary `reply.*` stream. Reply-owned failures
+before its stream terminal; a retort uses the same ordinary `reply.*` stream. A stop-playback or
+Lily-voice-suppressed turn never emits `reply.cancelled`: it still streams deltas, emits
+`reply.done`, persists the assistant message and finishes silently. Reply-owned failures
 are not repeated as a `voice.state` error: the state transition is still emitted with an empty
 error, leaving the error in the reply terminal event. TTS/playback errors are voice-owned and stay
 local: they are reported only via the `voice.state` error, also when they occur after `reply.done`.
@@ -505,7 +565,9 @@ TTS: one entry per phrase; one-shot `Duration = TTFT` and `AudioOut` from the cl
 records `TTFT` = first non-empty audio chunk (playback-paced total duration is not stored as
 synthesis duration), `CharsIn` = phrase rune count, cancelled/failed outcomes keep observed data;
 `ConversationID` = the turn's current owner (`turnOwner.current()`, the destination after a
-committed move). Decision: one entry per attempted Lily resolution (`InterruptionResult.Attempted`;
+committed move). Stopping playback or a Lily-voice-suppressed turn preserves usage recorded for
+already-played phrases, records a synthesis cancelled in flight as `cancelled`, and records no TTS
+usage for suppressed phrases that never started synthesis. Decision: one entry per attempted Lily resolution (`InterruptionResult.Attempted`;
 unconfigured/pre-decision failures are not recorded) with `ProfileID` from the result;
 `ConversationID` = the active turn's current owner (destination after a committed move), else the
 session target; `Outcome` is `ok` when `!Failed` else `failed`; `Duration` is Lily's decision-stage
@@ -535,6 +597,15 @@ Per-message attribution, deferred STT release rules, ledger mapping, pricing and
   `InterruptionArbiter`.
 - Noise suppression is two-state plus dB ceiling; legacy settings missing fields load as
   `true`/15 while explicit `false`/`0` are preserved.
+- Voice capabilities `microphoneEnabled`/`lilyVoiceEnabled` are two-state, default `true`; legacy
+  settings files missing them load `true`, explicit `false` is preserved, and the file DTO always
+  serializes both pointer fields. Capability read errors fail closed (microphone off, Lily's voice
+  off). `voice.micLevel` is emitted automatically during capture; the final zero follows the
+  source rules in Audio devices and microphone monitor.
+- Removed from the voice/UI contract: chat-header `VoiceIndicator` and composer `MicButton` (the
+  main window's `VoicePanel` replaces them; UI rules live in [design/voice.md](../design/voice.md)).
+  `StopPlayback`/`ApplyVoicePreferences` are new; `AudioPreferences` gains the two capability
+  methods.
 
 ## Verification and pending gates
 
@@ -552,6 +623,11 @@ Per-message attribution, deferred STT release rules, ledger mapping, pricing and
   playback and interruption/decision usage ownership) and the event contract allowlist test.
   Interruption execution/usage is covered by `internal/voice/app/bargein_test.go` and
   `usage_test.go`; policy/budget/bridge tests are listed in [barge-in.md](barge-in.md).
+- Capabilities, playback stop, silent turns and conversational level publishing are covered by
+  `internal/voice/app/capabilities_test.go` and `monitor_test.go`, `internal/voice/domain/
+  voice_session_test.go` (`PlaybackStopped`/`ReplyFinished`), settings/UI/bootstrap capability
+  tests and `frontend/tests/voiceLifecycle.test.ts`/`voicePanelMode.test.ts`
+  ([ADR-0026](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)).
 
 ## References
 
@@ -568,7 +644,8 @@ Per-message attribution, deferred STT release rules, ledger mapping, pricing and
   [ADR-0018 TTS phrase limit](../decisions/0018-tts-phrase-limit.md),
   [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md),
   [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
-  [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md)
+  [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),
+  [ADR-0026 independent voice capabilities, playback suppression and conversational metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)
 - [audio-pipeline.md](audio-pipeline.md), [echo-cancellation.md](echo-cancellation.md),
   [barge-in.md](barge-in.md), [engines.md](engines.md), [providers.md](providers.md),
   [statistics.md](statistics.md), [ports.md](ports.md)

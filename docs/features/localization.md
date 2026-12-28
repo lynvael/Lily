@@ -20,9 +20,11 @@ for now: implementation and architecture are decided later.
   closed `UiFailure` copy map (`frontend/src/lib/uiFailure.ts`) and `ErrorNotice`
   ([ui-ux.md](../design/ui-ux.md#errors-and-feedback)). Explanations and actions are the strings
   future i18n translates; provider diagnostic text stays verbatim and untranslated in native
-  `Details`. All error surfaces, including engine profiles load/save/delete and secret set/clear,
-  use this copy map; there is no message catalog or language switch yet. Client/field validation
-  strings stay inline; per-message reply `Retry` awaits item 43.
+  `Details`. All error surfaces, including engine profiles load/save/delete, secret set/clear and
+  the voice stop-playback operation (`voice.stopPlayback`: "Could not stop Lily's speech." /
+  "Try again from the voice panel."), use this copy map; there is no message catalog or language
+  switch yet. Client/field validation strings stay inline; per-message reply `Retry` awaits
+  item 43.
 - Documentation language stays English (repository rule).
 
 ## Target behavior (rough)

@@ -1,6 +1,8 @@
 import type { ProfilesSnapshot, Settings } from "../../lib/backend";
 // Explicit .ts extensions keep this pure module importable by node:test.
 import {
+  DEFAULT_LILY_VOICE_ENABLED,
+  DEFAULT_MICROPHONE_ENABLED,
   DEFAULT_NOISE_SUPPRESSION,
   DEFAULT_NOISE_SUPPRESSION_DB,
   DEFAULT_PRESERVE_THINKING,
@@ -31,6 +33,8 @@ export interface DraftValues {
   noiseSuppressionDb: number;
   ttsPhraseLimitRunes: number;
   preserveThinking: boolean;
+  microphoneEnabled: boolean;
+  lilyVoiceEnabled: boolean;
   playbackVolume: number;
   audioInputDevice: string;
   audioOutputDevice: string;
@@ -61,6 +65,8 @@ export function emptySettingsDraft(): DraftValues {
     noiseSuppressionDb: DEFAULT_NOISE_SUPPRESSION_DB,
     ttsPhraseLimitRunes: DEFAULT_TTS_PHRASE_LIMIT_RUNES,
     preserveThinking: DEFAULT_PRESERVE_THINKING,
+    microphoneEnabled: DEFAULT_MICROPHONE_ENABLED,
+    lilyVoiceEnabled: DEFAULT_LILY_VOICE_ENABLED,
     playbackVolume: 1,
     audioInputDevice: "",
     audioOutputDevice: "",
@@ -84,6 +90,8 @@ export function draftValuesFromSettings(settings: Settings): DraftValues {
     noiseSuppressionDb: settings.noiseSuppressionDb,
     ttsPhraseLimitRunes: settings.ttsPhraseLimitRunes,
     preserveThinking: settings.preserveThinking,
+    microphoneEnabled: settings.microphoneEnabled,
+    lilyVoiceEnabled: settings.lilyVoiceEnabled,
     playbackVolume: settings.playbackVolume,
     audioInputDevice: settings.audioInputDevice,
     audioOutputDevice: settings.audioOutputDevice,
@@ -134,6 +142,8 @@ export function syncSettingsDraft(
       noiseSuppressionDb: syncField("noiseSuppressionDb", next.noiseSuppressionDb),
       ttsPhraseLimitRunes: syncField("ttsPhraseLimitRunes", next.ttsPhraseLimitRunes),
       preserveThinking: syncField("preserveThinking", next.preserveThinking),
+      microphoneEnabled: syncField("microphoneEnabled", next.microphoneEnabled),
+      lilyVoiceEnabled: syncField("lilyVoiceEnabled", next.lilyVoiceEnabled),
       playbackVolume: syncField("playbackVolume", next.playbackVolume),
       audioInputDevice: syncField("audioInputDevice", next.audioInputDevice),
       audioOutputDevice: syncField("audioOutputDevice", next.audioOutputDevice),

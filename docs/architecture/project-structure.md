@@ -45,10 +45,14 @@ and there is no `server` build tag.
   construction/options, public API, command loop, goroutine ownership; `event_buffer.go` —
   presentation event queue/spool policy (memory + spill bounds, priority eviction, FIFO refill,
   spool timeout, panic isolation, warning throttling, final drain); `capture.go` — enable/capture/VAD
-  lifecycle and sequenced microphone intents; `monitor.go` — microphone level monitor (tap vs own
-  stream, ticker/smoothing, `MicLevelSink`, `ErrMonitorSuperseded`); `turn.go`, `bargein.go`,
-  `aec.go` — turn/playback (device fallback), synchronized turn owner retargeted on a committed
-  exchange move, interruption execution (Lily resolves outcomes) and echo-stage orchestration;
+  lifecycle and sequenced microphone intents; `preferences.go` — voice capability reads
+  (`ErrMicrophoneDisabled`, fail-closed) and `ApplyVoicePreferences` reconciliation;
+  `monitor.go` — microphone level publisher/monitor (capture-owned automatic publisher vs
+  own-stream monitor, ticker/smoothing, `MicLevelSink`, `ErrMonitorSuperseded`, `hasLevelSource`);
+  `turn.go`, `bargein.go`, `aec.go` — turn/playback (device fallback, message-scoped
+  `StopPlayback`, `speechSuppressed` silent turns, `playbackMessageID`), synchronized turn owner
+  retargeted on a committed exchange move, interruption execution (Lily resolves outcomes) and
+  echo-stage orchestration;
   `events.go`, `event_codec.go` — sink events and spool encoding; `segmenter.go`, `sentence.go` —
   speech and segment rules. Domain `VoiceSession` remains the state source of truth; `Service`
   delegates queue/spool and capture behavior unchanged.
@@ -72,7 +76,8 @@ and shutdown order (see [runtime.md](runtime.md#startup-and-shutdown)) and the c
   repositories; the four engine registries and `engineCatalog`; `settings/app` load; the usage
   adapter implementing both `conversation/ports.UsageRecorder` and `voice/ports.UsageRecorder`;
   `conversation/app.Service`; startup recovery of interrupted generations; the voice backend
-  (cgo build or `!cgo` unavailable fallback); Wails application, bound services, event registration
+  (cgo build or `!cgo` unavailable fallback); Wails application, bound services (the settings
+  backend is wrapped to reconcile voice capabilities after successful writes), event registration
   and Journal window orchestration; one idempotent shutdown. After recovery, `newLilyService`
   (`internal/bootstrap/lily.go`) creates the single Lily entity and `lily/app.Service[ReplyStream]`
   for one application lifetime with bridged ports `lilyGenerationAdapter` (conversation `SendUserMessages`),

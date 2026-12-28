@@ -4,8 +4,9 @@ import { useChatStore } from "../../stores/chatStore";
 import { useVoiceStore } from "../../stores/voiceStore";
 
 /**
- * Subscribes to voice.state / voice.transcript / voice.interruption / voice.micLevel.
+ * Subscribes to voice.state / voice.transcript / voice.interruption.
  * Called once at App level so events are not lost when switching screens.
+ * Mic level events are subscribed locally by the small meter components.
  */
 export function useVoiceEvents(): void {
   useEffect(() => {
@@ -23,15 +24,11 @@ export function useVoiceEvents(): void {
     const offInterruption = backend.onVoiceInterruption((event) => {
       useVoiceStore.getState().applyInterruption(event);
     });
-    const offMicLevel = backend.onVoiceMicLevel((event) => {
-      useVoiceStore.getState().applyMicLevel(event);
-    });
 
     return () => {
       offState();
       offTranscript();
       offInterruption();
-      offMicLevel();
     };
   }, []);
 }

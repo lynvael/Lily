@@ -50,6 +50,8 @@ type settingsDTO struct {
 	PlaybackVolume      *float64        `json:"playbackVolume,omitempty"`
 	TTSVoice            string          `json:"ttsVoice"`
 	BargeIn             bool            `json:"bargeIn"`
+	MicrophoneEnabled   *bool           `json:"microphoneEnabled"`
+	LilyVoiceEnabled    *bool           `json:"lilyVoiceEnabled"`
 	NoiseSuppression    *bool           `json:"noiseSuppression"`
 	NoiseSuppressionDb  *int            `json:"noiseSuppressionDb"`
 	TTSPhraseLimitRunes *int            `json:"ttsPhraseLimitRunes"`
@@ -98,6 +100,16 @@ func (s *Store) Load(_ context.Context) (settingsdomain.Settings, error) {
 	if dto.PlaybackVolume != nil {
 		playbackVolume = *dto.PlaybackVolume
 	}
+	// Older files lack the voice capability switches: both default on while
+	// explicit false is preserved.
+	microphoneEnabled := settingsdomain.DefaultMicrophoneEnabled
+	if dto.MicrophoneEnabled != nil {
+		microphoneEnabled = *dto.MicrophoneEnabled
+	}
+	lilyVoiceEnabled := settingsdomain.DefaultLilyVoiceEnabled
+	if dto.LilyVoiceEnabled != nil {
+		lilyVoiceEnabled = *dto.LilyVoiceEnabled
+	}
 	// Older files lack noise suppression fields: keep suppression on at the
 	// tuned dB ceiling while preserving explicit false/0.
 	noiseSuppression := settingsdomain.DefaultNoiseSuppression
@@ -128,6 +140,8 @@ func (s *Store) Load(_ context.Context) (settingsdomain.Settings, error) {
 		playbackVolume,
 		dto.TTSVoice,
 		dto.BargeIn,
+		microphoneEnabled,
+		lilyVoiceEnabled,
 		noiseSuppression,
 		noiseSuppressionDb,
 		ttsPhraseLimitRunes,
@@ -149,6 +163,8 @@ func (s *Store) Save(_ context.Context, settings settingsdomain.Settings) error 
 	noiseSuppressionDb := settings.NoiseSuppressionDb()
 	ttsPhraseLimitRunes := settings.TTSPhraseLimitRunes()
 	preserveThinking := settings.PreserveThinking()
+	microphoneEnabled := settings.MicrophoneEnabled()
+	lilyVoiceEnabled := settings.LilyVoiceEnabled()
 	dto := settingsDTO{
 		DefaultModel: modelProfileDTO{
 			LLMProfile:   string(settings.DefaultModel().LLMProfile),
@@ -163,6 +179,8 @@ func (s *Store) Save(_ context.Context, settings settingsdomain.Settings) error 
 		PlaybackVolume:      &playbackVolume,
 		TTSVoice:            settings.TTSVoice(),
 		BargeIn:             settings.BargeIn(),
+		MicrophoneEnabled:   &microphoneEnabled,
+		LilyVoiceEnabled:    &lilyVoiceEnabled,
 		NoiseSuppression:    &noiseSuppression,
 		NoiseSuppressionDb:  &noiseSuppressionDb,
 		TTSPhraseLimitRunes: &ttsPhraseLimitRunes,

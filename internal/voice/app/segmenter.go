@@ -16,6 +16,7 @@ var (
 	ErrUnavailable                = errors.New("voice: audio pipeline unavailable")
 	ErrStopped                    = errors.New("voice: service stopped")
 	ErrEnableSuperseded           = errors.New("voice: microphone enable superseded")
+	ErrMicrophoneDisabled         = errors.New("voice: microphone disabled")
 	ErrInvalidMicSequence         = errors.New("voice: invalid microphone intent sequence")
 	ErrMonitorSuperseded          = errors.New("voice: microphone monitor start superseded")
 	ErrInvalidConversationID      = errors.New("voice: invalid conversation id")

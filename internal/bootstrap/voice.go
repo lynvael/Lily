@@ -78,6 +78,22 @@ func (a *settingsAudioProfiles) BargeInEnabled(ctx context.Context) (bool, error
 	return current.BargeIn(), nil
 }
 
+func (a *settingsAudioProfiles) MicrophoneEnabled(context.Context) (bool, error) {
+	microphoneEnabled, _, ok := a.settings.VoiceCapabilitiesSnapshot()
+	if !ok {
+		return false, fmt.Errorf("bootstrap: microphone enabled preference: %w", settingsapp.ErrNotLoaded)
+	}
+	return microphoneEnabled, nil
+}
+
+func (a *settingsAudioProfiles) LilyVoiceEnabled(context.Context) (bool, error) {
+	_, lilyVoiceEnabled, ok := a.settings.VoiceCapabilitiesSnapshot()
+	if !ok {
+		return false, fmt.Errorf("bootstrap: lily voice enabled preference: %w", settingsapp.ErrNotLoaded)
+	}
+	return lilyVoiceEnabled, nil
+}
+
 func (a *settingsAudioProfiles) PlaybackVolume(ctx context.Context) (float64, error) {
 	current, err := a.settings.Get(ctx)
 	if err != nil {
@@ -163,6 +179,8 @@ func (b *unavailableVoiceBackend) StartMicMonitor(context.Context, string) error
 }
 
 func (b *unavailableVoiceBackend) StopMicMonitor(context.Context) error { return nil }
+
+func (b *unavailableVoiceBackend) StopPlayback(context.Context, string) error { return nil }
 
 func (b *unavailableVoiceBackend) GetVoiceStatus() voiceapp.VoiceStatus {
 	return voiceapp.VoiceStatus{

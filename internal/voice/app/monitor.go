@@ -28,9 +28,34 @@ const (
 	micMonitorTap
 )
 
+type micLevelPublisher struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func (p *micLevelPublisher) stop() {
+	if p == nil {
+		return
+	}
+	p.cancel()
+	<-p.done
+}
+
+func (s *Service) startMicLevelPublisher(level *atomic.Uint64) *micLevelPublisher {
+	ctx, cancel := context.WithCancel(s.ctx)
+	pub := &micLevelPublisher{cancel: cancel, done: make(chan struct{})}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer close(pub.done)
+		s.runMicLevelTicker(ctx, level)
+	}()
+	return pub
+}
+
 // micMonitorRun is one active monitor instance. In own mode it owns a capture
-// stream and its reader writes raw levels to level; in tap mode the ticker
-// reads the active capture pipeline level and no stream is opened.
+// stream, a level publisher and the stream reader; in tap mode it only records
+// the selected device while the capture pipeline publishes levels.
 type micMonitorRun struct {
 	deviceID string
 	mode     micMonitorMode
@@ -38,11 +63,18 @@ type micMonitorRun struct {
 	cancel   context.CancelFunc
 	stream   ports.CaptureStream
 	level    atomic.Uint64
+	pub      *micLevelPublisher
 	wg       sync.WaitGroup
 }
 
 func (r *micMonitorRun) stop() {
-	r.cancel()
+	if r.pub != nil {
+		r.pub.stop()
+		r.pub = nil
+	}
+	if r.cancel != nil {
+		r.cancel()
+	}
 	if r.stream != nil {
 		_ = r.stream.Close()
 	}
@@ -103,6 +135,11 @@ func (s *Service) handleStartMicMonitor(ctx context.Context, deviceID string, re
 		result <- ErrStopped
 		return
 	}
+	if err := s.requireMicrophoneEnabled(); err != nil {
+		s.reconcileMicrophoneDisabled()
+		result <- err
+		return
+	}
 	s.stopMonitor(false)
 	state := &micMonitorState{deviceID: deviceID}
 	s.monitor = state
@@ -122,6 +159,30 @@ func (s *Service) handleStopMicMonitor() {
 // monitor level instead of a second capture stream.
 func (s *Service) micTapsCapture() bool {
 	return s.capture != nil && s.session.MicEnabled()
+}
+
+// hasLevelSource reports whether a capture publisher, a standalone monitor
+// publisher/stream or a pending monitor open remains as a level source. A tap
+// marker (no publisher or stream) is not a source by itself.
+func (s *Service) hasLevelSource() bool {
+	if s.capture != nil && s.capture.levelPub != nil {
+		return true
+	}
+	state := s.monitor
+	if state == nil {
+		return false
+	}
+	if state.pending {
+		return true
+	}
+	run := state.run
+	if run == nil {
+		return false
+	}
+	if run.mode == micMonitorOwn {
+		return run.pub != nil || run.stream != nil
+	}
+	return false
 }
 
 // beginMonitorOpen opens the monitor's own capture stream off the loop and
@@ -234,6 +295,10 @@ func (s *Service) openMonitorCapture(ctx context.Context, deviceID string) (port
 }
 
 func (s *Service) startMonitorOwn(state *micMonitorState, stream ports.CaptureStream) {
+	if s.captureLevelPublisher() != nil {
+		// A capture publisher must stop before an own-stream publisher starts.
+		s.stopCaptureLevelPublisher()
+	}
 	runCtx, cancel := context.WithCancel(s.ctx)
 	run := &micMonitorRun{
 		deviceID: state.deviceID,
@@ -242,19 +307,15 @@ func (s *Service) startMonitorOwn(state *micMonitorState, stream ports.CaptureSt
 		cancel:   cancel,
 		stream:   stream,
 	}
+	run.pub = s.startMicLevelPublisher(&run.level)
 	state.run = run
 
-	run.wg.Add(2)
-	s.wg.Add(2)
+	run.wg.Add(1)
+	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		defer run.wg.Done()
 		s.runMonitorReader(run, stream, state)
-	}()
-	go func() {
-		defer s.wg.Done()
-		defer run.wg.Done()
-		s.runMicLevelTicker(run.ctx, &run.level)
 	}()
 }
 
@@ -267,14 +328,6 @@ func (s *Service) startMonitorTap(state *micMonitorState) {
 		cancel:   cancel,
 	}
 	state.run = run
-
-	run.wg.Add(1)
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
-		defer run.wg.Done()
-		s.runMicLevelTicker(run.ctx, &s.captureLevelBits)
-	}()
 }
 
 func (s *Service) runMonitorReader(
@@ -358,10 +411,18 @@ func (s *Service) onMicEnabled() {
 }
 
 // onMicDisabled reopens the monitor's own stream on its stored device after
-// the capture pipeline it was tapping is closed.
+// the capture pipeline it was tapping is closed. A disabled microphone
+// preference prevents the reopen.
 func (s *Service) onMicDisabled() {
 	state := s.monitor
 	if state == nil || state.run == nil || state.run.mode != micMonitorTap {
+		return
+	}
+	if enabled, err := s.readMicrophoneEnabled(); err != nil || !enabled {
+		if err != nil {
+			s.logger.Warn("voice: read microphone preference, not reopening monitor", "error", err)
+		}
+		s.stopMonitor(false)
 		return
 	}
 	run := state.run
@@ -376,7 +437,7 @@ func (s *Service) onMicDisabled() {
 }
 
 // stopMonitor stops the active monitor and waits for its goroutines. emitFinal
-// sends a final zero level so the UI meter settles.
+// sends a final zero level when no capture feed remains active.
 func (s *Service) stopMonitor(emitFinal bool) {
 	state := s.monitor
 	if state == nil {
@@ -393,7 +454,7 @@ func (s *Service) stopMonitor(emitFinal bool) {
 		state.run = nil
 		run.stop()
 	}
-	if emitFinal {
+	if emitFinal && !s.micTapsCapture() {
 		s.emitMicLevel(VoiceMicLevelEvent{Level: 0})
 	}
 }

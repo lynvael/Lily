@@ -1,6 +1,8 @@
 # ADR-0015: Audio Device Selection and Microphone Level Monitor
 
-Status: Accepted (2026-12-24); implemented (2026-12-24)
+Status: Accepted (2026-12-24); implemented (2026-12-24); amended (2026-12-28 by
+[ADR-0026](0026-voice-capabilities-playback-suppression-and-metering.md) — final-zero rule during
+active capture)
 Date: 2026-12-24
 Deciders: owner
 
@@ -34,6 +36,8 @@ Device selection and a level meter touch the audio adapter (malgo), the settings
 - Otherwise it opens its own capture stream (16 kHz mono, `DeviceID`) on the requested device (or the system default when empty) for the duration of the monitor, off the command loop. `EnableMic` hands an own-stream monitor over to tapping (`onMicEnabled`); `DisableMic` reopens the monitor's own stream on its stored device (`onMicDisabled`); a stale read error from a replaced run is ignored by a run-identity check.
 - Level: frame RMS (`segmentLevel`, floor `1e-7`) → dBFS clamped to `[-60, 0]` → normalized to `[0, 1]` (`(db + 60) / 60`) → smoothed per tick with attack `0.6` (rise) / release `0.15` (fall); emitted at 100 ms by default (about 10 Hz; `WithMicLevelInterval` for tests, non-positive rejected by `NewService` with `ErrInvalidOption`) through an optional sink as the Wails event `voice.micLevel {level, error?}` (`VoiceMicLevelPayload`; camelCase; `error` omitted when empty).
 - The monitor is ephemeral: `VoiceMicLevelEvent` is delivered through the optional `MicLevelSink` interface asserted from `WithEventSink` (`ui.VoiceEventSink` implements it); nil sink drops events. Samples and events never enter the voice event buffer, the SQLite event spool or the replay queue. `StopMicMonitor` emits a final `{level: 0}`; `Stop` and superseded runs do not. A superseded start returns `voice/app.ErrMonitorSuperseded`, which `ui.VoiceService.StartMicMonitor` treats as success; `StopMicMonitor` is idempotent.
+
+  **Amendment (2026-12-28, [ADR-0026](0026-voice-capabilities-playback-suppression-and-metering.md)):** confirmed capture now owns the single automatic level publisher, and the monitor creates no second ticker or stream while capture is active. The final `{level: 0}` is emitted only when the last level source ends (`hasLevelSource()`: capture publisher, pending monitor open, or own-stream monitor publisher/stream; a bare tap marker is not a source), so `StopMicMonitor` during active capture neither zeroes nor disturbs the capture feed. The rest of this decision stands unchanged.
 - A monitor own-stream `Read` error logs `voice: monitor capture read failed`, ends the monitor and emits `voice.micLevel {level: 0, error: "microphone is unavailable: <cause>"}`; context cancellation stays quiet.
 - The UI auto-starts the monitor from the Settings Audio tab once devices have loaded: it loads `GetAudioDevices()` on mount, starts on the current input device, re-targets by starting again on device change or retry (start supersedes in Go; no stop→start race), and stops on leaving the tab (unmount) or when audio becomes unusable.
 - Under `!cgo` or without an audio backend the stub rejects `StartMicMonitor` with `ErrUnavailable` (wrapped `ui: start mic monitor: ...`) and `StopMicMonitor` succeeds; `GetAudioDevices` reports `available=false` with empty lists and the UI disables the selectors/meter and shows the unavailable hint instead of starting the monitor.

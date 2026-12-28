@@ -192,6 +192,10 @@ export interface Settings {
   ttsPhraseLimitRunes: number;
   /** Send saved reasoning back to the model in the conversation history; default true. */
   preserveThinking: boolean;
+  /** Microphone capture switch; default true. */
+  microphoneEnabled: boolean;
+  /** Lily's spoken replies switch; default true. */
+  lilyVoiceEnabled: boolean;
   /** Audio input device ID; empty = system default. */
   audioInputDevice: string;
   /** Audio output device ID; empty = system default. */
@@ -347,6 +351,10 @@ export interface VoiceStatus {
   /** False without cgo/audio adapters (server/headless); controls are disabled. */
   available: boolean;
   micEnabled: boolean;
+  /** Conversation the voice session currently targets; empty when none. */
+  conversationId: string;
+  /** Assistant message whose speech is currently playing; empty when none. */
+  playbackMessageId: string;
   /** Live playback volume in [0, 1]. */
   volume: number;
 }
@@ -356,6 +364,8 @@ export interface VoiceStateEvent {
   sessionId: string;
   conversationId: string;
   micEnabled: boolean;
+  /** Assistant message whose speech is currently playing; empty when none. */
+  playbackMessageId: string;
   error?: string;
 }
 
@@ -614,6 +624,8 @@ export interface Backend {
   updateNoiseSuppressionDb(db: number): Promise<void>;
   updateTTSPhraseLimitRunes(runes: number): Promise<void>;
   updatePreserveThinking(enabled: boolean): Promise<void>;
+  updateMicrophoneEnabled(enabled: boolean): Promise<void>;
+  updateLilyVoiceEnabled(enabled: boolean): Promise<void>;
   /** Empty string selects the system default input device. */
   selectAudioInputDevice(id: string): Promise<void>;
   /** Empty string selects the system default output device. */
@@ -633,6 +645,8 @@ export interface Backend {
   getVoiceStatus(): Promise<VoiceStatus>;
   /** Live playback volume [0, 1] (applied immediately). */
   setVoiceVolume(volume: number): Promise<void>;
+  /** Stops speech playback for the given assistant message without cancelling generation or the mic. */
+  stopPlayback(messageId: string): Promise<void>;
   /** Lists audio devices; available=false when audio is unavailable in this build. */
   getAudioDevices(): Promise<AudioDevices>;
   /** Starts tapping the given input device (empty string = system default) for mic level events. */

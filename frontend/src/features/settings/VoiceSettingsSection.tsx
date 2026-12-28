@@ -26,6 +26,7 @@ import {
   TTS_PHRASE_LIMIT_STEP_RUNES,
 } from "../../lib/defaults";
 import { useSettingsStore } from "../../stores/settingsStore";
+import { useVoiceStore } from "../../stores/voiceStore";
 import { ProfilesEmptyHint } from "./ProfilesEmptyHint";
 import {
   validateTTSVoice,
@@ -63,6 +64,10 @@ export function VoiceSettingsSection({
   const updateTTSPhraseLimitRunes = useSettingsStore(
     (state) => state.updateTTSPhraseLimitRunes,
   );
+  const updateMicrophoneEnabled = useSettingsStore(
+    (state) => state.updateMicrophoneEnabled,
+  );
+  const updateLilyVoiceEnabled = useSettingsStore((state) => state.updateLilyVoiceEnabled);
 
   const sttProfiles = useMemo(
     () => profilesSnapshot?.profiles.filter((profile) => profile.type === "stt") ?? [],
@@ -109,8 +114,78 @@ export function VoiceSettingsSection({
     updateTTSPhraseLimitRunes(runes);
   };
 
+  const onMicrophoneChange = (checked: boolean): void => {
+    updateField("microphoneEnabled", checked);
+    updateMicrophoneEnabled(checked);
+    const voice = useVoiceStore.getState();
+    if (
+      !checked &&
+      voice.available &&
+      (voice.micEnabled || voice.micDesired || voice.pendingIntentDirection !== null)
+    ) {
+      // Stop active or connecting capture without waiting for persistence; a failed save stays in the footer and Retry reconciles.
+      void voice.disableMic();
+    }
+  };
+
+  const onLilyVoiceChange = (checked: boolean): void => {
+    updateField("lilyVoiceEnabled", checked);
+    updateLilyVoiceEnabled(checked);
+    if (!checked) {
+      const playbackMessageId = useVoiceStore.getState().playbackMessageId;
+      if (playbackMessageId) {
+        // Stop playback without waiting for persistence; a failed save stays in the footer and Retry reconciles.
+        void useVoiceStore.getState().stopPlayback(playbackMessageId);
+      }
+    }
+  };
+
   return (
     <>
+      <Card>
+        <CardHeader>
+          <CardTitle>Voice controls</CardTitle>
+          <CardDescription>
+            Independent switches for voice input and spoken replies.
+          </CardDescription>
+        </CardHeader>
+
+        <CardContent className="flex flex-col gap-5">
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="microphone-enabled">Microphone</Label>
+              <p id="microphone-enabled-hint" className="text-xs text-muted-foreground">
+                For voice input. When off, the microphone button and input level meter are
+                removed.
+              </p>
+            </div>
+            <Switch
+              id="microphone-enabled"
+              checked={draft.microphoneEnabled}
+              onCheckedChange={onMicrophoneChange}
+              aria-describedby="microphone-enabled-hint"
+              className="mt-0.5"
+            />
+          </div>
+
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="lily-voice-enabled">Lily&apos;s voice</Label>
+              <p id="lily-voice-enabled-hint" className="text-xs text-muted-foreground">
+                For speaking replies aloud. Voice input keeps working when off.
+              </p>
+            </div>
+            <Switch
+              id="lily-voice-enabled"
+              checked={draft.lilyVoiceEnabled}
+              onCheckedChange={onLilyVoiceChange}
+              aria-describedby="lily-voice-enabled-hint"
+              className="mt-0.5"
+            />
+          </div>
+        </CardContent>
+      </Card>
+
       <Card>
         <CardHeader>
           <CardTitle>Speech</CardTitle>

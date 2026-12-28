@@ -1075,6 +1075,61 @@ func TestVoiceSessionEventPayloads(t *testing.T) {
 	require.Equal(t, t6, speakingFinished.OccurredAt)
 }
 
+func TestVoiceSessionPlaybackStoppedAndReplyFinished(t *testing.T) {
+	t.Run("playback stopped moves speaking to thinking", func(t *testing.T) {
+		v := speakingSession(t)
+		v.PullEvents()
+		later := testNow.Add(time.Second)
+		require.NoError(t, v.PlaybackStopped(later))
+		require.Equal(t, domain.VoiceThinking, v.State())
+		events := v.PullEvents()
+		require.Len(t, events, 1)
+		stopped, ok := events[0].(domain.PlaybackStopped)
+		require.True(t, ok)
+		require.Equal(t, v.ID(), stopped.SessionID)
+		require.Equal(t, later, stopped.OccurredAt)
+	})
+
+	t.Run("playback stopped requires speaking", func(t *testing.T) {
+		v := thinkingSession(t)
+		require.ErrorIs(t, v.PlaybackStopped(testNow), domain.ErrInvalidStateTransition)
+	})
+
+	t.Run("reply finished returns to mic target", func(t *testing.T) {
+		tests := []struct {
+			name string
+			mic  bool
+			want domain.VoiceState
+		}{
+			{name: "mic on listening", mic: true, want: domain.VoiceListening},
+			{name: "mic off idle", mic: false, want: domain.VoiceIdle},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				v := thinkingSession(t)
+				if !tc.mic {
+					require.NoError(t, v.DisableMic(testNow))
+				}
+				v.PullEvents()
+				later := testNow.Add(time.Second)
+				require.NoError(t, v.ReplyFinished(later))
+				require.Equal(t, tc.want, v.State())
+				events := v.PullEvents()
+				require.Len(t, events, 1)
+				finished, ok := events[0].(domain.ReplyFinished)
+				require.True(t, ok)
+				require.Equal(t, v.ID(), finished.SessionID)
+				require.Equal(t, later, finished.OccurredAt)
+			})
+		}
+	})
+
+	t.Run("reply finished requires thinking", func(t *testing.T) {
+		v := speakingSession(t)
+		require.ErrorIs(t, v.ReplyFinished(testNow), domain.ErrInvalidStateTransition)
+	})
+}
+
 func TestVoiceSessionInvalidTransitionMessage(t *testing.T) {
 	v := newSession(t)
 	err := v.SpeechStarted(testNow)

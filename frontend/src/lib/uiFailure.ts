@@ -22,6 +22,7 @@ export const FAILURE_OPERATIONS = [
   "statistics.messages",
   "voice.status",
   "voice.runtime",
+  "voice.stopPlayback",
   "journal.init",
   "journal.read",
   "journal.level",
@@ -138,6 +139,10 @@ const FAILURE_COPY: Record<FailureOperation, FailureCopy> = {
   "voice.runtime": {
     explanation: "The voice session reported an error.",
     action: "Check the selected voice profiles and audio devices in Settings, then try again.",
+  },
+  "voice.stopPlayback": {
+    explanation: "Could not stop Lily's speech.",
+    action: "Try again from the voice panel.",
   },
   "journal.init": {
     explanation: "Could not initialize the Journal.",

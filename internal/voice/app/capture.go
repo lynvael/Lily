@@ -116,6 +116,10 @@ func (s *Service) claimMicIntent(sequence int64, conversationID string) (bool, e
 		return true, nil
 	}
 	s.supersedePendingOpen()
+	if err := s.requireMicrophoneEnabled(); err != nil {
+		s.reconcileMicrophoneDisabled()
+		return false, err
+	}
 	return true, nil
 }
 
@@ -147,6 +151,11 @@ func (s *Service) supersedePendingOpen() {
 func (s *Service) handleEnableMic(ctx context.Context, conversationID string, result chan<- error) {
 	if s.stopping {
 		result <- ErrStopped
+		return
+	}
+	if err := s.requireMicrophoneEnabled(); err != nil {
+		s.reconcileMicrophoneDisabled()
+		result <- err
 		return
 	}
 	if s.session.MicEnabled() {
@@ -271,6 +280,12 @@ func (s *Service) completeEnable(token uint64, conversationID string, opened *op
 		}
 		return
 	}
+	if err := s.requireMicrophoneEnabled(); err != nil {
+		opened.close()
+		s.reconcileMicrophoneDisabled()
+		result <- err
+		return
+	}
 	if openErr != nil {
 		result <- openErr
 		return
@@ -324,6 +339,7 @@ func (s *Service) completeEnable(token uint64, conversationID string, opened *op
 	go s.runCaptureReader(pipeline, opened.resampler)
 	go s.runCaptureProcessor(pipeline)
 	s.onMicEnabled()
+	pipeline.levelPub = s.startMicLevelPublisher(&s.captureLevelBits)
 	s.discardDomainEvents()
 	s.emitState("")
 	result <- nil
@@ -342,7 +358,9 @@ func (s *Service) disableMic(errMsg string) {
 	if !s.session.MicEnabled() {
 		return
 	}
+	hadCapture := s.capture != nil
 	if s.capture != nil {
+		s.stopCaptureLevelPublisher()
 		pipeline := s.capture
 		s.capture = nil
 		pipeline.close()
@@ -364,9 +382,31 @@ func (s *Service) disableMic(errMsg string) {
 	s.captureBargeIn = false
 	s.interruptionPreparation = nil
 	s.discardDomainEvents()
-	s.emitState(errMsg)
-	s.settleSpeakingAfterBargeIn()
-	s.onMicDisabled()
+	if !s.normalizeSuppressedSpeaking(errMsg) {
+		s.emitState(errMsg)
+		s.settleSpeakingAfterBargeIn()
+	}
+	if s.monitor != nil {
+		s.onMicDisabled()
+	}
+	if hadCapture && !s.hasLevelSource() {
+		s.emitMicLevel(VoiceMicLevelEvent{Level: 0})
+	}
+}
+
+func (s *Service) captureLevelPublisher() *micLevelPublisher {
+	if s.capture == nil {
+		return nil
+	}
+	return s.capture.levelPub
+}
+
+func (s *Service) stopCaptureLevelPublisher() {
+	if s.capture == nil || s.capture.levelPub == nil {
+		return
+	}
+	s.capture.levelPub.stop()
+	s.capture.levelPub = nil
 }
 
 type capturePipeline struct {
@@ -380,6 +420,7 @@ type capturePipeline struct {
 	ring       *audio.ReferenceRing
 	readerDone chan struct{}
 	dropped    atomic.Int64
+	levelPub   *micLevelPublisher
 
 	mu     sync.Mutex
 	closed bool
@@ -652,9 +693,11 @@ func (s *Service) handleSpeechDiscarded(p *capturePipeline) {
 	s.captureBargeIn = false
 	s.interruptionPreparation = nil
 	s.discardDomainEvents()
-	s.emitState("")
-	s.resetVADIfListening()
-	s.settleSpeakingAfterBargeIn()
+	if !s.normalizeSuppressedSpeaking("") {
+		s.emitState("")
+		s.resetVADIfListening()
+		s.settleSpeakingAfterBargeIn()
+	}
 }
 
 func (s *Service) handleSpeechSegment(p *capturePipeline, seg Segment) {

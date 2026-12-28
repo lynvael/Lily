@@ -19,7 +19,7 @@ testable state math (`node:test`-covered where marked).
 | Store or module | Owns |
 |---|---|
 | `chatStore` | Active conversation, thread, `streamingMessageId`, error banner (a `UiFailure` or null), session-only `replyFailures` keyed by assistant message id, `pendingConversationId`, history flags, `failedSends`, session-only per-conversation `drafts`, `generatingConversationIds` and `generationAnnouncement`; delegates reply transitions to `replyEvent.ts`, conversation moves to `chatMove.ts`, draft/failed-send helpers to `chatDrafts.ts`, background-generation tracking to `backgroundGeneration.ts`, rename overlays to `conversationRename.ts`, banner ownership to `bannerError.ts` and reply-failure tracking to `replyFailures.ts` |
-| `voiceStore` | Actual vs desired mic state, separate `statusError` (failed status request, the only voice Retry) and `error` (runtime `voice.state`/mic-intent failure), devices, `micLevel`, `monitorError` |
+| `voiceStore` | Actual vs desired mic state, `pendingIntentDirection`, `playbackMessageId`/`playbackError`, separate `statusError` (failed status request, the only voice Retry) and `error` (runtime `voice.state`/mic-intent failure), devices, `micLevel`, `monitorError`; live rules delegated to `voiceLifecycle.ts` |
 | `settingsStore` | Settings DTO, draft, save queue and diagnostic `error` text |
 | `profilesStore` | Profiles snapshot, cached secret statuses, reload after mutations, list error text |
 | `stores/bannerError.ts` (tested) | Pure banner ownership tracking (`history`, `conversation-list`) so a successful reload clears only the failure it owns |
@@ -32,7 +32,9 @@ testable state math (`node:test`-covered where marked).
 | `stores/backgroundGeneration.ts` (tested) | Pure generating-conversation set transitions (`markGenerating`, `clearGenerating`, `applyReplyEventToGenerating`, `transferGenerating`, `isGenerating`, `showGeneratingMarker`) and polite announcement phrasing (`describeGeneratingChange`) |
 | `stores/conversationRename.ts` (tested) + `lib/conversationTitle.ts` (tested) | Pure optimistic rename application/re-sort, stale-list reconciliation overlay and shared title validation (trim, 1..200 runes; also used by the mock) |
 | `stores/chatVoiceCoordinator.ts` (tested) + `chatVoice.ts` | Pure voice-guard orchestration; `chatVoice.ts` is the single binding that reads `voiceStore` |
-| `stores/settingsSave.ts` (tested) | Pure save-queue helpers keyed by typed `SETTINGS_FIELD_MAP` (its keys derive `SETTINGS_FIELDS`) and failure operation mapping (`settings.save`/`settings.refresh`) |
+| `stores/settingsSave.ts` (tested) | Pure save-queue helpers keyed by typed `SETTINGS_FIELD_MAP` (its keys derive `SETTINGS_FIELDS`), successful capability patching (`applySuccessfulCapabilities`) and failure operation mapping (`settings.save`/`settings.refresh`) |
+| `stores/voiceLifecycle.ts` (tested) | Pure mic-intent ack confirmation/stale/superseded rules, actual-state reconcile, auto-disable clear rule, status response fence/success/error patches, interruption clearing on idle/listening/capturing/transcribing |
+| `features/voice/voicePanelMode.ts` (tested) | Pure panel visibility/layout/compact/plain-text, mic control/action/static/reason, connecting/cancelling/stopping labels, meter and error visibility, `Stop playback` visibility, interruption display |
 | `features/settings/settingsDraft.ts` (tested) | Pure settings defaults, mapping, sync, validators |
 | `features/settings/defaultModelGroup.ts` (tested) | Pure default-model group serialization across Model and Advanced (`llmProfileId`, `systemPrompt`, `params` with nullable per-field params) and context-window re-validation |
 | `features/settings/settingsValidation.ts` (tested) | Pure tab validation ownership: parameter and prompt errors → Advanced, `ttsVoice` → Voice, Model Max tokens context cue, empty LLM profile valid |
@@ -45,9 +47,11 @@ state is session-only.
 
 ## Wails event synchronization
 
-- Reply and voice subscriptions are app-level (`useReplyEvents`, `useVoiceEvents`, also
-  `voice.micLevel` → `voiceStore.applyMicLevel`); `Events.On` subscriptions unsubscribe in
-  `useEffect`.
+- Reply and voice subscriptions are app-level (`useReplyEvents`, `useVoiceEvents` for
+  `voice.state`/`transcript`/`interruption`); `Events.On` subscriptions unsubscribe in
+  `useEffect`. `voice.micLevel` is subscribed only in the small meter components through the shared
+  ref-counted `useVoiceMicLevelEvents` (`features/voice/useVoiceMicLevel.ts`), not at `App` level;
+  its last unmount unsubscribes and resets `micLevel`/`monitorError`.
 - `conversation.created` from `create_conversation`: a legacy event without move metadata selects
   the new conversation before reloading the list (`selectConversation(id)` then
   `loadConversations()`). A move notification (`messageId` or `messages` present) is handled
@@ -94,8 +98,9 @@ Visible marker, tooltip and announcement copy: [chat.md](../design/chat.md#conve
   `role="status"` region: `Generating reply in "<title>"` / `Reply finished in "<title>"`, a
   title-less variant, and plural counts for several conversations. Navigation alone does not
   re-announce and repeated events that do not change the list produce no announcement.
-- `voice.state` drives actual state and errors; a settled event with an error and
-  `micEnabled=false` clears the desired on state (capture auto-off). `voice.micLevel` is an
+- `voice.state` drives actual state, `playbackMessageId` and errors; a `micEnabled=false` event
+  clears desired on (auto-off) even with an empty error unless a newer pending enable is in flight,
+  and a newer state event or capture failure wins over an older mic ack. `voice.micLevel` is an
   ephemeral normalized `[0,1]` sample, never spooled.
 - `voice.transcript` adds an optimistic user message (`applyVoiceTranscript`, `temp_voice_` id,
   dedupe) and reconciles on the voice-turn terminal `reply.*` from `GetConversation` (voice
@@ -207,12 +212,24 @@ Visible guard behaviour (target-row spinner, `aria-busy`, "Switching…") is in
   binding that reads `voiceStore`.
 - `voiceStore` keeps actual `micEnabled`/`conversationId` (`GetVoiceStatus`/`voice.state`)
   separate from logical `micDesired`/`desiredConversationId` (true while the user wants the mic
-  on, including while an open is pending). `MicButton` treats `micDesired || micEnabled` as on;
-  a pending disable keeps it disabled via `busy`. A `false` ack or error reconciles the desired
-  state to the actual reported state and surfaces the error. `statusError` (failed
-  `GetVoiceStatus`) is stored separately from runtime `error` (`voice.state`/mic intent), so only
-  the status failure offers `Retry`; audio device/monitor/live-volume failures live in their own
-  fields/state and never appear as `voice.state` errors.
+  on, including while an open is pending); it also holds `playbackMessageId`, `playbackError`
+  (failed `stopPlayback`, dismiss only), `pendingIntentDirection` (`enable`/`disable`/null) and
+  `statusLoaded`/`loading`. The panel treats `micDesired || micEnabled` as on; a pending disable
+  keeps it disabled via `busy`. Pure rules in `stores/voiceLifecycle.ts`:
+  `resolveAppliedMicAck` (a `true` ack confirms capture only when no newer state event arrived;
+  stale/superseded attempts are ignored; a newer actual state or capture failure wins; a
+  different actual conversation reconciles desired to it), `resolveRejectedMicAck`/`_false` ack and
+  error (`reconcileDesiredToActual`; supersession is not a failure), `autoDisableClearsDesired`
+  (true even with an empty error unless a newer pending enable), `statusResponseDisposition`
+  (newer status request supersedes; any lifecycle revision started after the request makes the
+  response stale) and `statusSuccessPatch`/`statusErrorPatch` (status carries `conversationId`
+  and `playbackMessageId`; status failure sets `available=false`). `interruptionAfterStateEvent`
+  clears interruption on idle/listening/capturing/transcribing. `statusError` (failed
+  `GetVoiceStatus`) is stored separately from runtime `error` (`voice.state`/mic intent) and
+  `playbackError`, so only the status failure offers `Retry`; audio device/monitor/live-volume
+  failures live in their own fields/state and never appear as `voice.state` errors.
+  `startMicMonitor`/`stopMicMonitor` no longer reset the active `micLevel` (the backend controls
+  final zero and source handover). `chatVoiceCoordinator.ts` keeps conversation-target guards.
 - Intent sequences come from `nextMicIntentSequence()`: a positive safe high-water persisted in
   `localStorage` `lily.micIntentSequence`, floored by `Date.now() * 1000` so a renderer reload
   still exceeds the backend's last accepted sequence.
@@ -235,8 +252,16 @@ Visible guard behaviour (target-row spinner, `aria-busy`, "Switching…") is in
 Visible save states, footer priority and copy: [settings.md](../design/settings.md#auto-save-and-footer).
 
 - Settings edits are debounced 300 ms (`SETTINGS_SAVE_DEBOUNCE_MS` in `settingsStore.ts`; no Save
-  button); pending edits flush on leaving the settings screen and on `beforeunload`. Profile
-  create/update/delete and secret set/clear are immediate calls (no debounce).
+  button); pending edits flush on leaving the settings screen and on `beforeunload`. The voice
+  capability switches (`microphoneEnabled`, `lilyVoiceEnabled`) flush immediately through the same
+  serialized queue. Profile create/update/delete and secret set/clear are immediate calls (no
+  debounce). After a batch with a successful capability write,
+  `applySuccessfulCapabilities(settings, batch, failedWrites)` patches the committed capability
+  values into the store even if the following `GetSettings()` refresh fails. Immediate off
+  gestures in `VoiceSettingsSection` call `disableMic` (microphone off while voice is available
+  and capture is active/desired/pending) or `stopPlayback(playbackMessageId)` (Lily's voice off
+  while playback is active) without waiting for the save; a failed save stays visible/retryable in
+  the footer.
 - Pure helpers `stores/settingsSave.ts` (`runSettingsOperations`, `planAfterFlush`,
   `deriveSaveStatus`, `isRetryAvailable`) are keyed by typed `SETTINGS_FIELD_MAP` (its keys
   derive `SETTINGS_FIELDS`). Saves are serialized batches (one at a time, latest value wins);
@@ -342,9 +367,13 @@ the limits shown in
   reads; mutations, send, cancel and message-less `reply.generate` have none. Retained send errors
   are local (`conversation.send`, dismiss only). Per-reply diagnostics are session-only in
   `replyFailures`; they never cross conversations, follow exchange moves and are removed on delete.
-- Voice: `statusError` (`voice.status`) is Retryable; runtime `error` (`voice.runtime`) is
-  dismissible only. Audio device/monitor/volume failures stay local to the Audio card with local
-  Retry (`audio.devices`, `audio.monitor`, `audio.volume`), and volume failures guard stale attempts.
+- Voice: `statusError` (`voice.status`) is Retryable; runtime `error` (`voice.runtime`) and
+  `playbackError` (`voice.stopPlayback`, "Could not stop Lily's speech." / "Try again from the
+  voice panel.") are dismissible only; `stopPlayback` ignores stale failures by attempt counter.
+  Audio device/monitor/volume failures stay local to the Audio card with local Retry
+  (`audio.devices`, `audio.monitor`, `audio.volume`), and volume failures guard stale attempts.
+  Committed `microphoneEnabled` off suppresses the Audio-tab monitor and disables the microphone
+  input select/meter (`Microphone is off in Settings → Voice.`) while output controls stay usable.
 - Settings footer failure operations come from save status; load uses `settings.load`. Profile
   surfaces use `profiles.load` (reload-only Retry), `profiles.save` and `profiles.delete` (no Retry
   button; form Save/Create or Delete remains), and local `secret.set`/`secret.clear` with Retry
@@ -371,13 +400,16 @@ the limits shown in
 
 ## Verification and pending gates
 
-- Covered by `node:test`: `stores/settingsSave.ts`, `features/settings/settingsDraft.ts`,
-  `features/settings/defaultModelGroup.ts`, `features/settings/settingsValidation.ts`,
-  `features/settings/profileDialog.ts`, `features/chat/statsResource.ts`, `stores/replyEvent.ts`,
-  `stores/chatMove.ts`, `stores/chatVoiceCoordinator.ts`, `stores/chatDrafts.ts`,
+- Covered by `node:test`: `stores/settingsSave.ts` (incl. immediate capability flush and
+  successful-capability patching), `features/settings/settingsDraft.ts` (incl. capability
+  defaults/sync), `features/settings/defaultModelGroup.ts`,
+  `features/settings/settingsValidation.ts`, `features/settings/profileDialog.ts`,
+  `features/chat/statsResource.ts`, `stores/replyEvent.ts`, `stores/chatMove.ts`,
+  `stores/chatVoiceCoordinator.ts`, `stores/chatDrafts.ts`,
   `stores/backgroundGeneration.ts`, `stores/conversationRename.ts`, `stores/bannerError.ts`,
-  `stores/replyFailures.ts`, `lib/uiFailure.ts`, `lib/conversationTitle.ts`,
-  `features/journal/journalFormat.ts`.
+  `stores/replyFailures.ts`, `stores/voiceLifecycle.ts`,
+  `features/voice/voicePanelMode.ts`, `lib/uiFailure.ts` (incl. `voice.stopPlayback`),
+  `lib/conversationTitle.ts`, `features/journal/journalFormat.ts`.
 - Pending: no DOM/React runner or Vitest yet; component-level state behaviour (history scheduler,
   failed-send retention, voice guards in components, profiles store/dialog, ErrorNotice live
   regions and focus, Journal controller) is verified by review and manual checks — policy in
@@ -398,4 +430,5 @@ the limits shown in
   [ADR-0017 journal window and JSONL log](../decisions/0017-journal-window-and-jsonl-log.md),
   [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
   [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
-  [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md)
+  [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),
+  [ADR-0026 voice capabilities, playback suppression and conversational metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)

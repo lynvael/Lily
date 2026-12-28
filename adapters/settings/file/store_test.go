@@ -47,6 +47,8 @@ func sampleSettings(t *testing.T, now time.Time) settingsdomain.Settings {
 		"  alloy  ",
 		true,
 		true,
+		true,
+		true,
 		25,
 		300,
 		false,
@@ -72,6 +74,8 @@ func TestStoreLoadMissingFile(t *testing.T) {
 	require.Equal(t, 15, settings.NoiseSuppressionDb())
 	require.Equal(t, 120, settings.TTSPhraseLimitRunes())
 	require.True(t, settings.PreserveThinking())
+	require.True(t, settings.MicrophoneEnabled())
+	require.True(t, settings.LilyVoiceEnabled())
 
 	_, err = os.Stat(path)
 	require.True(t, os.IsNotExist(err))
@@ -104,6 +108,8 @@ func TestStoreSaveLoadRoundTrip(t *testing.T) {
 	require.Equal(t, 25, loaded.NoiseSuppressionDb())
 	require.Equal(t, 300, loaded.TTSPhraseLimitRunes())
 	require.False(t, loaded.PreserveThinking())
+	require.True(t, loaded.MicrophoneEnabled())
+	require.True(t, loaded.LilyVoiceEnabled())
 	require.Equal(t, "mic-1", loaded.AudioInputDevice())
 	require.Equal(t, "spk-2", loaded.AudioOutputDevice())
 	require.True(t, loaded.UpdatedAt().Equal(now))
@@ -127,6 +133,8 @@ func TestStoreSaveWritesVoiceFields(t *testing.T) {
 		0.25,
 		"some-voice",
 		true,
+		true,
+		false,
 		false,
 		0,
 		40,
@@ -150,6 +158,8 @@ func TestStoreSaveWritesVoiceFields(t *testing.T) {
 		"noiseSuppressionDb",
 		"ttsPhraseLimitRunes",
 		"preserveThinking",
+		"microphoneEnabled",
+		"lilyVoiceEnabled",
 		"arbiterProfileId",
 		"arbiterSystemPrompt",
 		"arbiterRetortPrompt",
@@ -163,6 +173,35 @@ func TestStoreSaveWritesVoiceFields(t *testing.T) {
 	require.Equal(t, "0", string(raw["noiseSuppressionDb"]))
 	require.Equal(t, "40", string(raw["ttsPhraseLimitRunes"]))
 	require.Equal(t, "false", string(raw["preserveThinking"]))
+	require.Equal(t, "true", string(raw["microphoneEnabled"]))
+	require.Equal(t, "false", string(raw["lilyVoiceEnabled"]))
+}
+
+func TestStoreVoiceCapabilitiesExplicitFalseRoundTrip(t *testing.T) {
+	store, path := testStore(t)
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	settings, err := settingsdomain.RestoreSettings(
+		convdomain.ModelProfile{},
+		"", "", "", "", "",
+		1, "", false,
+		false,
+		false,
+		true, 15, 120, true, "", "", now,
+	)
+	require.NoError(t, err)
+	require.NoError(t, store.Save(context.Background(), settings))
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var raw map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &raw))
+	require.Equal(t, "false", string(raw["microphoneEnabled"]))
+	require.Equal(t, "false", string(raw["lilyVoiceEnabled"]))
+
+	loaded, err := store.Load(context.Background())
+	require.NoError(t, err)
+	require.False(t, loaded.MicrophoneEnabled())
+	require.False(t, loaded.LilyVoiceEnabled())
 }
 
 func TestStoreLoadLegacyFileDefaults(t *testing.T) {
@@ -199,8 +238,37 @@ func TestStoreLoadLegacyFileDefaults(t *testing.T) {
 	require.Equal(t, 15, loaded.NoiseSuppressionDb())
 	require.Equal(t, 120, loaded.TTSPhraseLimitRunes())
 	require.True(t, loaded.PreserveThinking())
+	require.True(t, loaded.MicrophoneEnabled())
+	require.True(t, loaded.LilyVoiceEnabled())
 	require.Empty(t, loaded.AudioInputDevice())
 	require.Empty(t, loaded.AudioOutputDevice())
+}
+
+func TestStoreLoadExplicitVoiceCapabilitiesKept(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{name: "microphone explicit false", raw: `{"microphoneEnabled":false}`, want: false},
+		{name: "microphone explicit true", raw: `{"microphoneEnabled":true}`, want: true},
+		{name: "lily voice explicit false", raw: `{"lilyVoiceEnabled":false}`, want: false},
+		{name: "lily voice explicit true", raw: `{"lilyVoiceEnabled":true}`, want: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store, path := testStore(t)
+			require.NoError(t, os.WriteFile(path, []byte(tc.raw), 0o600))
+
+			loaded, err := store.Load(context.Background())
+			require.NoError(t, err)
+			if strings.Contains(tc.raw, "microphoneEnabled") {
+				require.Equal(t, tc.want, loaded.MicrophoneEnabled())
+				return
+			}
+			require.Equal(t, tc.want, loaded.LilyVoiceEnabled())
+		})
+	}
 }
 
 func TestStoreLoadExplicitTTSPhraseLimitKept(t *testing.T) {
@@ -314,6 +382,8 @@ func TestStoreSaveOverwrites(t *testing.T) {
 		"",
 		false,
 		true,
+		true,
+		true,
 		15,
 		120,
 		true,
@@ -338,6 +408,8 @@ func TestStoreSaveOverwrites(t *testing.T) {
 	require.Equal(t, 15, loaded.NoiseSuppressionDb())
 	require.Equal(t, 120, loaded.TTSPhraseLimitRunes())
 	require.True(t, loaded.PreserveThinking())
+	require.True(t, loaded.MicrophoneEnabled())
+	require.True(t, loaded.LilyVoiceEnabled())
 }
 
 func TestStoreLoadInvalidJSON(t *testing.T) {

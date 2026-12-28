@@ -50,7 +50,11 @@ session reply-diagnostic helpers.
   not depend on `features` or `components`.
 - **FSD-lite (owner decision):** the import model is kept as is and full FSD is not introduced.
   Cross-feature composition is allowed only through a feature's public `index.ts` (currently
-  `features/chat` imports `MicButton` and `VoiceIndicator` from `../voice` — 2 imports).
+  `features/settings` imports `useVoiceMicLevelEvents` from `../voice` — 1 import; `app` composes
+  `VoicePanel`). `features/voice` exposes `VoicePanel`, `VoiceLevelMeter`, `useVoiceMicLevelEvents`
+  and `useVoiceEvents`; the deleted `MicButton`/`VoiceIndicator` are replaced by the panel, and
+  `voicePanelMode.ts`/`useVoiceMicLevel.ts`/`VoiceLevelMeter.tsx` hold the panel rules and
+  metering. `stores/voiceLifecycle.ts` holds the pure voice lifecycle rules.
   `components/ui` holds shadcn primitives only; custom components go in `components/common` or
   inside a feature.
 - A store is a slice of feature state (selectors, no business rules). Settings are persisted only
@@ -106,10 +110,15 @@ session reply-diagnostic helpers.
   - profile catalog with engine descriptors, schemas and full capabilities (incl. `context_window`
     on the LLM profile and the `omnivoice` sound tags), derived secret refs with collision
     checks, snapshot `keyringAvailable` and secret statuses, decision profiles and arbiter
-    prompts, `preserveThinking` (`DEFAULT_PRESERVE_THINKING` = true, validated update), settings
-    validation mirrors;
-  - fake audio devices, validated device selects, a simulated ~100 ms mic-level monitor, and
-    ordered `setMicIntent` (positive safe-integer sequence, `false` at or below the high-water
+    prompts, `preserveThinking` (`DEFAULT_PRESERVE_THINKING` = true, validated update),
+    `microphoneEnabled`/`lilyVoiceEnabled` (`DEFAULT_MICROPHONE_ENABLED`/
+    `DEFAULT_LILY_VOICE_ENABLED` = true, validated updates; turning microphone off stops mock
+    capture, turning Lily's voice off stops mock playback), settings validation mirrors;
+  - fake audio devices, validated device selects, automatic capture levels plus a simulated ~100 ms
+    mic-level monitor (single emitter, no duplicate ticker), capability enforcement (`setMicIntent`
+    rejects a microphone-on request when the microphone is disabled; monitor start rejects when
+    disabled), `stopPlayback(messageId)` with `lily.voice.mockStopPlaybackError=1`, and ordered
+    `setMicIntent` (positive safe-integer sequence, `false` at or below the high-water
     mark or when superseded, empty conversation ID = Off, unknown conversation rejected);
   - seeded history with persisted reasoning/tool-call artifacts (completed, failed, truncated,
     running), deterministic reply stats, per-conversation usage records, per-message statistics
@@ -125,8 +134,9 @@ session reply-diagnostic helpers.
     `lily.chat.mockListError=1` (list reject), `lily.chat.mockHistoryError=1` (history reject),
     `lily.chat.mockFailPartial=1` (`/fail` partial stream); voice `lily.voice.mockStatusError=1`,
     `lily.voice.mockStateError=1`, `lily.voice.mockDevicesError=1`, `lily.voice.mockMonitorError=1`,
-    `lily.voice.mockVolumeError=1`; settings `lily.settings.mockLoadError=1`,
-    `lily.settings.mockRefreshError=1`, `lily.settings.mockSaveError=1`; statistics
+    `lily.voice.mockVolumeError=1`, `lily.voice.mockStopPlaybackError=1`; settings
+    `lily.settings.mockLoadError=1`, `lily.settings.mockRefreshError=1`,
+    `lily.settings.mockSaveError=1` (also covers voice capability writes); statistics
     `lily.stats.mockSummaryError=1`, `lily.stats.mockMessagesError=1`; Journal flags in
     [journal.md](../design/journal.md#browser-mock-flags); startup
     `lily.startup.mockInitError=1` (value `long` for an oversized diagnostic) in `lib/backend.ts`.
@@ -142,9 +152,9 @@ fields are camelCase from the JSON tags of `internal/ui/dto.go`.
 |---|---|
 | `ChatService` | Send, streamed reply, `CancelGeneration`/`CancelReply`, history, `RenameConversation`; events `reply.*`, `conversation.created`; `Message.stats`/`reasoning`/`toolCalls`; `Conversation.context` |
 | `UsageService` | `GetDialogueUsage`, `GetDialogueMessages` ([statistics.md](../architecture/statistics.md)) |
-| `SettingsService` | Settings DTO and immediate update methods (no server-side debounce) |
+| `SettingsService` | Settings DTO (incl. `microphoneEnabled`/`lilyVoiceEnabled`) and immediate update methods `UpdateMicrophoneEnabled`/`UpdateLilyVoiceEnabled` (no server-side debounce; capability writes also reconcile voice in bootstrap) |
 | `ProfilesService` | Profile CRUD, descriptors with capabilities, derived read-only `secretRef`, write-only secret status/set/clear, snapshot `keyringAvailable` |
-| `VoiceService` | Mic intent, status, volume, device list and monitor calls; events `voice.*` |
+| `VoiceService` | Mic intent, status (`conversationId`, `playbackMessageId`), volume, `StopPlayback`, device list and monitor calls; events `voice.*` |
 | `JournalService` | Open, info, tail/since reads, recording level, reveal; no events — the window polls |
 | `IntegrationService` (planned) | Discord connection, channel bindings, status; OpenCode is a future separate window/app tool |
 
@@ -175,12 +185,16 @@ fields are camelCase from the JSON tags of `internal/ui/dto.go`.
   [frontend-state.md](frontend-state.md#wails-event-synchronization); contract:
   [conversation-contracts.md](../architecture/conversation-contracts.md#chat-ui-contract),
   [voice-contracts.md](../architecture/voice-contracts.md#voice-service-api-and-event-delivery).
-- Voice events: `voice.state`, `voice.transcript`, `voice.interruption`, `voice.micLevel`
-  (normalized `[0,1]`, ephemeral). Legacy `emotion`/`style`/`retort` fields were removed from the
-  Go event and DTO and `internal/voice/app/event_contract_test.go` pins event kinds and payload
-  fields against `internal/ui/dto.go`. Subscription uses `Events.On` from `@wailsio/runtime` with
-  unsubscribe in `useEffect`; `useReplyEvents` and `useVoiceEvents` (also `voice.micLevel` →
-  `voiceStore.applyMicLevel`) run once at `App` level so a reply survives screen switches.
+- Voice events: `voice.state` (incl. `playbackMessageId`), `voice.transcript`,
+  `voice.interruption`, `voice.micLevel` (normalized `[0,1]`, ephemeral). Legacy
+  `emotion`/`style`/`retort` fields were removed from the Go event and DTO and
+  `internal/voice/app/event_contract_test.go` pins event kinds and payload fields against
+  `internal/ui/dto.go`. Subscription uses `Events.On` from `@wailsio/runtime` with unsubscribe in
+  `useEffect`; `useReplyEvents` and `useVoiceEvents` (`voice.state`/`transcript`/`interruption`)
+  run once at `App` level so a reply survives screen switches. `voice.micLevel` is subscribed only
+  in the small meter components (`features/voice/useVoiceMicLevel.ts`, shared ref-counted
+  `useVoiceMicLevelEvents` used by the panel meter and the Audio-tab meter), never at `App` level
+  or by the whole panel; the last subscriber unsubscribes and resets `micLevel`/`monitorError`.
   `voice.transcript` adds an optimistic user message (`temp_voice_` id, dedupe) reconciled on the
   terminal voice-turn `reply.*` event; the voice target follows guarded navigation
   ([frontend-state.md](frontend-state.md#voice-store-guards)).
@@ -192,7 +206,10 @@ fields are camelCase from the JSON tags of `internal/ui/dto.go`.
   [voice-contracts.md](../architecture/voice-contracts.md).
 - Settings: `wailsBackend.normalizeSettings` fills missing `noiseSuppression`/`noiseSuppressionDb`
   from older generated bindings with `true`/15, missing `ttsPhraseLimitRunes` with 120, missing
-  `preserveThinking` with `true`, and missing audio device IDs with `""`. Profile options and
+  `preserveThinking` with `true`, missing `microphoneEnabled`/`lilyVoiceEnabled` with `true`, and
+  missing audio device IDs with `""`. `updateMicrophoneEnabled`/`updateLilyVoiceEnabled` map to
+  `UpdateMicrophoneEnabled`/`UpdateLilyVoiceEnabled`; the store flushes both immediately and
+  patches committed capability values on a successful write. Profile options and
   schemas come from `ProfilesService.GetProfiles()` (no profile lists in the settings DTO).
   `UpdateDefaultModel` returns `void` (the partial merge lives in
   `settings/app.UpdateDefaultModelPatch`), so the UI re-reads `GetSettings()` after saving.
@@ -215,10 +232,12 @@ fields are camelCase from the JSON tags of `internal/ui/dto.go`.
   `journalservice` bindings or methods throw an actionable error naming
   `wails3 generate bindings`.
 - Voice wrapper: `wailsBackend` maps missing voice bindings to `{available: false, inputs: [],
-  outputs: []}`, no-ops for monitor start/stop and `false` for `setMicIntent`; when the module
-  exists without `SetMicIntent` it throws
-  `VoiceService.SetMicIntent is missing from generated bindings: run wails3 generate bindings`;
-  device fields are normalized (`id`/`name`/`isDefault` defaults).
+  outputs: []}` with empty `conversationId`/`playbackMessageId`, no-ops for monitor start/stop and
+  `stopPlayback`, and `false` for `setMicIntent`; when the module exists without `SetMicIntent` it
+  throws `VoiceService.SetMicIntent is missing from generated bindings: run wails3 generate
+  bindings`; `GetVoiceStatus`/`voice.state` normalize missing status fields
+  (`conversationId`/`playbackMessageId` default `""`), and device fields are normalized
+  (`id`/`name`/`isDefault` defaults).
 - In an unsupported `!cgo` compilation (builds are CGO-only) voice is unavailable; voice controls
   are hidden or disabled from backend status, not a frontend build flag
   ([voice-contracts.md](../architecture/voice-contracts.md)).
@@ -285,8 +304,10 @@ the binding/DTO contract by [architecture/journal.md](../architecture/journal.md
   stacks or metadata), capped at 2048 code points; `ErrorNotice` shows explanation/action plus a
   native `Details` `<pre>` only when such a diagnostic exists, with caller-owned `Retry`/`Dismiss`
   and `role="none"` inside ancestor live regions to avoid duplicate announcements. Retry repeats
-  only the failed read/retryable operation; mutations, sends, cancel, voice runtime errors and
-  startup have no Retry. Profile surfaces: `profiles.load` has reload-only Retry (including the
+  only the failed read/retryable operation; mutations, sends, cancel, voice runtime errors, voice
+  stop-playback errors (`voice.stopPlayback`, "Could not stop Lily's speech." / "Try again from
+  the voice panel.", dismiss only) and startup have no Retry. Profile surfaces: `profiles.load`
+  has reload-only Retry (including the
   local reload-after-save error, which never resubmits the save); `profiles.save` and
   `profiles.delete` have no Retry button because Save/Create or Delete remains; secret set/clear
   Retry only while the input/key still allows a meaningful repeat; client/field validation stays
@@ -305,8 +326,8 @@ Frontend tests use the built-in Node runner (`npm test` → `node --test tests/`
 only: `settingsSave`, `settingsDraft`, `defaultModelGroup`, `settingsValidation`, `profileDialog`,
 `statsResource`, `replyEvent`, `chatVoiceCoordinator`, `chatMove`, `chatDrafts`,
 `backgroundGeneration`, `conversationRename`, `bannerError`, `replyFailures`, `uiFailure`,
-`journalFormat` (`frontend/tests/`; `conversationRename` also covers
-`lib/conversationTitle.ts`). No DOM/React
+`journalFormat`, `voiceLifecycle`, `voicePanelMode` (`frontend/tests/`; `conversationRename` also
+covers `lib/conversationTitle.ts`). No DOM/React
 environment and no Vitest in `package.json`/lock yet; Vitest and component tests are **planned**
 (policy: [testing.md](testing.md)). Pure modules ready for
 future tests: `statsFormat.ts`, `statsSeries.ts`, `statsTheme.ts`, the Journal pure modules,
@@ -357,4 +378,5 @@ clear), and moving to TypeScript 7 after a toolchain check.
   [0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md),
   [0020 per-message statistics](../decisions/0020-per-message-statistics.md),
   [0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
-  [0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md)
+  [0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),
+  [0026 voice capabilities, playback suppression and conversational metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)

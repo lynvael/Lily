@@ -17,6 +17,7 @@ type VoiceBackend interface {
 	ListAudioDevices(ctx context.Context) (voiceports.AudioDevices, error)
 	StartMicMonitor(ctx context.Context, deviceID string) error
 	StopMicMonitor(ctx context.Context) error
+	StopPlayback(ctx context.Context, messageID string) error
 }
 
 // VoiceService binds voice controls to the frontend.
@@ -45,10 +46,12 @@ func (s *VoiceService) SetMicIntent(sequence int64, conversationID string) (bool
 func (s *VoiceService) GetVoiceStatus() VoiceStatus {
 	status := s.voice.GetVoiceStatus()
 	return VoiceStatus{
-		State:      string(status.State),
-		Available:  status.Available,
-		MicEnabled: status.MicEnabled,
-		Volume:     status.Volume,
+		State:             string(status.State),
+		Available:         status.Available,
+		MicEnabled:        status.MicEnabled,
+		Volume:            status.Volume,
+		ConversationID:    status.ConversationID,
+		PlaybackMessageID: status.PlaybackMessageID,
 	}
 }
 
@@ -112,6 +115,15 @@ func (s *VoiceService) StopMicMonitor() error {
 	return nil
 }
 
+// StopPlayback silences playback of the given assistant message without
+// cancelling its generation.
+func (s *VoiceService) StopPlayback(messageID string) error {
+	if err := s.voice.StopPlayback(context.Background(), messageID); err != nil {
+		return fmt.Errorf("ui: stop playback: %w", err)
+	}
+	return nil
+}
+
 // VoiceEventSink translates voice app events into Wails UI events.
 type VoiceEventSink struct {
 	emitter EventEmitter
@@ -131,11 +143,12 @@ func (s *VoiceEventSink) VoiceState(event voiceapp.VoiceStateEvent) {
 		return
 	}
 	s.emitter.Emit(EventVoiceState, VoiceStatePayload{
-		State:          string(event.State),
-		SessionID:      event.SessionID,
-		ConversationID: event.ConversationID,
-		MicEnabled:     event.MicEnabled,
-		Error:          event.Error,
+		State:             string(event.State),
+		SessionID:         event.SessionID,
+		ConversationID:    event.ConversationID,
+		MicEnabled:        event.MicEnabled,
+		PlaybackMessageID: event.PlaybackMessageID,
+		Error:             event.Error,
 	})
 }
 

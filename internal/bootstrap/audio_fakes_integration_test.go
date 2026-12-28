@@ -522,6 +522,14 @@ func (p *intgPreferences) BargeInEnabled(context.Context) (bool, error) {
 	return p.bargeIn, nil
 }
 
+func (p *intgPreferences) MicrophoneEnabled(context.Context) (bool, error) {
+	return true, nil
+}
+
+func (p *intgPreferences) LilyVoiceEnabled(context.Context) (bool, error) {
+	return true, nil
+}
+
 func (p *intgPreferences) PlaybackVolume(context.Context) (float64, error) {
 	return 1, nil
 }

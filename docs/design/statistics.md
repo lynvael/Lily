@@ -12,7 +12,8 @@ honesty, accessibility and mock parity. Ledger attribution and pricing are owned
 - Chat screen only: `<aside id="stats-panel" aria-label="Dialogue statistics">` rendered when
   `uiStore.statsPanelOpen`. Lazy-loaded (`React.lazy`) inside `Suspense` with `StatsPanelFallback` (same
   panel classes, spinner + sr-only `Loading statistics…`).
-- Header toggle next to `VoiceIndicator`/`StreamingIndicator` (`aria-label`/`title` "Toggle dialogue
+- Header toggle next to `StreamingIndicator` (the chat header carries no voice elements; the voice
+  panel sits above the composer, [voice.md](voice.md)) (`aria-label`/`title` "Toggle dialogue
   statistics", `aria-expanded`, `aria-controls="stats-panel"`) opens/closes; the composer context
   ring does the same with `aria-expanded`/`aria-controls`; sticky panel header "Dialogue statistics"
   (`h2`) with close `X` ("Close statistics") and the scope `Select`; scrolling body.

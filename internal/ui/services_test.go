@@ -725,6 +725,8 @@ type fakeSettingsBackend struct {
 	volumes             []float64
 	voices              []string
 	bargeIns            []bool
+	microphones         []bool
+	lilyVoices          []bool
 	noiseSuppressions   []bool
 	noiseSuppressionDbs []int
 	ttsPhraseLimits     []int
@@ -814,6 +816,22 @@ func (f *fakeSettingsBackend) UpdateBargeIn(_ context.Context, enabled bool) err
 	return nil
 }
 
+func (f *fakeSettingsBackend) UpdateMicrophoneEnabled(_ context.Context, enabled bool) error {
+	if f.updateErr != nil {
+		return f.updateErr
+	}
+	f.microphones = append(f.microphones, enabled)
+	return nil
+}
+
+func (f *fakeSettingsBackend) UpdateLilyVoiceEnabled(_ context.Context, enabled bool) error {
+	if f.updateErr != nil {
+		return f.updateErr
+	}
+	f.lilyVoices = append(f.lilyVoices, enabled)
+	return nil
+}
+
 func (f *fakeSettingsBackend) UpdateNoiseSuppression(_ context.Context, enabled bool) error {
 	if f.updateErr != nil {
 		return f.updateErr
@@ -879,6 +897,8 @@ func TestSettingsServiceGetSettings(t *testing.T) {
 		"alloy",
 		true,
 		false,
+		true,
+		false,
 		25,
 		300,
 		false,
@@ -909,6 +929,8 @@ func TestSettingsServiceGetSettings(t *testing.T) {
 	require.Equal(t, 0.6, settings.PlaybackVolume)
 	require.Equal(t, "alloy", settings.TTSVoice)
 	require.True(t, settings.BargeIn)
+	require.False(t, settings.MicrophoneEnabled)
+	require.True(t, settings.LilyVoiceEnabled)
 	require.False(t, settings.NoiseSuppression)
 	require.Equal(t, 25, settings.NoiseSuppressionDb)
 	require.Equal(t, 300, settings.TTSPhraseLimitRunes)
@@ -930,6 +952,8 @@ func TestSettingsServiceGetSettings(t *testing.T) {
 		"playbackVolume":0.6,
 		"ttsVoice":"alloy",
 		"bargeIn":true,
+		"microphoneEnabled":false,
+		"lilyVoiceEnabled":true,
 		"noiseSuppression":false,
 		"noiseSuppressionDb":25,
 		"ttsPhraseLimitRunes":300,
@@ -949,6 +973,8 @@ func TestSettingsServiceGetSettingsDefaults(t *testing.T) {
 	require.Equal(t, 1.0, settings.PlaybackVolume)
 	require.Empty(t, settings.TTSVoice)
 	require.False(t, settings.BargeIn)
+	require.True(t, settings.MicrophoneEnabled)
+	require.True(t, settings.LilyVoiceEnabled)
 	require.True(t, settings.NoiseSuppression)
 	require.Equal(t, 15, settings.NoiseSuppressionDb)
 	require.Equal(t, 120, settings.TTSPhraseLimitRunes)
@@ -978,6 +1004,8 @@ func TestSettingsServiceGetSettingsDefaults(t *testing.T) {
 		"playbackVolume":1,
 		"ttsVoice":"",
 		"bargeIn":false,
+		"microphoneEnabled":true,
+		"lilyVoiceEnabled":true,
 		"noiseSuppression":true,
 		"noiseSuppressionDb":15,
 		"ttsPhraseLimitRunes":120,
@@ -1024,6 +1052,20 @@ func TestSettingsServiceUpdateVoiceSettings(t *testing.T) {
 			call: func(svc *ui.SettingsService) error { return svc.UpdateBargeIn(true) },
 			check: func(t *testing.T, backend *fakeSettingsBackend) {
 				require.Equal(t, []bool{true}, backend.bargeIns)
+			},
+		},
+		{
+			name: "microphone enabled",
+			call: func(svc *ui.SettingsService) error { return svc.UpdateMicrophoneEnabled(false) },
+			check: func(t *testing.T, backend *fakeSettingsBackend) {
+				require.Equal(t, []bool{false}, backend.microphones)
+			},
+		},
+		{
+			name: "lily voice enabled",
+			call: func(svc *ui.SettingsService) error { return svc.UpdateLilyVoiceEnabled(false) },
+			check: func(t *testing.T, backend *fakeSettingsBackend) {
+				require.Equal(t, []bool{false}, backend.lilyVoices)
 			},
 		},
 		{
@@ -1085,6 +1127,18 @@ func TestSettingsServiceUpdateVoiceSettings(t *testing.T) {
 			updateErr: boom,
 			call:      func(svc *ui.SettingsService) error { return svc.UpdateBargeIn(true) },
 			wantErr:   "ui: update barge in: save failed",
+		},
+		{
+			name:      "microphone enabled error",
+			updateErr: boom,
+			call:      func(svc *ui.SettingsService) error { return svc.UpdateMicrophoneEnabled(false) },
+			wantErr:   "ui: update microphone enabled: save failed",
+		},
+		{
+			name:      "lily voice enabled error",
+			updateErr: boom,
+			call:      func(svc *ui.SettingsService) error { return svc.UpdateLilyVoiceEnabled(false) },
+			wantErr:   "ui: update lily voice enabled: save failed",
 		},
 		{
 			name:      "noise suppression error",

@@ -41,6 +41,8 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
     noiseSuppressionDb: 15,
     ttsPhraseLimitRunes: 120,
     preserveThinking: true,
+    microphoneEnabled: true,
+    lilyVoiceEnabled: true,
     audioInputDevice: "",
     audioOutputDevice: "",
     ...overrides,
@@ -69,6 +71,8 @@ test("emptySettingsDraft uses backend defaults and empty fields", () => {
   assert.equal(draft.noiseSuppressionDb, 15);
   assert.equal(draft.ttsPhraseLimitRunes, 120);
   assert.equal(draft.preserveThinking, true);
+  assert.equal(draft.microphoneEnabled, true);
+  assert.equal(draft.lilyVoiceEnabled, true);
   assert.equal(draft.bargeIn, false);
   assert.equal(draft.playbackVolume, 1);
   assert.equal(draft.llmProfileId, "");
@@ -131,6 +135,8 @@ test("draftValuesFromSettings maps settings to form strings", () => {
     noiseSuppressionDb: 15,
     ttsPhraseLimitRunes: 120,
     preserveThinking: true,
+    microphoneEnabled: true,
+    lilyVoiceEnabled: true,
     playbackVolume: 0.5,
     audioInputDevice: "mic-1",
     audioOutputDevice: "",
@@ -200,6 +206,8 @@ test("syncSettingsDraft preserves explicit false, 0 and empty strings from the s
       noiseSuppressionDb: 0,
       ttsPhraseLimitRunes: 20,
       preserveThinking: false,
+      microphoneEnabled: false,
+      lilyVoiceEnabled: false,
       playbackVolume: 0,
       arbiterProfileId: "",
       audioInputDevice: "",
@@ -212,11 +220,47 @@ test("syncSettingsDraft preserves explicit false, 0 and empty strings from the s
   assert.equal(synced.draft.noiseSuppressionDb, 0);
   assert.equal(synced.draft.ttsPhraseLimitRunes, 20);
   assert.equal(synced.draft.preserveThinking, false);
+  assert.equal(synced.draft.microphoneEnabled, false);
+  assert.equal(synced.draft.lilyVoiceEnabled, false);
   assert.equal(synced.draft.playbackVolume, 0);
   assert.equal(synced.draft.arbiterProfileId, "");
   assert.equal(synced.draft.audioInputDevice, "");
   assert.equal(synced.draft.audioOutputDevice, "");
   assert.deepEqual(synced.edited, {});
+});
+
+test("voice capability fields default true and map explicit false", () => {
+  const empty = emptySettingsDraft();
+  assert.equal(empty.microphoneEnabled, true);
+  assert.equal(empty.lilyVoiceEnabled, true);
+
+  const mapped = draftValuesFromSettings(
+    makeSettings({ microphoneEnabled: false, lilyVoiceEnabled: false }),
+  );
+  assert.equal(mapped.microphoneEnabled, false);
+  assert.equal(mapped.lilyVoiceEnabled, false);
+});
+
+test("syncSettingsDraft keeps edited capability toggles until confirmed", () => {
+  const edited: EditedDraftValues = {
+    microphoneEnabled: { value: false },
+    lilyVoiceEnabled: { value: false },
+  };
+  const stale = draftValuesFromSettings(
+    makeSettings({ microphoneEnabled: true, lilyVoiceEnabled: true }),
+  );
+  const kept = syncSettingsDraft(true, edited, stale);
+  assert.equal(kept.draft.microphoneEnabled, false);
+  assert.equal(kept.draft.lilyVoiceEnabled, false);
+  assert.deepEqual(kept.edited, edited);
+
+  const confirmed = draftValuesFromSettings(
+    makeSettings({ microphoneEnabled: false, lilyVoiceEnabled: false }),
+  );
+  const released = syncSettingsDraft(true, kept.edited, confirmed);
+  assert.equal(released.draft.microphoneEnabled, false);
+  assert.equal(released.draft.lilyVoiceEnabled, false);
+  assert.deepEqual(released.edited, {});
 });
 
 test("validateTTSVoice counts trimmed runes", () => {

@@ -42,7 +42,13 @@ resets VAD/segmenter (not AEC). Hands-free barge-in relies on always-on AEC
    returns to `speaking` without cancelling the reply/playback.
 4. `DisableMic` during `capturing`/`transcribing`/`arbitrating` cancels the barge-in
    capture/arbitration, returns to `speaking` (Lily continues), discards the phrase, and clears
-   the pending queue. An active-turn failure (reply failure, stream error, playback/TTS error)
+   the pending queue. If the turn's speech was suppressed by `StopPlayback` or `LilyVoiceEnabled`
+   off/read error while barge-in is in flight, capture and the pending decision are preserved but
+   the turn silently normalizes to `thinking` (or finishes) instead of returning to a false
+   `speaking` state; `yield`/`retort` keep ordinary cancellation and drain, and a new barge-in
+   still requires an actual playback run ([audio-pipeline.md](audio-pipeline.md),
+   [ADR-0026](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)). An
+   active-turn failure (reply failure, stream error, playback/TTS error)
    while in `capturing`/`transcribing`/`arbitrating` is **deferred** until the decision: a
    reply-kind failure stops stream handling (generation cancelled, `reply.failed` emitted
    immediately) and a playback-kind failure closes the deferred ack and cancels playback; after
@@ -156,7 +162,7 @@ continues and whether a retort directive is added
 | Outcome | State | Generation / playback | Phrase handling |
 |---|---|---|---|
 | `yield` | `→ thinking` | cancel playback/TTS and LLM generation; cancel and **drain** the old `DialogueStream` to terminal/`io.EOF` | clear pending queue; send pending + current phrase in order as one batch through Lily `SendMessages`, `Directive` empty → ordinary reply |
-| `continue` | `→ speaking` | keep generation and playback; Lily finishes the reply | append phrase to pending queue; at natural reply end send all pending in order as one batch (`StartPendingTurn`, no directive) → one ordinary reply |
+| `continue` | `→ speaking` (a suppressed turn normalizes to `thinking`/finished without a false `speaking` state) | keep generation and playback; Lily finishes the reply (suppressed: no playback) | append phrase to pending queue; at natural reply end send all pending in order as one batch (`StartPendingTurn`, no directive) → one ordinary reply |
 | `retort` | `→ thinking` | same cancellation and drain as `yield` | clear pending queue; send pending + current phrase as one batch with `InterruptionResult.Directive` as the turn directive; ordinary assistant message |
 
 - **No arbiter**: `TranscriptReady(t, false, now)` moves `transcribing → thinking`, clears
@@ -240,7 +246,8 @@ future and does not change `Transcriber` or this flow.
   [ADR-0012 decision context budget](../decisions/0012-decision-context-budget.md),
   [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md),
   [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md),
-  [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md)
+  [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md),
+  [ADR-0026 independent voice capabilities, playback suppression and conversational metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)
 - [voice-contracts.md](voice-contracts.md#interruption-port),
   [domain-model.md](domain-model.md#context-lily-core),
   [audio-pipeline.md](audio-pipeline.md), [echo-cancellation.md](echo-cancellation.md),

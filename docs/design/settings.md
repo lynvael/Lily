@@ -1,17 +1,21 @@
 # Settings
 
 Status: Current
-Scope: settings screen — tabbed layout, auto-save feedback, Model, Audio, Voice, Advanced and Engine
-profiles tabs, engine parameter forms, profile edit dialog and write-only secrets. Validation/update semantics:
+Scope: settings screen — tabbed layout, auto-save feedback, Model, Audio, Voice (incl. voice
+controls), Advanced and Engine profiles tabs, the main-window voice panel slot, engine parameter
+forms, profile edit dialog and write-only secrets. Validation/update semantics:
 [settings-contracts.md](../architecture/settings-contracts.md); retry and concurrent-edit handling:
 [frontend-state.md](../standards/frontend-state.md). Shared UX: [ui-ux.md](ui-ux.md); voice behaviour:
 [voice.md](voice.md).
 
 ## Layout and tabs
 
-- Full-height flex column: scrollable area with a centered column (`max-w-4xl`, 896 px) and a sticky
-  status footer pinned below it on every tab. Header "Settings", subtitle "Changes are saved
-  automatically and apply to the next message or voice turn.".
+- Full-height flex column: scrollable area with a centered column (`max-w-4xl`, 896 px), the
+  main-window voice panel (`bottomPanel` slot, [voice.md](voice.md#voice-panel)) above the sticky
+  status footer, and that footer pinned below it on every tab. The voice panel is rendered outside
+  the scrolling content and also in the settings loading and `settings.load` error branches (where
+  it shows only active/connecting/attention-needed state or a status error). Header "Settings",
+  subtitle "Changes are saved automatically and apply to the next message or voice turn.".
 - `Tabs`: **Model**, **Audio**, **Voice**, **Advanced**, **Engine profiles** (default `model`). Voice
   and Advanced triggers show a small destructive dot (`TabErrorDot`, sr-only "(has validation errors)")
   while their fields are invalid. Model has no validation dot: its fields are the LLM profile,
@@ -22,8 +26,9 @@ profiles tabs, engine parameter forms, profile edit dialog and write-only secret
   `ttsVoice` belongs to Voice; Max tokens' context-window limit belongs to Advanced and additionally
   appears as a Model cue linking to the field. Generation parameters and the Decision model moved
   from Model/Voice into Advanced (item 45, implemented).
-- Settings edits auto-save 300 ms after the last change (no Save button); profile create/edit/delete and
-  secret set/clear are immediate calls with their own inline statuses. Model and Advanced edits build
+- Settings edits auto-save 300 ms after the last change (no Save button), except the two voice
+  capability switches, which flush immediately; profile create/edit/delete and secret set/clear
+  are immediate calls with their own inline statuses. Model and Advanced edits build
   one default-model group (`llmProfileId`, `systemPrompt`, `params`) and send one grouped
   `UpdateDefaultModel` write with nullable per-field params; an edit on either tab serializes the
   complete latest group. The Engine profiles tab keeps its content mounted (`forceMount`, hidden when
@@ -67,6 +72,14 @@ profiles tabs, engine parameter forms, profile edit dialog and write-only secret
   re-syncs from re-read `GetSettings()` after saves without overwriting edits made meanwhile. A failed
   save is retried together with the next edit; a failed reload is retried by "Retry" alone (no writes
   are re-sent).
+- Voice capability switches (`microphoneEnabled`, `lilyVoiceEnabled`) flush immediately instead of
+  waiting 300 ms; after a successful write the committed capability values are patched into the
+  store even when the following `GetSettings()` refresh fails. A failed save remains visible and
+  retryable in the footer. Immediate off gestures are intentional protection: turning `Microphone`
+  off immediately calls `disableMic` when voice is available and capture is active, desired or
+  pending; turning `Lily's voice` off immediately calls `stopPlayback(playbackMessageId)` when a
+  playback id is present. They do not wait for persistence, so a failed save cannot leave capture
+  or playback running ([voice.md](voice.md#stop-playback)).
 
 ## Model tab
 
@@ -108,7 +121,10 @@ Single card `AudioSettingsSection`, title "Audio devices", description "Micropho
 selection, input level test and output volume.". When voice status is loaded and not usable
 (`available=false`, or the device probe reports `available=false`): muted line "Voice is unavailable in
 this build; audio devices cannot be listed.", selectors and meter disabled, meter hint "Microphone test
-is unavailable.".
+is unavailable.". When the `Microphone` capability in Settings → Voice is off, the microphone input
+select and meter are disabled with the reason `Microphone is off in Settings → Voice.` (also the
+meter hint) and the monitor is suppressed; speaker selection and output volume stay usable. A
+permitted but technical-unavailable backend keeps the unavailable copy instead.
 
 - **Microphone (input)** and **Speaker (output)**: side-by-side `Select`s. First item "System default"
   (`""`); options are the device name with " (default)" for the default device. A saved ID not in the
@@ -130,22 +146,35 @@ is unavailable.".
   A live `SetVoiceVolume` failure shows a local `ErrorNotice` (`audio.volume`, explanation + optional
   `Details`) below the control; `Retry` repeats the live volume call with the current value when voice
   is available, and stale attempts ignore older results.
-- **Monitor lifecycle**: on mount the tab loads `GetAudioDevices()`; once loaded and audio usable it
-  calls `StartMicMonitor(currentInputDevice)`. Changing the input device or Retry restarts it (start
-  supersedes the previous monitor in Go; no stop→start race). Leaving the tab (unmount) or audio becoming
-  unusable calls `StopMicMonitor()`. `GetAudioDevices()` returns `{available, inputs, outputs}` of `{id,
-  name, isDefault}`; without voice bindings it reports unavailable.
+- **Monitor lifecycle**: on mount the tab loads `GetAudioDevices()`; once loaded, audio usable and
+  the committed `Microphone` capability on, it calls `StartMicMonitor(currentInputDevice)`.
+  Changing the input device or Retry restarts it (start supersedes the previous monitor in Go; no
+  stop→start race). Leaving the tab (unmount), audio becoming unusable, or `Microphone` turning off
+  calls `StopMicMonitor()`. During active capture the backend publishes the level from the
+  capture stream without a second monitor stream (the monitor records the device/tap intent).
+  `GetAudioDevices()` returns `{available, inputs, outputs}` of `{id, name, isDefault}`; without
+  voice bindings it reports unavailable. The Audio-tab meter subscribes to `voice.micLevel`
+  locally (`useVoiceMicLevelEvents`), not at `App` level.
 
 ## Voice tab
 
-Two cards; invalid fields show the Voice-tab error dot and footer "Fix invalid fields to save".
+Three cards; invalid fields show the Voice-tab error dot and footer "Fix invalid fields to save".
 
-- Planned (items 48, 54, not implemented): two independent persistent toggles — `Microphone` (voice
-  input; disabling removes the mic button and level meter) and `Lily's voice` (TTS playback;
-  disabling keeps voice input working); both disabled = plain text UI; both enabled by default.
-  Technical unavailability is distinguished from user disable (reason shown at the disabled
-  control); Settings can stop an already active capture session
-  ([voice.md](voice.md#planned-voice-panel-placement)).
+**Voice controls** — "Independent switches for voice input and spoken replies.":
+
+- **Microphone**: `Switch` `microphoneEnabled` (default on), hint "For voice input. When off, the
+  microphone button and input level meter are removed." Turning it off immediately stops an active
+  or connecting capture (`disableMic`) without waiting for the save; the Audio-tab input select
+  and meter are disabled with `Microphone is off in Settings → Voice.` (speaker/output controls
+  stay usable). Edits flush immediately; a failed save stays visible and retryable in the footer;
+  committed capability values patch into the store on a successful write even if the following
+  refresh fails.
+- **Lily's voice**: `Switch` `lilyVoiceEnabled` (default on), hint "For speaking replies aloud.
+  Voice input keeps working when off." Turning it off immediately stops current speech playback
+  when `playbackMessageId` is set; later replies are silent turns (streamed and persisted without
+  TTS/playback), and re-enabling does not resurrect a muted turn. Edits flush immediately. Both
+  switches stay editable even when the voice backend is unavailable. Both off gives a plain text
+  UI; technical unavailability is distinguished from user disable.
 
 **Speech** — "Speech recognition and speech synthesis. Changes apply to the next voice turn.":
 
@@ -339,7 +368,9 @@ Profiles and keys apply to the next message or voice turn.", header "Add profile
 - Params and `ttsVoice` use `aria-invalid`/`aria-describedby` and replace their hint with the error;
   the Model Max tokens cue uses `aria-describedby`; device selects use `Label htmlFor`; the meter is
   `role="meter"` with `aria-labelledby` and `aria-valuemin/max/now`; `Slider` forwards
-  `aria-describedby` to its Thumb.
+  `aria-describedby` to its Thumb. The `Voice controls` switches are native `Switch`es with
+  `Label htmlFor` and `aria-describedby` hints; the panel mini-meter is decorative (`aria-hidden`)
+  and non-interactive.
 - Interruption prompts use a `Collapsible` button (chevron `aria-hidden`); a closed disclosure with an
   invalid prompt is described by its "One of the custom prompts is invalid." note and the "Review
   prompts" link opens and focuses the offending textarea. All controls are native and in focus order;
@@ -354,9 +385,10 @@ Profiles and keys apply to the next message or voice turn.", header "Add profile
 - No migration from legacy `config.json` engine sections: profiles are created in the app
   (`profiles.json`); legacy keys are ignored.
 - Changes apply to the next message or voice turn (arbiter config to the next barge-in attempt);
-  exceptions: volume immediately to playback, `bargeIn` to the next frame/speech decision, input device
-  to the next microphone-on intent, output device to the next playback stream, phrase limit from the
-  next reply.
+  exceptions: voice capabilities immediately (reconciled on runtime after a committed write, and
+  off gestures stop capture/playback immediately), volume immediately to playback, `bargeIn` to the
+  next frame/speech decision, input device to the next microphone-on intent, output device to the
+  next playback stream, phrase limit from the next reply.
 - Context window: the profile form prefills the schema default `16384` only for a new profile, keeps an
   absent stored value empty when editing, and omits an empty numeric field on save (matching "leave
   empty for no trimming"). A window smaller than system prompt + new message fails the turn with
@@ -366,8 +398,10 @@ Profiles and keys apply to the next message or voice turn.", header "Add profile
   immediately; deleting the selected profile is blocked while in use.
 - `bargeIn` stays default off until the echo-cancellation fix and the manual P6 hardware
   verification pass (item 55 accepts default barge-in on; [voice.md](voice.md)).
-- Browser mock fakes audio devices, a simulated ~100 ms microphone monitor stream and the
-  `preserveThinking` setting (`DEFAULT_PRESERVE_THINKING`).
+- Browser mock fakes audio devices, automatic capture levels, permission enforcement, a simulated
+  ~100 ms microphone monitor stream and the `preserveThinking` setting (`DEFAULT_PRESERVE_THINKING`);
+  `lily.settings.mockSaveError=1` covers failed capability saves (with immediate off gestures still
+  stopping mock capture/playback).
 - UI copy is English only; Russian localization is accepted, feature doc only (item 47,
   [localization](../features/localization.md)).
 - No `Small model` selector yet: new conversations keep "New conversation" until the setting
@@ -375,19 +409,23 @@ Profiles and keys apply to the next message or voice turn.", header "Add profile
   (item 56).
 - Item 61 residual: per-message reply `Retry` remains item 43 work; all settings and profile surfaces
   use the shared `ErrorNotice` policy, and field/client validation stays inline.
-- Planned but not implemented: the two voice-disable toggles (items 48, 54), default barge-in on and
-  its interruption default (item 55), and the `Small model` selector (item 62).
+- Planned but not implemented: default barge-in on and its interruption default (item 55), the
+  `Small model` selector (item 62), and message queue/localization (items 42/47/59). Voice
+  capability toggles (items 48, 54) are implemented.
 
 ## Verification and pending gates
 
 - Rules rely on `frontend/src/features/settings/**` and `stores/settingsSave.ts`; `node:test` covers
   `stores/settingsSave.ts` (statuses `idle`/`pending`/`saving`/`write-failed`/`refresh-failed`/`saved`;
-  failure operation mapping; error dismissal keeps a failed write/reload non-Saved and retryable),
-  `features/settings/settingsDraft.ts`, `defaultModelGroup.ts` (grouped serialize, empty LLM profile,
+  failure operation mapping; error dismissal keeps a failed write/reload non-Saved and retryable;
+  immediate capability flush and successful-capability patching), `features/settings/settingsDraft.ts`
+  (incl. capability fields), `defaultModelGroup.ts` (grouped serialize, empty LLM profile,
   context-window quarter rule), `settingsValidation.ts` (tab dots, closed-prompt invalid, Model cue)
   and `profileDialog.ts` (create-to-edit transition, save stays open, stale save/snapshot guards);
-  other helpers and component tests are pending (Vitest planned,
-  [testing.md](../standards/testing.md)).
+  `features/voice/VoicePanel.tsx`, `VoiceLevelMeter.tsx`, `voicePanelMode.ts`,
+  `useVoiceMicLevel.ts` and `stores/voiceLifecycle.ts` cover the panel/Audio gating rules
+  ([voice.md](voice.md#verification-and-pending-gates)); other helpers and component tests are
+  pending (Vitest planned, [testing.md](../standards/testing.md)).
 
 ## References
 
@@ -396,7 +434,8 @@ Profiles and keys apply to the next message or voice turn.", header "Add profile
 - [ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md),
   [ADR-0014 LLM context budget](../decisions/0014-llm-context-budget.md),
   [ADR-0015 audio devices and mic monitor](../decisions/0015-audio-devices-and-mic-monitor.md),
-  [ADR-0018 TTS phrase length limit](../decisions/0018-tts-phrase-limit.md)
+  [ADR-0018 TTS phrase length limit](../decisions/0018-tts-phrase-limit.md),
+  [ADR-0026 independent voice capabilities, playback suppression and conversational metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)
 - [ui-ux.md](ui-ux.md) ([errors and feedback](ui-ux.md#errors-and-feedback)); [voice.md](voice.md);
   [chat.md](chat.md);
   [product-decisions.md](../product-decisions.md) — items 37, 45–48, 53–56, 58, 60–62

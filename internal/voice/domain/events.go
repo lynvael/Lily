@@ -81,6 +81,16 @@ type SpeakingFailed struct {
 	OccurredAt time.Time
 }
 
+type PlaybackStopped struct {
+	SessionID  VoiceSessionID
+	OccurredAt time.Time
+}
+
+type ReplyFinished struct {
+	SessionID  VoiceSessionID
+	OccurredAt time.Time
+}
+
 type ReplyFailed struct {
 	SessionID  VoiceSessionID
 	OccurredAt time.Time
@@ -110,6 +120,8 @@ func (InterruptionDecided) isVoiceEvent()   {}
 func (SpeakingStarted) isVoiceEvent()       {}
 func (SpeakingFinished) isVoiceEvent()      {}
 func (SpeakingFailed) isVoiceEvent()        {}
+func (PlaybackStopped) isVoiceEvent()       {}
+func (ReplyFinished) isVoiceEvent()         {}
 func (ReplyFailed) isVoiceEvent()           {}
 func (PendingTurnStarted) isVoiceEvent()    {}
 func (VoiceSessionStopped) isVoiceEvent()   {}

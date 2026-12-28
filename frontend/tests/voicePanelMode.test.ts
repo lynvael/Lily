@@ -1,0 +1,396 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { VoiceInterruptionEvent } from "../src/lib/backend.ts";
+import {
+  VOICE_PANEL_COMPACT_WIDTH,
+  deriveVoicePanelMode,
+  isVoicePanelCompact,
+  type VoicePanelModeInput,
+} from "../src/features/voice/voicePanelMode.ts";
+
+function panelInput(overrides: Partial<VoicePanelModeInput> = {}): VoicePanelModeInput {
+  return {
+    screen: "chat",
+    microphoneEnabled: true,
+    lilyVoiceEnabled: true,
+    available: true,
+    statusLoaded: true,
+    loading: false,
+    state: "idle",
+    micEnabled: false,
+    micDesired: false,
+    pendingIntentDirection: null,
+    playbackMessageId: null,
+    statusError: null,
+    error: null,
+    playbackError: null,
+    interruption: null,
+    activeConversationId: "conv-1",
+    activeLocked: false,
+    containerWidth: 800,
+    ...overrides,
+  };
+}
+
+const interruption: VoiceInterruptionEvent = {
+  sessionId: "vs-1",
+  conversationId: "conv-1",
+  decision: "retort",
+  transcript: "hey",
+};
+
+test("chat idle shows only the collapsed microphone control", () => {
+  const mode = deriveVoicePanelMode(panelInput());
+  assert.equal(mode.visible, true);
+  assert.equal(mode.layout, "collapsed");
+  assert.equal(mode.compact, false);
+  assert.equal(mode.plainText, false);
+  assert.equal(mode.showMicControl, true);
+  assert.equal(mode.micStatic, false);
+  assert.equal(mode.micAction, "enable");
+  assert.equal(mode.micDisabled, false);
+  assert.equal(mode.micReason, null);
+  assert.equal(mode.micLabel, "Mic off");
+  assert.equal(mode.showMeter, false);
+  assert.equal(mode.showStatusRegion, false);
+  assert.equal(mode.statusLabel, null);
+  assert.equal(mode.showStopPlayback, false);
+});
+
+test("microphone permission off hides mic controls and meter; both off is plain text", () => {
+  const noMic = deriveVoicePanelMode(panelInput({ microphoneEnabled: false }));
+  assert.equal(noMic.visible, false);
+  assert.equal(noMic.layout, "hidden");
+  assert.equal(noMic.showMicControl, false);
+  assert.equal(noMic.showMeter, false);
+  assert.equal(noMic.micAction, "none");
+  assert.equal(noMic.plainText, false);
+
+  const bothOff = deriveVoicePanelMode(
+    panelInput({ microphoneEnabled: false, lilyVoiceEnabled: false }),
+  );
+  assert.equal(bothOff.visible, false);
+  assert.equal(bothOff.showMicControl, false);
+  assert.equal(bothOff.showMeter, false);
+  assert.equal(bothOff.plainText, true);
+});
+
+test("microphone permission off keeps active playback stoppable", () => {
+  const mode = deriveVoicePanelMode(
+    panelInput({
+      microphoneEnabled: false,
+      state: "speaking",
+      playbackMessageId: "msg-1",
+    }),
+  );
+  assert.equal(mode.visible, true);
+  assert.equal(mode.layout, "expanded");
+  assert.equal(mode.showMicControl, false);
+  assert.equal(mode.showMeter, false);
+  assert.equal(mode.showStopPlayback, true);
+  assert.equal(mode.statusLabel, "Speaking…");
+});
+
+test("unavailable voice keeps a disabled factual mic control when permitted", () => {
+  const unavailable = deriveVoicePanelMode(
+    panelInput({ available: false, statusLoaded: true }),
+  );
+  assert.equal(unavailable.visible, true);
+  assert.equal(unavailable.layout, "collapsed");
+  assert.equal(unavailable.showMicControl, true);
+  assert.equal(unavailable.micAction, "none");
+  assert.equal(unavailable.micDisabled, true);
+  assert.equal(unavailable.micReason, "Voice is unavailable in this build");
+  assert.equal(unavailable.micLabel, "Mic off");
+
+  const statusError = deriveVoicePanelMode(
+    panelInput({
+      available: false,
+      statusLoaded: true,
+      statusError: "status down",
+    }),
+  );
+  assert.equal(statusError.layout, "expanded");
+  assert.equal(statusError.showStatusError, true);
+  assert.equal(statusError.micReason, "Voice is unavailable");
+  assert.equal(statusError.micAction, "none");
+
+  const loadingStatus = deriveVoicePanelMode(
+    panelInput({ available: false, statusLoaded: false, loading: true }),
+  );
+  assert.equal(loadingStatus.visible, true);
+  assert.equal(loadingStatus.layout, "collapsed");
+  assert.equal(loadingStatus.micReason, "Loading voice status…");
+});
+
+test("chat enable requires an active unlocked conversation", () => {
+  const noConversation = deriveVoicePanelMode(
+    panelInput({ activeConversationId: null }),
+  );
+  assert.equal(noConversation.micAction, "none");
+  assert.equal(noConversation.micDisabled, true);
+  assert.equal(noConversation.micReason, "Select or create a conversation first");
+
+  const locked = deriveVoicePanelMode(panelInput({ activeLocked: true }));
+  assert.equal(locked.micAction, "none");
+  assert.equal(locked.micDisabled, true);
+  assert.equal(locked.micReason, "This conversation is being deleted");
+});
+
+test("connecting expands the chat panel and stays cancellable", () => {
+  const mode = deriveVoicePanelMode(
+    panelInput({
+      micDesired: true,
+      micEnabled: false,
+      pendingIntentDirection: "enable",
+    }),
+  );
+  assert.equal(mode.layout, "expanded");
+  assert.equal(mode.micConfirmedOn, false);
+  assert.equal(mode.micConnecting, true);
+  assert.equal(mode.micAction, "disable");
+  assert.equal(mode.micDisabled, false);
+  assert.equal(mode.micLabel, null);
+  assert.equal(mode.statusLabel, "Connecting microphone…");
+  assert.equal(mode.showMeter, false);
+  assert.equal(mode.showStatusRegion, true);
+});
+
+test("cancelling a pending connection shows a distinct disabled transient state", () => {
+  const chatCancelling = deriveVoicePanelMode(
+    panelInput({
+      micDesired: false,
+      micEnabled: false,
+      pendingIntentDirection: "disable",
+    }),
+  );
+  assert.equal(chatCancelling.layout, "expanded");
+  assert.equal(chatCancelling.micConnecting, false);
+  assert.equal(chatCancelling.micCancelling, true);
+  assert.equal(chatCancelling.micAction, "none");
+  assert.equal(chatCancelling.micDisabled, true);
+  assert.equal(chatCancelling.micStatic, false);
+  assert.equal(chatCancelling.micLabel, null);
+  assert.notEqual(chatCancelling.micLabel, "Mic off");
+  assert.equal(chatCancelling.statusLabel, "Cancelling microphone connection…");
+  assert.equal(chatCancelling.showStatusRegion, true);
+  assert.equal(chatCancelling.showMeter, false);
+
+  const settingsCancelling = deriveVoicePanelMode(
+    panelInput({
+      screen: "settings",
+      micDesired: false,
+      micEnabled: false,
+      pendingIntentDirection: "disable",
+    }),
+  );
+  assert.equal(settingsCancelling.layout, "expanded");
+  assert.equal(settingsCancelling.showMicControl, true);
+  assert.equal(settingsCancelling.micStatic, false);
+  assert.equal(settingsCancelling.micCancelling, true);
+  assert.equal(settingsCancelling.micAction, "none");
+  assert.equal(settingsCancelling.micDisabled, true);
+  assert.equal(settingsCancelling.micLabel, null);
+  assert.equal(settingsCancelling.statusLabel, "Cancelling microphone connection…");
+
+  const settledChat = deriveVoicePanelMode(panelInput());
+  assert.equal(settledChat.layout, "collapsed");
+  assert.equal(settledChat.micCancelling, false);
+  assert.equal(settledChat.micLabel, "Mic off");
+  assert.equal(settledChat.micAction, "enable");
+
+  const settledSettings = deriveVoicePanelMode(
+    panelInput({ screen: "settings" }),
+  );
+  assert.equal(settledSettings.layout, "hidden");
+  assert.equal(settledSettings.visible, false);
+});
+
+test("confirmed microphone shows on state and meter; disabling retains Mic on until confirmed", () => {
+  const on = deriveVoicePanelMode(
+    panelInput({
+      state: "listening",
+      micEnabled: true,
+      micDesired: true,
+      pendingIntentDirection: null,
+    }),
+  );
+  assert.equal(on.layout, "expanded");
+  assert.equal(on.micConfirmedOn, true);
+  assert.equal(on.micAction, "disable");
+  assert.equal(on.micLabel, "Mic on");
+  assert.equal(on.showMeter, true);
+  assert.equal(on.statusLabel, "Listening…");
+
+  const stopping = deriveVoicePanelMode(
+    panelInput({
+      state: "listening",
+      micEnabled: true,
+      micDesired: false,
+      pendingIntentDirection: "disable",
+    }),
+  );
+  assert.equal(stopping.micConfirmedOn, true);
+  assert.equal(stopping.micStopping, true);
+  assert.equal(stopping.micAction, "none");
+  assert.equal(stopping.micDisabled, true);
+  assert.equal(stopping.micLabel, "Mic on");
+  assert.notEqual(stopping.micLabel, "Mic off");
+  assert.equal(stopping.showMeter, true);
+});
+
+test("stop playback is visible only while a playback message id is present", () => {
+  assert.equal(
+    deriveVoicePanelMode(panelInput({ playbackMessageId: null })).showStopPlayback,
+    false,
+  );
+  assert.equal(
+    deriveVoicePanelMode(panelInput({ playbackMessageId: "" })).showStopPlayback,
+    false,
+  );
+  const speaking = deriveVoicePanelMode(
+    panelInput({ state: "speaking", playbackMessageId: "msg-9" }),
+  );
+  assert.equal(speaking.showStopPlayback, true);
+  assert.equal(speaking.statusLabel, "Speaking…");
+});
+
+test("compact reflow applies only to expanded chat panels below the width threshold", () => {
+  assert.equal(isVoicePanelCompact(0), false);
+  assert.equal(isVoicePanelCompact(VOICE_PANEL_COMPACT_WIDTH - 1), true);
+  assert.equal(isVoicePanelCompact(VOICE_PANEL_COMPACT_WIDTH), false);
+
+  const narrowExpanded = deriveVoicePanelMode(
+    panelInput({ state: "listening", micEnabled: true, containerWidth: 420 }),
+  );
+  assert.equal(narrowExpanded.layout, "expanded");
+  assert.equal(narrowExpanded.compact, true);
+
+  const wideExpanded = deriveVoicePanelMode(
+    panelInput({ state: "listening", micEnabled: true, containerWidth: 700 }),
+  );
+  assert.equal(wideExpanded.compact, false);
+
+  const collapsed = deriveVoicePanelMode(panelInput({ containerWidth: 300 }));
+  assert.equal(collapsed.layout, "collapsed");
+  assert.equal(collapsed.compact, false);
+
+  const settings = deriveVoicePanelMode(
+    panelInput({
+      screen: "settings",
+      state: "speaking",
+      containerWidth: 300,
+    }),
+  );
+  assert.equal(settings.layout, "expanded");
+  assert.equal(settings.compact, false);
+});
+
+test("settings panel appears only for active sessions, connecting or attention", () => {
+  const idle = deriveVoicePanelMode(panelInput({ screen: "settings" }));
+  assert.equal(idle.visible, false);
+  assert.equal(idle.layout, "hidden");
+
+  const speaking = deriveVoicePanelMode(
+    panelInput({ screen: "settings", state: "speaking" }),
+  );
+  assert.equal(speaking.visible, true);
+  assert.equal(speaking.layout, "expanded");
+  assert.equal(speaking.showMicControl, true);
+  assert.equal(speaking.micStatic, true);
+  assert.equal(speaking.micAction, "none");
+  assert.equal(speaking.micDisabled, true);
+  assert.equal(speaking.micLabel, "Mic off");
+  assert.equal(speaking.statusLabel, "Speaking…");
+  assert.equal(speaking.showMeter, false);
+
+  const connecting = deriveVoicePanelMode(
+    panelInput({
+      screen: "settings",
+      micDesired: true,
+      micEnabled: false,
+      pendingIntentDirection: "enable",
+    }),
+  );
+  assert.equal(connecting.layout, "expanded");
+  assert.equal(connecting.micStatic, false);
+  assert.equal(connecting.micAction, "disable");
+  assert.equal(connecting.micLabel, null);
+  assert.equal(connecting.statusLabel, "Connecting microphone…");
+
+  const active = deriveVoicePanelMode(
+    panelInput({
+      screen: "settings",
+      state: "listening",
+      micEnabled: true,
+      micDesired: true,
+    }),
+  );
+  assert.equal(active.layout, "expanded");
+  assert.equal(active.micStatic, false);
+  assert.equal(active.micAction, "disable");
+  assert.equal(active.micConfirmedOn, true);
+  assert.equal(active.showMeter, true);
+
+  const playbackOnly = deriveVoicePanelMode(
+    panelInput({
+      screen: "settings",
+      playbackMessageId: "msg-1",
+      state: "speaking",
+    }),
+  );
+  assert.equal(playbackOnly.visible, true);
+  assert.equal(playbackOnly.showStopPlayback, true);
+  assert.equal(playbackOnly.micStatic, true);
+
+  const runtimeError = deriveVoicePanelMode(
+    panelInput({ screen: "settings", error: "runtime failed" }),
+  );
+  assert.equal(runtimeError.visible, true);
+  assert.equal(runtimeError.showRuntimeError, true);
+});
+
+test("settings panel hides mic control and meter when microphone permission is off", () => {
+  const mode = deriveVoicePanelMode(
+    panelInput({
+      screen: "settings",
+      microphoneEnabled: false,
+      state: "speaking",
+      playbackMessageId: "msg-1",
+    }),
+  );
+  assert.equal(mode.visible, true);
+  assert.equal(mode.layout, "expanded");
+  assert.equal(mode.showMicControl, false);
+  assert.equal(mode.showMeter, false);
+  assert.equal(mode.micAction, "none");
+  assert.equal(mode.showStopPlayback, true);
+
+  const bothOff = deriveVoicePanelMode(
+    panelInput({
+      screen: "settings",
+      microphoneEnabled: false,
+      lilyVoiceEnabled: false,
+    }),
+  );
+  assert.equal(bothOff.visible, false);
+  assert.equal(bothOff.plainText, true);
+});
+
+test("expanded panel surfaces interruption and all applicable error flags", () => {
+  const mode = deriveVoicePanelMode(
+    panelInput({
+      state: "thinking",
+      interruption,
+      statusError: "status failed",
+      error: "runtime failed",
+      playbackError: "stop failed",
+    }),
+  );
+  assert.equal(mode.layout, "expanded");
+  assert.equal(mode.showInterruption, true);
+  assert.equal(mode.showStatusError, true);
+  assert.equal(mode.showRuntimeError, true);
+  assert.equal(mode.showPlaybackError, true);
+  assert.equal(mode.statusLabel, "Thinking…");
+});

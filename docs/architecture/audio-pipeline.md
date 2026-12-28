@@ -35,12 +35,14 @@ decision-model interruption policy (`yield`/`continue`/`retort`;
 OpenCapture (AEC: {48000, 1, DeviceID}; bypass: zero rates + DeviceID → 16 kHz mono; shared mode)
   → downmix→mono → [bypass: 16 kHz → 512-sample frames | AEC: 48 kHz → 480-sample frames →
     ReferenceReader → EchoCanceller.Process → 16 kHz → 512-sample frames]
-  → VAD (Silero ONNX, per-session) → Segmenter → SpeechSegment (mic monitor reads pre-AEC level)
+  → VAD (Silero ONNX, per-session) → Segmenter → SpeechSegment (capture publisher emits pre-AEC
+    voice.micLevel automatically)
   → single event loop → Transcriber → Dialogue.SendMessages → SentenceSplitter → Synthesize /
     SynthesizeStream → AudioOutput.OpenPlayback (Write / SetVolume / Drain)
-  → presentation events → internal/ui → Wails (voice.state, voice.transcript,
-    conversation.created, voice.interruption, reply.delta/done/failed/cancelled)
+  → presentation events → internal/ui → Wails (voice.state incl. playbackMessageId,
+    voice.transcript, conversation.created, voice.interruption, reply.delta/done/failed/cancelled)
 Barge-in: speaking → VAD → capturing → transcribing → [arbitrating] → yield|continue|retort
+Stop playback / Lily's voice off: detach speech, keep generation → thinking → ReplyFinished
 ```
 
 ## Silero VAD via ONNX Runtime
@@ -90,10 +92,14 @@ probability, `stateN [2,1,128]`.
 - **Read error**: read loop fails (warning `voice: capture read failed`) → `disableMic(
   "microphone is unavailable: <cause>")`: mic off, pending barge-in cancelled,
   `settleSpeakingAfterBargeIn`, final `voice.state` carries the error; a tap monitor reopens its
-  own stream.
+  own stream unless the microphone capability is off/unreadable. Capture errors never become
+  `voice.micLevel` errors.
 - **Lifetime**: mic-on intent opens capture, mic-off intent closes it; stays open across turns,
   shared mode. Mic off closes capture (no transcription/sending) and never cancels the reply,
-  TTS or playback.
+  TTS or playback. A microphone-on intent while `microphoneEnabled` is off or unreadable fails
+  with `ErrMicrophoneDisabled` and reconciles capture off; re-enabling never opens capture.
+  Capability revocation during a pending open fences it and closes the opened stream.
+  `ApplyVoicePreferences` stops a tap monitor before disabling capture.
 - **Frame gating**: frames are processed in `listening`/`capturing`, and in `speaking` only with
   `bargeIn` enabled; otherwise dropped (`bargeIn=false` half-duplex fallback). AEC runs whenever
   the mic is enabled, independent of `bargeIn` and state. VAD/segmenter `Reset` on return to
@@ -176,8 +182,8 @@ frame (`MaxSegmentSamples >= FrameSize`, 32 ms) — else `ErrInvalidSegmenterCon
   destination. Contract: [voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery).
 - **Profiles**: `ActiveAudioProfiles` yields the active `ProfileID`s; factories build per turn;
   settings changes apply next turn; none selected → `ErrNoActiveProfile` (turn error →
-  `listening`/`idle`). `bargeIn`, noise suppression, devices and the phrase limit are read via
-  `AudioPreferences`
+  `listening`/`idle`). `bargeIn`, the microphone/Lily-voice capabilities, noise suppression,
+  devices and the phrase limit are read via `AudioPreferences`
   ([voice-contracts.md](voice-contracts.md#active-profiles-and-audio-preferences)).
 - **STT**: `Transcribe(ctx, TranscribeRequest{Audio, Language, Prompt})`; `voice/app` sends
   `Language: ""`, `Prompt: ""`. Empty/whitespace transcript is **no speech**, not failure:
@@ -216,6 +222,10 @@ frame (`MaxSegmentSamples >= FrameSize`, 32 ms) — else `ErrInvalidSegmenterCon
 
 ## TTS and playback
 
+- **Silent turn**: when `LilyVoiceEnabled` is off or unreadable at reply start, the turn is
+  created with `speechSuppressed`: no splitter, TTS provider, phrase queue, playback stream or TTS
+  usage is created, while reply deltas, `reply.done`, persistence and empty-reply detection (from
+  the actual reply text) still run. Enabling Lily's voice never resurrects a silent in-flight turn.
 - **Synthesis**: `Synthesize` sequentially per phrase; with a `StreamingSynthesizer`
   (`omnivoice`) the worker calls `SynthesizeStream` to `io.EOF`. Phrase queue capacity 4 default
   (`WithPhraseQueueCapacity`); a full queue pauses reply reading — natural backpressure. One
@@ -263,13 +273,33 @@ frame (`MaxSegmentSamples >= FrameSize`, 32 ms) — else `ErrInvalidSegmenterCon
   playback error during `speaking` → `SpeakingFailed` → `listening`/`idle` (error in
   `voice.state`; `reply.failed` too if the stream had not terminated). A playback failure after
   `reply.done` reports only via `voice.state`.
+- **Playback identity and stop**: the assistant message id is published as `playbackMessageId` in
+  `voice.state`/`VoiceStatus` after the playback worker is installed (including the pre-playback
+  turn before audio starts) and cleared on every detach, including interruption; the original
+  assistant id survives an exchange move. `StopPlayback(ctx, messageID)` and Lily-voice
+  suppression use one detach primitive that cancels/closes the playback worker and stream, clears
+  deferred phrases and closes the deferred ack, without cancelling generation or the mic and
+  without emitting `reply.cancelled`.
+  - State: `PlaybackStopped` moves `speaking → thinking`; `ReplyFinished` moves `thinking →
+    listening` (mic on) or `idle`. Stop while `speaking` → `thinking`, then once the reply terminal
+    and stream settlement are observed → `ReplyFinished`. Stop while `thinking` (before playback)
+    stays `thinking` and finishes the same way; stop before playback never creates audio.
+  - During barge-in the capture and pending decision are preserved; a suppressed turn that would
+    return to `speaking` silently normalizes to `thinking`/finished for continue, discard,
+    no-speech, transcription-failure and mic-disable paths (no false `speaking`). `yield`/`retort`
+    keep their ordinary cancellation and drain. A new barge-in still requires an actual playback
+    run.
+  - TTS usage: already-recorded phrases stay; an in-flight synthesis cancelled by the stop is
+    recorded `cancelled`; suppressed unstarted phrases record no TTS usage. Empty, mismatched,
+    stale or already-stopped ids are no-ops without state events.
 
 ## Cancellation, errors, backpressure
 
 - **Cancel scopes**: `genCtx` (LLM generation: `ReplyStream.Close`/`CancelGeneration` →
   `ChatStream.Close`) and `playbackCtx` (TTS worker, phrase queue, `PlaybackStream.Close`).
   `continue` cancels neither; `yield`/`retort` cancel both; any Lily interruption failure/timeout/
-  low confidence/refusal resolves to `yield`; `DisableMic` cancels neither; hard
+  low confidence/refusal resolves to `yield`; `DisableMic` cancels neither; `StopPlayback` and
+  Lily-voice suppression cancel only playback/TTS, never generation; hard
   `Stop`/shutdown/`ctx` cancels both — [barge-in.md](barge-in.md#outcomes).
 - **Old stream settlement**: closing the old reply stream and its terminal claim are owned by
   [conversation-contracts.md](conversation-contracts.md#stream-emission-and-terminal-claim);
@@ -318,14 +348,21 @@ unavailable stub — is in
   playback with a non-empty `DeviceID` that fails with `ErrInvalidDevice`/`ErrDeviceUnavailable`
   logs warning `voice: playback device unavailable, falling back to default` (`device`, `error`),
   retries once with `DeviceID: ""`, else surfaces the error; nothing else is retried.
-- **Monitor**: while the mic is on the monitor taps the active capture and reads the level before
-  AEC (`captureLevelBits`, reset on capture change); otherwise it opens its own 16 kHz mono
-  stream on the selected device. `EnableMic`/`DisableMic` hand it over between own stream and tap;
-  a superseded start returns `ErrMonitorSuperseded` (treated as success by the UI); a monitor
-  error while stopping reports `ErrStopped`. The ticker defaults to 100 ms
-  (`WithMicLevelInterval`; non-positive → `ErrInvalidOption`); `voice.micLevel` events bypass the
-  event buffer, spool and replay queue (never spooled), and an own-stream read error emits
-  `error: "microphone is unavailable: <cause>"`.
+- **Monitor**: confirmed capture owns the single automatic level publisher over pre-AEC
+  `captureLevelBits` (reset between captures); `voice.micLevel` is emitted without
+  `StartMicMonitor`. While the mic is on the monitor only records its selected device/tap intent
+  and starts no second ticker or stream; outside capture it opens its own 16 kHz mono stream on
+  the selected device with its own publisher. A previous publisher stops/joins before a switch.
+  `EnableMic`/`DisableMic` hand it over between own stream and tap; `StartMicMonitor` requires the
+  microphone capability; `StopMicMonitor` during capture neither zeroes nor disturbs the feed. A
+  superseded start returns `ErrMonitorSuperseded` (treated as success by the UI); a monitor error
+  while stopping reports `ErrStopped`. The ticker defaults to 100 ms (`WithMicLevelInterval`;
+  non-positive → `ErrInvalidOption`); `voice.micLevel` events bypass the event buffer, spool and
+  replay queue (never spooled). Final `{level: 0}` is emitted only when the last level source ends
+  (`hasLevelSource()`: capture publisher, pending monitor open, or own-stream publisher/stream; a
+  bare tap marker is not a source). An own-stream read error emits
+  `error: "microphone is unavailable: <cause>"`; capture read errors stay `voice.state`
+  ([ADR-0026](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)).
 
 ## Diagnostics and logging
 
@@ -357,6 +394,10 @@ fresh provisional update: `coherence`, `lag_ms`, `lag_stable`, `second_peak_cohe
   `voice: read audio output device preference, using default`; `voice: playback device
   unavailable, falling back to default` (`device`, `error`); `voice: capture read failed`;
   `voice: monitor capture read failed`.
+- **Capability warnings**: `voice: read microphone preference, failing closed`,
+  `voice: read lily voice preference, suppressing speech`,
+  `voice: read microphone preference, not reopening monitor` (error only, no transcript/audio);
+  bootstrap logs `bootstrap: reconcile voice preferences` with the field name when reconcile fails.
 - AEC diagnostics: [echo-cancellation.md](echo-cancellation.md#diagnostics-and-logging).
 
 ## Memory and temporary audio spool
@@ -387,7 +428,11 @@ general rules: [testing.md](../standards/testing.md); real-provider suite manual
 `bargeIn` stays default `false` until the manual hardware smoke gate passes; the echo-dominance
 gate is Shadow-only pending P3/P6 owner-hardware measurement — unverified scope, required
 evidence and consequence of failure are owned by
-[echo-cancellation.md](echo-cancellation.md#verification-and-pending-gates).
+[echo-cancellation.md](echo-cancellation.md#verification-and-pending-gates). Capability
+enforcement, silent/stopped turns and conversational level publishing are covered by
+`internal/voice/app/capabilities_test.go`, `monitor_test.go`,
+`internal/voice/domain/voice_session_test.go` and frontend `voiceLifecycle`/`voicePanelMode` tests
+([ADR-0026](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)).
 
 ## Compatibility
 
@@ -416,7 +461,8 @@ evidence and consequence of failure are owned by
   [ADR-0015 audio devices and mic monitor](../decisions/0015-audio-devices-and-mic-monitor.md),
   [ADR-0018 TTS phrase limit](../decisions/0018-tts-phrase-limit.md),
   [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md),
-  [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md)
+  [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
+  [ADR-0026 independent voice capabilities, playback suppression and conversational metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)
 - [voice-contracts.md](voice-contracts.md), [echo-cancellation.md](echo-cancellation.md),
   [barge-in.md](barge-in.md), [journal.md](journal.md), [ports.md](ports.md),
   [conversation-contracts.md](conversation-contracts.md), [engines.md](engines.md),

@@ -13,6 +13,8 @@ export interface PendingUpdates {
   noiseSuppressionDb?: number;
   ttsPhraseLimitRunes?: number;
   preserveThinking?: boolean;
+  microphoneEnabled?: boolean;
+  lilyVoiceEnabled?: boolean;
   playbackVolume?: number;
   audioInputDevice?: string;
   audioOutputDevice?: string;
@@ -33,6 +35,8 @@ const SETTINGS_FIELD_MAP = {
   noiseSuppressionDb: true,
   ttsPhraseLimitRunes: true,
   preserveThinking: true,
+  microphoneEnabled: true,
+  lilyVoiceEnabled: true,
   playbackVolume: true,
   audioInputDevice: true,
   audioOutputDevice: true,
@@ -112,6 +116,35 @@ export function mergeDraftField<T>(
     return { value: input.next };
   }
   return { value: input.edit.value, edit: input.edit };
+}
+
+export interface CapabilitySettings {
+  microphoneEnabled: boolean;
+  lilyVoiceEnabled: boolean;
+}
+
+export function applySuccessfulCapabilities<T extends CapabilitySettings>(
+  settings: T,
+  batch: PendingUpdates,
+  failedWrites: PendingUpdates,
+): T {
+  const patch: Partial<CapabilitySettings> = {};
+  if (
+    batch.microphoneEnabled !== undefined &&
+    failedWrites.microphoneEnabled === undefined
+  ) {
+    patch.microphoneEnabled = batch.microphoneEnabled;
+  }
+  if (
+    batch.lilyVoiceEnabled !== undefined &&
+    failedWrites.lilyVoiceEnabled === undefined
+  ) {
+    patch.lilyVoiceEnabled = batch.lilyVoiceEnabled;
+  }
+  if (patch.microphoneEnabled === undefined && patch.lilyVoiceEnabled === undefined) {
+    return settings;
+  }
+  return { ...settings, ...patch };
 }
 
 export interface OperationOutcome {

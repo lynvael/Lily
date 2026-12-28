@@ -166,6 +166,8 @@ type Settings struct {
 	PlaybackVolume             float64      `json:"playbackVolume"`
 	TTSVoice                   string       `json:"ttsVoice"`
 	BargeIn                    bool         `json:"bargeIn"`
+	MicrophoneEnabled          bool         `json:"microphoneEnabled"`
+	LilyVoiceEnabled           bool         `json:"lilyVoiceEnabled"`
 	NoiseSuppression           bool         `json:"noiseSuppression"`
 	NoiseSuppressionDb         int          `json:"noiseSuppressionDb"`
 	TTSPhraseLimitRunes        int          `json:"ttsPhraseLimitRunes"`
@@ -343,19 +345,22 @@ type ConversationCreatedPayload struct {
 
 // VoiceStatus DTO returned by GetVoiceStatus.
 type VoiceStatus struct {
-	State      string  `json:"state"`
-	Available  bool    `json:"available"`
-	MicEnabled bool    `json:"micEnabled"`
-	Volume     float64 `json:"volume"`
+	State             string  `json:"state"`
+	Available         bool    `json:"available"`
+	MicEnabled        bool    `json:"micEnabled"`
+	Volume            float64 `json:"volume"`
+	ConversationID    string  `json:"conversationId"`
+	PlaybackMessageID string  `json:"playbackMessageId"`
 }
 
 // VoiceStatePayload is the voice.state event payload.
 type VoiceStatePayload struct {
-	State          string `json:"state"`
-	SessionID      string `json:"sessionId"`
-	ConversationID string `json:"conversationId"`
-	MicEnabled     bool   `json:"micEnabled"`
-	Error          string `json:"error,omitempty"`
+	State             string `json:"state"`
+	SessionID         string `json:"sessionId"`
+	ConversationID    string `json:"conversationId"`
+	MicEnabled        bool   `json:"micEnabled"`
+	PlaybackMessageID string `json:"playbackMessageId"`
+	Error             string `json:"error,omitempty"`
 }
 
 // VoiceTranscriptPayload is the voice.transcript event payload.

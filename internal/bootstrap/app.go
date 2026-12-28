@@ -228,7 +228,7 @@ func Run(ctx context.Context) error {
 
 	chatService := ui.NewChatService(newChatBackend(chatSvc, lilySvc), emitter, ui.WithMessageCosts(usageSvc))
 	settingsService := ui.NewSettingsService(
-		settingsSvc,
+		wrapSettingsWithVoiceReconcile(settingsSvc, voiceBackend, logger),
 		ui.WithArbiterDefaultPrompt(lilydomain.DefaultDecisionSystemPrompt),
 		ui.WithArbiterRetortDefaultPrompt(lilydomain.DefaultRetortPrompt),
 	)
@@ -375,6 +375,64 @@ func (p *settingsProfileProvider) PreserveThinking(ctx context.Context) (bool, e
 		return res.preserve, res.err
 	case <-ctx.Done():
 		return false, fmt.Errorf("bootstrap: preserve thinking preference: %w", ctx.Err())
+	}
+}
+
+// voicePreferenceReconciler is the narrow voice-backend capability invoked
+// after a committed voice capability setting changes. Unavailable backends do
+// not implement it.
+type voicePreferenceReconciler interface {
+	ApplyVoicePreferences(ctx context.Context) error
+}
+
+// voiceReconcilingSettings runs the voice reconciliation after a successful
+// capability write; the settings writer lock is already released by then.
+type voiceReconcilingSettings struct {
+	ui.SettingsBackend
+	voice  any
+	logger *slog.Logger
+}
+
+func wrapSettingsWithVoiceReconcile(
+	settings ui.SettingsBackend,
+	voice any,
+	logger *slog.Logger,
+) ui.SettingsBackend {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &voiceReconcilingSettings{
+		SettingsBackend: settings,
+		voice:           voice,
+		logger:          logger,
+	}
+}
+
+func (w *voiceReconcilingSettings) UpdateMicrophoneEnabled(ctx context.Context, enabled bool) error {
+	if err := w.SettingsBackend.UpdateMicrophoneEnabled(ctx, enabled); err != nil {
+		return err
+	}
+	w.reconcileVoicePreferences(ctx, "microphoneEnabled")
+	return nil
+}
+
+func (w *voiceReconcilingSettings) UpdateLilyVoiceEnabled(ctx context.Context, enabled bool) error {
+	if err := w.SettingsBackend.UpdateLilyVoiceEnabled(ctx, enabled); err != nil {
+		return err
+	}
+	w.reconcileVoicePreferences(ctx, "lilyVoiceEnabled")
+	return nil
+}
+
+func (w *voiceReconcilingSettings) reconcileVoicePreferences(ctx context.Context, field string) {
+	reconciler, ok := w.voice.(voicePreferenceReconciler)
+	if !ok {
+		return
+	}
+	if err := reconciler.ApplyVoicePreferences(ctx); err != nil {
+		if w.logger != nil {
+			w.logger.Warn("bootstrap: reconcile voice preferences", "field", field, "error", err)
+		}
 	}
 }
 

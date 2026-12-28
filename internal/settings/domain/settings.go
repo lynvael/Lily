@@ -37,6 +37,10 @@ const (
 	MaxTTSPhraseLimitRunes = 1000
 	// DefaultPreserveThinking replays stored assistant reasoning to the model.
 	DefaultPreserveThinking = true
+	// DefaultMicrophoneEnabled enables microphone capture.
+	DefaultMicrophoneEnabled = true
+	// DefaultLilyVoiceEnabled enables Lily's spoken replies.
+	DefaultLilyVoiceEnabled = true
 )
 
 // Field names used in SettingsUpdated events.
@@ -56,6 +60,8 @@ const (
 	FieldPreserveThinking    = "preserveThinking"
 	FieldAudioInputDevice    = "audioInputDevice"
 	FieldAudioOutputDevice   = "audioOutputDevice"
+	FieldMicrophoneEnabled   = "microphoneEnabled"
+	FieldLilyVoiceEnabled    = "lilyVoiceEnabled"
 )
 
 // Event is a settings domain fact.
@@ -88,6 +94,8 @@ type Settings struct {
 	preserveThinking    bool
 	audioInputDevice    string
 	audioOutputDevice   string
+	microphoneEnabled   bool
+	lilyVoiceEnabled    bool
 	updatedAt           time.Time
 	events              []Event
 }
@@ -95,7 +103,8 @@ type Settings struct {
 // NewSettings creates empty settings: no model profile, no audio profiles,
 // default generation params, full playback volume, default voice, barge-in
 // disabled, noise suppression enabled at 15 dB, the default TTS phrase limit,
-// stored reasoning replayed to the model and the system default audio devices.
+// stored reasoning replayed to the model, microphone capture and Lily's voice
+// enabled and the system default audio devices.
 func NewSettings(now time.Time) Settings {
 	return Settings{
 		defaultModel:        convdomain.ModelProfile{Params: convdomain.DefaultGenerationParams()},
@@ -104,6 +113,8 @@ func NewSettings(now time.Time) Settings {
 		noiseSuppressionDb:  DefaultNoiseSuppressionDb,
 		ttsPhraseLimitRunes: DefaultTTSPhraseLimitRunes,
 		preserveThinking:    DefaultPreserveThinking,
+		microphoneEnabled:   DefaultMicrophoneEnabled,
+		lilyVoiceEnabled:    DefaultLilyVoiceEnabled,
 		updatedAt:           now,
 	}
 }
@@ -119,6 +130,8 @@ func RestoreSettings(
 	playbackVolume float64,
 	ttsVoice string,
 	bargeIn bool,
+	microphoneEnabled bool,
+	lilyVoiceEnabled bool,
 	noiseSuppression bool,
 	noiseSuppressionDb int,
 	ttsPhraseLimitRunes int,
@@ -175,6 +188,8 @@ func RestoreSettings(
 		playbackVolume:      playbackVolume,
 		ttsVoice:            voice,
 		bargeIn:             bargeIn,
+		microphoneEnabled:   microphoneEnabled,
+		lilyVoiceEnabled:    lilyVoiceEnabled,
 		noiseSuppression:    noiseSuppression,
 		noiseSuppressionDb:  noiseSuppressionDb,
 		ttsPhraseLimitRunes: ttsPhraseLimitRunes,
@@ -200,6 +215,8 @@ func (s *Settings) TTSPhraseLimitRunes() int              { return s.ttsPhraseLi
 func (s *Settings) PreserveThinking() bool                { return s.preserveThinking }
 func (s *Settings) AudioInputDevice() string              { return s.audioInputDevice }
 func (s *Settings) AudioOutputDevice() string             { return s.audioOutputDevice }
+func (s *Settings) MicrophoneEnabled() bool               { return s.microphoneEnabled }
+func (s *Settings) LilyVoiceEnabled() bool                { return s.lilyVoiceEnabled }
 func (s *Settings) UpdatedAt() time.Time                  { return s.updatedAt }
 
 // UpdateDefaultModel validates and replaces the default model profile.
@@ -344,6 +361,20 @@ func (s *Settings) SelectAudioOutputDevice(id string, now time.Time) error {
 	}
 	s.audioOutputDevice = normalized
 	s.touch(FieldAudioOutputDevice, now)
+	return nil
+}
+
+// UpdateMicrophoneEnabled toggles microphone capture.
+func (s *Settings) UpdateMicrophoneEnabled(enabled bool, now time.Time) error {
+	s.microphoneEnabled = enabled
+	s.touch(FieldMicrophoneEnabled, now)
+	return nil
+}
+
+// UpdateLilyVoiceEnabled toggles Lily's spoken replies.
+func (s *Settings) UpdateLilyVoiceEnabled(enabled bool, now time.Time) error {
+	s.lilyVoiceEnabled = enabled
+	s.touch(FieldLilyVoiceEnabled, now)
 	return nil
 }
 

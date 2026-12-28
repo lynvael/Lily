@@ -17,12 +17,72 @@ import {
 } from "../../components/ui/select";
 import { Slider } from "../../components/ui/slider";
 import { getBackend, type AudioDevice } from "../../lib/backend";
+import { DEFAULT_MICROPHONE_ENABLED } from "../../lib/defaults";
 import { errorMessage } from "../../lib/utils";
+import { useSettingsStore } from "../../stores/settingsStore";
 import { useVoiceStore } from "../../stores/voiceStore";
+import { useVoiceMicLevelEvents } from "../voice";
 import { cn } from "cn";
 
 /** Radix Select rejects empty item values: use a sentinel for "system default". */
 const SYSTEM_DEFAULT_VALUE = "__system_default__";
+
+function AudioMicLevelTest({
+  audioUsable,
+  microphoneEnabled,
+  onRetry,
+}: {
+  audioUsable: boolean;
+  microphoneEnabled: boolean;
+  onRetry: () => void;
+}) {
+  useVoiceMicLevelEvents();
+  const micLevel = useVoiceStore((state) => state.micLevel);
+  const monitorError = useVoiceStore((state) => state.monitorError);
+  const micTestEnabled = audioUsable && microphoneEnabled;
+  const levelPercent = micTestEnabled ? Math.round(micLevel * 100) : 0;
+  const showMonitorError = microphoneEnabled && monitorError !== null;
+
+  return (
+    <div className="flex flex-col gap-2">
+      <Label id="mic-level-label">Microphone level</Label>
+      <div
+        role="meter"
+        aria-labelledby="mic-level-label"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={levelPercent}
+        aria-disabled={!micTestEnabled || undefined}
+        className={cn(
+          "h-2 w-full overflow-hidden rounded-full bg-muted",
+          (!micTestEnabled || monitorError) && "opacity-50",
+        )}
+      >
+        <div
+          className="h-full rounded-full bg-primary transition-[width] duration-100"
+          style={{ width: `${levelPercent}%` }}
+        />
+      </div>
+      {showMonitorError ? (
+        <ErrorNotice
+          operation="audio.monitor"
+          diagnostic={monitorError}
+          onRetry={micTestEnabled ? onRetry : undefined}
+        />
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          {!microphoneEnabled
+            ? "Microphone is off in Settings → Voice."
+            : !audioUsable
+              ? "Microphone test is unavailable."
+              : levelPercent > 3
+                ? "Microphone is picking up sound."
+                : "Speak to test the microphone."}
+        </p>
+      )}
+    </div>
+  );
+}
 
 function withSelectedDevice(
   devices: AudioDevice[],
@@ -62,11 +122,12 @@ export function AudioSettingsSection({
   const devicesLoading = useVoiceStore((state) => state.devicesLoading);
   const devicesLoaded = useVoiceStore((state) => state.devicesLoaded);
   const devicesError = useVoiceStore((state) => state.devicesError);
-  const micLevel = useVoiceStore((state) => state.micLevel);
-  const monitorError = useVoiceStore((state) => state.monitorError);
   const loadAudioDevices = useVoiceStore((state) => state.loadAudioDevices);
   const startMicMonitor = useVoiceStore((state) => state.startMicMonitor);
   const stopMicMonitor = useVoiceStore((state) => state.stopMicMonitor);
+  const microphoneEnabled = useSettingsStore(
+    (state) => state.settings?.microphoneEnabled ?? DEFAULT_MICROPHONE_ENABLED,
+  );
 
   const [monitorRetry, setMonitorRetry] = useState(0);
   const [volumeError, setVolumeError] = useState<string | null>(null);
@@ -77,6 +138,7 @@ export function AudioSettingsSection({
   // say available; trust the device probe once it has loaded.
   const devicesUnavailable = devicesLoaded && devices?.available === false;
   const audioUsable = voiceStatusLoaded && voiceAvailable && !devicesUnavailable;
+  const monitorEnabled = audioUsable && devicesLoaded && microphoneEnabled;
 
   useEffect(() => {
     if (!audioUsable) {
@@ -88,21 +150,22 @@ export function AudioSettingsSection({
   // StartMicMonitor supersedes the previous monitor in Go, so device changes
   // and retries only start a new monitor (no stop→start race).
   useEffect(() => {
-    if (!audioUsable || !devicesLoaded) {
+    if (!monitorEnabled) {
       return;
     }
     void startMicMonitor(audioInputDevice);
-  }, [audioUsable, devicesLoaded, audioInputDevice, monitorRetry, startMicMonitor]);
+  }, [monitorEnabled, audioInputDevice, monitorRetry, startMicMonitor]);
 
-  // Stop the monitor only when the Audio tab unmounts or audio becomes unusable.
+  // Stop the monitor only when the Audio tab unmounts, audio becomes unusable
+  // or the Microphone setting turns off.
   useEffect(() => {
-    if (!audioUsable) {
+    if (!monitorEnabled) {
       return;
     }
     return () => {
       void stopMicMonitor();
     };
-  }, [audioUsable, stopMicMonitor]);
+  }, [monitorEnabled, stopMicMonitor]);
 
   const missingDeviceLabel = devicesLoaded
     ? "Unavailable device — select another"
@@ -118,7 +181,8 @@ export function AudioSettingsSection({
 
   const selectsDisabled =
     !audioUsable || (!devicesLoaded && !devicesError) || devicesLoading;
-  const levelPercent = audioUsable ? Math.round(micLevel * 100) : 0;
+  const inputSelectDisabled = selectsDisabled || !microphoneEnabled;
+  const outputSelectDisabled = selectsDisabled;
   const volumePercent = Math.round(playbackVolume * 100);
 
   const applyLiveVolume = async (volume: number): Promise<void> => {
@@ -173,7 +237,7 @@ export function AudioSettingsSection({
               onValueChange={(value) =>
                 onAudioInputDeviceChange(value === SYSTEM_DEFAULT_VALUE ? "" : value)
               }
-              disabled={selectsDisabled}
+              disabled={inputSelectDisabled}
             >
               <SelectTrigger id="audio-input-device" className="w-full">
                 <SelectValue placeholder="System default" />
@@ -188,7 +252,9 @@ export function AudioSettingsSection({
               </SelectContent>
             </Select>
             <p className="text-xs text-muted-foreground">
-              Applies the next time you turn the microphone on.
+              {!microphoneEnabled
+                ? "Microphone is off in Settings → Voice."
+                : "Applies the next time you turn the microphone on."}
             </p>
           </div>
 
@@ -199,7 +265,7 @@ export function AudioSettingsSection({
               onValueChange={(value) =>
                 onAudioOutputDeviceChange(value === SYSTEM_DEFAULT_VALUE ? "" : value)
               }
-              disabled={selectsDisabled}
+              disabled={outputSelectDisabled}
             >
               <SelectTrigger id="audio-output-device" className="w-full">
                 <SelectValue placeholder="System default" />
@@ -226,43 +292,11 @@ export function AudioSettingsSection({
           />
         )}
 
-        <div className="flex flex-col gap-2">
-          <Label id="mic-level-label">Microphone level</Label>
-          <div
-            role="meter"
-            aria-labelledby="mic-level-label"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={levelPercent}
-            aria-disabled={!audioUsable || undefined}
-            className={cn(
-              "h-2 w-full overflow-hidden rounded-full bg-muted",
-              (!audioUsable || monitorError) && "opacity-50",
-            )}
-          >
-            <div
-              className="h-full rounded-full bg-primary transition-[width] duration-100"
-              style={{ width: `${levelPercent}%` }}
-            />
-          </div>
-          {monitorError ? (
-            <ErrorNotice
-              operation="audio.monitor"
-              diagnostic={monitorError}
-              onRetry={
-                audioUsable ? () => setMonitorRetry((count) => count + 1) : undefined
-              }
-            />
-          ) : (
-            <p className="text-xs text-muted-foreground">
-              {!audioUsable
-                ? "Microphone test is unavailable."
-                : levelPercent > 3
-                  ? "Microphone is picking up sound."
-                  : "Speak to test the microphone."}
-            </p>
-          )}
-        </div>
+        <AudioMicLevelTest
+          audioUsable={audioUsable}
+          microphoneEnabled={microphoneEnabled}
+          onRetry={() => setMonitorRetry((count) => count + 1)}
+        />
 
         <div className="flex flex-col gap-2 border-t pt-5">
           <div className="flex items-center justify-between gap-4">

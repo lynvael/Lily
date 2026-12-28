@@ -30,6 +30,9 @@ type fakeVoiceBackend struct {
 	startCalls       int
 	stopErr          error
 	stopCalls        int
+	playbackID       string
+	playbackErr      error
+	playbackCalls    int
 }
 
 func (f *fakeVoiceBackend) SetMicIntent(_ context.Context, sequence int64, conversationID string) (bool, error) {
@@ -62,6 +65,12 @@ func (f *fakeVoiceBackend) StartMicMonitor(_ context.Context, deviceID string) e
 func (f *fakeVoiceBackend) StopMicMonitor(context.Context) error {
 	f.stopCalls++
 	return f.stopErr
+}
+
+func (f *fakeVoiceBackend) StopPlayback(_ context.Context, messageID string) error {
+	f.playbackCalls++
+	f.playbackID = messageID
+	return f.playbackErr
 }
 
 func TestVoiceServiceGetAudioDevices(t *testing.T) {
@@ -257,9 +266,23 @@ func TestVoiceServiceGetVoiceStatus(t *testing.T) {
 			want:   ui.VoiceStatus{State: "listening", Available: true, MicEnabled: true, Volume: 1},
 		},
 		{
-			name:   "speaking available",
-			status: voiceapp.VoiceStatus{State: domain.VoiceSpeaking, Available: true, MicEnabled: false, Volume: 0.25},
-			want:   ui.VoiceStatus{State: "speaking", Available: true, MicEnabled: false, Volume: 0.25},
+			name: "speaking available",
+			status: voiceapp.VoiceStatus{
+				State:             domain.VoiceSpeaking,
+				Available:         true,
+				MicEnabled:        false,
+				Volume:            0.25,
+				ConversationID:    "conv_1",
+				PlaybackMessageID: "msg_9",
+			},
+			want: ui.VoiceStatus{
+				State:             "speaking",
+				Available:         true,
+				MicEnabled:        false,
+				Volume:            0.25,
+				ConversationID:    "conv_1",
+				PlaybackMessageID: "msg_9",
+			},
 		},
 	}
 	for _, tc := range tests {
@@ -274,7 +297,9 @@ func TestVoiceServiceGetVoiceStatus(t *testing.T) {
 				"state": "`+tc.want.State+`",
 				"available": `+boolText(tc.want.Available)+`,
 				"micEnabled": `+boolText(tc.want.MicEnabled)+`,
-				"volume": `+floatText(tc.want.Volume)+`
+				"volume": `+floatText(tc.want.Volume)+`,
+				"conversationId": "`+tc.want.ConversationID+`",
+				"playbackMessageId": "`+tc.want.PlaybackMessageID+`"
 			}`, string(payload))
 		})
 	}
@@ -290,6 +315,39 @@ func boolText(v bool) string {
 func floatText(v float64) string {
 	data, _ := json.Marshal(v)
 	return string(data)
+}
+
+func TestVoiceServiceStopPlayback(t *testing.T) {
+	tests := []struct {
+		name      string
+		messageID string
+		err       error
+		wantErr   string
+	}{
+		{name: "stops playback", messageID: "msg_1"},
+		{name: "empty message is a no-op", messageID: ""},
+		{
+			name:      "error is wrapped",
+			messageID: "msg_1",
+			err:       voiceapp.ErrStopped,
+			wantErr:   "ui: stop playback: voice: service stopped",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &fakeVoiceBackend{playbackErr: tc.err}
+			svc := ui.NewVoiceService(backend)
+
+			err := svc.StopPlayback(tc.messageID)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, 1, backend.playbackCalls)
+			require.Equal(t, tc.messageID, backend.playbackID)
+		})
+	}
 }
 
 func TestVoiceServiceSetVolume(t *testing.T) {
@@ -324,23 +382,25 @@ func TestVoiceEventSinkEvents(t *testing.T) {
 			name: "voice state without error",
 			emit: func(sink *ui.VoiceEventSink) {
 				sink.VoiceState(voiceapp.VoiceStateEvent{
-					State:          domain.VoiceListening,
-					SessionID:      "vs_1",
-					ConversationID: "conv_1",
-					MicEnabled:     true,
+					State:             domain.VoiceSpeaking,
+					SessionID:         "vs_1",
+					ConversationID:    "conv_1",
+					MicEnabled:        true,
+					PlaybackMessageID: "msg_1",
 				})
 			},
 			event: ui.EventVoiceState,
 			check: func(t *testing.T, data any) {
 				payload, ok := data.(ui.VoiceStatePayload)
 				require.True(t, ok)
-				require.Equal(t, "listening", payload.State)
+				require.Equal(t, "speaking", payload.State)
 				require.Equal(t, "vs_1", payload.SessionID)
 				require.Equal(t, "conv_1", payload.ConversationID)
 				require.True(t, payload.MicEnabled)
+				require.Equal(t, "msg_1", payload.PlaybackMessageID)
 				require.Empty(t, payload.Error)
 			},
-			json: `{"state":"listening","sessionId":"vs_1","conversationId":"conv_1","micEnabled":true}`,
+			json: `{"state":"speaking","sessionId":"vs_1","conversationId":"conv_1","micEnabled":true,"playbackMessageId":"msg_1"}`,
 		},
 		{
 			name: "voice state with error",
@@ -360,7 +420,7 @@ func TestVoiceEventSinkEvents(t *testing.T) {
 				require.Equal(t, "idle", payload.State)
 				require.Equal(t, "no active profile", payload.Error)
 			},
-			json: `{"state":"idle","sessionId":"vs_2","conversationId":"conv_2","micEnabled":false,"error":"no active profile"}`,
+			json: `{"state":"idle","sessionId":"vs_2","conversationId":"conv_2","micEnabled":false,"playbackMessageId":"","error":"no active profile"}`,
 		},
 		{
 			name: "voice transcript",

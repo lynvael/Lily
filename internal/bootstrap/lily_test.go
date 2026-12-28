@@ -136,7 +136,7 @@ func newLilySettings(t *testing.T, prompt string) *settingsapp.Service {
 			Params:       convdomain.DefaultGenerationParams(),
 		},
 		"", "", "", "", "",
-		1, "", false, true, 15, 120, true, "", "", now,
+		1, "", false, true, true, true, 15, 120, true, "", "", now,
 	)
 	require.NoError(t, err)
 	svc := newTestSettingsService(t, &fakeSettingsStore{settings: stored})

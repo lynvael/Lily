@@ -93,8 +93,9 @@ type turnState struct {
 	messageID          string
 	replyTerminal      bool
 
-	accumulated strings.Builder
-	splitter    *SentenceSplitter
+	accumulated      strings.Builder
+	splitter         *SentenceSplitter
+	speechSuppressed bool
 
 	playback         *playbackRun
 	playbackFinished bool
@@ -340,9 +341,11 @@ func (s *Service) completeSTT(attempt *captureAttempt, result sttResult, usage *
 				return
 			}
 			s.discardDomainEvents()
-			s.emitState("")
-			s.resetVADIfListening()
-			s.settleSpeakingAfterBargeIn()
+			if !s.normalizeSuppressedSpeaking("") {
+				s.emitState("")
+				s.resetVADIfListening()
+				s.settleSpeakingAfterBargeIn()
+			}
 			return
 		}
 		s.logger.Warn("voice: transcription failed",
@@ -358,9 +361,11 @@ func (s *Service) completeSTT(attempt *captureAttempt, result sttResult, usage *
 			return
 		}
 		s.discardDomainEvents()
-		s.emitState("transcription failed")
-		s.resetVADIfListening()
-		s.settleSpeakingAfterBargeIn()
+		if !s.normalizeSuppressedSpeaking("transcription failed") {
+			s.emitState("transcription failed")
+			s.resetVADIfListening()
+			s.settleSpeakingAfterBargeIn()
+		}
 		return
 	}
 	if s.session.State() != domain.VoiceTranscribing {
@@ -460,21 +465,27 @@ func (s *Service) completeSend(convID string, items []pendingUtterance, stream p
 		s.flushPendingUsages(items)
 		return
 	}
-	splitter, err := NewSentenceSplitter(s.sentenceSplitterConfig())
-	if err != nil {
-		s.logger.Warn("voice: sentence splitter", "error", err)
-		drainReplyStream(stream)
-		s.flushPendingUsages(items)
-		return
+	speechSuppressed := !s.lilyVoiceEnabled()
+	var splitter *SentenceSplitter
+	if !speechSuppressed {
+		var err error
+		splitter, err = NewSentenceSplitter(s.sentenceSplitterConfig())
+		if err != nil {
+			s.logger.Warn("voice: sentence splitter", "error", err)
+			drainReplyStream(stream)
+			s.flushPendingUsages(items)
+			return
+		}
 	}
 	genCtx, genCancel := context.WithCancel(s.ctx)
 	turn := &turnState{
-		owner:     newTurnOwner(convID),
-		genCtx:    genCtx,
-		genCancel: genCancel,
-		stream:    stream,
-		splitter:  splitter,
-		heldUsage: items,
+		owner:            newTurnOwner(convID),
+		genCtx:           genCtx,
+		genCancel:        genCancel,
+		stream:           stream,
+		splitter:         splitter,
+		speechSuppressed: speechSuppressed,
+		heldUsage:        items,
 	}
 	s.turn = turn
 	for _, item := range items {
@@ -567,6 +578,10 @@ func (s *Service) handleReplyEvent(turn *turnState, ev ports.DialogueEvent, ack 
 		}
 		s.emitReplyDelta(turn, ev.MessageID, ev.Delta)
 		turn.accumulated.WriteString(ev.Delta)
+		if turn.speechSuppressed {
+			closeAck()
+			return
+		}
 		phrases := turn.splitter.Write(ev.Delta)
 		if len(phrases) == 0 {
 			closeAck()
@@ -579,22 +594,41 @@ func (s *Service) handleReplyEvent(turn *turnState, ev ports.DialogueEvent, ack 
 		}
 		turn.terminalReceived = true
 		turn.terminalKind = ports.DialogueDone
+		if turn.speechSuppressed {
+			if turn.accumulated.Len() == 0 && ev.Text != "" {
+				turn.accumulated.WriteString(ev.Text)
+			}
+			finalText := ev.Text
+			if finalText == "" {
+				finalText = turn.accumulated.String()
+			}
+			closeAck()
+			if strings.TrimSpace(finalText) == "" {
+				s.logger.Warn("voice: reply is empty")
+				s.emitReplyFailed(turn, ev.MessageID, "empty reply")
+				s.abandonTurn(turn, "empty reply")
+				return
+			}
+			s.emitReplyDone(turn, ev.MessageID, finalText)
+			s.tryFinishSuppressedTurn(turn)
+			return
+		}
 		var phrases []string
 		if turn.accumulated.Len() == 0 && ev.Text != "" {
 			turn.accumulated.WriteString(ev.Text)
 			phrases = append(phrases, turn.splitter.Write(ev.Text)...)
 		}
 		phrases = append(phrases, turn.splitter.Flush()...)
+		finalText := ev.Text
+		if finalText == "" {
+			finalText = turn.accumulated.String()
+		}
 		if len(phrases) == 0 && !turn.speakingStarted {
 			closeAck()
 			s.logger.Warn("voice: reply is empty")
 			s.emitReplyFailed(turn, ev.MessageID, "empty reply")
 			s.abandonTurn(turn, "empty reply")
 			return
-		}
-		finalText := ev.Text
-		if finalText == "" {
-			finalText = turn.accumulated.String()
 		}
 		s.emitReplyDone(turn, ev.MessageID, finalText)
 		if len(phrases) == 0 {
@@ -688,7 +722,7 @@ func (s *Service) enqueuePhrases(turn *turnState, phrases []string, ack chan str
 			ack = nil
 		}
 	}
-	if turn == nil || s.turn != turn || turn.cancelRequested || turn.abandoned || turn.failure != nil || turn.replyFailed {
+	if turn == nil || s.turn != turn || turn.cancelRequested || turn.abandoned || turn.failure != nil || turn.replyFailed || turn.speechSuppressed {
 		closeAck()
 		return
 	}
@@ -734,7 +768,7 @@ func (s *Service) handlePhraseConsumed(turn *turnState, pb *playbackRun) {
 	if s.turn != turn || turn.playback != pb || pb.inputClosed {
 		return
 	}
-	if turn.cancelRequested || turn.abandoned || turn.failure != nil {
+	if turn.cancelRequested || turn.abandoned || turn.failure != nil || turn.speechSuppressed {
 		return
 	}
 	for len(turn.deferredPhrases) > 0 {
@@ -758,7 +792,7 @@ func (s *Service) tryCloseTurnInput(turn *turnState) {
 	if turn == nil || s.turn != turn || turn.terminalKind != ports.DialogueDone || !turn.terminalReceived || !turn.streamSettled {
 		return
 	}
-	if turn.failure != nil || turn.replyFailed || turn.cancelRequested || turn.abandoned {
+	if turn.failure != nil || turn.replyFailed || turn.cancelRequested || turn.abandoned || turn.speechSuppressed {
 		return
 	}
 	if len(turn.deferredPhrases) > 0 || turn.deferredAck != nil {
@@ -772,7 +806,7 @@ func (s *Service) tryCloseTurnInput(turn *turnState) {
 }
 
 func (s *Service) ensurePlayback(turn *turnState) (ensurePlaybackResult, error) {
-	if turn == nil || s.turn != turn || turn.cancelRequested || turn.abandoned {
+	if turn == nil || s.turn != turn || turn.cancelRequested || turn.abandoned || turn.speechSuppressed {
 		return ensurePlaybackStale, nil
 	}
 	if turn.failure != nil {
@@ -793,8 +827,8 @@ func (s *Service) ensurePlayback(turn *turnState) (ensurePlaybackResult, error) 
 	}
 	s.discardDomainEvents()
 	turn.speakingStarted = true
-	s.emitState("")
 	s.startPlaybackWorker(turn, false)
+	s.emitState("")
 	return ensurePlaybackReady, nil
 }
 
@@ -808,6 +842,9 @@ func (s *Service) startPlaybackWorker(turn *turnState, singlePhrase bool) *playb
 	}
 	turn.playback = pb
 	turn.playbackFinished = false
+	if s.turn == turn && pb.messageID != "" {
+		s.playbackMessageID = pb.messageID
+	}
 	s.wg.Add(1)
 	go s.runPlaybackWorker(turn, pb)
 	if singlePhrase {
@@ -861,14 +898,24 @@ func (s *Service) runPlaybackWorker(turn *turnState, pb *playbackRun) {
 			s.postPlaybackDone(turn, pb)
 			return
 		}
+		if pb.ctx.Err() != nil {
+			return
+		}
 		chars := utf8.RuneCountInString(phrase)
 		if !s.postWait(pb.ctx, func() { s.handlePhraseConsumed(turn, pb) }) {
+			return
+		}
+		if pb.ctx.Err() != nil {
 			return
 		}
 		if synth == nil {
 			var err error
 			synth, voice, profileID, err = s.buildSynthesizer(pb.ctx)
 			if err != nil {
+				if pb.ctx.Err() != nil {
+					cleanup()
+					return
+				}
 				entry := newTTSUsageEntry(
 					turn.owner.current(),
 					pb.messageID,
@@ -882,6 +929,9 @@ func (s *Service) runPlaybackWorker(turn *turnState, pb *playbackRun) {
 				s.postPlaybackError(turn, pb, err)
 				return
 			}
+		}
+		if pb.ctx.Err() != nil {
+			return
 		}
 		req := ports.SynthesizeRequest{
 			Text:     phrase,
@@ -907,6 +957,9 @@ func (s *Service) runPlaybackWorker(turn *turnState, pb *playbackRun) {
 				return
 			}
 			continue
+		}
+		if pb.ctx.Err() != nil {
+			return
 		}
 		started := time.Now()
 		clip, err := synth.Synthesize(pb.ctx, req)
@@ -1002,8 +1055,12 @@ func (s *Service) playStreamingPhrase(
 		ttftKnown     bool
 		audioOut      time.Duration
 		gotFirstAudio bool
+		attempted     bool
 	)
 	defer func() {
+		if !attempted {
+			return
+		}
 		entry := newTTSUsageEntry(
 			turn.owner.current(),
 			pb.messageID,
@@ -1018,6 +1075,10 @@ func (s *Service) playStreamingPhrase(
 		s.recordSpeechUsage(entry)
 	}()
 
+	if ctx.Err() != nil {
+		return stream, info, ctx.Err()
+	}
+	attempted = true
 	clipStream, err := synth.SynthesizeStream(ctx, req)
 	if err != nil {
 		if clipStream != nil {
@@ -1248,14 +1309,15 @@ func (s *Service) handlePlaybackDone(turn *turnState, pb *playbackRun) {
 		return
 	}
 	turn.playbackFinished = true
-	turn.playback = nil
-	pb.cancel()
-	pb.stream = nil
+	idChanged := s.detachPlayback(turn)
 	if turn.failure != nil {
 		switch s.session.State() {
 		case domain.VoiceSpeaking:
 			s.applyTurnFailure(turn, *turn.failure)
 		case domain.VoiceCapturing, domain.VoiceTranscribing, domain.VoiceArbitrating:
+			if idChanged {
+				s.emitState("")
+			}
 			return
 		default:
 			s.applyTurnFailure(turn, *turn.failure)
@@ -1267,9 +1329,15 @@ func (s *Service) handlePlaybackDone(turn *turnState, pb *playbackRun) {
 		s.finishSpeaking(turn)
 	case domain.VoiceCapturing, domain.VoiceTranscribing, domain.VoiceArbitrating:
 		// Barge-in is in flight; decide after the interruption decision.
+		if idChanged {
+			s.emitState("")
+		}
 	default:
 		if s.turn == turn {
 			s.turn = nil
+		}
+		if idChanged {
+			s.emitState("")
 		}
 	}
 }
@@ -1283,6 +1351,10 @@ func (s *Service) finishSpeaking(turn *turnState) {
 		return
 	}
 	s.discardDomainEvents()
+	s.completeTurn(turn)
+}
+
+func (s *Service) completeTurn(turn *turnState) {
 	if s.turn == turn {
 		s.turn = nil
 	}
@@ -1295,22 +1367,121 @@ func (s *Service) finishSpeaking(turn *turnState) {
 			_ = turn.stream.Close()
 		}
 	}
+	if s.playbackMessageID != "" {
+		s.playbackMessageID = ""
+	}
 	s.emitState("")
 	s.resetVADIfListening()
 	s.maybeStartPending()
 }
 
-func (s *Service) cancelPlayback(turn *turnState) {
+// detachPlayback cancels and closes the turn's playback worker and clears the
+// published playback identity when it belongs to this turn. It reports whether
+// the published identity changed.
+func (s *Service) detachPlayback(turn *turnState) bool {
 	if turn == nil || turn.playback == nil {
-		return
+		return false
 	}
 	pb := turn.playback
 	turn.playback = nil
+	idChanged := false
+	if s.playbackMessageID != "" &&
+		(s.turn == turn || (pb.messageID != "" && s.playbackMessageID == pb.messageID)) {
+		s.playbackMessageID = ""
+		idChanged = true
+	}
 	pb.cancel()
 	if pb.stream != nil {
 		_ = pb.stream.Close()
 		pb.stream = nil
 	}
+	return idChanged
+}
+
+func (s *Service) cancelPlayback(turn *turnState) {
+	if s.detachPlayback(turn) && !s.stopping {
+		s.emitState("")
+	}
+}
+
+// suppressTurnPlayback silences one turn without cancelling its generation.
+func (s *Service) suppressTurnPlayback(turn *turnState) {
+	if turn == nil || s.turn != turn || turn.speechSuppressed {
+		return
+	}
+	turn.speechSuppressed = true
+	idChanged := s.detachPlayback(turn)
+	turn.splitter = nil
+	s.closeDeferredAck(turn)
+	transitioned := false
+	if s.session.State() == domain.VoiceSpeaking {
+		if err := s.session.PlaybackStopped(s.clock()); err != nil {
+			s.logger.Warn("voice: playback stopped", "error", err)
+		} else {
+			s.discardDomainEvents()
+			transitioned = true
+		}
+	}
+	if s.session.State() == domain.VoiceThinking && turn.terminalKind == ports.DialogueDone &&
+		turn.terminalReceived && turn.streamSettled {
+		if s.tryFinishSuppressedTurn(turn) {
+			return
+		}
+	}
+	if idChanged || transitioned {
+		s.emitState("")
+	}
+}
+
+// tryFinishSuppressedTurn completes a suppressed turn once its terminal event
+// and stream settlement are both observed.
+func (s *Service) tryFinishSuppressedTurn(turn *turnState) bool {
+	if turn == nil || s.turn != turn || !turn.speechSuppressed {
+		return false
+	}
+	if turn.failure != nil || turn.replyFailed || turn.cancelRequested || turn.abandoned || turn.failureApplied {
+		return false
+	}
+	if turn.terminalKind != ports.DialogueDone || !turn.terminalReceived || !turn.streamSettled {
+		return false
+	}
+	if s.session.State() != domain.VoiceThinking {
+		return false
+	}
+	if err := s.session.ReplyFinished(s.clock()); err != nil {
+		s.logger.Warn("voice: reply finished", "error", err)
+		return false
+	}
+	s.discardDomainEvents()
+	s.completeTurn(turn)
+	return true
+}
+
+// normalizeSuppressedSpeaking converts a suppressed turn that returned to
+// speaking after a barge-in path into thinking (or finishes it) without
+// publishing a false speaking state.
+func (s *Service) normalizeSuppressedSpeaking(errMsg string) bool {
+	if s.session.State() != domain.VoiceSpeaking {
+		return false
+	}
+	turn := s.turn
+	if turn == nil || !turn.speechSuppressed {
+		return false
+	}
+	if turn.failure != nil {
+		s.applyTurnFailure(turn, *turn.failure)
+		return true
+	}
+	if err := s.session.PlaybackStopped(s.clock()); err != nil {
+		s.logger.Warn("voice: playback stopped", "error", err)
+		return false
+	}
+	s.discardDomainEvents()
+	if s.tryFinishSuppressedTurn(turn) {
+		return true
+	}
+	s.emitState(errMsg)
+	return true
 }
 
 func (s *Service) closeDeferredAck(turn *turnState) {
@@ -1376,7 +1547,7 @@ func (s *Service) applyTurnFailure(turn *turnState, failure turnFailure) {
 		s.turn = nil
 	}
 	s.closeDeferredAck(turn)
-	s.cancelPlayback(turn)
+	s.detachPlayback(turn)
 	if turn.genCancel != nil {
 		turn.genCancel()
 	}
@@ -1445,6 +1616,10 @@ func (s *Service) settleSpeakingAfterBargeIn() {
 		return
 	}
 	turn := s.turn
+	if turn != nil && turn.speechSuppressed {
+		s.normalizeSuppressedSpeaking("")
+		return
+	}
 	if turn == nil {
 		s.finishSpeaking(nil)
 		return
@@ -1508,6 +1683,14 @@ func (s *Service) handleReplySettled(turn *turnState, err error) {
 		return
 	}
 	if turn.terminalKind == ports.DialogueDone && turn.terminalReceived {
+		if turn.speechSuppressed {
+			if s.session.State() == domain.VoiceSpeaking {
+				s.normalizeSuppressedSpeaking("")
+				return
+			}
+			s.tryFinishSuppressedTurn(turn)
+			return
+		}
 		s.tryCloseTurnInput(turn)
 	}
 }
@@ -1581,4 +1764,29 @@ func (s *Service) cancelTurn() {
 	if s.turn != nil {
 		s.cancelAbandonedTurn(s.turn)
 	}
+}
+
+// StopPlayback silences the matching assistant reply without cancelling its
+// generation. Empty, mismatched, stale or already-stopped ids are a no-op.
+func (s *Service) StopPlayback(ctx context.Context, messageID string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !s.runSync(ctx, func() { s.handleStopPlayback(messageID) }) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) handleStopPlayback(messageID string) {
+	if s.stopping || messageID == "" {
+		return
+	}
+	turn := s.turn
+	if turn == nil || turn.messageID != messageID || turn.speechSuppressed {
+		return
+	}
+	s.suppressTurnPlayback(turn)
 }

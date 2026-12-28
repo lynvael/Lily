@@ -41,6 +41,8 @@ func TestNewSettingsDefaults(t *testing.T) {
 	require.Equal(t, 15, s.NoiseSuppressionDb())
 	require.Equal(t, 120, s.TTSPhraseLimitRunes())
 	require.True(t, s.PreserveThinking())
+	require.True(t, s.MicrophoneEnabled())
+	require.True(t, s.LilyVoiceEnabled())
 	require.Empty(t, s.AudioInputDevice())
 	require.Empty(t, s.AudioOutputDevice())
 	require.True(t, s.UpdatedAt().Equal(testNow))
@@ -454,6 +456,69 @@ func TestSettingsUpdatePreserveThinking(t *testing.T) {
 	}
 }
 
+func TestSettingsUpdateVoiceCapabilities(t *testing.T) {
+	tests := []struct {
+		name    string
+		field   string
+		update  func(s *settingsdomain.Settings, enabled bool, now time.Time) error
+		getter  func(s *settingsdomain.Settings) bool
+		enabled bool
+	}{
+		{
+			name:  "microphone enable",
+			field: settingsdomain.FieldMicrophoneEnabled,
+			update: func(s *settingsdomain.Settings, enabled bool, now time.Time) error {
+				return s.UpdateMicrophoneEnabled(enabled, now)
+			},
+			getter:  func(s *settingsdomain.Settings) bool { return s.MicrophoneEnabled() },
+			enabled: true,
+		},
+		{
+			name:  "microphone disable",
+			field: settingsdomain.FieldMicrophoneEnabled,
+			update: func(s *settingsdomain.Settings, enabled bool, now time.Time) error {
+				return s.UpdateMicrophoneEnabled(enabled, now)
+			},
+			getter:  func(s *settingsdomain.Settings) bool { return s.MicrophoneEnabled() },
+			enabled: false,
+		},
+		{
+			name:  "lily voice enable",
+			field: settingsdomain.FieldLilyVoiceEnabled,
+			update: func(s *settingsdomain.Settings, enabled bool, now time.Time) error {
+				return s.UpdateLilyVoiceEnabled(enabled, now)
+			},
+			getter:  func(s *settingsdomain.Settings) bool { return s.LilyVoiceEnabled() },
+			enabled: true,
+		},
+		{
+			name:  "lily voice disable",
+			field: settingsdomain.FieldLilyVoiceEnabled,
+			update: func(s *settingsdomain.Settings, enabled bool, now time.Time) error {
+				return s.UpdateLilyVoiceEnabled(enabled, now)
+			},
+			getter:  func(s *settingsdomain.Settings) bool { return s.LilyVoiceEnabled() },
+			enabled: false,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			later := testNow.Add(time.Hour)
+			s := settingsdomain.NewSettings(testNow)
+			require.NoError(t, tc.update(&s, tc.enabled, later))
+			require.Equal(t, tc.enabled, tc.getter(&s))
+			require.True(t, s.UpdatedAt().Equal(later))
+
+			events := s.PullEvents()
+			require.Len(t, events, 1)
+			updated, ok := events[0].(settingsdomain.SettingsUpdated)
+			require.True(t, ok)
+			require.Equal(t, tc.field, updated.Field)
+			require.True(t, updated.OccurredAt.Equal(later))
+		})
+	}
+}
+
 func TestSettingsSelectAudioDevices(t *testing.T) {
 	later := testNow.Add(time.Hour)
 	tests := []struct {
@@ -564,6 +629,8 @@ func TestRestoreSettings(t *testing.T) {
 	aboveLimit := 1001
 	preserveOff := false
 	preserveOn := true
+	voiceOff := false
+	voiceOn := true
 	tests := []struct {
 		name             string
 		profile          convdomain.ModelProfile
@@ -577,6 +644,8 @@ func TestRestoreSettings(t *testing.T) {
 		noiseDb          *int
 		phraseLimit      *int
 		preserveThinking *bool
+		microphone       *bool
+		lilyVoice        *bool
 		inputDevice      string
 		outputDevice     string
 		wantArbiter      engines.ProfileID
@@ -768,6 +837,22 @@ func TestRestoreSettings(t *testing.T) {
 			wantProfile:      validProfile(),
 		},
 		{
+			name:        "voice capabilities disabled restored",
+			profile:     validProfile(),
+			volume:      1,
+			microphone:  &voiceOff,
+			lilyVoice:   &voiceOff,
+			wantProfile: validProfile(),
+		},
+		{
+			name:        "voice capabilities enabled restored",
+			profile:     validProfile(),
+			volume:      1,
+			microphone:  &voiceOn,
+			lilyVoice:   &voiceOn,
+			wantProfile: validProfile(),
+		},
+		{
 			name:         "audio devices trimmed restored",
 			profile:      validProfile(),
 			volume:       1,
@@ -808,6 +893,14 @@ func TestRestoreSettings(t *testing.T) {
 			if tc.preserveThinking != nil {
 				preserveThinking = *tc.preserveThinking
 			}
+			microphoneEnabled := true
+			if tc.microphone != nil {
+				microphoneEnabled = *tc.microphone
+			}
+			lilyVoiceEnabled := true
+			if tc.lilyVoice != nil {
+				lilyVoiceEnabled = *tc.lilyVoice
+			}
 			s, err := settingsdomain.RestoreSettings(
 				tc.profile,
 				"stt-1",
@@ -818,6 +911,8 @@ func TestRestoreSettings(t *testing.T) {
 				tc.volume,
 				tc.voice,
 				tc.bargeIn,
+				microphoneEnabled,
+				lilyVoiceEnabled,
 				noiseSuppression,
 				noiseSuppressionDb,
 				phraseLimit,
@@ -844,6 +939,8 @@ func TestRestoreSettings(t *testing.T) {
 			require.Equal(t, noiseSuppressionDb, s.NoiseSuppressionDb())
 			require.Equal(t, phraseLimit, s.TTSPhraseLimitRunes())
 			require.Equal(t, preserveThinking, s.PreserveThinking())
+			require.Equal(t, microphoneEnabled, s.MicrophoneEnabled())
+			require.Equal(t, lilyVoiceEnabled, s.LilyVoiceEnabled())
 			require.Equal(t, strings.TrimSpace(tc.inputDevice), s.AudioInputDevice())
 			require.Equal(t, strings.TrimSpace(tc.outputDevice), s.AudioOutputDevice())
 			require.True(t, s.UpdatedAt().Equal(testNow))

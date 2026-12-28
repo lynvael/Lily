@@ -4,9 +4,14 @@ import {
   type Settings,
   type UpdateDefaultModelArgs,
 } from "../lib/backend";
-import { DEFAULT_PRESERVE_THINKING } from "../lib/defaults";
+import {
+  DEFAULT_LILY_VOICE_ENABLED,
+  DEFAULT_MICROPHONE_ENABLED,
+  DEFAULT_PRESERVE_THINKING,
+} from "../lib/defaults";
 import { errorMessage } from "../lib/utils";
 import {
+  applySuccessfulCapabilities,
   hasUpdates,
   mergeUpdates,
   planAfterFlush,
@@ -19,9 +24,21 @@ import {
 export const SETTINGS_SAVE_DEBOUNCE_MS = 300;
 
 function normalizeSettings(settings: Settings): Settings {
-  return typeof settings.preserveThinking === "boolean"
-    ? settings
-    : { ...settings, preserveThinking: DEFAULT_PRESERVE_THINKING };
+  return {
+    ...settings,
+    preserveThinking:
+      typeof settings.preserveThinking === "boolean"
+        ? settings.preserveThinking
+        : DEFAULT_PRESERVE_THINKING,
+    microphoneEnabled:
+      typeof settings.microphoneEnabled === "boolean"
+        ? settings.microphoneEnabled
+        : DEFAULT_MICROPHONE_ENABLED,
+    lilyVoiceEnabled:
+      typeof settings.lilyVoiceEnabled === "boolean"
+        ? settings.lilyVoiceEnabled
+        : DEFAULT_LILY_VOICE_ENABLED,
+  };
 }
 
 interface SettingsState {
@@ -52,6 +69,8 @@ interface SettingsState {
   updateNoiseSuppressionDb: (db: number) => void;
   updateTTSPhraseLimitRunes: (runes: number) => void;
   updatePreserveThinking: (enabled: boolean) => void;
+  updateMicrophoneEnabled: (enabled: boolean) => void;
+  updateLilyVoiceEnabled: (enabled: boolean) => void;
   updatePlaybackVolume: (volume: number) => void;
   updateAudioInputDevice: (id: string) => void;
   updateAudioOutputDevice: (id: string) => void;
@@ -67,6 +86,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
   let refreshFailed = false;
   let lastEditAt = 0;
   let flushing = false;
+  let flushImmediately = false;
 
   const clearTimer = (): void => {
     if (debounceTimer !== null) {
@@ -83,14 +103,19 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
     }, delayMs);
   }
 
-  function queue(patch: PendingUpdates): void {
+  function queue(patch: PendingUpdates, immediate = false): void {
     // Failed fields are retried together with the next edit (latest value wins).
     pending = mergeUpdates(failed, pending, patch);
     failed = null;
     refreshFailed = false;
     lastEditAt = Date.now();
     set({ pending: true, error: null, writeFailed: false, refreshFailed: false });
-    schedule(SETTINGS_SAVE_DEBOUNCE_MS);
+    if (immediate) {
+      flushImmediately = true;
+      void flush();
+    } else {
+      schedule(SETTINGS_SAVE_DEBOUNCE_MS);
+    }
   }
 
   // Serialized flush: only one batch runs at a time, so the last edit wins and
@@ -100,6 +125,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
     if (flushing) {
       return;
     }
+    flushImmediately = false;
     const hasBatch = hasUpdates(pending);
     if (!hasBatch && !refreshFailed) {
       set({ pending: false });
@@ -139,6 +165,8 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
         noiseSuppressionDb: (db) => backend.updateNoiseSuppressionDb(db),
         ttsPhraseLimitRunes: (runes) => backend.updateTTSPhraseLimitRunes(runes),
         preserveThinking: (enabled) => backend.updatePreserveThinking(enabled),
+        microphoneEnabled: (enabled) => backend.updateMicrophoneEnabled(enabled),
+        lilyVoiceEnabled: (enabled) => backend.updateLilyVoiceEnabled(enabled),
         playbackVolume: (volume) => backend.updatePlaybackVolume(volume),
         audioInputDevice: (id) => backend.selectAudioInputDevice(id),
         audioOutputDevice: (id) => backend.selectAudioOutputDevice(id),
@@ -147,6 +175,14 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
       const outcome = await runSettingsOperations(batch, operations);
       failedWrites = outcome.failed;
       writeError = outcome.firstError;
+
+      const currentSettings = get().settings;
+      if (currentSettings) {
+        const patched = applySuccessfulCapabilities(currentSettings, batch, failedWrites);
+        if (patched !== currentSettings) {
+          set({ settings: patched });
+        }
+      }
 
       if (outcome.succeeded || refreshOnly) {
         try {
@@ -197,8 +233,13 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
     });
 
     if (hasPending) {
-      const remaining = Math.max(0, SETTINGS_SAVE_DEBOUNCE_MS - (Date.now() - lastEditAt));
-      schedule(remaining);
+      if (flushImmediately) {
+        flushImmediately = false;
+        void flush();
+      } else {
+        const remaining = Math.max(0, SETTINGS_SAVE_DEBOUNCE_MS - (Date.now() - lastEditAt));
+        schedule(remaining);
+      }
     }
   }
 
@@ -236,6 +277,8 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
     updateNoiseSuppressionDb: (db) => queue({ noiseSuppressionDb: db }),
     updateTTSPhraseLimitRunes: (runes) => queue({ ttsPhraseLimitRunes: runes }),
     updatePreserveThinking: (enabled) => queue({ preserveThinking: enabled }),
+    updateMicrophoneEnabled: (enabled) => queue({ microphoneEnabled: enabled }, true),
+    updateLilyVoiceEnabled: (enabled) => queue({ lilyVoiceEnabled: enabled }, true),
     updatePlaybackVolume: (volume) => queue({ playbackVolume: volume }),
     updateAudioInputDevice: (id) => queue({ audioInputDevice: id }),
     updateAudioOutputDevice: (id) => queue({ audioOutputDevice: id }),

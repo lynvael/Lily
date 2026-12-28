@@ -491,6 +491,103 @@ func TestStaleMonitorReadErrorDoesNotKillTapMonitor(t *testing.T) {
 	}
 }
 
+func TestMonitorWithoutSourceEmitsFinalZeroWhenCaptureStops(t *testing.T) {
+	env := startMonitorEnv(t)
+	env.enableMic()
+	env.feedFrame(0.0, nil)
+	env.waitMicLevel(0, "capture level before stop", func(ev VoiceMicLevelEvent) bool {
+		return ev.Error == "" && ev.Level > 0.5
+	})
+	// Simulate a monitor state that owns neither a stream nor a publisher.
+	require.True(t, env.svc.postWait(context.Background(), func() {
+		env.svc.monitor = &micMonitorState{deviceID: "mic-2"}
+	}))
+
+	env.disableMic()
+	env.waitFor("final zero after capture stop without monitor source", func() bool {
+		levels := env.sink.micLevelsSnapshot()
+		return len(levels) > 0 && levels[len(levels)-1] == (VoiceMicLevelEvent{Level: 0})
+	})
+}
+
+func TestPendingMonitorHandoverKeepsFeedAliveWithoutFinalZero(t *testing.T) {
+	env := newTestEnv(t)
+	started := make(chan struct{}, 1)
+	release := newTestSignal()
+	defer release.Release()
+	env.input.setOpenHook(func(ctx context.Context, call int) error {
+		if call == 2 {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			select {
+			case <-release.C():
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
+	})
+	env.start(WithMicLevelInterval(testMonitorInterval))
+	env.enableMic()
+	require.NoError(t, env.svc.StartMicMonitor(context.Background(), "mic-2"))
+	env.feedFrame(0.0, nil)
+	env.waitMicLevel(0, "capture level before handover", func(ev VoiceMicLevelEvent) bool {
+		return ev.Error == "" && ev.Level > 0.5
+	})
+
+	env.disableMic()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("monitor open did not start")
+	}
+	before := len(env.sink.micLevelsSnapshot())
+	require.NotEqual(t, VoiceMicLevelEvent{Level: 0}, env.sink.micLevelsSnapshot()[before-1])
+	time.Sleep(20 * time.Millisecond)
+	require.Len(t, env.sink.micLevelsSnapshot(), before, "pending monitor open must not spawn a second feed")
+
+	release.Release()
+	env.waitFor("monitor own stream reopened", func() bool { return env.input.openCount() == 2 })
+	env.pushFrames(env.input.currentStream(), 24, 0.1)
+	env.waitMicLevel(before, "own level after handover", func(ev VoiceMicLevelEvent) bool {
+		return ev.Error == "" && ev.Level > 0.5
+	})
+	require.NoError(t, env.svc.StopMicMonitor(context.Background()))
+	levels := env.sink.micLevelsSnapshot()
+	require.Equal(t, VoiceMicLevelEvent{Level: 0}, levels[len(levels)-1])
+}
+
+func TestDisableMicWithDisabledPermissionStopsMonitorAndEmitsSingleFinalZero(t *testing.T) {
+	env := startMonitorEnv(t)
+	env.enableMic()
+	require.NoError(t, env.svc.StartMicMonitor(context.Background(), "mic-2"))
+	env.feedFrame(0.0, nil)
+	env.waitMicLevel(0, "capture level before permission disable", func(ev VoiceMicLevelEvent) bool {
+		return ev.Error == "" && ev.Level > 0.5
+	})
+	env.prefs.setMicrophoneEnabled(false, nil)
+	mark := len(env.sink.micLevelsSnapshot())
+
+	env.disableMic()
+	env.waitFor("final zero after permission-disabled disable", func() bool {
+		levels := env.sink.micLevelsSnapshot()
+		return len(levels) > mark && levels[len(levels)-1] == (VoiceMicLevelEvent{Level: 0})
+	})
+	zeros := 0
+	for _, ev := range env.sink.micLevelsSnapshot()[mark:] {
+		if ev == (VoiceMicLevelEvent{Level: 0}) {
+			zeros++
+		}
+	}
+	require.Equal(t, 1, zeros)
+	require.Equal(t, 1, env.input.openCount())
+	var monitoring bool
+	require.True(t, env.svc.postWait(context.Background(), func() { monitoring = env.svc.monitor != nil }))
+	require.False(t, monitoring)
+}
+
 func TestMicLevelIntervalDefault(t *testing.T) {
 	require.Equal(t, 100*time.Millisecond, defaultMicLevelInterval)
 

@@ -30,7 +30,11 @@ const (
 
 const secretCleanupTimeout = 2 * time.Second
 
-var ErrProfileInUse = errors.New("settings: profile in use")
+var (
+	ErrProfileInUse = errors.New("settings: profile in use")
+	// ErrNotLoaded reports a committed settings snapshot read before Load.
+	ErrNotLoaded = errors.New("settings: not loaded")
+)
 
 // ProfileInUseError reports a delete attempt on a profile referenced by
 // current settings.
@@ -77,7 +81,9 @@ func WithClock(clock func() time.Time) Option {
 // preferenceSnapshot is the immutable lock-free view of settings preferences
 // consumed by concurrent readers such as reply building.
 type preferenceSnapshot struct {
-	preserveThinking bool
+	preserveThinking  bool
+	microphoneEnabled bool
+	lilyVoiceEnabled  bool
 }
 
 // Service loads settings and the profile catalog lazily, validates changes
@@ -157,7 +163,11 @@ func (s *Service) publishPreferencesLocked() {
 	if s.current == nil {
 		return
 	}
-	s.preferences.Store(&preferenceSnapshot{preserveThinking: s.current.PreserveThinking()})
+	s.preferences.Store(&preferenceSnapshot{
+		preserveThinking:  s.current.PreserveThinking(),
+		microphoneEnabled: s.current.MicrophoneEnabled(),
+		lilyVoiceEnabled:  s.current.LilyVoiceEnabled(),
+	})
 }
 
 // PreserveThinkingSnapshot returns the committed preserve-thinking preference
@@ -168,6 +178,17 @@ func (s *Service) PreserveThinkingSnapshot() (bool, bool) {
 		return false, false
 	}
 	return snapshot.preserveThinking, true
+}
+
+// VoiceCapabilitiesSnapshot returns the committed microphone and Lily-voice
+// preferences without taking the writer lock; ok is false before settings are
+// loaded.
+func (s *Service) VoiceCapabilitiesSnapshot() (microphoneEnabled, lilyVoiceEnabled, ok bool) {
+	snapshot := s.preferences.Load()
+	if snapshot == nil {
+		return false, false, false
+	}
+	return snapshot.microphoneEnabled, snapshot.lilyVoiceEnabled, true
 }
 
 func (s *Service) ensureLoadedLocked(ctx context.Context) error {
@@ -228,6 +249,8 @@ func cleanupMissingReferences(
 		current.PlaybackVolume(),
 		current.TTSVoice(),
 		current.BargeIn(),
+		current.MicrophoneEnabled(),
+		current.LilyVoiceEnabled(),
 		current.NoiseSuppression(),
 		current.NoiseSuppressionDb(),
 		current.TTSPhraseLimitRunes(),
@@ -392,6 +415,20 @@ func (s *Service) UpdateTTSPhraseLimitRunes(ctx context.Context, runes int) erro
 func (s *Service) UpdatePreserveThinking(ctx context.Context, enabled bool) error {
 	return s.updateSetting(ctx, "preserve thinking", func(settings *domain.Settings, now time.Time) error {
 		return settings.UpdatePreserveThinking(enabled, now)
+	})
+}
+
+// UpdateMicrophoneEnabled toggles microphone capture.
+func (s *Service) UpdateMicrophoneEnabled(ctx context.Context, enabled bool) error {
+	return s.updateSetting(ctx, "microphone enabled", func(settings *domain.Settings, now time.Time) error {
+		return settings.UpdateMicrophoneEnabled(enabled, now)
+	})
+}
+
+// UpdateLilyVoiceEnabled toggles Lily's spoken replies.
+func (s *Service) UpdateLilyVoiceEnabled(ctx context.Context, enabled bool) error {
+	return s.updateSetting(ctx, "lily voice enabled", func(settings *domain.Settings, now time.Time) error {
+		return settings.UpdateLilyVoiceEnabled(enabled, now)
 	})
 }
 

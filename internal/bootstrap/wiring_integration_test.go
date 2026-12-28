@@ -454,6 +454,8 @@ func newIntegrationSettings(
 			"",
 			selection.BargeIn,
 			true,
+			true,
+			true,
 			15,
 			120,
 			true,

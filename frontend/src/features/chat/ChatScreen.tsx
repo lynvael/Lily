@@ -1,10 +1,17 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { ChartColumn } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "../../components/ui/button";
 import { useChatStore, selectActiveConversationLocked } from "../../stores/chatStore";
 import { STATS_OVERALL_SELECTION, useUiStore } from "../../stores/uiStore";
-import { VoiceIndicator } from "../voice";
 import { Composer } from "./Composer";
 import { ErrorBanner } from "./ErrorBanner";
 import { MessageList } from "./MessageList";
@@ -47,7 +54,7 @@ function StreamingIndicator() {
   );
 }
 
-export function ChatScreen() {
+export function ChatScreen({ beforeComposer }: { beforeComposer: ReactNode }) {
   const activeTitle = useChatStore((state) =>
     state.conversations.find((conversation) => conversation.id === state.activeConversationId)
       ?.title,
@@ -139,7 +146,6 @@ export function ChatScreen() {
             {activeTitle ?? "Chat"}
           </h1>
           <div className="flex shrink-0 items-center gap-4">
-            <VoiceIndicator />
             {streaming && <StreamingIndicator />}
             <Button
               ref={toggleButtonRef}
@@ -164,6 +170,7 @@ export function ChatScreen() {
         >
           <ErrorBanner />
           <MessageList />
+          {beforeComposer}
           <Composer />
         </div>
       </div>

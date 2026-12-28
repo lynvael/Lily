@@ -262,7 +262,9 @@ OccurredAt}`; `RestoreSettings` emits no events.
 **Invariants**
 
 - `NewSettings` starts empty: no selected profiles, prompts `""`, `playbackVolume` 1.0, `ttsVoice`
-  `""`, `bargeIn` false, `noiseSuppression` true, `noiseSuppressionDb` 15, `ttsPhraseLimitRunes`
+  `""`, `bargeIn` false, `microphoneEnabled` `DefaultMicrophoneEnabled = true`,
+  `lilyVoiceEnabled` `DefaultLilyVoiceEnabled = true`, `noiseSuppression` true,
+  `noiseSuppressionDb` 15, `ttsPhraseLimitRunes`
   `DefaultTTSPhraseLimitRunes = 120` (`MinTTSPhraseLimitRunes = 20`, `MaxTTSPhraseLimitRunes =
   1000`), `preserveThinking` `DefaultPreserveThinking = true`, device IDs `""`, and params from
   `DefaultGenerationParams()`.
@@ -270,7 +272,8 @@ OccurredAt}`; `RestoreSettings` emits no events.
   zero-valued params; non-zero params or a non-empty profile are validated (`ErrInvalidModelProfile`
   / `ErrInvalidGenerationParams`). Legacy files: missing noise suppression fields → `true`/15
   (pointer DTO fields in `adapters/settings/file`), missing `ttsPhraseLimitRunes` → 120, missing
-  `preserveThinking` → `true`, missing device IDs or prompts → `""`; explicit `false`/`0` are kept.
+  `preserveThinking` → `true`, missing `microphoneEnabled`/`lilyVoiceEnabled` → `true`, missing
+  device IDs or prompts → `""`; explicit `false`/`0` are kept.
   Explicit out-of-range values fail load (no silent clamp): `ErrInvalidNoiseSuppressionDb` outside
   0..40, `ErrInvalidTTSPhraseLimitRunes` outside 20..1000, `ErrInvalidArbiterPrompt` over 8000
   runes; an invalid non-empty `defaultModel`, out-of-range `playbackVolume` or invalid `ttsVoice`
@@ -318,10 +321,15 @@ OccurredAt}`; `RestoreSettings` emits no events.
   apply to the next microphone open (input) and next playback stream/reply (output), never
   interrupting current capture or playback
   ([voice-contracts.md](voice-contracts.md#active-profiles-and-audio-preferences)).
+- `UpdateMicrophoneEnabled`/`UpdateLilyVoiceEnabled`: independent voice capabilities, both default
+  `true`, no validation; emit `SettingsUpdated{Field: "microphoneEnabled" | "lilyVoiceEnabled"}`.
+  The committed values are published lock-free and enforced by `voice/app`; legacy files missing
+  them load `true` ([settings-contracts.md](settings-contracts.md#preferences-consumed-by-other-contexts),
+  [ADR-0026](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)).
 - `SettingsUpdated.Field` values: `defaultModel`, `sttProfile`, `ttsProfile`, `arbiterProfileId`,
   `arbiterSystemPrompt`, `arbiterRetortPrompt`, `playbackVolume`, `ttsVoice`, `bargeIn`,
-  `noiseSuppression`, `noiseSuppressionDb`, `ttsPhraseLimitRunes`, `preserveThinking`,
-  `audioInputDevice`, `audioOutputDevice`.
+  `microphoneEnabled`, `lilyVoiceEnabled`, `noiseSuppression`, `noiseSuppressionDb`,
+  `ttsPhraseLimitRunes`, `preserveThinking`, `audioInputDevice`, `audioOutputDevice`.
 
 The `SettingsService` DTO carries no profile lists (profile options come from
 `ProfilesService.GetProfiles()`); it exposes read-only built-in prompts (`arbiterDefaultPrompt`,
@@ -394,9 +402,10 @@ normal / barge-in without arbiter = yield, or `arbitrating` with arbiter), `Tran
 `NoSpeechDetected` (same transitions; not a failure), `Interrupted` (`speaking → capturing`),
 `InterruptionDecided(d)` (`arbitrating → thinking` for yield/retort, `speaking` for continue),
 `SpeakingStarted` (`thinking → speaking`), `SpeakingFinished`/`SpeakingFailed` (`speaking →
-listening` if mic enabled else `idle`), `ReplyFailed` (`thinking → listening` if mic enabled else
-`idle`), `StartPendingTurn` (`listening → thinking`), `Stop` (hard teardown: any → `idle`; app
-shutdown, not the mic button).
+listening` if mic enabled else `idle`), `PlaybackStopped` (`speaking → thinking`, clears
+segment/interrupting), `ReplyFinished` (`thinking → listening` if mic enabled else `idle`),
+`ReplyFailed` (`thinking → listening` if mic enabled else `idle`), `StartPendingTurn`
+(`listening → thinking`), `Stop` (hard teardown: any → `idle`; app shutdown, not the mic button).
 
 **Invariants**
 
@@ -457,6 +466,13 @@ shutdown, not the mic button).
   `idle` if mic off); `SpeakingStarted` is never entered for it. `SpeakingFailed` is a TTS/synthesis
   error during `speaking`: `speaking → listening` (or `idle`), event `SpeakingFailed`, error
   reported to the UI, turn abandoned. `SpeakingFinished` is the normal end of playback.
+- `PlaybackStopped` requires `speaking` and is the message-scoped playback stop path: the turn
+  stays alive in `thinking` while generation continues (no `reply.cancelled`). `ReplyFinished`
+  requires `thinking` and ends a stopped or voice-suppressed reply once its terminal event and
+  stream settlement are observed; it moves to `listening` when mic is enabled, else `idle`.
+  Stopping before playback stays `thinking`. Barge-in paths normalize a suppressed turn back to
+  `thinking`/finished without entering a false `speaking` state
+  ([audio-pipeline.md](audio-pipeline.md), [ADR-0026](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)).
 - After `continue`, when playback finishes (`SpeakingFinished` → `listening` if mic on) `voice/app`
   starts the queued batch via `StartPendingTurn` and sends all pending texts as one batch via
   `Dialogue.SendMessages(..., directive="")`; mic off clears the queue. `yield`/`retort` send
@@ -484,7 +500,7 @@ All carry `SessionID` and `OccurredAt`: `VoiceSessionStarted`, `MicEnabled`, `Mi
 `SpeechStarted`, `SpeechSegmentCaptured` (adds `Segment`), `SpeechDiscarded`, `TranscriptReady`
 (adds `Transcript`), `TranscriptionFailed`, `NoSpeechDetected`, `BargeInDetected`,
 `InterruptionDecided` (adds `Decision`), `SpeakingStarted`, `SpeakingFinished`, `SpeakingFailed`,
-`ReplyFailed`, `PendingTurnStarted`, `VoiceSessionStopped`.
+`PlaybackStopped`, `ReplyFinished`, `ReplyFailed`, `PendingTurnStarted`, `VoiceSessionStopped`.
 
 ## Context `usage` (supporting)
 

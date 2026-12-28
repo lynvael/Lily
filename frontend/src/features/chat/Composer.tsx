@@ -3,7 +3,6 @@ import { SendHorizontal } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Textarea } from "../../components/ui/textarea";
 import { ErrorNotice } from "../../components/common/ErrorNotice";
-import { MicButton } from "../voice";
 import { useChatStore, selectActiveConversationLocked } from "../../stores/chatStore";
 import { ContextIndicator } from "./ContextIndicator";
 
@@ -105,7 +104,6 @@ export function Composer() {
         />
       )}
       <div className="flex items-end gap-2">
-        <MicButton />
         <Textarea
           id="chat-composer"
           ref={textareaRef}

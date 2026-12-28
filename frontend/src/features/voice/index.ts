@@ -1,3 +1,4 @@
-export { MicButton } from "./MicButton";
-export { VoiceIndicator } from "./VoiceIndicator";
+export { VoiceLevelMeter } from "./VoiceLevelMeter";
+export { VoicePanel } from "./VoicePanel";
 export { useVoiceEvents } from "./useVoiceEvents";
+export { useVoiceMicLevelEvents } from "./useVoiceMicLevel";

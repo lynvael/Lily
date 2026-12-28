@@ -66,6 +66,8 @@ import type {
   VoiceTranscriptEvent,
 } from "./backend";
 import {
+  DEFAULT_LILY_VOICE_ENABLED,
+  DEFAULT_MICROPHONE_ENABLED,
   DEFAULT_NOISE_SUPPRESSION,
   DEFAULT_NOISE_SUPPRESSION_DB,
   DEFAULT_PRESERVE_THINKING,
@@ -98,6 +100,8 @@ interface SettingsServiceModule {
   UpdateNoiseSuppressionDb(db: number): Promise<void>;
   UpdateTTSPhraseLimitRunes(runes: number): Promise<void>;
   UpdatePreserveThinking(enabled: boolean): Promise<void>;
+  UpdateMicrophoneEnabled(enabled: boolean): Promise<void>;
+  UpdateLilyVoiceEnabled(enabled: boolean): Promise<void>;
   SelectAudioInputDevice(id: string): Promise<void>;
   SelectAudioOutputDevice(id: string): Promise<void>;
 }
@@ -115,6 +119,7 @@ interface VoiceServiceModule {
   SetMicIntent(sequence: number, conversationID: string): Promise<boolean>;
   GetVoiceStatus(): Promise<VoiceStatus>;
   SetVolume(volume: number): Promise<void>;
+  StopPlayback(messageID: string): Promise<void>;
   GetAudioDevices(): Promise<AudioDevices>;
   StartMicMonitor(deviceID: string): Promise<void>;
   StopMicMonitor(): Promise<void>;
@@ -343,6 +348,8 @@ const UNAVAILABLE_VOICE_STATUS: VoiceStatus = {
   state: "idle",
   available: false,
   micEnabled: false,
+  conversationId: "",
+  playbackMessageId: "",
   volume: 1,
 };
 
@@ -406,6 +413,14 @@ function normalizeSettings(raw: Settings): Settings {
       typeof partial.preserveThinking === "boolean"
         ? partial.preserveThinking
         : DEFAULT_PRESERVE_THINKING,
+    microphoneEnabled:
+      typeof partial.microphoneEnabled === "boolean"
+        ? partial.microphoneEnabled
+        : DEFAULT_MICROPHONE_ENABLED,
+    lilyVoiceEnabled:
+      typeof partial.lilyVoiceEnabled === "boolean"
+        ? partial.lilyVoiceEnabled
+        : DEFAULT_LILY_VOICE_ENABLED,
     audioInputDevice: partial.audioInputDevice ?? "",
     audioOutputDevice: partial.audioOutputDevice ?? "",
   };
@@ -544,6 +559,7 @@ interface VoiceStatePayload {
   sessionId: string;
   conversationId: string;
   micEnabled: boolean;
+  playbackMessageId?: string;
   error?: string;
 }
 interface VoiceTranscriptPayload {
@@ -1121,6 +1137,14 @@ export function createWailsBackend(): Backend {
       await settingsCall("UpdatePreserveThinking", enabled);
     },
 
+    async updateMicrophoneEnabled(enabled) {
+      await settingsCall("UpdateMicrophoneEnabled", enabled);
+    },
+
+    async updateLilyVoiceEnabled(enabled) {
+      await settingsCall("UpdateLilyVoiceEnabled", enabled);
+    },
+
     async selectAudioInputDevice(id) {
       await settingsCall("SelectAudioInputDevice", id);
     },
@@ -1194,6 +1218,8 @@ export function createWailsBackend(): Backend {
         state: status.state,
         available: status.available,
         micEnabled: status.micEnabled,
+        conversationId: status.conversationId ?? "",
+        playbackMessageId: status.playbackMessageId ?? "",
         volume: status.volume,
       };
     },
@@ -1203,6 +1229,13 @@ export function createWailsBackend(): Backend {
         return;
       }
       await (await loadVoiceService()).SetVolume(volume);
+    },
+
+    async stopPlayback(messageId) {
+      if (!voiceBindingsAvailable()) {
+        return;
+      }
+      await voiceCall("StopPlayback", messageId);
     },
 
     async getAudioDevices() {
@@ -1392,6 +1425,7 @@ export function createWailsBackend(): Backend {
           sessionId: data.sessionId,
           conversationId: data.conversationId,
           micEnabled: data.micEnabled,
+          playbackMessageId: data.playbackMessageId ?? "",
           ...(data.error ? { error: data.error } : {}),
         };
         handler(event);

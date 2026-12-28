@@ -10,10 +10,12 @@ No blocking questions remain from 2026-12-23. Items 1–19 (except future items 
 items 20–36 are implemented; item 12's 2026-12-27 amendment (ADR-0023) is implemented, and item
 13's default flip plus the P3/P6 gate remain pending. Items 37–62 record the owner's answers to the
 2026-12-27 UI/UX audit (Luno, two rounds and four follow-up decisions); each item states whether it
-is implemented, keeps the current behavior, or is planned and not implemented. Items 40, 41, 43
-(Copy), 44, 45 (Advanced settings group), 46, 56, 57, 60 and 61 (except per-message Retry tied to
-item 43) are implemented; item 43 (Retry/Edit), items 47–55, 58, 59 and 62 remain planned or future;
-item 45's default interruption behavior remains tied to item 55's P6 default flip. The
+is implemented, keeps the current behavior, or is planned and not implemented. Implemented: items
+40, 41, 43 (Copy), 44, 45 (Advanced settings group), 46, 48–50, 54, 56–58, 60 and 61 (except
+per-message Retry tied to item 43), plus ADR-0026's voice capabilities, message-scoped stop
+playback and conversational metering. Remaining planned or future: item 43 (Retry/Edit), items 47,
+51, 55 (P6 gate), 59 and 62; item 45's default interruption behavior remains tied to item 55's P6
+default flip. The
 [ADR-0019 echo-dominance gate](decisions/0019-echo-dominance-gate.md) is Shadow-only developer
 instrumentation (off by default, never mutates frames, `EchoGateEnforce` rejected, P3/P6
 pending); `bargeIn` defaults to `false` until P6.
@@ -284,16 +286,27 @@ pending); `bargeIn` defaults to `false` until P6.
   English UI stays until i18n is built. Feature doc only for now: implementation and architecture
   are decided later ([localization](features/localization.md)).
   [design/ui-ux](design/ui-ux.md#ux-principles).
-- **48 — Voice can be disabled in settings; enabled by default.** Accepted; planned, not
-  implemented: scope resolved by 54 — two separate settings (microphone off; Lily's voice off),
-  both enabled by default.
-  [design/voice](design/voice.md#planned-voice-ux-accepted-not-implemented).
+- **48 — Voice can be disabled in settings; enabled by default.** Accepted; implemented:
+  `microphoneEnabled` and `lilyVoiceEnabled` are independent persistent settings, both enabled by
+  default (legacy files missing them load `true`; explicit `false` preserved), exposed in Settings
+  → Voice `Voice controls`, published in a lock-free snapshot and enforced at the backend
+  (`AudioPreferences`/`ApplyVoicePreferences`, fail-closed; off gestures stop capture/playback
+  immediately, reconcile after successful writes). Scope resolved by 54 and
+  [ADR-0026](decisions/0026-voice-capabilities-playback-suppression-and-metering.md).
+  [design/voice](design/voice.md#level-meter-and-settings-capabilities),
+  [design/settings](design/settings.md#voice-tab).
 - **49 — Live signal-level visualization during conversation.** Accepted (desirable, unobtrusive);
-  planned: an unobtrusive live input-level mini-meter in the voice panel (58).
-  [design/voice](design/voice.md#planned-voice-panel-placement).
-- **50 — Immediate stop-playback button for Lily's speech.** Accepted (desirable); planned: the
-  `Stop playback` button in the voice panel (58) stops TTS playback without cancelling generation
-  or disabling the mic. [design/voice](design/voice.md#planned-voice-panel-placement).
+  implemented: a calm non-clickable `aria-hidden` input-level mini-meter in the expanded voice
+  panel, shown only during confirmed capture with the microphone capability on; the capture
+  pipeline publishes `voice.micLevel` automatically (single publisher, ADR-0026) and the meter
+  components subscribe locally (shared ref-counted hook). [design/voice](design/voice.md#level-meter-and-settings-capabilities).
+- **50 — Immediate stop-playback button for Lily's speech.** Accepted (desirable); implemented:
+  `Stop playback` in the voice panel appears while `playbackMessageId` is set and calls
+  message-scoped `VoiceService.StopPlayback`, silencing the current assistant speech without
+  cancelling generation, emitting `reply.cancelled` or disabling the mic; the turn stays
+  `Thinking…` until the reply finishes (new `PlaybackStopped`/`ReplyFinished` transitions).
+  Failures use the dismiss-only `voice.stopPlayback` error.
+  [design/voice](design/voice.md#stop-playback).
 - **51 — Conversation auto-titles via a future small-model setting.** Accepted (future): a "small
   model" settings option picks an LLM model for auxiliary tasks such as auto-titling
   conversations; not now. Manual rename is implemented separately (56); new conversations keep
@@ -306,20 +319,26 @@ pending); `bargeIn` defaults to `false` until P6.
   for a missing LLM profile; the existing "open Engine profiles" hint stays. Future work, not an
   open question. [design/ui-ux](design/ui-ux.md#known-limitations-and-ux-backlog),
   [design/settings](design/settings.md#model-tab).
-- **54 — Two separate voice-disable settings.** Accepted; planned, not implemented: two independent
-  persistent toggles in Settings → Voice — `Microphone` (voice input; disabling removes the mic
-  button and level meter) and `Lily's voice` (TTS playback; voice input keeps working); both
-  disabled = plain text UI; both enabled by default. The Chat mic button controls the current
-  capture session, not the global permission; technical unavailability is distinguished from user
-  disable (reason shown at the disabled control). Enabling the mic for a conversation stays
-  available only in Chat; Settings can stop an already active capture session.
-  [design/voice](design/voice.md#planned-voice-panel-placement),
+- **54 — Two separate voice-disable settings.** Accepted; implemented: two independent persistent
+  toggles in Settings → Voice `Voice controls` — `Microphone` (voice input; hint "For voice input.
+  When off, the microphone button and input level meter are removed.") and `Lily's voice` (TTS
+  playback; hint "For speaking replies aloud. Voice input keeps working when off."); both
+  disabled = plain text UI; both enabled by default. Edits flush immediately; off gestures stop an
+  active/connecting capture or current playback without waiting for the save; failed saves stay
+  retryable in the footer; backend enforcement fails closed and silent turns still stream/persist
+  without TTS. The panel mic control manages the current capture session, not the global
+  permission; technical unavailability is distinguished from user disable (reason shown at the
+  disabled control); the Audio tab disables the input select/meter with `Microphone is off in
+  Settings → Voice.`. Enabling the mic for a conversation stays available only in Chat; Settings
+  can stop an already active capture session.
+  [design/voice](design/voice.md#level-meter-and-settings-capabilities),
   [design/settings](design/settings.md#voice-tab).
-- **55 — Default barge-in on; echo fix is the implementation dependency.** Accepted: the default is
-  barge-in on (interrupting Lily counts as a new message; arbiter and interruption controls are in
-  Advanced, 45, implemented; no new interruption preference exists). Implementation dependency, not
-  an owner question: `bargeIn` default is currently `false` until the echo-cancellation fix (in
-  progress) and the P6 hardware verification pass
+- **55 — Default barge-in on; echo fix is the implementation dependency.** Accepted (pending P6
+  gate): the default is barge-in on (interrupting Lily counts as a new message; arbiter and
+  interruption controls are in Advanced, 45, implemented; no new interruption preference exists).
+  Implementation dependency, not an owner question: `bargeIn` default is currently `false` until
+  the echo-cancellation fix (in progress) and the P6 hardware verification pass; ADR-0026 adds no
+  interruption preference and leaves the gate unchanged
   ([Pending gates](#pending-gates-and-unverified-items)).
   [design/voice](design/voice.md#limitations-and-pending-gates),
   [echo-cancellation](architecture/echo-cancellation.md).
@@ -335,17 +354,23 @@ pending); `bargeIn` defaults to `false` until P6.
   auto-open while streaming and no auto-collapse or status-driven open state. Resolves the 44
   clarification. [design/chat](design/chat.md#reasoning-and-tool-calls).
 - **58 — One compact voice panel at the composer, owned by the main window.** Accepted (Luno design
-  recommendation, 2026-12-27); planned, not implemented. No voice elements in the chat header; one
-  voice panel sits above the composer in chat and stays at the bottom of the main area in Settings
-  while a voice session is active, connecting or needs attention (hidden otherwise). Left: mic
-  toggle (40×40) with its actual state and a live input-level mini-meter; centre: voice cycle state
-  with the interruption outcome as a secondary line only when it happened; right: `Stop playback`
-  while there is speech to stop; below: voice errors in full text, `role="alert"`, `Retry` for a
-  failed status request. Mic on/off and Lily speaking are independent; `Stop playback` stops TTS
-  without cancelling generation or disabling the mic. Rejected alternatives and the implementation
-  split: [design/voice](design/voice.md#planned-voice-panel-placement). Does not change the P6
-  gate for `bargeIn` (55). [design/voice](design/voice.md#planned-voice-panel-placement),
-  [design/ui-ux](design/ui-ux.md#planned-voice-panel).
+  recommendation, 2026-12-27); implemented 2026-12-28. No voice elements in the chat header; `App`
+  mounts one `VoicePanel` through slots: `ChatScreen` `beforeComposer` above the composer outside
+  the scroll area, and `SettingsScreen` `bottomPanel` above the save footer outside scrolling
+  content (also rendered in loading and `settings.load` error branches). Chat collapsed idle is a
+  neutral 40×40 mic button; expanded has the mic toggle with its actual state (`Connecting
+  microphone…` cancellable, `Cancelling microphone connection…`, `Mic on` + `Stopping…`) and live
+  input-level mini-meter on the left, voice cycle label with the `Barge-in: Lily stopped/
+  continued/retorted` secondary line only when it happened in the centre, `Stop playback` on the
+  right only while `playbackMessageId` is set; full-width `ErrorNotice`s below (`voice.status`
+  Retry, `voice.runtime` dismiss, `voice.stopPlayback` dismiss, no duplicate live announcements).
+  In Settings the panel is visible only while a voice session is active, connecting or needs
+  attention (hidden when mic off and inactive) and cannot enable new capture. Mic on/off and Lily
+  speaking are independent; `Stop playback` stops TTS without cancelling generation or disabling
+  the mic; narrow Chat expanded panels reflow compact below 560 px. The composer loses `MicButton`
+  and the header loses `VoiceIndicator`. Does not change the P6 gate for `bargeIn` (55).
+  [design/voice](design/voice.md#voice-panel), [design/ui-ux](design/ui-ux.md#voice-panel-implemented),
+  [ADR-0026](decisions/0026-voice-capabilities-playback-suppression-and-metering.md).
 - **59 — Queued-message display and behavior.** Accepted (Luno, 2026-12-27); planned, not
   implemented. A compact queue strip sits above the composer, outside the message scroll area;
   top-to-bottom order: message feed (with the streaming reply) → queue → voice panel → composer.
@@ -395,9 +420,11 @@ pending); `bargeIn` defaults to `false` until P6.
   `Retry` button because the Save/Create or Delete action remains; secret set/clear failures are
   local `ErrorNotice`s with `Retry` only while the input/key still allows meaningful repetition;
   client/field validation stays inline; audio devices/monitor/volume errors stay local with local
-  Retry; statistics summary and Messages block have separate local Retry; voice runtime errors are
-  dismissible while only a failed status fetch has Retry; the mic button carries no raw error
-  title. Journal viewer init/read/level/location errors use the policy while log records stay
+  Retry; statistics summary and Messages block have separate local Retry; voice runtime errors
+  are dismissible, a failed status fetch is the only voice error with Retry, and failed stop
+  playback uses the dismiss-only `voice.stopPlayback` operation ("Could not stop Lily's speech." /
+  "Try again from the voice panel."); the mic control carries no raw error title. Journal viewer
+  init/read/level/location errors use the policy while log records stay
   technical and verbatim; startup shows the policy with no Retry. `Stop` is a status, not an error.
   Residual: per-message `Retry` awaits item 43. Explanation strings are English now and prepared
   for future translation; provider diagnostic text is not.

@@ -1628,6 +1628,10 @@ type fakePreferences struct {
 	mu             sync.Mutex
 	bargeIn        bool
 	bargeInErr     error
+	microphone     bool
+	microphoneErr  error
+	lilyVoice      bool
+	lilyVoiceErr   error
 	volume         float64
 	volumeErr      error
 	ttsVoice       string
@@ -1648,6 +1652,8 @@ type fakePreferences struct {
 
 func newFakePreferences() *fakePreferences {
 	return &fakePreferences{
+		microphone:  true,
+		lilyVoice:   true,
 		volume:      1.0,
 		phraseLimit: 120,
 		arbiterCfg: testArbiterConfig{
@@ -1661,6 +1667,30 @@ func (p *fakePreferences) BargeInEnabled(_ context.Context) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.bargeIn, p.bargeInErr
+}
+
+func (p *fakePreferences) MicrophoneEnabled(_ context.Context) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.microphone, p.microphoneErr
+}
+
+func (p *fakePreferences) LilyVoiceEnabled(_ context.Context) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.lilyVoice, p.lilyVoiceErr
+}
+
+func (p *fakePreferences) setMicrophoneEnabled(enabled bool, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.microphone, p.microphoneErr = enabled, err
+}
+
+func (p *fakePreferences) setLilyVoiceEnabled(enabled bool, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lilyVoice, p.lilyVoiceErr = enabled, err
 }
 
 func (p *fakePreferences) PlaybackVolume(_ context.Context) (float64, error) {

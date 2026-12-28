@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  applySuccessfulCapabilities,
   deriveSaveStatus,
   hasUpdates,
   isRetryAvailable,
@@ -41,6 +42,16 @@ test("hasUpdates treats explicit false, zero and empty strings as updates", () =
   assert.equal(hasUpdates({ bargeIn: false }), true);
   assert.equal(hasUpdates({ noiseSuppressionDb: 0 }), true);
   assert.equal(hasUpdates({ ttsVoice: "" }), true);
+  assert.equal(hasUpdates({ microphoneEnabled: false }), true);
+  assert.equal(hasUpdates({ lilyVoiceEnabled: false }), true);
+});
+
+test("mergeUpdates keeps the latest explicit false capability value", () => {
+  const merged = mergeUpdates(
+    { microphoneEnabled: true, lilyVoiceEnabled: true },
+    { microphoneEnabled: false, lilyVoiceEnabled: false },
+  );
+  assert.deepEqual(merged, { microphoneEnabled: false, lilyVoiceEnabled: false });
 });
 
 test("mergeUpdates keeps latest value per field and ignores undefined fields", () => {
@@ -195,6 +206,8 @@ test("runSettingsOperations sends all fields and reports success", async () => {
     noiseSuppressionDb: 0,
     ttsPhraseLimitRunes: 20,
     preserveThinking: false,
+    microphoneEnabled: false,
+    lilyVoiceEnabled: false,
     playbackVolume: 0,
     audioInputDevice: "",
     audioOutputDevice: "speaker-1",
@@ -241,6 +254,88 @@ test("runSettingsOperations tracks only failed fields on partial failure", async
     ["ttsVoice", "alice"],
     ["noiseSuppressionDb", 55],
   ]);
+});
+
+test("runSettingsOperations keeps capability failures independent on partial failure", async () => {
+  const calls: Array<[SettingsField, unknown]> = [];
+  const firstError = new Error("lily voice disabled rejected");
+  const batch: PendingUpdates = {
+    ttsVoice: "alice",
+    microphoneEnabled: false,
+    lilyVoiceEnabled: false,
+  };
+  const outcome = await runSettingsOperations(
+    batch,
+    makeOperations(calls, { lilyVoiceEnabled: firstError }),
+  );
+
+  assert.equal(outcome.succeeded, true);
+  assert.equal(outcome.firstError, firstError);
+  assert.deepEqual(outcome.failed, { lilyVoiceEnabled: false });
+  assert.deepEqual(calls, [
+    ["ttsVoice", "alice"],
+    ["microphoneEnabled", false],
+    ["lilyVoiceEnabled", false],
+  ]);
+});
+
+test("applySuccessfulCapabilities patches only successful capability writes", () => {
+  const settings = {
+    microphoneEnabled: true,
+    lilyVoiceEnabled: true,
+    ttsVoice: "alice",
+  };
+
+  const both = applySuccessfulCapabilities(
+    settings,
+    { microphoneEnabled: false, lilyVoiceEnabled: false },
+    {},
+  );
+  assert.deepEqual(both, {
+    microphoneEnabled: false,
+    lilyVoiceEnabled: false,
+    ttsVoice: "alice",
+  });
+
+  const partial = applySuccessfulCapabilities(
+    settings,
+    { microphoneEnabled: false, lilyVoiceEnabled: false },
+    { lilyVoiceEnabled: false },
+  );
+  assert.deepEqual(partial, {
+    microphoneEnabled: false,
+    lilyVoiceEnabled: true,
+    ttsVoice: "alice",
+  });
+
+  const nonCapabilityFailure = applySuccessfulCapabilities(
+    settings,
+    { microphoneEnabled: false, ttsVoice: "bob" },
+    { ttsVoice: "bob" },
+  );
+  assert.deepEqual(nonCapabilityFailure, {
+    microphoneEnabled: false,
+    lilyVoiceEnabled: true,
+    ttsVoice: "alice",
+  });
+});
+
+test("applySuccessfulCapabilities keeps committed values when capability writes fail", () => {
+  const settings = {
+    microphoneEnabled: true,
+    lilyVoiceEnabled: true,
+    ttsVoice: "alice",
+  };
+
+  const allFailed = applySuccessfulCapabilities(
+    settings,
+    { microphoneEnabled: false, lilyVoiceEnabled: false },
+    { microphoneEnabled: false, lilyVoiceEnabled: false },
+  );
+  assert.equal(allFailed, settings);
+
+  const unrelated = applySuccessfulCapabilities(settings, { ttsVoice: "bob" }, {});
+  assert.equal(unrelated, settings);
 });
 
 test("runSettingsOperations reports every failed field when all fail", async () => {
@@ -338,6 +433,36 @@ test("planAfterFlush clears refresh failure after a successful flush", () => {
 
   assert.deepEqual(next, {
     pending: {},
+    failed: null,
+    refreshFailed: false,
+  });
+});
+
+test("planAfterFlush keeps failed capability fields for retry with explicit false", () => {
+  const next = planAfterFlush({
+    pending: {},
+    failed: null,
+    failedWrites: { microphoneEnabled: false, lilyVoiceEnabled: false },
+    refreshFailed: false,
+  });
+
+  assert.deepEqual(next, {
+    pending: {},
+    failed: { microphoneEnabled: false, lilyVoiceEnabled: false },
+    refreshFailed: false,
+  });
+});
+
+test("planAfterFlush merges newer capability edits over failed capability retries", () => {
+  const next = planAfterFlush({
+    pending: { microphoneEnabled: true },
+    failed: null,
+    failedWrites: { microphoneEnabled: false, lilyVoiceEnabled: false },
+    refreshFailed: false,
+  });
+
+  assert.deepEqual(next, {
+    pending: { microphoneEnabled: true, lilyVoiceEnabled: false },
     failed: null,
     refreshFailed: false,
   });

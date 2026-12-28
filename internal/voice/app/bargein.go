@@ -121,14 +121,18 @@ func (s *Service) completeArbiter(attempt *captureAttempt, result ports.Interrup
 		return
 	}
 	s.discardDomainEvents()
-	s.emitState("")
 	switch decision {
 	case domain.InterruptionYield:
+		s.emitState("")
 		s.flushPendingAndSend([]pendingUtterance{{text: attempt.transcript, usage: usage}}, "")
 	case domain.InterruptionContinue:
 		s.queuePending(pendingUtterance{text: attempt.transcript, usage: usage})
-		s.settleSpeakingAfterBargeIn()
+		if !s.normalizeSuppressedSpeaking("") {
+			s.emitState("")
+			s.settleSpeakingAfterBargeIn()
+		}
 	case domain.InterruptionRetort:
+		s.emitState("")
 		s.flushPendingAndSend(
 			[]pendingUtterance{{text: attempt.transcript, usage: usage}},
 			result.Directive,

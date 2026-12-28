@@ -51,7 +51,7 @@ bindings, adapter, consumer, registry, permission wiring or voice yet.
 | Voice activity | `voice/ports` `VoiceActivityDetector`/`VoiceActivityDetectorFactory` | [voice-contracts.md](voice-contracts.md#voice-activity-detection) |
 | Echo cancellation | `voice/ports` `EchoCanceller`/`EchoCancellerFactory`, `RenderReference`, `EchoEvidence`, `ReferenceReader` | [voice-contracts.md](voice-contracts.md#echo-cancellation) |
 | Interruption policy bridge | `voice/ports` `Interruption`, `InterruptionPreparation`, `InterruptionInput`, `InterruptionResult`, `ArbiterDecision` | [voice-contracts.md](voice-contracts.md#interruption-port), [barge-in.md](barge-in.md) |
-| Audio devices and mic monitor | `voice/ports` `AudioDeviceLister`, `MicLevelSink` | [voice-contracts.md](voice-contracts.md#audio-devices-and-microphone-monitor) |
+| Audio devices and mic monitor | `voice/ports` `AudioDeviceLister`, `MicLevelSink`; capture-owned level publisher in `voice/app` | [voice-contracts.md](voice-contracts.md#audio-devices-and-microphone-monitor) |
 | Audio I/O | `voice/ports` `AudioInput`, `AudioOutput`, `CaptureStream`, `PlaybackStream` | [voice-contracts.md](voice-contracts.md#audio-io-and-frame-ownership) |
 | Voice service boundary | `voice/app` API, `EventSink`, `EventSpool` | [voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery) |
 | Usage metering | `conversation/ports`/`voice/ports` `UsageRecorder`, `usage/ports` `UsageRepository` | [statistics.md](statistics.md) |

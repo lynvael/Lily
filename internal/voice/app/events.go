@@ -4,11 +4,12 @@ import "github.com/lynvael/Lily/internal/voice/domain"
 
 // VoiceStateEvent is the UI state snapshot (voice.state payload).
 type VoiceStateEvent struct {
-	State          domain.VoiceState `json:"state"`
-	SessionID      string            `json:"sessionId"`
-	ConversationID string            `json:"conversationId"`
-	MicEnabled     bool              `json:"micEnabled"`
-	Error          string            `json:"error,omitempty"`
+	State             domain.VoiceState `json:"state"`
+	SessionID         string            `json:"sessionId"`
+	ConversationID    string            `json:"conversationId"`
+	MicEnabled        bool              `json:"micEnabled"`
+	PlaybackMessageID string            `json:"playbackMessageId"`
+	Error             string            `json:"error,omitempty"`
 }
 
 // VoiceTranscriptEvent carries recognized user speech sent to the chat.

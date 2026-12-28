@@ -55,10 +55,12 @@ type Dependencies struct {
 
 // VoiceStatus is the UI-visible snapshot of the voice service.
 type VoiceStatus struct {
-	State      domain.VoiceState
-	Available  bool
-	MicEnabled bool
-	Volume     float64
+	State             domain.VoiceState
+	Available         bool
+	MicEnabled        bool
+	Volume            float64
+	ConversationID    string
+	PlaybackMessageID string
 }
 
 type serviceOptions struct {
@@ -242,6 +244,7 @@ type Service struct {
 	attempt                 *captureAttempt
 	turn                    *turnState
 	monitor                 *micMonitorState
+	playbackMessageID       string
 	stopping                bool
 }
 
@@ -619,10 +622,12 @@ func (s *Service) syncStatus() {
 	volume := math.Float64frombits(s.volumeBits.Load())
 	s.statusMu.Lock()
 	s.status = VoiceStatus{
-		State:      s.session.State(),
-		Available:  s.available,
-		MicEnabled: s.session.MicEnabled(),
-		Volume:     volume,
+		State:             s.session.State(),
+		Available:         s.available,
+		MicEnabled:        s.session.MicEnabled(),
+		Volume:            volume,
+		ConversationID:    s.conversationID,
+		PlaybackMessageID: s.playbackMessageID,
 	}
 	s.statusMu.Unlock()
 }
@@ -630,11 +635,12 @@ func (s *Service) syncStatus() {
 func (s *Service) emitState(errMsg string) {
 	s.syncStatus()
 	event := VoiceStateEvent{
-		State:          s.session.State(),
-		SessionID:      string(s.session.ID()),
-		ConversationID: s.conversationID,
-		MicEnabled:     s.session.MicEnabled(),
-		Error:          errMsg,
+		State:             s.session.State(),
+		SessionID:         string(s.session.ID()),
+		ConversationID:    s.conversationID,
+		MicEnabled:        s.session.MicEnabled(),
+		PlaybackMessageID: s.playbackMessageID,
+		Error:             errMsg,
 	}
 	s.enqueueEvent(event)
 }
@@ -670,6 +676,7 @@ func (s *Service) stopLoop() {
 	s.enable.token++
 	s.enable.pending = false
 	if s.capture != nil {
+		s.stopCaptureLevelPublisher()
 		s.capture.close()
 		s.capture = nil
 	}

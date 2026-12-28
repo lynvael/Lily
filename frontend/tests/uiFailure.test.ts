@@ -61,6 +61,10 @@ test("mapping covers representative operation boundaries", () => {
     explanation: "The voice session reported an error.",
     action: "Check the selected voice profiles and audio devices in Settings, then try again.",
   });
+  assert.deepEqual(failureCopy("voice.stopPlayback"), {
+    explanation: "Could not stop Lily's speech.",
+    action: "Try again from the voice panel.",
+  });
   assert.deepEqual(failureCopy("settings.save"), {
     explanation: "Could not save the settings.",
     action: "Try saving the failed changes again.",

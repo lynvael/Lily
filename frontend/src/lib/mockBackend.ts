@@ -26,7 +26,8 @@
 // `lily.voice.mockStateError=1` makes a mic cycle end with a voice.state error;
 // `lily.voice.mockDevicesError=1` makes GetAudioDevices reject;
 // `lily.voice.mockMonitorError=1` makes StartMicMonitor reject;
-// `lily.voice.mockVolumeError=1` makes SetVoiceVolume reject.
+// `lily.voice.mockVolumeError=1` makes SetVoiceVolume reject;
+// `lily.voice.mockStopPlaybackError=1` makes StopPlayback reject.
 //
 // Settings mock flags: `lily.settings.mockLoadError=1` makes GetSettings reject;
 // `lily.settings.mockRefreshError=1` makes GetSettings reject after writes;
@@ -87,7 +88,9 @@ import type {
   VoiceTranscriptEvent,
 } from "./backend";
 import {
+  DEFAULT_LILY_VOICE_ENABLED,
   DEFAULT_MAX_TOKENS,
+  DEFAULT_MICROPHONE_ENABLED,
   DEFAULT_NOISE_SUPPRESSION,
   DEFAULT_NOISE_SUPPRESSION_DB,
   DEFAULT_PRESERVE_THINKING,
@@ -896,6 +899,8 @@ const DEFAULT_SETTINGS: Settings = {
   noiseSuppressionDb: DEFAULT_NOISE_SUPPRESSION_DB,
   ttsPhraseLimitRunes: DEFAULT_TTS_PHRASE_LIMIT_RUNES,
   preserveThinking: DEFAULT_PRESERVE_THINKING,
+  microphoneEnabled: DEFAULT_MICROPHONE_ENABLED,
+  lilyVoiceEnabled: DEFAULT_LILY_VOICE_ENABLED,
   audioInputDevice: "",
   audioOutputDevice: "",
 };
@@ -1585,11 +1590,13 @@ class MockBackend implements Backend {
   private voiceConversationId: string | null = null;
   private voiceSessionId: string | null = null;
   private voiceAssistantMessageId: string | null = null;
+  private voicePlaybackMessageId: string | null = null;
   private voiceVolume = DEFAULT_SETTINGS.playbackVolume;
   private voiceCycle = 0;
   private micMonitorTimer: ReturnType<typeof setInterval> | null = null;
   private micMonitorPhase = 0;
   private micMonitorGeneration = 0;
+  private monitorActive = false;
 
   private journalReady = false;
   private journalCurrentLines: string[] = [];
@@ -1891,6 +1898,7 @@ class MockBackend implements Backend {
       sessionId: this.voiceSessionId ?? "",
       conversationId: this.voiceConversationId ?? "",
       micEnabled: this.micEnabled,
+      playbackMessageId: this.voicePlaybackMessageId ?? "",
       ...(error ? { error } : {}),
     };
     for (const listener of this.voiceStateListeners) {
@@ -1898,9 +1906,10 @@ class MockBackend implements Backend {
     }
   }
 
-  private updateVoiceState(state: VoiceState): void {
+  private updateVoiceState(state: VoiceState, error?: string): void {
     this.voiceState = state;
-    this.emitVoiceState();
+    this.voicePlaybackMessageId = state === "speaking" ? this.voiceAssistantMessageId : null;
+    this.emitVoiceState(error);
   }
 
   private emitVoiceTranscript(event: VoiceTranscriptEvent): void {
@@ -2269,6 +2278,30 @@ class MockBackend implements Backend {
     this.settings = { ...this.settings, preserveThinking: enabled };
   }
 
+  async updateMicrophoneEnabled(enabled: boolean): Promise<void> {
+    await delay(LATENCY_MS);
+    throwIfMockSettingsSaveError();
+    if (typeof enabled !== "boolean") {
+      throw new Error("microphoneEnabled must be a boolean");
+    }
+    this.settings = { ...this.settings, microphoneEnabled: enabled };
+    if (!enabled) {
+      this.stopMockMicrophone();
+    }
+  }
+
+  async updateLilyVoiceEnabled(enabled: boolean): Promise<void> {
+    await delay(LATENCY_MS);
+    throwIfMockSettingsSaveError();
+    if (typeof enabled !== "boolean") {
+      throw new Error("lilyVoiceEnabled must be a boolean");
+    }
+    this.settings = { ...this.settings, lilyVoiceEnabled: enabled };
+    if (!enabled) {
+      this.stopMockPlayback();
+    }
+  }
+
   async selectAudioInputDevice(id: string): Promise<void> {
     await delay(LATENCY_MS);
     throwIfMockSettingsSaveError();
@@ -2509,6 +2542,7 @@ class MockBackend implements Backend {
         return true;
       }
       this.micEnabled = false;
+      this.syncMockLevelEmitter();
       if (
         this.voiceState === "listening" ||
         this.voiceState === "capturing" ||
@@ -2521,6 +2555,9 @@ class MockBackend implements Backend {
       // thinking/speaking: the reply keeps running and the state reaches idle at the end.
       this.emitVoiceState();
       return true;
+    }
+    if (!this.settings.microphoneEnabled) {
+      throw new Error("microphone is disabled in Settings");
     }
     if (!this.conversations.has(conversationID)) {
       throw new Error(`conversation not found: ${conversationID}`);
@@ -2542,6 +2579,7 @@ class MockBackend implements Backend {
     }
 
     this.micEnabled = true;
+    this.syncMockLevelEmitter();
     this.voiceSessionId ??= this.nextId("vs");
     this.voiceConversationId = conversationID;
     if (this.voiceState === "thinking" || this.voiceState === "speaking") {
@@ -2563,6 +2601,8 @@ class MockBackend implements Backend {
       state: this.voiceState,
       available: true,
       micEnabled: this.micEnabled,
+      conversationId: this.voiceConversationId ?? "",
+      playbackMessageId: this.voicePlaybackMessageId ?? "",
       volume: this.voiceVolume,
     };
   }
@@ -2576,6 +2616,20 @@ class MockBackend implements Backend {
       throw new Error("mock volume change failed (lily.voice.mockVolumeError)");
     }
     this.voiceVolume = volume;
+  }
+
+  async stopPlayback(messageId: string): Promise<void> {
+    if (!messageId) {
+      return;
+    }
+    await delay(VOICE_LATENCY_MS);
+    if (this.voicePlaybackMessageId !== messageId) {
+      return;
+    }
+    if (mockStorageFlag("lily.voice.mockStopPlaybackError") === "1") {
+      throw new Error("mock stop playback failed (lily.voice.mockStopPlaybackError)");
+    }
+    this.stopMockPlayback();
   }
 
   async getAudioDevices(): Promise<AudioDevices> {
@@ -2592,26 +2646,24 @@ class MockBackend implements Backend {
     if (generation !== this.micMonitorGeneration) {
       return;
     }
+    if (!this.settings.microphoneEnabled) {
+      throw new Error("microphone is disabled in Settings");
+    }
     if (mockStorageFlag("lily.voice.mockMonitorError") === "1") {
       throw new Error("mock mic monitor failed (lily.voice.mockMonitorError)");
     }
     if (deviceId !== "" && !MOCK_AUDIO_DEVICES.inputs.some((device) => device.id === deviceId)) {
       throw new Error(`audio input device not found: ${deviceId}`);
     }
-    this.clearMicMonitor();
-    this.micMonitorPhase = 0;
-    this.micMonitorTimer = setInterval(() => {
-      this.micMonitorPhase += 1;
-      const level = 0.1 + 0.35 * Math.abs(Math.sin(this.micMonitorPhase / 4));
-      this.emitMicLevel({ level });
-    }, MIC_MONITOR_INTERVAL_MS);
+    this.monitorActive = true;
+    this.syncMockLevelEmitter();
   }
 
   async stopMicMonitor(): Promise<void> {
     this.micMonitorGeneration += 1;
     await delay(0);
-    this.clearMicMonitor();
-    this.emitMicLevel({ level: 0 });
+    this.monitorActive = false;
+    this.syncMockLevelEmitter();
   }
 
   private clearMicMonitor(): void {
@@ -2619,6 +2671,62 @@ class MockBackend implements Backend {
       clearInterval(this.micMonitorTimer);
       this.micMonitorTimer = null;
     }
+  }
+
+  private syncMockLevelEmitter(): void {
+    const shouldEmit = this.micEnabled || this.monitorActive;
+    if (shouldEmit && this.micMonitorTimer === null) {
+      this.micMonitorPhase = 0;
+      this.micMonitorTimer = setInterval(() => {
+        this.micMonitorPhase += 1;
+        const level = 0.1 + 0.35 * Math.abs(Math.sin(this.micMonitorPhase / 4));
+        this.emitMicLevel({ level });
+      }, MIC_MONITOR_INTERVAL_MS);
+      return;
+    }
+    if (!shouldEmit && this.micMonitorTimer !== null) {
+      this.clearMicMonitor();
+      this.emitMicLevel({ level: 0 });
+    }
+  }
+
+  private stopMockMicrophone(): void {
+    this.micMonitorGeneration += 1;
+    this.monitorActive = false;
+    if (!this.micEnabled) {
+      this.syncMockLevelEmitter();
+      return;
+    }
+    this.micEnabled = false;
+    this.syncMockLevelEmitter();
+    if (
+      this.voiceState === "listening" ||
+      this.voiceState === "capturing" ||
+      this.voiceState === "transcribing"
+    ) {
+      this.voiceCycle += 1;
+      this.updateVoiceState("idle");
+      return;
+    }
+    this.emitVoiceState();
+  }
+
+  private stopMockPlayback(): void {
+    const hadPlayback = this.voicePlaybackMessageId !== null;
+    this.voicePlaybackMessageId = null;
+    if (this.voiceState !== "speaking") {
+      if (hadPlayback) {
+        this.emitVoiceState();
+      }
+      return;
+    }
+    this.voiceCycle += 1;
+    if (this.micEnabled && this.voiceConversationId) {
+      this.updateVoiceState("listening");
+      void this.runVoiceCycle(this.voiceCycle);
+      return;
+    }
+    this.updateVoiceState("idle");
   }
 
   onReplyEvent(handler: (event: ReplyEventDTO) => void): () => void {
@@ -2677,8 +2785,8 @@ class MockBackend implements Backend {
     }
     if (mockStorageFlag("lily.voice.mockStateError") === "1") {
       this.micEnabled = false;
-      this.voiceState = "idle";
-      this.emitVoiceState("microphone is unavailable: mock capture error");
+      this.syncMockLevelEmitter();
+      this.updateVoiceState("idle", "microphone is unavailable: mock capture error");
       return;
     }
     this.updateVoiceState("capturing");
@@ -2694,6 +2802,10 @@ class MockBackend implements Backend {
     }
     this.updateVoiceState("thinking");
     if (!(await stillRunning(VOICE_THINK_MS, false))) {
+      return;
+    }
+    if (!this.settings.lilyVoiceEnabled) {
+      this.advanceVoiceCycle(cycleID);
       return;
     }
     this.updateVoiceState("speaking");
@@ -2778,6 +2890,10 @@ class MockBackend implements Backend {
           transcript: "Wait, tell me more",
         });
       }
+      if (!this.settings.lilyVoiceEnabled) {
+        this.advanceVoiceCycle(cycleID);
+        return;
+      }
       this.updateVoiceState("speaking");
       if (!(await stillRunning(700, false))) {
         return;
@@ -2785,6 +2901,10 @@ class MockBackend implements Backend {
     } else if (!(await stillRunning(VOICE_SPEAK_MS, false))) {
       return;
     }
+    this.advanceVoiceCycle(cycleID);
+  }
+
+  private advanceVoiceCycle(cycleID: number): void {
     if (this.micEnabled && this.voiceConversationId) {
       this.updateVoiceState("listening");
       void this.runVoiceCycle(cycleID);

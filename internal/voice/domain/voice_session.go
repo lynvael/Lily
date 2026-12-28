@@ -293,6 +293,32 @@ func (v *VoiceSession) SpeakingFinished(now time.Time) error {
 	return nil
 }
 
+// PlaybackStopped silences playback while the reply continues generating: the
+// session goes from speaking to thinking.
+func (v *VoiceSession) PlaybackStopped(now time.Time) error {
+	if v.state != VoiceSpeaking {
+		return v.invalidTransition("playback stopped", VoiceThinking)
+	}
+	v.state = VoiceThinking
+	v.segment = nil
+	v.interrupting = false
+	v.events = append(v.events, PlaybackStopped{SessionID: v.id, OccurredAt: now})
+	return nil
+}
+
+// ReplyFinished ends a silent or stopped reply: the session goes to listening
+// if the mic is on, otherwise to idle.
+func (v *VoiceSession) ReplyFinished(now time.Time) error {
+	if v.state != VoiceThinking {
+		return v.invalidTransition("reply finished", v.micTarget())
+	}
+	v.state = v.micTarget()
+	v.segment = nil
+	v.interrupting = false
+	v.events = append(v.events, ReplyFinished{SessionID: v.id, OccurredAt: now})
+	return nil
+}
+
 // SpeakingFailed aborts playback on a TTS or synthesis error: the session
 // goes to listening if the mic is on, otherwise to idle.
 func (v *VoiceSession) SpeakingFailed(now time.Time) error {

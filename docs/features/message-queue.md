@@ -26,6 +26,8 @@ architecture are decided later; an architecture review is pending.
 
 - **Placement**: a compact queue strip above the composer, outside the message scroll area.
   Top-to-bottom order: message feed (with the streaming reply) → queue → voice panel → composer.
+  The voice panel is already implemented above the composer ([voice.md](../design/voice.md#voice-panel));
+  the queue strip is not.
 - **Rows**: each row has a one-line message preview and a keyboard-accessible `Remove from queue`
   button; one shared heading/label `Queued (N)`; bounded height with scrolling on overflow.
 - **Order and sending**: FIFO, one message per reply. A message enters the history only when it is

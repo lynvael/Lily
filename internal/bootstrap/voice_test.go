@@ -215,6 +215,8 @@ func TestSettingsAudioProfiles(t *testing.T) {
 		0.6,
 		"mita",
 		true,
+		true,
+		false,
 		false,
 		25,
 		350,
@@ -259,6 +261,14 @@ func TestSettingsAudioProfiles(t *testing.T) {
 				bargeIn, err := profiles.BargeInEnabled(ctx)
 				require.NoError(t, err)
 				require.True(t, bargeIn)
+
+				microphone, err := profiles.MicrophoneEnabled(ctx)
+				require.NoError(t, err)
+				require.True(t, microphone)
+
+				lilyVoice, err := profiles.LilyVoiceEnabled(ctx)
+				require.NoError(t, err)
+				require.False(t, lilyVoice)
 
 				noise, err := profiles.NoiseSuppression(ctx)
 				require.NoError(t, err)
@@ -322,6 +332,14 @@ func TestSettingsAudioProfiles(t *testing.T) {
 				outputDevice, err := profiles.AudioOutputDevice(context.Background())
 				require.NoError(t, err)
 				require.Empty(t, outputDevice)
+
+				microphone, err := profiles.MicrophoneEnabled(context.Background())
+				require.NoError(t, err)
+				require.True(t, microphone)
+
+				lilyVoice, err := profiles.LilyVoiceEnabled(context.Background())
+				require.NoError(t, err)
+				require.True(t, lilyVoice)
 			},
 		},
 		{
@@ -338,6 +356,14 @@ func TestSettingsAudioProfiles(t *testing.T) {
 
 				_, err = profiles.BargeInEnabled(ctx)
 				require.ErrorContains(t, err, "bootstrap: barge-in preference")
+
+				_, err = profiles.MicrophoneEnabled(ctx)
+				require.ErrorIs(t, err, settingsapp.ErrNotLoaded)
+				require.ErrorContains(t, err, "bootstrap: microphone enabled preference")
+
+				_, err = profiles.LilyVoiceEnabled(ctx)
+				require.ErrorIs(t, err, settingsapp.ErrNotLoaded)
+				require.ErrorContains(t, err, "bootstrap: lily voice enabled preference")
 
 				_, err = profiles.PlaybackVolume(ctx)
 				require.ErrorContains(t, err, "bootstrap: playback volume preference")
@@ -369,6 +395,36 @@ func TestSettingsAudioProfiles(t *testing.T) {
 			tc.check(t, profiles)
 		})
 	}
+}
+
+func TestSettingsAudioProfilesVoiceCapabilitiesNotLoaded(t *testing.T) {
+	store := &fakeSettingsStore{settings: settingsdomain.NewSettings(time.Now())}
+	profiles := &settingsAudioProfiles{settings: newTestSettingsService(t, store)}
+
+	_, err := profiles.MicrophoneEnabled(context.Background())
+	require.ErrorIs(t, err, settingsapp.ErrNotLoaded)
+	require.ErrorContains(t, err, "bootstrap: microphone enabled preference: settings: not loaded")
+
+	_, err = profiles.LilyVoiceEnabled(context.Background())
+	require.ErrorIs(t, err, settingsapp.ErrNotLoaded)
+	require.ErrorContains(t, err, "bootstrap: lily voice enabled preference: settings: not loaded")
+}
+
+func TestSettingsAudioProfilesVoiceCapabilitiesExplicitFalse(t *testing.T) {
+	stored := settingsdomain.NewSettings(time.Now())
+	require.NoError(t, stored.UpdateMicrophoneEnabled(false, time.Now()))
+	require.NoError(t, stored.UpdateLilyVoiceEnabled(false, time.Now()))
+	store := &fakeSettingsStore{settings: stored}
+	profiles := &settingsAudioProfiles{settings: newTestSettingsService(t, store)}
+	require.NoError(t, profiles.settings.Load(context.Background()))
+
+	microphone, err := profiles.MicrophoneEnabled(context.Background())
+	require.NoError(t, err)
+	require.False(t, microphone)
+
+	lilyVoice, err := profiles.LilyVoiceEnabled(context.Background())
+	require.NoError(t, err)
+	require.False(t, lilyVoice)
 }
 
 func newTestEngineCatalog(t *testing.T) (*engineCatalog, settingsdomain.ProfileCatalog) {

@@ -371,6 +371,87 @@ func TestServicePreserveThinkingSnapshotReadsWhileSaveBlocked(t *testing.T) {
 	require.False(t, updated)
 }
 
+func TestServiceVoiceCapabilitiesSnapshot(t *testing.T) {
+	t.Run("unloaded snapshot reports not ok", func(t *testing.T) {
+		ts := newTestService(t)
+		microphone, lilyVoice, ok := ts.svc.VoiceCapabilitiesSnapshot()
+		require.False(t, ok)
+		require.False(t, microphone)
+		require.False(t, lilyVoice)
+	})
+
+	t.Run("defaults are true after load", func(t *testing.T) {
+		ts := newTestService(t)
+		require.NoError(t, ts.svc.Load(context.Background()))
+		microphone, lilyVoice, ok := ts.svc.VoiceCapabilitiesSnapshot()
+		require.True(t, ok)
+		require.True(t, microphone)
+		require.True(t, lilyVoice)
+	})
+
+	t.Run("explicit false loaded", func(t *testing.T) {
+		ts := newTestService(t)
+		stored := settingsdomain.NewSettings(time.Now())
+		require.NoError(t, stored.UpdateMicrophoneEnabled(false, time.Now()))
+		require.NoError(t, stored.UpdateLilyVoiceEnabled(false, time.Now()))
+		ts.store.setSettings(stored)
+		require.NoError(t, ts.svc.Load(context.Background()))
+		microphone, lilyVoice, ok := ts.svc.VoiceCapabilitiesSnapshot()
+		require.True(t, ok)
+		require.False(t, microphone)
+		require.False(t, lilyVoice)
+	})
+
+	t.Run("updates publish only after commit", func(t *testing.T) {
+		ts := newTestService(t)
+		require.NoError(t, ts.svc.Load(context.Background()))
+
+		ts.store.saveStarted = make(chan struct{}, 1)
+		ts.store.saveRelease = make(chan struct{})
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- ts.svc.UpdateLilyVoiceEnabled(context.Background(), false)
+		}()
+		select {
+		case <-ts.store.saveStarted:
+		case <-time.After(time.Second):
+			t.Fatal("update did not reach the store save")
+		}
+
+		type snapshotResult struct {
+			microphone bool
+			lilyVoice  bool
+			ok         bool
+		}
+		read := make(chan snapshotResult, 1)
+		go func() {
+			microphone, lilyVoice, ok := ts.svc.VoiceCapabilitiesSnapshot()
+			read <- snapshotResult{microphone: microphone, lilyVoice: lilyVoice, ok: ok}
+		}()
+		select {
+		case res := <-read:
+			require.True(t, res.ok)
+			require.True(t, res.microphone)
+			require.True(t, res.lilyVoice)
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("snapshot read stalled behind a blocked save")
+		}
+
+		close(ts.store.saveRelease)
+		require.NoError(t, <-errCh)
+		microphone, lilyVoice, ok := ts.svc.VoiceCapabilitiesSnapshot()
+		require.True(t, ok)
+		require.True(t, microphone)
+		require.False(t, lilyVoice)
+
+		require.NoError(t, ts.svc.UpdateMicrophoneEnabled(context.Background(), false))
+		microphone, lilyVoice, ok = ts.svc.VoiceCapabilitiesSnapshot()
+		require.True(t, ok)
+		require.False(t, microphone)
+		require.False(t, lilyVoice)
+	})
+}
+
 func TestServiceGetLoadsOnce(t *testing.T) {
 	ts := newTestService(t)
 	_, err := ts.svc.Get(context.Background())
@@ -1044,6 +1125,26 @@ func TestServiceUpdateVoiceSettings(t *testing.T) {
 			},
 		},
 		{
+			name: "microphone enabled",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdateMicrophoneEnabled(ctx, false)
+			},
+			check: func(t *testing.T, got settingsdomain.Settings) {
+				require.False(t, got.MicrophoneEnabled())
+				require.True(t, got.LilyVoiceEnabled())
+			},
+		},
+		{
+			name: "lily voice enabled",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdateLilyVoiceEnabled(ctx, false)
+			},
+			check: func(t *testing.T, got settingsdomain.Settings) {
+				require.True(t, got.MicrophoneEnabled())
+				require.False(t, got.LilyVoiceEnabled())
+			},
+		},
+		{
 			name: "noise suppression",
 			apply: func(s *settingsapp.Service, ctx context.Context) error {
 				return s.UpdateNoiseSuppression(ctx, false)
@@ -1210,6 +1311,8 @@ func TestServiceUpdateVoiceSettingsValidation(t *testing.T) {
 			require.Equal(t, 15, got.NoiseSuppressionDb())
 			require.Equal(t, 120, got.TTSPhraseLimitRunes())
 			require.True(t, got.PreserveThinking())
+			require.True(t, got.MicrophoneEnabled())
+			require.True(t, got.LilyVoiceEnabled())
 			require.Empty(t, got.AudioInputDevice())
 			require.Empty(t, got.AudioOutputDevice())
 		})
@@ -1237,6 +1340,18 @@ func TestServiceUpdateVoiceSettingsSaveError(t *testing.T) {
 			name: "barge in",
 			apply: func(s *settingsapp.Service, ctx context.Context) error {
 				return s.UpdateBargeIn(ctx, true)
+			},
+		},
+		{
+			name: "microphone enabled",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdateMicrophoneEnabled(ctx, false)
+			},
+		},
+		{
+			name: "lily voice enabled",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdateLilyVoiceEnabled(ctx, false)
 			},
 		},
 		{
@@ -1357,6 +1472,18 @@ func TestServiceSaveErrorPreservesState(t *testing.T) {
 			},
 		},
 		{
+			name: "update microphone enabled",
+			apply: func(svc *settingsapp.Service) error {
+				return svc.UpdateMicrophoneEnabled(context.Background(), false)
+			},
+		},
+		{
+			name: "update lily voice enabled",
+			apply: func(svc *settingsapp.Service) error {
+				return svc.UpdateLilyVoiceEnabled(context.Background(), false)
+			},
+		},
+		{
 			name: "update audio input device",
 			apply: func(svc *settingsapp.Service) error {
 				return svc.UpdateAudioInputDevice(context.Background(), "mic-1")
@@ -1393,6 +1520,8 @@ func TestServiceSaveErrorPreservesState(t *testing.T) {
 			require.Equal(t, base.NoiseSuppressionDb(), got.NoiseSuppressionDb())
 			require.Equal(t, base.TTSPhraseLimitRunes(), got.TTSPhraseLimitRunes())
 			require.Equal(t, base.PreserveThinking(), got.PreserveThinking())
+			require.Equal(t, base.MicrophoneEnabled(), got.MicrophoneEnabled())
+			require.Equal(t, base.LilyVoiceEnabled(), got.LilyVoiceEnabled())
 			require.Equal(t, base.AudioInputDevice(), got.AudioInputDevice())
 			require.Equal(t, base.AudioOutputDevice(), got.AudioOutputDevice())
 			require.True(t, got.UpdatedAt().Equal(now))
@@ -2001,4 +2130,24 @@ func TestServiceLoadCleanupPreservesPreserveThinking(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, got.STTProfile())
 	require.False(t, got.PreserveThinking())
+}
+
+func TestServiceLoadCleanupPreservesVoiceCapabilities(t *testing.T) {
+	ts := newTestService(t)
+	stored := settingsdomain.NewSettings(time.Now())
+	require.NoError(t, stored.SelectSTTProfile("gone", time.Now()))
+	require.NoError(t, stored.UpdateMicrophoneEnabled(false, time.Now()))
+	require.NoError(t, stored.UpdateLilyVoiceEnabled(false, time.Now()))
+	ts.store.setSettings(stored)
+
+	require.NoError(t, ts.svc.Load(context.Background()))
+	got, err := ts.svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Empty(t, got.STTProfile())
+	require.False(t, got.MicrophoneEnabled())
+	require.False(t, got.LilyVoiceEnabled())
+
+	_, _, persisted := ts.store.snapshot()
+	require.False(t, persisted.MicrophoneEnabled())
+	require.False(t, persisted.LilyVoiceEnabled())
 }

@@ -113,6 +113,7 @@ Status: Planned for all nine; none is implemented.
 | [0023](decisions/0023-move-exchange-on-create-conversation.md) | Move the active exchange on create_conversation | Accepted (implemented) |
 | [0024](decisions/0024-one-lily-entity.md) | One Lily entity per application | Accepted (implemented) |
 | [0025](decisions/0025-standalone-tools.md) | Standalone tools package and executor port | Accepted (implemented) |
+| [0026](decisions/0026-voice-capabilities-playback-suppression-and-metering.md) | Independent voice capabilities, playback suppression and conversational metering | Accepted (implemented) |
 
 ADR-0019 is Shadow-only developer instrumentation: off by default, no muting, `EchoGateEnforce`
 rejected. P3/P6 owner-hardware measurement pending — not hardware acceptance; `bargeIn` stays

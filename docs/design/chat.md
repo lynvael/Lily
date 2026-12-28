@@ -9,12 +9,14 @@ panel: [statistics.md](statistics.md).
 
 ## Layout and header
 
-- `ChatScreen`: chat column (header / `ErrorBanner` / `MessageList` / `Composer`) plus the right
-  statistics panel when `uiStore.statsPanelOpen` (lazy-loaded, spinner + sr-only `Loading statistics…`
-  fallback; [statistics.md](statistics.md)).
-- Header `h1`: active conversation title or "Chat"; right: `VoiceIndicator`, streaming indicator,
-  statistics toggle (`aria-label`/`title` "Toggle dialogue statistics", `aria-expanded`,
-  `aria-controls="stats-panel"`).
+- `ChatScreen`: chat column (header / `ErrorBanner` / `MessageList` / `beforeComposer` voice panel
+  slot / `Composer`) plus the right statistics panel when `uiStore.statsPanelOpen` (lazy-loaded,
+  spinner + sr-only `Loading statistics…` fallback; [statistics.md](statistics.md)). The voice
+  panel is composed by `App` and passed through the `beforeComposer` slot above the composer,
+  outside the scroll area ([voice.md](voice.md#voice-panel)).
+- Header `h1`: active conversation title or "Chat"; right: streaming indicator and statistics
+  toggle (`aria-label`/`title` "Toggle dialogue statistics", `aria-expanded`,
+  `aria-controls="stats-panel"`). The header has no voice elements.
 - `StreamingIndicator`: three dots "Lily is typing…", `role="status" aria-live="polite"`, "Stop" →
   "Stopping…" disabled while cancel is in flight; terminal state awaited via `reply.cancelled`.
 - `ErrorBanner`: renders the shared `ErrorNotice` (`role="alert"`) below the header from
@@ -120,16 +122,19 @@ panel: [statistics.md](statistics.md).
 
 ## Composer
 
-- Bar: 40×40 `MicButton` ([voice.md](voice.md)); auto-growing `Textarea` (rows=1, grows to 160 px then
-  scrolls; `aria-label="Message"`); `ContextIndicator` between textarea and Send; 40×40 primary
-  `SendHorizontal` (`aria-label="Send message"`). `Enter` sends, `Shift+Enter` newline; whitespace-only
-  not sent; Send disabled when trimmed input is empty.
-- Planned (item 58, not implemented): the compact voice panel sits directly above the composer,
-  outside the scroll area; the chat header then carries no voice elements
-  ([voice.md](voice.md#planned-voice-panel-placement)).
+- Bar: auto-growing `Textarea` (rows=1, grows to 160 px then scrolls; `aria-label="Message"`);
+  `ContextIndicator` between textarea and Send; 40×40 primary `SendHorizontal` (`aria-label="Send
+  message"`). `Enter` sends, `Shift+Enter` newline; whitespace-only not sent; Send disabled when
+  trimmed input is empty. The composer has no microphone button; the voice panel above it carries
+  the microphone control ([voice.md](voice.md#voice-panel)).
+- Voice panel (item 58, implemented): `App` passes the panel through the `beforeComposer` slot so
+  it sits directly above the composer, outside the message scroll area; the chat header carries
+  no voice elements; the composer keeps no mic button. Its states and controls are in
+  [voice.md](voice.md#voice-panel).
 - Planned (items 42, 59, not implemented): a compact queue strip sits above the composer, outside
   the message scroll area. Top-to-bottom order: message feed (with the streaming reply) → queue →
-  voice panel → composer. Each row: one-line message preview + keyboard-accessible `Remove from
+  voice panel → composer (the voice panel is implemented; the queue strip is not). Each row:
+  one-line message preview + keyboard-accessible `Remove from
   queue` button; shared heading/label `Queued (N)`; bounded height with scrolling on overflow.
   FIFO, one message per reply; a message enters the history only when actually sent; removal only
   (no edit or reorder in v1). A successful reply automatically sends the next queued message;
@@ -139,8 +144,8 @@ panel: [statistics.md](statistics.md).
   session-only storage (no auto-send after app restart). Count changes and pause are announced
   with `aria-live="polite"` ([message-queue](../features/message-queue.md)).
 - Disabled: no active conversation; history not loaded (`messagesLoaded`); sending/streaming; pending
-  deletion/tombstoned (header Stop also disabled). Mic stays usable while streaming. Refused submit
-  restores the draft.
+  deletion/tombstoned (header Stop also disabled). The voice panel (mic and controls) stays
+  usable while streaming. Refused submit restores the draft.
 - Planned (items 42, 59, not implemented): the next message can be sent while a reply streams and
   waits in a per-conversation queue; display and behavior are decided (above) and an architecture
   review is pending ([message-queue](../features/message-queue.md)).
@@ -238,7 +243,9 @@ panel: [statistics.md](statistics.md).
   targets the reply across the move. Duplicate move notifications and stale origin reply events
   are ignored; a conversation selected from the sidebar while its reply streams recovers the
   streaming state from its pending/streaming assistant message. `useVoiceEvents()` subscribes to
-  `voice.state`, `voice.transcript`, `voice.interruption` and `voice.micLevel` at `App` level.
+  `voice.state`, `voice.transcript` and `voice.interruption` at `App` level; `voice.micLevel` is
+  subscribed only by the small meter components (shared ref-counted `useVoiceMicLevelEvents`),
+  not at `App` level ([voice.md](voice.md#level-meter-and-settings-capabilities)).
 
 ## Per-reply statistics
 
@@ -280,10 +287,11 @@ panel: [statistics.md](statistics.md).
 
 ## Accessibility
 
-- Thread `role="log"`; streaming/voice `role="status"`; banner and voice errors `role="alert"`; failed
-  reply notices use `role="none"` inside the thread log so they are read with the thread and not
-  announced twice; reasoning `aria-live="off"`; tool status `aria-hidden` icon + sr-only word;
-  truncated note is text.
+- Thread `role="log"`; streaming/voice panel status `role="status"`; banner and voice panel
+  errors `role="alert"`; failed reply notices use `role="none"` inside the thread log so they
+  are read with the thread and not announced twice; reasoning `aria-live="off"`; tool status
+  `aria-hidden` icon + sr-only word; the panel level mini-meter is `aria-hidden` and
+  non-interactive; truncated note is text.
 - Overflowing code `<pre>` gets `tabIndex=0` + label; Copy buttons (code and messages) `aria-label`/
   `title` + sr-only `role="status"` feedback; meta trigger `aria-expanded`/`aria-controls`; detail
   uses `<h3>`; ring button `aria-label` + `title` with `aria-hidden` SVG, `aria-expanded` and
@@ -318,9 +326,10 @@ panel: [statistics.md](statistics.md).
 - Mock rename mirrors the trim and 1..200-rune validation, fails for an unknown conversation and
   updates `updatedAt`; mock delete and reply events feed the same background-generation state.
 - Seeded history holds persisted reasoning/tool artifacts (completed, failed, truncated, running); the
-  mock also fakes audio devices and mic monitor, per-reply stats, usage records, `preserveThinking`.
-  Missing `usageservice` bindings make `getDialogueUsage` throw the `wails3 generate bindings` hint.
-  Details: `mockBackend.ts`.
+  mock also fakes audio devices, automatic capture levels and monitor, voice capability
+  enforcement, stop playback (`lily.voice.mockStopPlaybackError=1` failure), per-reply stats, usage
+  records, `preserveThinking`. Missing `usageservice` bindings make `getDialogueUsage` throw the
+  `wails3 generate bindings` hint. Details: `mockBackend.ts`.
 
 ## Verification and pending gates
 

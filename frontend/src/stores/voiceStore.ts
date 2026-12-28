@@ -9,6 +9,17 @@ import {
   type VoiceTranscriptEvent,
 } from "../lib/backend";
 import { errorMessage } from "../lib/utils";
+import {
+  autoDisableClearsDesired,
+  intentDirection,
+  interruptionAfterStateEvent,
+  resolveAppliedMicAck,
+  resolveRejectedMicAck,
+  statusErrorPatch,
+  statusResponseDisposition,
+  statusSuccessPatch,
+  type MicIntentDirection,
+} from "./voiceLifecycle";
 
 const MIC_INTENT_SEQUENCE_KEY = "lily.micIntentSequence";
 
@@ -83,6 +94,12 @@ interface VoiceStoreState {
   desiredConversationId: string | null;
   /** Conversation the voice session currently targets (from voice.state). */
   conversationId: string | null;
+  /** Assistant message whose speech is currently playing, if any. */
+  playbackMessageId: string | null;
+  /** Error of the last stopPlayback request (dismiss-only). */
+  playbackError: string | null;
+  /** Latest unsettled microphone intent direction; null when none is pending. */
+  pendingIntentDirection: MicIntentDirection | null;
   loading: boolean;
   busy: boolean;
   /** Error of the last getVoiceStatus request (the only voice error with Retry). */
@@ -111,6 +128,7 @@ interface VoiceStoreState {
   guardConversationTarget: (conversationId: string) => Promise<boolean> | null;
   disableMic: () => Promise<boolean>;
   setVolume: (volume: number) => Promise<void>;
+  stopPlayback: (messageId: string) => Promise<void>;
   applyStateEvent: (event: VoiceStateEvent) => void;
   applyTranscript: (event: VoiceTranscriptEvent) => void;
   applyInterruption: (event: VoiceInterruptionEvent) => void;
@@ -119,6 +137,7 @@ interface VoiceStoreState {
   startMicMonitor: (deviceId: string) => Promise<void>;
   stopMicMonitor: () => Promise<void>;
   dismissError: () => void;
+  dismissPlaybackError: () => void;
 }
 
 type MicIntentAttempt = {
@@ -136,16 +155,27 @@ export const useVoiceStore = create<VoiceStoreState>()((set, get) => {
   let latestIntentAttempt: MicIntentAttempt | null = null;
   let activeMicIntents = 0;
   let navigationGuardSeq = 0;
+  let stateEventVersion = 0;
+  let lifecycleRevision = 0;
+  let statusRequestSeq = 0;
+  let playbackStopSeq = 0;
 
-  const beginMicIntent = (): void => {
+  const beginMicIntent = (direction: MicIntentDirection): void => {
     activeMicIntents += 1;
-    set({ busy: true });
+    set({ busy: true, pendingIntentDirection: direction });
   };
 
-  const endMicIntent = (): void => {
+  const endMicIntent = (sequence: number): void => {
     activeMicIntents -= 1;
+    const patch: Partial<VoiceStoreState> = {};
     if (activeMicIntents === 0) {
-      set({ busy: false });
+      patch.busy = false;
+    }
+    if (latestIntentAttempt?.sequence === sequence) {
+      patch.pendingIntentDirection = null;
+    }
+    if (Object.keys(patch).length > 0) {
+      set(patch);
     }
   };
 
@@ -190,74 +220,76 @@ export const useVoiceStore = create<VoiceStoreState>()((set, get) => {
   const issueMicIntent = (target: string, desired: boolean): Promise<boolean> => {
     const sequence = nextMicIntentSequence();
     currentMicIntentSequence = sequence;
-    beginMicIntent();
-    const promise = (async (): Promise<boolean> => {
-      try {
-        const applied = await getBackend().setMicIntent(sequence, target);
-        if (sequence !== currentMicIntentSequence) {
-          return false;
-        }
-        const state = get();
-        if (applied === true) {
-          if (desired) {
-            if (!state.micDesired || state.desiredConversationId !== target) {
-              return false;
-            }
-            return true;
-          }
-          if (state.micDesired) {
-            return false;
-          }
-          return true;
-        }
-        // A false ack means the intent was stale/superseded, not applied.
-        if (desired) {
-          if (state.micEnabled && state.conversationId) {
-            set({ desiredConversationId: state.conversationId });
-          } else {
-            set({ micDesired: false, desiredConversationId: null });
-          }
-        }
-        return false;
-      } catch (error) {
-        if (sequence !== currentMicIntentSequence) {
-          return false;
-        }
-        const message = errorMessage(error);
-        const state = get();
-        if (desired) {
-          if (state.micEnabled && state.conversationId) {
-            set({ error: message, desiredConversationId: state.conversationId });
-          } else {
-            set({ error: message, micDesired: false, desiredConversationId: null });
-          }
-        } else if (state.micEnabled && state.conversationId) {
-          set({
-            error: message,
-            micDesired: true,
-            desiredConversationId: state.conversationId,
-          });
-        } else {
-          set({ error: message });
-        }
-        return false;
-      } finally {
-        endMicIntent();
-      }
-    })();
+    lifecycleRevision += 1;
+    const issuedEventVersion = stateEventVersion;
     const attempt: MicIntentAttempt = {
       sequence,
       target,
       desired,
       settled: false,
       applied: null,
-      promise,
+      promise: Promise.resolve(false),
     };
+    latestIntentAttempt = attempt;
+    beginMicIntent(intentDirection(desired));
+
+    const promise = (async (): Promise<boolean> => {
+      try {
+        const applied = await getBackend().setMicIntent(sequence, target);
+        if (applied === true) {
+          const current = get();
+          const resolution = resolveAppliedMicAck({
+            sequence,
+            currentSequence: currentMicIntentSequence,
+            desired,
+            target,
+            issuedEventVersion,
+            eventVersion: stateEventVersion,
+            micEnabled: current.micEnabled,
+            conversationId: current.conversationId,
+            micDesired: current.micDesired,
+            desiredConversationId: current.desiredConversationId,
+          });
+          if (resolution.stale) {
+            return false;
+          }
+          if (Object.keys(resolution.patch).length > 0) {
+            set(resolution.patch);
+          }
+          return resolution.applied;
+        }
+        const current = get();
+        const rejected = resolveRejectedMicAck({
+          sequence,
+          currentSequence: currentMicIntentSequence,
+          micEnabled: current.micEnabled,
+          conversationId: current.conversationId,
+        });
+        if (!rejected.stale && Object.keys(rejected.patch).length > 0) {
+          set(rejected.patch);
+        }
+        return false;
+      } catch (error) {
+        const current = get();
+        const rejected = resolveRejectedMicAck({
+          sequence,
+          currentSequence: currentMicIntentSequence,
+          micEnabled: current.micEnabled,
+          conversationId: current.conversationId,
+        });
+        if (!rejected.stale) {
+          set({ ...rejected.patch, error: errorMessage(error) });
+        }
+        return false;
+      } finally {
+        endMicIntent(sequence);
+      }
+    })();
+    attempt.promise = promise;
     void promise.then((result) => {
       attempt.settled = true;
       attempt.applied = result;
     });
-    latestIntentAttempt = attempt;
     return promise;
   };
 
@@ -351,6 +383,9 @@ export const useVoiceStore = create<VoiceStoreState>()((set, get) => {
     micDesired: false,
     desiredConversationId: null,
     conversationId: null,
+    playbackMessageId: null,
+    playbackError: null,
+    pendingIntentDirection: null,
     loading: false,
     busy: false,
     statusError: null,
@@ -365,28 +400,40 @@ export const useVoiceStore = create<VoiceStoreState>()((set, get) => {
     monitorError: null,
 
     loadStatus: async () => {
+      const requestSequence = ++statusRequestSeq;
+      const startRevision = lifecycleRevision;
       set({ loading: true });
       try {
         const status = await getBackend().getVoiceStatus();
-        set({
-          state: status.state,
-          available: status.available,
-          micEnabled: status.micEnabled,
-          micDesired: status.micEnabled,
-          desiredConversationId: null,
-          loading: false,
-          statusLoaded: true,
-          statusError: null,
-          error: null,
+        const disposition = statusResponseDisposition({
+          requestSequence,
+          currentRequestSequence: statusRequestSeq,
+          startRevision,
+          currentRevision: lifecycleRevision,
         });
+        if (disposition === "superseded") {
+          return;
+        }
+        if (disposition === "stale") {
+          set({ loading: false });
+          return;
+        }
+        set(statusSuccessPatch(status));
       } catch (error) {
-        set({
-          loading: false,
-          statusLoaded: true,
-          available: false,
-          statusError: errorMessage(error),
-          error: null,
+        const disposition = statusResponseDisposition({
+          requestSequence,
+          currentRequestSequence: statusRequestSeq,
+          startRevision,
+          currentRevision: lifecycleRevision,
         });
+        if (disposition === "superseded") {
+          return;
+        }
+        if (disposition === "stale") {
+          set({ loading: false });
+          return;
+        }
+        set(statusErrorPatch(errorMessage(error)));
       }
     },
 
@@ -447,21 +494,43 @@ export const useVoiceStore = create<VoiceStoreState>()((set, get) => {
       }
     },
 
+    stopPlayback: async (messageId) => {
+      if (!messageId) {
+        return;
+      }
+      const attempt = ++playbackStopSeq;
+      set({ playbackError: null });
+      try {
+        await getBackend().stopPlayback(messageId);
+      } catch (error) {
+        if (attempt !== playbackStopSeq) {
+          return;
+        }
+        set({ playbackError: errorMessage(error) });
+      }
+    },
+
     applyStateEvent: (event) => {
-      const attempt = latestCurrentAttempt();
-      const autoDisabled =
-        !event.micEnabled && Boolean(event.error) && (!attempt || attempt.settled);
-      set((current) => ({
-        state: event.state,
-        micEnabled: event.micEnabled,
-        conversationId: event.conversationId || current.conversationId,
-        ...(autoDisabled ? { micDesired: false, desiredConversationId: null } : {}),
-        loading: false,
-        statusLoaded: true,
-        error: event.error ?? null,
-        interruption:
-          event.state === "idle" || event.state === "listening" ? null : current.interruption,
-      }));
+      lifecycleRevision += 1;
+      stateEventVersion += 1;
+      set((current) => {
+        const clearDesired = autoDisableClearsDesired({
+          micDesired: current.micDesired,
+          eventMicEnabled: event.micEnabled,
+          pendingIntentDirection: current.pendingIntentDirection,
+        });
+        return {
+          state: event.state,
+          micEnabled: event.micEnabled,
+          conversationId: event.conversationId || current.conversationId,
+          playbackMessageId: event.playbackMessageId || null,
+          ...(clearDesired ? { micDesired: false, desiredConversationId: null } : {}),
+          loading: false,
+          statusLoaded: true,
+          error: event.error ?? null,
+          interruption: interruptionAfterStateEvent(current.interruption, event.state),
+        };
+      });
     },
 
     applyTranscript: (event) => {
@@ -509,20 +578,20 @@ export const useVoiceStore = create<VoiceStoreState>()((set, get) => {
 
     startMicMonitor: async (deviceId) => {
       const token = ++monitorToken;
-      set({ monitorError: null, micLevel: 0 });
+      set({ monitorError: null });
       try {
         await getBackend().startMicMonitor(deviceId);
       } catch (error) {
         if (token !== monitorToken) {
           return;
         }
-        set({ monitorError: errorMessage(error), micLevel: 0 });
+        set({ monitorError: errorMessage(error) });
       }
     },
 
     stopMicMonitor: async () => {
       monitorToken += 1;
-      set({ micLevel: 0, monitorError: null });
+      set({ monitorError: null });
       try {
         await getBackend().stopMicMonitor();
       } catch {
@@ -531,5 +600,6 @@ export const useVoiceStore = create<VoiceStoreState>()((set, get) => {
     },
 
     dismissError: () => set({ error: null }),
+    dismissPlaybackError: () => set({ playbackError: null }),
   };
 });

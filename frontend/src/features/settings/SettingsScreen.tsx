@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Check, Loader2 } from "lucide-react";
 import { ErrorNotice } from "../../components/common/ErrorNotice";
 import { Button } from "../../components/ui/button";
@@ -31,7 +31,7 @@ function TabErrorDot() {
   );
 }
 
-export function SettingsScreen() {
+export function SettingsScreen({ bottomPanel }: { bottomPanel?: ReactNode }) {
   const settings = useSettingsStore((state) => state.settings);
   const loading = useSettingsStore((state) => state.loading);
   const saving = useSettingsStore((state) => state.saving);
@@ -117,22 +117,30 @@ export function SettingsScreen() {
   };
 
   if (!settings) {
-    if (loading || error === null) {
-      return (
-        <div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
-          <Loader2 className="size-4 animate-spin" aria-hidden />
-          Loading settings…
-        </div>
-      );
-    }
     return (
-      <div className="flex h-full flex-col items-center justify-center p-8">
-        <ErrorNotice
-          operation="settings.load"
-          diagnostic={error}
-          onRetry={() => void load()}
-          className="w-full max-w-md"
-        />
+      <div className="flex h-full flex-col">
+        <div
+          id="settings-content"
+          tabIndex={-1}
+          className="min-h-0 flex-1 overflow-y-auto outline-none"
+        >
+          {loading || error === null ? (
+            <div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="size-4 animate-spin" aria-hidden />
+              Loading settings…
+            </div>
+          ) : (
+            <div className="flex h-full flex-col items-center justify-center p-8">
+              <ErrorNotice
+                operation="settings.load"
+                diagnostic={error}
+                onRetry={() => void load()}
+                className="w-full max-w-md"
+              />
+            </div>
+          )}
+        </div>
+        {bottomPanel}
       </div>
     );
   }
@@ -150,7 +158,7 @@ export function SettingsScreen() {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div id="settings-content" tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto outline-none">
         <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 p-6">
           <header>
             <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
@@ -252,6 +260,8 @@ export function SettingsScreen() {
           </Tabs>
         </div>
       </div>
+
+      {bottomPanel}
 
       <div className="border-t bg-background">
         <div
