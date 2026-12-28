@@ -182,7 +182,7 @@ export interface Settings {
   playbackVolume: number;
   /** Free-text TTS voice; empty = engine/profile default. */
   ttsVoice: string;
-  /** Voice barge-in during speaking (hands-free; echo cancellation); default false. */
+  /** Voice barge-in during speaking (hands-free; echo cancellation); default true. */
   bargeIn: boolean;
   /** Noise suppression on the mic path (background noise and residual echo); default true. */
   noiseSuppression: boolean;

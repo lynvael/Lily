@@ -36,7 +36,7 @@ func TestNewSettingsDefaults(t *testing.T) {
 	require.Empty(t, s.ArbiterRetortPrompt())
 	require.Equal(t, 1.0, s.PlaybackVolume())
 	require.Empty(t, s.TTSVoice())
-	require.False(t, s.BargeIn())
+	require.True(t, s.BargeIn())
 	require.True(t, s.NoiseSuppression())
 	require.Equal(t, 15, s.NoiseSuppressionDb())
 	require.Equal(t, 120, s.TTSPhraseLimitRunes())
@@ -655,11 +655,18 @@ func TestRestoreSettings(t *testing.T) {
 		wantProfile      convdomain.ModelProfile
 	}{
 		{
-			name:        "valid restore",
+			name:        "barge in enabled restored",
 			profile:     validProfile(),
 			volume:      0.35,
 			voice:       "  alloy  ",
 			bargeIn:     true,
+			wantProfile: validProfile(),
+		},
+		{
+			name:        "barge in disabled restored",
+			profile:     validProfile(),
+			volume:      1,
+			bargeIn:     false,
 			wantProfile: validProfile(),
 		},
 		{

@@ -49,7 +49,7 @@ type settingsDTO struct {
 	ArbiterRetortPrompt string          `json:"arbiterRetortPrompt"`
 	PlaybackVolume      *float64        `json:"playbackVolume,omitempty"`
 	TTSVoice            string          `json:"ttsVoice"`
-	BargeIn             bool            `json:"bargeIn"`
+	BargeIn             *bool           `json:"bargeIn"`
 	MicrophoneEnabled   *bool           `json:"microphoneEnabled"`
 	LilyVoiceEnabled    *bool           `json:"lilyVoiceEnabled"`
 	NoiseSuppression    *bool           `json:"noiseSuppression"`
@@ -100,6 +100,11 @@ func (s *Store) Load(_ context.Context) (settingsdomain.Settings, error) {
 	if dto.PlaybackVolume != nil {
 		playbackVolume = *dto.PlaybackVolume
 	}
+	// Older files lack bargeIn: default on while preserving explicit false.
+	bargeIn := settingsdomain.DefaultBargeIn
+	if dto.BargeIn != nil {
+		bargeIn = *dto.BargeIn
+	}
 	// Older files lack the voice capability switches: both default on while
 	// explicit false is preserved.
 	microphoneEnabled := settingsdomain.DefaultMicrophoneEnabled
@@ -139,7 +144,7 @@ func (s *Store) Load(_ context.Context) (settingsdomain.Settings, error) {
 		dto.ArbiterRetortPrompt,
 		playbackVolume,
 		dto.TTSVoice,
-		dto.BargeIn,
+		bargeIn,
 		microphoneEnabled,
 		lilyVoiceEnabled,
 		noiseSuppression,
@@ -159,6 +164,7 @@ func (s *Store) Load(_ context.Context) (settingsdomain.Settings, error) {
 // Save writes settings atomically: temp file in the same directory, then rename.
 func (s *Store) Save(_ context.Context, settings settingsdomain.Settings) error {
 	playbackVolume := settings.PlaybackVolume()
+	bargeIn := settings.BargeIn()
 	noiseSuppression := settings.NoiseSuppression()
 	noiseSuppressionDb := settings.NoiseSuppressionDb()
 	ttsPhraseLimitRunes := settings.TTSPhraseLimitRunes()
@@ -178,7 +184,7 @@ func (s *Store) Save(_ context.Context, settings settingsdomain.Settings) error 
 		ArbiterRetortPrompt: settings.ArbiterRetortPrompt(),
 		PlaybackVolume:      &playbackVolume,
 		TTSVoice:            settings.TTSVoice(),
-		BargeIn:             settings.BargeIn(),
+		BargeIn:             &bargeIn,
 		MicrophoneEnabled:   &microphoneEnabled,
 		LilyVoiceEnabled:    &lilyVoiceEnabled,
 		NoiseSuppression:    &noiseSuppression,

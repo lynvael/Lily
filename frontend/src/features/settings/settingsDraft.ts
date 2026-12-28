@@ -1,6 +1,7 @@
 import type { ProfilesSnapshot, Settings } from "../../lib/backend";
 // Explicit .ts extensions keep this pure module importable by node:test.
 import {
+  DEFAULT_BARGE_IN,
   DEFAULT_LILY_VOICE_ENABLED,
   DEFAULT_MICROPHONE_ENABLED,
   DEFAULT_NOISE_SUPPRESSION,
@@ -60,7 +61,7 @@ export function emptySettingsDraft(): DraftValues {
     arbiterSystemPrompt: "",
     arbiterRetortPrompt: "",
     ttsVoice: "",
-    bargeIn: false,
+    bargeIn: DEFAULT_BARGE_IN,
     noiseSuppression: DEFAULT_NOISE_SUPPRESSION,
     noiseSuppressionDb: DEFAULT_NOISE_SUPPRESSION_DB,
     ttsPhraseLimitRunes: DEFAULT_TTS_PHRASE_LIMIT_RUNES,

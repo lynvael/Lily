@@ -972,7 +972,7 @@ func TestSettingsServiceGetSettingsDefaults(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1.0, settings.PlaybackVolume)
 	require.Empty(t, settings.TTSVoice)
-	require.False(t, settings.BargeIn)
+	require.True(t, settings.BargeIn)
 	require.True(t, settings.MicrophoneEnabled)
 	require.True(t, settings.LilyVoiceEnabled)
 	require.True(t, settings.NoiseSuppression)
@@ -1003,7 +1003,7 @@ func TestSettingsServiceGetSettingsDefaults(t *testing.T) {
 		"arbiterRetortDefaultPrompt":"",
 		"playbackVolume":1,
 		"ttsVoice":"",
-		"bargeIn":false,
+		"bargeIn":true,
 		"microphoneEnabled":true,
 		"lilyVoiceEnabled":true,
 		"noiseSuppression":true,

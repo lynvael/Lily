@@ -21,6 +21,8 @@ const (
 	MaxArbiterPromptChars = 8000
 	// MaxAudioDeviceLength bounds an opaque audio device ID in runes.
 	MaxAudioDeviceLength = 256
+	// DefaultBargeIn enables voice barge-in during speaking.
+	DefaultBargeIn = true
 	// DefaultPlaybackVolume is the default playback volume in [0,1].
 	DefaultPlaybackVolume = 1.0
 	// DefaultNoiseSuppression is the default noise suppression toggle.
@@ -102,13 +104,14 @@ type Settings struct {
 
 // NewSettings creates empty settings: no model profile, no audio profiles,
 // default generation params, full playback volume, default voice, barge-in
-// disabled, noise suppression enabled at 15 dB, the default TTS phrase limit,
+// enabled, noise suppression enabled at 15 dB, the default TTS phrase limit,
 // stored reasoning replayed to the model, microphone capture and Lily's voice
 // enabled and the system default audio devices.
 func NewSettings(now time.Time) Settings {
 	return Settings{
 		defaultModel:        convdomain.ModelProfile{Params: convdomain.DefaultGenerationParams()},
 		playbackVolume:      DefaultPlaybackVolume,
+		bargeIn:             DefaultBargeIn,
 		noiseSuppression:    DefaultNoiseSuppression,
 		noiseSuppressionDb:  DefaultNoiseSuppressionDb,
 		ttsPhraseLimitRunes: DefaultTTSPhraseLimitRunes,

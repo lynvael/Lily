@@ -69,7 +69,7 @@ func TestStoreLoadMissingFile(t *testing.T) {
 	require.NoError(t, settings.DefaultModel().Params.Validate())
 	require.Equal(t, 1.0, settings.PlaybackVolume())
 	require.Empty(t, settings.TTSVoice())
-	require.False(t, settings.BargeIn())
+	require.True(t, settings.BargeIn())
 	require.True(t, settings.NoiseSuppression())
 	require.Equal(t, 15, settings.NoiseSuppressionDb())
 	require.Equal(t, 120, settings.TTSPhraseLimitRunes())
@@ -169,6 +169,7 @@ func TestStoreSaveWritesVoiceFields(t *testing.T) {
 		_, ok := raw[key]
 		require.True(t, ok, "missing json field %q", key)
 	}
+	require.Equal(t, "true", string(raw["bargeIn"]))
 	require.Equal(t, "false", string(raw["noiseSuppression"]))
 	require.Equal(t, "0", string(raw["noiseSuppressionDb"]))
 	require.Equal(t, "40", string(raw["ttsPhraseLimitRunes"]))
@@ -233,7 +234,7 @@ func TestStoreLoadLegacyFileDefaults(t *testing.T) {
 	require.Empty(t, loaded.ArbiterRetortPrompt())
 	require.Equal(t, 1.0, loaded.PlaybackVolume())
 	require.Empty(t, loaded.TTSVoice())
-	require.False(t, loaded.BargeIn())
+	require.True(t, loaded.BargeIn())
 	require.True(t, loaded.NoiseSuppression())
 	require.Equal(t, 15, loaded.NoiseSuppressionDb())
 	require.Equal(t, 120, loaded.TTSPhraseLimitRunes())
@@ -242,6 +243,28 @@ func TestStoreLoadLegacyFileDefaults(t *testing.T) {
 	require.True(t, loaded.LilyVoiceEnabled())
 	require.Empty(t, loaded.AudioInputDevice())
 	require.Empty(t, loaded.AudioOutputDevice())
+}
+
+func TestStoreLoadLegacyFileBargeInDefaultsOn(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{name: "missing barge in defaults on", raw: `{}`, want: true},
+		{name: "explicit true", raw: `{"bargeIn":true}`, want: true},
+		{name: "explicit false", raw: `{"bargeIn":false}`, want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store, path := testStore(t)
+			require.NoError(t, os.WriteFile(path, []byte(tc.raw), 0o600))
+
+			loaded, err := store.Load(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, tc.want, loaded.BargeIn())
+		})
+	}
 }
 
 func TestStoreLoadExplicitVoiceCapabilitiesKept(t *testing.T) {

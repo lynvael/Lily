@@ -333,6 +333,10 @@ func TestSettingsAudioProfiles(t *testing.T) {
 				require.NoError(t, err)
 				require.Empty(t, outputDevice)
 
+				bargeIn, err := profiles.BargeInEnabled(context.Background())
+				require.NoError(t, err)
+				require.True(t, bargeIn)
+
 				microphone, err := profiles.MicrophoneEnabled(context.Background())
 				require.NoError(t, err)
 				require.True(t, microphone)
@@ -354,8 +358,9 @@ func TestSettingsAudioProfiles(t *testing.T) {
 				_, err = profiles.ActiveTTSProfile(ctx)
 				require.ErrorContains(t, err, "bootstrap: active tts profile: settings: load: disk failed")
 
-				_, err = profiles.BargeInEnabled(ctx)
+				bargeIn, err := profiles.BargeInEnabled(ctx)
 				require.ErrorContains(t, err, "bootstrap: barge-in preference")
+				require.False(t, bargeIn)
 
 				_, err = profiles.MicrophoneEnabled(ctx)
 				require.ErrorIs(t, err, settingsapp.ErrNotLoaded)
@@ -408,6 +413,18 @@ func TestSettingsAudioProfilesVoiceCapabilitiesNotLoaded(t *testing.T) {
 	_, err = profiles.LilyVoiceEnabled(context.Background())
 	require.ErrorIs(t, err, settingsapp.ErrNotLoaded)
 	require.ErrorContains(t, err, "bootstrap: lily voice enabled preference: settings: not loaded")
+}
+
+func TestSettingsAudioProfilesBargeInExplicitFalse(t *testing.T) {
+	stored := settingsdomain.NewSettings(time.Now())
+	require.NoError(t, stored.UpdateBargeIn(false, time.Now()))
+	store := &fakeSettingsStore{settings: stored}
+	profiles := &settingsAudioProfiles{settings: newTestSettingsService(t, store)}
+	require.NoError(t, profiles.settings.Load(context.Background()))
+
+	bargeIn, err := profiles.BargeInEnabled(context.Background())
+	require.NoError(t, err)
+	require.False(t, bargeIn)
 }
 
 func TestSettingsAudioProfilesVoiceCapabilitiesExplicitFalse(t *testing.T) {

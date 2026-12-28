@@ -5,6 +5,7 @@ export const DEFAULT_NOISE_SUPPRESSION = true;
 export const DEFAULT_NOISE_SUPPRESSION_DB = 15;
 export const DEFAULT_TTS_PHRASE_LIMIT_RUNES = 120;
 export const DEFAULT_PRESERVE_THINKING = true;
+export const DEFAULT_BARGE_IN = true;
 export const DEFAULT_MICROPHONE_ENABLED = true;
 export const DEFAULT_LILY_VOICE_ENABLED = true;
 export const MIN_TTS_PHRASE_LIMIT_RUNES = 20;

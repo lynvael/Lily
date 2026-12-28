@@ -66,6 +66,7 @@ import type {
   VoiceTranscriptEvent,
 } from "./backend";
 import {
+  DEFAULT_BARGE_IN,
   DEFAULT_LILY_VOICE_ENABLED,
   DEFAULT_MICROPHONE_ENABLED,
   DEFAULT_NOISE_SUPPRESSION,
@@ -400,6 +401,7 @@ function normalizeSettings(raw: Settings): Settings {
         stop: raw.defaultModel.params.stop ?? [],
       },
     },
+    bargeIn: typeof partial.bargeIn === "boolean" ? partial.bargeIn : DEFAULT_BARGE_IN,
     noiseSuppression: partial.noiseSuppression ?? DEFAULT_NOISE_SUPPRESSION,
     noiseSuppressionDb:
       typeof partial.noiseSuppressionDb === "number"

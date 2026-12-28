@@ -73,7 +73,7 @@ test("emptySettingsDraft uses backend defaults and empty fields", () => {
   assert.equal(draft.preserveThinking, true);
   assert.equal(draft.microphoneEnabled, true);
   assert.equal(draft.lilyVoiceEnabled, true);
-  assert.equal(draft.bargeIn, false);
+  assert.equal(draft.bargeIn, true);
   assert.equal(draft.playbackVolume, 1);
   assert.equal(draft.llmProfileId, "");
   assert.equal(draft.ttsVoice, "");

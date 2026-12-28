@@ -1118,10 +1118,10 @@ func TestServiceUpdateVoiceSettings(t *testing.T) {
 		{
 			name: "barge in",
 			apply: func(s *settingsapp.Service, ctx context.Context) error {
-				return s.UpdateBargeIn(ctx, true)
+				return s.UpdateBargeIn(ctx, false)
 			},
 			check: func(t *testing.T, got settingsdomain.Settings) {
-				require.True(t, got.BargeIn())
+				require.False(t, got.BargeIn())
 			},
 		},
 		{
@@ -1339,7 +1339,7 @@ func TestServiceUpdateVoiceSettingsSaveError(t *testing.T) {
 		{
 			name: "barge in",
 			apply: func(s *settingsapp.Service, ctx context.Context) error {
-				return s.UpdateBargeIn(ctx, true)
+				return s.UpdateBargeIn(ctx, false)
 			},
 		},
 		{
@@ -1554,7 +1554,7 @@ func TestServiceUsesInjectedClock(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, got.UpdatedAt().Equal(fixed))
 
-	require.NoError(t, ts.svc.UpdateBargeIn(ctx, true))
+	require.NoError(t, ts.svc.UpdateBargeIn(ctx, false))
 	got, err = ts.svc.Get(ctx)
 	require.NoError(t, err)
 	require.True(t, got.UpdatedAt().Equal(fixed))
@@ -2130,6 +2130,23 @@ func TestServiceLoadCleanupPreservesPreserveThinking(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, got.STTProfile())
 	require.False(t, got.PreserveThinking())
+}
+
+func TestServiceLoadCleanupPreservesBargeIn(t *testing.T) {
+	ts := newTestService(t)
+	stored := settingsdomain.NewSettings(time.Now())
+	require.NoError(t, stored.SelectSTTProfile("gone", time.Now()))
+	require.NoError(t, stored.UpdateBargeIn(false, time.Now()))
+	ts.store.setSettings(stored)
+
+	require.NoError(t, ts.svc.Load(context.Background()))
+	got, err := ts.svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Empty(t, got.STTProfile())
+	require.False(t, got.BargeIn())
+
+	_, _, persisted := ts.store.snapshot()
+	require.False(t, persisted.BargeIn())
 }
 
 func TestServiceLoadCleanupPreservesVoiceCapabilities(t *testing.T) {

@@ -88,6 +88,7 @@ import type {
   VoiceTranscriptEvent,
 } from "./backend";
 import {
+  DEFAULT_BARGE_IN,
   DEFAULT_LILY_VOICE_ENABLED,
   DEFAULT_MAX_TOKENS,
   DEFAULT_MICROPHONE_ENABLED,
@@ -894,7 +895,7 @@ const DEFAULT_SETTINGS: Settings = {
   arbiterRetortDefaultPrompt: ARBITER_RETORT_DEFAULT_PROMPT,
   playbackVolume: 1,
   ttsVoice: "",
-  bargeIn: false,
+  bargeIn: DEFAULT_BARGE_IN,
   noiseSuppression: DEFAULT_NOISE_SUPPRESSION,
   noiseSuppressionDb: DEFAULT_NOISE_SUPPRESSION_DB,
   ttsPhraseLimitRunes: DEFAULT_TTS_PHRASE_LIMIT_RUNES,
