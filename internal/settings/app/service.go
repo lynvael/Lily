@@ -302,6 +302,7 @@ func (s *Service) selectAudioProfile(ctx context.Context, kind engines.EngineTyp
 		if err := updated.SelectTTSProfile(id, now); err != nil {
 			return err
 		}
+	default:
 	}
 	return s.commitSettingsLocked(ctx, fmt.Sprintf("%s profile", kind), updated)
 }

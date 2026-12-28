@@ -271,6 +271,7 @@ func (s *ChatService) pump(stream conversationapp.ReplyStream, conversationID do
 				OriginDeleted:        ev.OriginDeleted,
 				Messages:             toMessageDTOs(ev.Exchange),
 			})
+		default:
 		}
 	}
 }

@@ -3,13 +3,13 @@ package openai_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/lynvael/Lily/adapters/llm/openai"
@@ -20,7 +20,7 @@ func TestStreamRequestIncludesUsageOption(t *testing.T) {
 	var gotBody map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data, _ := io.ReadAll(r.Body)
-		require.NoError(t, json.Unmarshal(data, &gotBody))
+		assert.NoError(t, json.Unmarshal(data, &gotBody))
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, "data: [DONE]\n\n")
 	}))
@@ -84,7 +84,7 @@ func TestStreamOptionFallbackOncePerInstance(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data, _ := io.ReadAll(r.Body)
 		var body map[string]any
-		require.NoError(t, json.Unmarshal(data, &body))
+		assert.NoError(t, json.Unmarshal(data, &body))
 		mu.Lock()
 		requests++
 		bodies = append(bodies, body)
@@ -238,7 +238,7 @@ func TestStreamOptionsRejectionDetection(t *testing.T) {
 			model, err := openai.New(testConfig(server.URL))
 			require.NoError(t, err)
 			_, err = model.Stream(context.Background(), sampleRequest())
-			require.True(t, errors.Is(err, tc.want))
+			require.ErrorIs(t, err, tc.want)
 			require.Equal(t, 2, requests)
 		})
 	}

@@ -618,7 +618,7 @@ func TestPlaybackQueueCapacityClamped(t *testing.T) {
 			capacity := playbackQueueCapacity(tc.rate, tc.channels)
 			require.Equal(t, tc.want, capacity)
 			require.LessOrEqual(t, capacity*4, maxPlaybackBufferBytes)
-			require.Greater(t, capacity, 0)
+			require.Positive(t, capacity)
 		})
 	}
 }
@@ -937,7 +937,7 @@ func TestDeviceSmoke(t *testing.T) {
 		frame, err := stream.Read(readCtx)
 		require.NoError(t, err)
 		require.NotEmpty(t, frame.Samples)
-		require.Equal(t, info, ports.CaptureInfo{SampleRate: frame.SampleRate, Channels: frame.Channels})
+		require.Equal(t, ports.CaptureInfo{SampleRate: frame.SampleRate, Channels: frame.Channels}, info)
 	})
 
 	t.Run("playback", func(t *testing.T) {

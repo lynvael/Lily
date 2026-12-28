@@ -3,7 +3,6 @@ package domain_test
 import (
 	"encoding/json"
 	"math"
-	"regexp"
 	"testing"
 	"time"
 
@@ -344,7 +343,7 @@ func TestNewRecordID(t *testing.T) {
 	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
 	id, err := domain.NewRecordID(now)
 	require.NoError(t, err)
-	require.Regexp(t, regexp.MustCompile(`^use_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`), id)
+	require.Regexp(t, `^use_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`, id)
 
 	other, err := domain.NewRecordID(now)
 	require.NoError(t, err)

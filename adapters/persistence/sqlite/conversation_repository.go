@@ -90,35 +90,9 @@ func getConversation(ctx context.Context, q sqlx.QueryerContext, id convdomain.C
 		return nil, fmt.Errorf("sqlite: get conversation %s: %w: updated_at before created_at", id, ErrCorruptData)
 	}
 
-	rows, err := q.QueryContext(ctx,
-		`SELECT id, position, role, content, status, created_at, updated_at, reasoning, tool_calls_json
-		   FROM messages
-		  WHERE conversation_id = ?
-		  ORDER BY position`,
-		string(id),
-	)
+	messageRows, err := loadMessageRows(ctx, q, id)
 	if err != nil {
-		return nil, fmt.Errorf("sqlite: get conversation %s messages: %w", id, err)
-	}
-
-	messageRows := make([]messageRow, 0)
-	for rows.Next() {
-		var m messageRow
-		if err := rows.Scan(&m.ID, &m.Position, &m.Role, &m.Content, &m.Status, &m.CreatedAt, &m.UpdatedAt, &m.Reasoning, &m.ToolCallsJSON); err != nil {
-			_ = rows.Close()
-			if ctx.Err() != nil {
-				return nil, fmt.Errorf("sqlite: get conversation %s messages: %w", id, ctx.Err())
-			}
-			return nil, fmt.Errorf("sqlite: get conversation %s: %w: scan message: %w", id, ErrCorruptData, err)
-		}
-		messageRows = append(messageRows, m)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return nil, fmt.Errorf("sqlite: get conversation %s messages: %w", id, err)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, fmt.Errorf("sqlite: get conversation %s messages: %w", id, err)
+		return nil, err
 	}
 
 	statsByMessage, err := loadMessageStats(ctx, q, id)
@@ -146,6 +120,45 @@ func getConversation(ctx context.Context, q sqlx.QueryerContext, id convdomain.C
 		return nil, fmt.Errorf("sqlite: get conversation %s: %w: %w", id, ErrCorruptData, err)
 	}
 	return conv, nil
+}
+
+func loadMessageRows(
+	ctx context.Context,
+	q sqlx.QueryerContext,
+	id convdomain.ConversationID,
+) (messageRows []messageRow, retErr error) {
+	rows, err := q.QueryContext(ctx,
+		`SELECT id, position, role, content, status, created_at, updated_at, reasoning, tool_calls_json
+		   FROM messages
+		  WHERE conversation_id = ?
+		  ORDER BY position`,
+		string(id),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: get conversation %s messages: %w", id, err)
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && retErr == nil {
+			messageRows = nil
+			retErr = fmt.Errorf("sqlite: get conversation %s messages: %w", id, closeErr)
+		}
+	}()
+
+	messageRows = make([]messageRow, 0)
+	for rows.Next() {
+		var m messageRow
+		if err := rows.Scan(&m.ID, &m.Position, &m.Role, &m.Content, &m.Status, &m.CreatedAt, &m.UpdatedAt, &m.Reasoning, &m.ToolCallsJSON); err != nil {
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("sqlite: get conversation %s messages: %w", id, ctx.Err())
+			}
+			return nil, fmt.Errorf("sqlite: get conversation %s: %w: scan message: %w", id, ErrCorruptData, err)
+		}
+		messageRows = append(messageRows, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("sqlite: get conversation %s messages: %w", id, err)
+	}
+	return messageRows, nil
 }
 
 func restoreMessage(m messageRow, stats *convdomain.ReplyStats) (convdomain.Message, error) {

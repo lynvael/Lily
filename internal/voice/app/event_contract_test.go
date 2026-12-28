@@ -186,6 +186,7 @@ func parseUIDTO(t *testing.T) (map[string]string, map[string][]string) {
 			collectStringConsts(t, genDecl, consts)
 		case token.TYPE:
 			collectJSONStructFields(t, genDecl, structs)
+		default:
 		}
 	}
 	return consts, structs

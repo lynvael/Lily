@@ -27,7 +27,7 @@ func TestSTTDescriptorSchema(t *testing.T) {
 	require.Len(t, desc.Params, 2)
 	require.Equal(t, "language", desc.Params[0].Key)
 	require.Equal(t, engines.ParamString, desc.Params[0].Kind)
-	require.Equal(t, "", desc.Params[0].Default)
+	require.Empty(t, desc.Params[0].Default)
 	require.False(t, desc.Params[0].Required)
 	require.Equal(t, "price_per_minute", desc.Params[1].Key)
 	require.Equal(t, engines.ParamNumber, desc.Params[1].Kind)

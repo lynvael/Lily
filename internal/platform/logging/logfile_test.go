@@ -1,7 +1,6 @@
 package logging
 
 import (
-	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -356,7 +355,7 @@ func TestReaderSinceAppendThenRead(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"line-2", "line-3"}, batch.Lines)
 	require.EqualValues(t, len("line-1\nline-2\nline-3\n"), batch.NextOffset)
-	require.EqualValues(t, batch.NextOffset, batch.FileSizeBytes)
+	require.Equal(t, batch.NextOffset, batch.FileSizeBytes)
 	require.False(t, batch.Rotated)
 }
 
@@ -546,9 +545,9 @@ func TestReaderMissingFileReturnsNotExist(t *testing.T) {
 	reader := testReader(path)
 
 	_, err := reader.Tail(SourceCurrent, 10, 1024)
-	require.True(t, errors.Is(err, fs.ErrNotExist))
+	require.ErrorIs(t, err, fs.ErrNotExist)
 	_, err = reader.Since(SourceCurrent, 0, "", 1024)
-	require.True(t, errors.Is(err, fs.ErrNotExist))
+	require.ErrorIs(t, err, fs.ErrNotExist)
 }
 
 func TestReaderInvalidSource(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/lynvael/Lily/adapters/llm/openai"
@@ -344,11 +345,11 @@ func TestStreamRequestBody(t *testing.T) {
 	var gotBody map[string]any
 	var gotAuth string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, http.MethodPost, r.Method)
-		require.Equal(t, "/v1/chat/completions", r.URL.Path)
+		assert.Equal(t, http.MethodPost, r.Method)
+		assert.Equal(t, "/v1/chat/completions", r.URL.Path)
 		gotAuth = r.Header.Get("Authorization")
 		data, _ := io.ReadAll(r.Body)
-		require.NoError(t, json.Unmarshal(data, &gotBody))
+		assert.NoError(t, json.Unmarshal(data, &gotBody))
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, "data: [DONE]\n\n")
 	}))
@@ -393,7 +394,7 @@ func TestStreamRequestBodyTools(t *testing.T) {
 	var gotBody map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data, _ := io.ReadAll(r.Body)
-		require.NoError(t, json.Unmarshal(data, &gotBody))
+		assert.NoError(t, json.Unmarshal(data, &gotBody))
 		_, _ = io.WriteString(w, "data: [DONE]\n\n")
 	}))
 	t.Cleanup(server.Close)
@@ -444,7 +445,7 @@ func TestStreamRequestBodyToolMessages(t *testing.T) {
 	var gotBody map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data, _ := io.ReadAll(r.Body)
-		require.NoError(t, json.Unmarshal(data, &gotBody))
+		assert.NoError(t, json.Unmarshal(data, &gotBody))
 		_, _ = io.WriteString(w, "data: [DONE]\n\n")
 	}))
 	t.Cleanup(server.Close)
@@ -488,7 +489,7 @@ func TestStreamRequestBodyToolMessages(t *testing.T) {
 
 	assistant := messages[2].(map[string]any)
 	require.Equal(t, "assistant", assistant["role"])
-	require.Equal(t, "", assistant["content"])
+	require.Empty(t, assistant["content"])
 	require.NotContains(t, assistant, "tool_call_id")
 	require.NotContains(t, assistant, "name")
 	require.Equal(t, []any{map[string]any{
@@ -560,7 +561,7 @@ func TestStreamRequestBodyReasoningContent(t *testing.T) {
 			var gotBody map[string]any
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				data, _ := io.ReadAll(r.Body)
-				require.NoError(t, json.Unmarshal(data, &gotBody))
+				assert.NoError(t, json.Unmarshal(data, &gotBody))
 				_, _ = io.WriteString(w, "data: [DONE]\n\n")
 			}))
 			t.Cleanup(server.Close)
@@ -601,7 +602,7 @@ func TestStreamRequestBodyTopKAndNoSecret(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
 		data, _ := io.ReadAll(r.Body)
-		require.NoError(t, json.Unmarshal(data, &gotBody))
+		assert.NoError(t, json.Unmarshal(data, &gotBody))
 		_, _ = io.WriteString(w, "data: [DONE]\n\n")
 	}))
 	t.Cleanup(server.Close)
@@ -1228,7 +1229,7 @@ func TestStreamRequestBodyOmitsContextWindow(t *testing.T) {
 	var gotBody map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data, _ := io.ReadAll(r.Body)
-		require.NoError(t, json.Unmarshal(data, &gotBody))
+		assert.NoError(t, json.Unmarshal(data, &gotBody))
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, "data: [DONE]\n\n")
 	}))

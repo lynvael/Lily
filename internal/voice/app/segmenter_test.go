@@ -103,7 +103,7 @@ func TestSegmenterPreRollTailAndTiming(t *testing.T) {
 	wantStarted := samplesDuration(2*512 - 480)
 	require.Equal(t, wantStarted, got.StartedAt)
 	// The exit frame is included in full (512 > 30 ms tail pad), so the tail is 512.
-	require.Equal(t, 480+8*512+512, len(got.Samples))
+	require.Len(t, got.Samples, 480+8*512+512)
 	for i := range 480 {
 		require.Equal(t, float32(-1), got.Samples[i])
 	}
@@ -197,7 +197,7 @@ func TestSegmenterThresholdsAndHysteresis(t *testing.T) {
 			require.Equal(t, tc.wantDiscard, discarded)
 			require.Len(t, segments, tc.wantSegments)
 			if tc.wantSegments > 0 {
-				require.Equal(t, tc.wantLength, len(segments[0].Samples))
+				require.Len(t, segments[0].Samples, tc.wantLength)
 			}
 		})
 	}

@@ -106,6 +106,7 @@ func StatusError(status int, snippet string, errs StatusErrors) error {
 		sentinel = errs.RateLimited
 	case StatusProviderUnavailable:
 		sentinel = errs.ProviderUnavailable
+	case StatusInvalidRequest:
 	}
 	return fmt.Errorf("%w: status %d: %s", sentinel, status, snippet)
 }

@@ -14,7 +14,32 @@ linters:
   enable:
     - gocritic
     - depguard
+    - bodyclose
+    - noctx
+    - durationcheck
+    - fatcontext
+    - nilerr
+    - nilnesserr
+    - makezero
+    - rowserrcheck
+    - sqlclosecheck
+    - loggercheck
+    - bidichk
+    - gocheckcompilerdirectives
+    - nolintlint
+    - asasalint
+    - exhaustive
+    - errorlint
+    - testifylint
   settings:
+    exhaustive:
+      default-signifies-exhaustive: true
+    errorlint:
+      errorf: false
+    testifylint:
+      disable:
+        - encoded-compare
+        - float-compare
     # Import architecture from docs/architecture/contexts.md ("Import rules").
     # Each rule targets files by path glob and denies whole package prefixes.
     depguard:
@@ -45,6 +70,10 @@ linters:
           deny:
             - pkg: github.com/lynvael/Lily/internal/voice
               desc: "core domains must not import the other core context (contexts.md rule 1)"
+            - pkg: github.com/lynvael/Lily/internal/lily
+              desc: "core domains must not import the other core context (contexts.md rule 1)"
+            - pkg: github.com/lynvael/Lily/internal/tools
+              desc: "conversation/domain must not import the standalone tools context"
             - pkg: github.com/lynvael/Lily/internal/settings
               desc: "core domains must not import supporting contexts (contexts.md rules 1, 5)"
         voice-domain-isolation:
@@ -53,6 +82,10 @@ linters:
           deny:
             - pkg: github.com/lynvael/Lily/internal/conversation
               desc: "core domains must not import the other core context (contexts.md rule 1)"
+            - pkg: github.com/lynvael/Lily/internal/lily
+              desc: "core domains must not import the other core context (contexts.md rule 1)"
+            - pkg: github.com/lynvael/Lily/internal/tools
+              desc: "voice/domain must not import the standalone tools context"
             - pkg: github.com/lynvael/Lily/internal/settings
               desc: "core domains must not import supporting contexts (contexts.md rules 1, 5)"
         settings-domain-isolation:
@@ -61,16 +94,98 @@ linters:
           deny:
             - pkg: github.com/lynvael/Lily/internal/voice
               desc: "settings/domain must not import voice (contexts.md rule 5)"
+            - pkg: github.com/lynvael/Lily/internal/lily
+              desc: "settings/domain may use conversation/domain only (contexts.md rule 5)"
             - pkg: github.com/lynvael/Lily/internal/conversation/app
               desc: "settings/domain may use conversation/domain only (contexts.md rule 5)"
             - pkg: github.com/lynvael/Lily/internal/conversation/ports
               desc: "settings/domain may use conversation/domain only (contexts.md rule 5)"
+            - pkg: github.com/lynvael/Lily/internal/tools
+              desc: "settings/domain may not import the standalone tools context"
+        lily-purity:
+          files:
+            - "**/internal/lily/**"
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/conversation
+              desc: "lily must not import consumer contexts; bootstrap bridges consumer ports (ADR-0024, contexts.md rule 10)"
+            - pkg: github.com/lynvael/Lily/internal/voice
+              desc: "lily must not import consumer contexts; bootstrap bridges consumer ports (ADR-0024, contexts.md rule 10)"
+            - pkg: github.com/lynvael/Lily/internal/settings
+              desc: "lily must not import consumer contexts; bootstrap bridges consumer ports (ADR-0024, contexts.md rule 10)"
+            - pkg: github.com/lynvael/Lily/internal/usage
+              desc: "lily must not import consumer contexts; bootstrap bridges consumer ports (ADR-0024, contexts.md rule 10)"
+            - pkg: github.com/lynvael/Lily/adapters
+              desc: "lily must not import adapters (contexts.md rule 2)"
+            - pkg: github.com/lynvael/Lily/internal/platform
+              desc: "lily must not import platform (ADR-0024)"
+            - pkg: github.com/lynvael/Lily/internal/ui
+              desc: "lily must not import ui (contexts.md rule 2)"
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "lily must not import bootstrap (contexts.md rule 8)"
+            - pkg: github.com/lynvael/Lily/internal/tools
+              desc: "lily must not import the standalone tools context"
+        tools-purity:
+          files:
+            - "**/internal/tools/**"
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/conversation
+              desc: "tools is standalone; consumers bridge through consumer ports"
+            - pkg: github.com/lynvael/Lily/internal/voice
+              desc: "tools is standalone; consumers bridge through consumer ports"
+            - pkg: github.com/lynvael/Lily/internal/lily
+              desc: "tools is standalone; consumers bridge through consumer ports"
+            - pkg: github.com/lynvael/Lily/internal/settings
+              desc: "tools is standalone; consumers bridge through consumer ports"
+            - pkg: github.com/lynvael/Lily/internal/usage
+              desc: "tools is standalone; consumers bridge through consumer ports"
+            - pkg: github.com/lynvael/Lily/internal/engines
+              desc: "tools is standalone; no engines or platform imports"
+            - pkg: github.com/lynvael/Lily/internal/audio
+              desc: "tools is standalone; no context or shared audio imports"
+            - pkg: github.com/lynvael/Lily/internal/permissions
+              desc: "tools is standalone; no permissions wiring"
+            - pkg: github.com/lynvael/Lily/internal/platform
+              desc: "tools is standalone; no platform imports"
+            - pkg: github.com/lynvael/Lily/internal/ui
+              desc: "tools is standalone; no ui imports"
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "tools is standalone; bootstrap bridges consumer ports"
+            - pkg: github.com/lynvael/Lily/adapters
+              desc: "tools is standalone; no adapter imports"
+        permissions-purity:
+          files:
+            - "**/internal/permissions/**"
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/conversation
+              desc: "permissions is a pure interface package; it must not import contexts (ADR-0024)"
+            - pkg: github.com/lynvael/Lily/internal/voice
+              desc: "permissions is a pure interface package; it must not import contexts (ADR-0024)"
+            - pkg: github.com/lynvael/Lily/internal/settings
+              desc: "permissions is a pure interface package; it must not import contexts (ADR-0024)"
+            - pkg: github.com/lynvael/Lily/internal/usage
+              desc: "permissions is a pure interface package; it must not import contexts (ADR-0024)"
+            - pkg: github.com/lynvael/Lily/internal/lily
+              desc: "permissions is a pure interface package; it must not import contexts (ADR-0024)"
+            - pkg: github.com/lynvael/Lily/internal/engines
+              desc: "permissions is a pure interface package; it must not import engines (ADR-0024)"
+            - pkg: github.com/lynvael/Lily/internal/platform
+              desc: "permissions is a pure interface package; it must not import platform (ADR-0024)"
+            - pkg: github.com/lynvael/Lily/internal/ui
+              desc: "permissions is a pure interface package; it must not import ui (contexts.md rule 2)"
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "permissions is a pure interface package; it must not import bootstrap (contexts.md rule 8)"
+            - pkg: github.com/lynvael/Lily/adapters
+              desc: "permissions is a pure interface package; it must not import adapters (ADR-0024)"
+            - pkg: github.com/lynvael/Lily/internal/tools
+              desc: "permissions is a pure interface package; it must not import tools"
         voice-boundaries:
           files:
             - "**/internal/voice/**"
           deny:
             - pkg: github.com/lynvael/Lily/internal/conversation
               desc: "voice must not import conversation; use voice/ports.Dialogue (contexts.md rules 4, 6)"
+            - pkg: github.com/lynvael/Lily/internal/lily
+              desc: "voice must not import lily; use consumer ports bridged by bootstrap (ADR-0024, contexts.md rule 10)"
             - pkg: github.com/lynvael/Lily/internal/settings
               desc: "voice must not import settings; use voice ports (contexts.md rule 5)"
             - pkg: github.com/lynvael/Lily/adapters
@@ -81,12 +196,16 @@ linters:
               desc: "voice must not import ui (contexts.md rule 2)"
             - pkg: github.com/lynvael/Lily/internal/usage
               desc: "voice must not import usage; use voice/ports.UsageRecorder"
+            - pkg: github.com/lynvael/Lily/internal/tools
+              desc: "voice must not import tools; tools is standalone"
         conversation-boundaries:
           files:
             - "**/internal/conversation/**"
           deny:
             - pkg: github.com/lynvael/Lily/internal/voice
               desc: "conversation must not import voice (contexts.md rules 5, 6)"
+            - pkg: github.com/lynvael/Lily/internal/lily
+              desc: "conversation must not import lily; it receives a per-turn prompt composer through the Lily generation port (ADR-0024, contexts.md rule 10)"
             - pkg: github.com/lynvael/Lily/internal/settings
               desc: "conversation must not import settings; use conversation/ports.ProfileProvider (contexts.md rule 5)"
             - pkg: github.com/lynvael/Lily/adapters
@@ -97,6 +216,13 @@ linters:
               desc: "conversation must not import ui (contexts.md rule 2)"
             - pkg: github.com/lynvael/Lily/internal/usage
               desc: "conversation must not import usage; use conversation/ports.UsageRecorder"
+        conversation-tools-boundary:
+          files:
+            - "**/internal/conversation/**"
+            - "!$test"
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/tools
+              desc: "conversation must not import tools; use conversation/ports.ToolExecutor bridged by bootstrap"
         usage-boundaries:
           files:
             - "**/internal/usage/**"
@@ -105,6 +231,8 @@ linters:
               desc: "usage is a supporting context and must not import conversation (contexts.md rules 5, 7)"
             - pkg: github.com/lynvael/Lily/internal/voice
               desc: "usage must not import voice (contexts.md rules 5, 6)"
+            - pkg: github.com/lynvael/Lily/internal/lily
+              desc: "usage must not import lily (ADR-0024, contexts.md rule 10)"
             - pkg: github.com/lynvael/Lily/internal/settings
               desc: "usage must not import settings; use its own ports/engines values (contexts.md rule 5)"
             - pkg: github.com/lynvael/Lily/internal/platform
@@ -115,12 +243,16 @@ linters:
               desc: "usage must not import bootstrap (contexts.md rule 8)"
             - pkg: github.com/lynvael/Lily/adapters
               desc: "usage must not import adapters (contexts.md rule 2)"
+            - pkg: github.com/lynvael/Lily/internal/tools
+              desc: "usage must not import the standalone tools context"
         settings-app-boundaries:
           files:
             - "**/internal/settings/app/**"
           deny:
             - pkg: github.com/lynvael/Lily/internal/voice
               desc: "settings/app must not import voice (contexts.md rule 5)"
+            - pkg: github.com/lynvael/Lily/internal/lily
+              desc: "settings/app must not import lily (ADR-0024, contexts.md rule 10)"
             - pkg: github.com/lynvael/Lily/internal/conversation/app
               desc: "settings/app may use conversation/domain, not conversation/app (contexts.md rule 4)"
             - pkg: github.com/lynvael/Lily/internal/conversation/ports
@@ -131,6 +263,8 @@ linters:
               desc: "settings/app must not import platform; use settings/ports (contexts.md rule 2)"
             - pkg: github.com/lynvael/Lily/internal/ui
               desc: "settings/app must not import ui (contexts.md rule 2)"
+            - pkg: github.com/lynvael/Lily/internal/tools
+              desc: "settings/app must not import the standalone tools context"
         adapters-boundaries:
           files:
             - "**/adapters/**"
@@ -139,12 +273,16 @@ linters:
               desc: "adapters must not import ui (contexts.md rules 8, 9)"
             - pkg: github.com/lynvael/Lily/internal/bootstrap
               desc: "only bootstrap wires adapters; adapters must not import bootstrap (contexts.md rule 8)"
+            - pkg: github.com/lynvael/Lily/internal/lily/app
+              desc: "adapters are bound to consumer ports/domain, not lily/app (contexts.md rules 2, 4)"
             - pkg: github.com/lynvael/Lily/internal/conversation/app
               desc: "adapters are bound to consumer ports/domain, not conversation/app (contexts.md rules 2, 4)"
             - pkg: github.com/lynvael/Lily/internal/settings/app
               desc: "adapters are bound to consumer ports/domain, not settings/app (contexts.md rules 2, 4)"
             - pkg: github.com/lynvael/Lily/internal/voice/app
               desc: "adapters are bound to consumer ports/domain, not voice/app (contexts.md rules 2, 3)"
+            - pkg: github.com/lynvael/Lily/internal/tools
+              desc: "adapters are bound to consumer ports/domain, not tools"
         audio-purity:
           files:
             - "**/internal/audio/**"
@@ -152,6 +290,8 @@ linters:
             - pkg: github.com/lynvael/Lily/internal/conversation
               desc: "internal/audio is a shared pure package; it must not import contexts (contexts.md rules 2, 6)"
             - pkg: github.com/lynvael/Lily/internal/voice
+              desc: "internal/audio is a shared pure package; it must not import contexts (contexts.md rules 2, 6)"
+            - pkg: github.com/lynvael/Lily/internal/lily
               desc: "internal/audio is a shared pure package; it must not import contexts (contexts.md rules 2, 6)"
             - pkg: github.com/lynvael/Lily/internal/settings
               desc: "internal/audio is a shared pure package; it must not import contexts (contexts.md rules 2, 6)"
@@ -165,6 +305,8 @@ linters:
               desc: "internal/audio is a shared pure package; it must not import bootstrap (contexts.md rule 8)"
             - pkg: github.com/lynvael/Lily/adapters
               desc: "internal/audio is a shared pure package; it must not import adapters (contexts.md rule 2)"
+            - pkg: github.com/lynvael/Lily/internal/tools
+              desc: "internal/audio is a shared pure package; it must not import tools"
         engines-purity:
           files:
             - "**/internal/engines/**"
@@ -172,6 +314,8 @@ linters:
             - pkg: github.com/lynvael/Lily/internal/conversation
               desc: "engines must not import contexts (contexts.md rule 7)"
             - pkg: github.com/lynvael/Lily/internal/voice
+              desc: "engines must not import contexts (contexts.md rule 7)"
+            - pkg: github.com/lynvael/Lily/internal/lily
               desc: "engines must not import contexts (contexts.md rule 7)"
             - pkg: github.com/lynvael/Lily/internal/settings
               desc: "engines must not import contexts (contexts.md rule 7)"
@@ -181,6 +325,8 @@ linters:
               desc: "engines must not import ui (contexts.md rule 7)"
             - pkg: github.com/lynvael/Lily/adapters
               desc: "engines must not import adapters (contexts.md rule 7)"
+            - pkg: github.com/lynvael/Lily/internal/tools
+              desc: "engines must not import the standalone tools context"
         platform-purity:
           files:
             - "**/internal/platform/**"
@@ -191,22 +337,27 @@ linters:
               desc: "platform must not import contexts (contexts.md rule 1: platform is generic)"
             - pkg: github.com/lynvael/Lily/internal/voice
               desc: "platform must not import contexts (contexts.md rule 1: platform is generic)"
+            - pkg: github.com/lynvael/Lily/internal/lily
+              desc: "platform must not import contexts (contexts.md rule 1: platform is generic)"
             - pkg: github.com/lynvael/Lily/internal/settings
               desc: "platform must not import contexts (contexts.md rule 1: platform is generic)"
             - pkg: github.com/lynvael/Lily/internal/ui
               desc: "platform must not import ui (contexts.md rule 1: platform is generic)"
             - pkg: github.com/lynvael/Lily/adapters
               desc: "platform must not import adapters (contexts.md rule 1: platform is generic)"
+            - pkg: github.com/lynvael/Lily/internal/tools
+              desc: "platform must not import the standalone tools context"
   exclusions:
     generated: lax
     presets:
       - common-false-positives
       - legacy
       - std-error-handling
-    # Wails template scripts under build/ (e.g. build/*/scripts/deps) are
-    # vendored scaffold, not application code; keep them out of lint.
+    # Wails template scripts under build/ (e.g. build/*/scripts/deps) and
+    # frontend dependencies are not application Go code; keep them out of lint.
     paths:
       - ^build/
+      - ^frontend/node_modules/
     rules:
       # The test-only contract assertion lives in internal/audio so the testing
       # docs point at it; it does not add a production package dependency.
@@ -221,6 +372,7 @@ formatters:
     generated: lax
     paths:
       - ^build/
+      - ^frontend/node_modules/
 
 issues:
   # Report every issue instead of truncating at the defaults (50 per linter / 3 same).

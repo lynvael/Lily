@@ -96,7 +96,7 @@ func TestMicMonitorOwnStream(t *testing.T) {
 		monitoring = env.svc.monitor != nil
 	}))
 	require.False(t, monitoring)
-	require.Equal(t, mark, len(env.sink.micLevelsSnapshot()))
+	require.Len(t, env.sink.micLevelsSnapshot(), mark)
 }
 
 func TestMicMonitorTapsActiveCapture(t *testing.T) {
@@ -129,7 +129,7 @@ func TestMicMonitorEnableDisableTransitions(t *testing.T) {
 	// Enabling the mic closes the monitor's own stream and taps the pipeline.
 	env.enableMic()
 	require.Equal(t, 2, env.input.openCount())
-	require.Equal(t, "", env.input.requestSnapshot()[1].DeviceID)
+	require.Empty(t, env.input.requestSnapshot()[1].DeviceID)
 	env.waitFor("monitor own stream closed on mic enable", func() bool { return monitorStream.closed.Load() })
 
 	beforeTap := len(env.sink.micLevelsSnapshot())
@@ -177,7 +177,7 @@ func TestMicMonitorReopenFailureAfterDisableMic(t *testing.T) {
 		monitoring = env.svc.monitor != nil
 	}))
 	require.False(t, monitoring)
-	require.Equal(t, before, len(env.sink.micLevelsSnapshot()))
+	require.Len(t, env.sink.micLevelsSnapshot(), before)
 }
 
 func TestMicMonitorReadErrorEmitsErrorAndStops(t *testing.T) {
@@ -199,7 +199,7 @@ func TestMicMonitorReadErrorEmitsErrorAndStops(t *testing.T) {
 		monitoring = env.svc.monitor != nil
 	}))
 	require.False(t, monitoring)
-	require.Equal(t, before, len(env.sink.micLevelsSnapshot()))
+	require.Len(t, env.sink.micLevelsSnapshot(), before)
 	require.True(t, stream.closed.Load())
 
 	// Monitoring ended, so a new start opens a fresh stream.

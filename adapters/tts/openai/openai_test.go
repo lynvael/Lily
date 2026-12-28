@@ -620,7 +620,7 @@ func TestFactoryRegistryBuild(t *testing.T) {
 			require.NoError(t, registry.Register(openai.TTSDescriptor(), openai.NewSynthesizer))
 			synth, err := registry.Build(context.Background(), tc.profile, engines.BuildDeps{})
 			require.Nil(t, synth)
-			require.True(t, errors.Is(err, engines.ErrEngineBuild))
+			require.ErrorIs(t, err, engines.ErrEngineBuild)
 			require.ErrorIs(t, err, ports.ErrInvalidRequest)
 		})
 	}

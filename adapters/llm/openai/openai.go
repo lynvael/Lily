@@ -106,7 +106,7 @@ func New(cfg Config, opts ...Option) (*OpenAI, error) {
 func (o *OpenAI) Stream(ctx context.Context, req ports.ChatRequest) (ports.ChatStream, error) {
 	url := strings.TrimRight(o.cfg.Endpoint, "/") + "/chat/completions"
 	includeUsage := !o.usageUnsupported.Load()
-	resp, cancel, err := o.openStream(ctx, url, req, includeUsage)
+	resp, cancel, err := o.openStream(ctx, url, req, includeUsage) //nolint:bodyclose // error bodies close in httpx.ErrorSnippet; success body is owned by the returned stream
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +120,7 @@ func (o *OpenAI) Stream(ctx context.Context, req ports.ChatRequest) (ports.ChatS
 				"model", o.cfg.Model,
 			)
 			cancel()
-			resp, cancel, err = o.openStream(ctx, url, req, false)
+			resp, cancel, err = o.openStream(ctx, url, req, false) //nolint:bodyclose // error bodies close in httpx.ErrorSnippet; success body is owned by the returned stream
 			if err != nil {
 				return nil, err
 			}

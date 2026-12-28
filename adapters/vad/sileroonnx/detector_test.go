@@ -363,7 +363,7 @@ func TestDetectorSpeechProbability(t *testing.T) {
 	}
 	t.Logf("speech: frames=%d above_0.5=%d max probability=%.6f", len(frames), speechFramesAbove, maxProb)
 	require.Greater(t, maxProb, 0.5)
-	require.Greater(t, speechFramesAbove, 0)
+	require.Positive(t, speechFramesAbove)
 }
 
 func TestDetectorDeterministicAndReset(t *testing.T) {

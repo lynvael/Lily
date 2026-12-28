@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -504,7 +505,7 @@ func TestConversationRepositoryMoveExchangeRollsBackOnFailure(t *testing.T) {
 			usage := NewUsageRepository(db)
 			f := newExchangeFixture(t, tc.withHist)
 
-			persistOrigin := tc.wantErr != convports.ErrNotFound
+			persistOrigin := !errors.Is(tc.wantErr, convports.ErrNotFound)
 			if persistOrigin {
 				require.NoError(t, repo.Save(ctx, f.origin))
 				seedExchangeBinding(t, db, f)
@@ -552,7 +553,7 @@ func TestConversationRepositoryMoveExchangeRollsBackOnFailure(t *testing.T) {
 			gotOrigin, err := repo.Get(ctx, f.originID)
 			require.NoError(t, err)
 			require.Len(t, gotOrigin.Messages(), originCountBefore)
-			require.Equal(t, originCountBefore, len(messageRowIDs(t, db, f.originID)))
+			require.Len(t, messageRowIDs(t, db, f.originID), originCountBefore)
 			for id, rowid := range rowIDsBefore {
 				var got int64
 				require.NoError(t, db.sql.GetContext(ctx, &got, `SELECT rowid FROM messages WHERE id = ?`, id))

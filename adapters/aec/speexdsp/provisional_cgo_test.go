@@ -196,7 +196,7 @@ func TestProvisionalInvalidationAndRealignment(t *testing.T) {
 	canceller.align.sinceAttempt = canceller.align.cfg.minInterval
 	realignFrame := 5 * fps
 	ev = process(realignFrame)
-	require.True(t, canceller.align.realignments > 0, "fixture must trigger a realignment")
+	require.Positive(t, canceller.align.realignments, "fixture must trigger a realignment")
 	require.False(t, ev.Supported)
 	require.False(t, ev.Provisional.Fresh)
 	require.Zero(t, ev.Provisional.Coherence)

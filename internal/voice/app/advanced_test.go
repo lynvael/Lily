@@ -473,7 +473,7 @@ func TestTTSVoiceMapping(t *testing.T) {
 	env.prefs.setTTSVoice("")
 	turn(6, 3)
 	reqs = env.ttsFactory.requestsSnapshot()
-	require.Equal(t, "", reqs[2].Voice)
+	require.Empty(t, reqs[2].Voice)
 }
 
 func TestStopTearsDownActiveTurn(t *testing.T) {
@@ -544,7 +544,7 @@ func TestRepeatedCyclesNoGoroutineLeak(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return runtime.NumGoroutine() <= baseline+2
 	}, 2*time.Second, 10*time.Millisecond)
-	assert.Equal(t, 3, len(env.sink.transcriptsSnapshot()))
+	assert.Len(t, env.sink.transcriptsSnapshot(), 3)
 }
 
 func TestVolumeWhileUnavailableAndStopIdempotent(t *testing.T) {

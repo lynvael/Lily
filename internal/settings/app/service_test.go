@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
@@ -1950,10 +1951,10 @@ func TestServiceConcurrentReadsAndUpdates(t *testing.T) {
 			defer wg.Done()
 			for range 20 {
 				_, err := ts.svc.Get(context.Background())
-				require.NoError(t, err)
+				assert.NoError(t, err)
 				_, err = ts.svc.ListProfiles(context.Background())
-				require.NoError(t, err)
-				require.NoError(t, ts.svc.UpdateBargeIn(context.Background(), true))
+				assert.NoError(t, err)
+				assert.NoError(t, ts.svc.UpdateBargeIn(context.Background(), true))
 			}
 		}()
 	}

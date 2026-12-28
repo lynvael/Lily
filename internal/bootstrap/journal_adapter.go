@@ -210,7 +210,7 @@ func revealLogPath(path string) error {
 	if runtime.GOOS != "windows" {
 		return errors.New("opening the log location is supported on Windows only")
 	}
-	cmd := exec.Command("explorer.exe", "/select,"+path)
+	cmd := exec.Command("explorer.exe", "/select,"+path) //nolint:noctx // Explorer is detached from the request and must outlive it
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start explorer: %w", err)
 	}

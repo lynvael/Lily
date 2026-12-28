@@ -30,7 +30,7 @@ func TestTTSDescriptorSchema(t *testing.T) {
 	require.Equal(t, "alloy", desc.Params[0].Default)
 	require.Equal(t, "instructions", desc.Params[1].Key)
 	require.Equal(t, engines.ParamString, desc.Params[1].Kind)
-	require.Equal(t, "", desc.Params[1].Default)
+	require.Empty(t, desc.Params[1].Default)
 	require.Equal(t, "price_per_mchar", desc.Params[2].Key)
 	require.Equal(t, engines.ParamNumber, desc.Params[2].Kind)
 }

@@ -319,7 +319,7 @@ func (s *Synthesizer) synthesizePCMStream(
 		"format", formatPCM,
 		"text_len", utf8.RuneCountInString(req.Text),
 	)
-	resp, err := s.streamClient.Do(httpReq)
+	resp, err := s.streamClient.Do(httpReq) //nolint:bodyclose // error bodies close in httpx.ErrorSnippet; success body is owned by the returned stream
 	latency := time.Since(started)
 	if err != nil {
 		cancel()

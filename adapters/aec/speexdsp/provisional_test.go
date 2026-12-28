@@ -191,9 +191,9 @@ func TestProvisionalEstimatorOffGridDelaySweep(t *testing.T) {
 				t.Logf("offset %d lag %d: fresh=%d detected=%d correct=%d stable=%d",
 					offset, lag, totalFresh, detected, correct, stable)
 				require.GreaterOrEqual(t, totalFresh, 3, "offset %d must produce fresh candidates", offset)
-				require.Greater(t, correct, 0, "offset %d must detect the delay within 1 sample", offset)
+				require.Positive(t, correct, "offset %d must detect the delay within 1 sample", offset)
 				require.GreaterOrEqual(t, detected, totalFresh*2/3, "offset %d coherence must stay high", offset)
-				require.Greater(t, stable, 0, "offset %d delay must become stable", offset)
+				require.Positive(t, stable, "offset %d delay must become stable", offset)
 			}
 		})
 	}
@@ -239,7 +239,7 @@ func TestProvisionalEstimatorFailedSearchNotFresh(t *testing.T) {
 		ev := process(f, true)
 		if ev.Fresh && firstFresh < 0 {
 			firstFresh = f
-			require.Greater(t, ev.MaxLagSamples, 0)
+			require.Positive(t, ev.MaxLagSamples)
 		}
 	}
 	require.GreaterOrEqual(t, firstFresh, 40)
