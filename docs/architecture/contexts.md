@@ -15,7 +15,7 @@ dependency rules (including `depguard` enforcement) and data ownership. Storage 
 | Settings | `internal/settings` | Supporting | Model profile, profile catalog, selected profiles, arbiter prompts, voice/reply preferences, secrets status/keyring; defaults and merge in `settings/app` |
 | Usage | `internal/usage` | Supporting | `usage_records` ledger (append-only except move-time `conversation_id` re-attribution): call records with price snapshot, cost and `message_id` attribution, decision detail, per-message and dialogue aggregation; no message text or audio |
 | Tools (standalone) | `internal/tools` | Standalone | App tool definitions, registry (built-in `create_conversation` + custom overlay), argument validation and execution; no context imports ([ADR-0025](../decisions/0025-standalone-tools.md)) |
-| Integrations (planned) | `internal/integrations` | Supporting | Planned channel bindings (Discord, future OpenCode tool); only `channel_bindings` in the migration, no code |
+| Integrations (contract only) | `internal/integrations` | Supporting (contract) | Root channel contract: `ChannelKind`, `ChannelRef`, `ChannelResponder.SendText` outbound; no runtime, bindings, adapters, consumers, registry, permissions or voice ([ADR-0024](../decisions/0024-one-lily-entity.md)) |
 | Engine Registry | `internal/engines` | Generic | LLM/STT/TTS/decision registry and factories, descriptors, parameter schemas, capabilities |
 | Platform | `internal/platform` | Generic | Config (`LogLevelSource`, atomic `WriteLogLevel`), atomic file writer, secrets, logging (stderr + rotating JSONL, shared level, `Reader`), `httpx`; no context/engine imports |
 | Vision (future) | `internal/vision` | Supporting | Screen/webcam capture and frame description by a vision model; absent in the MVP ([features/vision.md](../features/vision.md)) |
@@ -24,7 +24,11 @@ Drivers (Wails UI; Discord gateway/voice and the OpenCode tool are planned) and 
 (HTTP providers, ONNX, audio, SQLite, JSON files) live outside the contexts: `internal/ui`,
 `adapters/...`. `internal/permissions` is a pure contract package, not a context: `Scope`, `Action`,
 `Decision`, `Request` and the `Authorizer` interface only; no enforcement, storage, UI or wiring
-([ADR-0024](../decisions/0024-one-lily-entity.md)). Structure —
+([ADR-0024](../decisions/0024-one-lily-entity.md)). `internal/integrations` is a pure root channel
+contract package, not a runtime context: `ChannelKind`, `ChannelRef{Kind, ExternalRef}` and
+`ChannelResponder.SendText` outbound text only. Tool integrations use `tools.Tool` separately
+without importing this package; channel and tool roles are not mutually exclusive. No runtime,
+bindings, adapters, consumers, registry, permission wiring or voice exists. Structure —
 [project-structure.md](project-structure.md); storage schema — [persistence.md](persistence.md).
 
 ## Classification
@@ -33,10 +37,10 @@ Drivers (Wails UI; Discord gateway/voice and the OpenCode tool are planned) and 
   identity/instruction and interruption policy, voice loop). `lily` has no persistence and imports
   no other context; its entity lives in memory for one application lifetime and its outbound
   contracts live in `lily/ports` (bridged by bootstrap).
-- **Supporting**: `settings`, `usage`, planned `integrations` — not the differentiator. `settings`
-  depends on the core language; `usage` is self-contained (string ids + `engines` pricing value
-  types) and reached through consumer recorder ports. `integrations` and `vision` are future
-  contexts, not created in the MVP.
+- **Supporting**: `settings`, `usage` — not the differentiator. `settings` depends on the core
+  language; `usage` is self-contained (string ids + `engines` pricing value types) and reached
+  through consumer recorder ports. `integrations` exists only as the root channel contract package
+  described above; `vision` is a future context not created in the MVP.
 - **Generic**: `engines` (plugin/factory mechanics, param schemas, pricing value types), `platform`
   (scalar config/secrets/logs). Provider, VAD/audio, keyring and storage implementations are
   adapters, not contexts.
@@ -88,7 +92,8 @@ Terms are used in code and documents without synonyms; details in the linked own
 | `Pricing` | Optional USD price snapshot (`engines.Pricing`): unset field = unpriced, pointer to 0 = free |
 | `Recording level` | One shared `log/slog` level for file and stderr from `config.json` `logLevel` with `.env`/env `LILY_LOG_LEVEL` overrides (default `debug`); locked when set by `env`/`dotenv` ([ADR-0017 journal window and JSONL log](../decisions/0017-journal-window-and-jsonl-log.md)) |
 | `Journal` | Separate Wails window (`"journal"`, `/journal.html`) viewing `lily.log`/`lily.log.1` via `JournalService` polling; recovers rotation; tolerates legacy text lines |
-| `ChannelBinding` (planned) | Link of an external channel (`discord`, `opencode`) to a dialogue: `externalRef` (channel or session ID); not implemented |
+| `ChannelKind` / `ChannelRef` | `internal/integrations` root contract: `ChannelKind string`; `ChannelRef{Kind ChannelKind, ExternalRef string}` identifies an external channel destination; no binding, storage or runtime exists |
+| `ChannelResponder` | `internal/integrations` root contract: `SendText(ctx, ChannelRef, text) error` outbound text only; tool integrations use `tools.Tool` separately; roles not mutually exclusive; no implementation, adapter, consumer, registry, permission wiring or voice exists |
 | `Permission contract` | `internal/permissions` types `Scope`, `Action`, `Decision`, `Request` and `Authorizer` interface; interfaces only, no enforcement, wiring, UI or storage ([domain-model.md](domain-model.md#permission-contract)) |
 
 ## Dependency map
@@ -109,6 +114,7 @@ compile-time dependencies:
   conversation/app    ──► conversation/domain, conversation/ports, internal/engines (ProfileID), stdlib
   settings/app        ──► settings/domain, settings/ports, conversation/domain, internal/engines, stdlib
   tools               ──► stdlib only (standalone; no contexts, engines, permissions, platform, ui, bootstrap or adapters)
+  integrations        ──► stdlib only (pure root channel contract; no contexts, tools, engines, audio, permissions, platform, ui, bootstrap or adapters)
   permissions         ──► stdlib only (types and interfaces; no contexts)
   engines             ──► stdlib only (no contexts, adapters, platform or ui)
   platform/*          ──► stdlib + libraries; no contexts, engines, adapters or ui
@@ -146,7 +152,11 @@ value types, never the conversation app or its ports. `lily` declares outbound p
 `lily/ports` (`Generation[Stream]`, `InterruptionSettingsProvider`, `History`, `DecisionModel`,
 `DecisionModelFactory`); bootstrap `newLilyService` creates one `lilyapp.Service[ReplyStream]`
 over one Lily entity per application lifetime and bridges those ports to `conversation/app`,
-`settings/app` and the decision engine registry. Inside the Lily context, `app.Service` constructs
+`settings/app` and the decision engine registry. `internal/integrations` stays a root channel
+contract only: future Discord channel traffic would use Lily `SendMessages` for turns and implement
+`ChannelResponder.SendText` for outbound text; OpenCode is planned as a `tools.Tool` (not a channel
+or turn driver); nothing wires these roles yet and no permission checks exist. Inside the Lily
+context, `app.Service` constructs
 one `lily/arbiter.Arbiter` over the same entity and delegates `PrepareInterruption`/
 `ResolveInterruption` to it (preserving app types, options, error aliases and
 `DefaultDecisionTimeout`); `arbiter` owns the interruption scenario (settings/history ports,
@@ -167,8 +177,8 @@ metering, cancellation and ADR-0023 exchange move; tools validation/execution is
 1. **Domain purity.** `*/domain` imports only the stdlib, `github.com/google/uuid` (IDs in
    `conversation/domain` and `voice/domain`; `usage/domain` uses stdlib `crypto/rand`),
    `internal/engines` (identifiers/value types, `Pricing`) and, under rule 5, the core domain it
-   references (`settings/domain`, planned `integrations/domain` → `conversation/domain`;
-   `usage/domain` none; `lily/domain` stdlib only). Forbidden: `adapters/...`, `platform/...`,
+   references (`settings/domain` → `conversation/domain`; `usage/domain` none; `lily/domain`
+   stdlib only). Forbidden: `adapters/...`, `platform/...`,
    `internal/tools`, `internal/lily`, `net/http`, DB drivers and libraries, Wails, `ui`, other
    external SDKs. Core domains
    (`conversation/domain`, `lily/domain`, `voice/domain`) import neither supporting domains nor each
@@ -207,10 +217,12 @@ metering, cancellation and ADR-0023 exchange move; tools validation/execution is
    `internal/tools` registry), and UI `ChatBackend` (`internal/bootstrap/chat_backend.go`:
    `SendMessage` over Lily, other methods over `conversation/app`).
    `platform/secrets` declares `Keyring` and `Store`, adapted by bootstrap to
-   `engines.SecretResolver` and `settings/ports.SecretStore`. Planned:
-   `integrations/ports.ChannelBindingRepository` with a SQLite adapter.
+   `engines.SecretResolver` and `settings/ports.SecretStore`.
    `internal/permissions` is a pure contract package (not a context): `Scope`, `Action`,
    `Decision`, `Request`, `Authorizer`; interfaces only, no implementation, wiring, UI or storage.
+   `internal/integrations` is a root channel contract package only (`ChannelKind`, `ChannelRef`,
+   `ChannelResponder.SendText` outbound text); there is no `integrations/domain`, `app`, `ports`
+   package, no bindings/repository, adapters, consumers, registry, permission wiring or voice yet.
 4. **Cross-context calls go only through the provider's public app API, behind consumer ports.**
    Allowed: `voice/app` → `voice/ports.Dialogue` (bootstrap adapter: `SendMessages` calls Lily
    `SendMessages` with the batch and optional transient `Directive`; `Messages` reads
@@ -223,9 +235,11 @@ metering, cancellation and ADR-0023 exchange move; tools validation/execution is
    the decision engine registry); `conversation/app` receives only a `ComposeSystemPrompt`
    function from the caller and a `ToolExecutor[ReplyEvent]` (bootstrap adapter over standalone
    `internal/tools`; the per-execution `ToolCreateConversationFunc` is passed only to the
-   built-in `create_conversation` tool); planned `integrations` →
-   `lily/app.SendMessages`/`conversation/app`;
-   `adapters/decision/decisions` implements `lily/ports.DecisionModel`;
+   built-in `create_conversation` tool); future channel integrations would send turns through
+   `lily/app.SendMessages` and send outbound text through an implementation of
+   `integrations.ChannelResponder`; tool integrations use `tools.Tool` separately (roles not
+   mutually exclusive; no runtime, bindings, adapters, consumers, registry, permission wiring or
+   voice exists); `adapters/decision/decisions` implements `lily/ports.DecisionModel`;
    `adapters/*` and `ui` → public app services (`ProfilesService`/`SettingsService` →
    `settings/app`). Composition-root factories resolve engine profiles via
    `settings/app.GetProfile` on each `Build`. Voice does not read interruption settings directly;
@@ -235,12 +249,12 @@ metering, cancellation and ADR-0023 exchange move; tools validation/execution is
    any production package importing `internal/tools` directly (tests under
    `internal/conversation/**` are exempt via `conversation-tools-boundary`).
 5. **Supporting may reference the core language.** `settings/domain` and `settings/app` use
-   `conversation/domain.ModelProfile`/`GenerationParams` value types only; planned
-   `integrations/domain` would use `conversation/domain.ConversationID`. `usage` needs no core
-   language: opaque string attribution ids and `engines` pricing value types, no other context
-   import. Reverse forbidden: `conversation` and `voice` do not import `settings`, `usage` or
-   `integrations`; the core gets data through its own ports (`ProfileProvider`, `UsageRecorder`),
-   implemented by bootstrap adapters.
+   `conversation/domain.ModelProfile`/`GenerationParams` value types only; `integrations` is a
+   root channel contract package that currently imports stdlib only and defines no core-language
+   types. `usage` needs no core language: opaque string attribution ids and `engines` pricing
+   value types, no other context import. Reverse forbidden: `conversation` and `voice` do not
+   import `settings`, `usage`, `tools` or `integrations`; the core gets data through its own ports
+   (`ProfileProvider`, `UsageRecorder`), implemented by bootstrap adapters.
 6. **Core contexts do not import each other's domain or app packages.** `voice` imports neither
    `conversation/domain` nor `conversation/app`; interaction goes through `voice/ports.Dialogue`
    and `voice/ports.Interruption` with their IDs/streams. `conversation` and `voice` import no
@@ -298,10 +312,10 @@ metering, cancellation and ADR-0023 exchange move; tools validation/execution is
     must use it through their own ports/interfaces rather than importing consumer contexts.
 11. **Enforcement.** Rules 1–10 are enforced by `depguard` rules in `.golangci.yml` (`domain-purity`,
     `conversation-domain-isolation`, `voice-domain-isolation`, `settings-domain-isolation`,
-    `lily-purity`, `tools-purity`, `permissions-purity`, `voice-boundaries`,
-    `conversation-boundaries`, `conversation-tools-boundary`, `usage-boundaries`,
-    `settings-app-boundaries`, `adapters-boundaries`, `audio-purity`, `engines-purity`,
-    `platform-purity`) plus code review:
+    `lily-purity`, `tools-purity`, `integrations-purity`, `permissions-purity`,
+    `voice-boundaries`, `conversation-boundaries`, `conversation-tools-boundary`,
+    `usage-boundaries`, `settings-app-boundaries`, `adapters-boundaries`, `audio-purity`,
+    `engines-purity`, `platform-purity`) plus code review:
     domain packages cannot import adapters/platform/ui/Wails/net/http/database libs or
     `internal/tools` (`usage/domain` may import `internal/engines` value types only;
     `lily/domain` stdlib only); domain-isolation rules deny other core/supporting domains,
@@ -310,6 +324,9 @@ metering, cancellation and ADR-0023 exchange move; tools validation/execution is
     `usage`, `tools`, `adapters`, `platform`, `ui`, `bootstrap`; `tools-purity` denies
     `internal/tools/**` importing any context (`conversation`, `voice`, `lily`, `settings`,
     `usage`), `engines`, `audio`, `permissions`, `platform`, `ui`, `bootstrap`, `adapters`;
+    `integrations-purity` denies `internal/integrations/**` importing contexts (`conversation`,
+    `voice`, `settings`, `usage`, `lily`), `tools`, `engines`, `audio`, `permissions`, `platform`,
+    `ui`, `bootstrap`, `adapters` (pure root contract, stdlib only);
     `permissions-purity` denies `internal/permissions/**` importing contexts, `engines`, `tools`,
     `platform`, `ui`, `bootstrap`, `adapters`;
     core and settings-app boundaries are denied and also deny `internal/lily`; production
@@ -347,7 +364,7 @@ metering, cancellation and ADR-0023 exchange move; tools validation/execution is
 | Log files, `config.json` | `platform` | `platform/logging` owns the rotating JSONL log (25 MiB, one `.1` backup, shared level); `Reader` holds no handles; `JournalService`/bootstrap only read it; `config` writes only `logLevel` (atomic, key-preserving); no `ui`/context imports platform types |
 | App tool calls/results | `conversation` | On the streaming assistant message (arguments, result, status, error flag, duration, truncation); transient provider messages are turn-scoped; a completed `create_conversation` card commits in the ADR-0023 move transaction |
 | App tool definitions and registry | `tools` | In-memory, stateless built-in `create_conversation` plus custom overlay; bootstrap `newToolExecutor` constructs it once per conversation service ([ADR-0025](../decisions/0025-standalone-tools.md)); no persistence or conversation ownership |
-| `ChannelBinding` (planned) | `integrations` (planned) | Planned binding of an external channel to a `ConversationID`; `channel_bindings` table exists in migration 1; domain/repository not implemented ([persistence.md](persistence.md)) |
+| Channel bindings (future) | none yet | `channel_bindings` table exists in migration 1; no binding domain/port/repository and no runtime uses it; `internal/integrations` holds only the root channel contract ([persistence.md](persistence.md)) |
 
 ## Verification and pending gates
 
@@ -357,7 +374,9 @@ metering, cancellation and ADR-0023 exchange move; tools validation/execution is
   arbitration scenario, budget and fallback by `internal/lily/arbiter/*_test.go`; bootstrap
   bridges by `internal/bootstrap/lily_test.go`. Standalone tools registry, validation, execution
   and built-in callback binding are covered by `internal/tools/*_test.go`, `internal/bootstrap/tools_test.go`
-  and conversation tool-loop tests. No pending gates.
+  and conversation tool-loop tests. `internal/integrations` is a root channel contract only
+  (no runtime, bindings, adapters, consumers, registry, permission wiring or voice) and has no
+  behavior to verify yet. No pending gates.
 
 ## References
 
@@ -382,3 +401,5 @@ metering, cancellation and ADR-0023 exchange move; tools validation/execution is
   [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),
   [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md),
   [ADR-0025 standalone tools package and executor port](../decisions/0025-standalone-tools.md)
+  (integration contract: [integrations/discord.md](../integrations/discord.md),
+  [integrations/opencode.md](../integrations/opencode.md))

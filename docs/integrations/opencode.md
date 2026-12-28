@@ -2,20 +2,28 @@
 
 Status: Planned (not implemented; design research for a future app tool/subagent)
 Scope: planned OpenCode tool direction, verified OpenCode 2.x HttpApi observations, risks and
-required revalidation. No `internal/integrations` or `adapters/integrations` code, packages or
-dependencies exist yet.
+required revalidation. `internal/integrations` contains only the root channel contract
+(`ChannelKind`, `ChannelRef{Kind, ExternalRef}`, `ChannelResponder.SendText` outbound text); no
+OpenCode runtime, adapter, consumer, registry, permission wiring, turn driver or
+`adapters/integrations` package exists, and OpenCode is a model-invoked `tools.Tool` role, not a
+channel.
 
 ## Planned direction
 
-OpenCode is a future **app tool/subagent** Lily's main model can invoke for tasks; it keeps its
-own session and shows its own dialogue in a **separate window** (like claudian for Obsidian). Lily
-does not build an agent harness or drive OpenCode as an external turn: the former
+OpenCode is a future **app tool/subagent** Lily's main model can invoke for tasks, implemented as
+a `tools.Tool[Event]` (standalone tools package, bridged by bootstrap through
+`conversation/ports.ToolExecutor`) rather than a channel or external turn driver. It keeps its
+own session and shows its own dialogue in a **separate window** (like claudian for Obsidian).
+Lily does not build an agent harness or drive OpenCode as an external turn: the former
 `BeginExternalTurn`/`ExternalTurn` API was removed from `conversation/app`; no external-turn flow
 exists. OpenCode is not a Lily LLM engine (own sessions, models, tools, permissions), so it is not
 a `ChatModel` ([engines.md](../architecture/engines.md),
-[providers.md](../architecture/providers.md)). Owner decision:
+[providers.md](../architecture/providers.md)). It does not import `internal/integrations`; the
+channel contract there is only `ChannelKind`, `ChannelRef{Kind, ExternalRef}` and
+`ChannelResponder.SendText` outbound text. Owner decision:
 [product-decisions.md](../product-decisions.md) item 14; extension point:
-[ADR-0006 app tools](../decisions/0006-app-tools.md).
+[ADR-0006 app tools](../decisions/0006-app-tools.md),
+[ADR-0025 standalone tools package](../decisions/0025-standalone-tools.md).
 
 ## Verified OpenCode 2.x HttpApi observations
 
@@ -115,15 +123,18 @@ paths/fields only.
 ## Mapping into Lily (planned)
 
 Not mapped to Lily dialogues through an external-turn API: OpenCode owns its session and window.
-A persistent link, if needed, is planned as `ChannelBinding`/`ChannelBindingRepository` (the
-`channel_bindings` table exists; domain/repository do not). The future tool is an app tool of
-`conversation/app` (extension point of
-[ADR-0006 app tools](../decisions/0006-app-tools.md)), not a new `ChatModel`.
+It is planned as a model-invoked `tools.Tool[Event]` (extension point of
+[ADR-0006 app tools](../decisions/0006-app-tools.md) and
+[ADR-0025 standalone tools](../decisions/0025-standalone-tools.md)), not a `ChatModel` and not a
+channel or turn driver. No persistent dialogue link or binding contract is designed yet:
+`internal/integrations` is a root channel contract only (`ChannelKind`, `ChannelRef{Kind,
+ExternalRef}`, `ChannelResponder.SendText` outbound text); tool integration uses `tools.Tool`
+separately without importing it; the two roles are not mutually exclusive.
 
 | Lily / tool concern | OpenCode | Note |
 |---|---|---|
-| Tool invocation | Future app tool/subagent | Main model invokes OpenCode for a task; OpenCode uses its own window; result returns to the model (planned) |
-| Dialogue link (if needed) | `sessionID` | Planned `ChannelBinding{Channel: "opencode", ExternalRef: sessionID, ConversationID}` in SQLite — no repository yet |
+| Tool invocation | Future `tools.Tool[Event]` | Main model invokes OpenCode for a task; OpenCode uses its own window; result returns to the model (planned) |
+| Dialogue link (if needed) | `sessionID` | Future design only; no binding domain/port/repository exists |
 | User prompt | `POST /api/session/{id}/prompt` with `prompt.text` | Client-generated `id` (`msg_...`) for idempotency (as claudian) |
 | Reply delta | `session.text.delta` | Deduplicate by `(assistantMessageID, ordinal)`; ignore other sessions |
 | Reply completion | `session.text.ended` + `session.execution.succeeded`, or `session.idle` with `outcome: succeeded` | Read final text via `GET /api/session/{id}/message/{messageID}` on mismatch/reconnect |
@@ -131,19 +142,25 @@ A persistent link, if needed, is planned as `ChannelBinding`/`ChannelBindingRepo
 | Cancellation | `POST /api/session/{sessionID}/interrupt` | Wait for `session.execution.interrupted` |
 | Tools, reasoning, permissions | `session.tool.*`, `session.reasoning.*`, `permission.asked` | Not part of the main reply; reasoning ignored; permissions not auto-confirmed |
 
-Future flow: the model calls the OpenCode app tool/subagent from a Lily turn → the tool routes
+Future flow: the model calls the OpenCode `tools.Tool` from a Lily turn → the tool routes
 prompt/events to OpenCode and/or opens its separate window → result returns as a tool result. No
 `BeginExternalTurn`/`ExternalTurn` exists.
 
 ## Adapter boundaries (planned, not created)
 
-- `adapters/integrations/opencode`: HTTP client (base URL, auth header, timeouts), OpenAPI-derived
-  DTOs/JSON tags, SSE parser (`id`, `event`, `data`; multi-line `data`), reconnect with backoff and
-  `server.connected` as resync signal, conversion to own types; no OpenAPI types in domain/app.
-- `integrations/app` / future tool: session selection/creation, prompt retry only on network error
-  before ACK (same-`id` retry safe), idempotency key, mapping to the app-tool result.
-- `Conversation`/`Voice` know nothing about OpenCode; the main model calls the future app tool via
-  the `conversation/app` registry ([conversation-contracts.md](../architecture/conversation-contracts.md)).
+- No OpenCode runtime, adapter, consumer, registry, permission wiring or `adapters/integrations`
+  package exists; `internal/integrations` is the root channel contract only and is not imported by
+  a tool role.
+- A future OpenCode tool adapter would implement `tools.Tool[Event]` (with HTTP client, base URL,
+  auth header, timeouts, OpenAPI-derived DTOs/JSON tags, SSE parser with multi-line `data`,
+  reconnect with backoff and `server.connected` resync, conversion to own types; no OpenAPI types
+  in domain/app). It would be constructed once in bootstrap via `newToolExecutor`; session
+  selection/creation, prompt retry only on network error before ACK (same-`id` retry safe),
+  idempotency key and mapping to the tool result stay in that tool/adapter, not in `conversation`.
+- `Conversation`/`Voice` know nothing about OpenCode; the main model calls the future
+  `tools.Tool` through conversation's injected `ToolExecutor` port
+  ([conversation-contracts.md](../architecture/conversation-contracts.md),
+  [ADR-0025](../decisions/0025-standalone-tools.md)).
 
 ## Risks and revalidation before implementation
 
@@ -160,8 +177,10 @@ prompt/events to OpenCode and/or opens its separate window → result returns as
 5. **Permissions and tools:** OpenCode may request `permission.asked` and execute commands/modify
    files. Planned: never auto-confirm (create sessions with a restricted `permissions` ruleset, or
    ignore requests until the owner decides); surface permission policy and answers through the
-   interaction port; never send permission events as text to the user. Reply format is in the
-   claudian findings above.
+   interaction port; never send permission events as text to the user. Lily permission contracts
+   (`internal/permissions`) are types/interfaces only, with no permission checks, approval UI or
+   wiring; OpenCode does not import `internal/integrations`. Reply format is in the claudian
+   findings above.
 6. **Server ownership:** who launches OpenCode and in which `location` — open question; planned:
    external server.
 7. **Idempotency:** client `id` (`msg_...`) in `prompt`; same-`id` retry safe (confirmed by
@@ -173,17 +192,19 @@ prompt/events to OpenCode and/or opens its separate window → result returns as
 ## Verification and pending gates
 
 Nothing is implemented in the MVP; product decision item 14 fixes the future model (app
-tool/subagent with its own window); implementation starts after a separate task. Before coding:
-test bench (Docker or local OpenCode), golden SSE/REST fixtures, adapter contract tests
-(`httptest` + recorded fixtures; [testing.md](../standards/testing.md)). Pending gate:
-external-server auth scheme and event payloads must be verified on a live server before
-implementation.
+tool/subagent with its own window); implementation starts after a separate task. Only the root
+channel contract exists in `internal/integrations`; no OpenCode tool, runtime, adapter, consumer,
+registry, permission wiring or turn driver exists. Before coding: test bench (Docker or local
+OpenCode), golden SSE/REST fixtures, adapter contract tests (`httptest` + recorded fixtures;
+[testing.md](../standards/testing.md)). Pending gate: external-server auth scheme and event
+payloads must be verified on a live server before implementation.
 
 ## References
 
 - [product-decisions.md](../product-decisions.md) item 14,
   [ADR-0006 app tools](../decisions/0006-app-tools.md),
+  [ADR-0025 standalone tools package](../decisions/0025-standalone-tools.md),
   [engines.md](../architecture/engines.md), [providers.md](../architecture/providers.md)
-- [ports.md](../architecture/ports.md),
+- [contexts.md](../architecture/contexts.md), [ports.md](../architecture/ports.md),
   [conversation-contracts.md](../architecture/conversation-contracts.md),
-  [persistence.md](../architecture/persistence.md), [testing.md](../standards/testing.md)
+  [testing.md](../standards/testing.md)

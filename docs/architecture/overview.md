@@ -12,8 +12,10 @@ on Wails v3. The architectural shape is a modular monolith with DDD boundaries i
 ([ADR-0002 modular monolith](../decisions/0002-modular-monolith-ddd.md)); drivers and outbound
 adapters live outside the bounded contexts.
 
-External integrations (OpenCode, Discord) are planned, not implemented. A headless/server mode (a
-Wails server build) is out of scope — dropped by the owner on 2026-12-24. The build and CI contract
+External integrations (OpenCode, Discord) are planned, not implemented; `internal/integrations`
+exists only as the root channel contract (`ChannelKind`, `ChannelRef{Kind, ExternalRef}`,
+`ChannelResponder.SendText` outbound text). A headless/server mode (a Wails server build) is out
+of scope — dropped by the owner on 2026-12-24. The build and CI contract
 is CGO-only ([ADR-0005 cgo audio build](../decisions/0005-cgo-audio-build.md)); `!cgo` stubs remain
 for cross-platform unit tests only.
 
@@ -163,19 +165,24 @@ when `.env` or the environment sets `LILY_LOG_LEVEL`. Contracts — [journal.md]
 UX — [design/journal.md](../design/journal.md);
 [ADR-0017 journal window and JSONL log](../decisions/0017-journal-window-and-jsonl-log.md).
 
-### External integrations (planned; not implemented)
+### External integrations (contract only; not implemented)
 
-No integration code, packages (`internal/integrations`, `adapters/integrations`) or integration
-dependencies exist yet; `go.mod` has none of `disgo`, `golibdave`, `opus-go`, `testcontainers-go`.
+`internal/integrations` contains only the root channel contract: `ChannelKind`,
+`ChannelRef{Kind, ExternalRef}` and `ChannelResponder.SendText` outbound text. No integration
+runtime, channel bindings, adapters, consumers, registry, permission wiring or voice exists;
+`go.mod` has none of `disgo`, `golibdave`, `opus-go`, `testcontainers-go`. Tool integration uses
+`tools.Tool` separately (roles are not mutually exclusive).
 
-- **OpenCode** — planned app tool/subagent invoked by Lily's main model; OpenCode keeps its own
-  session and shows its own dialogue in a separate window, and Lily does not build its own agent
-  harness. The former external-turn driver API (`BeginExternalTurn`/`ExternalTurn`) was removed.
-  See [integrations/opencode.md](../integrations/opencode.md).
-- **Discord** — planned text + voice integration (without voice it makes no sense), designed
-  around `disgo` + `godave/golibdave` (DAVE E2EE) + `opus-go`. The bot was designed for a
-  server/headless mode, which the owner dropped from scope on 2026-12-24; the integration remains
-  planned, not implemented. See [integrations/discord.md](../integrations/discord.md).
+- **OpenCode** — planned model-invoked `tools.Tool` subagent invoked by Lily's main model; not a
+  channel or external-turn driver. OpenCode keeps its own session and shows its own dialogue in a
+  separate window, and Lily does not build its own agent harness. The former external-turn driver
+  API (`BeginExternalTurn`/`ExternalTurn`) was removed. See
+  [integrations/opencode.md](../integrations/opencode.md).
+- **Discord** — planned future channel (turns via Lily `SendMessages`, outbound text via
+  `ChannelResponder.SendText`), designed around `disgo` + `godave/golibdave` (DAVE E2EE) +
+  `opus-go`; voice is planned design only and no voice integration exists. The bot was designed
+  for a server/headless mode, which the owner dropped from scope on 2026-12-24; the integration
+  remains planned, not implemented. See [integrations/discord.md](../integrations/discord.md).
 
 ## Desktop-only runtime scope
 
@@ -199,7 +206,7 @@ shutdown order, and logging sinks are owned by [runtime.md](runtime.md); code pl
 - Flows above are contract-tested at the port boundaries ([testing.md](../standards/testing.md));
   the real-provider suite is manual only
   ([ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md)).
-- Planned integrations: no implementation, no pending gate.
+- Integration contract only: no runtime implementation, no pending gate.
 
 ## References
 

@@ -92,8 +92,9 @@ existence only).
 
 ## Public conversation API
 
-Consumers (the voice dialogue adapter, UI, future integrations) call `conversation/app`; domain
-and repositories are not exposed outward.
+Consumers (the voice dialogue adapter, UI) call `conversation/app`; future channel integrations
+would use Lily's shared `SendMessages` entry, not conversation directly. Domain and repositories
+are not exposed outward.
 
 `ReplyEventKind` (wire string): `ReplyStarted` (`started`), `ReplyDelta` (`delta`),
 `ReplyReasoning` (`reasoning`), `ReplyToolCall` (`tool_call`), `ReplyDone` (`done`), `ReplyFailed`

@@ -1,18 +1,21 @@
 # Discord integration
 
-Status: Planned (not implemented; design agreed)
+Status: Planned (not implemented; root channel contract exists only)
 Scope: planned Discord text and voice integration — flows, domain mapping, intents and
-permissions, platform limitations, testing and security constraints. No `internal/integrations`,
-`adapters/integrations` or `IntegrationService` code exists; the libraries below are not in
-`go.mod`.
+permissions, platform limitations, testing and security constraints. Current state:
+`internal/integrations` contains only the root channel contract (`ChannelKind`,
+`ChannelRef{Kind, ExternalRef}`, `ChannelResponder.SendText` outbound text); no integration
+runtime, bindings, adapters, consumers, registry, permission wiring or voice exists, and the
+libraries below are not in `go.mod`.
 
 ## Planned scope and current status
 
 Text and voice are both planned: without voice the integration makes no sense (owner decision,
-[product-decisions.md](../product-decisions.md) item 5). Text messages map to a Lily dialogue and
-send back the reply (LLM, and a future OpenCode tool where applicable); in a voice channel the bot
-hears speech (VAD → STT → dialogue → TTS) and replies by voice. The integration is planned, not
-implemented; its assumed host was dropped (see Where the bot runs).
+[product-decisions.md](../product-decisions.md) item 5). Text messages would map to a Lily
+dialogue through Lily's shared `SendMessages` entry and send the reply back as outbound text; in a
+voice channel the bot would hear speech (VAD → STT → dialogue → TTS) and reply by voice. Only the
+root channel contract exists now; Discord runtime, bindings, adapters, consumers, permission
+wiring and voice are not implemented, and the assumed host was dropped (see Where the bot runs).
 
 Discord voice is mandatory: since March 1, 2026 E2EE (DAVE) is mandatory for all voice/video calls
 and unencrypted fallback was removed (announcement May 18, 2026:
@@ -62,22 +65,26 @@ the bot ignores its own messages/audio and other bots.
 
 1. Gateway `MessageCreate` handler; ignore bot messages (including itself), empty text, channels
    outside `allowed_channels`.
-2. Binding key `externalRef = channelID` (channel, thread or DM). `integrations/app` looks up
-   `ChannelBinding{ChannelDiscord, externalRef}`; if absent, creates a dialogue via
-   `conversation/app.CreateConversation` and saves the binding in SQLite
-   ([persistence.md](../architecture/persistence.md)); one channel ↔ one dialogue (channel
-   history = dialogue history).
-3. Text → `conversation/app.SendMessage` (or the OpenCode bridge if the binding is configured so);
-   read `ReplyStream` until the terminal event.
-4. First cut `reply_mode=final`: accumulate full text, send after `ReplyDone`; split long replies
-   into parts ≤ 2000 characters (Discord limit), preferably at newline/space; never send empty
-   messages. `ReplyFailed` → short error message without internal details/secrets.
+2. Planned channel destination is `ChannelRef{Kind: <Discord channel kind>, ExternalRef:
+   channelID}` (channel, thread or DM). No `ChannelBinding` domain/port/repository or runtime
+   exists yet; one channel ↔ one dialogue is the planned mapping, using the `channel_bindings`
+   table from migration 1 when a binding contract is designed ([persistence.md](../architecture/persistence.md)).
+3. Text → Lily `SendMessages` common entry (not `conversation/app` directly, and not an OpenCode
+   bridge or turn driver); read the reply until its terminal event. OpenCode is planned as a
+   model-invoked `tools.Tool`, not a channel or turn driver.
+4. First cut `reply_mode=final`: accumulate full text, send after the reply completes through
+   `ChannelResponder.SendText(ctx, ChannelRef{Kind: <Discord>, ExternalRef: channelID}, text)`
+   (outbound text contract only; no adapter/consumer exists yet). Split long replies into parts
+   ≤ 2000 characters (Discord limit), preferably at newline/space; never send empty messages.
+   Failed reply → short error message without internal details/secrets.
 5. `edit_stream` (future): periodically edit one message with the delta under the Discord rate
    limit; not in the first cut (complexity, 429s).
 
 ## Voice flow
 
-Voice is a full-fledged scenario, not "later". The pipeline mirrors the local one
+Voice is a full-fledged planned scenario, not "later", but no voice integration, contract,
+runtime or voice output on `ChannelResponder` exists yet; `ChannelResponder.SendText` is outbound
+text only. The pipeline mirrors the local one
 ([audio-pipeline.md](../architecture/audio-pipeline.md)) over a Discord voice channel with 48 kHz
 stereo at the Discord boundary. `voice/app.Service` owns one voice session; the bot creates one
 Service instance per voice channel rather than sharing sessions.
@@ -119,19 +126,20 @@ mechanism, [audio-pipeline.md](../architecture/audio-pipeline.md)).
 
 ## Mapping to the domain
 
-| Discord | Lily | Note |
+| Discord | Lily / contract | Note |
 |---|---|---|
-| Text channel/thread/DM (`channelID`) | `ChannelBinding{ChannelDiscord, ExternalRef: channelID}` | Unique `(channel, externalRef)` via repository |
-| Voice channel (`voiceChannelID`) | `ChannelBinding{ChannelDiscord, ExternalRef: voiceChannelID}` | Separate binding; history = dialogue |
-| `MessageCreate.Content` | User message in `Conversation` | via `conversation/app` |
-| Recognized user speech | User message in `Conversation` | via `conversation/app` after STT |
-| Lily reply (text) | `ChannelMessageSend` | split 2000 chars; first cut sends one final message |
-| Lily reply (voice) | Opus frames via provider | TTS → 48 kHz stereo → Opus 20 ms → DAVE |
+| Text channel/thread/DM (`channelID`) | `ChannelRef{Kind, ExternalRef: channelID}` | Root channel contract destination key; no binding model/repository exists |
+| Voice channel (`voiceChannelID`) | Future voice design | No voice integration/contract exists yet; `ChannelResponder` is text-only |
+| `MessageCreate.Content` | User message in `Conversation` | Planned via Lily `SendMessages` |
+| Recognized user speech | User message in `Conversation` | Planned via Lily `SendMessages` after STT |
+| Lily reply (text) | `ChannelResponder.SendText` | Outbound text contract; split 2000 chars; no adapter/consumer exists |
+| Lily reply (voice) | Opus frames via provider | Future design only; no voice runtime |
 | Generation/STT/TTS error | Short error in text/log | details in log, not Discord |
 
-Discord data (author, guildID, messageID, SSRC) never enters the domain; at most incoming event
-metadata in `integrations/app`. Contracts: [contexts.md](../architecture/contexts.md),
-[ports.md](../architecture/ports.md), [voice-contracts.md](../architecture/voice-contracts.md).
+Discord data (author, guildID, messageID, SSRC) never enters the domain; no Discord runtime or
+consumer exists yet. Contracts: [contexts.md](../architecture/contexts.md),
+[ports.md](../architecture/ports.md), [domain-model.md](../architecture/domain-model.md),
+[voice-contracts.md](../architecture/voice-contracts.md).
 
 ## Intents and permissions
 
@@ -143,19 +151,24 @@ metadata in `integrations/app`. Contracts: [contexts.md](../architecture/context
 - **Minimal permissions**: View Channels, Send Messages, Read Message History, Connect, Speak
   (same in threads); no Administrator.
 - Text/voice channel allowlists only; other channels/guilds are ignored (fail-closed). No joining
-  foreign voice channels or channel changes without restart/configuration.
+  foreign voice channels or channel changes without restart/configuration. Lily permission checks
+  are not implemented (`internal/permissions` is contracts only; Discord permissions are platform
+  configuration).
 
-## Adapter boundaries
+## Adapter boundaries (not created)
 
-- `adapters/integrations/discord`: wrapper over disgo (client, intents, voice state, handlers,
-  allowlist filters, text sending/splitting) and voice bridge (`opus-go`, `golibdave`, resampling
-  via `internal/audio`, VAD/STT/TTS via ports); maps events to own DTOs; Functional Options
-  (`WithClient`/`WithVoiceTransport`/`WithLogger`/...) for tests. Only this package imports
-  disgo/golibdave/opus-go; `conversation`/`voice` know nothing of Discord.
-- `integrations/app`: `ChannelService` — bindings, allowlist policy, `conversation/app` calls,
-  routing outgoing messages to `ChannelResponder`/the adapter.
-- Voice reuses `voice/ports` (`Transcriber`, `Synthesizer`, `VoiceActivityDetector`) and
-  `internal/audio`; no separate Discord STT/TTS.
+- No `adapters/integrations/discord`, `integrations/app`, `integrations/ports` or
+  `ChannelBindingRepository` exists; `internal/integrations` contains only the root channel
+  contract (`ChannelKind`, `ChannelRef{Kind, ExternalRef}`, `ChannelResponder.SendText` outbound
+  text). There is no integration runtime, consumer, registry, permission wiring or voice.
+- A future Discord adapter would wrap disgo (client, intents, voice state, handlers, allowlist
+  filters, text sending/splitting), map events to its own DTOs, implement
+  `ChannelResponder.SendText` for outbound text, and send inbound turns through Lily
+  `SendMessages`. Only that future adapter would import disgo/golibdave/opus-go;
+  `conversation`/`voice` know nothing of Discord.
+- Voice is future design only; if implemented it would reuse `voice/ports` (`Transcriber`,
+  `Synthesizer`, `VoiceActivityDetector`) and `internal/audio`; no separate Discord STT/TTS or
+  voice responder exists.
 
 ## Platform limitations (Windows-first)
 
@@ -172,7 +185,8 @@ metadata in `integrations/app`. Contracts: [contexts.md](../architecture/context
 
 ## Testing (planned)
 
-- No Discord code or tests exist yet; CI uses no real Discord or voice UDP. Voice pipeline on a
+- No Discord runtime, adapter, binding or voice code and no tests exist yet; only the root
+  channel contract in `internal/integrations` exists. CI uses no real Discord or voice UDP. Voice pipeline on a
   fake transport (fake Opus frame receiver/provider, fake voice connection) and fake DAVE layer:
   routing by `userID`, ignoring the bot, `opus-go` roundtrip on fixtures, resampling 48↔16 kHz,
   VAD segmentation with a fake VAD, bounded queue and silence frames, cancellation/stop.
@@ -198,6 +212,8 @@ metadata in `integrations/app`. Contracts: [contexts.md](../architecture/context
 ## References
 
 - [product-decisions.md](../product-decisions.md) item 5,
+  [contexts.md](../architecture/contexts.md), [ports.md](../architecture/ports.md),
+  [domain-model.md](../architecture/domain-model.md),
   [persistence.md](../architecture/persistence.md),
   [audio-pipeline.md](../architecture/audio-pipeline.md),
   [libraries.md](../standards/libraries.md), [testing.md](../standards/testing.md)

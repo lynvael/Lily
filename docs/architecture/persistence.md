@@ -9,8 +9,9 @@ and startup — [runtime.md](runtime.md); tests — [testing.md](../standards/te
 
 ## Storage boundaries
 
-History and channel bindings live in SQLite from the start (in-memory history MVP cancelled;
-[product-decisions.md](../product-decisions.md)). Stack: `sqlx` v1.4.0, `modernc.org/sqlite` v1.64.0
+History lives in SQLite from the start (in-memory history MVP cancelled;
+[product-decisions.md](../product-decisions.md)); the `channel_bindings` table exists from migration
+1 but no binding contract/runtime uses it yet. Stack: `sqlx` v1.4.0, `modernc.org/sqlite` v1.64.0
 (pure Go), goose v3.30.2, embedded SQL, no ORM; one `lily.db` per data directory;
 `adapters/persistence/sqlite/migrations/*.sql` is the schema source of truth; Windows first.
 
@@ -18,7 +19,7 @@ History and channel bindings live in SQLite from the start (in-memory history MV
 |---|---|---|
 | `Conversation`, `Message`, `ReplyStats` | `conversation` / `ConversationRepository` | SQLite `conversations`, `messages`, `message_stats` (1:1) |
 | Usage ledger (`Record`, costs, reports) | `usage` / `UsageRepository` | SQLite `usage_records` (append-only except move-time `conversation_id` re-attribution; `detail_json`; `message_id` all kinds) |
-| `ChannelBinding` (planned) | `integrations` / planned `ChannelBindingRepository` | `channel_bindings` (migration 1); no Go code |
+| Channel bindings (future) | none yet | `channel_bindings` (migration 1); no binding domain/port/repository; `internal/integrations` is a root channel contract only |
 | Settings, model profile, prompts, preferences | `settings` / `SettingsStore` | JSON `settings.json` (`adapters/settings/file`) |
 | Engine profiles (`ProfileCatalog`) | `settings` / `ProfileStore` | JSON `profiles.json` v1 ([ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md)) |
 | Scalar config (`dbPath`, `logLevel`) | `platform/config` | `config.json`; legacy keys ignored |
@@ -28,19 +29,19 @@ History and channel bindings live in SQLite from the start (in-memory history MV
 
 - `adapters/persistence/sqlite`: one adapter, one DB/pool/PRAGMA set/migrations for
   `ConversationRepository`, `EventSpool`, `UsageRepository`. Imports
-  only consumer ports/domains and libraries; contexts never import it; allowed: `ChannelBinding →
-  ConversationID`, usage→`engines` pricing VOs ([contexts.md](contexts.md)).
+  only consumer ports/domains and libraries; contexts never import it; allowed: usage→`engines`
+  pricing VOs ([contexts.md](contexts.md)); no integration binding adapter exists.
 - Wiring ([runtime.md](runtime.md#startup-and-shutdown)): `sqlite.Open` → `db.Migrate` →
   repositories for `conversation/app`/`usage/app`; spool `Clear` at start (2 s timeout, failure
   warning) before the voice service; close order voice `Stop` (final drain) →
   `conversation/app.Shutdown` → `db.Close`; path from bootstrap/platform, not the adapter.
 - In-memory ports are test doubles only; adapter conformance is a compile-time assertion;
   methods/sentinels in [ports.md](ports.md). Repositories use domain getters and event-free restore
-  constructors (`RestoreConversation`, `RestoreMessage`, planned `RestoreChannelBinding`) validating
-  persisted state; `PullEvents` is empty; never `NewConversation`/mutators (would emit events and
-  replay absent transitions). Representative code: `adapters/persistence/sqlite` (repositories,
-  `message_stats.go`, `message_artifacts.go`, `exchange_move.go`, `event_spool.go`; `ErrCorruptData`
-  in `conversation_repository.go`); `binding_repository.go` planned.
+  constructors (`RestoreConversation`, `RestoreMessage`) validating persisted state; `PullEvents`
+  is empty; never `NewConversation`/mutators (would emit events and replay absent transitions).
+  Representative code: `adapters/persistence/sqlite` (repositories, `message_stats.go`,
+  `message_artifacts.go`, `exchange_move.go`, `event_spool.go`; `ErrCorruptData` in
+  `conversation_repository.go`). No `binding_repository.go` exists.
 
 ### File storage outside SQLite
 
@@ -90,10 +91,9 @@ All application tables are `STRICT` (no string in an INTEGER column; needs SQLit
 - `CHECK` on enum text (`role`/`status`/`channel`, usage kind/outcome) catches mapping errors on
   write; new enum values need a table-recreating migration (SQLite cannot alter `CHECK`);
   `title`/`external_ref` are validated by the domain on restore.
-- Cascades: `messages` cascade with their conversation; `channel_bindings` cascade is forced because
-  `conversation` does not know `integrations` (import rule), so app-level unbind on delete is
-  impossible; normal unbinding is `integrations/app` `Delete` (`ChannelUnbound`);
-  `idx_channel_bindings_conversation_id` serves the cascade.
+- Cascades: `messages` cascade with their conversation; `channel_bindings` has a conversation
+  cascade and `idx_channel_bindings_conversation_id` in the table definition, but no binding
+  domain/port/repository or runtime uses the table yet.
 - No `version` column: one in-process writer (pool 1), `conversation/app` serializes changes; no
   inter-process contention; optimistic locking (version + CAS in `Save`) is future and changes
   domain/port.
@@ -180,15 +180,12 @@ All application tables are `STRICT` (no string in an INTEGER column; needs SQLit
   (last-write-wins, serialized by `conversation/app`). One `Save` = one atomic commit: aggregate
   saved whole or unchanged.
 
-### `ChannelBindingRepository` (planned, not implemented)
+### Channel bindings table (unused)
 
-Table exists since migration 1; no Go port/repository. `GetByRef` selects `(channel, external_ref)`
-(unique index), restores via `domain.RestoreChannelBinding` without events (`ChannelBound` never
-surfaces on reads). `Save` checks and inserts in one `BEGIN IMMEDIATE` tx: free → insert; same
-`BindingID` (repeated immutable save) → no-op `nil`; another → `ErrBindingExists`; unique index is
-the final guarantee (SQLite error text not parsed); no `UPDATE` (re-binding = new binding).
-`Delete` by id (`RowsAffected()==0` → `ErrBindingNotFound`); `ListByChannel` orders `created_at,
-id`; conversation delete cascades.
+The `channel_bindings` table exists since migration 1, but there is no binding domain type, port,
+repository or runtime; `internal/integrations` holds only the root channel contract
+(`ChannelKind`, `ChannelRef{Kind, ExternalRef}`, `ChannelResponder.SendText` outbound text) and
+imports no contexts. Any future binding semantics are not designed here.
 
 ## Migrations
 
@@ -215,7 +212,6 @@ id`; conversation delete cascades.
 |---|---|---|
 | no row (`Get`/`Delete` of a conversation) | `ports.ErrNotFound` | `errors.Is` |
 | exchange move conflict (ownership mismatch, occupied destination) | `ports.ErrExchangeConflict` | `errors.Is` |
-| no row for a binding / pair taken (planned) | `integrations/ports.ErrBindingNotFound` / `ErrBindingExists` | `errors.Is` |
 | corrupted/invalid row on read (messages, stats, ledger, spool) | `sqlite.ErrCorruptData` (in `conversation_repository.go`; nested domain error via `%w`) | `errors.Is` |
 | context cancellation/deadline | `ctx.Err()` (wrapped, never substituted with `ErrNotFound`) | `errors.Is(err, context.Canceled)` |
 | other (disk, lock, SQL bug, CHECK) | raw error with `op`/`id` via `%w` | — |

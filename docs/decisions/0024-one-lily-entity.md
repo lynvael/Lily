@@ -77,13 +77,18 @@ personalities, identity forked by prompt or model edits, and cross-context cycle
   `DefaultRetortPrompt` and outcome rules live in `lily/domain` (defaults exposed to the UI by
   bootstrap). The old `adapters/arbiter/decision` adapter is removed. Voice records decision
   usage from the Lily result (profile, outcome, duration, tokens, detail).
-- Tools and integrations are distinct. Tools split implemented: `internal/tools` is a standalone
-  package (definitions, registry with built-in `create_conversation` and custom overlay,
-  validation, execution) consumed by conversation through `conversation/ports.ToolExecutor` and
-  bridged by bootstrap once per service; the create-conversation callback is bound only to the
-  built-in tool per execution ([ADR-0025](0025-standalone-tools.md)). Integrations remain future:
-  an integration may expose a tool (planned OpenCode) or a channel (planned Discord); permission
-  checks are not implemented.
+- Tools and integrations are distinct roles, not mutually exclusive classifications. Tools split
+  implemented: `internal/tools` is a standalone package (definitions, registry with built-in
+  `create_conversation` and custom overlay, validation, execution) consumed by conversation
+  through `conversation/ports.ToolExecutor` and bridged by bootstrap once per service; the
+  create-conversation callback is bound only to the built-in tool per execution
+  ([ADR-0025](0025-standalone-tools.md)). Integrations are contract only: `internal/integrations`
+  declares the root channel contract `ChannelKind`, `ChannelRef{Kind, ExternalRef}` and
+  `ChannelResponder.SendText` outbound text. No integration runtime, bindings, adapters,
+  consumers, registry, permission wiring or voice exists; tool integration uses `tools.Tool`
+  separately without importing `internal/integrations`. Discord is a planned future channel
+  (future turns send through Lily `SendMessages`; outbound text via `ChannelResponder`); OpenCode
+  is a planned model-invoked `tools.Tool`, not a channel or turn driver.
 - Permissions are contracts only: `internal/permissions` declares `Scope`, `Action`, `Decision`,
   `Request` and `Authorizer`. No stub implementation, enforcement checks, bootstrap wiring, UI or
   storage exists.
@@ -95,10 +100,11 @@ personalities, identity forked by prompt or model edits, and cross-context cycle
   `ChatBackend` (`internal/bootstrap/chat_backend.go`), so no dependency cycles arise.
 - Present state: `internal/lily/{domain,app,ports,arbiter}` holds the entity, prompt and
   interruption policies, outbound ports, facade and arbitration scenario; `internal/tools` holds
-  the standalone tools package; `chatBackend` and `dialogueAdapter` send through Lily; `voice/app`
-  requires `voice/ports.Interruption`, executes the returned decision and records usage; history
-  and turn state remain in `conversation` and `voice`. Integrations, permission
-  enforcement/wiring/UI/storage, memory and emotions do not exist yet.
+  the standalone tools package; `internal/integrations` holds only the root channel contract;
+  `chatBackend` and `dialogueAdapter` send through Lily; `voice/app` requires
+  `voice/ports.Interruption`, executes the returned decision and records usage; history and turn
+  state remain in `conversation` and `voice`. Integration runtime/bindings/adapters/consumers/
+  registry/voice, permission enforcement/wiring/UI/storage, memory and emotions do not exist yet.
 
 ## Alternatives considered
 

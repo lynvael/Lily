@@ -178,6 +178,36 @@ linters:
               desc: "permissions is a pure interface package; it must not import adapters (ADR-0024)"
             - pkg: github.com/lynvael/Lily/internal/tools
               desc: "permissions is a pure interface package; it must not import tools"
+        integrations-purity:
+          files:
+            - "**/internal/integrations/**"
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/conversation
+              desc: "integrations is a pure contract package; it must not import contexts"
+            - pkg: github.com/lynvael/Lily/internal/voice
+              desc: "integrations is a pure contract package; it must not import contexts"
+            - pkg: github.com/lynvael/Lily/internal/settings
+              desc: "integrations is a pure contract package; it must not import contexts"
+            - pkg: github.com/lynvael/Lily/internal/usage
+              desc: "integrations is a pure contract package; it must not import contexts"
+            - pkg: github.com/lynvael/Lily/internal/lily
+              desc: "integrations is a pure contract package; it must not import contexts"
+            - pkg: github.com/lynvael/Lily/internal/tools
+              desc: "integrations is a pure contract package; tool integration uses tools.Tool separately"
+            - pkg: github.com/lynvael/Lily/internal/engines
+              desc: "integrations is a pure contract package; it must not import engines"
+            - pkg: github.com/lynvael/Lily/internal/audio
+              desc: "integrations is a pure contract package; it must not import audio"
+            - pkg: github.com/lynvael/Lily/internal/permissions
+              desc: "integrations is a pure contract package; it must not import permissions"
+            - pkg: github.com/lynvael/Lily/internal/platform
+              desc: "integrations is a pure contract package; it must not import platform"
+            - pkg: github.com/lynvael/Lily/internal/ui
+              desc: "integrations is a pure contract package; it must not import ui"
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "integrations is a pure contract package; it must not import bootstrap"
+            - pkg: github.com/lynvael/Lily/adapters
+              desc: "integrations is a pure contract package; it must not import adapters"
         voice-boundaries:
           files:
             - "**/internal/voice/**"

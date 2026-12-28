@@ -16,6 +16,7 @@ and there is no `server` build tag.
 | Entry and root package | `cmd/lily/main.go`, `assets.go` | `main` only signals → `bootstrap.Run`; root `lily` package holds `//go:embed all:frontend/dist` (`Assets`) and `assets/models/silero_vad.onnx` (`VADModel`); directives must be at the repository root (embed cannot see parent directories) |
 | Composition root | `internal/bootstrap` | Desktop wiring only: config/logging/secrets, SQLite open/migrate, registries, settings, usage adapter, conversation and Lily services/bridges, recovery, cgo/!cgo voice backend, Wails app/services/events, Journal host, unified shutdown |
 | Contexts | `internal/<context>/{domain,app,ports}` | `conversation`, `lily`, `settings`, `usage`, `voice`; domain owns invariants, app owns use cases, ports are consumer-declared/outbound contracts (`lily/ports` holds its outbound port types) |
+| Integration contract | `internal/integrations` | Root channel contract only: `ChannelKind`, `ChannelRef{Kind, ExternalRef}`, `ChannelResponder.SendText` outbound text; no runtime, bindings, adapters, consumers, registry, permission wiring or voice |
 | Permission contracts | `internal/permissions` | Types `Scope`, `Action`, `Decision`, `Request` and `Authorizer` interface only; no enforcement, wiring, UI or storage |
 | Standalone tools | `internal/tools` | App tool definitions, registry (built-in `create_conversation` + custom overlay), argument validation and execution; stdlib-only; no context imports ([ADR-0025](../decisions/0025-standalone-tools.md)) |
 | Shared internals | `internal/engines`, `internal/ui`, `internal/audio`, `internal/platform` | Registry, descriptors, params, pricing; thin Wails services/DTOs; pure-Go DSP; config, atomicfile, httpx, secrets, logging |
@@ -54,11 +55,13 @@ and there is no `server` build tag.
 - `third_party/speexdsp` is a committed Go package containing upstream SpeexDSP 1.2.1 C sources
   (`6 .c` + headers, BSD-3-Clause) and the cgo binding; `third_party/onnxruntime/` holds the
   gitignored provisioned DLL (details in [runtime.md](runtime.md#build-and-native-provisioning)).
-- Planned placement: `internal/integrations/{domain,app,ports}`,
-  `adapters/integrations/{opencode,discord}`, frontend `features/integrations`,
-  `IntegrationService`; `ChannelBindingRepository` in `adapters/persistence/sqlite`
-  (`binding_repository.go`). Not created; OpenCode is planned as an app tool/subagent, Discord as
-  a voice/text integration.
+- `internal/integrations/integrations.go` is the only integration code: a root channel contract
+  with `ChannelKind`, `ChannelRef{Kind, ExternalRef}` and `ChannelResponder.SendText` outbound
+  text. There is no integration runtime, binding domain/port/repository, `integrations/app` or
+  `integrations/ports`, adapter, consumer, registry, permission wiring or voice yet. Discord is a
+  planned channel (future turns via Lily `SendMessages`, outbound text via `ChannelResponder`);
+  OpenCode is a planned model-invoked `tools.Tool` (not a channel or turn driver); both roles are
+  possible and not mutually exclusive. Other future placement remains undecided/not created.
 
 ## Composition root
 
@@ -146,6 +149,9 @@ by [runtime.md](runtime.md#configuration-and-environment). Storage and JSON writ
 - `internal/permissions` is a pure contract package: add only permission types/interfaces there;
   no enforcement, bootstrap wiring, UI or storage exists yet ([domain-model.md](domain-model.md#permission-contract)).
   Tools do not import permissions and no permission checks exist.
+- `internal/integrations` is a pure root channel contract package: keep it stdlib-only; tool
+  integrations use `tools.Tool` separately (both roles possible); do not add runtime, bindings,
+  adapters, consumers, registry, permission wiring or voice without a separate contract.
 - A new tool implements `tools.Tool[Event]` in `internal/tools` or a custom `tools.Registry`
   passed to `newToolExecutor` in bootstrap; it does not import or live in `conversation/app`.
   Only the built-in `create_conversation` receives the per-execution create callback; custom
@@ -179,4 +185,5 @@ overwritten by `wails3 update build-assets` and needs its `./cmd/lily` entry che
   [ADR-0005 cgo audio build](../decisions/0005-cgo-audio-build.md),
   [ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md),
   [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md),
-  [ADR-0025 standalone tools package and executor port](../decisions/0025-standalone-tools.md)
+  [ADR-0025 standalone tools package and executor port](../decisions/0025-standalone-tools.md),
+  [discord.md](../integrations/discord.md), [opencode.md](../integrations/opencode.md)

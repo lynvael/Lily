@@ -29,7 +29,11 @@ models. Decision-model types live in `lily/ports`; `adapters/decision/decisions`
 provider protocol only. `conversation/app` receives its required
 `conversation/ports.ToolExecutor[ReplyEvent]` constructor dependency; bootstrap
 `toolExecutorAdapter` implements it over a standalone `internal/tools` registry constructed once
-per service (`newToolExecutor`), so conversation imports no tools package.
+per service (`newToolExecutor`), so conversation imports no tools package. `internal/integrations`
+contains only the root channel contract: `ChannelKind`, `ChannelRef{Kind, ExternalRef}` and
+`ChannelResponder.SendText(ctx, ChannelRef, text) error` for outbound text. Tool integration uses
+`tools.Tool` separately (roles are not mutually exclusive); there is no integration runtime,
+bindings, adapter, consumer, registry, permission wiring or voice yet.
 
 ## Port map
 
@@ -59,7 +63,7 @@ per service (`newToolExecutor`), so conversation imports no tools package.
 | Profile service | `ui` `ProfilesService` | [settings-contracts.md](settings-contracts.md#profile-ui-boundary) |
 | Journal service | `ui` `JournalService` | [journal.md](journal.md#journal-ui-service) |
 | Voice service | `ui` `VoiceService` | [voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery) |
-| Channel bindings | `integrations/ports` `ChannelBindingRepository` (planned) | this document, [Planned integration boundaries](#planned-integration-boundaries) |
+| Channel outbound contract | `internal/integrations` `ChannelKind`, `ChannelRef`, `ChannelResponder` (root package; outbound text only) | [domain-model.md](domain-model.md#integration-contract-root-only), [Planned integration boundaries](#planned-integration-boundaries) |
 | Permissions (future contract) | `internal/permissions` `Authorizer`, `Request` (types and interface only; no consumer yet) | [domain-model.md](domain-model.md#permission-contract) |
 
 ## Shared error semantics
@@ -107,7 +111,8 @@ in logs. Provider HTTP adapters share `internal/platform/httpx`:
 - Every I/O call accepts `ctx`; adapters pass it to `http.NewRequestWithContext`; ONNX calls check
   `ctx.Err()` before and after a frame; audio loops terminate on `Close`/`ctx.Done()`.
 - Retries live in the adapter, only for idempotent GETs and minor network failures; LLM streaming
-  is not retried automatically (the planned OpenCode tool would use request ids for idempotency).
+  is not retried automatically (the planned OpenCode `tools.Tool` would use request ids for
+  idempotency).
 - `Close` releases engine resources, is idempotent, aborts the in-flight request and unblocks
   readers.
 - Timeout defaults: one-shot `openai` STT/TTS and `omnivoice.Synthesize` (including the WAV
@@ -156,29 +161,31 @@ constructors and value objects take required arguments explicitly.
 
 ## Planned integration boundaries
 
-`integrations/ports` and its domain are planned, not implemented: `internal/integrations` and
-`adapters/integrations` do not exist yet, and `adapters/persistence/sqlite` has no
-`ChannelBindingRepository` (the `channel_bindings` table exists in migration `00001_init.sql`
-only).
+`internal/integrations/integrations.go` exists as a root channel contract only:
+`ChannelKind string`, `ChannelRef{Kind ChannelKind, ExternalRef string}`, and
+`ChannelResponder` (`SendText(ctx context.Context, channel ChannelRef, text string) error`).
+`ChannelResponder.SendText` is outbound text only. No integration runtime, bindings,
+`ChannelBinding` domain/port/repository, `integrations/app` or `integrations/ports` package,
+adapters, consumers, registry, permission wiring or voice exists yet; the `channel_bindings` table
+exists in migration `00001_init.sql` only. Future Discord channel traffic would use Lily
+`SendMessages` for turns and an implementation of `ChannelResponder` for outbound text; OpenCode
+is planned as a model-invoked `tools.Tool`, not a channel or turn driver. Tool integration uses
+`tools.Tool` separately without importing `internal/integrations`, and the two roles are not
+mutually exclusive.
 
-- Planned shape: `ChannelBindingRepository` with `GetByRef(ctx, channel, externalRef)`,
-  `Save(ctx, b)` (immutable; re-binding = a new binding), `Delete(ctx, id)`,
-  `ListByChannel(ctx, channel)`; sentinels `ErrBindingNotFound`, `ErrBindingExists`.
-- When implemented, the adapter is `adapters/persistence/sqlite` (the same DB as conversations;
-  `(channel, external_ref)` uniqueness — [persistence.md](persistence.md)). The channel's outgoing
-  transport (Discord, future OpenCode tool) would be declared in `integrations/ports` as needed
-  (for example `ChannelResponder`) and implemented by the integration adapter.
-- Planned package types and invariants — [domain-model.md](domain-model.md).
 - Permission contracts exist in `internal/permissions` as types and an `Authorizer` interface only
   (`Scope`, `Action`, `Decision`, `Request`); there is no enforcement, bootstrap wiring, UI or
-  storage, and no port or integration consumes it yet ([ADR-0024](../decisions/0024-one-lily-entity.md)).
+  storage, no permission wiring in `internal/integrations`, and no integration consumes it yet
+  ([ADR-0024](../decisions/0024-one-lily-entity.md)).
 
 ## Verification and pending gates
 
 - Port contracts are verified by adapter contract tests on `httptest` servers
   ([testing.md](../standards/testing.md)); the real-provider suite is manual only
   ([ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md)).
-- `integrations/ports` is planned and unimplemented; no consumer exists yet.
+- `internal/integrations` is a root channel contract only (`ChannelKind`, `ChannelRef`,
+  `ChannelResponder.SendText` outbound text); no runtime, bindings, adapters, consumers, registry,
+  permission wiring or voice exists, so there is no behavior to verify yet.
 - Lily common send entry, prompt/interruption policy and bootstrap bridges are covered by
   `internal/lily/domain/lily_test.go`, `internal/lily/app/service_test.go`,
   `internal/lily/arbiter/{arbiter,interruption,budget,fallback}_test.go` and
@@ -204,4 +211,6 @@ only).
 - Persistence: [persistence.md](persistence.md)
 - [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md),
   [ADR-0025 standalone tools package and executor port](../decisions/0025-standalone-tools.md)
+- Integration design notes: [discord.md](../integrations/discord.md),
+  [opencode.md](../integrations/opencode.md)
 - Documentation rules: [documentation.md](../standards/documentation.md)

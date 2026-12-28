@@ -2,9 +2,10 @@
 
 Status: Current
 Scope: legal states, transitions, invariants and transaction boundaries of the aggregates —
-`Conversation`, `Settings`, `ProfileCatalog`, `VoiceSession`, the append-only usage ledger and the
-planned `ChannelBinding` — plus the application-wide `Lily` entity and the `internal/permissions`
-contract, with the value objects, events and errors that define them. Reply lifecycle and tools:
+`Conversation`, `Settings`, `ProfileCatalog`, `VoiceSession`, the append-only usage ledger —
+plus the application-wide `Lily` entity, the `internal/permissions` contract and the
+`internal/integrations` root channel contract, with the value objects, events and errors that
+define them. Reply lifecycle and tools:
 [conversation-contracts.md](conversation-contracts.md); profile operations:
 [settings-contracts.md](settings-contracts.md); ledger attribution and reporting:
 [statistics.md](statistics.md); voice orchestration: [audio-pipeline.md](audio-pipeline.md). Types
@@ -576,19 +577,22 @@ of other kinds and empty `MessageID` are ignored). `usage/app.Service.MessageCos
 these pure functions; `Record` validates/computes records (assigning `ID`/`OccurredAt` when empty)
 and appends them.
 
-## Context `integrations` (supporting, planned — not implemented)
+## Integration contract (root only)
 
-Planned package `integrations/domain` (no Go code yet): `BindingID string` (`bind_`), `ChannelKind`
-(`discord`, `opencode`), `ChannelBinding` aggregate with id, channel, `externalRef` (Discord:
-channel/user key; OpenCode: session ID), `conversationID` (the conversation core domain ID type),
-`createdAt`, events; `NewChannelBinding`, `RestoreChannelBinding` (no domain events), getters,
-`PullEvents()`.
+`internal/integrations/integrations.go` declares only the root channel contract:
 
-**Invariants**: `channel` is a known value, `externalRef` is non-empty after trim, `conversationID`
-is non-empty. `(channel, externalRef)` is unique within the repository; a binding is immutable
-(rebinding = a new binding). Events: `ChannelBound`, `ChannelUnbound`. Planned storage: SQLite via
-`ChannelBindingRepository` (`adapters/persistence/sqlite`, [persistence.md](persistence.md)); the
-`channel_bindings` table exists in migration 1, but the package and repository are not created yet.
+- `ChannelKind string` identifies an external channel kind.
+- `ChannelRef{Kind ChannelKind, ExternalRef string}` identifies an external channel destination.
+- `ChannelResponder` (`SendText(ctx context.Context, channel ChannelRef, text string) error`)
+  sends outbound text only.
+
+There is no integration runtime, channel binding type/repository, `integrations/app` or
+`integrations/ports` package, adapter, consumer, registry, permission wiring or voice yet; the
+`channel_bindings` table exists in migration 1 only. Tool integration uses `tools.Tool` separately
+without importing `internal/integrations`; channel and tool roles are not mutually exclusive.
+Discord is a planned future channel (turns via Lily `SendMessages`, outbound text via
+`ChannelResponder`); OpenCode is a planned model-invoked `tools.Tool`, not a channel or turn
+driver. No binding contract or invariants exist for future channel storage.
 
 ## Summary of invariants and transaction boundaries
 
@@ -600,7 +604,6 @@ is non-empty. `(channel, externalRef)` is unique within the repository; a bindin
 | Usage ledger (`Record`) | append-only records per conversation | valid kind/outcome; non-negative quantities; cost from pricing snapshot (unpriced nil, free 0); never updated except `conversation_id` re-attribution during an exchange move; per-message costs need all LLM steps priced |
 | `Settings` | application settings | valid `ModelProfile`; profiles exist with right type (app); prompts ≤8000; volume ∈ [0,1]; `ttsVoice` ≤100; `bargeIn` false; `noiseSuppression` true; dB 0..40; phrase limit 20..1000; `preserveThinking` true; device IDs ≤256 |
 | `ProfileCatalog` | engine profile catalog | unique `(type, id)`; id pattern `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`; known type; non-empty engine; derived-secret-ref collisions rejected; params JSON object; deleting a referenced profile forbidden (app-checked) |
-| `ChannelBinding` (planned) | one binding | uniqueness of `(channel, externalRef)`, immutability |
 
 ## Compatibility
 
@@ -644,6 +647,8 @@ is non-empty. `(channel, externalRef)` is unique within the repository; a bindin
   [ADR-0008 voice playback and event spool](../decisions/0008-voice-playback-and-event-spool.md),
   [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md),
   [ADR-0025 standalone tools package and executor port](../decisions/0025-standalone-tools.md),
+  [integrations/discord.md](../integrations/discord.md),
+  [integrations/opencode.md](../integrations/opencode.md),
   [ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md),
   [ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md),
   [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md),
