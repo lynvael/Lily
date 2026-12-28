@@ -84,7 +84,7 @@ root):
 
 | Method | Contract and read timing |
 |---|---|
-| `BargeInEnabled(ctx)` | default `false`; read before deciding whether `speaking` frames are processed (barge-in) or dropped (half-duplex fallback); a change applies to the next frame/speech decision and resets VAD/segmenter when mic is on (not AEC) |
+| `BargeInEnabled(ctx)` | default `true` for fresh and legacy-missing settings, explicit saved `false` honored; read before deciding whether `speaking` frames are processed (barge-in) or dropped (half-duplex fallback); a change applies to the next frame/speech decision and resets VAD/segmenter when mic is on (not AEC) |
 | `MicrophoneEnabled(ctx)` | user microphone capability, default `true`; read when claiming/starting a mic intent, completing an async capture open and starting the monitor; off or unreadable fails closed (`ErrMicrophoneDisabled`); read once more during `ApplyVoicePreferences` |
 | `LilyVoiceEnabled(ctx)` | user spoken-reply capability, default `true`; read once at reply start (off or unreadable makes the turn silent) and again during `ApplyVoicePreferences`; enabling never resurrects a silent turn |
 | `PlaybackVolume(ctx)` | startup volume `[0,1]` read at construction; `VoiceStatus.Volume` initializes from it; live `SetVolume` wins |
@@ -203,7 +203,7 @@ EchoStats`. `Close()` releases native resources; idempotent; `Process` panics af
 adaptive filter and alignment state).
 
 Semantics: `voice/app.Dependencies.Echo` is optional `EchoCancellerFactory`; `nil` bypasses AEC
-and keeps the legacy capture path. Bootstrap `voice_cgo.go` passes `speexdsp.NewFactory()`. One
+and keeps the legacy capture path. Bootstrap wires the progressive Sparse→Speex hybrid canceller. One
 canceller per mic session on the capture-reader goroutine, the only caller of
 `Process`/`Reset`/`Stats`/`SetNoiseSuppression`/`Close`; the playback callback reaches only
 `RenderReference.PushRender` on the reference ring. Provisional startup evidence is diagnostics
@@ -215,8 +215,9 @@ bypassed/inactive), and rebuilt on every newly published negotiated `PlaybackInf
 `LatencyHint` is always 0 today (malgo exposes no device latency). Engine, alignment, reference
 continuity, stage failure policy, limitations and the Shadow-only gate are owned by
 [echo-cancellation.md](echo-cancellation.md); the gate is Shadow-only developer instrumentation
-(`EchoGateEnforce` rejected, Shadow never mutes, P3/P6 hardware measurement pending,
-`bargeIn` stays default `false`).
+(`EchoGateEnforce` rejected, Shadow never mutes, P3/P6 hardware verification pending before
+hardware acceptance, gate off under the hybrid because evidence is unsupported/zero). `bargeIn`
+defaults on for fresh and legacy-missing settings; explicit saved `false` is honored.
 
 ## Interruption port
 
@@ -373,9 +374,10 @@ separate trigger on top of `AudioInput`
 ## Voice service API and event delivery
 
 The UI controls microphone, volume, audio devices and monitor only through `internal/ui`'s thin
-`VoiceService` wrapper over `voice/app.Service` (linear AEC always on, no off switch; `bargeIn`
-is the hands-free barge-in toggle, default `false` until the hardware smoke gate; noise
-suppression toggle + 0–40 dB level are Settings fields applied live by `voice/app` polling).
+`VoiceService` wrapper over `voice/app.Service` (progressive Sparse→Speex AEC always on, no flag or
+off switch; `bargeIn` is the hands-free barge-in toggle, default on for fresh and missing settings
+with explicit saved `false` honored; noise suppression toggle + 0–40 dB level are Settings fields
+applied live by `voice/app` polling and affect the Speex path only, not Sparse until handoff).
 `voice/app.ErrMicrophoneDisabled` is the backend sentinel for a microphone action rejected by the
 `microphoneEnabled` capability (wrapping the preference read error when read fails).
 
@@ -613,11 +615,13 @@ Per-message attribution, deferred STT release rules, ledger mapping, pricing and
 - Voice timing/hardware strategy: [testing-voice.md](../standards/testing-voice.md); adapter
   contract tests: [testing.md](../standards/testing.md); real-provider suite manual only
   ([ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md)).
-- Pending hardware gates: barge-in stays default `false` until the manual hardware smoke gate; the
-  echo-dominance gate is Shadow-only developer instrumentation pending P3/P6 owner-hardware
-  measurement ([echo-cancellation.md](echo-cancellation.md), [barge-in.md](barge-in.md));
-  observation-only provisional startup evidence is diagnostics only and authorizes no Enforce
-  mode.
+- Pending hardware verification: P3/P6 owner-hardware verification of the combined Sparse→Speex
+  hybrid remains pending before hardware acceptance (`bargeIn` defaults on for fresh/missing
+  settings, explicit saved `false` honored; no automatic microphone opening); the echo-dominance
+  gate is Shadow-only, stays off under the hybrid (evidence unsupported/zero; valid mixed evidence
+  open) and `EchoGateEnforce` stays rejected
+  ([echo-cancellation.md](echo-cancellation.md), [barge-in.md](barge-in.md)); observation-only
+  provisional startup evidence is diagnostics only and authorizes no Enforce mode.
 - `voice_cgo.go` `WithEchoGate` is a temporary developer edit (no env/config/settings/UI key).
 - Exchange-move voice behavior is covered by `internal/voice/app/exchange_move_test.go` (turn
   owner/session target, preserved newer navigation, move during cancellation/deferred send,

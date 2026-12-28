@@ -1,27 +1,31 @@
 # Owner decisions
 
 Status: Current (agreed 2026-12-23; items 20–36 approved through 2026-12-26; items 37–62 approved
-2026-12-27; item 63 approved 2026-12-28; item 12 amended 2026-12-27 by ADR-0023; item 58 Chat
-placement amended by item 63)
-Scope: owner-approved, excluded or deferred decisions by stable number (1–63; never reused).
+2026-12-27; items 63 and 64 approved 2026-12-28; item 12 amended 2026-12-27 by ADR-0023; item 58
+Chat placement amended by item 63; item 64 supersedes the P6-before-default gate in items 13, 23,
+45 and 55 for single-user preproduction)
+Scope: owner-approved, excluded or deferred decisions by stable number (1–64; never reused).
 Behavior and limits live in the linked architecture, standards and design documents; rationale in
 the linked ADRs. Pending gates: [Pending gates](#pending-gates-and-unverified-items).
 
 No blocking questions remain from 2026-12-23. Items 1–19 (except future items 1, 5, 9, 14) and
-items 20–36 are implemented; item 12's 2026-12-27 amendment (ADR-0023) is implemented, and item
-13's default flip plus the P3/P6 gate remain pending. Items 37–63 record the owner's answers to the
-2026-12-27 UI/UX audit (Luno, two rounds and four follow-up decisions) and the 2026-12-28
-composer follow-up; each item states whether it
-is implemented, keeps the current behavior, or is planned and not implemented. Implemented: items
-40, 41, 43 (Copy), 44, 45 (Advanced settings group), 46, 48–50, 54, 56–58, 60, 61 (except
-per-message Retry tied to item 43) and 63 (Chat composer redesign and global LLM profile quick
-selector, amending item 58's Chat placement), plus ADR-0026's voice capabilities, message-scoped stop
-playback and conversational metering. Remaining planned or future: item 43 (Retry/Edit), items 47,
-51, 55 (P6 gate), 59 and 62; item 45's default interruption behavior remains tied to item 55's P6
-default flip. The
+items 20–36 are implemented; item 12's 2026-12-27 amendment (ADR-0023) is implemented; item 64
+implements the default barge-in on policy and progressive hybrid AEC for single-user
+preproduction. Items 37–64 record the owner's answers to the 2026-12-27 UI/UX audit (Luno, two
+rounds and four follow-up decisions), the 2026-12-28 composer follow-up and the 2026-12-28
+preproduction policy change; each item states whether it is implemented, keeps the current
+behavior, or is planned and not implemented. Implemented: items 40, 41, 43 (Copy), 44, 45
+(Advanced settings group), 46, 48–50, 54, 55 (default flip, via item 64), 56–58, 60, 61 (except
+per-message Retry tied to item 43), 63 (Chat composer redesign and global LLM profile quick
+selector, amending item 58's Chat placement) and 64, plus ADR-0026's voice capabilities,
+message-scoped stop playback and conversational metering. Remaining planned or future: item 43
+(Retry/Edit), items 47, 51, 59 and 62; P3/P6 owner-hardware verification remains pending before
+hardware acceptance. The
 [ADR-0019 echo-dominance gate](decisions/0019-echo-dominance-gate.md) is Shadow-only developer
-instrumentation (off by default, never mutates frames, `EchoGateEnforce` rejected, P3/P6
-pending); `bargeIn` defaults to `false` until P6.
+instrumentation (off by default, never mutates frames, `EchoGateEnforce` rejected); under the
+progressive hybrid its evidence is unsupported/zero and the gate stays off; P3/P6 pending before
+hardware acceptance. `bargeIn` defaults to `true` for fresh and legacy-missing settings and an
+explicit saved `false` is honored (item 64).
 
 ## Accepted decisions (items 1–19)
 
@@ -53,7 +57,8 @@ pending); `bargeIn` defaults to `false` until P6.
 - **9 — OpenCode reference: claudian (Obsidian plugin) for API patterns.** Reference only, no code
   copied. [opencode](integrations/opencode.md).
 - **10 — Voice UX reference: OpenAI voice mode.** Implemented: mic on/off (transcription-only),
-  volume, hands-free barge-in (`bargeIn` default off = half-duplex; AEC 23; noise suppression 24),
+  volume, hands-free barge-in (`bargeIn` originally default off = half-duplex, now default on per
+  item 64; AEC 23; noise suppression 24),
   optional arbiter, streaming TTS, devices + mic meter (26), 300 ms auto-save.
   [voice](design/voice.md), [ADR-0011 streaming TTS](decisions/0011-streaming-tts.md).
 - **11 — Voice pipeline MVP (cgo audio build).** Implemented: per-session VAD (ONNX Runtime); `!cgo`
@@ -73,7 +78,8 @@ pending); `bargeIn` defaults to `false` until P6.
   [conversation-contracts](architecture/conversation-contracts.md),
   [ADR-0006 app tools](decisions/0006-app-tools.md).
 - **13 — Barge-in + optional arbiter; originally headphones-first, now hands-free (AEC 23).**
-  Implemented; `bargeIn` default `false` until P6; mic off never cancels reply/TTS/playback; empty
+  Implemented; `bargeIn` default `false` until P6 (superseded by item 64: default on); mic off
+  never cancels reply/TTS/playback; empty
   STT transcript is `NoSpeechDetected`; no `arbiterProfileId` → immediate `yield`; outcomes
   superseded by 18. [barge-in](architecture/barge-in.md),
   [ADR-0007 barge-in arbiter](decisions/0007-barge-in-arbiter.md).
@@ -126,16 +132,20 @@ pending); `bargeIn` defaults to `false` until P6.
   `false` and always sends a boolean. [engines](architecture/engines.md),
   [ADR-0009 profiles and secrets](decisions/0009-profiles-and-secrets.md).
 - **23 — AEC always on: hands-free barge-in with vendored SpeexDSP 1.2.1.** Implemented; `bargeIn`
-  default `false` until P6; item 24 adds the only user DSP controls; AEC runs whenever the mic is
-  enabled, independent of `bargeIn`/state.
+  default `false` until P6 (superseded by item 64: default on for fresh and missing settings,
+  explicit saved `false` honored; progressive Sparse→Speex hybrid runs in normal Lily with no
+  flag); item 24 adds the only user DSP controls; AEC runs whenever the mic is enabled, independent
+  of `bargeIn`/state.
   [ADR-0019 echo-dominance gate](decisions/0019-echo-dominance-gate.md) is Shadow-only developer
-  instrumentation (off by default, never mutes, `EchoGateEnforce` rejected, P3/P6 pending).
+  instrumentation (off by default, never mutes, `EchoGateEnforce` rejected, P3/P6 pending before
+  hardware acceptance; hybrid evidence unsupported/zero so the gate stays off under the hybrid).
   [echo-cancellation](architecture/echo-cancellation.md),
   [ADR-0013 echo cancellation](decisions/0013-echo-cancellation.md).
 - **24 — Noise suppression toggle + dB level (only user DSP controls).** Implemented:
   `noiseSuppression` (default `true`), `noiseSuppressionDb` (0..40 dB, default 15, step 1; out of
   range → `ErrInvalidNoiseSuppressionDb`); no tuning knobs; off bypasses preprocessor suppression
-  while linear AEC keeps running; legacy files load `true`/15.
+  while AEC keeps running; under the progressive hybrid it affects the Speex path only, not Sparse
+  until handoff (potentially indefinitely; item 64); legacy files load `true`/15.
   [echo-cancellation](architecture/echo-cancellation.md),
   [ADR-0013 echo cancellation](decisions/0013-echo-cancellation.md).
 - **25 — LLM context-window budget for chat history.** Implemented: `openai` LLM profile optional
@@ -217,7 +227,7 @@ pending); `bargeIn` defaults to `false` until P6.
   (ADR-0022). [conversation-contracts](architecture/conversation-contracts.md),
   [ADR-0022 lively chat rendering](decisions/0022-lively-chat-rendering.md).
 
-## Accepted decisions (items 37–63, UI/UX audit 2026-12-27, composer follow-up 2026-12-28)
+## Accepted decisions (items 37–64, UI/UX audit 2026-12-27, follow-ups 2026-12-28)
 
 - **37 — Persona comes from the user's prompt; the UI imposes none.** Accepted (principle; no UI
   change): Lily's character and persona are defined by the user's prompt; the interface adds no
@@ -272,8 +282,9 @@ pending); `bargeIn` defaults to `false` until P6.
   on a fresh install. No new interruption preference exists; the default interruption behavior is
   that interrupting Lily counts as a new message when barge-in is on (no Decision model selected
   stops Lily and treats speech as a new message; 55 confirms default barge-in on). The `bargeIn`
-  implementation default stays `false` until the echo fix and P6 hardware verification (55,
-  [Pending gates](#pending-gates-and-unverified-items)).
+  implementation default stayed `false` until the echo fix and P6 hardware verification (55,
+  [Pending gates](#pending-gates-and-unverified-items)); superseded by item 64: default on for fresh
+  and legacy-missing settings, explicit saved `false` honored.
   [design/settings](design/settings.md#advanced-tab),
   [design/voice](design/voice.md#barge-in-and-interruption).
 - **46 — Engine profile editing in a modal dialog.** Accepted; implemented: editing an engine
@@ -343,10 +354,12 @@ pending); `bargeIn` defaults to `false` until P6.
 - **55 — Default barge-in on; echo fix is the implementation dependency.** Accepted (pending P6
   gate): the default is barge-in on (interrupting Lily counts as a new message; arbiter and
   interruption controls are in Advanced, 45, implemented; no new interruption preference exists).
-  Implementation dependency, not an owner question: `bargeIn` default is currently `false` until
-  the echo-cancellation fix (in progress) and the P6 hardware verification pass; ADR-0026 adds no
-  interruption preference and leaves the gate unchanged
-  ([Pending gates](#pending-gates-and-unverified-items)).
+  Implementation dependency, not an owner question: `bargeIn` default was `false` until the
+  echo-cancellation fix (in progress) and the P6 hardware verification pass; superseded by item 64
+  for single-user preproduction: progressive hybrid AEC ships in normal Lily immediately with no
+  flag, `bargeIn` defaults on for fresh and legacy-missing settings, and an explicit saved `false`
+  is honored. P3/P6 remain pending before hardware acceptance; ADR-0026 adds no interruption
+  preference ([Pending gates](#pending-gates-and-unverified-items)).
   [design/voice](design/voice.md#limitations-and-pending-gates),
   [echo-cancellation](architecture/echo-cancellation.md).
 - **56 — Manual conversation rename.** Accepted; implemented end-to-end:
@@ -375,7 +388,8 @@ pending); `bargeIn` defaults to `false` until P6.
   `voice.runtime` dismiss, `voice.stopPlayback` dismiss, no duplicate live announcements). Mic
   on/off and Lily speaking are independent; `Stop playback` stops TTS without cancelling generation
   or disabling the mic. The composer lost the old `MicButton` and the header lost `VoiceIndicator`.
-  Does not change the P6 gate for `bargeIn` (55).
+  Does not change the P6 gate for `bargeIn` (55); the default-flip part is superseded by item 64
+  (`bargeIn` defaults on; P3/P6 remain pending before hardware acceptance).
   [design/voice](design/voice.md#voice-panel), [design/ui-ux](design/ui-ux.md#voice-panel-implemented),
   [ADR-0026](decisions/0026-voice-capabilities-playback-suppression-and-metering.md).
 - **59 — Queued-message display and behavior.** Accepted (Luno, 2026-12-27); planned, not
@@ -508,6 +522,27 @@ pending); `bargeIn` defaults to `false` until P6.
   [frontend-state](standards/frontend-state.md#settings-draft-and-autosave),
   [settings-contracts](architecture/settings-contracts.md#settings-validation-and-update-semantics).
 
+- **64 — Preproduction default barge-in on and progressive Sparse→Speex hybrid AEC.** Accepted
+  (owner, 2026-12-28) for single-user preproduction; supersedes the P6-before-default gate in items
+  13, 23, 45 and 55. Progressive Sparse→Speex hybrid echo cancellation runs in normal Lily
+  immediately with the microphone, with no feature flag or switch: Sparse and Speex run in
+  parallel; Sparse starts with 40 ms of prior history, its available range grows by 10 ms frames
+  up to 300 ms, and lag is refined at sample resolution (not quantized to 10 ms); Speex runs raw
+  with the default 60 ms filter / 10 ms guard tuning;
+  output hands off from Sparse to Speex 2 s after calibration or realignment and completes with an
+  80 ms fade. `Reset` restarts the progressive cycle; a reference discontinuity clears Sparse
+  history but not the handoff state or the Speex state. Noise suppression affects the Speex path
+  only, not Sparse until handoff, potentially indefinitely. `bargeIn` defaults to `true` for fresh
+  and legacy-missing settings; an explicit saved `false` is honored (half-duplex). P3/P6
+  owner-hardware verification remains pending before hardware acceptance on the combined hybrid;
+  Sparse-only trials do not verify the combined hybrid. Hybrid echo evidence is unsupported/zero,
+  so the [ADR-0019 echo-dominance gate](decisions/0019-echo-dominance-gate.md) stays off (Shadow
+  off) and `EchoGateEnforce` stays rejected; valid mixed evidence remains open; `Stats()` reports
+  Speex only; no automatic microphone opening exists. Only owner evidence changes a gate.
+  [echo-cancellation](architecture/echo-cancellation.md),
+  [ADR-0013 echo cancellation](decisions/0013-echo-cancellation.md),
+  [testing-voice](standards/testing-voice.md#hardware-measurement-gates).
+
 ## Process decisions (owner-confirmed 2026-12-26)
 
 - **FSD-lite for the frontend**: keep `app → features → components → components/ui` with
@@ -533,7 +568,7 @@ pending); `bargeIn` defaults to `false` until P6.
   trigger-word feature exists yet ([name-trigger](features/name-trigger.md)); not implemented.
 - **Wake-word** in voice mode: future microphone-open trigger
   ([audio-pipeline](architecture/audio-pipeline.md#wake-word-future-not-in-mvp)); echo cancellation
-  is done (23); P6 remains the gate before the `bargeIn` default flips.
+  is done (23, 64); `bargeIn` defaults on (64); P3/P6 remain pending before hardware acceptance.
 - **Future app tools** beyond `create_conversation`: registry fixed, none invented
   ([ADR-0006 app tools](decisions/0006-app-tools.md)); a `Temp` audio spool stays optional
   (deletion, encryption, tests).
@@ -564,15 +599,16 @@ pending); `bargeIn` defaults to `false` until P6.
 
 ## Pending gates and unverified items
 
-- **Voice hardware gates (P3/P6)**: `bargeIn` stays default `false`, `EchoGateEnforce` stays
-  rejected and the [ADR-0019 echo-dominance gate](decisions/0019-echo-dominance-gate.md) stays
-  Shadow-only developer instrumentation (off by default, never mutes) until the manual P6 hardware
-  smoke pass; P3/P6 owner-hardware measurement is pending and only owner evidence changes a gate.
-  Item 55 accepts default barge-in on (interrupting Lily counts as a new message); `bargeIn` stays
-  default `false` until the echo-cancellation fix (in progress) and the manual P6 hardware
-  verification pass — an implementation dependency, not an open owner question
-  ([design/voice](design/voice.md#limitations-and-pending-gates)). Unverified scope, evidence and
-  failure consequence:
+- **Voice hardware gates (P3/P6)**: P3/P6 owner-hardware verification of the combined progressive
+  Sparse→Speex hybrid remains pending before hardware acceptance; `bargeIn` defaults on for fresh
+  and legacy-missing settings and an explicit saved `false` is honored (items 55 and 64), no
+  automatic microphone opening exists, and only owner evidence changes a gate. Sparse-only trials do
+  not verify the combined hybrid. `EchoGateEnforce` stays rejected and the
+  [ADR-0019 echo-dominance gate](decisions/0019-echo-dominance-gate.md) stays Shadow-only developer
+  instrumentation (off by default, never mutes); under the hybrid its evidence is unsupported/zero
+  and the gate stays off (Shadow off); valid mixed evidence remains open. No hardware acceptance
+  exists ([design/voice](design/voice.md#limitations-and-pending-gates)). Unverified scope, required
+  evidence and consequence of failure:
   [echo-cancellation](architecture/echo-cancellation.md#verification-and-pending-gates),
   [testing-voice](standards/testing-voice.md#hardware-measurement-gates).
 - **External OpenCode authentication**: Bearer pairing token vs Basic `opencode:<password>`,

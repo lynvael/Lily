@@ -1,9 +1,10 @@
 # Echo cancellation
 
 Status: Current
-Scope: AEC in the voice capture path — vendored SpeexDSP engine and adapter, reference tap and
-ring, NCC alignment and calibration, noise suppression mapping, the Shadow-only echo-dominance
-gate and its observation-only provisional startup evidence, known limitations and hardware gates.
+Scope: AEC in the voice capture path — progressive Sparse→Speex hybrid, vendored SpeexDSP engine
+and adapter, reference tap and ring, NCC alignment and calibration, noise suppression mapping, the
+Shadow-only echo-dominance gate and its observation-only provisional startup evidence, known
+limitations and hardware gates.
 The `voice/ports` interface (`EchoCanceller`, `EchoEvidence`, `ReferenceReader`) is in
 [voice-contracts.md](voice-contracts.md#echo-cancellation); capture framing in
 [audio-pipeline.md](audio-pipeline.md#lifecycle-overview); settings in
@@ -13,10 +14,12 @@ decisions in [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md
 
 ## Engine and adapter
 
-AEC removes Lily's own playback from the microphone so barge-in works with speakers. Linear AEC is
-always on with the mic in cgo builds; no off switch, no filter/guard tuning in the UI.
+AEC removes Lily's own playback from the microphone so barge-in works with speakers. The
+progressive Sparse→Speex hybrid AEC is always on with the mic in cgo builds; no feature flag, off
+switch, filter/guard tuning or other user DSP control beyond noise suppression.
 
-- **Engine**: vendored upstream **SpeexDSP 1.2.1** (Xiph, BSD-3-Clause; tarball SHA-256
+- **Engine**: normal Lily runs the progressive Sparse→Speex hybrid (next section); its Speex side
+  is vendored upstream **SpeexDSP 1.2.1** (Xiph, BSD-3-Clause; tarball SHA-256
   `8c777343e4a6399569c72abc38a95b24db56882c83dbdb6c6424a5f4aeb54d3d`) compiled statically via cgo
   in `third_party/speexdsp` (six upstream `.c` files, headers under `include/speex/` and
   `include/speexdsp/`, `COPYING`, provenance `README.md`, binding `speexdsp.go` `//go:build cgo`:
@@ -35,11 +38,32 @@ always on with the mic in cgo builds; no off switch, no filter/guard tuning in t
   points: float32 ↔ int16 per frame, preprocessor attached via `SPEEX_PREPROCESS_SET_ECHO_STATE`
   (AGC off). `!cgo` `New` returns `ErrUnavailable`; alignment logic stays testable.
 
+## Progressive hybrid cancellation (current)
+
+Owner decision 64 (single-user preproduction): the progressive Sparse→Speex hybrid runs in normal
+Lily immediately with the microphone, with no feature flag, settings switch or user control.
+
+- **Parallel operation**: Sparse and Speex process the capture path in parallel. Sparse starts
+  with 40 ms of prior history; its available range grows by 10 ms frames up to 300 ms, and its
+  lag is refined at sample resolution (not quantized to 10 ms). Speex runs raw with the default
+  60 ms filter / 10 ms guard tuning.
+- **Progressive handoff**: output starts on Sparse and hands off to Speex 2 s after calibration or
+  realignment, completed with an 80 ms fade. `Reset` restarts the progressive cycle. A reference
+  discontinuity clears Sparse history but does not clear the handoff state or the Speex state.
+- **Noise suppression scope**: noise suppression (below) affects the Speex path only. The Sparse
+  output has no noise suppression until handoff, potentially indefinitely when handoff does not
+  occur.
+- **Evidence, stats and limits**: hybrid echo evidence is unsupported/zero, so the echo-dominance
+  gate stays off in normal Lily (Shadow off; no valid hybrid measurement). `Stats()` reports Speex
+  stats only. Valid evidence for the mixed Sparse/Speex output remains open. Sparse-only trials do
+  not verify the combined hybrid.
+
 ## Echo processing pipeline
 
 - **Wiring** (`internal/voice/app`, `aec.go`/`capture.go`/`turn.go`): `Dependencies.Echo` is an
   optional `EchoCancellerFactory`; `nil` bypasses AEC and keeps the legacy 16 kHz capture path.
-  Bootstrap `voice_cgo.go` passes `speexdsp.NewFactory()`. A reference ring is created per mic
+  Bootstrap passes the canceller factory (progressive Sparse→Speex hybrid in normal Lily). A
+  reference ring is created per mic
   session in `completeEnable` and published via atomics
   (`referenceRing`/`referenceFormat`/`referenceGen`); `openPlaybackStream` attaches it to
   `PlaybackRequest.Reference` (`nil` when bypassed/inactive). The capture-reader goroutine owns
@@ -91,6 +115,10 @@ post-zero-pad, interleaved in the negotiated `PlaybackInfo` format.
 
 ## Alignment and calibration
 
+The Speex alignment/calibration below applies to the Speex path; the hybrid's Sparse side grows
+its available range by 10 ms frames up to 300 ms with lag refined at sample resolution, not
+quantized to 10 ms (see Progressive hybrid cancellation).
+
 `adapters/aec/speexdsp/align.go`: the raw reference is delayed by `shift = lag − guard` so echo
 sits `guard` samples inside the adaptive filter. `lag` starts from `EchoOptions.LatencyHint` (0 =
 unknown; always 0 today, malgo exposes no device latency). NCC calibrates over the last 1 s
@@ -121,7 +149,9 @@ The only user DSP controls are Settings → Voice "Noise suppression" (`noiseSup
 `true`) and "Noise suppression level" (`noiseSuppressionDb`, 0–40 dB, step 1, default 15,
 disabled while off), auto-saved with the 300 ms debounce; fields/validation in
 [settings-contracts.md](settings-contracts.md), labels/hints in
-[design/settings.md](../design/settings.md) and [design/voice.md](../design/voice.md).
+[design/settings.md](../design/settings.md) and [design/voice.md](../design/voice.md). Under the
+progressive hybrid, noise suppression affects the Speex path only; the Sparse output used before
+handoff is not noise-suppressed, potentially indefinitely if handoff does not occur.
 
 SpeexDSP mapping (`adapters/aec/speexdsp`): off → `SPEEX_PREPROCESS_SET_DENOISE=0` (preprocessor
 gains bypassed; linear AEC runs); on → `denoise=1`, `SPEEX_PREPROCESS_SET_NOISE_SUPPRESS = db`
@@ -142,7 +172,9 @@ the ~100 ms poll and never resets AEC.
 echo-dominance gate in the capture echo stage ahead of the 16 kHz framer and VAD, driven by
 per-frame `EchoEvidence` from `EchoCanceller`. It is **Shadow-only developer instrumentation**:
 it evaluates the rule and records counters/diagnostics but never zeroes or replaces frames
-(`gated` always false, `gated_frames` always 0).
+(`gated` always false, `gated_frames` always 0). Under the progressive hybrid the evidence is
+unsupported/zero, so the gate stays off (Shadow off) and the gate cannot be measured on the hybrid
+path; valid mixed evidence remains open (product decision 64).
 
 - **Production default** `EchoGateOff` (zero value): no evidence requested
   (`EchoOptions.Evidence=false`), no gate state, no gate logs. A developer passes
@@ -287,7 +319,10 @@ near-equal side peaks without a reset; `shift` is the anchored applied delay.
 - 0.1 NCC hysteresis ignores in-span side lobes: a genuine echo-path change inside the covered
   offset window does not move the anchored shift; larger changes need a clear ≥0.1 correlation
   margin.
-- The manual hardware smoke pass (P6) is pending with 60/10 defaults unchanged.
+- The manual hardware smoke pass (P3/P6) remains pending before hardware acceptance with 60/10
+  Speex defaults unchanged; the hybrid's Sparse path has no noise suppression before handoff,
+  hybrid evidence is unsupported/zero and valid mixed evidence remains open; Sparse-only trials
+  do not verify the combined hybrid.
 - The echo-dominance gate is Shadow-only (off by default, no muting, `EchoGateEnforce` rejected):
   its rolling coherence window can stay high for up to one evidence window after near-end onset
   (`would_gate`/`gate_engaged` counters only); speech below `SilenceFloorRMS` is near-empty for
@@ -297,24 +332,28 @@ near-equal side peaks without a reset; `shift` is the anchored applied delay.
   coverage or threshold evidence; provisional startup candidates are diagnostics only and never
   gate input); AEC bypass and missing-reference paths have no evidence;
   Shadow never mutes, so echo-only leak windows still reach VAD/STT as today ("no echo-only
-  VAD/STT" stays a pending P6 acceptance criterion for a future Enforce mode, not delivered by
-  Shadow); P3/P6 hardware measurement is pending and `bargeIn` stays default `false`.
+  VAD/STT" stays a pending hardware acceptance criterion for a future Enforce mode, not delivered
+  by Shadow); P3/P6 hardware measurement is pending before hardware acceptance. `bargeIn` defaults
+  to `true` for fresh and legacy-missing settings and an explicit saved `false` is honored
+  (product decision 64).
 
 ## Verification and pending gates
 
-- **Unverified**: P3/P6 hardware measurement of the echo-dominance gate and the manual P6 hardware
-  smoke pass (real microphone and speakers, speaker and headset runs, 100 % and lower playback
-  volume) before any `bargeIn` default flip; no hardware verification exists. The P6 criterion
-  that echo-only windows produce no VAD speech start and no STT request is **not** delivered by
-  Shadow and must not be reported as passed from a Shadow run.
-- **Evidence required**: an owner-hardware measurement matrix recorded as an
-  [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md) amendment before any
-  Enforce implementation, run with `bargeIn=true` explicitly (with `bargeIn=false` speaking frames
-  are dropped and the echo path is masked) and `EchoGateShadow` temporarily configured with Debug
-  logging. The measurement matrix and its acceptance checks are owned by
+- **Unverified**: P3/P6 owner-hardware verification and the manual P6 hardware smoke pass (real
+  microphone and speakers, speaker and headset runs, 100 % and lower playback volume) before
+  hardware acceptance; no hardware verification exists. Sparse-only trials do not verify the
+  combined hybrid. The criterion that echo-only windows produce no VAD speech start and no STT
+  request is **not** delivered by Shadow and must not be reported as passed from a Shadow run.
+- **Evidence required**: combined Sparse→Speex hybrid hardware verification at 100 % and lower
+  playback volume over speakers and headset; no automatic microphone opening. The ADR-0019
+  measurement matrix applies only where valid evidence exists: hybrid evidence is
+  unsupported/zero and the gate stays off (Shadow off), so the gate matrix cannot be measured on
+  the hybrid path until valid mixed evidence is designed (open). The measurement procedure and
+  its acceptance checks are owned by
   [testing-voice.md](../standards/testing-voice.md#hardware-measurement-gates).
-- **Consequence of failure**: no Enforce mode and no `bargeIn` default flip; `EchoGateEnforce`
-  stays rejected and Shadow never mutes; only owner evidence changes these gates.
+- **Consequence of failure**: no hardware acceptance and no Enforce mode; `EchoGateEnforce` stays
+  rejected and Shadow never mutes; only owner evidence changes these gates. The `bargeIn` default
+  on for single-user preproduction is product decision 64 and does not depend on P6.
 - **Provisional evidence**: observation-only startup/refill candidates are diagnostics only —
   not gate coverage, not threshold evidence — and authorize no Enforce mode. P1/P2 echo-only and
   double-talk measurement data exists only in local git-ignored scaffolding (not a decision); P6

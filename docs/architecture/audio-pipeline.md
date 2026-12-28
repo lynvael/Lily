@@ -20,9 +20,10 @@ playback, [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md)) 
 [ADR-0011 streaming TTS](../decisions/0011-streaming-tts.md)) → playback (format from
 `PlaybackStream.Info()`; streamed chunks via `audio.PlaybackConverter`).
 
-With the mic on and `bargeIn` enabled, capture/VAD stay active during `speaking` and AEC removes
-Lily's voice; `bargeIn=false` (default until the manual hardware smoke gate) drops `speaking`
-frames (half-duplex). A phrase during `speaking` interrupts immediately or passes Lily's optional
+With the mic on and `bargeIn` enabled (default on for fresh and legacy-missing settings; an explicit
+saved `false` is honored), capture/VAD stay active during `speaking` and the progressive
+Sparse→Speex hybrid AEC removes Lily's voice; `bargeIn=false` drops `speaking` frames (half-duplex).
+A phrase during `speaking` interrupts immediately or passes Lily's optional
 decision-model interruption policy (`yield`/`continue`/`retort`;
 [ADR-0007 barge-in arbiter](../decisions/0007-barge-in-arbiter.md),
 [ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md),
@@ -134,10 +135,12 @@ probability, `stateN [2,1,128]`.
 
 ## Acoustic echo cancellation
 
-Linear AEC removes Lily's own playback from the microphone; always on with the mic in cgo builds,
-no off switch. Engine, alignment, reference ring, noise suppression, limitations, the Shadow-only
-echo-dominance gate and the observation-only provisional startup evidence (diagnostics only,
-never gate input): [echo-cancellation.md](echo-cancellation.md).
+The progressive Sparse→Speex hybrid AEC removes Lily's own playback from the microphone; always on
+with the mic in cgo builds, no feature flag or off switch. Engine, progressive handoff, alignment,
+reference ring, noise suppression (Speex only until handoff), limitations, the Shadow-only
+echo-dominance gate (off under the hybrid; evidence unsupported/zero) and the observation-only
+provisional startup evidence (diagnostics only, never gate input):
+[echo-cancellation.md](echo-cancellation.md).
 
 ## Speech segmentation
 
@@ -424,10 +427,13 @@ fallback remains ([barge-in.md](barge-in.md)). Related: [name-trigger.md](../fea
 
 Strategy, fixtures, timing budgets and the P3/P6 matrix: [testing-voice.md](../standards/testing-voice.md);
 general rules: [testing.md](../standards/testing.md); real-provider suite manual only
-([ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md)). **Pending hardware gates**:
-`bargeIn` stays default `false` until the manual hardware smoke gate passes; the echo-dominance
-gate is Shadow-only pending P3/P6 owner-hardware measurement — unverified scope, required
-evidence and consequence of failure are owned by
+([ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md)). **Pending hardware verification**:
+the progressive Sparse→Speex hybrid runs in normal Lily and `bargeIn` defaults on for fresh and
+missing settings, with an explicit saved `false` honored (item 64); P3/P6 owner-hardware
+verification remains pending before hardware acceptance, `EchoGateEnforce` stays rejected and no
+automatic microphone opening exists. The echo-dominance gate is Shadow-only and stays off under
+the hybrid (evidence unsupported/zero) — unverified scope, required evidence and consequence of
+failure are owned by
 [echo-cancellation.md](echo-cancellation.md#verification-and-pending-gates). Capability
 enforcement, silent/stopped turns and conversational level publishing are covered by
 `internal/voice/app/capabilities_test.go`, `monitor_test.go`,

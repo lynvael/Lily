@@ -45,7 +45,8 @@ materializes `DefaultGenerationParams`). `RestoreSettings` materializes defaults
 `noiseSuppressionDb` 0..40, `ttsPhraseLimitRunes` 20..1000 and the opaque audio device IDs
 (trimmed, ≤256 runes; longer → `ErrInvalidAudioDevice`). Legacy settings files missing
 `noiseSuppression`/`noiseSuppressionDb` load as `true`/15 (pointer DTO fields); missing
-`ttsPhraseLimitRunes` loads as 120; missing `preserveThinking` loads as `true`; missing
+`ttsPhraseLimitRunes` loads as 120; missing `preserveThinking` loads as `true`; missing `bargeIn`
+loads as `true` (pointer DTO field; fresh settings default `true`); missing
 `microphoneEnabled`/`lilyVoiceEnabled` load as `true` (pointer DTO fields); missing
 `audioInputDevice`/`audioOutputDevice` load as `""`, while explicit `false`/`0` are preserved;
 values outside 0..40 fail with `ErrInvalidNoiseSuppressionDb`, values outside 20..1000 fail with

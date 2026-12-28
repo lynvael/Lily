@@ -152,10 +152,11 @@ only. No browser e2e tests exist in the MVP. Rules: [frontend.md](frontend.md).
 ## What we do not test with real hardware in CI
 
 - Real microphone, speakers, malgo devices and audio latency: manual smoke only; CI uses fake ports and WAV
-  fixtures. AEC hardware behavior uses synthetic fixtures plus the manual hardware smoke pass (P6 in
+  fixtures. AEC hardware behavior uses synthetic fixtures plus the manual hardware smoke pass (P3/P6 in
   [ADR-0013 acoustic echo cancellation](../decisions/0013-echo-cancellation.md), including
-  [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md) Shadow-only observations/counters; P3/P6 pending)
-  before the `bargeIn` default can flip. Device listing/selection and the microphone monitor use real hardware
+  [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md) Shadow-only observations/counters; P3/P6 pending
+  before hardware acceptance) on the combined Sparse→Speex hybrid; Sparse-only trials do not verify
+  it. Device listing/selection and the microphone monitor use real hardware
   only in manual smoke (`TestDeviceSmoke` skips without devices). Criteria: [testing-voice.md](testing-voice.md).
 - Real Discord gateway/voice and tokens: planned; future manual smoke with a test bot, CI uses fakes for
   gateway/transport, Opus frames and DAVE, without real UDP packets.
@@ -202,8 +203,9 @@ there is no Docker integration job.
 - Exchange-move contract coverage: domain/app (`exchange_test.go`, `exchange_move_test.go`),
   SQLite (`exchange_move_test.go`), UI pump/cancel (`chat_service_exchange_test.go`), voice
   (`internal/voice/app/exchange_move_test.go`) and frontend pure logic (`chatMove.test.ts`).
-- Pending gates: AEC hardware smoke pass P3/P6 in [testing-voice.md](testing-voice.md) (`bargeIn` default
-  stays `false`, echo-gate Enforce unavailable); Windows keyring smoke is manual; Vitest/component tests and
+- Pending gates: AEC hardware verification P3/P6 of the combined Sparse→Speex hybrid in
+  [testing-voice.md](testing-voice.md) (pending before hardware acceptance; echo-gate Enforce
+  unavailable; `bargeIn` defaults on per item 64); Windows keyring smoke is manual; Vitest/component tests and
   testcontainers-go are planned; the real-provider suite awaits the owner's local config
   ([testing-integration.md](testing-integration.md)). `assets_test.go` checks the committed VAD model
   checksum in CI.

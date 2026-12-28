@@ -2,7 +2,8 @@
 
 Status: Accepted (2026-12-28); implemented (2026-12-28); UI placement of the Chat voice control
 amended by product decision 63 (2026-12-28: inline composer control; Settings `bottomPanel`
-unchanged)
+unchanged); `bargeIn` default statement superseded by product decision 64 (2026-12-28: default on
+for fresh and missing settings, explicit saved `false` honored)
 Date: 2026-12-28
 Deciders: owner
 
@@ -35,8 +36,9 @@ Three gaps had to be closed without changing existing voice behavior:
   second microphone stream or running two tickers, while the Audio-tab test monitor keeps working
   outside capture. ADR-0015 required `StopMicMonitor` to emit a final zero level.
 
-`bargeIn` stays default `false` until the echo fix and the P6 hardware verification pass (item 55);
-this decision adds no interruption preference.
+`bargeIn` stayed default `false` until the echo fix and the P6 hardware verification pass (item 55);
+this decision adds no interruption preference. Superseded 2026-12-28 by product decision 64:
+`bargeIn` now defaults on for fresh and legacy-missing settings, explicit saved `false` honored.
 
 ## Decision
 
@@ -157,7 +159,7 @@ No backend contract above changes.
 | Capture ticker plus the existing monitor tap ticker | Rejected: duplicate `voice.micLevel` publishers at different phases overwrite each other's level and smoothing, and stopping one would zero the other's feed |
 | Derive "is Lily speaking" from session state alone for stop playback | Rejected: `speaking` is also true during barge-in capture/arbitration, carries no message identity across moves or reloads, and cannot distinguish a stale click from the active message; an explicit `playbackMessageId` is required |
 | Preference-only UI switches without backend enforcement | Rejected: a disabled microphone switch would still allow capture, TTS and usage through the mic intent, monitor and voice turns; a failed settings write plus UI-only stop gestures would leave capture or playback running with no backend fence |
-| Add a separate interruption preference for item 55 | Rejected: the owner's default interruption behavior is the default barge-in on decision; no new preference exists, and `bargeIn` stays default `false` until P6 |
+| Add a separate interruption preference for item 55 | Rejected: the owner's default interruption behavior is the default barge-in on decision; no new preference exists, and `bargeIn` stayed default `false` until P6 (superseded 2026-12-28 by product decision 64: default on) |
 
 ## Consequences
 
@@ -169,7 +171,9 @@ No backend contract above changes.
 - `StopPlayback` stops only speech: generation, streaming deltas, persistence and the microphone
   continue, and a suppressed turn ends through `ReplyFinished` instead of `reply.cancelled`.
 - Barge-in normalization avoids a false `speaking` state after a stop during barge-in, while
-  `yield`/`retort` semantics and the existing P6 gate are unchanged.
+  `yield`/`retort` semantics are unchanged; the existing P6 gate was unchanged at the time and is
+  superseded for the `bargeIn` default by product decision 64 (P3/P6 remain pending before
+  hardware acceptance).
 - The capture pipeline owns level publishing; `StopMicMonitor` no longer always emits a final zero
   (amending ADR-0015).
 - Risks: level publisher ownership must respect stop/join ordering around capture switches;
@@ -191,8 +195,10 @@ No backend contract above changes.
   `frontend/tests/voiceLifecycle.test.ts`, `frontend/tests/voicePanelMode.test.ts`,
   `frontend/tests/settingsSave.test.ts`, `frontend/tests/settingsDraft.test.ts`,
   `frontend/tests/uiFailure.test.ts`.
-- Not changed: `bargeIn` default stays `false` until the echo fix and P6 hardware verification
-  (item 55); message queue (items 42/59), message Retry/Edit (item 43), Russian localization
+- Not changed at the time: `bargeIn` default stayed `false` until the echo fix and P6 hardware
+  verification (item 55); superseded 2026-12-28 by product decision 64 (default on for fresh and
+  missing settings, explicit saved `false` honored; P3/P6 remain pending before hardware
+  acceptance). Message queue (items 42/59), message Retry/Edit (item 43), Russian localization
   (item 47) and the small-model setting (items 51/62) remain pending.
 
 See [voice-contracts.md](../architecture/voice-contracts.md),

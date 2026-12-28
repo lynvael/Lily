@@ -27,9 +27,9 @@ the owner.
 
 - Providers: `architecture/providers.md` owns adapter protocols, capabilities and failure semantics;
   `architecture/engines.md` owns registry, descriptors and validation.
-- Echo and interruption: `architecture/echo-cancellation.md` owns Shadow-only evidence and hardware
-  gates; `architecture/barge-in.md` owns decisions, fallback and budgeting; `design/voice.md` owns
-  the switch and feedback.
+- Echo and interruption: `architecture/echo-cancellation.md` owns progressive hybrid AEC,
+  Shadow-only evidence and hardware gates; `architecture/barge-in.md` owns decisions, fallback and
+  budgeting; `design/voice.md` owns the switch and feedback.
 - Statistics: `architecture/statistics.md` owns ledger attribution, unknown-versus-zero pricing and
   snapshot semantics; `architecture/persistence.md` owns transactions and storage;
   `design/statistics.md` owns presentation.

@@ -246,15 +246,16 @@ and use the backend default; 0 is an explicit value.":
 **Interruptions** — card description "Voice barge-in and the optional decision model that handles
 interruptions.":
 
-- **Voice barge-in (hands-free)**: `Switch` `bargeIn` (default off until the manual hardware smoke gate),
-  hint "Lets you interrupt Lily while she is speaking — works with speakers or headphones. Lily cancels
-  her own voice from the microphone; turn off for half-duplex if she still interrupts herself. A
-  headset's hardware mute switch isn't visible to Lily, so barge-in cannot work while muted.". Linear
-  echo cancellation is always on with the microphone and has no off switch
-  ([ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md)). No new interruption preference
-  exists; the default interruption behavior (interrupting Lily counts as a new message) depends on
-  default barge-in on (item 55, P6 gate); `bargeIn` stays default `false` until the echo-cancellation
-  fix and the P6 hardware verification pass.
+- **Voice barge-in (hands-free)**: `Switch` `bargeIn` (default on for fresh and legacy-missing
+  settings; explicit saved `false` honored), hint "Lets you interrupt Lily while she is speaking —
+  works with speakers or headphones. Lily cancels her own voice from the microphone; turn off for
+  half-duplex if she still interrupts herself. A headset's hardware mute switch isn't visible to
+  Lily, so barge-in cannot work while muted.". Echo cancellation is always on with the microphone
+  and has no off switch ([ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md)). No
+  new interruption preference exists; the default interruption behavior (interrupting Lily counts
+  as a new message) depends on default barge-in on (item 55, implemented for single-user
+  preproduction by item 64). P3/P6 owner-hardware verification remains pending before hardware
+  acceptance; `EchoGateEnforce` stays rejected and no automatic microphone opening exists.
 - **Decision model (interruption arbiter)**: `Select` over `type: "decision"` profiles only; first item
   "None (treat interruption as a new message)". Helper text: "Optional decision model that picks
   yield, continue or retort when you speak during playback; retort replies are written by the main LLM
@@ -407,8 +408,9 @@ Profiles and keys apply to the next message or voice turn.", header "Add profile
   blocked with "At most N (a quarter of the W-token context window)".
 - No arbiter profile by default (`arbiterProfileId` empty): any speech during `speaking` yields
   immediately; deleting the selected profile is blocked while in use.
-- `bargeIn` stays default off until the echo-cancellation fix and the manual P6 hardware
-  verification pass (item 55 accepts default barge-in on; [voice.md](voice.md)).
+- `bargeIn` defaults on for fresh and legacy-missing settings; explicit saved `false` is honored
+  (item 55, implemented by item 64; [voice.md](voice.md)). P3/P6 owner-hardware verification
+  remains pending before hardware acceptance.
 - Browser mock fakes audio devices, automatic capture levels, permission enforcement, a simulated
   ~100 ms microphone monitor stream and the `preserveThinking` setting (`DEFAULT_PRESERVE_THINKING`),
   and seeds two LLM profiles (`openai-main` default and `openai-fast`) for the composer selector;

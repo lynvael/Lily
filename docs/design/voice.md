@@ -178,13 +178,13 @@ Connecting and capture states:
 
 ## Barge-in and interruption
 
-- **Switch**: Settings → Advanced → Interruptions "Voice barge-in (hands-free)" (`bargeIn`, default off
-  until the manual hardware smoke gate passes) — [settings.md](settings.md#advanced-tab). Off is the
-  half-duplex fallback: speech during Lily's reply is ignored. No new interruption preference exists;
-  the Decision model and decision/retort prompts sit beside the switch, and with barge-in on and no
-  Decision model selected Lily stops speaking and treats what you say as a new message. The owner
-  decision (item 55) is default barge-in on; `bargeIn` stays default `false` until the
-  echo-cancellation fix and the P6 hardware verification pass (see Limitations and pending gates).
+- **Switch**: Settings → Advanced → Interruptions "Voice barge-in (hands-free)" (`bargeIn`, default on
+  for fresh and legacy-missing settings; explicit saved `false` honored) —
+  [settings.md](settings.md#advanced-tab). Off is the half-duplex fallback: speech during Lily's
+  reply is ignored. No new interruption preference exists; the Decision model and decision/retort
+  prompts sit beside the switch, and with barge-in on and no Decision model selected Lily stops
+  speaking and treats what you say as a new message. Default barge-in on is item 55, implemented
+  for single-user preproduction by item 64 (see Limitations and pending gates).
 - **When on**: you can speak while Lily is speaking, with speakers or headphones; Lily's own voice is
   removed from the microphone. Echo cancellation is always on with the microphone (no off switch); its
   mechanics, tuning and echo-processing limits belong to
@@ -310,17 +310,20 @@ Connecting and capture states:
 
 ## Limitations and pending gates
 
-- **Hardware gate**: `bargeIn` stays default off until the manual hardware smoke gate passes; turn it
-  off for half-duplex if Lily still interrupts herself on some hardware. A headset's hardware mute
-  switch is invisible to the backend — while muted there is no echo and no near-end speech.
-  **Default barge-in on (item 55, carrying item 45's default interruption behavior)**: the owner
-  decision is default barge-in on (interrupting Lily counts as a new message); `bargeIn` default
-  stays `false` until the echo-cancellation fix (in progress) and the manual P6 hardware
-  verification pass. This is an implementation dependency, not an open owner question; on the
-  owner's hardware Lily's own phrase leaked at 100% volume and caused a yield.
+- **Hardware gate**: progressive Sparse→Speex hybrid AEC runs in normal Lily immediately with no
+  feature flag (item 64); `bargeIn` defaults on for fresh and missing settings, and an explicit
+  saved `false` is honored. Turn it off for half-duplex if Lily still interrupts herself on some
+  hardware. A headset's hardware mute switch is invisible to the backend — while muted there is no
+  echo and no near-end speech. P3/P6 owner-hardware verification is still pending before hardware
+  acceptance (combined hybrid only; Sparse-only trials do not verify it); no automatic microphone
+  opening. Noise suppression affects the Speex path only and not Sparse until handoff, potentially
+  indefinitely; post-handoff mechanics belong to
+  [echo-cancellation.md](../architecture/echo-cancellation.md#progressive-hybrid-cancellation-current).
 - **Echo-dominance gate**: [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md) is
-  Shadow-only developer instrumentation (off by default, no muting, no user-visible control); hardware
-  measurement P3/P6 is pending and only owner evidence changes the gate.
+  Shadow-only developer instrumentation (off by default, no muting, no user-visible control).
+  Hybrid evidence is unsupported/zero, so the gate stays off; P3/P6 owner-hardware verification is
+  pending before hardware acceptance, `EchoGateEnforce` stays rejected, and valid mixed evidence
+  remains open.
 - Calibration and tuning limits are owned by [echo-cancellation.md](../architecture/echo-cancellation.md) —
   [Known limitations](../architecture/echo-cancellation.md#known-limitations).
 - **Non-blocking stream**: deltas render incrementally; voice status sits in the composer control
@@ -349,7 +352,8 @@ Connecting and capture states:
   `internal/bootstrap/app_voice_reconcile_test.go` and
   [ADR-0026](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md).
 - Voice timing, hardware and measurement verification follow [testing-voice.md](../standards/testing-voice.md);
-  the manual hardware smoke gate above is the remaining UX-relevant gate.
+  the owner-hardware P3/P6 verification above (combined hybrid; `bargeIn` default on per item 64)
+  is the remaining UX-relevant verification.
 
 ## References
 
@@ -367,4 +371,4 @@ Connecting and capture states:
 - [settings.md](settings.md) ([Advanced tab](settings.md#advanced-tab), [Voice tab](settings.md#voice-tab));
   [chat.md](chat.md); [ui-ux.md](ui-ux.md);
   [frontend-state.md](../standards/frontend-state.md#errors-and-diagnostics)
-- [product-decisions.md](../product-decisions.md) — items 45, 48–50, 54–55, 58, 61, 63
+- [product-decisions.md](../product-decisions.md) — items 45, 48–50, 54–55, 58, 61, 63–64

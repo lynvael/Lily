@@ -1,8 +1,8 @@
 # Voice testing
 
 Status: Current
-Scope: voice testing strategy — fixtures, thresholds, timing, allocation regressions — and the P3/P6 hardware
-measurement procedure/matrix. Gate status, required evidence and consequence of failure are owned by
+Scope: voice testing strategy — fixtures, thresholds, timing, allocation regressions — the progressive
+Sparse→Speex hybrid contract, and the P3/P6 hardware measurement procedure/matrix. Gate status, required evidence and consequence of failure are owned by
 [echo-cancellation.md → Verification and pending gates](../architecture/echo-cancellation.md#verification-and-pending-gates).
 General test rules and commands: [testing.md](testing.md); real-provider voice run:
 [testing-integration.md](testing-integration.md).
@@ -32,12 +32,20 @@ tails). `CGO_ENABLED=1` for cgo tests; `!cgo` validates config then returns `Err
   window needs ≥0.1 NCC margin. Preprocessor required: ≥8 dB over linear-only (linear <25 dB). Double-talk
   keeps near-end speech within −6..+3 dB and recovers ≥15 dB; early echo converges under 60/10 and 120/30;
   lag change realigns once.
-- Reset keeps the lag; reset/close idempotent; `Process` panics on length mismatch and after `Close`; `Stats`
+- Reset keeps the lag and restarts the hybrid progressive cycle; reset/close idempotent; `Process` panics on length mismatch and after `Close`; `Stats`
   from `LatencyHint` (silence never calibrates). Noise suppression: initial `EchoOptions.Suppression`, live
   `SetNoiseSuppression`, `Reset` keeps latest, no-preprocessor no-op, dB clamped 0..40 (default 15 → 15/40/15).
 - Calibration stall: `cgo && !race` asserts max calibration frame < 500 ms and linearized stereo ring
   occupancy < 48,000 samples (measured max ~30 ms); `-race` asserts only a 2 s hang guard
   (`calibrationStallCeiling`) with `enforceRingAbsorption=false`.
+- Progressive hybrid (current normal Lily): Sparse starts with 40 ms prior history, its available
+  range grows by 10 ms frames up to 300 ms, and lag is refined at sample resolution (not
+  quantized to 10 ms); it runs in parallel with raw Speex at 60/10; output hands off to Speex
+  2 s after calibration/realignment with an 80 ms fade; `Reset` restarts the cycle; a reference
+  discontinuity clears Sparse history but not the handoff or Speex state; noise suppression affects
+  Speex only and not Sparse until handoff (potentially indefinitely); hybrid evidence is
+  unsupported/zero; `Stats` reports Speex only. Valid mixed evidence remains open; Sparse-only
+  trials do not verify the combined hybrid.
 - Pure Go: suppression mapping/clamp, `estimateLag` NCC/refinement, recenter/deadband, hysteresis, failed
   calibration retry, `Reset` keeps alignment and clears pacing/history, request validation (evidence
   window/interval 10–1000, negative hint, canceled context), allocation-free calibration. Evidence: estimator
@@ -155,14 +163,20 @@ The P3/P6 hardware gate status, required evidence and consequence of failure are
 [echo-cancellation.md → Verification and pending gates](../architecture/echo-cancellation.md#verification-and-pending-gates).
 This section owns the measurement procedure and matrix referenced from there.
 
-P6 manual hardware smoke ([ADR-0013 acoustic echo cancellation](../decisions/0013-echo-cancellation.md)):
-real microphone and speakers, speaker and headset runs, 100 % and lower playback volume, with the
-[ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md) Shadow-only observations and
-counters. Run with `bargeIn=true` explicitly (default `false` drops `speaking` frames and masks the echo
-path). Hardware mic mute is invisible; 0.1 % clock drift degrades residual; 60/10 tuning is hardware-specific
-(120/30 fallback). Debug log `%APPDATA%\Lily\lily.log`, numeric/boolean/enum only, no audio or transcript.
+P6 manual hardware verification ([ADR-0013 acoustic echo cancellation](../decisions/0013-echo-cancellation.md)):
+real microphone and speakers, speaker and headset runs, 100 % and lower playback volume, on the
+combined progressive Sparse→Speex hybrid (Sparse-only trials do not verify it). P3/P6 remain pending
+before hardware acceptance; `bargeIn` defaults on for fresh and legacy-missing settings and an
+explicit saved `false` is honored (item 64); no automatic microphone opening; `EchoGateEnforce` stays
+rejected. Hybrid echo evidence is unsupported/zero, so the [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md)
+stays off in normal Lily (Shadow off); the ADR-0019 matrix below cannot be measured on the hybrid path
+until valid mixed evidence is designed (open). Hardware mic mute is invisible; 0.1 % clock drift
+degrades residual; 60/10 Speex tuning is hardware-specific (120/30 fallback). Noise suppression affects
+Speex only, not Sparse until handoff, potentially indefinitely. Debug log `%APPDATA%\Lily\lily.log`,
+numeric/boolean/enum only, no audio or transcript.
 
-P3/P6 gate measurement matrix (ADR-0019):
+Historical P3/P6 gate measurement matrix (ADR-0019; not measurable on the current hybrid path
+because evidence is unsupported/zero; valid mixed evidence remains open):
 
 - Thresholds and windows are fixed from fresh supported observations only; startup, reset/realignment and
   post-gap/refill windows are recorded separately (`supported_frames`/`fresh_frames` = 0) and never count as

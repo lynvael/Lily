@@ -107,8 +107,9 @@ Each flow summarizes coordination; the linked contract owns the details.
    target). Details — [audio-pipeline.md](audio-pipeline.md),
    [echo-cancellation.md](echo-cancellation.md),
    [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md).
-3. Barge-in is in the MVP but hands-free only with `bargeIn` enabled (default `false` until the
-   manual AEC hardware smoke gate = half-duplex fallback; frames during `speaking` are dropped).
+3. Barge-in is in the MVP and hands-free with `bargeIn` enabled (default on for fresh and
+   legacy-missing settings; explicit saved `false` = half-duplex fallback where frames during
+   `speaking` are dropped; item 64).
    With it on and the mic on, a phrase during `speaking` is transcribed and yields immediately or
    goes through Lily's optional decision-model interruption policy (`arbiterProfileId`):
    `yield`/`continue`/`retort`, where Lily resolves failure, timeout, low confidence, refusal or
@@ -199,10 +200,12 @@ shutdown order, and logging sinks are owned by [runtime.md](runtime.md); code pl
 
 ## Verification and pending gates
 
-- `bargeIn` stays `false` by default until the manual AEC hardware smoke gate; the echo-dominance
-  gate is Shadow-only developer instrumentation with P3/P6 owner-hardware measurement pending
-  ([echo-cancellation.md](echo-cancellation.md), [barge-in.md](barge-in.md),
-  [testing-voice.md](../standards/testing-voice.md)).
+- Progressive Sparse→Speex hybrid AEC runs in normal Lily and `bargeIn` defaults on for fresh and
+  legacy-missing settings (explicit saved `false` honored; item 64); P3/P6 owner-hardware
+  verification remains pending before hardware acceptance and `EchoGateEnforce` stays rejected. The
+  echo-dominance gate is Shadow-only and stays off under the hybrid (evidence unsupported/zero;
+  valid mixed evidence open) ([echo-cancellation.md](echo-cancellation.md),
+  [barge-in.md](barge-in.md), [testing-voice.md](../standards/testing-voice.md)).
 - Flows above are contract-tested at the port boundaries ([testing.md](../standards/testing.md));
   the real-provider suite is manual only
   ([ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md)).

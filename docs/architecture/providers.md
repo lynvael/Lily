@@ -301,7 +301,7 @@ attribution and pricing snapshots are in [statistics.md](statistics.md); voice-s
   [ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md).
 - `omnivoice` is fixed against the `omnivoice-lora` README dated 2026-12-23; revalidate when
   upgrading the local server.
-- Hardware gates (barge-in default, echo-dominance Shadow-only) are owned by
+- Hardware gates (P3/P6 combined-hybrid verification, echo-dominance Shadow-only) are owned by
   [barge-in.md](barge-in.md) and [echo-cancellation.md](echo-cancellation.md).
 
 ## References

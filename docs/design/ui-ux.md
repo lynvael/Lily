@@ -331,12 +331,14 @@ decisions (2026-12-27):
   `settingsValidation`, `profileDialog`, `settingsSave`, `voiceLifecycle`, `voicePanelMode`,
   `llmProfileSelector`, `profileSwitch` and the other modules named above). Component/Vitest tests
   are pending for every design surface ([testing.md](../standards/testing.md)).
-- Pending hardware gates: voice barge-in stays default off until the manual hardware smoke gate passes
-  ([voice.md](voice.md); [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md)); item
-  55 accepts default barge-in on as the implementation dependency on the echo fix and P6
-  verification. The echo-dominance gate
+- Pending hardware verification: progressive Sparse→Speex hybrid AEC runs in normal Lily with no
+  flag, and `bargeIn` defaults on for fresh/missing settings with explicit saved `false` honored
+  (item 64; [voice.md](voice.md); [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md)).
+  P3/P6 owner-hardware verification remains pending before hardware acceptance and `EchoGateEnforce`
+  stays rejected; no automatic microphone opening. The echo-dominance gate
   ([ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md)) is Shadow-only developer
-  instrumentation with no user-visible effect (off by default, never mutes).
+  instrumentation with no user-visible effect (off by default, never mutes); hybrid evidence is
+  unsupported/zero.
 
 ## References
 

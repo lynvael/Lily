@@ -262,7 +262,7 @@ OccurredAt}`; `RestoreSettings` emits no events.
 **Invariants**
 
 - `NewSettings` starts empty: no selected profiles, prompts `""`, `playbackVolume` 1.0, `ttsVoice`
-  `""`, `bargeIn` false, `microphoneEnabled` `DefaultMicrophoneEnabled = true`,
+  `""`, `bargeIn` true, `microphoneEnabled` `DefaultMicrophoneEnabled = true`,
   `lilyVoiceEnabled` `DefaultLilyVoiceEnabled = true`, `noiseSuppression` true,
   `noiseSuppressionDb` 15, `ttsPhraseLimitRunes`
   `DefaultTTSPhraseLimitRunes = 120` (`MinTTSPhraseLimitRunes = 20`, `MaxTTSPhraseLimitRunes =
@@ -272,7 +272,8 @@ OccurredAt}`; `RestoreSettings` emits no events.
   zero-valued params; non-zero params or a non-empty profile are validated (`ErrInvalidModelProfile`
   / `ErrInvalidGenerationParams`). Legacy files: missing noise suppression fields → `true`/15
   (pointer DTO fields in `adapters/settings/file`), missing `ttsPhraseLimitRunes` → 120, missing
-  `preserveThinking` → `true`, missing `microphoneEnabled`/`lilyVoiceEnabled` → `true`, missing
+  `preserveThinking` → `true`, missing `bargeIn` → `true`, missing
+  `microphoneEnabled`/`lilyVoiceEnabled` → `true`, missing
   device IDs or prompts → `""`; explicit `false`/`0` are kept.
   Explicit out-of-range values fail load (no silent clamp): `ErrInvalidNoiseSuppressionDb` outside
   0..40, `ErrInvalidTTSPhraseLimitRunes` outside 20..1000, `ErrInvalidArbiterPrompt` over 8000
@@ -296,9 +297,10 @@ OccurredAt}`; `RestoreSettings` emits no events.
   `VoiceService.SetVolume` while the aggregate persists it.
 - `UpdateTTSVoice`: trimmed free text, at most 100 runes (`ErrInvalidTTSVoice`); empty =
   engine/profile default; the MVP has no provider voice list.
-- `UpdateBargeIn`: default false (half-duplex fallback until the manual hardware smoke gate; UI
-  label "Voice barge-in (hands-free)"); linear AEC is always on with the microphone, no off switch
-  or tuning setting; frame handling and barge-in flow — [barge-in.md](barge-in.md),
+- `UpdateBargeIn`: default true for fresh and legacy-missing settings; explicit saved `false` is
+  honored (half-duplex fallback; UI label "Voice barge-in (hands-free)"); progressive Sparse→Speex
+  AEC is always on with the microphone, no flag, off switch or tuning setting; frame handling and
+  barge-in flow — [barge-in.md](barge-in.md),
   [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md),
   [ADR-0007 barge-in arbiter](../decisions/0007-barge-in-arbiter.md).
 - `UpdateNoiseSuppression` (default true) and `UpdateNoiseSuppressionDb` (integer 0..40, default 15;
@@ -478,9 +480,10 @@ segment/interrupting), `ReplyFinished` (`thinking → listening` if mic enabled 
   `Dialogue.SendMessages(..., directive="")`; mic off clears the queue. `yield`/`retort` send
   pending plus current phrase immediately (`Directive` empty for `yield`, the effective retort
   prompt for `retort`) — orchestration details in [audio-pipeline.md](audio-pipeline.md).
-- `bargeIn=false` (default) is the half-duplex fallback: frames during `speaking` are dropped while
-  capture stays open for the enabled mic; `bargeIn=true` enables `speaking → capturing` barge-in.
-  Linear AEC is always on with the microphone in cgo builds
+- `bargeIn=false` (explicit saved off) is the half-duplex fallback: frames during `speaking` are
+  dropped while capture stays open for the enabled mic; `bargeIn=true` (default) enables
+  `speaking → capturing` barge-in. Progressive Sparse→Speex AEC is always on with the microphone in
+  cgo builds
   ([ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md)). Wake-word is a future
   trigger, absent in the MVP.
 - Audio is never stored: bounded in-memory buffers; optional future Temp audio spool
@@ -618,7 +621,7 @@ driver. No binding contract or invariants exist for future channel storage.
 | `Conversation` | one dialogue | ≤ 1 active generation; valid transitions; stats only on terminal assistant messages and immutable; assistant-only artifacts within caps; terminal messages have no running tool calls |
 | `VoiceSession` | one voice session | strict state machine (incl. `interrupting`/`arbitrating`); mic flag never cancels reply/TTS/playback; segment only 16 kHz mono |
 | Usage ledger (`Record`) | append-only records per conversation | valid kind/outcome; non-negative quantities; cost from pricing snapshot (unpriced nil, free 0); never updated except `conversation_id` re-attribution during an exchange move; per-message costs need all LLM steps priced |
-| `Settings` | application settings | valid `ModelProfile`; profiles exist with right type (app); prompts ≤8000; volume ∈ [0,1]; `ttsVoice` ≤100; `bargeIn` false; `noiseSuppression` true; dB 0..40; phrase limit 20..1000; `preserveThinking` true; device IDs ≤256 |
+| `Settings` | application settings | valid `ModelProfile`; profiles exist with right type (app); prompts ≤8000; volume ∈ [0,1]; `ttsVoice` ≤100; `bargeIn` defaults true (explicit false kept); `noiseSuppression` true; dB 0..40; phrase limit 20..1000; `preserveThinking` true; device IDs ≤256 |
 | `ProfileCatalog` | engine profile catalog | unique `(type, id)`; id pattern `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`; known type; non-empty engine; derived-secret-ref collisions rejected; params JSON object; deleting a referenced profile forbidden (app-checked) |
 
 ## Compatibility
@@ -647,8 +650,9 @@ driver. No binding contract or invariants exist for future channel storage.
   built-in-only callback binding are covered by `internal/tools/*_test.go`,
   `internal/bootstrap/tools_test.go` and conversation tool-loop tests
   ([ADR-0025](../decisions/0025-standalone-tools.md)).
-- Pending gates are owned elsewhere: `bargeIn` default `false` until the manual AEC hardware smoke
-  gate and the echo-dominance Shadow-only measurement gate
+- Pending gates are owned elsewhere: P3/P6 owner-hardware verification of the combined Sparse→Speex
+  hybrid remains pending before hardware acceptance, and the echo-dominance gate stays Shadow-only
+  and off under the hybrid (evidence unsupported/zero)
   ([barge-in.md](barge-in.md), [echo-cancellation.md](echo-cancellation.md)). No domain-model gate
   is open.
 

@@ -17,11 +17,11 @@ Decisions: [ADR-0007 barge-in arbiter](../decisions/0007-barge-in-arbiter.md),
 
 ## Trigger and flow
 
-`bargeIn=false` (default until the manual hardware smoke gate passes) is the half-duplex
-fallback: frames during `speaking` are dropped. With `bargeIn=true` and the mic enabled,
-capture/VAD stay active during `speaking` in shared mode; toggling `bargeIn` while mic is on
-resets VAD/segmenter (not AEC). Hands-free barge-in relies on always-on AEC
-([echo-cancellation.md](echo-cancellation.md)).
+`bargeIn=false` (explicit off; also the honored saved value) is the half-duplex fallback: frames
+during `speaking` are dropped. With `bargeIn=true` (default on for fresh and legacy-missing
+settings) and the mic enabled, capture/VAD stay active during `speaking` in shared mode; toggling
+`bargeIn` while mic is on resets VAD/segmenter (not AEC). Hands-free barge-in relies on
+always-on progressive Sparse→Speex AEC ([echo-cancellation.md](echo-cancellation.md)).
 
 1. During `speaking`, VAD detects user speech → `VoiceSession.Interrupted(now)` (`speaking →
    capturing`, event `BargeInDetected`, `interrupting=true`). Barge-in is entered only when an
@@ -219,11 +219,14 @@ Tests: `internal/lily/arbiter/{arbiter,interruption,budget,fallback}_test.go`;
 `internal/bootstrap/lily_test.go` (bridges, shared entry, history, defaults);
 `internal/voice/app/bargein_test.go`, `usage_test.go`, `event_contract_test.go`;
 [testing-voice.md](../standards/testing-voice.md), [testing.md](../standards/testing.md).
-**Pending hardware gate**: `bargeIn` stays default `false` until the manual hardware smoke gate
-(P6) passes, and the echo-dominance gate it depends on is Shadow-only pending P3/P6 owner-hardware
-measurement. Unverified scope, required evidence and consequence of failure are owned by
+**Pending hardware verification**: `bargeIn` defaults on for fresh and legacy-missing settings and
+an explicit saved `false` is honored (items 55 and 64); P3/P6 owner-hardware verification of the
+combined Sparse→Speex hybrid remains pending before hardware acceptance, no automatic microphone
+opening exists and `EchoGateEnforce` stays rejected. The echo-dominance gate is Shadow-only and
+stays off under the hybrid (evidence unsupported/zero). Unverified scope, required evidence and
+consequence of failure are owned by
 [echo-cancellation.md](echo-cancellation.md#verification-and-pending-gates); only owner evidence
-changes either gate.
+changes these gates.
 
 ## Compatibility
 

@@ -30,7 +30,7 @@ Status: Current for all 17 documents.
 | [engines](architecture/engines.md) | Registry, descriptors, validation, pricing |
 | [providers](architecture/providers.md) | Wire protocols, parameters, capabilities, timeouts, redaction |
 | [audio-pipeline](architecture/audio-pipeline.md) | Voice lifecycle, segmentation, TTS, cancellation, recovery |
-| [echo-cancellation](architecture/echo-cancellation.md) | AEC, alignment, suppression, Shadow-only gate, hardware gates |
+| [echo-cancellation](architecture/echo-cancellation.md) | Progressive Sparse→Speex hybrid, alignment, suppression, Shadow-only gate, hardware gates |
 | [barge-in](architecture/barge-in.md) | `bargeIn` trigger, arbiter budget, outcomes, fallback, prompts |
 | [persistence](architecture/persistence.md) | Storage boundaries, transactions, compatibility, migrations |
 | [project-structure](architecture/project-structure.md) | Layout, composition root, where to add code |
@@ -45,7 +45,7 @@ Status: Current for all seven documents.
 | [documentation](standards/documentation.md) | Ownership, document structure, hard rules |
 | [libraries](standards/libraries.md) | Dependency policy, choices, native obligations |
 | [testing](standards/testing.md) | Levels, patterns, fakes, SQLite strategy, commands |
-| [testing-voice](standards/testing-voice.md) | Fixtures, timing, allocations, hardware gates (P3/P6 pending) |
+| [testing-voice](standards/testing-voice.md) | Fixtures, timing, allocations, hybrid contract, hardware verification (P3/P6 pending) |
 | [testing-integration](standards/testing-integration.md) | Manual provider suite, safety, secret boundaries |
 | [frontend](standards/frontend.md) | FSD-lite modules, bindings, Go contract, security |
 | [frontend-state](standards/frontend-state.md) | State ownership, concurrency, stale rejection, retry, recovery |
@@ -65,8 +65,13 @@ Status: Current for all six documents.
 
 ## Product decisions
 
-[product-decisions.md](product-decisions.md) — Status: Current. Owner register: 63 numbered
+[product-decisions.md](product-decisions.md) — Status: Current. Owner register: 64 numbered
 decisions, dropped scope, process decisions, unresolved gates.
+
+## Roadmap
+
+[roadmap.md](roadmap.md) — Status: Current. Priority ordering of pending work; gates and acceptance
+stay with [product-decisions.md](product-decisions.md) and the linked documents.
 
 ## Planned features and integrations
 
@@ -94,19 +99,19 @@ Status: Planned for all nine; none is implemented.
 | [0004](decisions/0004-audio-vad-onnx.md) | Silero VAD on ONNX Runtime | Accepted |
 | [0005](decisions/0005-cgo-audio-build.md) | CGO audio/VAD boundary, ONNX Runtime provisioning | Accepted (amended) |
 | [0006](decisions/0006-app-tools.md) | App tools via LLM function calling | Accepted (partially superseded by ADR-0023; amended by ADR-0025) |
-| [0007](decisions/0007-barge-in-arbiter.md) | Barge-in with optional arbiter | Accepted (partially superseded; amended by ADR-0013) |
+| [0007](decisions/0007-barge-in-arbiter.md) | Barge-in with optional arbiter | Accepted (partially superseded; amended by ADR-0013 and item 64) |
 | [0008](decisions/0008-voice-playback-and-event-spool.md) | Negotiated playback, persistent event spool | Accepted |
 | [0009](decisions/0009-profiles-and-secrets.md) | Engine profiles in the app, keyring secrets | Accepted (amended) |
 | [0010](decisions/0010-decision-model-arbiter.md) | Decision-model arbiter, barge-in outcomes | Accepted (amended) |
 | [0011](decisions/0011-streaming-tts.md) | Streaming TTS (PCM), incremental playback | Accepted (amended) |
 | [0012](decisions/0012-decision-context-budget.md) | Decision-model context window budget | Accepted (amended) |
-| [0013](decisions/0013-echo-cancellation.md) | Acoustic echo cancellation with SpeexDSP | Accepted (amended; P6 smoke pending) |
+| [0013](decisions/0013-echo-cancellation.md) | Acoustic echo cancellation with SpeexDSP | Accepted (amended; Sparse→Speex hybrid; P3/P6 pending) |
 | [0014](decisions/0014-llm-context-budget.md) | LLM context window budget for chat history | Accepted (amended) |
 | [0015](decisions/0015-audio-devices-and-mic-monitor.md) | Audio device selection, mic level monitor | Accepted |
 | [0016](decisions/0016-dialogue-statistics.md) | Dialogue statistics: metrics, ledger, cost, UI | Accepted (amended) |
 | [0017](decisions/0017-journal-window-and-jsonl-log.md) | Journal window, shared log level, JSON Lines log | Accepted (amended) |
 | [0018](decisions/0018-tts-phrase-limit.md) | TTS phrase length limit | Accepted |
-| [0019](decisions/0019-echo-dominance-gate.md) | Echo-dominance gate before VAD | Accepted (Shadow-only; P3/P6 pending) |
+| [0019](decisions/0019-echo-dominance-gate.md) | Echo-dominance gate before VAD | Accepted (Shadow-only; P3/P6 pending; hybrid evidence unsupported) |
 | [0020](decisions/0020-per-message-statistics.md) | Per-message statistics in the statistics panel | Accepted |
 | [0021](decisions/0021-real-provider-integration-tests.md) | Real-provider integration test suite | Accepted |
 | [0022](decisions/0022-lively-chat-rendering.md) | Lively chat rendering | Accepted |
@@ -116,8 +121,9 @@ Status: Planned for all nine; none is implemented.
 | [0026](decisions/0026-voice-capabilities-playback-suppression-and-metering.md) | Independent voice capabilities, playback suppression and conversational metering | Accepted (implemented) |
 
 ADR-0019 is Shadow-only developer instrumentation: off by default, no muting, `EchoGateEnforce`
-rejected. P3/P6 owner-hardware measurement pending — not hardware acceptance; `bargeIn` stays
-`false` by default.
+rejected. P3/P6 owner-hardware verification pending — not hardware acceptance; progressive
+Sparse→Speex hybrid AEC runs in normal Lily and `bargeIn` defaults on for fresh and missing
+settings, explicit saved `false` honored (product decision 64).
 
 ## Onboarding reading order
 

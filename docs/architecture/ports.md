@@ -193,8 +193,10 @@ mutually exclusive.
   built-in-only create callback are covered by `internal/tools/*_test.go` and
   `internal/bootstrap/tools_test.go`; conversation tool-loop tests use a test executor.
   `internal/permissions` is interfaces only and has no behavior to verify yet.
-- Hardware and measurement gates owned elsewhere: barge-in `bargeIn` default `false` and the
-  echo-dominance Shadow-only gate remain pending P3/P6 owner-hardware measurement
+- Hardware and measurement gates owned elsewhere: P3/P6 owner-hardware verification of the
+  combined Sparse→Speex hybrid remains pending before hardware acceptance; `bargeIn` defaults on
+  for fresh and missing settings (explicit saved `false` honored) and the echo-dominance gate stays
+  Shadow-only and off under the hybrid (evidence unsupported/zero)
   ([echo-cancellation.md](echo-cancellation.md), [barge-in.md](barge-in.md)); voice testing
   strategy — [testing-voice.md](../standards/testing-voice.md).
 - `!cgo` stubs exist for cross-platform compilation and unit tests only; the supported build/CI
