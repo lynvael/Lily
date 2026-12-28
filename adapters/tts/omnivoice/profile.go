@@ -1,6 +1,7 @@
 package omnivoice
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -91,10 +92,16 @@ func ValidateProfile(p engines.Profile) error {
 }
 
 func validateDuration(raw json.RawMessage) error {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
 	var params struct {
 		Duration *float64 `json:"duration"`
 	}
-	if err := json.Unmarshal(raw, &params); err != nil || params.Duration == nil {
+	if err := json.Unmarshal(raw, &params); err != nil {
+		return fmt.Errorf("%w: parse params: %v", engines.ErrInvalidProfileParams, err)
+	}
+	if params.Duration == nil {
 		return nil
 	}
 	duration := *params.Duration

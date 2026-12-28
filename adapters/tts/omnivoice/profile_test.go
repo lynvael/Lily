@@ -44,7 +44,7 @@ func TestOmnivoiceDescriptorSchema(t *testing.T) {
 		{Value: "pcm", Label: "PCM"},
 		{Value: "wav", Label: "WAV"},
 	}, byKey["response_format"].Enum)
-	require.Equal(t, "", byKey["voice"].Default)
+	require.Empty(t, byKey["voice"].Default)
 	require.Equal(
 		t,
 		"Server-registered cloned voice name; empty uses the server default and voice design through instructions",
@@ -311,11 +311,18 @@ func TestProfileRulesDoNotRepeatSchemaValidation(t *testing.T) {
 			registryErr: "expected integer",
 		},
 		{
-			name: "malformed params only is not rechecked by rules",
+			name: "empty params use defaults",
+			profile: with(func(p *engines.Profile) {
+				p.Params = nil
+			}),
+		},
+		{
+			name: "malformed params rejected by rules",
 			profile: with(func(p *engines.Profile) {
 				p.Params = json.RawMessage(`{`)
 			}),
 			validateErr: "parse params",
+			rulesErr:    "parse params",
 			registryErr: "parse params",
 		},
 		{
