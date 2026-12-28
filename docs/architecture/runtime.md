@@ -63,16 +63,32 @@ Lookup: `internal/platform/config`, `internal/platform/secrets`, `internal/boots
    ([engines.md](engines.md)). `newUsageAdapter` implements both recorder ports (profile → model +
    `engines.Pricing` snapshot; missing profile/parse error → unpriced with log;
    [statistics.md](statistics.md)). `conversation/app.NewService` (repository, model factory,
-   `settingsProfileProvider`, logger, usage/reply-preference options) creates the single
-   `ToolRegistry` (`create_conversation` + `WithTools`, not per turn/in bootstrap;
-   [ADR-0006 app tools](../decisions/0006-app-tools.md)). Immediately after, before voice/UI,
+   `settingsProfileProvider`, `newToolExecutor(nil)` executor, logger,
+   usage/reply-preference options) receives the `conversation/ports.ToolExecutor[ReplyEvent]`
+   bridge built once per service in `internal/bootstrap/tools.go`; `toolExecutorAdapter` wraps
+   the standalone `internal/tools` default registry (built-in `create_conversation` + custom
+   overlay; not per turn) ([ADR-0006 app tools](../decisions/0006-app-tools.md),
+   [ADR-0025 standalone tools](../decisions/0025-standalone-tools.md)). Immediately
+   after, before voice/UI,
    `chatSvc.RecoverInterruptedGenerations(ctx)` runs: list failure aborts startup; corrupt or
-   unsaveable conversations are skipped with a log.
+   unsaveable conversations are skipped with a log. Then `newLilyService` creates the single
+   `lily/app.Service[ReplyStream]` over one Lily entity for the application lifetime (the app
+   service constructs the `lily/arbiter` interruption scenario over the same entity and delegates
+   to it) with bridges: `lilyGenerationAdapter` (`conversation/app.SendUserMessages`),
+   `lilyInterruptionSettings` (`settings/app.Get` snapshot), `lilyHistory`
+   (`conversation/app.GetConversation`, last 12 messages) and the decision factory
+   (`registryFactory[lily/ports.DecisionModel]`). Lily errors abort startup (`bootstrap: lily`).
+   `newChatBackend` routes UI chat `SendMessage` through Lily; `newDialogueAdapter` routes voice
+   `SendMessages` through Lily and `Messages` directly to conversation; `newLilyInterruption`
+   implements `voice/ports.Interruption` over Lily `PrepareInterruption`/`ResolveInterruption`.
+   UI settings defaults come from `lily/domain.DefaultDecisionSystemPrompt` and `DefaultRetortPrompt`
+   ([ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md)).
 5. **Voice wiring (`newVoiceBackend`).** cgo: `sileroonnx.Initialize("")` resolves ONNX Runtime
    (explicit → `LILY_ONNXRUNTIME_PATH` → next to executable) and initializes it once; VAD, `malgo`
-   audio/devices and shared STT/TTS/decision factories are created; arbiter construction failure
-   logs `voice: arbiter disabled` (empty `arbiterProfileId` yields immediately); `Echo:
-   aecspeexdsp.NewFactory()` enables AEC in cgo builds; `AudioDevices: malgo`. Any init failure
+   audio/devices and shared STT/TTS factories are created; the decision registry/factory is owned
+   by Lily service wiring; `Echo: aecspeexdsp.NewFactory()` enables AEC in cgo builds;
+   `AudioDevices: malgo`; voice receives `Conversations: newDialogueAdapter(chatSvc, lilySvc)` and
+   `Interruptions: newLilyInterruption(lilySvc)`. Any init failure
    (missing ONNX Runtime, factory/service error) is logged and falls back to
    `unavailableVoiceBackend` (`available=false`; non-empty `SetMicIntent` → `ErrUnavailable`; empty
    Off accepted). `CloseEnvironment` runs on construction failure. Idempotent

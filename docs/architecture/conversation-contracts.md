@@ -45,13 +45,21 @@ planned; the service saves after every aggregate change and applies a validated 
 `ProfileProvider` and `ReplyPreferences`
 are declared here and implemented over `settings/app`
 ([settings-contracts.md](settings-contracts.md#preferences-consumed-by-other-contexts));
-nil/missing `ReplyPreferences` defaults to `true`.
+nil/missing `ReplyPreferences` defaults to `true`. Send commands carry an optional
+`ComposeSystemPrompt func(basePrompt string) string`; Lily's `SendMessages` prepares it from
+`EffectiveSystemPrompt` and bootstrap bridges `lily/ports.Generation[ReplyStream]` to
+`conversation/app.SendUserMessages`. Conversation applies the function under its conversation
+lock to a copy of the loaded profile; it never imports Lily
+([domain-model.md](domain-model.md#context-lily-core), [ADR-0024](../decisions/0024-one-lily-entity.md)).
 
 ## Dialogue port
 
-Narrow consumer-owned port from `voice/app` to the conversation context: `voice/app` depends on it
-only, `internal/voice/**` imports no `internal/conversation/**` packages, and
-`internal/bootstrap/dialogue.go` wraps `*conversation/app.Service` as the only adapter.
+Narrow consumer-owned port from `voice/app` toward the conversation context: `voice/app` depends on
+it only, `internal/voice/**` imports no `internal/conversation/**` packages, and
+`internal/bootstrap/dialogue.go` is the only adapter. `SendMessages` delegates to the shared Lily
+turn entry (`lily/app.Service.SendMessages` with the batch and optional turn directive), which
+then calls `conversation/app.SendUserMessages` through the generation bridge; `Messages` reads
+`conversation/app.GetConversation` directly for stored artifacts and existence checks.
 
 `DialogueEventKind` (wire string): `DialogueStarted` (`started`), `DialogueDelta` (`delta`),
 `DialogueDone` (`done`), `DialogueFailed` (`failed`), `DialogueCancelled` (`cancelled`),
@@ -67,7 +75,9 @@ existence only).
 
 - Invalid/unknown conversation ID → `ErrDialogueNotFound` (`voice/ports` sentinel, `errors.Is`; the
   adapter wraps `ErrNotFound` and parse errors). `Messages(ctx, id, 0)` checks existence for
-  microphone enable; the arbiter asks for 12.
+  microphone enable; voice reads stored artifacts through it. Lily's interruption `History` port is
+  a separate bootstrap adapter over `conversation/app.GetConversation` that reads the last 12 raw
+  messages.
 - `SendMessages` calls `SendUserMessages`: `texts` become separate user messages in order, then
   one streaming reply with the optional transient `Directive`. `RecordAssistantMessage` was
   removed: a retort is an ordinary reply
@@ -97,11 +107,15 @@ emitted owner); `ReplyStarted` adds `UserMessageIDs` (aligned with sent texts), 
 boundary; text path only); terminal events carry `Stats` (nil when none). `Recv()` returns
 `io.EOF` after the terminal event; `Close()` requests cancellation without waiting for settlement.
 
-`SendMessageCommand{ConversationID, Text, Directive}` and `SendUserMessagesCommand` (`Texts
-[]string`); `Directive` is transient, never persisted. `NewService(store, chat, profiles, opts
-...Option)` takes the repository, `ChatModelFactory`, `ProfileProvider`; options include
-`WithLogger`, `WithTools`, `WithClock`, `WithUsageRecorder` (nil = no ledger writes),
-`WithReplyPreferences` (nil preserves stored reasoning). Methods: `CreateConversation`,
+`SendMessageCommand{ConversationID, Text, ComposeSystemPrompt}` and `SendUserMessagesCommand`
+(`Texts []string`, `ComposeSystemPrompt func(basePrompt string) string`); the composer is
+optional, applied once under the conversation lock to the loaded profile copy after validation,
+model build and message save, and never persisted (tests cover validation order and per-turn
+isolation). `NewService(store, chat, profiles, tools, opts ...Option)` takes the repository,
+`ChatModelFactory`, `ProfileProvider` and required `ports.ToolExecutor[ReplyEvent]`; options
+include `WithLogger`, `WithClock`, `WithUsageRecorder` (nil = no ledger writes),
+`WithReplyPreferences` (nil preserves stored reasoning). There is no `WithTools` option and
+conversation imports no tools package. Methods: `CreateConversation`,
 `SendMessage`, `SendUserMessages`, `RecordAssistantMessage`, `GetConversation`,
 `ListConversations`, `RenameConversation` (under the conversation lock: loads the aggregate,
 validates and trims the title via domain `Rename` — empty or over 200 runes is
@@ -111,14 +125,23 @@ validates and trims the title via domain `Rename` — empty or over 200 runes is
 reply ID; `conversationID` must be the generation's current or original owner), `Shutdown`,
 `RecoverInterruptedGenerations`.
 
-App tools: the registry is built once in `NewService` from `create_conversation` plus an optional
-`WithTools` overlay (custom tools can shadow built-ins); definitions go to the model each turn;
-execution is bounded to max 4 tool rounds per user message. `AppTool` has `Definition()` and
-`Execute(ctx, call) (ToolResult, error)`; `ToolResult{Content, IsError, Events}` (`Events
-[]ReplyEvent`, emitted on the active reply stream on tool success; a tool-emitted
-`ReplyConversationCreated` is sanitized to the legacy `{ConversationID, Title}` form — only the
-generation's committed move event carries move metadata); `ToolRegistry` has `Definitions()` and
-`Lookup(name)`.
+App tools: `conversation/ports` declares `ToolExecutor[Event]`
+(`Definitions() []ToolDefinition`; `Execute(ctx, ToolCall, ToolCreateConversationFunc)
+ToolResult[Event]`), `ToolResult[Event]{Content, IsError, Events}` and
+`ToolCreateConversationFunc`. `conversation/app.NewService` receives the executor as a required
+dependency; bootstrap `toolExecutorAdapter` (`internal/bootstrap/tools.go`) bridges it over the
+standalone `internal/tools` package (`tools.Tool`, `tools.Registry`, `tools.Execute`,
+`tools.NewDefaultRegistry` with built-in `create_conversation` plus custom overlay), constructed
+once per service via `newToolExecutor`. Definitions go to the model each turn; execution is
+bounded to max 4 tool rounds per user message. `internal/tools` owns lookup, JSON-object argument
+validation and error-result encoding; conversation sanitizes emitted events (a tool-emitted
+`ReplyConversationCreated` becomes the legacy `{ConversationID, Title}` form — only the
+generation's committed move event carries move metadata), filters terminal tool events, saves
+tool-call artifacts, meters steps, handles cancellation and keeps ADR-0023 exchange move
+atomicity. Conversation retains the LLM loop. Only the built-in `create_conversation` receives
+the generation's per-execution `ToolCreateConversationFunc`; custom tools (including a custom
+tool shadowing that name) receive `Execute(ctx, call)` only and cannot trigger a transfer
+([ADR-0025](../decisions/0025-standalone-tools.md)).
 
 ## SendMessages use case
 
@@ -163,9 +186,10 @@ longer uses it — a retort is an ordinary generated reply.
 ## Reply lifecycle and tool loop
 
 On `FinishToolCalls` the tool loop accumulates `ChatChunk.ToolCalls` by index, executes through
-the registry (unknown tool / invalid arguments / tool error → error tool result returned to the
-model), appends the transient assistant tool-call message and tool-result messages, and calls
-`ChatModel.Stream` again (max 4 rounds; exceeding → `ReplyFailed`).
+the injected `ports.ToolExecutor` (bootstrap adapter over standalone `internal/tools`; unknown
+tool / invalid arguments / tool error → error tool result returned to the model), appends the
+transient assistant tool-call message and tool-result messages, and calls `ChatModel.Stream`
+again (max 4 rounds; exceeding → `ReplyFailed`).
 
 - Tool-call record IDs are unique across the reply (`normalizeRoundToolCalls`): provider IDs of the
   round are reserved before synthesis; a missing provider ID is synthesized as `tc_<position>`
@@ -191,9 +215,10 @@ message and follow-up tool-result messages are transient (not persisted; recorde
 A stream with tool-call fragments but no `FinishToolCalls`, or `FinishToolCalls` with no calls,
 moves the reply to `ReplyFailed` instead of silently dropping the calls.
 
-`create_conversation` validates its arguments and asks the active generation for a create-and-move
-operation; only the generation's own request can authorize a transfer (a custom tool event never
-does). The first valid call plans `PlanExchangeMove` (the ordered user message IDs followed by the
+`create_conversation` validates its arguments in `internal/tools` and asks the active generation
+for a create-and-move operation through the built-in-only per-execution callback; a custom tool
+(including a shadowing custom `create_conversation`) receives no callback and its event can never
+authorize a transfer. The first valid call plans `PlanExchangeMove` (the ordered user message IDs followed by the
 streaming assistant reply must be the exact exchange suffix of the origin; the destination is new)
 and runs `MoveExchange`; on commit the run's aggregate and lock move to the destination, the same
 generation is re-keyed in `s.gens` under `s.mu` (the reply ID never changes), the origin lock is
@@ -210,8 +235,10 @@ may be retried. Validation or confirmed rollback failures produce an error tool 
 origin; an unreconciled commit failure stops the reply without saving either conversation
 ([ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md)).
 The `voice/app` dialogue adapter consumes the move event to follow the destination
-([voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery)). `Directive` is
-appended to the base system prompt for that turn only and never stored. `CancelGeneration` cancels
+([voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery)). The turn
+`Directive` is turned by Lily `SendMessages` into `ComposeSystemPrompt`, which conversation
+applies to the active `SystemPrompt` under the lock for that turn only and never stores
+([domain-model.md](domain-model.md#context-lily-core)). `CancelGeneration` cancels
 the active generation owning the conversation (terminal event still delivered); `CancelReply`
 does the same by the stable reply ID across a move; the UI driver chooses how to deliver
 `ReplyEvent`. `DeleteConversation` cancels or waits only for a generation owning the requested
@@ -261,8 +288,8 @@ The active `ModelProfile` comes through `ProfileProvider`; the composition root'
 building the engine and opening `Stream`. `ReplyStream` owns the instance: on a terminal event,
 error or `Close` it closes `ChatStream` and calls `ChatModel.Close()`. A profile edit applies to
 the next turn; the old engine closes when its last stream finishes or is cancelled. Same per-build
-rule for `TranscriberFactory`/`SynthesizerFactory` (`ProfileID` from `ActiveAudioProfiles`) and
-`DecisionModelFactory`.
+rule for `TranscriberFactory`/`SynthesizerFactory` (`ProfileID` from `ActiveAudioProfiles`); the
+decision `DecisionModelFactory` belongs to Lily's interruption policy, not conversation.
 
 ## Chat-history context budget
 
@@ -274,10 +301,10 @@ tool-round loop ([ADR-0014 LLM context budget](../decisions/0014-llm-context-bud
   `requestOverheadTokens = 128`, `messageOverheadTokens = 4`. Output reserve:
   `min(params.MaxTokens, max(1, window / 4))`; the effective request `max_tokens` is clamped to
   that reserve.
-- Estimated against the window: the full system prompt (including the transient retort directive
-  when set), tool definitions (name, description, JSON-schema parameters), the current input and
-  the candidate history; each message costs its content and reasoning estimates plus 4 tokens plus
-  its tool-call name/arguments estimates.
+- Estimated against the window: the full effective system prompt (base plus transient directive
+  composed under the lock when set), tool definitions (name, description, JSON-schema parameters),
+  the current input and the candidate history; each message costs its content and reasoning
+  estimates plus 4 tokens plus its tool-call name/arguments estimates.
 - `available = window − outputReserve − 128 − estimate(system prompt, retort directive, tools)`.
   `available <= 0` drops tools (warning `conversation: dropping tools to fit context window`) and
   re-checks; still `<= 0` fails with `ErrContextBudgetExhausted` before any model call (the reply
@@ -344,6 +371,7 @@ validation (`domain.ErrInvalidTitle`) and not-found (`ports.ErrNotFound`) stay `
 
 - [ADR-0006 app tools](../decisions/0006-app-tools.md),
   [ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md),
+  [ADR-0025 standalone tools package and executor port](../decisions/0025-standalone-tools.md),
   [ADR-0014 LLM context budget](../decisions/0014-llm-context-budget.md),
   [ADR-0016 dialogue statistics](../decisions/0016-dialogue-statistics.md),
   [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),

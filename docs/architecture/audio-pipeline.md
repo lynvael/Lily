@@ -13,19 +13,23 @@ and its gate are in [echo-cancellation.md](echo-cancellation.md); interruption a
 
 Capture → AEC (cgo builds register `EchoCancellerFactory`; 48 kHz mono capture, reference tap from
 playback, [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md)) → 16 kHz resample → Silero VAD
-(ONNX) → segment → STT → LLM via `voice/ports.Dialogue` (adapted to `conversation/app` in
-bootstrap) → TTS (one-shot `Synthesize`, or `SynthesizeStream` with `StreamingSynthesizer`;
+(ONNX) → segment → STT → LLM via `voice/ports.Dialogue` (bootstrap adapter routes
+`SendMessages` through Lily's shared turn entry, which composes the turn prompt and calls
+`conversation/app`) → TTS (one-shot `Synthesize`, or `SynthesizeStream` with `StreamingSynthesizer`;
 `omnivoice` streams PCM by default,
 [ADR-0011 streaming TTS](../decisions/0011-streaming-tts.md)) → playback (format from
 `PlaybackStream.Info()`; streamed chunks via `audio.PlaybackConverter`).
 
 With the mic on and `bargeIn` enabled, capture/VAD stay active during `speaking` and AEC removes
 Lily's voice; `bargeIn=false` (default until the manual hardware smoke gate) drops `speaking`
-frames (half-duplex). A phrase during `speaking` interrupts immediately or passes the optional
-decision-model arbiter (`yield`/`continue`/`retort`; [ADR-0007 barge-in arbiter](../decisions/0007-barge-in-arbiter.md),
+frames (half-duplex). A phrase during `speaking` interrupts immediately or passes Lily's optional
+decision-model interruption policy (`yield`/`continue`/`retort`;
+[ADR-0007 barge-in arbiter](../decisions/0007-barge-in-arbiter.md),
 [ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md),
-[ADR-0012 decision context budget](../decisions/0012-decision-context-budget.md)) — [barge-in.md](barge-in.md). Wake-word
-is future. Ports: [voice-contracts.md](voice-contracts.md), [ports.md](ports.md).
+[ADR-0012 decision context budget](../decisions/0012-decision-context-budget.md),
+[ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md)) —
+[barge-in.md](barge-in.md). Wake-word is future. Ports:
+[voice-contracts.md](voice-contracts.md), [ports.md](ports.md).
 
 ```text
 OpenCapture (AEC: {48000, 1, DeviceID}; bypass: zero rates + DeviceID → 16 kHz mono; shared mode)
@@ -182,13 +186,17 @@ frame (`MaxSegmentSamples >= FrameSize`, 32 ms) — else `ErrInvalidSegmenterCon
   `TranscriptionFailed`, same transitions, `voice.state` error `"transcription failed"`. Adapter
   parameters: [voice-contracts.md](voice-contracts.md#speech-ports),
   [providers.md](providers.md).
-- **Dialogue**: `SendMessages(conversationID, texts, directive)` (adapter →
-  `conversation/app.Service.SendUserMessages`) appends `texts` in order as separate user messages
+- **Dialogue**: `SendMessages(conversationID, texts, directive)` (bootstrap adapter → Lily
+  `SendMessages` → `conversation/app.Service.SendUserMessages` with a per-turn prompt composer)
+  appends `texts` in order as separate user messages
   (one phrase normally; pending + current for `yield`/`retort`; all pending on a natural
-  `continue` flush) and generates one streamed reply; `directive` empty except `retort`.
-  `TranscriptReady(t, arbiterAvailable, now)` → `thinking` (or `arbitrating`). Voice turns are
-  ordinary messages; UI stays on chat and consumes `reply.*`
-  ([voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery)).
+  `continue` flush) and generates one streamed reply; `directive` is empty except `retort`, where
+  voice passes Lily's `InterruptionResult.Directive`.
+  `TranscriptReady(t, arbiterAvailable, now)` → `thinking` (or `arbitrating`);
+  `arbiterAvailable` comes from Lily's `Interruption.Prepare` snapshot at speech onset. Voice
+  turns are ordinary messages; UI stays on chat and consumes `reply.*`
+  ([voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery),
+  [ADR-0024](../decisions/0024-one-lily-entity.md)).
 - **Phrase split**: deltas accumulate; `SentenceSplitter` splits under one limit —
   `ttsPhraseLimitRunes` (integer 20..1000, default 120; slider step 10) or static
   `WithSentenceSplitterConfig` override. The limit is read once per reply via
@@ -260,9 +268,9 @@ frame (`MaxSegmentSamples >= FrameSize`, 32 ms) — else `ErrInvalidSegmenterCon
 
 - **Cancel scopes**: `genCtx` (LLM generation: `ReplyStream.Close`/`CancelGeneration` →
   `ChatStream.Close`) and `playbackCtx` (TTS worker, phrase queue, `PlaybackStream.Close`).
-  `continue` cancels neither; `yield`/`retort` cancel both; arbiter failure/timeout/low
-  confidence/refusal behaves as `yield`; `DisableMic` cancels neither; hard `Stop`/shutdown/`ctx`
-  cancels both — [barge-in.md](barge-in.md#outcomes).
+  `continue` cancels neither; `yield`/`retort` cancel both; any Lily interruption failure/timeout/
+  low confidence/refusal resolves to `yield`; `DisableMic` cancels neither; hard
+  `Stop`/shutdown/`ctx` cancels both — [barge-in.md](barge-in.md#outcomes).
 - **Old stream settlement**: closing the old reply stream and its terminal claim are owned by
   [conversation-contracts.md](conversation-contracts.md#stream-emission-and-terminal-claim);
   `voice/app` still drains `Recv()` to terminal/`io.EOF` on `yield`/`retort` to observe settlement
@@ -273,12 +281,13 @@ frame (`MaxSegmentSamples >= FrameSize`, 32 ms) — else `ErrInvalidSegmenterCon
   never targets an auto-deleted origin.
 - **Event loop and errors**: capture is not blocked on downstream (dropping frame channel,
   capacity 8). One event-loop goroutine owns mutable session/turn state; helper goroutines
-  (capture reader, VAD processor, STT, reply reader, playback worker, arbiter, conversation
-  calls) post results back. Adapter errors never crash the session: logged without user
+  (capture reader, VAD processor, STT, reply reader, playback worker, interruption decision,
+  conversation calls) post results back. Adapter errors never crash the session: logged without user
   text/secrets, mapped to UI events/state, session returns to `listening` (or `idle` if mic off)
   except `Stop`. Mapping: STT failure → `TranscriptionFailed`; empty transcript →
   `NoSpeechDetected` (no error); empty LLM reply/`ReplyFailed` → `ReplyFailed` from `thinking`;
-  TTS/playback failure → `SpeakingFailed` from `speaking`; arbiter failure → `yield`; capture
+  TTS/playback failure → `SpeakingFailed` from `speaking`; interruption failure → effective
+  `yield`; capture
   read error → mic off with `microphone is unavailable: <cause>`.
 - **Presentation events**: the event buffer and SQLite spool policy (256 memory + 768 spill, cap
   1024, priority eviction, 2 s spool timeout, throttled warnings, `voice.micLevel` exclusion) is
@@ -397,6 +406,7 @@ evidence and consequence of failure are owned by
   [ADR-0005 cgo audio build](../decisions/0005-cgo-audio-build.md),
   [ADR-0006 app tools](../decisions/0006-app-tools.md),
   [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),
+  [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md),
   [ADR-0007 barge-in arbiter](../decisions/0007-barge-in-arbiter.md),
   [ADR-0008 voice playback and event spool](../decisions/0008-voice-playback-and-event-spool.md),
   [ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md),

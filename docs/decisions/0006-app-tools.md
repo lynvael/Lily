@@ -1,6 +1,11 @@
 # ADR-0006: App Tools via LLM Function Calling
 
-Status: Accepted (2026-12-23); exchange ownership on `create_conversation` partially superseded by [ADR-0023](0023-move-exchange-on-create-conversation.md) (2026-12-27: the complete current exchange moves to the new conversation at successful tool execution)
+Status: Accepted (2026-12-23); exchange ownership on `create_conversation` partially superseded by
+[ADR-0023](0023-move-exchange-on-create-conversation.md) (2026-12-27: the complete current
+exchange moves to the new conversation at successful tool execution); tool construction, registry
+and execution ownership amended by [ADR-0025](0025-standalone-tools.md) (2026-12-28: standalone
+`internal/tools` and `conversation/ports.ToolExecutor`; `WithTools`/`AppTool` removed from
+conversation)
 Date: 2026-12-23
 
 ## Context

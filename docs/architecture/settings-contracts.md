@@ -84,6 +84,18 @@ before the first load, with a 2 s bound; read errors wrap as
 `true` (preserve); the conversation-side read timing and replay semantics are in
 [conversation-contracts.md](conversation-contracts.md). `preserveThinking` defaults to `true`
 (legacy files missing it load as `true`, explicit `false` kept) and applies from the next reply.
+Lily consumes settings through its own ports, bridged in bootstrap: `lilyInterruptionSettings`
+implements `lily/ports.InterruptionSettingsProvider` over `settings/app.Get` and returns one
+`InterruptionSettings` snapshot (`DecisionProfileID` from `arbiterProfileId`,
+`DecisionInstructions` from `arbiterSystemPrompt`, `MainSystemPrompt` from
+`defaultModel.systemPrompt`, `RetortPrompt` from `arbiterRetortPrompt`) at speech onset via
+`PrepareInterruption`; a change applies from the next barge-in attempt. Voice reads no arbiter
+settings (`AudioPreferences.ArbiterConfig` is removed). Stored `arbiterSystemPrompt`/
+`arbiterRetortPrompt` remain trimmed ≤8000-rune settings; empty values are resolved inside Lily
+to `lily/domain.DefaultDecisionSystemPrompt`/`DefaultRetortPrompt` (also exposed read-only to the
+UI). Conversation replies receive their effective prompt through the per-turn composer created by
+Lily `SendMessages`, applied under the conversation lock and never persisted
+([ADR-0024](../decisions/0024-one-lily-entity.md), [barge-in.md](barge-in.md)).
 
 ## Secret resolution
 

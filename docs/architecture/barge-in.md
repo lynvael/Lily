@@ -2,15 +2,18 @@
 
 Status: Current
 Scope: hands-free voice interruption: the `bargeIn` trigger, barge-in flow and states, the optional
-decision-model arbiter's request and context budget, outcome semantics (`yield`/`continue`/
-`retort`), fallback classification and precedence, prompts, and the `voice.interruption` payload.
-Interface types (`DecisionModel`, `InterruptionArbiter`, `ArbiterConfig`, `ArbiterResult`) are in
-[voice-contracts.md](voice-contracts.md#decision-model-and-interruption-arbiter); echo processing
-and the Shadow-only echo-dominance gate are in
+decision-model interruption policy owned by Lily (settings snapshot, request, context budget,
+outcome resolution, fallback classification, defaults) and the `voice.interruption` payload. Voice
+executes decisions and records usage; Lily owns the policy. Interface types
+(`voice/ports.Interruption`, `InterruptionPreparation`, `InterruptionInput`, `InterruptionResult`,
+`ArbiterDecision`) are in [voice-contracts.md](voice-contracts.md#interruption-port); Lily's
+domain and outbound ports are in [domain-model.md](domain-model.md#context-lily-core) and
+[ports.md](ports.md#port-map); echo processing and the Shadow-only echo-dominance gate are in
 [echo-cancellation.md](echo-cancellation.md); UX in [design/voice.md](../design/voice.md).
 Decisions: [ADR-0007 barge-in arbiter](../decisions/0007-barge-in-arbiter.md),
 [ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md),
-[ADR-0012 decision context budget](../decisions/0012-decision-context-budget.md).
+[ADR-0012 decision context budget](../decisions/0012-decision-context-budget.md),
+[ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md).
 
 ## Trigger and flow
 
@@ -25,12 +28,19 @@ resets VAD/segmenter (not AEC). Hands-free barge-in relies on always-on AEC
    active turn with an open playback run exists (`turn != nil && turn.playback != nil`); speech in
    `speaking` without one (e.g. the gap between a retort decision and its playback) is ignored
    and logged as `voice: barge-in speech ignored`. Playback/TTS keep running until a decision.
-2. Speech ends → `capturing → transcribing`; STT produces the phrase. `ArbiterConfig` is
-   snapshotted at barge-in capture start (changes apply from the next attempt). If the barge-in
-   speech is discarded (`SpeechDiscarded`), yields an empty transcript (`NoSpeechDetected`) or
-   STT fails (`TranscriptionFailed`) while `interrupting=true`, `interrupting` clears and the
-   session returns to `speaking` without cancelling the reply/playback.
-3. `DisableMic` during `capturing`/`transcribing`/`arbitrating` cancels the barge-in
+2. Speech starts → voice calls `voice/ports.Interruption.Prepare(ctx)` once for this attempt. The
+   bootstrap `lilyInterruptionAdapter` delegates to Lily `PrepareInterruption`, which snapshots
+   the interruption settings (`arbiterProfileId`, `arbiterSystemPrompt`,
+   `defaultModel.systemPrompt`, `arbiterRetortPrompt`) through
+   `lily/ports.InterruptionSettingsProvider` (bootstrap `lilyInterruptionSettings` over
+   `settings/app.Get`). Changes apply from the next attempt. `Configured()` is true only when the
+   trimmed decision profile ID is non-empty. A prepare error logs `voice: read arbiter config`
+   and leaves the attempt unconfigured (immediate yield after STT).
+3. Speech ends → `capturing → transcribing`; STT produces the phrase. If the barge-in speech is
+   discarded (`SpeechDiscarded`), yields an empty transcript (`NoSpeechDetected`) or STT fails
+   (`TranscriptionFailed`) while `interrupting=true`, `interrupting` clears and the session
+   returns to `speaking` without cancelling the reply/playback.
+4. `DisableMic` during `capturing`/`transcribing`/`arbitrating` cancels the barge-in
    capture/arbitration, returns to `speaking` (Lily continues), discards the phrase, and clears
    the pending queue. An active-turn failure (reply failure, stream error, playback/TTS error)
    while in `capturing`/`transcribing`/`arbitrating` is **deferred** until the decision: a
@@ -40,53 +50,99 @@ resets VAD/segmenter (not AEC). Hands-free barge-in relies on always-on AEC
    (`settleSpeakingAfterBargeIn`) — `continue`/`retort` with playback already finished/failed
    finish or fail the turn, `yield` replaces it. `Interrupted` is never entered without an active
    turn/playback.
-4. `TranscriptReady(t, arbiterAvailable, now)` moves `transcribing → thinking` (no arbiter) or
-   `transcribing → arbitrating` (arbiter configured). `InterruptionDecided` (valid only from
+5. `TranscriptReady(t, arbiterAvailable, now)` moves `transcribing → thinking` (no arbiter) or
+   `transcribing → arbitrating` (arbiter configured); `arbiterAvailable` comes from the prepared
+   snapshot (`preparation != nil && Configured()`). `InterruptionDecided` (valid only from
    `arbitrating`; else `ErrInvalidDecision`) maps `continue → speaking`, `yield`/`retort →
    thinking`, and clears `interrupting` ([domain-model.md](domain-model.md)).
 
-## Decision-model request
+## Interruption policy
 
-The arbiter is optional: `arbiterProfileId` in `settings.json` references a `decision` profile
-([ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md)); empty or nil = no arbiter → immediate
-yield on any speech during `speaking`. `adapters/arbiter/decision` implements
-`voice/ports.InterruptionArbiter` over a `DecisionModelFactory` (`adapters/decision/decisions`).
+Arbitration is optional: `arbiterProfileId` in `settings.json` references a `decision` profile
+([ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md)); empty or blank = no
+arbiter → immediate yield on any speech during `speaking` with no decision usage record. Lily
+owns the policy in `internal/lily/arbiter` (a decision-model arbitration scenario over the same
+Lily entity, delegated by `lily/app.Service` with its API preserved); defaults and outcome rules
+stay in `internal/lily/domain`. Voice calls `Interruption.Resolve(ctx, preparation, input)` after
+STT under its outer timeout `defaultArbiterTimeout = 3 s` (`WithArbiterTimeout`), and receives
+`InterruptionResult`. The bootstrap adapter maps the result to `voice/ports.InterruptionResult`;
+voice executes the decision and records usage.
 
-- **Call**: `Decide(ctx, cfg ArbiterConfig, in ArbiterInput)` under outer timeout
-  `defaultArbiterTimeout = 3 s` (`WithArbiterTimeout`); the adapter's decision stage times out at
-  1200 ms (`DefaultDecisionTimeout`, `WithDecisionTimeout`) and builds/closes a `DecisionModel`
-  per decision.
-- **Question**: one choice question `"interruption_decision"` with fixed keys `yield`, `continue`,
-  `retort`; `instructions` = `DecisionInstructions` or `DefaultSystemPrompt`; `criteria` maps the
-  keys to `null`. Wire schema is in [engines.md](engines.md) and [providers.md](providers.md);
-  `Authorization: Bearer` only when the profile secret is non-empty.
-- **State**: JSON object `{systemPrompt?, context?, currentReply?, userPhrase}` — `systemPrompt`
-  is the main `defaultModel.systemPrompt` (`omitempty`; no built-in main system prompt),
-  `context` is the last 12 conversation messages as `role: text`, `currentReply` is the
-  accumulated reply text so far, `userPhrase` is the transcript; trimmed by the budget below.
-- **Response**: parsed into `DecisionResult`/`ArbiterResult` (`Decision`, `Usage`, `Answer` —
-  [voice-contracts.md](voice-contracts.md#decision-model-and-interruption-arbiter)). `usage` is
-  parsed before semantic validation and returned alongside semantic errors; `Answer` is non-nil
-  whenever a body was read and parsed (including partial, refusal, low-confidence and invalid
-  answers returned with an error), propagated through all returns. Body cap 64 KiB; status/error
-  mapping in [ports.md](ports.md#shared-error-semantics); refusal → `ErrDecisionRefused`; missing
-  or invalid answer → `ErrInvalidDecisionResponse`; `confidence < confidence_threshold` (default
-  0.5) → `ErrDecisionLowConfidence`.
+- **Call chain**: `voice/app` → `voice/ports.Interruption` → `lilyInterruptionAdapter` →
+  `lily/app.Service.ResolveInterruption` (delegates) → `internal/lily/arbiter.Arbiter` → Lily
+  domain and outbound ports (`Generation[Stream]` is not used for interruption; `History`,
+  `InterruptionSettingsProvider`, `DecisionModelFactory` are consumed by `arbiter`). `arbiter`
+  owns per-decision provider build/close, prompts, budget and the interruption scenario; defaults
+  and resolution rules are in `domain`. No `DecisionModel` port or arbiter wrapper adapter exists
+  in `voice` or under `adapters/`.
+- **Timing**: the voice outer 3 s context covers history loading and the decision stage. Lily's
+  inner `DefaultDecisionTimeout = 1200 ms` (`WithDecisionTimeout`, positive required) starts
+  after history is loaded and bounds model build, state budget, `DecisionModel.Decide` and model
+  close. `InterruptionResult.Duration` measures that inner stage whenever it starts (excludes
+  history, includes build and close); it is zero when the stage never starts.
+- **Context**: Lily reads the last 12 conversation messages through `lily/ports.History`
+  (bootstrap `lilyHistory` over `conversation/app.GetConversation`). Trims each text, skips empty
+  messages, formats `role: text` joined by newline. History errors are best-effort: logged as
+  `lily: interruption context` and the `context` field is omitted; they do not fail the decision.
+  If the outer context is already cancelled after history, the result is a failed yield with
+  fallback `cancelled` and `Attempted=false`.
+- **Snapshot**: `ResolveInterruption` uses only the `PrepareInterruption` snapshot (settings read
+  once at speech onset); it never re-reads settings. Missing/blank profile or blank user phrase
+  returns `Attempted=false`, failed yield (`ErrInvalidInput`).
+- **Model and question**: the arbiter scenario builds a fresh `lily/ports.DecisionModel` per
+  decision from `lily/ports.DecisionModelFactory` (bootstrap
+  `registryFactory[lily/ports.DecisionModel]` over the decision registry, profile resolved from
+  `settings/app` on each `Build`), always closes it afterwards (close errors log
+  `lily: interruption: close decision model` and never override the result). Prompt helpers live
+  in `internal/lily/arbiter/prompts.go`; one choice question key `"interruption_decision"` with
+  fixed options `yield`, `continue`, `retort`; `instructions` = trimmed `arbiterSystemPrompt` or
+  domain `DefaultDecisionSystemPrompt`; `criteria` maps the keys to `null`. Wire schema and provider
+  parsing are in [engines.md](engines.md) and
+  [providers.md](providers.md#decisions-typesafe-jev-protocol).
+- **State**: JSON object `{systemPrompt?, context?, currentReply?, userPhrase}` with trimmed
+  values; `systemPrompt` is `defaultModel.systemPrompt`, `context` is the formatted history,
+  `currentReply` is the accumulated reply text so far, `userPhrase` is the STT transcript. Empty
+  fields are omitted (`omitempty`). The context budget below trims the state before sending.
+- **Response**: the decisions adapter implements only the provider protocol: parses usage before
+  semantic validation (returned on refusal/invalid-answer errors too), maps `refusal` →
+  `lily/ports.ErrDecisionRefused`, missing/invalid answer, unknown choice or invalid
+  confidence/probabilities → `lily/ports.ErrInvalidDecisionResponse`, and returns
+  `DecisionResult` with the profile's `Threshold`, `Usage` and `Answer` snapshot (raw 2xx body
+  ≤ 64 KiB; nil when no body was read or JSON parsing failed). Lily trims the returned choice,
+  treats an unknown choice as `lily/app.ErrInvalidResponse` + `lily/ports.ErrInvalidDecisionResponse`,
+  and compares `confidence < threshold` (equality passes) to mark the attempt failed with
+  `lily/ports.ErrDecisionLowConfidence`. `Usage` and `Answer` propagate through failures.
+- **Resolution**: `lily/domain.Lily.ResolveInterruption` computes one effective outcome for execution
+  and usage detail. A caller-supplied fallback wins → `yield` with no directive. Otherwise a valid
+  `yield`/`continue` applies; `retort` returns the transient directive (trimmed
+  `arbiterRetortPrompt`, or `DefaultRetortPrompt` when blank) and any attempt error resolves to
+  `yield`. `InterruptionResult` carries `Decision`, `Directive`, `Fallback`, `Attempted`,
+  `Failed`, `Duration`, `ProfileID` (from the snapshot), `Tokens`, `Answer` and `Err`; bootstrap
+  maps `Answer` plus the effective outcome into `voice/ports.DecisionDetail` (`Effective` is the
+  applied decision, `Fallback` is `""` only when the model decision applied).
+- **Defaults**: `DefaultDecisionSystemPrompt` and `DefaultRetortPrompt` live in
+  `internal/lily/domain`; bootstrap passes them to the UI (`WithArbiterDefaultPrompt`,
+  `WithArbiterRetortDefaultPrompt`). The retort default is: `The user interrupted you while you
+  were speaking. Respond in character with a short, emotional, annoyed or cheeky comeback that
+  fits the conversation context.` Wiring and construction errors of the Lily service abort
+  startup (`bootstrap: lily`); `voice/app.NewService` requires non-nil
+  `Dependencies.Interruptions` (`ErrInvalidOption`).
 
 ## Context budget
 
-[ADR-0012 decision context budget](../decisions/0012-decision-context-budget.md) trims the state to the model's window:
+[ADR-0012 decision context budget](../decisions/0012-decision-context-budget.md) trims the state to
+the model's window; Lily owns the implementation:
 
 | Rule | Value |
 |---|---|
-| Window | profile `context_window` (default 16384, 1024..131072); fallback 16384 if no `ContextWindowReporter` or `<= 0` |
+| Window | profile `context_window` (default 16384, 1024..131072); fallback 16384 if no `lily/ports.ContextWindowReporter` or `<= 0` |
 | Reserves | 256 output + 128 request tokens |
 | Estimate | `ceil(runes / 2)` (conservative, no tokenizer) |
 | Usable | `usableTokens = window − 256 − 128 − estimate(instructions)`; `usableRunes = usableTokens × 2` |
 | Shares | `systemPrompt 15%`, `context 35%`, `currentReply 25%`, `userPhrase 25%`, each capped by demand |
 | Leftover | water-fill `userPhrase → currentReply → context → systemPrompt` |
 | Truncation | `userPhrase`/`systemPrompt` keep head; `currentReply` keeps tail; `context` keeps tail dropping whole oldest lines (rune-tail of the newest line if it alone exceeds the budget) |
-| Impossible fit | `usableTokens <= 0` → error wrapping `ErrInvalidConfig`; `voice/app` warns and falls back to `yield` |
+| Impossible fit | `usableTokens <= 0` → `lily/app.ErrInvalidConfig`; attempt fails as fallback `provider_error`; voice warns and yields |
 
 Truncation is UTF-8 rune-safe; empty fields are omitted from the JSON; the total state never
 exceeds `usableRunes`.
@@ -99,20 +155,23 @@ continues and whether a retort directive is added
 
 | Outcome | State | Generation / playback | Phrase handling |
 |---|---|---|---|
-| `yield` | `→ thinking` | cancel playback/TTS and LLM generation; cancel and **drain** the old `DialogueStream` to terminal/`io.EOF` | clear pending queue; send pending + current phrase in order as one batch, `Directive` empty → ordinary reply |
+| `yield` | `→ thinking` | cancel playback/TTS and LLM generation; cancel and **drain** the old `DialogueStream` to terminal/`io.EOF` | clear pending queue; send pending + current phrase in order as one batch through Lily `SendMessages`, `Directive` empty → ordinary reply |
 | `continue` | `→ speaking` | keep generation and playback; Lily finishes the reply | append phrase to pending queue; at natural reply end send all pending in order as one batch (`StartPendingTurn`, no directive) → one ordinary reply |
-| `retort` | `→ thinking` | same cancellation and drain as `yield` | clear pending queue; send pending + current phrase as one batch with the effective retort prompt as `Directive`; ordinary assistant message |
+| `retort` | `→ thinking` | same cancellation and drain as `yield` | clear pending queue; send pending + current phrase as one batch with `InterruptionResult.Directive` as the turn directive; ordinary assistant message |
 
 - **No arbiter**: `TranscriptReady(t, false, now)` moves `transcribing → thinking`, clears
-  `interrupting`, emits `InterruptionDecided{yield}`; no `arbitrating` state.
+  `interrupting`, emits `InterruptionDecided{yield}`; no `arbitrating` state and no usage entry.
 - **Pending queue**: in `voice/app`, at most 4 entries (`maxPendingUtterances`); further phrases
   dropped with a warning. Cleared on `DisableMic`, conversation switch, `yield`/`retort` and
   before a batch send.
-- **Retort**: the effective retort prompt (`ArbiterConfig.RetortPrompt`, fallback
-  `ports.RetortPrompt`) is appended to the main LLM system prompt for that reply only and never
-  persisted. No separate retort message, no `RecordAssistantMessage`, no standalone retort TTS;
-  the reply is persisted, streamed with `reply.*` and voiced normally. If the main LLM fails it is
-  an ordinary failed turn; a playback failure after `reply.done` reports via `voice.state`.
+- **Retort**: Lily supplies `InterruptionResult.Directive` (trimmed configured prompt or default).
+  Voice passes it as the `Directive` to `Dialogue.SendMessages`; bootstrap routes that through
+  `lily/app.Service.SendMessages`, which builds a pure per-turn composer; `conversation/app`
+  applies it to a copy of the active profile's `SystemPrompt` under the conversation lock for
+  that turn only and never persists it ([domain-model.md](domain-model.md#context-lily-core)).
+  No separate retort message, no `RecordAssistantMessage`, no standalone retort TTS; the reply is
+  persisted, streamed with `reply.*` and voiced normally. If the main LLM fails it is an ordinary
+  failed turn; a playback failure after `reply.done` reports via `voice.state`.
 - **Drain**: the old stream is drained on `yield`/`retort` to observe settlement and order
   terminal events before `SendMessages` in the same conversation
   ([conversation-contracts.md](conversation-contracts.md#stream-emission-and-terminal-claim)).
@@ -123,45 +182,37 @@ continues and whether a retort directive is added
 
 ## Fallback classification and precedence
 
-Any decision error, timeout, low confidence, refusal, invalid response or cancelled context
-normalizes to `yield`. `voice/app` classifies the fallback reason in precedence order: `cancelled`
+Lily classifies every decision error and normalizes the outcome to `yield`: precedence `cancelled`
 → `timeout` → `low_confidence` → `refused` → `invalid_response` → `rate_limited` →
-`unauthorized` → `invalid_request` → `provider_error`. Invalid responses wrap
-`voiceports.ErrInvalidDecisionResponse` alongside `voice/app`'s own `ErrInvalidResponse`.
-`ArbiterResult.Answer` is propagated through all returns including errors (nil when no body was
-read); usage propagates with decision errors. The classification is recorded in the decision
-usage entry's `Detail.Fallback` (`""` only when the model decision was applied;
-[voice-contracts.md](voice-contracts.md#voice-usage-entries)). Decision errors are logged without
-user text or secrets.
-
-## Prompts and configuration
-
-- `arbiterSystemPrompt` (`DecisionInstructions`): empty → `DefaultSystemPrompt`; a custom prompt
-  fully replaces the built-in one; the three option keys stay fixed.
-- `arbiterRetortPrompt` (effective `ArbiterConfig.RetortPrompt`): empty → `DefaultRetortPrompt`
-  (= `voice/ports.RetortPrompt`): `The user interrupted you while you were speaking. Respond in
-  character with a short, emotional, annoyed or cheeky comeback that fits the conversation
-  context.`
-- Both built-in prompts are exposed read-only to the UI (`arbiterDefaultPrompt`,
-  `arbiterRetortDefaultPrompt`) with Reset to default; custom settings are trimmed ≤8000 runes.
-  Instructions are transient: never stored in the conversation or sent to the next turn. Deleting
-  the selected decision profile fails with `ErrProfileInUse`; if the arbiter adapter cannot be
-  constructed, bootstrap logs `voice: arbiter disabled` and voice runs without an arbiter.
+`unauthorized` → `invalid_request` → `provider_error`. Cancellation wins over deadline; a provider
+error joined with deadline maps to `timeout`. `invalid_response` includes unknown/blank choices
+and invalid adapter answers; model-independent failures such as oversized instructions map to
+`provider_error`. The fallback is computed once in Lily's arbiter scenario
+(`decisionFallback` in `internal/lily/arbiter`) and carried
+in `InterruptionResult.Fallback` and the usage `DecisionDetail.Fallback` (`""` only when the model
+decision applied; [voice-contracts.md](voice-contracts.md#voice-usage-entries)). A failed result
+still propagates `Tokens` and `Answer` when the provider returned them. Decision errors are logged
+without user text or secrets. Fallback precedence is covered by
+`internal/lily/arbiter/fallback_test.go`.
 
 ## Interruption event payload
 
 `voice.interruption {sessionId, conversationId, decision, transcript}` is emitted with the
-normalized decision and transcript before the state transition; `voice.state` includes
-`arbitrating`. Legacy `emotion`/`style`/`retort` fields are removed from `ArbiterResult`, the
-event and the UI DTO; a contract test (`internal/voice/app/event_contract_test.go`) pins event
-kinds and payload field sets against `internal/ui/dto.go`. Voice turns mirror the reply stream
-with `reply.delta`/`reply.done`/`reply.failed`/`reply.cancelled` like text turns, so the UI shows
+effective decision and transcript before the state transition; `voice.state` includes
+`arbitrating`. The payload has no `emotion`/`style`/`retort` fields; a contract test
+(`internal/voice/app/event_contract_test.go`) pins event kinds and payload field sets against
+`internal/ui/dto.go`. Voice turns mirror the reply stream with
+`reply.delta`/`reply.done`/`reply.failed`/`reply.cancelled` like text turns, so the UI shows
 ordinary chat messages; `yield`/`retort` cancel the previous reply with `reply.cancelled` and the
 batch reply streams as a new assistant message; a retort uses the same ordinary stream.
 
 ## Verification and pending gates
 
-Tests: [testing-voice.md](../standards/testing-voice.md), [testing.md](../standards/testing.md).
+Tests: `internal/lily/arbiter/{arbiter,interruption,budget,fallback}_test.go`;
+`internal/lily/app/service_test.go` (facade `SendMessages`); `internal/lily/domain/lily_test.go`;
+`internal/bootstrap/lily_test.go` (bridges, shared entry, history, defaults);
+`internal/voice/app/bargein_test.go`, `usage_test.go`, `event_contract_test.go`;
+[testing-voice.md](../standards/testing-voice.md), [testing.md](../standards/testing.md).
 **Pending hardware gate**: `bargeIn` stays default `false` until the manual hardware smoke gate
 (P6) passes, and the echo-dominance gate it depends on is Shadow-only pending P3/P6 owner-hardware
 measurement. Unverified scope, required evidence and consequence of failure are owned by
@@ -170,10 +221,15 @@ changes either gate.
 
 ## Compatibility
 
-Removed: `RecordAssistantMessage` from the `Dialogue` port; legacy `emotion`/`style`/`retort`
-fields from `ArbiterResult` and `voice.interruption`. Nil arbiter, empty `arbiterProfileId` and
-any arbiter failure all behave as immediate `yield`; `RetortPrompt` is the fallback when no custom
-retort prompt is set. Streaming STT is future and does not change `Transcriber` or this flow.
+Removed: `adapters/arbiter/decision`; `voice/ports.DecisionModel`, `DecisionModelFactory`,
+`InterruptionArbiter`, `ArbiterConfig`, `ArbiterInput`, `ArbiterResult`, `RetortPrompt` and the
+decision sentinels from `voice/ports`; `voice/app.WithArbiter`; `AudioPreferences.ArbiterConfig`;
+`conversation/ports.SystemInstructions`. Decision-model types now live in `lily/ports`; the
+provider adapter `adapters/decision/decisions` speaks the protocol only.
+`lily/domain.DefaultRetortPrompt` replaces `voice/ports.RetortPrompt`. Nil/unconfigured
+preparation, empty `arbiterProfileId` and any policy failure all behave as immediate `yield`;
+a blank configured retort prompt falls back to `lily/domain.DefaultRetortPrompt`. Streaming STT is
+future and does not change `Transcriber` or this flow.
 
 ## References
 
@@ -183,9 +239,11 @@ retort prompt is set. Streaming STT is future and does not change `Transcriber` 
   [ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md),
   [ADR-0012 decision context budget](../decisions/0012-decision-context-budget.md),
   [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md),
-  [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md)
-- [voice-contracts.md](voice-contracts.md#decision-model-and-interruption-arbiter),
+  [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md),
+  [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md)
+- [voice-contracts.md](voice-contracts.md#interruption-port),
+  [domain-model.md](domain-model.md#context-lily-core),
   [audio-pipeline.md](audio-pipeline.md), [echo-cancellation.md](echo-cancellation.md),
-  [domain-model.md](domain-model.md), [engines.md](engines.md), [providers.md](providers.md),
+  [engines.md](engines.md), [providers.md](providers.md),
   [ports.md](ports.md), [statistics.md](statistics.md),
   [testing-voice.md](../standards/testing-voice.md), [design/voice.md](../design/voice.md)

@@ -25,7 +25,8 @@ USD pricing value type and price-param helpers (`pricing.go`), shared with `usag
 - `EngineType` values `EngineLLM = "llm"`, `EngineSTT = "stt"`, `EngineTTS = "tts"`,
   `EngineDecision = "decision"`; `Validate() error` returns `ErrInvalidEngineType` for unknown
   kinds. `EngineID string` names the implementation (`"openai"`, `"omnivoice"`, `"decisions"`);
-  `ProfileID string` names a configured instance (`"openai-main"`, `"jev-arbiter"`).
+  `ProfileID string` names a configured instance (`"openai-main"`, `"jev-arbiter"`); the
+  decision registry is typed by `lily/ports.DecisionModel` and `engines` does not import lily.
 - `Capabilities{Streaming bool, Languages []string, Voices []string, SampleRates []int,
   Formats []string, SoundTags []string, MaxContextTokens int}`: `Streaming` is streaming output
   for LLM/TTS or partial hypotheses for STT; `Languages` are BCP-47 (empty = not declared/any);
@@ -85,13 +86,14 @@ USD pricing value type and price-param helpers (`pricing.go`), shared with `usag
   `ErrEngineBuild` with `EngineID` and `ProfileID`.
 - `Build` creates a new instance; the registry neither caches nor closes engines. In the MVP the
   active engine is built per turn through the composition-root factory (`registryFactory` for
-  `ChatModelFactory`, `TranscriberFactory`, `SynthesizerFactory`, `DecisionModelFactory`), which
-  resolves the `engines.Profile` from the profile catalog (`settings/app.GetProfile`) on every
-  `Build`, so profile edits apply to the next build. The old instance is closed when its last
-  stream completes or is cancelled; active streams keep running on the previous instance.
+  `ChatModelFactory`, `TranscriberFactory`, `SynthesizerFactory`, `lily/ports.DecisionModelFactory`),
+  which resolves the `engines.Profile` from the profile catalog (`settings/app.GetProfile`) on
+  every `Build`, so profile edits apply to the next build. The old instance is closed when its
+  last stream completes or is cancelled; active streams keep running on the previous instance.
   Active profile sources: `ProfileProvider` (LLM `ModelProfile`), `ActiveAudioProfiles`
   (STT/TTS `ProfileID`; none selected → `ErrNoActiveProfile`) and
-  `AudioPreferences.ArbiterConfig` (decision profile per barge-in attempt). Caching by
+  `lily/ports.InterruptionSettingsProvider` (decision profile snapshotted at speech onset by
+  Lily via bootstrap `lilyInterruptionSettings` over `settings/app`). Caching by
   `ProfileID` that accounts for active uses is acceptable later for expensive initialization.
 - Built engines must be safe for concurrent calls after construction.
 - Capabilities are static per engine and provided at registration; dynamic provider capabilities
@@ -113,7 +115,7 @@ also exist in `!cgo` stub compilations; CI builds CGO-only):
 | LLM | `*engines.Registry[conversation/ports.ChatModel]` | [conversation-contracts.md](conversation-contracts.md#llm-port) |
 | STT | `*engines.Registry[voice/ports.Transcriber]` | [voice-contracts.md](voice-contracts.md#speech-ports) |
 | TTS | `*engines.Registry[voice/ports.Synthesizer]` | [voice-contracts.md](voice-contracts.md#speech-ports) |
-| Decision | `*engines.Registry[voice/ports.DecisionModel]` | [voice-contracts.md](voice-contracts.md#decision-model-and-interruption-arbiter) |
+| Decision | `*engines.Registry[lily/ports.DecisionModel]` | [providers.md](providers.md#decisions-typesafe-jev-protocol), [barge-in.md](barge-in.md) |
 
 LLM uses the same mechanism: one port `ChatModel`, one or two adapters; OpenAI-compatible
 servers (including local) need no new engine, only another profile with `EngineID("openai")`
@@ -204,8 +206,8 @@ specs; `decisions` token specs only (no cached/cache-write params); `openai` STT
 
 ## Extension checklist
 
-1. Implement the consumer port (`ChatModel`/`Transcriber`/`Synthesizer`/`DecisionModel`) in
-   `adapters/<kind>/<engine>`.
+1. Implement the consumer port (`conversation/ports.ChatModel`, `voice/ports.Transcriber`/
+   `Synthesizer`, `lily/ports.DecisionModel`) in `adapters/<kind>/<engine>`.
 2. Add `Descriptor()` with honest static capabilities, `Params []engines.ParamSpec` (append the
    shared price specs for the engine type: `TokenPriceSpecs`/`CachedTokenPriceSpecs` for LLM,
    `TokenPriceSpecs` for decision, `AudioPriceSpecs` for STT, `TextPriceSpecs` for TTS) and a

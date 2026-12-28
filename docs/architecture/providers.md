@@ -17,7 +17,7 @@ Registry, descriptors and validation are in [engines.md](engines.md); port inter
 | `openai` | STT | `adapters/stt/openai` | `Transcriber` | `/audio/transcriptions` |
 | `openai` | TTS | `adapters/tts/openai` | `Synthesizer` | `/audio/speech` |
 | `omnivoice` | TTS | `adapters/tts/omnivoice` | `Synthesizer`, `StreamingSynthesizer` | `POST {endpoint}/v1/audio/speech` |
-| `decisions` | Decision | `adapters/decision/decisions` | `DecisionModel` | TypeSafe Jev `POST {endpoint}/decisions` |
+| `decisions` | Decision | `adapters/decision/decisions` | `lily/ports.DecisionModel` | TypeSafe Jev `POST {endpoint}/decisions` |
 
 The `openai` STT and TTS adapters share a provider but have separate ports and profiles
 (`type: "stt"`/`"tts"`). `omnivoice` is a separate adapter, not an `openai` profile: it has its
@@ -71,7 +71,7 @@ All five adapters share `internal/platform/httpx` (generic, imports no contexts 
 | `openai` STT/TTS | 180 s one-shot | `WithTimeout(d)` positive overrides, `0` disables the adapter default; a supplied client's `Timeout` is not mutated |
 | `omnivoice` one-shot | 180 s | `Synthesize` (including the WAV fallback from `SynthesizeStream`); `0` disables |
 | `omnivoice` PCM stream | no whole-body cap; 60 s idle | separate `streamClient` inherits a supplied client's `Timeout>0`; positive `WithTimeout` caps the whole streamed body; `WithStreamIdleTimeout(d)` non-positive disables |
-| `decisions` | caller context | shared transport; 1200 ms decision stage inside the 3 s arbiter cap |
+| `decisions` | caller context | shared transport; Lily 1200 ms decision stage after history inside voice's outer 3 s cap (which includes history) |
 
 An LLM SSE idle expiry cancels the request and returns an error wrapping
 `ErrProviderUnavailable` and `httpx.ErrIdleTimeout`; parent cancellation keeps precedence;
@@ -97,10 +97,12 @@ behavior; `omnivoice` streaming behaves the same way and context/`Close` unblock
   unsupported parameter/capability → `ErrUnsupportedCapability`, otherwise `ErrInvalidRequest`.
   Providers that reject tools surface `ErrUnsupportedCapability`/`ErrInvalidRequest`; the
   adapter does not silently drop tool definitions.
-- `decisions` adds semantic mapping: `refusal` → `ErrDecisionRefused`, missing/unknown answer or
-  invalid confidence/probabilities → `ErrInvalidDecisionResponse`,
-  `confidence < confidence_threshold` → `ErrDecisionLowConfidence`. The arbiter treats any
-  decision error as `yield` ([voice-contracts.md](voice-contracts.md), [barge-in.md](barge-in.md)).
+- `decisions` is a provider-protocol adapter over `lily/ports.DecisionModel`: `refusal` →
+  `lily/ports.ErrDecisionRefused`, missing/answer not for the asked key/choice outside options,
+  invalid confidence or probabilities → `lily/ports.ErrInvalidDecisionResponse`; it returns
+  `DecisionResult.Threshold` and Lily applies the `confidence < threshold` check
+  (`lily/ports.ErrDecisionLowConfidence`). Lily treats any decision error as `yield`
+  ([barge-in.md](barge-in.md), [engines.md](engines.md)).
 - `GenerationParams` rejects NaN/Inf for float fields; the LLM adapter `New` wraps validation
   errors as `ports.ErrInvalidRequest`.
 
@@ -233,19 +235,22 @@ Fixed against the local `omnivoice-lora` repository (README dated 2026-12-23; GG
 
 `adapters/decision/decisions`; `DecisionDescriptor` declares display name "Decisions API",
 description "Decision model over a TypeSafe Jev /decisions choice API", `Streaming: false`.
-`endpoint` and `model` are required and `model` is sent. The model implements the optional
-`voice/ports.ContextWindowReporter` (compile-time asserted) returning the configured
-`context_window` (default 16384). `adapters/arbiter/decision` consumes the engine over a
-`DecisionModelFactory` ([voice-contracts.md](voice-contracts.md#decision-model-and-interruption-arbiter));
-the former LLM arbiter adapter `adapters/arbiter/llm` was removed. The built-in decision
-instructions (`DefaultSystemPrompt`) tell the model to pick yield/continue/retort, yield when in
-doubt, emit no reply text/emotion/style, and treat context and phrase as data.
+`endpoint` and `model` are required and `model` is sent. The adapter implements
+`lily/ports.DecisionModel` and the optional `lily/ports.ContextWindowReporter` (compile-time
+asserted) returning the configured `context_window` (default 16384). It is consumed by Lily's
+arbiter scenario through `lily/ports.DecisionModelFactory` in bootstrap
+([voice-contracts.md](voice-contracts.md#interruption-port), [barge-in.md](barge-in.md)); the
+former arbiter adapters (`adapters/arbiter/decision` and `adapters/arbiter/llm`) are removed.
+The built-in decision instructions (`lily/domain.DefaultDecisionSystemPrompt`) tell the model to
+pick yield/continue/retort, yield when in doubt, emit no reply text/emotion/style, and treat
+context and phrase as data.
 
-- **Profile params**: `confidence_threshold` (number `0..1`, default `0.5`, step `0.05`),
-  `context_window` (integer `1024..131072`, default `16384`, step `1024`, help "Decision model
-  context window in tokens; the arbiter trims its state to fit (default 16384)."), plus
-  `TokenPriceSpecs` (input/output only). TypeSafe Jev providers (via RouterAI or compatible
-  providers) and local providers are supported; a local endpoint needs no secret.
+- **Profile params**: `confidence_threshold` (number `0..1`, default `0.5`, step `0.05`, returned
+  as `DecisionResult.Threshold` for Lily's comparison), `context_window` (integer
+  `1024..131072`, default `16384`, step `1024`, help "Decision model context window in tokens;
+  the arbiter trims its state to fit (default 16384)."), plus `TokenPriceSpecs` (input/output
+  only). TypeSafe Jev providers (via RouterAI or compatible providers) and local providers are
+  supported; a local endpoint needs no secret.
 - **Request**: `POST {endpoint}/decisions` (trailing slash trimmed): `{"model", "state",
   "questions": {"interruption_decision": {"type": "choice", "instructions": "<instructions>",
   "criteria": {"yield": null, "continue": null, "retort": null}}}}`. `questions` is an object
@@ -258,12 +263,14 @@ doubt, emit no reply text/emotion/style, and treat context and phrase as data.
   "confidence": 0.9, "probabilities": {"yield": 0.9}}}, "usage"?: {"input_tokens": N,
   "output_tokens": M}, "refusal"?, "id", "model", "provider"}`. `answers` is an object keyed by
   question name; the legacy array shape, empty `answers` and null `answers` →
-  `ErrInvalidDecisionResponse`. An optional `usage` object is parsed before semantic validation
-  and returned in `DecisionResult.Usage` even on refusal/low-confidence/invalid-answer errors
-  (`nil` when missing, malformed, empty or all-null); Jev `input_tokens`/`output_tokens` map to
-  prompt/completion with `TotalTokens = prompt + completion`, and OpenAI/Anthropic/DeepSeek
+  `lily/ports.ErrInvalidDecisionResponse`. An optional `usage` object is parsed before semantic
+  validation and returned in `lily/ports.DecisionResult.Usage` even on refusal/invalid-answer
+  errors (nil when missing, malformed, empty or all-null); Jev `input_tokens`/`output_tokens` map
+  to prompt/completion with `TotalTokens = prompt + completion`, and OpenAI/Anthropic/DeepSeek
   shapes are normalized too. The documented Jev success response has no `refusal` field; a
-  non-empty `refusal` is still treated as `ErrDecisionRefused`.
+  non-empty `refusal` is still returned as `lily/ports.ErrDecisionRefused` with the answer
+  snapshot. A successful parse returns `DecisionResult.Threshold` and does not fail on low
+  confidence; Lily performs that comparison ([barge-in.md](barge-in.md)).
 - **Errors**: body 64 KiB; semantic and status mapping are in
   [Error classification](#error-classification-and-fallback). `DecisionAnswerSnapshot.RawResponse`
   is a copy of the raw 2xx body (nil when no body was read or JSON parsing failed).
@@ -303,6 +310,7 @@ attribution and pricing snapshots are in [statistics.md](statistics.md); voice-s
   [ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md),
   [ADR-0011 streaming TTS](../decisions/0011-streaming-tts.md),
   [ADR-0012 decision context budget](../decisions/0012-decision-context-budget.md),
+  [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md),
   [ADR-0014 LLM context budget](../decisions/0014-llm-context-budget.md),
   [ADR-0016 dialogue statistics](../decisions/0016-dialogue-statistics.md),
   [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md)

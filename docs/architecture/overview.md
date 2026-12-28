@@ -67,12 +67,15 @@ Each flow summarizes coordination; the linked contract owns the details.
    fragment only) and are stored on the assistant message. One dialogue has one active generation;
    one synchronized terminal claim decides completion, failure or cancellation
    ([conversation-contracts.md](conversation-contracts.md#stream-emission-and-terminal-claim)).
-4. App tools (function calling): the built-in MVP tool is `create_conversation`; executed in a
-   bounded loop and recorded on the assistant message. A successful call atomically moves the
+4. App tools (function calling): definitions, registry, validation and execution live in
+   standalone `internal/tools`; the built-in MVP tool is `create_conversation`, invoked by
+   `conversation/app` through `conversation/ports.ToolExecutor` (bootstrap bridge) in a bounded
+   loop and recorded on the assistant message. A successful call atomically moves the
    current exchange (turn user messages + streaming reply) from the origin to a new conversation in
    one SQLite transaction, streams `conversation.created` with the move metadata, and continues the
    same reply in the destination; earlier origin messages stay and an empty origin is deleted
    ([ADR-0006 app tools](../decisions/0006-app-tools.md),
+   [ADR-0025 standalone tools](../decisions/0025-standalone-tools.md),
    [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md));
    transient provider protocol messages are never persisted.
 5. Startup: after migrations and before services/UI, `RecoverInterruptedGenerations` marks
@@ -91,7 +94,8 @@ Each flow summarizes coordination; the linked contract owns the details.
 2. Capture runs through always-on linear acoustic echo cancellation (vendored SpeexDSP; the noise
    suppression toggle and 0–40 dB ceiling are the only user DSP controls), resamples to 16 kHz
    mono frames, then Silero VAD (ONNX, one detector per session) segments speech → STT → the
-   dialogue port → streaming LLM reply (tools and history budget) → phrase splitting
+   dialogue port → Lily shared `SendMessages` entry (per-turn prompt composer) → streaming LLM
+   reply (tools and history budget) → phrase splitting
    (`ttsPhraseLimitRunes`, default 120, sentence boundaries only; remainder flushed at reply end;
    [ADR-0018 TTS phrase limit](../decisions/0018-tts-phrase-limit.md)) → TTS (`omnivoice` streams
    PCM by default, one-shot WAV optional) → playback on `audioOutputDevice` (converted to the
@@ -104,8 +108,9 @@ Each flow summarizes coordination; the linked contract owns the details.
 3. Barge-in is in the MVP but hands-free only with `bargeIn` enabled (default `false` until the
    manual AEC hardware smoke gate = half-duplex fallback; frames during `speaking` are dropped).
    With it on and the mic on, a phrase during `speaking` is transcribed and yields immediately or
-   goes through the optional decision-model arbiter (`arbiterProfileId`): `yield`/`continue`/
-   `retort`, where failure, timeout, low confidence, refusal or an invalid answer yields. Mic off
+   goes through Lily's optional decision-model interruption policy (`arbiterProfileId`):
+   `yield`/`continue`/`retort`, where Lily resolves failure, timeout, low confidence, refusal or
+   an invalid answer to `yield`; voice executes the outcome and records usage. Mic off
    only stops capture, transcription and sending speech; it never cancels the current reply, TTS or
    playback. Presentation events use a bounded queue (256 in memory + up to 768 in the SQLite
    spool, cleared at startup; priority for `voice.state`, committed move notifications and terminal
@@ -113,9 +118,10 @@ Each flow summarizes coordination; the linked contract owns the details.
    [barge-in.md](barge-in.md); decisions —
    [ADR-0007 barge-in arbiter](../decisions/0007-barge-in-arbiter.md),
    [ADR-0008 voice playback and event spool](../decisions/0008-voice-playback-and-event-spool.md),
-   [ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md). MVP voice
+   [ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md),
+   [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md). MVP voice
    settings: playback volume, `bargeIn`, noise suppression toggle + dB ceiling, speech phrase
-   limit, free-text TTS voice, arbiter prompts; wake-word is future.
+   limit, free-text TTS voice, arbiter prompts (snapshotted by Lily); wake-word is future.
 
 ### Dialogue statistics and metering
 
@@ -126,9 +132,11 @@ Each flow summarizes coordination; the linked contract owns the details.
    transition one `ReplyStats` snapshot saves with the reply in the same SQLite transaction;
    model/tool `UsageEntry` records go through `UsageRecorder` detached with a 2 s context,
    best-effort; terminal events carry `Stats` (no new event kind).
-2. `voice/app` records one entry per STT request, TTS phrase and arbiter call off the loop
-   (detached 2 s context; `Stop` flushes). Records carry attribution: TTS → assistant reply,
-   decision → interrupted assistant reply plus decision detail, STT → user message via a deferred
+2. `voice/app` records one entry per STT request, TTS phrase and attempted Lily interruption
+   resolution off the loop (detached 2 s context; `Stop` flushes); Lily resolves decision,
+   duration, tokens and detail, voice records them. Records carry attribution: TTS → assistant
+   reply, decision → interrupted assistant reply plus decision detail, STT → user message via a
+   deferred
    hold released unattributed on any drop, error, cancellation, overflow, `DisableMic`, `Stop` or
    aborted send. The bootstrap `usageAdapter` resolves model name and USD price snapshot;
    `usage/app.Service` validates, computes micro-USD cost and appends in one transaction (absent

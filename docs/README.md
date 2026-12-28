@@ -93,7 +93,7 @@ Status: Planned for all nine; none is implemented.
 | [0003](decisions/0003-engine-registry.md) | Factory/registry for STT, TTS, LLM | Accepted |
 | [0004](decisions/0004-audio-vad-onnx.md) | Silero VAD on ONNX Runtime | Accepted |
 | [0005](decisions/0005-cgo-audio-build.md) | CGO audio/VAD boundary, ONNX Runtime provisioning | Accepted (amended) |
-| [0006](decisions/0006-app-tools.md) | App tools via LLM function calling | Accepted (partially superseded by ADR-0023) |
+| [0006](decisions/0006-app-tools.md) | App tools via LLM function calling | Accepted (partially superseded by ADR-0023; amended by ADR-0025) |
 | [0007](decisions/0007-barge-in-arbiter.md) | Barge-in with optional arbiter | Accepted (partially superseded; amended by ADR-0013) |
 | [0008](decisions/0008-voice-playback-and-event-spool.md) | Negotiated playback, persistent event spool | Accepted |
 | [0009](decisions/0009-profiles-and-secrets.md) | Engine profiles in the app, keyring secrets | Accepted (amended) |
@@ -111,6 +111,8 @@ Status: Planned for all nine; none is implemented.
 | [0021](decisions/0021-real-provider-integration-tests.md) | Real-provider integration test suite | Accepted |
 | [0022](decisions/0022-lively-chat-rendering.md) | Lively chat rendering | Accepted |
 | [0023](decisions/0023-move-exchange-on-create-conversation.md) | Move the active exchange on create_conversation | Accepted (implemented) |
+| [0024](decisions/0024-one-lily-entity.md) | One Lily entity per application | Accepted (implemented) |
+| [0025](decisions/0025-standalone-tools.md) | Standalone tools package and executor port | Accepted (implemented) |
 
 ADR-0019 is Shadow-only developer instrumentation: off by default, no muting, `EchoGateEnforce`
 rejected. P3/P6 owner-hardware measurement pending — not hardware acceptance; `bargeIn` stays

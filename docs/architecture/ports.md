@@ -15,9 +15,21 @@ documents define what each port guarantees, who implements it and the edge cases
 invariants are in [domain-model.md](domain-model.md), context boundaries in
 [contexts.md](contexts.md), the engine registry in [engines.md](engines.md).
 
-Consumers (the voice dialogue adapter, UI, future integrations) call the public API of
-`conversation/app`; domain and repositories are not exposed outward. `voice/app` depends on
-`voice/ports.Dialogue`, not on the conversation package.
+`lily/app.Service[Stream]` is the common turn entry: UI chat and voice send through Lily
+`SendMessages`, which passes a per-turn `ComposeSystemPrompt` function to
+`conversation/app.SendUserMessages` and returns the conversation `ReplyStream`. Consumers
+(`voice/app`, UI, future integrations) reach Lily through their own ports (`voice/ports.Dialogue`,
+`voice/ports.Interruption`, `ui.ChatBackend`, conversation's composer function) bridged in
+bootstrap; Lily declares outbound ports in `lily/ports` (`Generation[Stream]`,
+`InterruptionSettingsProvider`, `History`, `DecisionModel`/`DecisionModelFactory`); `lily/arbiter`
+consumes the interruption settings/history/decision ports and `lily/app` delegates to it. Lily
+imports no consumer context. `voice/app` depends on `voice/ports.Dialogue` and `voice/ports.Interruption`,
+not on conversation or Lily packages; it no longer reads arbiter settings or invokes decision
+models. Decision-model types live in `lily/ports`; `adapters/decision/decisions` implements the
+provider protocol only. `conversation/app` receives its required
+`conversation/ports.ToolExecutor[ReplyEvent]` constructor dependency; bootstrap
+`toolExecutorAdapter` implements it over a standalone `internal/tools` registry constructed once
+per service (`newToolExecutor`), so conversation imports no tools package.
 
 ## Port map
 
@@ -25,13 +37,16 @@ Consumers (the voice dialogue adapter, UI, future integrations) call the public 
 |---|---|---|
 | LLM chat | `conversation/ports` `ChatModel`, `ChatStream`, `ChatModelFactory` | [conversation-contracts.md](conversation-contracts.md#llm-port) |
 | Conversation storage | `conversation/ports` `ConversationRepository` (embeds `ExchangeMover`), `ConversationSummary` | [conversation-contracts.md](conversation-contracts.md#profile-and-repository-ports) |
+| App tools | `conversation/ports` `ToolExecutor[Event]`, `ToolDefinition`, `ToolCall`, `ToolResult[Event]`, `ToolCreateConversationFunc` | [conversation-contracts.md](conversation-contracts.md#public-conversation-api) |
 | Reply profile/preferences | `conversation/ports` `ProfileProvider`, `ReplyPreferences` | [settings-contracts.md](settings-contracts.md#preferences-consumed-by-other-contexts) |
+| Lily generation/entry | `lily/ports` `Generation[Stream]`, `SendUserMessagesCommand`; `conversation/app` send commands carry `ComposeSystemPrompt` | [domain-model.md](domain-model.md#context-lily-core), [conversation-contracts.md](conversation-contracts.md#public-conversation-api) |
+| Lily interruption | `lily/ports` `InterruptionSettingsProvider`, `History`, `DecisionModel`, `ContextWindowReporter`, `DecisionModelFactory` | [barge-in.md](barge-in.md), [providers.md](providers.md#decisions-typesafe-jev-protocol) |
 | Dialogue bridge | `voice/ports` `Dialogue`, `DialogueStream`, `DialogueEvent` | [conversation-contracts.md](conversation-contracts.md#dialogue-port) |
 | Speech | `voice/ports` `Transcriber`/`TranscriberFactory`, `Synthesizer`/`StreamingSynthesizer`/`SynthesizerFactory` | [voice-contracts.md](voice-contracts.md#speech-ports) |
 | Voice profiles and preferences | `voice/ports` `ActiveAudioProfiles`, `AudioPreferences` | [voice-contracts.md](voice-contracts.md#active-profiles-and-audio-preferences) |
 | Voice activity | `voice/ports` `VoiceActivityDetector`/`VoiceActivityDetectorFactory` | [voice-contracts.md](voice-contracts.md#voice-activity-detection) |
 | Echo cancellation | `voice/ports` `EchoCanceller`/`EchoCancellerFactory`, `RenderReference`, `EchoEvidence`, `ReferenceReader` | [voice-contracts.md](voice-contracts.md#echo-cancellation) |
-| Decision and arbitration | `voice/ports` `DecisionModel`/`DecisionModelFactory`, `InterruptionArbiter` | [voice-contracts.md](voice-contracts.md#decision-model-and-interruption-arbiter) |
+| Interruption policy bridge | `voice/ports` `Interruption`, `InterruptionPreparation`, `InterruptionInput`, `InterruptionResult`, `ArbiterDecision` | [voice-contracts.md](voice-contracts.md#interruption-port), [barge-in.md](barge-in.md) |
 | Audio devices and mic monitor | `voice/ports` `AudioDeviceLister`, `MicLevelSink` | [voice-contracts.md](voice-contracts.md#audio-devices-and-microphone-monitor) |
 | Audio I/O | `voice/ports` `AudioInput`, `AudioOutput`, `CaptureStream`, `PlaybackStream` | [voice-contracts.md](voice-contracts.md#audio-io-and-frame-ownership) |
 | Voice service boundary | `voice/app` API, `EventSink`, `EventSpool` | [voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery) |
@@ -45,6 +60,7 @@ Consumers (the voice dialogue adapter, UI, future integrations) call the public 
 | Journal service | `ui` `JournalService` | [journal.md](journal.md#journal-ui-service) |
 | Voice service | `ui` `VoiceService` | [voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery) |
 | Channel bindings | `integrations/ports` `ChannelBindingRepository` (planned) | this document, [Planned integration boundaries](#planned-integration-boundaries) |
+| Permissions (future contract) | `internal/permissions` `Authorizer`, `Request` (types and interface only; no consumer yet) | [domain-model.md](domain-model.md#permission-contract) |
 
 ## Shared error semantics
 
@@ -52,10 +68,14 @@ Each port declares its own sentinel errors; callers check with `errors.Is`. Shar
 sentinels (used by `conversation/ports`, `voice/ports` and adapter mapping):
 `ErrProviderUnavailable`, `ErrProviderUnauthorized`, `ErrRateLimited`,
 `ErrContextLengthExceeded`, `ErrInvalidRequest`, `ErrUnsupportedCapability`. Adapters map
-provider HTTP statuses and errors to these values. Owner-specific sentinels are listed in the
-topic documents (for example `ErrNoActiveProfile`, `ErrDialogueNotFound`, `ErrExchangeConflict`,
-`ErrInvalidExchange`, `ErrInvalidDevice`, `ErrDeviceUnavailable`, `ErrInvalidDecisionResponse`,
-`ErrDecisionRefused`, `ErrDecisionLowConfidence`; secret-store sentinels; journal errors).
+provider HTTP statuses and errors to these values. `lily/ports` declares its own decision
+sentinels (`ErrInvalidRequest`, `ErrProviderUnavailable`, `ErrProviderUnauthorized`,
+`ErrRateLimited`, `ErrInvalidDecisionResponse`, `ErrDecisionRefused`,
+`ErrDecisionLowConfidence`); `lily/arbiter` defines `ErrInvalidConfig`, `ErrInvalidInput`,
+`ErrInvalidResponse`, re-exported as aliases by `lily/app`. Owner-specific sentinels are listed in
+the topic documents (for example
+`ErrNoActiveProfile`, `ErrDialogueNotFound`, `ErrExchangeConflict`, `ErrInvalidExchange`,
+`ErrInvalidDevice`, `ErrDeviceUnavailable`; secret-store sentinels; journal errors).
 
 Errors are wrapped with context (`op`, `id`); error text contains no secrets and no full user text
 in logs. Provider HTTP adapters share `internal/platform/httpx`:
@@ -95,9 +115,10 @@ in logs. Provider HTTP adapters share `internal/platform/httpx`:
   stream idle timeout (`WithStreamIdleTimeout`, non-positive disables); `omnivoice` streaming PCM
   has no default whole-body cap (a caller-supplied client's `Timeout>0` is inherited; explicit
   positive `WithTimeout` caps the whole streamed body) and uses the same 60 s stream idle
-  timeout; `decisions` runs on the shared transport and stays bounded by caller context (1200 ms
-  decision stage inside the outer 3 s arbiter cap). A positive timeout clones a caller-supplied
-  client, preserving its transport/redirect/jar without mutating it.
+  timeout; `decisions` runs on the shared transport and stays bounded by caller context: Lily's
+  1200 ms decision stage starts after history and sits inside voice's outer 3 s cap which includes
+  history. A positive timeout clones a caller-supplied client, preserving its
+  transport/redirect/jar without mutating it.
 - Response body caps: `openai` STT 1 MiB; `openai` TTS and `omnivoice` 64 MiB; `decisions`
   64 KiB (each returns an error naming the limit). Streaming PCM has no total-size cap by
   default; it is bounded by cancellation, the stream idle timeout and an optional explicit
@@ -113,8 +134,9 @@ in logs. Provider HTTP adapters share `internal/platform/httpx`:
   transaction ([statistics.md](statistics.md#ledger-repository-port)).
 - Per-family adapter obligations are in the topic documents: conversation tool calling and
   reasoning wire rules in [conversation-contracts.md](conversation-contracts.md#llm-port),
-  speech and decision parameter contracts in [voice-contracts.md](voice-contracts.md) and
-  [engines.md](engines.md); provider protocol reference in [providers.md](providers.md).
+  speech parameter contracts in [voice-contracts.md](voice-contracts.md), decision port types in
+  `lily/ports` with provider protocol in [providers.md](providers.md#decisions-typesafe-jev-protocol);
+  engine registry and params in [engines.md](engines.md).
 
 ## Functional options
 
@@ -147,6 +169,9 @@ only).
   transport (Discord, future OpenCode tool) would be declared in `integrations/ports` as needed
   (for example `ChannelResponder`) and implemented by the integration adapter.
 - Planned package types and invariants — [domain-model.md](domain-model.md).
+- Permission contracts exist in `internal/permissions` as types and an `Authorizer` interface only
+  (`Scope`, `Action`, `Decision`, `Request`); there is no enforcement, bootstrap wiring, UI or
+  storage, and no port or integration consumes it yet ([ADR-0024](../decisions/0024-one-lily-entity.md)).
 
 ## Verification and pending gates
 
@@ -154,6 +179,13 @@ only).
   ([testing.md](../standards/testing.md)); the real-provider suite is manual only
   ([ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md)).
 - `integrations/ports` is planned and unimplemented; no consumer exists yet.
+- Lily common send entry, prompt/interruption policy and bootstrap bridges are covered by
+  `internal/lily/domain/lily_test.go`, `internal/lily/app/service_test.go`,
+  `internal/lily/arbiter/{arbiter,interruption,budget,fallback}_test.go` and
+  `internal/bootstrap/lily_test.go`. Standalone tools registry/validation/execution and the
+  built-in-only create callback are covered by `internal/tools/*_test.go` and
+  `internal/bootstrap/tools_test.go`; conversation tool-loop tests use a test executor.
+  `internal/permissions` is interfaces only and has no behavior to verify yet.
 - Hardware and measurement gates owned elsewhere: barge-in `bargeIn` default `false` and the
   echo-dominance Shadow-only gate remain pending P3/P6 owner-hardware measurement
   ([echo-cancellation.md](echo-cancellation.md), [barge-in.md](barge-in.md)); voice testing
@@ -170,4 +202,6 @@ only).
   [statistics.md](statistics.md), [journal.md](journal.md)
 - Engine registry: [engines.md](engines.md); provider protocols: [providers.md](providers.md)
 - Persistence: [persistence.md](persistence.md)
+- [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md),
+  [ADR-0025 standalone tools package and executor port](../decisions/0025-standalone-tools.md)
 - Documentation rules: [documentation.md](../standards/documentation.md)

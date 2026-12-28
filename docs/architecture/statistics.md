@@ -73,14 +73,17 @@ moved messages' full usage; the surviving origin keeps the usage of its precedin
 ([ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md)).
 
 Voice: `voice/app` records speech and decision entries through the `voice/ports.UsageRecorder`;
-entry types and production timing are detailed in [voice-contracts.md](voice-contracts.md#voice-usage-entries). Recording
+decision entries cover attempted Lily interruption resolutions (`InterruptionResult.Attempted`).
+Entry types and production timing are detailed in [voice-contracts.md](voice-contracts.md#voice-usage-entries). Recording
 runs off the loop with a detached 2 s context (warn-log on error; `Stop` waits for pending
 records). The bootstrap adapter maps entries to `usage/domain.Record`, resolving the profile model
 and price snapshot via `settings/app.GetProfile` + `engines.ParsePricing`; a missing profile is
 unpriced ([ADR-0016 dialogue statistics](../decisions/0016-dialogue-statistics.md)). Per-message attribution
 ([ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md)): TTS entries
 carry the assistant reply id; decision entries the interrupted assistant reply id (empty when no
-turn is active) and `Detail` built from `ArbiterResult.Answer` plus the applied decision/fallback;
+turn is active) and `Detail` mapped by bootstrap from Lily's `InterruptionResult` (effective
+decision, fallback, answer snapshot with threshold; Lily owns resolution/fallback classification;
+[ADR-0024](../decisions/0024-one-lily-entity.md));
 STT failures and empty transcripts (outcome `ok`) are recorded immediately unattributed, while a
 successful non-empty transcript's entry is held (`sttUsageHold`, released exactly once) and bound
 to the i-th `DialogueEvent.UserMessageIDs` entry on `DialogueStarted`; any drop/error/cancel/
@@ -228,7 +231,8 @@ preceding reply's occupancy.
 - [ADR-0016 dialogue statistics](../decisions/0016-dialogue-statistics.md),
   [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
   [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),
-  [ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md)
+  [ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md),
+  [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md)
 - [domain-model.md](domain-model.md), [voice-contracts.md](voice-contracts.md),
   [conversation-contracts.md](conversation-contracts.md), [persistence.md](persistence.md),
   [design/statistics.md](../design/statistics.md), [ports.md](ports.md)
