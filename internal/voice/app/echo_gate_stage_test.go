@@ -27,7 +27,11 @@ func newEchoGateTestEnv(t *testing.T, factory *fakeEchoFactory, opts ...Option) 
 	env := newTestEnv(t)
 	env.input = newFakeAudioInput(48000, 1)
 	env.echo = factory
-	env.start(opts...)
+	// Echo-gate tests batch 100 device frames, which produce 31 VAD frames.
+	// Keep the test buffer above that so a slow race-instrumented runner does
+	// not drop frames and make processed counts timing-dependent.
+	baseOpts := []Option{WithCaptureBufferCapacity(64)}
+	env.start(append(baseOpts, opts...)...)
 	env.enableMic()
 	env.waitFor("canceller created", func() bool { return factory.cancellerCount() == 1 })
 	ring := env.svc.referenceRing.Load()
