@@ -51,10 +51,16 @@ session reply-diagnostic helpers.
 - **FSD-lite (owner decision):** the import model is kept as is and full FSD is not introduced.
   Cross-feature composition is allowed only through a feature's public `index.ts` (currently
   `features/settings` imports `useVoiceMicLevelEvents` from `../voice` — 1 import; `app` composes
-  `VoicePanel`). `features/voice` exposes `VoicePanel`, `VoiceLevelMeter`, `useVoiceMicLevelEvents`
-  and `useVoiceEvents`; the deleted `MicButton`/`VoiceIndicator` are replaced by the panel, and
-  `voicePanelMode.ts`/`useVoiceMicLevel.ts`/`VoiceLevelMeter.tsx` hold the panel rules and
-  metering. `stores/voiceLifecycle.ts` holds the pure voice lifecycle rules.
+  `VoicePanel`). `features/voice` exposes `VoicePanel`, `VoiceLevelMeter`,
+  `VoiceDashedLevelMeter`, `useVoiceMicLevelEvents` and `useVoiceEvents`; the deleted
+  `MicButton`/`VoiceIndicator` are replaced by the panel, and
+  `voicePanelMode.ts`/`useVoiceMicLevel.ts`/`VoiceLevelMeter.tsx`/`VoiceDashedLevelMeter.tsx` hold
+  the voice control rules and metering (Chat inline action pill with dashed meter; Settings
+  `bottomPanel` toggle with solid meter; no Chat compact measurement). `features/chat` exposes
+  `llmProfileSelector.ts`/`useLlmProfileSelector.tsx` for the composer global LLM profile selector;
+  `stores/profileSwitch.ts` holds its pure switch/cleanup rules. `App` composes one `VoicePanel` as
+  `voiceControl` (Chat → `ChatScreen` → `Composer` inline control row) and `bottomPanel`
+  (Settings). `stores/voiceLifecycle.ts` holds the pure voice lifecycle rules.
   `components/ui` holds shadcn primitives only; custom components go in `components/common` or
   inside a feature.
 - A store is a slice of feature state (selectors, no business rules). Settings are persisted only
@@ -113,9 +119,13 @@ session reply-diagnostic helpers.
     prompts, `preserveThinking` (`DEFAULT_PRESERVE_THINKING` = true, validated update),
     `microphoneEnabled`/`lilyVoiceEnabled` (`DEFAULT_MICROPHONE_ENABLED`/
     `DEFAULT_LILY_VOICE_ENABLED` = true, validated updates; turning microphone off stops mock
-    capture, turning Lily's voice off stops mock playback), settings validation mirrors;
+    capture, turning Lily's voice off stops mock playback), settings validation mirrors; the seed
+    profile catalog also includes a second LLM profile `openai-fast` (`gpt-4.1-mini`, 16384-token
+    context window) beside default `openai-main` so the composer profile selector can be
+    smoke-tested;
   - fake audio devices, validated device selects, automatic capture levels plus a simulated ~100 ms
-    mic-level monitor (single emitter, no duplicate ticker), capability enforcement (`setMicIntent`
+    mic-level monitor (single emitter, no duplicate ticker; the Chat `VoiceDashedLevelMeter` reacts
+    to the same levels), capability enforcement (`setMicIntent`
     rejects a microphone-on request when the microphone is disabled; monitor start rejects when
     disabled), `stopPlayback(messageId)` with `lily.voice.mockStopPlaybackError=1`, and ordered
     `setMicIntent` (positive safe-integer sequence, `false` at or below the high-water
@@ -136,7 +146,8 @@ session reply-diagnostic helpers.
     `lily.voice.mockStateError=1`, `lily.voice.mockDevicesError=1`, `lily.voice.mockMonitorError=1`,
     `lily.voice.mockVolumeError=1`, `lily.voice.mockStopPlaybackError=1`; settings
     `lily.settings.mockLoadError=1`, `lily.settings.mockRefreshError=1`,
-    `lily.settings.mockSaveError=1` (also covers voice capability writes); statistics
+    `lily.settings.mockSaveError=1` (also covers voice capability writes and composer profile
+    selector writes); statistics
     `lily.stats.mockSummaryError=1`, `lily.stats.mockMessagesError=1`; Journal flags in
     [journal.md](../design/journal.md#browser-mock-flags); startup
     `lily.startup.mockInitError=1` (value `long` for an oversized diagnostic) in `lib/backend.ts`.
@@ -152,7 +163,7 @@ fields are camelCase from the JSON tags of `internal/ui/dto.go`.
 |---|---|
 | `ChatService` | Send, streamed reply, `CancelGeneration`/`CancelReply`, history, `RenameConversation`; events `reply.*`, `conversation.created`; `Message.stats`/`reasoning`/`toolCalls`; `Conversation.context` |
 | `UsageService` | `GetDialogueUsage`, `GetDialogueMessages` ([statistics.md](../architecture/statistics.md)) |
-| `SettingsService` | Settings DTO (incl. `microphoneEnabled`/`lilyVoiceEnabled`) and immediate update methods `UpdateMicrophoneEnabled`/`UpdateLilyVoiceEnabled` (no server-side debounce; capability writes also reconcile voice in bootstrap) |
+| `SettingsService` | Settings DTO (incl. `microphoneEnabled`/`lilyVoiceEnabled`) and immediate update methods `UpdateMicrophoneEnabled`/`UpdateLilyVoiceEnabled` (no server-side debounce; capability writes also reconcile voice in bootstrap); the Chat composer LLM profile selector uses the existing `UpdateDefaultModel` method (no new binding) |
 | `ProfilesService` | Profile CRUD, descriptors with capabilities, derived read-only `secretRef`, write-only secret status/set/clear, snapshot `keyringAvailable` |
 | `VoiceService` | Mic intent, status (`conversationId`, `playbackMessageId`), volume, `StopPlayback`, device list and monitor calls; events `voice.*` |
 | `JournalService` | Open, info, tail/since reads, recording level, reveal; no events — the window polls |
@@ -193,7 +204,8 @@ fields are camelCase from the JSON tags of `internal/ui/dto.go`.
   `useEffect`; `useReplyEvents` and `useVoiceEvents` (`voice.state`/`transcript`/`interruption`)
   run once at `App` level so a reply survives screen switches. `voice.micLevel` is subscribed only
   in the small meter components (`features/voice/useVoiceMicLevel.ts`, shared ref-counted
-  `useVoiceMicLevelEvents` used by the panel meter and the Audio-tab meter), never at `App` level
+  `useVoiceMicLevelEvents` used by the Chat dashed meter, the Settings panel meter and the Audio-tab
+  meter), never at `App` level
   or by the whole panel; the last subscriber unsubscribes and resets `micLevel`/`monitorError`.
   `voice.transcript` adds an optimistic user message (`temp_voice_` id, dedupe) reconciled on the
   terminal voice-turn `reply.*` event; the voice target follows guarded navigation
@@ -214,7 +226,10 @@ fields are camelCase from the JSON tags of `internal/ui/dto.go`.
   `UpdateDefaultModel` returns `void` (the partial merge lives in
   `settings/app.UpdateDefaultModelPatch`), so the UI re-reads `GetSettings()` after saving.
   Model and Advanced edits build one default-model group (`llmProfileId`, `systemPrompt`, `params`)
-  with nullable per-field params and send one grouped `UpdateDefaultModel` call; the client validates
+  with nullable per-field params and send one grouped `UpdateDefaultModel` call; the Chat composer
+  LLM profile selector swaps only `llmProfileId` on the effective default-model args and flushes
+  that structured write immediately through the same serialized queue (optimistic pending state,
+  no new API); the client validates
   generation params and custom prompts (Advanced) and `ttsVoice` (Voice), surfaces the Max tokens
   quarter-window cue on Model linked to Advanced, and accepts an empty LLM profile on a fresh
   install. Custom arbiter prompts are trimmed, ≤8000 runes, empty = built-in. Validation, defaults
@@ -306,7 +321,7 @@ the binding/DTO contract by [architecture/journal.md](../architecture/journal.md
   and `role="none"` inside ancestor live regions to avoid duplicate announcements. Retry repeats
   only the failed read/retryable operation; mutations, sends, cancel, voice runtime errors, voice
   stop-playback errors (`voice.stopPlayback`, "Could not stop Lily's speech." / "Try again from
-  the voice panel.", dismiss only) and startup have no Retry. Profile surfaces: `profiles.load`
+  the voice controls.", dismiss only) and startup have no Retry. Profile surfaces: `profiles.load`
   has reload-only Retry (including the
   local reload-after-save error, which never resubmits the save); `profiles.save` and
   `profiles.delete` have no Retry button because Save/Create or Delete remains; secret set/clear
@@ -324,7 +339,8 @@ the binding/DTO contract by [architecture/journal.md](../architecture/journal.md
 Mandatory gates: `tsc --noEmit`, `npm run lint` (`eslint .`, flat config) and `vite build`.
 Frontend tests use the built-in Node runner (`npm test` → `node --test tests/`) over pure modules
 only: `settingsSave`, `settingsDraft`, `defaultModelGroup`, `settingsValidation`, `profileDialog`,
-`statsResource`, `replyEvent`, `chatVoiceCoordinator`, `chatMove`, `chatDrafts`,
+`profileSwitch`, `llmProfileSelector`, `statsResource`, `replyEvent`, `chatVoiceCoordinator`,
+`chatMove`, `chatDrafts`,
 `backgroundGeneration`, `conversationRename`, `bannerError`, `replyFailures`, `uiFailure`,
 `journalFormat`, `voiceLifecycle`, `voicePanelMode` (`frontend/tests/`; `conversationRename` also
 covers `lib/conversationTitle.ts`). No DOM/React

@@ -142,7 +142,7 @@ const FAILURE_COPY: Record<FailureOperation, FailureCopy> = {
   },
   "voice.stopPlayback": {
     explanation: "Could not stop Lily's speech.",
-    action: "Try again from the voice panel.",
+    action: "Try again from the voice controls.",
   },
   "journal.init": {
     explanation: "Could not initialize the Journal.",

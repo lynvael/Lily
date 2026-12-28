@@ -16,17 +16,30 @@ export interface DefaultModelController {
   changeParamField: (field: keyof ParamsDraft, value: string) => void;
 }
 
+function withEffectiveProfile(
+  values: DefaultModelValues,
+  effectiveLlmProfileId: string,
+): DefaultModelValues {
+  return { ...values, llmProfileId: effectiveLlmProfileId };
+}
+
 export function useDefaultModelController(
   draft: DraftValues,
   updateField: UpdateDraftField,
   profilesSnapshot: ProfilesSnapshot | null,
+  effectiveLlmProfileId: string,
 ): DefaultModelController {
   const updateDefaultModel = useSettingsStore((state) => state.updateDefaultModel);
-  const valuesRef = useRef<DefaultModelValues>(defaultModelValuesFromDraft(draft));
+  const valuesRef = useRef<DefaultModelValues>(
+    withEffectiveProfile(defaultModelValuesFromDraft(draft), effectiveLlmProfileId),
+  );
 
   useEffect(() => {
-    valuesRef.current = defaultModelValuesFromDraft(draft);
-  }, [draft]);
+    valuesRef.current = withEffectiveProfile(
+      defaultModelValuesFromDraft(draft),
+      effectiveLlmProfileId,
+    );
+  }, [draft, effectiveLlmProfileId]);
 
   const apply = (edit: DefaultModelEdit): void => {
     const result = applyDefaultModelEdit({

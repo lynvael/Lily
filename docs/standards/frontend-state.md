@@ -20,7 +20,7 @@ testable state math (`node:test`-covered where marked).
 |---|---|
 | `chatStore` | Active conversation, thread, `streamingMessageId`, error banner (a `UiFailure` or null), session-only `replyFailures` keyed by assistant message id, `pendingConversationId`, history flags, `failedSends`, session-only per-conversation `drafts`, `generatingConversationIds` and `generationAnnouncement`; delegates reply transitions to `replyEvent.ts`, conversation moves to `chatMove.ts`, draft/failed-send helpers to `chatDrafts.ts`, background-generation tracking to `backgroundGeneration.ts`, rename overlays to `conversationRename.ts`, banner ownership to `bannerError.ts` and reply-failure tracking to `replyFailures.ts` |
 | `voiceStore` | Actual vs desired mic state, `pendingIntentDirection`, `playbackMessageId`/`playbackError`, separate `statusError` (failed status request, the only voice Retry) and `error` (runtime `voice.state`/mic-intent failure), devices, `micLevel`, `monitorError`; live rules delegated to `voiceLifecycle.ts` |
-| `settingsStore` | Settings DTO, draft, save queue and diagnostic `error` text |
+| `settingsStore` | Settings DTO, draft, save queue, diagnostic `error` text, and the optimistic composer `profileSwitch` state (`pending`/`target`/`failedTarget`/`error`) with `selectLlmProfile`, `dismissProfileSwitchError` and `effectiveDefaultModelArgs`; tracks the in-flight batch explicitly and the unrefreshed successful default-model overlay |
 | `profilesStore` | Profiles snapshot, cached secret statuses, reload after mutations, list error text |
 | `stores/bannerError.ts` (tested) | Pure banner ownership tracking (`history`, `conversation-list`) so a successful reload clears only the failure it owns |
 | `stores/replyFailures.ts` (tested) | Pure session-only reply diagnostic map keyed by message id: record/clear bounded diagnostic, transfer on exchange move, remove on conversation delete |
@@ -33,8 +33,10 @@ testable state math (`node:test`-covered where marked).
 | `stores/conversationRename.ts` (tested) + `lib/conversationTitle.ts` (tested) | Pure optimistic rename application/re-sort, stale-list reconciliation overlay and shared title validation (trim, 1..200 runes; also used by the mock) |
 | `stores/chatVoiceCoordinator.ts` (tested) + `chatVoice.ts` | Pure voice-guard orchestration; `chatVoice.ts` is the single binding that reads `voiceStore` |
 | `stores/settingsSave.ts` (tested) | Pure save-queue helpers keyed by typed `SETTINGS_FIELD_MAP` (its keys derive `SETTINGS_FIELDS`), successful capability patching (`applySuccessfulCapabilities`) and failure operation mapping (`settings.save`/`settings.refresh`) |
+| `stores/profileSwitch.ts` (tested) | Pure global LLM profile-switch state/target transitions, latest-request settlement, effective default-model args priority (`pending` → in-flight → failed → unrefreshed successful overlay → committed), frozen-arg copies (`withProfileId`, nullable params, stop copy), failed-switch cleanup for failed/queued default-model edits, successful default-model patching and settled-failure clearing |
 | `stores/voiceLifecycle.ts` (tested) | Pure mic-intent ack confirmation/stale/superseded rules, actual-state reconcile, auto-disable clear rule, status response fence/success/error patches, interruption clearing on idle/listening/capturing/transcribing |
-| `features/voice/voicePanelMode.ts` (tested) | Pure panel visibility/layout/compact/plain-text, mic control/action/static/reason, connecting/cancelling/stopping labels, meter and error visibility, `Stop playback` visibility, interruption display |
+| `features/voice/voicePanelMode.ts` (tested) | Pure voice control visibility/layout/plain-text, Chat inline action states (`dictate`/`recording`/`stopping`/`connecting`/`cancelling`, `micPressed` null in Chat vs Settings toggle `aria-pressed`, labels/reasons, destructive recording indicator), connecting/cancelling/stopping labels, meter and error visibility, `Stop playback` visibility, interruption display; no Chat compact measurement/threshold |
+| `features/chat/llmProfileSelector.ts` (tested) | Pure composer LLM profile selector options/labels/titles, disabled/placeholder states, optimistic pending value/busy, and target-profile quarter-window Max tokens conflict validation |
 | `features/settings/settingsDraft.ts` (tested) | Pure settings defaults, mapping, sync, validators |
 | `features/settings/defaultModelGroup.ts` (tested) | Pure default-model group serialization across Model and Advanced (`llmProfileId`, `systemPrompt`, `params` with nullable per-field params) and context-window re-validation |
 | `features/settings/settingsValidation.ts` (tested) | Pure tab validation ownership: parameter and prompt errors → Advanced, `ttsVoice` → Voice, Model Max tokens context cue, empty LLM profile valid |
@@ -50,7 +52,8 @@ state is session-only.
 - Reply and voice subscriptions are app-level (`useReplyEvents`, `useVoiceEvents` for
   `voice.state`/`transcript`/`interruption`); `Events.On` subscriptions unsubscribe in
   `useEffect`. `voice.micLevel` is subscribed only in the small meter components through the shared
-  ref-counted `useVoiceMicLevelEvents` (`features/voice/useVoiceMicLevel.ts`), not at `App` level;
+  ref-counted `useVoiceMicLevelEvents` (`features/voice/useVoiceMicLevel.ts` — Chat dashed meter,
+  Settings panel meter and Audio-tab meter), not at `App` level;
   its last unmount unsubscribes and resets `micLevel`/`monitorError`.
 - `conversation.created` from `create_conversation`: a legacy event without move metadata selects
   the new conversation before reloading the list (`selectConversation(id)` then
@@ -254,7 +257,9 @@ Visible save states, footer priority and copy: [settings.md](../design/settings.
 - Settings edits are debounced 300 ms (`SETTINGS_SAVE_DEBOUNCE_MS` in `settingsStore.ts`; no Save
   button); pending edits flush on leaving the settings screen and on `beforeunload`. The voice
   capability switches (`microphoneEnabled`, `lilyVoiceEnabled`) flush immediately through the same
-  serialized queue. Profile create/update/delete and secret set/clear are immediate calls (no
+  serialized queue, and the Chat composer global LLM profile selector takes the same queue path
+  with an immediate flush (`queue({defaultModel}, true)`), never a direct backend write.
+  Profile create/update/delete and secret set/clear are immediate calls (no
   debounce). After a batch with a successful capability write,
   `applySuccessfulCapabilities(settings, batch, failedWrites)` patches the committed capability
   values into the store even if the following `GetSettings()` refresh fails. Immediate off
@@ -278,11 +283,61 @@ Visible save states, footer priority and copy: [settings.md](../design/settings.
 - Draft and sync: `settingsDraft.ts` (`syncSettingsDraft`, validators, `contextWindowFor`) and
   `useSettingsDraft.ts` wire draft state for `SettingsScreen.tsx`. The form re-syncs from the
   re-read `GetSettings()` after saves without overwriting edits made meanwhile.
+  `useSettingsDraft` also tracks an explicit `llmProfileId` user edit (`explicitProfileEdited`) and
+  derives `effectiveLlmProfileId` (explicit draft id, else pending composer target, else draft id);
+  Model's select, context window, validation and `useDefaultModelController` all use it.
   `validateParamsDraft(draft, contextWindow)` adds `maxTokens <= floor(contextWindow/4)` using
   `DEFAULT_MAX_TOKENS = 2048` when Max tokens is empty (blocks saving). Model and Advanced edits
   go through `useDefaultModelController`/`defaultModelGroup.ts`, which build the complete
   default-model group and one `UpdateDefaultModel` payload; an empty LLM profile is valid.
-- Tests: `settingsSave.test.ts` and `settingsDraft.test.ts`.
+- **Composer global LLM profile switch**: `settingsStore.profileSwitch`
+  (`{pending, target, failedTarget, error}`) is optimistic UI state separate from committed
+  settings. `selectLlmProfile(profileId)` starts a switch from `effectiveDefaultModelArgs()`,
+  replaces only `llmProfileId` (`withProfileId`: prompt and nullable params preserved, stop array
+  copied), and queues the structured default-model update with an immediate flush. The selector
+  stays enabled while pending (rapid switches allowed, last wins, `aria-busy`); every request has
+  an id and only the latest request settles the visible `profileSwitch` state — an older
+  completion/failure cannot roll back a newer choice or show a stale failure. A queued selector
+  waiter dropped by a newer batch is superseded/cleared without touching the latest request.
+- **Effective default-model args priority**: `effectiveDefaultModelArgs()` resolves `pending` →
+  explicitly tracked `inFlight` batch → `failed` default-model retry → unrefreshed successful
+  overlay → committed `settings.defaultModel`; pending/in-flight prompt and nullable params are
+  preserved, and the args are cloned for each selector write.
+- **Target-profile validation**: before queuing, the composer selector reuses
+  `validateDefaultModelValues`/`contextWindowFor` to check the target profile's quarter-window
+  against the current Max tokens (materialized default 2048 when empty). A conflict is blocked
+  before any queuing/param change and shown as an inline dismiss-only `role="alert"` notice
+  ("Switching to <label> allows at most N Max tokens … Lower Max tokens in Settings → Advanced
+  first."); the validation error is reference-cached to the settings/snapshot/profileSwitch
+  objects so it clears automatically when any of them changes, and it does not discard an earlier
+  failed-switch retry intent.
+- **Selector failure cleanup and rollback**: a failed selector write rolls the visible selection
+  back to the committed profile and shows an inline `settings.save` `ErrorNotice` with `Retry`
+  (re-attempts the failed profile) and `Dismiss`. Cleanup neutralizes the matching failed and
+  queued `pending.defaultModel` edits for the rolled-back target: restores the committed id while
+  preserving prompt/params (dropping an edit that equals committed), keeps different explicit
+  profile ids and other pending fields, and skips cleanup when a newer selector owns the queued id,
+  so later unrelated Settings edits cannot reactivate the rolled-back profile. Other failed fields
+  stay in the Settings queue/footer; unrelated batch failures do not appear as selector errors.
+- **Successful write with failed refresh**: a successful selector write patches the committed
+  selection (`applySuccessfulDefaultModel` updates `llmProfileId`/`systemPrompt` when the
+  default-model write succeeded and nothing failed) and records an `unrefreshedDefaultModel`
+  overlay used by effective args, selector validation and the next switch. The overlay clears on
+  a successful `GetSettings()` refresh or `load`; a refresh-only failure keeps its retry in the
+  Settings footer. A later non-selector successful default-model write clears a settled selector
+  `failedTarget`/`error` without clearing an active pending switch.
+- **Settings integration**: while a composer switch is pending, Settings → Model shows the
+  effective pending profile; prompt/param edits made during the pending switch carry the pending
+  target. An explicit Settings profile choice (including the previous committed or a third profile)
+  sets `explicitProfileEdited`, stays visible, and saves without silent rewrite.
+- **Gating**: while `profileSwitch.pending` is true, Chat blocks new text submission (Send
+  disabled, Enter ignored, draft preserved, `aria-describedby`/Send title with `Applying the
+  selected LLM profile…`) and blocks starting a new mic capture (`Dictate` disabled with the same
+  reason). Active capture/Stop, `Stop playback`, Settings actions and already-running turns stay
+  usable. An ongoing capture can still produce a voice turn that reads the old backend profile at
+  turn start — an accepted race with no backend coordination.
+- Tests: `settingsSave.test.ts`, `settingsDraft.test.ts`, `profileSwitch.test.ts` and
+  `llmProfileSelector.test.ts`.
 
 ## Profile store and forms
 
@@ -369,11 +424,15 @@ the limits shown in
   `replyFailures`; they never cross conversations, follow exchange moves and are removed on delete.
 - Voice: `statusError` (`voice.status`) is Retryable; runtime `error` (`voice.runtime`) and
   `playbackError` (`voice.stopPlayback`, "Could not stop Lily's speech." / "Try again from the
-  voice panel.") are dismissible only; `stopPlayback` ignores stale failures by attempt counter.
+  voice controls.") are dismissible only; `stopPlayback` ignores stale failures by attempt counter.
   Audio device/monitor/volume failures stay local to the Audio card with local Retry
   (`audio.devices`, `audio.monitor`, `audio.volume`), and volume failures guard stale attempts.
   Committed `microphoneEnabled` off suppresses the Audio-tab monitor and disables the microphone
   input select/meter (`Microphone is off in Settings → Voice.`) while output controls stay usable.
+- Composer global profile switch errors: failed selector writes use the inline `settings.save`
+  `ErrorNotice` with `Retry`/`Dismiss` in the composer selector area (never the Settings footer);
+  the target quarter-window conflict is a dismiss-only inline `role="alert"`; Settings footer
+  keeps its own failed-field/refresh retries.
 - Settings footer failure operations come from save status; load uses `settings.load`. Profile
   surfaces use `profiles.load` (reload-only Retry), `profiles.save` and `profiles.delete` (no Retry
   button; form Save/Create or Delete remains), and local `secret.set`/`secret.clear` with Retry
@@ -401,7 +460,8 @@ the limits shown in
 ## Verification and pending gates
 
 - Covered by `node:test`: `stores/settingsSave.ts` (incl. immediate capability flush and
-  successful-capability patching), `features/settings/settingsDraft.ts` (incl. capability
+  successful-capability patching), `stores/profileSwitch.ts`,
+  `features/chat/llmProfileSelector.ts`, `features/settings/settingsDraft.ts` (incl. capability
   defaults/sync), `features/settings/defaultModelGroup.ts`,
   `features/settings/settingsValidation.ts`, `features/settings/profileDialog.ts`,
   `features/chat/statsResource.ts`, `stores/replyEvent.ts`, `stores/chatMove.ts`,

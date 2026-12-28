@@ -60,12 +60,17 @@ values outside 0..40 fail with `ErrInvalidNoiseSuppressionDb`, values outside 20
 `UpdateLilyVoiceEnabled(enabled)`, `SelectAudioInputDevice(id)`, `SelectAudioOutputDevice(id)`
 alongside the other settings methods. Methods are immediate on the backend (no server-side
 debounce): the frontend debounces settings edits by 300 ms before calling `SettingsService`, except
-the two voice capability switches, which flush immediately ([frontend.md](../standards/frontend.md));
-volume is applied to playback immediately via `VoiceService.SetVolume` while `playbackVolume` is
-persisted through the same debounced update; noise suppression is applied live by the AEC
-capture-reader poll (~100 ms). The file store serializes both capability booleans through pointer
-DTO fields without `omitempty`, so saved settings always carry them. Profiles are saved
-immediately by `ProfilesService` (no debounce).
+the two voice capability switches and the Chat composer global LLM profile selector, which flush
+immediately through the existing serialized settings queue and grouped `UpdateDefaultModel` write
+(no backend/API/schema change; the selector is a frontend presentation of the same default-model
+update, [frontend.md](../standards/frontend.md)); volume is applied to playback immediately via
+`VoiceService.SetVolume` while `playbackVolume` is persisted through the same debounced update;
+noise suppression is applied live by the AEC capture-reader poll (~100 ms). The file store
+serializes both capability booleans through pointer DTO fields without `omitempty`, so saved
+settings always carry them. Profiles are saved immediately by `ProfilesService` (no debounce).
+A reply or voice turn reads the active default model profile at turn start; there is no
+profile-switch coordination API, so an already-running capture may produce a turn that reads the
+old profile (accepted frontend race).
 
 Engine profiles are **not** read by `platform/config` anymore: `config.json` is scalar only
 (`dbPath`, `logLevel`), legacy keys are ignored
@@ -235,6 +240,8 @@ read-only), returning the fresh status (`env`/`dotenv`/`keyring`/`none`, `keyrin
   `ErrNotLoaded`, fail-closed reads and post-write voice reconcile
   (`internal/settings`, `adapters/settings/file`, `internal/ui`, `internal/bootstrap`,
   `frontend/tests/settingsDraft.test.ts`, `settingsSave.test.ts`).
+- Frontend-only profile switching (`frontend/tests/profileSwitch.test.ts`,
+  `llmProfileSelector.test.ts`) needs no backend contract change.
 - No other pending gates.
 
 ## References

@@ -2,18 +2,21 @@
 
 Status: Current
 Scope: chat screen — layout, thread, per-message copy, assistant Markdown, hidden sound tags,
-reasoning blocks and tool-call cards, composer, conversation list (delete confirmation, rename,
+reasoning blocks and tool-call cards, composer card and control row (inline voice control, global
+LLM profile selector, profile-switch gating), conversation list (delete confirmation, rename,
 background generation marker), send-failure retention, per-reply statistics, context-occupancy
 ring, mock triggers. Shared UX: [ui-ux.md](ui-ux.md); voice: [voice.md](voice.md);
 panel: [statistics.md](statistics.md).
 
 ## Layout and header
 
-- `ChatScreen`: chat column (header / `ErrorBanner` / `MessageList` / `beforeComposer` voice panel
-  slot / `Composer`) plus the right statistics panel when `uiStore.statsPanelOpen` (lazy-loaded,
-  spinner + sr-only `Loading statistics…` fallback; [statistics.md](statistics.md)). The voice
-  panel is composed by `App` and passed through the `beforeComposer` slot above the composer,
-  outside the scroll area ([voice.md](voice.md#voice-panel)).
+- `ChatScreen`: chat column (header / `ErrorBanner` / `MessageList` / `Composer`) plus the right
+  statistics panel when `uiStore.statsPanelOpen` (lazy-loaded, spinner + sr-only `Loading
+  statistics…` fallback; [statistics.md](statistics.md)). `App` composes one `VoicePanel` and passes
+  it to `ChatScreen` as `voiceControl`, which forwards it to `Composer`; the Chat branch renders
+  inline in the composer control row, outside the message scroll area
+  ([voice.md](voice.md#voice-panel)). There is no separate voice panel above the composer and no
+  `beforeComposer` slot.
 - Header `h1`: active conversation title or "Chat"; right: streaming indicator and statistics
   toggle (`aria-label`/`title` "Toggle dialogue statistics", `aria-expanded`,
   `aria-controls="stats-panel"`). The header has no voice elements.
@@ -122,18 +125,50 @@ panel: [statistics.md](statistics.md).
 
 ## Composer
 
-- Bar: auto-growing `Textarea` (rows=1, grows to 160 px then scrolls; `aria-label="Message"`);
-  `ContextIndicator` between textarea and Send; 40×40 primary `SendHorizontal` (`aria-label="Send
-  message"`). `Enter` sends, `Shift+Enter` newline; whitespace-only not sent; Send disabled when
-  trimmed input is empty. The composer has no microphone button; the voice panel above it carries
-  the microphone control ([voice.md](voice.md#voice-panel)).
-- Voice panel (item 58, implemented): `App` passes the panel through the `beforeComposer` slot so
-  it sits directly above the composer, outside the message scroll area; the chat header carries
-  no voice elements; the composer keeps no mic button. Its states and controls are in
-  [voice.md](voice.md#voice-panel).
+- **Input card**: a rounded card (`rounded-2xl` border, `focus-within` ring) holds a borderless,
+  auto-growing `Textarea` (`id="chat-composer"`, `aria-label="Message"`, rows=1, 40 px minimum,
+  grows to 160 px then scrolls; width-aware resize via `ResizeObserver`) and an embedded 40×40
+  primary `SendHorizontal` button on the right (`aria-label="Send message"`, press scale 95%,
+  reduced-motion aware). There is no attachment or paperclip control (attachments are unsupported).
+  `Enter` sends, `Shift+Enter` newline; whitespace-only input is not sent; Send is disabled when the
+  trimmed input is empty. Drafts, placeholders and per-conversation draft restoration are unchanged
+  (below).
+- **Control row below the card**: a wrapping flex row (narrow widths wrap without overflow). Left:
+  the inline voice control (`VoicePanel` Chat branch, [voice.md](voice.md#voice-panel)); right:
+  `ContextIndicator` (below) + the global LLM profile selector + a transient `Applying profile…`
+  hint while a profile switch is pending. Voice errors render full-width below the row via existing
+  `ErrorNotice`s; the selector notice renders below the row. The chat header carries no voice
+  elements.
+- **Global LLM profile selector** (Radix `Select`, pill `h-9`, max width ~11rem, `aria-label="LLM
+  profile"`): options come from the profiles snapshot's `type: "llm"` profiles, label
+  `profile.model.trim() || profile.id`, `title` adding the id when the model is shown; it updates
+  the global default LLM profile through the existing `SettingsService.UpdateDefaultModel` path
+  (same grouped write as Settings → Model → LLM profile; no backend/API/schema change) and applies
+  to the next text reply or voice turn. The optimistic pending target stays shown and selectable
+  while a switch is in flight (`aria-busy`; rapid switches allowed, latest wins). Disabled with
+  placeholder when settings are loading/unavailable ("Loading settings…"/"Settings unavailable"),
+  profiles are loading/unavailable ("Loading profiles…"/"Profiles unavailable"), no LLM profile
+  exists ("No LLM profile", title points to Settings → Engine profiles), or the current profile is
+  empty/missing ("Select a profile"). Failure shows an inline `settings.save` `ErrorNotice` with
+  `Retry` (re-attempts the failed profile) and `Dismiss`; switching to a profile whose quarter
+  window is below the current Max tokens is blocked before queuing with an inline dismiss-only
+  `role="alert"` explanation naming the limit and "Lower Max tokens in Settings → Advanced first."
+  The validation error clears when settings, profiles or the profile switch state changes. Queue,
+  rollback, retry and failure-cleanup semantics: [frontend-state.md](../standards/frontend-state.md#settings-draft-and-autosave).
+- **Profile-switch gating**: while a global profile switch is pending, text submission is blocked
+  (Send disabled, `Enter` ignored, draft preserved, `Applying profile…` visible, referenced by
+  `aria-describedby` on the textarea/Send; Send `title` "Applying the selected LLM profile…") and
+  starting a new mic capture is blocked (`Dictate` disabled with the same reason). An active
+  capture/Stop, `Stop playback`, Settings actions and already-running turns stay usable. An ongoing
+  capture can still produce a voice turn that reads the old backend profile at turn start — an
+  accepted race with no backend coordination; already-running replies are unaffected.
+- **Inline voice control**: states, labels, dashed level meter and errors are in
+  [voice.md](voice.md#voice-panel). The voice control (mic and controls) stays usable while
+  streaming; only the profile-switch gate blocks starting a new capture.
 - Planned (items 42, 59, not implemented): a compact queue strip sits above the composer, outside
   the message scroll area. Top-to-bottom order: message feed (with the streaming reply) → queue →
-  voice panel → composer (the voice panel is implemented; the queue strip is not). Each row:
+  composer (the voice control sits inside the composer control row; the queue strip is not
+  implemented). Each row:
   one-line message preview + keyboard-accessible `Remove from
   queue` button; shared heading/label `Queued (N)`; bounded height with scrolling on overflow.
   FIFO, one message per reply; a message enters the history only when actually sent; removal only
@@ -144,8 +179,8 @@ panel: [statistics.md](statistics.md).
   session-only storage (no auto-send after app restart). Count changes and pause are announced
   with `aria-live="polite"` ([message-queue](../features/message-queue.md)).
 - Disabled: no active conversation; history not loaded (`messagesLoaded`); sending/streaming; pending
-  deletion/tombstoned (header Stop also disabled). The voice panel (mic and controls) stays
-  usable while streaming. Refused submit restores the draft.
+  deletion/tombstoned (header Stop also disabled); pending global profile switch blocks submit as
+  above. Refused submit restores the draft.
 - Planned (items 42, 59, not implemented): the next message can be sent while a reply streams and
   waits in a per-conversation queue; display and behavior are decided (above) and an architecture
   review is pending ([message-queue](../features/message-queue.md)).
@@ -210,7 +245,7 @@ panel: [statistics.md](statistics.md).
 - A reject for a conversation the user already left shows no banner: trimmed text and error are retained
   per conversation. On return the text is restored into the draft only when the draft is empty (never
   overwritten) and the error shows in an inline `ErrorNotice` (`conversation.send`, `role="alert"`)
-  above the composer: "Could not send the message. Try sending it again." with `Details` when a
+  above the composer card: "Could not send the message. Try sending it again." with `Details` when a
   bounded diagnostic exists and dismiss `X` (`aria-label`/`title` "Dismiss error"); no `Retry` is
   shown (resending the draft is the action). The notice is hidden while locked.
 - An active send reject removes the optimistic message, sets the banner (`conversation.send`, no
@@ -244,8 +279,9 @@ panel: [statistics.md](statistics.md).
   are ignored; a conversation selected from the sidebar while its reply streams recovers the
   streaming state from its pending/streaming assistant message. `useVoiceEvents()` subscribes to
   `voice.state`, `voice.transcript` and `voice.interruption` at `App` level; `voice.micLevel` is
-  subscribed only by the small meter components (shared ref-counted `useVoiceMicLevelEvents`),
-  not at `App` level ([voice.md](voice.md#level-meter-and-settings-capabilities)).
+  subscribed only by the small meter components (shared ref-counted `useVoiceMicLevelEvents`: the
+  Chat dashed meter, the Settings voice-panel meter and the Audio-tab meter), not at `App` level
+  ([voice.md](voice.md#level-meter-and-settings-capabilities)).
 
 ## Per-reply statistics
 
@@ -287,11 +323,15 @@ panel: [statistics.md](statistics.md).
 
 ## Accessibility
 
-- Thread `role="log"`; streaming/voice panel status `role="status"`; banner and voice panel
-  errors `role="alert"`; failed reply notices use `role="none"` inside the thread log so they
+- Thread `role="log"`; streaming and voice status `role="status"`; banner and voice/selector
+  errors `role="alert"` (the inline profile-switch validation conflict is a dismiss-only
+  `role="alert"`); failed reply notices use `role="none"` inside the thread log so they
   are read with the thread and not announced twice; reasoning `aria-live="off"`; tool status
-  `aria-hidden` icon + sr-only word; the panel level mini-meter is `aria-hidden` and
-  non-interactive; truncated note is text.
+  `aria-hidden` icon + sr-only word; the voice level meters are `aria-hidden` and
+  non-interactive; truncated note is text. Profile-switch gating exposes the hint through
+  `aria-describedby` on the textarea and Send plus Send `title`. The global profile selector and
+  the Chat mic control are labelled buttons/`combobox` in the tab order; the Chat mic pill does not
+  use `aria-pressed` (it is an action button; Settings keeps the toggle).
 - Overflowing code `<pre>` gets `tabIndex=0` + label; Copy buttons (code and messages) `aria-label`/
   `title` + sr-only `role="status"` feedback; meta trigger `aria-expanded`/`aria-controls`; detail
   uses `<h3>`; ring button `aria-label` + `title` with `aria-hidden` SVG, `aria-expanded` and
@@ -325,6 +365,11 @@ panel: [statistics.md](statistics.md).
   simulates the startup error (value `long` produces an oversized diagnostic for truncation).
 - Mock rename mirrors the trim and 1..200-rune validation, fails for an unknown conversation and
   updates `updatedAt`; mock delete and reply events feed the same background-generation state.
+- The mock snapshot has two LLM profiles — `openai-main` (`gpt-4o-mini`, default) and `openai-fast`
+  (`gpt-4.1-mini`, 16384-token context window) — so the composer profile selector can be smoke-tested
+  with a switch; `lily.settings.mockSaveError=1` / `lily.settings.mockRefreshError=1` exercise its
+  failure and refresh paths. Mock voice flags and automatic levels are unchanged, and the Chat
+  `VoiceDashedLevelMeter` reacts to the mock's automatic capture levels.
 - Seeded history holds persisted reasoning/tool artifacts (completed, failed, truncated, running); the
   mock also fakes audio devices, automatic capture levels and monitor, voice capability
   enforcement, stop playback (`lily.voice.mockStopPlaybackError=1` failure), per-reply stats, usage
@@ -333,13 +378,17 @@ panel: [statistics.md](statistics.md).
 
 ## Verification and pending gates
 
-- Rules come from `frontend/src/features/chat/**`, `stores/chatStore.ts` and `stores/chatMove.ts`;
-  shared limits in [ui-ux.md](ui-ux.md). `node:test` covers `features/chat/statsResource.ts`,
-  `stores/replyEvent.ts`, `stores/chatMove.ts`, `stores/chatVoiceCoordinator.ts`,
+- Rules come from `frontend/src/features/chat/**` (`llmProfileSelector.ts`,
+  `useLlmProfileSelector.tsx`, `Composer.tsx`, `ChatScreen.tsx`), `stores/chatStore.ts`,
+  `stores/chatMove.ts`, `stores/profileSwitch.ts` and `stores/settingsStore.ts`; shared limits in
+  [ui-ux.md](ui-ux.md). `node:test` covers `features/chat/statsResource.ts`,
+  `features/chat/llmProfileSelector.ts`, `stores/profileSwitch.ts`, `stores/replyEvent.ts`,
+  `stores/chatMove.ts`, `stores/chatVoiceCoordinator.ts`,
   `stores/chatDrafts.ts`, `stores/backgroundGeneration.ts`, `stores/conversationRename.ts`,
   `stores/replyFailures.ts`, `stores/bannerError.ts`, `lib/uiFailure.ts` and
   `lib/conversationTitle.ts`; formatting/rendering helpers and component focus behaviour (copy
-  feedback, delete confirmation, rename editor, marker, failed notice) are untested (Vitest planned).
+  feedback, delete confirmation, rename editor, marker, failed notice, selector/composer DOM) are
+  untested (Vitest planned).
 - Live reasoning/tool streaming and stats parity are mock-only until the manual real-provider suite is
   run ([testing-integration.md](../standards/testing-integration.md),
   [testing.md](../standards/testing.md)).
@@ -349,7 +398,7 @@ panel: [statistics.md](statistics.md).
 - [conversation-contracts.md](../architecture/conversation-contracts.md) — reply lifecycle and artifacts
 - [frontend.md](../standards/frontend.md), [ports.md](../architecture/ports.md), [ui-ux.md](ui-ux.md),
   [voice.md](voice.md), [statistics.md](statistics.md); [product-decisions.md](../product-decisions.md)
-  — items 40–44, 51–52, 56–62; [message-queue](../features/message-queue.md)
+  — items 40–44, 51–52, 56–63; [message-queue](../features/message-queue.md)
 - [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
   [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
   [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),

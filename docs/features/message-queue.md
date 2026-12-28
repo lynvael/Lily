@@ -25,9 +25,10 @@ architecture are decided later; an architecture review is pending.
 ## Decided display and behavior (item 59)
 
 - **Placement**: a compact queue strip above the composer, outside the message scroll area.
-  Top-to-bottom order: message feed (with the streaming reply) → queue → voice panel → composer.
-  The voice panel is already implemented above the composer ([voice.md](../design/voice.md#voice-panel));
-  the queue strip is not.
+  Top-to-bottom order: message feed (with the streaming reply) → queue → composer (the Chat voice
+  control sits inline in the composer control row, [voice.md](../design/voice.md#voice-panel); the
+  old separate voice panel above the composer was removed by item 63); the queue strip is not
+  implemented.
 - **Rows**: each row has a one-line message preview and a keyboard-accessible `Remove from queue`
   button; one shared heading/label `Queued (N)`; bounded height with scrolling on overflow.
 - **Order and sending**: FIFO, one message per reply. A message enters the history only when it is
@@ -58,7 +59,7 @@ left to that review. Message undo/redo (43) and Russian localization (47) are in
 
 ## References
 
-- [product-decisions.md](../product-decisions.md) — items 42, 59
+- [product-decisions.md](../product-decisions.md) — items 42, 59, 63
 - [chat.md](../design/chat.md#composer); [ui-ux.md](../design/ui-ux.md#ux-principles);
   [conversation-contracts.md](../architecture/conversation-contracts.md);
   [barge-in.md](../architecture/barge-in.md)

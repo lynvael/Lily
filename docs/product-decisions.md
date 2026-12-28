@@ -1,18 +1,21 @@
 # Owner decisions
 
 Status: Current (agreed 2026-12-23; items 20–36 approved through 2026-12-26; items 37–62 approved
-2026-12-27; item 12 amended 2026-12-27 by ADR-0023)
-Scope: owner-approved, excluded or deferred decisions by stable number (1–62; never reused).
+2026-12-27; item 63 approved 2026-12-28; item 12 amended 2026-12-27 by ADR-0023; item 58 Chat
+placement amended by item 63)
+Scope: owner-approved, excluded or deferred decisions by stable number (1–63; never reused).
 Behavior and limits live in the linked architecture, standards and design documents; rationale in
 the linked ADRs. Pending gates: [Pending gates](#pending-gates-and-unverified-items).
 
 No blocking questions remain from 2026-12-23. Items 1–19 (except future items 1, 5, 9, 14) and
 items 20–36 are implemented; item 12's 2026-12-27 amendment (ADR-0023) is implemented, and item
-13's default flip plus the P3/P6 gate remain pending. Items 37–62 record the owner's answers to the
-2026-12-27 UI/UX audit (Luno, two rounds and four follow-up decisions); each item states whether it
+13's default flip plus the P3/P6 gate remain pending. Items 37–63 record the owner's answers to the
+2026-12-27 UI/UX audit (Luno, two rounds and four follow-up decisions) and the 2026-12-28
+composer follow-up; each item states whether it
 is implemented, keeps the current behavior, or is planned and not implemented. Implemented: items
-40, 41, 43 (Copy), 44, 45 (Advanced settings group), 46, 48–50, 54, 56–58, 60 and 61 (except
-per-message Retry tied to item 43), plus ADR-0026's voice capabilities, message-scoped stop
+40, 41, 43 (Copy), 44, 45 (Advanced settings group), 46, 48–50, 54, 56–58, 60, 61 (except
+per-message Retry tied to item 43) and 63 (Chat composer redesign and global LLM profile quick
+selector, amending item 58's Chat placement), plus ADR-0026's voice capabilities, message-scoped stop
 playback and conversational metering. Remaining planned or future: item 43 (Retry/Edit), items 47,
 51, 55 (P6 gate), 59 and 62; item 45's default interruption behavior remains tied to item 55's P6
 default flip. The
@@ -214,7 +217,7 @@ pending); `bargeIn` defaults to `false` until P6.
   (ADR-0022). [conversation-contracts](architecture/conversation-contracts.md),
   [ADR-0022 lively chat rendering](decisions/0022-lively-chat-rendering.md).
 
-## Accepted decisions (items 37–62, UI/UX audit 2026-12-27)
+## Accepted decisions (items 37–63, UI/UX audit 2026-12-27, composer follow-up 2026-12-28)
 
 - **37 — Persona comes from the user's prompt; the UI imposes none.** Accepted (principle; no UI
   change): Lily's character and persona are defined by the user's prompt; the interface adds no
@@ -296,12 +299,16 @@ pending); `bargeIn` defaults to `false` until P6.
   [design/voice](design/voice.md#level-meter-and-settings-capabilities),
   [design/settings](design/settings.md#voice-tab).
 - **49 — Live signal-level visualization during conversation.** Accepted (desirable, unobtrusive);
-  implemented: a calm non-clickable `aria-hidden` input-level mini-meter in the expanded voice
-  panel, shown only during confirmed capture with the microphone capability on; the capture
+  implemented: a calm non-clickable `aria-hidden` input-level meter, shown only during confirmed
+  capture with the microphone capability on — the destructive dashed `VoiceDashedLevelMeter` (dot +
+  horizontal dashed meter, static gradients, no pulse) inline in the Chat composer control row and
+  the solid-bar `VoiceLevelMeter` in the expanded Settings voice panel; the capture
   pipeline publishes `voice.micLevel` automatically (single publisher, ADR-0026) and the meter
-  components subscribe locally (shared ref-counted hook). [design/voice](design/voice.md#level-meter-and-settings-capabilities).
+  components subscribe locally (shared ref-counted hook). Chat placement updated by 63.
+  [design/voice](design/voice.md#level-meter-and-settings-capabilities).
 - **50 — Immediate stop-playback button for Lily's speech.** Accepted (desirable); implemented:
-  `Stop playback` in the voice panel appears while `playbackMessageId` is set and calls
+  `Stop playback` in the voice controls (inline Chat composer control row or expanded Settings
+  panel) appears while `playbackMessageId` is set and calls
   message-scoped `VoiceService.StopPlayback`, silencing the current assistant speech without
   cancelling generation, emitting `reply.cancelled` or disabling the mic; the turn stays
   `Thinking…` until the reply finishes (new `PlaybackStopped`/`ReplyFinished` transitions).
@@ -326,11 +333,11 @@ pending); `bargeIn` defaults to `false` until P6.
   disabled = plain text UI; both enabled by default. Edits flush immediately; off gestures stop an
   active/connecting capture or current playback without waiting for the save; failed saves stay
   retryable in the footer; backend enforcement fails closed and silent turns still stream/persist
-  without TTS. The panel mic control manages the current capture session, not the global
+  without TTS. The voice mic control manages the current capture session, not the global
   permission; technical unavailability is distinguished from user disable (reason shown at the
   disabled control); the Audio tab disables the input select/meter with `Microphone is off in
   Settings → Voice.`. Enabling the mic for a conversation stays available only in Chat; Settings
-  can stop an already active capture session.
+  can stop an already active capture session. Chat placement updated by 63.
   [design/voice](design/voice.md#level-meter-and-settings-capabilities),
   [design/settings](design/settings.md#voice-tab).
 - **55 — Default barge-in on; echo fix is the implementation dependency.** Accepted (pending P6
@@ -353,27 +360,28 @@ pending); `bargeIn` defaults to `false` until P6.
   reasoning blocks and tool-call cards start collapsed and are shown only by manual click — no
   auto-open while streaming and no auto-collapse or status-driven open state. Resolves the 44
   clarification. [design/chat](design/chat.md#reasoning-and-tool-calls).
-- **58 — One compact voice panel at the composer, owned by the main window.** Accepted (Luno design
-  recommendation, 2026-12-27); implemented 2026-12-28. No voice elements in the chat header; `App`
-  mounts one `VoicePanel` through slots: `ChatScreen` `beforeComposer` above the composer outside
-  the scroll area, and `SettingsScreen` `bottomPanel` above the save footer outside scrolling
-  content (also rendered in loading and `settings.load` error branches). Chat collapsed idle is a
-  neutral 40×40 mic button; expanded has the mic toggle with its actual state (`Connecting
-  microphone…` cancellable, `Cancelling microphone connection…`, `Mic on` + `Stopping…`) and live
-  input-level mini-meter on the left, voice cycle label with the `Barge-in: Lily stopped/
-  continued/retorted` secondary line only when it happened in the centre, `Stop playback` on the
-  right only while `playbackMessageId` is set; full-width `ErrorNotice`s below (`voice.status`
-  Retry, `voice.runtime` dismiss, `voice.stopPlayback` dismiss, no duplicate live announcements).
-  In Settings the panel is visible only while a voice session is active, connecting or needs
-  attention (hidden when mic off and inactive) and cannot enable new capture. Mic on/off and Lily
-  speaking are independent; `Stop playback` stops TTS without cancelling generation or disabling
-  the mic; narrow Chat expanded panels reflow compact below 560 px. The composer loses `MicButton`
-  and the header loses `VoiceIndicator`. Does not change the P6 gate for `bargeIn` (55).
+- **58 — One voice surface owned by the main window at the composer.** Accepted (Luno design
+  recommendation, 2026-12-27); implemented 2026-12-28; **Chat placement superseded by item 63
+  (2026-12-28)**: the Chat voice control is now inline in the composer control row (`Dictate`/`Stop`
+  action pill, destructive dot + dashed level meter, single status region, connecting/cancelling/
+  stopping states, `Stop playback`, errors below the row), with no separate panel above the
+  composer and no `beforeComposer` slot; the Settings `bottomPanel` is unchanged. No voice elements
+  in the chat header. `App` owns one `VoicePanel` passed to Chat via `voiceControl` and Settings
+  via `bottomPanel` above the save footer outside scrolling content (also rendered in loading and
+  `settings.load` error branches). In Settings the panel keeps its `Mic on`/`Mic off` toggle
+  (`aria-pressed`), solid meter, existing compact/wrap rules and visibility only while a voice
+  session is active, connecting or needs attention (hidden when mic off and inactive), and cannot
+  enable new capture. Full-width `ErrorNotice`s below the voice controls (`voice.status` Retry,
+  `voice.runtime` dismiss, `voice.stopPlayback` dismiss, no duplicate live announcements). Mic
+  on/off and Lily speaking are independent; `Stop playback` stops TTS without cancelling generation
+  or disabling the mic. The composer lost the old `MicButton` and the header lost `VoiceIndicator`.
+  Does not change the P6 gate for `bargeIn` (55).
   [design/voice](design/voice.md#voice-panel), [design/ui-ux](design/ui-ux.md#voice-panel-implemented),
   [ADR-0026](decisions/0026-voice-capabilities-playback-suppression-and-metering.md).
 - **59 — Queued-message display and behavior.** Accepted (Luno, 2026-12-27); planned, not
   implemented. A compact queue strip sits above the composer, outside the message scroll area;
-  top-to-bottom order: message feed (with the streaming reply) → queue → voice panel → composer.
+  top-to-bottom order: message feed (with the streaming reply) → queue → composer (the voice control
+  sits inside the composer control row; item 63).
   Each row: one-line message preview + keyboard-accessible `Remove from queue` button; shared
   heading/label `Queued (N)`; bounded height with scrolling on overflow. FIFO, one message per
   reply; a message enters the history only when actually sent; removal only (no edit or reorder in
@@ -423,7 +431,7 @@ pending); `bargeIn` defaults to `false` until P6.
   Retry; statistics summary and Messages block have separate local Retry; voice runtime errors
   are dismissible, a failed status fetch is the only voice error with Retry, and failed stop
   playback uses the dismiss-only `voice.stopPlayback` operation ("Could not stop Lily's speech." /
-  "Try again from the voice panel."); the mic control carries no raw error title. Journal viewer
+  "Try again from the voice controls."); the mic control carries no raw error title. Journal viewer
   init/read/level/location errors use the policy while log records stay
   technical and verbatim; startup shows the policy with no Retry. `Stop` is a status, not an error.
   Residual: per-message `Retry` awaits item 43. Explanation strings are English now and prepared
@@ -453,6 +461,52 @@ pending); `bargeIn` defaults to `false` until P6.
   small-model open questions ([small model](features/small-model.md)).
   [design/settings](design/settings.md#model-tab),
   [design/ui-ux](design/ui-ux.md#open-questions-for-the-owner).
+- **63 — Chat composer redesign and global LLM profile quick selector.** Accepted (owner follow-up,
+  2026-12-28); implemented. Supersedes item 58's Chat placement. The composer is a rounded input
+  card with a borderless auto-growing `Textarea` (`#chat-composer`, aria-label Message, 40 px min /
+  160 px max, width-aware resize) and an embedded 40×40 Send button on the right; there is no
+  attachment control. A wrapping control row below holds the inline Chat voice control on the left
+  and `ContextIndicator` + a global LLM profile selector on the right with a transient `Applying
+  profile…` hint; voice errors render full-width below the row. The Chat voice control is a pill
+  `Dictate` action (accessible name `Dictate — turn microphone on`, disabled reasons in title and
+  aria description) / destructive recording-styled `Stop` pill (accessible name `Stop — turn
+  microphone off`, no `aria-pressed`; Settings keeps its `Mic on`/`Mic off` toggle with
+  `aria-pressed`), plus the destructive dot + dashed `VoiceDashedLevelMeter` (aria-hidden, ~10 Hz
+  from `voice.micLevel`, local shared hook, no new backend events). Connecting/cancelling are
+  neutral loader pills (`Cancel microphone connection` / `Cancelling microphone connection…`);
+  stopping keeps the disabled destructive `Stop` pill with `Stopping…`; one polite status region
+  carries the cycle label, optional interruption line and `Stop playback` (only while
+  `playbackMessageId` is set); focus restore on a disappearing `Stop playback` moves to the mic
+  pill, then voice root, then `#chat-composer`/`settings-content`. The Settings `bottomPanel` voice
+  panel is unchanged. The global LLM profile selector is a Radix `Select` (`aria-label="LLM
+  profile"`, `llm` profiles only, label `model.trim() || id`, disabled/placeholder states for
+  loading/unavailable/empty/missing) that updates the global default LLM profile through the
+  existing `SettingsService.UpdateDefaultModel` path and the existing serialized settings queue with
+  immediate flush (no backend/API/schema change; applies to the next reply/voice turn). Switch state
+  is optimistic and separate from committed settings (`profileSwitch` pending/target/failedTarget/
+  error); rapid switches are allowed and the latest request alone settles visible state; effective
+  args priority is pending → in-flight → failed → unrefreshed successful overlay → committed
+  (prompt and nullable params preserved, stop copied). A target-profile quarter-window conflict
+  with current Max tokens is blocked before queuing with an inline dismiss-only `role="alert"`
+  notice; a failed write rolls back to the committed selection, shows an inline `settings.save`
+  `ErrorNotice` with `Retry`/`Dismiss`, and cleans up matching failed/queued default-model edits
+  while preserving unrelated pending fields/explicit profile ids; a successful write with a failed
+  refresh keeps committed selection and an unrefreshed overlay until refresh/load; later
+  non-selector successful writes clear settled selector failures. While a switch is pending, Chat
+  blocks new text submission (Send disabled, Enter ignored, draft preserved, visible `Applying
+  profile…` hint) and starting a new mic capture (`Dictate` disabled), while active capture/Stop,
+  `Stop playback`, Settings actions and already-running turns stay usable; an ongoing capture may
+  still produce a voice turn that reads the old backend profile at turn start (accepted race, no
+  backend coordination). Settings → Model shows the effective pending profile; prompt/param edits
+  during pending carry the target, and an explicit Settings profile choice wins and saves without
+  silent rewrite. `voice.stopPlayback` action copy is "Try again from the voice controls." The
+  mock seeds a second LLM profile `openai-fast` (`gpt-4.1-mini`, 16384 context window) for selector
+  smoke; frontend tests cover the pure selector/profile-switch rules (`profileSwitch.test.ts`,
+  `llmProfileSelector.test.ts`).
+  [design/chat](design/chat.md#composer), [design/voice](design/voice.md#voice-panel),
+  [design/ui-ux](design/ui-ux.md#voice-panel-implemented),
+  [frontend-state](standards/frontend-state.md#settings-draft-and-autosave),
+  [settings-contracts](architecture/settings-contracts.md#settings-validation-and-update-semantics).
 
 ## Process decisions (owner-confirmed 2026-12-26)
 

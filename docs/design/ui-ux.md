@@ -55,9 +55,10 @@ limitations and owner questions (none open). Screen behaviour: [chat.md](chat.md
   screen). On mount `App` loads conversations, settings, voice status and the profiles snapshot;
   reply and voice events (`useReplyEvents()`, `useVoiceEvents()` for `voice.state`,
   `voice.transcript`, `voice.interruption`) are subscribed at `App` level so generation survives
-  opening settings; `voice.micLevel` is subscribed only by the small meter components (the panel
-  meter and the Audio-tab meter, through the shared ref-counted `useVoiceMicLevelEvents`), not at
-  `App` level. `App` hosts chat, the main-window `VoicePanel` mounted through screen slots, the
+  opening settings; `voice.micLevel` is subscribed only by the small meter components (the Chat
+  dashed meter, the Settings panel meter and the Audio-tab meter, through the shared ref-counted
+  `useVoiceMicLevelEvents`), not at `App` level. `App` hosts chat, the main-window `VoicePanel`
+  (passed to Chat as inline composer `voiceControl` and to Settings as `bottomPanel`), the
   optional statistics panel and the separate Journal window.
 
 ## Startup error screen
@@ -116,10 +117,13 @@ CSS only, no animation library; tokens in `@theme`:
   shadcn Button); hover-revealed actions stay keyboard-reachable (`focus-within`/`focus-visible`).
 - **Semantics**: `aria-current` on nav and active conversation; `aria-label` on icon buttons;
   `aria-hidden` decorative icons; `role="log"` thread; `role="status" aria-live="polite"` for streaming,
-  the voice panel status region, copy feedback, settings status and background-generation
-  announcements; `role="alert"` for error banner and voice panel errors; the panel mini-meter is
-  `aria-hidden` and non-interactive; `aria-invalid`/`aria-describedby` invalid fields;
-  `aria-pressed` toggles; `aria-expanded`/`aria-controls` for the statistics panel toggles.
+  the voice status region, copy feedback, settings status and background-generation
+  announcements; `role="alert"` for the error banner, voice errors and the inline profile-switch
+  validation conflict; the voice level meters are `aria-hidden` and non-interactive;
+  `aria-invalid`/`aria-describedby` invalid fields and the profile-switch submit hint;
+  `aria-pressed` toggles (the Settings mic toggle; the Chat mic is an action pill without
+  `aria-pressed`); the global LLM profile selector is a labelled combobox; `aria-expanded`/
+  `aria-controls` for the statistics panel toggles.
 - **Dialogs**: the delete confirmation is a Radix alert dialog: `Cancel` takes focus on open, Esc
   dismisses, focus returns to the delete button, and the confirm action keeps the row's in-flight
   state with focus moved to the nearest row or `New` after deletion. The engine-profile edit dialog is
@@ -150,14 +154,19 @@ CSS only, no animation library; tokens in `@theme`:
   and delete/in-use (`profiles.delete`) show `Details` and no `Retry` button because the existing
   Save/Create or Delete action remains; secret set/clear failures are local `ErrorNotice`s whose
   `Retry` appears only while the input/key still allows a meaningful repeat; client/field
-  validation stays inline. Voice errors render as full-width `ErrorNotice`s below the voice panel:
+  validation stays inline. Voice errors render as full-width `ErrorNotice`s below the voice
+  controls (below the composer control row in Chat; below the Settings panel body):
   `voice.runtime` is dismissible with no `Retry`, a failed status request (`voice.status`) is the
   only voice error with `Retry`, and a failed stop-playback call uses `voice.stopPlayback`
-  ("Could not stop Lily's speech." / "Try again from the voice panel.", dismiss only); the mic
+  ("Could not stop Lily's speech." / "Try again from the voice controls.", dismiss only); the mic
   control shows only availability/reason titles, never raw error text, and messages are not
-  announced twice ([voice.md](voice.md)). Audio-tab, statistics-panel (summary and Messages block independently),
-  Journal-viewer errors and the profile edit dialog's reload-after-save error stay local. Backend
-  init failure shows the startup screen.
+  announced twice ([voice.md](voice.md)). The composer global LLM profile selector shows a failed
+  switch inline as a `settings.save` `ErrorNotice` with `Retry`/`Dismiss` and a target-profile Max
+  tokens conflict as an inline dismiss-only `role="alert"` ([chat.md](chat.md#composer),
+  [frontend-state.md](../standards/frontend-state.md#settings-draft-and-autosave)).
+  Audio-tab, statistics-panel (summary and Messages block independently), Journal-viewer errors
+  and the profile edit dialog's reload-after-save error stay local. Backend init failure shows the
+  startup screen.
 - **Wording policy (item 61, implemented)**: the shared `UiFailure` closed operation set maps each
   failure to an English explanation and action pair (`lib/uiFailure.ts`); unknown/foreign operations
   fall back to generic wording. The explanation says what failed and what the user can do from the
@@ -202,30 +211,44 @@ State tables live in the five sibling design documents. Shared states:
 
 ## Voice panel (implemented)
 
-Owner decisions items 48–50, 54 and 58 (2026-12-27); implemented 2026-12-28. Details, states and
-copy: [voice.md](voice.md#voice-panel).
+Owner decisions items 48–50, 54 and 58 (2026-12-27), amended for Chat placement by item 63
+(2026-12-28); implemented 2026-12-28. Details, states and copy: [voice.md](voice.md#voice-panel).
 
-- **One compact voice panel owned by the main window** — not by `ChatScreen` or
-  `SettingsScreen`; `App` mounts it through slots. The chat header carries no voice elements and
-  the composer has no microphone button.
-- **Chat**: the panel sits directly above the message composer, outside the scroll area
-  (`beforeComposer` after `MessageList` before `Composer`). Collapsed idle is a neutral 40×40
-  mic button at the composer edge; expanded shows mic toggle + `Mic on`/`Mic off` + input-level
-  mini-meter on the left, the voice cycle label with the interruption outcome as a secondary line
-  only when it happened in the centre, and `Stop playback` on the right only while
-  `playbackMessageId` is set. Narrow Chat expanded panels reflow compact below 560 px.
+- **One voice surface owned by the main window** — not by `ChatScreen` or `SettingsScreen`; `App`
+  mounts one `VoicePanel` and passes it to both screens. The chat header carries no voice elements.
+- **Chat**: the Chat branch renders inline in the composer control row below the input card, left
+  of `ContextIndicator` and the global LLM profile selector; there is no separate voice panel above
+  the composer. Idle permitted mic off is a pill `Dictate` action (`Mic` icon, accessible name
+  `Dictate — turn microphone on`); confirmed mic on is a destructive `Stop` pill (accessible name
+  `Stop — turn microphone off`, no `aria-pressed`) with a destructive dot and dashed
+  `VoiceDashedLevelMeter`; connecting/cancelling are neutral loader pills, stopping keeps the
+  disabled destructive `Stop` pill with `Stopping…`. The single status region shows the cycle
+  label, the interruption outcome as a secondary line only when it happened, and `Stop playback`
+  only while `playbackMessageId` is set. Narrow widths wrap without overflow; there is no separate
+  compact mode.
 - **Settings**: the same panel is passed as `bottomPanel`, placed above the save footer outside
   the scrolling content and also rendered in the loading and `settings.load` error branches. It is
   visible only while a voice session is active, connecting, or needs attention; hidden when the
-  mic is off and no session is active. Settings can stop an active/connecting capture session;
+  mic is off and no session is active. Settings keeps the `Mic on`/`Mic off` toggle with
+  `aria-pressed`, solid-bar meter, existing compact/wrap rules, and cannot enable new capture;
   enabling capture for a conversation stays available only in Chat. Journal gets no voice controls.
-- **Panel errors**: full-width `ErrorNotice`s below the panel (`role="alert"`, explanation
-  visible immediately, `Details` only for a real bounded diagnostic, no toasts or modals):
-  `voice.status` with `Retry`, `voice.runtime` dismiss only, `voice.stopPlayback` dismiss only, no
-  duplicate live announcements. Audio-tab monitor errors stay in Audio.
+- **Profile-switch gating**: while a global LLM profile switch is pending, Chat blocks new text
+  submission and starting a new mic capture (with the visible `Applying profile…` hint/reason);
+  active capture/Stop, `Stop playback`, Settings actions and already-running turns stay usable.
+- **Panel errors**: full-width `ErrorNotice`s below the voice controls (`role="alert"`,
+  explanation visible immediately, `Details` only for a real bounded diagnostic, no toasts or
+  modals): `voice.status` with `Retry`, `voice.runtime` dismiss only, `voice.stopPlayback` dismiss
+  only ("Could not stop Lily's speech." / "Try again from the voice controls."), no duplicate live
+  announcements. Audio-tab monitor errors stay in Audio.
 - **Settings → Voice** has the `Voice controls` card with two independent persistent switches,
   `Microphone` and `Lily's voice`, both enabled by default; both off gives a plain text UI, and
   user disable is distinguished from technical unavailability.
+- **Global LLM profile quick selector** (item 63, implemented): a Radix `Select` in the composer
+  control row (`aria-label="LLM profile"`, LLM profiles only) updates the global default LLM profile
+  through the existing `UpdateDefaultModel` path, optimistically shows the pending target, blocks
+  invalid Max tokens conflicts inline, and surfaces failed switches as `settings.save` notices;
+  semantics in [chat.md](chat.md#composer) and
+  [frontend-state.md](../standards/frontend-state.md#settings-draft-and-autosave).
 
 ## Planned surfaces
 
@@ -239,9 +262,10 @@ copy: [voice.md](voice.md#voice-panel).
 ## Known limitations and UX backlog
 
 Accepted owner decisions (2026-12-27, items 37–62 in
-[product-decisions.md](../product-decisions.md)): items 40, 41, 43 (Copy), 44, 45 (Advanced settings
-group), 46 (profile edit dialog), 48–50, 54, 56–58, 60 and 61 (shared error wording; per-message
-`Retry` deferred to item 43) are implemented; the limitations below are the accepted items that are
+[product-decisions.md](../product-decisions.md); item 63 added 2026-12-28): items 40, 41, 43 (Copy),
+44, 45 (Advanced settings group), 46 (profile edit dialog), 48–50, 54, 56–58, 60, 61 (shared error
+wording; per-message `Retry` deferred to item 43) and 63 (Chat composer redesign and global LLM
+profile quick selector) are implemented; the limitations below are the accepted items that are
 not implemented yet.
 
 - **No message undo/redo**: deleting a conversation now asks for confirmation (item 41) but cannot
@@ -260,11 +284,14 @@ not implemented yet.
 - **No compose/queue while streaming**: the composer is disabled during a stream; a per-conversation
   queue is accepted, feature doc only, with display and behavior decided (items 42, 59,
   [message-queue](../features/message-queue.md)), architecture review pending.
-- **Voice panel implemented**: the main-window voice panel, `Microphone`/`Lily's voice`
-  controls, `Stop playback` and the input-level mini-meter are implemented (items 48–50, 54, 58;
-  the chat-header `VoiceIndicator` and composer `MicButton` are removed). Interruption controls
-  stay in Settings → Advanced (item 45, implemented); default barge-in on remains gated on item 55
-  P6 verification.
+- **Voice panel implemented**: the main-window voice surface — inline Chat composer voice control
+  (`Dictate`/`Stop` action pill, destructive dot and dashed level meter, connecting/cancelling
+  states, status region and `Stop playback`), the Settings `bottomPanel` (`Mic on`/`Mic off`
+  toggle, solid meter), and the `Microphone`/`Lily's voice` controls and level meters — is
+  implemented (items 48–50, 54, 58, amended by item 63 for Chat placement; the chat-header
+  `VoiceIndicator` and old composer `MicButton` are gone). The global LLM profile selector lives in
+  the composer control row (item 63, implemented). Interruption controls stay in Settings →
+  Advanced (item 45, implemented); default barge-in on remains gated on item 55 P6 verification.
 - **English-only UI**: Russian localization is accepted, feature doc only (item 47,
   [localization](../features/localization.md)).
 - **Background stream not shown live**: the sidebar and Settings `Chat` nav show the static
@@ -301,9 +328,9 @@ decisions (2026-12-27):
 
 - Implemented UX facts come from `frontend/src/**` and `internal/bootstrap/app.go`; UI rules are verified
   by review and pure-module tests (`uiFailure`, `bannerError`, `replyFailures`, `defaultModelGroup`,
-  `settingsValidation`, `profileDialog`, `settingsSave`, `voiceLifecycle`, `voicePanelMode` and the
-  other modules named above). Component/Vitest tests are pending for every design surface
-  ([testing.md](../standards/testing.md)).
+  `settingsValidation`, `profileDialog`, `settingsSave`, `voiceLifecycle`, `voicePanelMode`,
+  `llmProfileSelector`, `profileSwitch` and the other modules named above). Component/Vitest tests
+  are pending for every design surface ([testing.md](../standards/testing.md)).
 - Pending hardware gates: voice barge-in stays default off until the manual hardware smoke gate passes
   ([voice.md](voice.md); [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md)); item
   55 accepts default barge-in on as the implementation dependency on the echo fix and P6
@@ -314,7 +341,7 @@ decisions (2026-12-27):
 ## References
 
 - [product-decisions.md](../product-decisions.md) — owner decisions (voice UX 10–13, AEC 23–24, settings
-  IA and sound tags 25–28, Journal 33, UI/UX audit 37–62);
+  IA and sound tags 25–28, Journal 33, UI/UX audit 37–63);
   [message-queue](../features/message-queue.md), [message-undo-redo](../features/message-undo-redo.md),
   [localization](../features/localization.md), [small-model](../features/small-model.md)
 - [frontend.md](../standards/frontend.md) — stack, structure, Wails contract, stores, checks

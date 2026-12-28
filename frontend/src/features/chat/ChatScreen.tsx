@@ -54,7 +54,7 @@ function StreamingIndicator() {
   );
 }
 
-export function ChatScreen({ beforeComposer }: { beforeComposer: ReactNode }) {
+export function ChatScreen({ voiceControl }: { voiceControl: ReactNode }) {
   const activeTitle = useChatStore((state) =>
     state.conversations.find((conversation) => conversation.id === state.activeConversationId)
       ?.title,
@@ -170,8 +170,7 @@ export function ChatScreen({ beforeComposer }: { beforeComposer: ReactNode }) {
         >
           <ErrorBanner />
           <MessageList />
-          {beforeComposer}
-          <Composer />
+          <Composer voiceControl={voiceControl} />
         </div>
       </div>
       {statsPanelOpen && (

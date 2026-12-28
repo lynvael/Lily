@@ -602,8 +602,9 @@ Per-message attribution, deferred STT release rules, ledger mapping, pricing and
   serializes both pointer fields. Capability read errors fail closed (microphone off, Lily's voice
   off). `voice.micLevel` is emitted automatically during capture; the final zero follows the
   source rules in Audio devices and microphone monitor.
-- Removed from the voice/UI contract: chat-header `VoiceIndicator` and composer `MicButton` (the
-  main window's `VoicePanel` replaces them; UI rules live in [design/voice.md](../design/voice.md)).
+- Removed from the voice/UI contract: chat-header `VoiceIndicator` and old composer `MicButton` (the
+  main window's `VoicePanel` replaces them, rendered inline in the Chat composer control row and as
+  the Settings `bottomPanel`; UI rules live in [design/voice.md](../design/voice.md)).
   `StopPlayback`/`ApplyVoicePreferences` are new; `AudioPreferences` gains the two capability
   methods.
 

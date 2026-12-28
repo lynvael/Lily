@@ -15,8 +15,10 @@ import {
 export function useSettingsDraft(
   settings: Settings | null,
   profilesSnapshot: ProfilesSnapshot | null,
+  pendingLlmProfileId: string | null = null,
 ) {
   const [draft, setDraft] = useState<DraftValues>(emptySettingsDraft);
+  const [explicitProfileEdited, setExplicitProfileEdited] = useState(false);
   const lastSyncedRef = useRef<Settings | null>(null);
   const editedDraftRef = useRef<EditedDraftValues>({});
 
@@ -34,34 +36,45 @@ export function useSettingsDraft(
       draftValuesFromSettings(settings),
     );
     editedDraftRef.current = synced.edited;
+    setExplicitProfileEdited(synced.edited.llmProfileId !== undefined);
     setDraft(synced.draft);
   }, [settings]);
 
   const updateField = <K extends DraftField>(field: K, value: DraftValues[K]): void => {
     editedDraftRef.current[field] = { value };
+    if (field === "llmProfileId") {
+      setExplicitProfileEdited(true);
+    }
     setDraft((current) => ({ ...current, [field]: value }));
   };
 
+  const effectiveLlmProfileId = explicitProfileEdited
+    ? draft.llmProfileId
+    : (pendingLlmProfileId ?? draft.llmProfileId);
   const contextWindow = useMemo(
-    () => contextWindowFor(profilesSnapshot, draft.llmProfileId),
-    [profilesSnapshot, draft.llmProfileId],
+    () => contextWindowFor(profilesSnapshot, effectiveLlmProfileId),
+    [profilesSnapshot, effectiveLlmProfileId],
   );
 
   const validation = useMemo(
     () =>
       validateSettingsTabs({
-        model: defaultModelValuesFromDraft(draft),
+        model: {
+          ...defaultModelValuesFromDraft(draft),
+          llmProfileId: effectiveLlmProfileId,
+        },
         contextWindow,
         ttsVoice: draft.ttsVoice,
         arbiterSystemPrompt: draft.arbiterSystemPrompt,
         arbiterRetortPrompt: draft.arbiterRetortPrompt,
       }),
-    [draft, contextWindow],
+    [draft, effectiveLlmProfileId, contextWindow],
   );
 
   return {
     draft,
     updateField,
+    effectiveLlmProfileId,
     contextWindow,
     ...validation,
   };

@@ -22,8 +22,13 @@ for now: implementation and architecture are decided later.
   future i18n translates; provider diagnostic text stays verbatim and untranslated in native
   `Details`. All error surfaces, including engine profiles load/save/delete, secret set/clear and
   the voice stop-playback operation (`voice.stopPlayback`: "Could not stop Lily's speech." /
-  "Try again from the voice panel."), use this copy map; there is no message catalog or language
-  switch yet. Client/field validation strings stay inline; per-message reply `Retry` awaits
+  "Try again from the voice controls."), use this copy map; there is no message catalog or language
+  switch yet. The Chat composer redesign and global LLM profile selector strings (`LLM profile`,
+  `Applying profile…`, `Dictate — turn microphone on`, `Stop — turn microphone off`,
+  `Cancel microphone connection`, `Cancelling microphone connection…`, placeholder/status and
+  validation/notice copy) are likewise English UI copy owned by [chat.md](../design/chat.md#composer)
+  and [voice.md](../design/voice.md#voice-panel). Client/field validation strings stay inline;
+  per-message reply `Retry` awaits
   item 43.
 - Documentation language stays English (repository rule).
 

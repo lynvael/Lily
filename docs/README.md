@@ -65,7 +65,7 @@ Status: Current for all six documents.
 
 ## Product decisions
 
-[product-decisions.md](product-decisions.md) — Status: Current. Owner register: 62 numbered
+[product-decisions.md](product-decisions.md) — Status: Current. Owner register: 63 numbered
 decisions, dropped scope, process decisions, unresolved gates.
 
 ## Planned features and integrations

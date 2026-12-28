@@ -50,6 +50,9 @@ export function SettingsScreen({ bottomPanel }: { bottomPanel?: ReactNode }) {
 
   const profilesSnapshot = useProfilesStore((state) => state.snapshot);
   const profilesLoading = useProfilesStore((state) => state.loading);
+  const pendingLlmProfileId = useSettingsStore((state) =>
+    state.profileSwitch.pending ? state.profileSwitch.target : null,
+  );
 
   const [tab, setTab] = useState<SettingsTab>("model");
   const [promptsOpen, setPromptsOpen] = useState(false);
@@ -58,6 +61,7 @@ export function SettingsScreen({ bottomPanel }: { bottomPanel?: ReactNode }) {
   const {
     draft,
     updateField,
+    effectiveLlmProfileId,
     contextWindow,
     validationErrors,
     maxTokensContextError,
@@ -67,9 +71,14 @@ export function SettingsScreen({ bottomPanel }: { bottomPanel?: ReactNode }) {
     arbiterPromptError,
     arbiterRetortPromptError,
     hasValidationErrors,
-  } = useSettingsDraft(settings, profilesSnapshot);
+  } = useSettingsDraft(settings, profilesSnapshot, pendingLlmProfileId);
 
-  const defaultModel = useDefaultModelController(draft, updateField, profilesSnapshot);
+  const defaultModel = useDefaultModelController(
+    draft,
+    updateField,
+    profilesSnapshot,
+    effectiveLlmProfileId,
+  );
 
   useEffect(() => {
     void load();
@@ -203,6 +212,7 @@ export function SettingsScreen({ bottomPanel }: { bottomPanel?: ReactNode }) {
                 onReviewMaxTokens={() => openAdvancedParam("maxTokens")}
                 profilesSnapshot={profilesSnapshot}
                 profilesLoading={profilesLoading}
+                effectiveLlmProfileId={effectiveLlmProfileId}
                 onOpenProfiles={openProfilesTab}
               />
             </TabsContent>

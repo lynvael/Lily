@@ -5,8 +5,6 @@ import type {
 } from "../../lib/backend";
 import type { MicIntentDirection } from "../../stores/voiceLifecycle";
 
-export const VOICE_PANEL_COMPACT_WIDTH = 560;
-
 export const VOICE_STATE_LABEL: Record<VoiceState, string> = {
   idle: "Voice idle",
   listening: "Listening…",
@@ -23,18 +21,23 @@ export const VOICE_INTERRUPTION_LABEL: Record<InterruptionDecision, string> = {
   retort: "Lily retorted",
 };
 
-export function isVoicePanelCompact(width: number): boolean {
-  return width > 0 && width < VOICE_PANEL_COMPACT_WIDTH;
-}
-
 export type VoicePanelScreen = "chat" | "settings";
 
 export type VoicePanelLayout = "hidden" | "collapsed" | "expanded";
 
 export type VoicePanelMicAction = "enable" | "disable" | "none";
 
+export type ChatMicKind =
+  | "none"
+  | "dictate"
+  | "recording"
+  | "stopping"
+  | "connecting"
+  | "cancelling";
+
 export const VOICE_CONNECTING_LABEL = "Connecting microphone…";
 export const VOICE_CANCELLING_CONNECTION_LABEL = "Cancelling microphone connection…";
+export const VOICE_PROFILE_SWITCHING_REASON = "Applying the selected LLM profile…";
 
 export interface VoicePanelModeInput {
   screen: VoicePanelScreen;
@@ -54,13 +57,12 @@ export interface VoicePanelModeInput {
   interruption: VoiceInterruptionEvent | null;
   activeConversationId: string | null;
   activeLocked: boolean;
-  containerWidth: number;
+  profileSwitching: boolean;
 }
 
 export interface VoicePanelMode {
   visible: boolean;
   layout: VoicePanelLayout;
-  compact: boolean;
   plainText: boolean;
   showMicControl: boolean;
   micStatic: boolean;
@@ -68,11 +70,15 @@ export interface VoicePanelMode {
   micDisabled: boolean;
   micReason: string | null;
   micConfirmedOn: boolean;
+  micPressed: boolean | null;
   micConnecting: boolean;
   micCancelling: boolean;
   micStopping: boolean;
   micLabel: string | null;
+  micAriaLabel: string | null;
+  chatMicKind: ChatMicKind;
   showMeter: boolean;
+  showRecordingIndicator: boolean;
   showStatusRegion: boolean;
   statusLabel: string | null;
   showInterruption: boolean;
@@ -117,17 +123,14 @@ export function deriveVoicePanelMode(input: VoicePanelModeInput): VoicePanelMode
   }
 
   const visible = layout !== "hidden";
-  const compact =
-    input.screen === "chat" &&
-    layout === "expanded" &&
-    isVoicePanelCompact(input.containerWidth);
   const plainText = !input.microphoneEnabled && !input.lilyVoiceEnabled;
 
   const canEnable =
     input.microphoneEnabled &&
     input.available &&
     input.activeConversationId !== null &&
-    !input.activeLocked;
+    !input.activeLocked &&
+    !(input.screen === "chat" && input.profileSwitching);
 
   const showMicControl =
     input.microphoneEnabled &&
@@ -170,33 +173,87 @@ export function deriveVoicePanelMode(input: VoicePanelModeInput): VoicePanelMode
       micReason = "Select or create a conversation first";
     } else if (input.activeLocked) {
       micReason = "This conversation is being deleted";
+    } else if (input.profileSwitching) {
+      micReason = VOICE_PROFILE_SWITCHING_REASON;
     }
   }
 
-  const micLabel = !showMicControl
-    ? null
-    : input.micEnabled
+  let micLabel: string | null;
+  if (!showMicControl) {
+    micLabel = null;
+  } else if (input.screen === "settings") {
+    micLabel = input.micEnabled
       ? "Mic on"
       : input.micDesired || cancelling
         ? null
         : "Mic off";
+  } else if (cancelling || connecting) {
+    micLabel = null;
+  } else if (input.micEnabled) {
+    micLabel = "Stop";
+  } else {
+    micLabel = "Dictate";
+  }
+
+  let chatMicKind: ChatMicKind = "none";
+  if (input.screen === "chat" && showMicControl) {
+    if (cancelling) {
+      chatMicKind = "cancelling";
+    } else if (connecting) {
+      chatMicKind = "connecting";
+    } else if (input.micEnabled) {
+      chatMicKind = stopping ? "stopping" : "recording";
+    } else {
+      chatMicKind = "dictate";
+    }
+  }
+
+  let micAriaLabel: string | null = null;
+  if (showMicControl) {
+    if (input.screen === "settings") {
+      micAriaLabel = micStatic
+        ? "Mic off"
+        : cancelling
+          ? VOICE_CANCELLING_CONNECTION_LABEL
+          : connecting
+            ? "Cancel microphone connection"
+            : micAction === "enable" || (!input.micEnabled && !stopping)
+              ? "Turn microphone on"
+              : "Turn microphone off";
+    } else if (cancelling) {
+      micAriaLabel = VOICE_CANCELLING_CONNECTION_LABEL;
+    } else if (connecting) {
+      micAriaLabel = "Cancel microphone connection";
+    } else if (input.micEnabled) {
+      micAriaLabel = "Stop — turn microphone off";
+    } else {
+      micAriaLabel = "Dictate — turn microphone on";
+    }
+  }
+
+  const micConfirmedOn = input.micEnabled;
+  const showMeter =
+    input.microphoneEnabled && input.micEnabled && layout === "expanded";
 
   return {
     visible,
     layout,
-    compact,
     plainText,
     showMicControl,
     micStatic,
     micAction,
     micDisabled: showMicControl && (micStatic || micAction === "none"),
     micReason,
-    micConfirmedOn: input.micEnabled,
+    micConfirmedOn,
+    micPressed: input.screen === "settings" ? micConfirmedOn : null,
     micConnecting: connecting,
     micCancelling: cancelling,
     micStopping: stopping,
     micLabel,
-    showMeter: input.microphoneEnabled && input.micEnabled && layout === "expanded",
+    micAriaLabel,
+    chatMicKind,
+    showMeter,
+    showRecordingIndicator: input.screen === "chat" && showMeter,
     showStatusRegion: layout === "expanded",
     statusLabel: connecting
       ? VOICE_CONNECTING_LABEL

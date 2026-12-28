@@ -1,6 +1,8 @@
 # ADR-0026: Independent Voice Capabilities, Playback Suppression and Conversational Metering
 
-Status: Accepted (2026-12-28); implemented (2026-12-28)
+Status: Accepted (2026-12-28); implemented (2026-12-28); UI placement of the Chat voice control
+amended by product decision 63 (2026-12-28: inline composer control; Settings `bottomPanel`
+unchanged)
 Date: 2026-12-28
 Deciders: owner
 
@@ -139,6 +141,12 @@ the loading and `settings.load` error branches), the chat header has no voice el
 composer loses `MicButton`, and Settings → Voice gains the `Voice controls` card with immediate
 flushes and stop-capture/stop-playback gestures. Copy, states, errors and accessibility rules live
 in the design documents.
+
+**Amendment (2026-12-28, product decision 63):** Chat placement changed after delivery: the Chat
+branch of `VoicePanel` now renders inline in the composer control row (`Dictate`/`Stop` pill,
+destructive dot + dashed `VoiceDashedLevelMeter`, inline status and `Stop playback`), with no
+separate panel above the composer and no `beforeComposer` slot; Settings `bottomPanel` is unchanged.
+No backend contract above changes.
 
 ## Alternatives considered
 

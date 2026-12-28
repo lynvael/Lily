@@ -1,11 +1,4 @@
-import {
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
 import {
   AudioLines,
   Brain,
@@ -31,6 +24,7 @@ import {
 import { selectActiveConversationLocked, useChatStore } from "../../stores/chatStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useVoiceStore } from "../../stores/voiceStore";
+import { VoiceDashedLevelMeter } from "./VoiceDashedLevelMeter";
 import { VoiceLevelMeter } from "./VoiceLevelMeter";
 import {
   VOICE_CANCELLING_CONNECTION_LABEL,
@@ -78,10 +72,11 @@ export function VoicePanel({ screen }: { screen: VoicePanelScreen }) {
   const lilyVoiceEnabled = useSettingsStore(
     (store) => store.settings?.lilyVoiceEnabled ?? DEFAULT_LILY_VOICE_ENABLED,
   );
+  const profileSwitching = useSettingsStore((store) => store.profileSwitch.pending);
 
-  const rootRef = useRef<HTMLElement>(null);
+  const chatRootRef = useRef<HTMLDivElement>(null);
+  const settingsRootRef = useRef<HTMLElement>(null);
   const micButtonRef = useRef<HTMLButtonElement>(null);
-  const [containerWidth, setContainerWidth] = useState(0);
   const wasStopVisibleRef = useRef(false);
   const micReasonId = useId();
 
@@ -103,26 +98,8 @@ export function VoicePanel({ screen }: { screen: VoicePanelScreen }) {
     interruption,
     activeConversationId,
     activeLocked,
-    containerWidth,
+    profileSwitching,
   });
-
-  useLayoutEffect(() => {
-    if (!mode.visible) {
-      return;
-    }
-    const element = rootRef.current;
-    if (!element) {
-      return;
-    }
-    const measure = (): void => {
-      const next = element.clientWidth;
-      setContainerWidth((previous) => (previous === next ? previous : next));
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [mode.visible]);
 
   useEffect(() => {
     const wasVisible = wasStopVisibleRef.current;
@@ -139,8 +116,9 @@ export function VoicePanel({ screen }: { screen: VoicePanelScreen }) {
       micButton.focus();
       return;
     }
-    if (rootRef.current) {
-      rootRef.current.focus();
+    const root = screen === "chat" ? chatRootRef.current : settingsRootRef.current;
+    if (root) {
+      root.focus();
       return;
     }
     const fallback =
@@ -148,7 +126,7 @@ export function VoicePanel({ screen }: { screen: VoicePanelScreen }) {
     if (fallback instanceof HTMLElement) {
       fallback.focus();
     }
-  }, [mode.showStopPlayback]);
+  }, [mode.showStopPlayback, screen]);
 
   if (!mode.visible) {
     return null;
@@ -171,15 +149,175 @@ export function VoicePanel({ screen }: { screen: VoicePanelScreen }) {
     }
   };
 
-  const micAriaLabel = mode.micStatic
-    ? "Mic off"
-    : mode.micCancelling
-      ? VOICE_CANCELLING_CONNECTION_LABEL
-      : mode.micConnecting
-        ? "Cancel microphone connection"
-        : mode.micAction === "enable" || (!mode.micConfirmedOn && !mode.micStopping)
-          ? "Turn microphone on"
-          : "Turn microphone off";
+  const micReasonNode =
+    mode.micReason !== null ? (
+      <span id={micReasonId} className="sr-only">
+        {mode.micReason}
+      </span>
+    ) : null;
+
+  const errorNotices = (
+    <>
+      {mode.showStatusError && statusError !== null && (
+        <ErrorNotice
+          operation="voice.status"
+          diagnostic={statusError}
+          onRetry={() => void loadStatus()}
+          retrying={loading}
+        />
+      )}
+      {mode.showRuntimeError && error !== null && (
+        <ErrorNotice
+          operation="voice.runtime"
+          diagnostic={error}
+          onDismiss={dismissError}
+        />
+      )}
+      {mode.showPlaybackError && playbackError !== null && (
+        <ErrorNotice
+          operation="voice.stopPlayback"
+          diagnostic={playbackError}
+          onDismiss={dismissPlaybackError}
+        />
+      )}
+    </>
+  );
+
+  const hasErrors =
+    mode.showStatusError || mode.showRuntimeError || mode.showPlaybackError;
+
+  if (screen === "chat") {
+    const spinnerStatus = mode.micConnecting || mode.micCancelling;
+    const StatusIcon = spinnerStatus ? LoaderCircle : STATE_ICON[state];
+    const showStatus =
+      mode.showStatusRegion &&
+      (mode.statusLabel !== null || (mode.showInterruption && interruption !== null));
+    const hasControls =
+      mode.showMicControl ||
+      mode.showRecordingIndicator ||
+      mode.showStopPlayback ||
+      showStatus;
+
+    if (!hasControls && !hasErrors) {
+      return null;
+    }
+
+    const chatMicTitle = mode.micStopping
+      ? "Stopping…"
+      : mode.micCancelling
+        ? VOICE_CANCELLING_CONNECTION_LABEL
+        : (mode.micReason ?? mode.micAriaLabel ?? undefined);
+
+    return (
+      <>
+        {hasControls && (
+          <div
+            ref={chatRootRef}
+            tabIndex={-1}
+            className="order-1 flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2 outline-none"
+          >
+            {mode.showMicControl && (
+              <Button
+                ref={micButtonRef}
+                type="button"
+                variant="outline"
+                size={mode.micLabel !== null ? "default" : "icon"}
+                onClick={onMicClick}
+                aria-disabled={mode.micDisabled || undefined}
+                aria-label={mode.micAriaLabel ?? undefined}
+                aria-describedby={mode.micReason ? micReasonId : undefined}
+                title={chatMicTitle}
+                className={cn(
+                  "shrink-0 rounded-full transition-transform active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100",
+                  mode.micLabel === null && "p-0",
+                  mode.micConfirmedOn &&
+                    "border-destructive/50 bg-destructive/10 text-destructive hover:bg-destructive/15 dark:border-destructive/60 dark:bg-destructive/20 dark:hover:bg-destructive/25",
+                  mode.micDisabled && "cursor-not-allowed opacity-50",
+                )}
+              >
+                {spinnerStatus ? (
+                  <LoaderCircle
+                    className="size-4 animate-spin motion-reduce:animate-none"
+                    aria-hidden
+                  />
+                ) : (
+                  <Mic className="size-4" aria-hidden />
+                )}
+                {mode.micLabel !== null && <span>{mode.micLabel}</span>}
+              </Button>
+            )}
+
+            {mode.micStopping && (
+              <span className="text-xs whitespace-nowrap text-muted-foreground">
+                Stopping…
+              </span>
+            )}
+
+            {mode.showRecordingIndicator && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none flex min-w-0 items-center gap-1.5"
+              >
+                <span className="size-2 shrink-0 rounded-full bg-destructive" />
+                <VoiceDashedLevelMeter />
+              </span>
+            )}
+
+            {showStatus && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-sm"
+              >
+                {mode.statusLabel !== null && (
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <StatusIcon
+                      className={cn(
+                        "size-4 shrink-0",
+                        spinnerStatus
+                          ? "animate-spin text-muted-foreground motion-reduce:animate-none"
+                          : "text-muted-foreground",
+                      )}
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0 break-words">{mode.statusLabel}</span>
+                  </span>
+                )}
+                {mode.showInterruption && interruption && (
+                  <span
+                    className="break-words text-xs text-muted-foreground"
+                    title={interruption.transcript}
+                  >
+                    Barge-in: {VOICE_INTERRUPTION_LABEL[interruption.decision]}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {mode.showStopPlayback && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={onStopPlayback}
+                className="h-9 shrink-0 rounded-full px-3 text-xs"
+              >
+                <Square className="size-3.5" aria-hidden="true" />
+                Stop playback
+              </Button>
+            )}
+
+            {micReasonNode}
+          </div>
+        )}
+
+        {hasErrors && (
+          <div className="order-3 flex basis-full flex-col gap-2">
+            {errorNotices}
+          </div>
+        )}
+      </>
+    );
+  }
 
   const micButton = (
     <Button
@@ -189,15 +327,15 @@ export function VoicePanel({ screen }: { screen: VoicePanelScreen }) {
       size="icon-lg"
       onClick={onMicClick}
       aria-disabled={mode.micDisabled || undefined}
-      aria-pressed={mode.micConfirmedOn}
-      aria-label={micAriaLabel}
+      aria-pressed={mode.micPressed ?? undefined}
+      aria-label={mode.micAriaLabel ?? undefined}
       aria-describedby={mode.micReason ? micReasonId : undefined}
       title={
         mode.micStatic
           ? "Mic off"
           : mode.micCancelling
             ? VOICE_CANCELLING_CONNECTION_LABEL
-            : (mode.micReason ?? micAriaLabel)
+            : (mode.micReason ?? mode.micAriaLabel ?? undefined)
       }
       className={cn(
         "size-10 shrink-0 p-0 transition-transform active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100",
@@ -212,12 +350,6 @@ export function VoicePanel({ screen }: { screen: VoicePanelScreen }) {
       )}
     </Button>
   );
-
-  const micReason = mode.micReason ? (
-    <span id={micReasonId} className="sr-only">
-      {mode.micReason}
-    </span>
-  ) : null;
 
   const micStateText =
     mode.micLabel !== null ? (
@@ -236,7 +368,6 @@ export function VoicePanel({ screen }: { screen: VoicePanelScreen }) {
       </div>
     ) : null;
 
-  const micControl = mode.showMicControl ? micButton : null;
   const expanded = mode.layout === "expanded";
   const spinnerStatus = mode.micConnecting || mode.micCancelling;
   const StatusIcon = spinnerStatus ? LoaderCircle : STATE_ICON[state];
@@ -283,7 +414,7 @@ export function VoicePanel({ screen }: { screen: VoicePanelScreen }) {
 
   return (
     <section
-      ref={rootRef}
+      ref={settingsRootRef}
       aria-label="Voice"
       tabIndex={-1}
       className={cn(
@@ -298,9 +429,9 @@ export function VoicePanel({ screen }: { screen: VoicePanelScreen }) {
         )}
       >
         {mode.showMicControl && (
-          <div className={cn("flex items-center", expanded && mode.compact && "order-1")}>
+          <div className="flex items-center">
             <div className="flex items-center gap-2">
-              {micControl}
+              {micButton}
               {expanded && (
                 <div className="flex flex-col gap-1">
                   {micStateText}
@@ -308,7 +439,7 @@ export function VoicePanel({ screen }: { screen: VoicePanelScreen }) {
                 </div>
               )}
             </div>
-            {micReason}
+            {micReasonNode}
           </div>
         )}
 
@@ -317,48 +448,18 @@ export function VoicePanel({ screen }: { screen: VoicePanelScreen }) {
             <div
               role="status"
               aria-live="polite"
-              className={cn(
-                "flex min-w-0 flex-col gap-0.5",
-                mode.compact ? "order-3 basis-full" : "flex-1",
-              )}
+              className="flex min-w-0 flex-1 flex-col gap-0.5"
             >
               {statusContent}
             </div>
 
-            {stopButton && (
-              <div className={cn("shrink-0", mode.compact && "order-2 ml-auto")}>
-                {stopButton}
-              </div>
-            )}
+            {stopButton && <div className="shrink-0">{stopButton}</div>}
           </>
         )}
       </div>
 
-      {expanded && (mode.showStatusError || mode.showRuntimeError || mode.showPlaybackError) && (
-        <div className="mt-3 flex flex-col gap-2">
-          {mode.showStatusError && statusError !== null && (
-            <ErrorNotice
-              operation="voice.status"
-              diagnostic={statusError}
-              onRetry={() => void loadStatus()}
-              retrying={loading}
-            />
-          )}
-          {mode.showRuntimeError && error !== null && (
-            <ErrorNotice
-              operation="voice.runtime"
-              diagnostic={error}
-              onDismiss={dismissError}
-            />
-          )}
-          {mode.showPlaybackError && playbackError !== null && (
-            <ErrorNotice
-              operation="voice.stopPlayback"
-              diagnostic={playbackError}
-              onDismiss={dismissPlaybackError}
-            />
-          )}
-        </div>
+      {expanded && hasErrors && (
+        <div className="mt-3 flex flex-col gap-2">{errorNotices}</div>
       )}
     </section>
   );

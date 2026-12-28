@@ -2,56 +2,87 @@
 
 Status: Current
 Scope: microphone, playback and interruption experience — mic enable/disable semantics, the main
-window's composer voice panel, voice capabilities in Settings, barge-in feedback, stop playback,
-the input-level mini-meter, echo/noise suppression controls as the user meets them, TTS phrase
-limit experience and pending hardware gates. Control-level detail is in
-[settings.md](settings.md); shared UX in [ui-ux.md](ui-ux.md); backend contracts in
-[voice-contracts.md](../architecture/voice-contracts.md) and
+window's inline voice controls in the Chat composer and the Settings bottom panel, voice
+capabilities in Settings, barge-in feedback, stop playback, the input-level meters, echo/noise
+suppression controls as the user meets them, TTS phrase limit experience and pending hardware
+gates. Control-level detail is in [settings.md](settings.md); shared UX in [ui-ux.md](ui-ux.md);
+backend contracts in [voice-contracts.md](../architecture/voice-contracts.md) and
 [audio-pipeline.md](../architecture/audio-pipeline.md).
 
 ## Voice panel
 
-The compact voice panel is owned by the main window (`App`), not by `ChatScreen` or
-`SettingsScreen`. `App` mounts one `VoicePanel` instance through slots:
+The voice surface is owned by the main window (`App`), not by `ChatScreen` or `SettingsScreen`.
+`App` mounts one `VoicePanel` instance and passes it to both screens:
 
-- **Chat**: `ChatScreen` `beforeComposer` slot, directly above the composer, outside the message
-  scroll area. Top-to-bottom order in the chat column: header / `ErrorBanner` / `MessageList` /
-  voice panel / `Composer`. The chat header carries no voice elements; the composer has no
-  microphone button.
+- **Chat**: passed as `voiceControl` through `ChatScreen` to `Composer`, rendered inline in the
+  composer control row below the input card, on the left (right side: `ContextIndicator` + global
+  LLM profile selector + transient `Applying profile…` hint). Full-width voice error notices wrap
+  below the row; the chat header carries no voice elements. There is no separate voice panel above
+  the composer. The `VoicePanel` Chat branch renders only controls/status/errors (no Settings panel
+  frame).
 - **Settings**: `SettingsScreen` `bottomPanel` slot, placed above the save footer and outside the
   scrolling content; it is also rendered in the settings loading branch and the `settings.load`
-  error branch.
+  error branch. Settings keeps its existing panel layout, `Mic on`/`Mic off` toggle, solid-bar meter
+  and visibility rules unchanged.
 
-Layout:
+Chat inline layout:
 
-- **Collapsed idle** (Chat only): a neutral 40×40 microphone button at the composer edge. When
-  the global `Microphone` capability is off, the panel and its meter are hidden; both voice
-  capabilities off and settled gives a plain text UI.
-- **Expanded**: left — 40×40 mic toggle with its actual state (`Mic on`/`Mic off`) and the input
-  level mini-meter; centre — a distinct icon with the cycle label (`Listening…`,
-  `Capturing speech…`, `Transcribing…`, `Deciding how to respond…`, `Thinking…`, `Speaking…`)
-  and, only when one happened, the secondary line `Barge-in: Lily stopped` / `Lily continued` /
-  `Lily retorted` (transcript in the title); right — `Stop playback`, shown only while
-  `playbackMessageId` is set.
-- **Settings visibility**: the panel is visible only while a voice session is active,
-  connecting, or needs attention (an error or interruption); it is hidden when the microphone is
-  off and no session is active. Settings can stop an already active or connecting capture
-  session; enabling capture for a conversation remains available only in Chat. Journal gets no
-  voice controls.
-- **Focus**: the panel never steals focus. If `Stop playback` disappears and focus was lost to
-  `body`, focus moves to the mic button, the panel root, or the chat composer/settings content.
-- **Layout adaptation**: narrow Chat expanded panels reflow to a compact stacked layout below
-  560 px with wrapping (no truncation); Settings wraps safely. The mic button, state labels and
-  error notices are not clipped.
+- **Idle, microphone permitted, mic off**: a pill button with `Mic` icon + visible `Dictate`,
+  accessible name `Dictate — turn microphone on`. Clicking turns the microphone on. Disabled
+  cases carry the reason in the title and via `aria-describedby`: no conversation "Select or create
+  a conversation first"; locked "This conversation is being deleted"; status loading "Loading voice
+  status…"; technical unavailability "Voice is unavailable in this build" or "Voice is unavailable"
+  after a failed status request; global profile switch pending "Applying the selected LLM
+  profile…". When the global `Microphone` capability is off the pill and meter are hidden; both
+  capabilities off and settled gives a plain text composer. User disable and technical
+  unavailability stay distinct.
+- **Confirmed mic on**: a destructive/recording-styled pill (`Mic` icon + visible `Stop`, readable
+  in light/dark, border/bg/text-destructive tint) with accessible name `Stop — turn microphone
+  off`; clicking turns the microphone off. The Chat mic is an action button and has no
+  `aria-pressed` (the Settings mic stays a toggle with `aria-pressed`).
+- **Recording visual**: a destructive dot and a horizontal dashed level meter
+  (`VoiceDashedLevelMeter`), shown in Chat only when the microphone capability is on, the mic is
+  confirmed on and the control is expanded. It follows `voice.micLevel` at ~10 Hz; the dashed track
+  is destructive-tinted with a lit prefix proportional to the level, static gradients with no pulse
+  animation, `aria-hidden`, `pointer-events-none`, not announced. Only the meter subscribes through
+  the shared `useVoiceMicLevelEvents`; no new backend events. Settings keeps the solid-bar
+  `VoiceLevelMeter`.
+- **Connecting**: a neutral icon-only loader pill, cancellable, accessible name/title `Cancel
+  microphone connection`, status `Connecting microphone…`. **Cancelling** (pending disable before
+  confirm): a neutral disabled loader pill (no `Dictate`/`Mic off`) with status, accessible name and
+  title `Cancelling microphone connection…`. **Stopping** a confirmed mic keeps the destructive
+  `Stop` pill disabled (`aria-disabled`) and shows `Stopping…`; it does not flip to `Dictate` before
+  the backend acknowledges.
+- **Active states**: a compact state icon plus the visible cycle label (`Listening…`, `Capturing
+  speech…`, `Transcribing…`, `Deciding how to respond…`, `Thinking…`, `Speaking…`) in one
+  `role="status" aria-live="polite"` region. The secondary interruption line `Barge-in: Lily
+  stopped` / `Lily continued` / `Lily retorted` appears only when one happened (transcript in the
+  title). `Stop playback` appears only while `playbackMessageId` is set. Errors render full-width
+  below the composer control row through the existing `ErrorNotice` operations; there is one status
+  region and no duplicate live announcements. Playback, status and errors still work while the
+  microphone capability is off.
+- **Settings screen**: unchanged — visible only while a voice session is active, connecting, or
+  needs attention (an error or interruption); hidden when the microphone is off and no session is
+  active; 40×40 mic toggle with actual `Mic on`/`Mic off` state and solid-bar meter; cannot enable
+  a new capture. Journal gets no voice controls.
+- **Focus**: the voice controls never steal focus. In both screens, if `Stop playback` disappears
+  and focus fell to `body`, focus moves to the mic pill (when not disabled), then the voice root,
+  then `#chat-composer` / `settings-content`.
+- **Layout adaptation**: the Chat control row and Settings panel use wrapping flex layouts, so
+  narrow widths wrap without overflow and no labels or errors are clipped. There is no separate
+  compact mode or compact-width threshold in Chat; Settings keeps its existing compact/wrap rules.
 
 Connecting and capture states:
 
-- `Connecting microphone…` is a neutral cancellable state; the mic control activates a higher
-  sequence Off while the open is still pending. `Cancelling microphone connection…` is neutral and
-  disabled until the backend confirms. `Mic off` is not shown before disable is confirmed; the
-  primary accent and `Mic on` appear only after capture is confirmed (`micEnabled`).
-- While stopping an active capture, the panel keeps `Mic on` with `· Stopping…` and disables
-  repeat clicks. `Mic on`/`Mic off` are independent of the turn cycle.
+- In Chat the connecting pill becomes a cancellable `Cancel microphone connection` control; a
+  pending disable shows the neutral disabled `Cancelling microphone connection…` pill until the
+  backend confirms, so `Dictate` never appears before disable is acknowledged. In Settings,
+  `Connecting microphone…` is concrete through the panel status, the mic control activates a higher
+  sequence Off while the open is pending, and the primary accent and `Mic on` appear only after
+  capture is confirmed (`micEnabled`).
+- While stopping an active capture, Chat keeps the disabled destructive `Stop` pill with
+  `Stopping…`; Settings keeps `Mic on` with `· Stopping…` and disables repeat clicks. The mic state
+  is independent of the turn cycle.
 - In Settings the mic control is static `Mic off` when the mic is off while Lily is still
   thinking/speaking; Settings does not offer enabling a new capture.
 - User disable is distinguished from technical unavailability: a permitted but unavailable voice
@@ -61,22 +92,29 @@ Connecting and capture states:
 
 ## Microphone control
 
-- **Single activation point**: the panel's microphone on/off button (labels "Turn microphone
-  on"/"Turn microphone off", `aria-pressed`; a connecting control is "Cancel microphone
-  connection"); it calls `VoiceService.SetMicIntent(sequence, conversationID)` through
-  `voiceStore`. The intent carries the open conversation id for on (it must exist: new
-  conversations come from the model's `create_conversation` app tool — on a committed exchange
-  move `conversation.created` selects the destination and moves the mic target with it — or the
-  UI "Create conversation" action) and an empty id for off.
+- **Single activation point**: the voice mic control calls `VoiceService.SetMicIntent(sequence,
+  conversationID)` through `voiceStore`. Chat presents it as an action pill (`Dictate — turn
+  microphone on` / `Stop — turn microphone off`, no `aria-pressed`); Settings presents it as a
+  toggle (`Mic on`/`Mic off`, accessible name "Turn microphone on"/"Turn microphone off",
+  `aria-pressed`). A connecting control is "Cancel microphone connection" and cancelling uses
+  "Cancelling microphone connection…". The intent carries the open conversation id for on (it must
+  exist: new conversations come from the model's `create_conversation` app tool — on a committed
+  exchange move `conversation.created` selects the destination and moves the mic target with it —
+  or the UI "Create conversation" action) and an empty id for off.
 - The control treats `micDesired || micEnabled` as on, so Off stays reachable while capture is
-  still opening; a pending disable keeps it disabled until ack or error.
+  still opening; a pending disable keeps it disabled until ack or error. While a global LLM profile
+  switch is pending, Chat blocks starting a new capture (`Dictate` disabled with reason `Applying
+  the selected LLM profile…`); an active capture/Stop stays usable, and an already-running capture
+  can still produce a voice turn that reads the old backend profile at turn start (accepted race, no
+  backend coordination).
 - Disabled reasons shown as title/description: "Select or create a conversation first" when the
   mic is off and no conversation is active; "This conversation is being deleted" while locked;
   "Loading voice status…" before the status loads; "Voice is unavailable in this build" on an
-  unavailable backend, "Voice is unavailable" after a failed status request. The control never
-  puts raw backend error text in its title; errors appear in the panel's notices.
+  unavailable backend, "Voice is unavailable" after a failed status request; "Applying the selected
+  LLM profile…" while a global profile switch is pending in Chat. The control never puts raw
+  backend error text in its title; errors appear in the voice notices.
 - When the global `Microphone` capability is off, mic intents fail closed in the backend
-  (`ErrMicrophoneDisabled`); the panel has no mic control, and the Audio-tab monitor is disabled.
+  (`ErrMicrophoneDisabled`); the control has no mic button, and the Audio-tab monitor is disabled.
 - VAD segmentation happens in Go. The UI stays on the chat screen: voice turns are ordinary
   messages in that conversation, `reply.*` events stream the answer, and `voice.transcript
   {conversationId, text}` reports the recognized text (shown as an optimistic user message,
@@ -107,11 +145,15 @@ Connecting and capture states:
 
 ## Voice states and interruption feedback
 
-- The panel center shows `listening → capturing → transcribing → arbitrating → thinking →
-  speaking`, fed only by `voice.state` events `{state, sessionId, conversationId, micEnabled,
-  playbackMessageId, error?}` from Go; no UI timers or guesses.
+- The Chat inline status region (and the Settings panel center) shows `listening → capturing →
+  transcribing → arbitrating → thinking → speaking`, fed only by `voice.state` events `{state,
+  sessionId, conversationId, micEnabled, playbackMessageId, error?}` from Go; no UI timers or
+  guesses.
 - Labels: "Listening…", "Capturing speech…", "Transcribing…", "Deciding how to respond…",
-  "Thinking…", "Speaking…". "Mic on"/"Mic off" are shown independently of the cycle.
+  "Thinking…", "Speaking…". Chat shows the mic action (`Dictate`/`Stop`) independently of the
+  cycle; Settings shows `Mic on`/`Mic off` independently of the cycle. One `role="status"
+  aria-live="polite"` region carries the cycle, interruption secondary line and status; no
+  duplicate announcements.
 - Interruption feedback: the secondary line `Barge-in: Lily stopped/continued/retorted` (with the
   transcript in the title) is shown only when an interruption happened and is cleared on idle,
   listening, a new capture, or a fresh idle/listening state; `arbitrating` shows "Deciding how to
@@ -122,13 +164,14 @@ Connecting and capture states:
 ## Stop playback
 
 - `Stop playback` appears only when `voice.state`/status reports a `playbackMessageId` (the
-  assistant message whose speech is playing). It calls `VoiceService.StopPlayback(messageID)`
-  through `voiceStore.stopPlayback`.
+  assistant message whose speech is playing): inline in the Chat control row or on the right of
+  the expanded Settings panel. It calls `VoiceService.StopPlayback(messageID)` through
+  `voiceStore.stopPlayback`.
 - It stops Lily's speech for that assistant message immediately without cancelling LLM generation,
   disabling the microphone or emitting `reply.cancelled`: the reply keeps streaming and persists,
   and the session moves to `Thinking…` until the reply finishes (then `Listening…`/`idle`). The
   header `Stop` remains the generation stop. A failed stop shows the dismiss-only
-  `voice.stopPlayback` error below the panel.
+  `voice.stopPlayback` error below the voice controls.
 - `Lily's voice` off in Settings uses the same speech-stop path: the current spoken reply is
   silenced and later replies are silent (voice input keeps working); generation and chat replies
   still complete. Enabling it again does not voice an already-silent reply.
@@ -162,14 +205,16 @@ Connecting and capture states:
   (hint "For voice input. When off, the microphone button and input level meter are removed.")
   and `Lily's voice` (hint "For speaking replies aloud. Voice input keeps working when off."),
   both enabled by default ([settings.md](settings.md#voice-tab)). Both off gives a plain text UI.
-- **Panel mini-meter**: a calm, non-clickable input-level bar (`aria-hidden="true"`, no
-  decorative animation, not announced by screen readers), shown only during confirmed capture
-  with the `Microphone` capability on. It follows `voice.micLevel` (normalized 0..1, ~10 Hz) and
-  is not replayed after reconnect. Backend capture publishes the level automatically without
+- **Chat recording indicator**: a destructive dot and the dashed `VoiceDashedLevelMeter` in the
+  composer control row (`aria-hidden="true"`, non-clickable, static gradients with no pulse
+  animation, not announced), shown only during confirmed capture with the `Microphone` capability
+  on. Settings keeps the calm solid-bar input-level mini-meter in the expanded Settings panel under
+  the same capability/capture condition. Both follow `voice.micLevel` (normalized 0..1, ~10 Hz) and
+  are not replayed after reconnect. Backend capture publishes the level automatically without
   starting the Audio-tab monitor.
 - **Subscription rule**: `voice.micLevel` is subscribed only by the small meter components
-  (shared ref-counted `useVoiceMicLevelEvents` in the panel meter and the Audio-tab meter), not
-  at `App` level or by the whole panel.
+  (shared ref-counted `useVoiceMicLevelEvents` in the Chat dashed meter, the Settings panel meter
+  and the Audio-tab meter), not at `App` level or by the whole panel.
 - **Audio tab gating**: committed `microphoneEnabled` off suppresses the Audio-tab monitor and
   disables the microphone input select and meter with the reason `Microphone is off in Settings
   → Voice.` (also the meter hint), while speaker/output selection and output volume stay usable.
@@ -197,7 +242,7 @@ Connecting and capture states:
   failure `ErrorNotice` (`audio.volume`, `Retry` repeats the live call with the current value; stale
   attempts ignored). A capture `Read` error on the live mic turns the mic off and reports
   `microphone is unavailable: <cause>` in `voice.state` (`voice.runtime`, dismissible below the
-  panel, no `Retry`).
+  voice controls, no `Retry`).
 - Playback requests 48 kHz stereo as the desired format; the adapter reports the negotiated
   `PlaybackStream.Info()` and the pipeline converts clips to it, so the device format is not assumed.
 
@@ -211,7 +256,8 @@ Connecting and capture states:
 
 ## Errors
 
-- The panel renders voice errors below the panel body as full-width `ErrorNotice`s
+- The voice controls render voice errors below the voice controls (full-width below the
+  composer control row in Chat; below the panel body in Settings), using full-width `ErrorNotice`s
   (`role="alert"`, explanation visible immediately, native `Details` only when a bounded original
   diagnostic exists, no truncation, no toasts or modals):
   - failed `GetVoiceStatus` → `voice.status` with `Retry` (`loadStatus`, `Retrying…` while
@@ -219,7 +265,7 @@ Connecting and capture states:
   - `voice.state` runtime errors, mic-intent rejections and capture errors → `voice.runtime`,
     dismiss `X` only, no `Retry`; Go reports state transitions;
   - failed `StopPlayback` → `voice.stopPlayback`: explanation "Could not stop Lily's speech.",
-    action "Try again from the voice panel.", dismiss only.
+    action "Try again from the voice controls.", dismiss only.
   No duplicate live announcements are rendered; Audio-tab monitor errors stay in Audio.
 - Missing active STT/TTS profile, TTS/synthesis failure (`SpeakingFailed` from `speaking`),
   transcription failure or a failed `SetMicIntent` call are reported by Go in `voice.state`; the
@@ -234,7 +280,8 @@ Connecting and capture states:
   operations, `Details` only for a real bounded original message string (plain text, untranslated),
   no guessed cause, no `Retry` when the fix is an action. `Stop` is a status, not an error.
 - Mic off never cancels the current reply. The stream is never blocked by voice: deltas render
-  incrementally, status is a separate panel, the chat stays scrollable.
+  incrementally, status sits in the Chat composer control row (or Settings panel), the chat stays
+  scrollable.
 - **Voice unavailable** (`!cgo` stub — builds are CGO-only): `GetVoiceStatus().available=false`,
   `GetAudioDevices()` reports unavailable with empty lists, `StartMicMonitor` returns an error, a
   microphone-on `SetMicIntent` returns an error, empty-id Off is accepted. The UI hides/disables
@@ -248,17 +295,18 @@ Connecting and capture states:
 
 | State | UI |
 |---|---|
-| mic off, capabilities on, idle (voice available) | Chat panel collapsed to the neutral 40×40 mic button; Settings panel hidden |
-| mic on, listening/capturing/transcribing | panel expanded; mic control active/accent with `Mic on` after confirmation; cycle label and level mini-meter (confirmed capture + microphone on) |
-| connecting / cancelling | `Connecting microphone…` neutral cancellable (`Cancel microphone connection`); `Cancelling microphone connection…` neutral disabled |
-| stopping capture | `Mic on` + `Stopping…`, repeat clicks disabled until confirmed off |
-| thinking / speaking (mic off) | panel keeps showing the reply; mic off never cancels it; playback continues; `Stop playback` only while `playbackMessageId` is set |
+| mic off, capabilities on, idle (voice available) | Chat inline pill `Dictate` (disabled with reason when not permitted); Settings panel hidden |
+| mic on, listening/capturing/transcribing | Chat destructive `Stop` pill + destructive dot and dashed meter; Settings expanded panel with `Mic on` toggle and solid mini-meter; cycle label in one status region |
+| connecting / cancelling | Chat neutral loader pill (`Cancel microphone connection`) / neutral disabled loader pill; Settings `Connecting microphone…` cancellable / `Cancelling microphone connection…` disabled; status label |
+| stopping capture | Chat keeps disabled destructive `Stop` pill + `Stopping…`; Settings keeps `Mic on` + `Stopping…`; repeat clicks disabled until confirmed off |
+| profile switch pending (Chat) | `Dictate` disabled with reason `Applying the selected LLM profile…`; active capture/Stop and `Stop playback` stay usable; Settings unchanged |
+| thinking / speaking (mic off) | voice controls keep showing status/reply; mic off never cancels it; playback continues; `Stop playback` only while `playbackMessageId` is set |
 | speaking with barge-in (`bargeIn=true`) | capture stays active; "Deciding how to respond…" while `arbitrating`; secondary `Barge-in: Lily stopped/continued/retorted` only when it happened; a stopped/suppressed reply silently normalizes instead of showing false `Speaking…` |
-| mic intent pending | control shows effective on (`micDesired \|\| micEnabled`); Off stays reachable while capture opens; a pending disable stays disabled; `false` ack/error reconciles actual; superseded acks ignored |
-| user `Microphone` off | mic control and level meter removed; Audio input select/meter disabled with `Microphone is off in Settings → Voice.`; output controls usable |
-| both voice capabilities off, settled | plain text UI (`Stop playback`/pending errors still surface if present) |
+| mic intent pending | control treats effective on (`micDesired \|\| micEnabled`); Off stays reachable while capture opens; a pending disable stays disabled; `false` ack/error reconciles actual; superseded acks ignored |
+| user `Microphone` off | Chat mic pill and meter removed; Settings mic control and meter removed; Audio input select/meter disabled with `Microphone is off in Settings → Voice.`; output controls usable |
+| both voice capabilities off, settled | plain text composer (`Stop playback`/pending errors/status still surface if present) |
 | voice unavailable | disabled factual mic control with "Voice is unavailable in this build" (or "Voice is unavailable" after failed status); status failure → `voice.status` notice + `Retry` |
-| voice error | `voice.runtime` dismissible notice below the panel, no `Retry`; state returns from Go; capture-error `voice.state` with `micEnabled=false` clears desired on |
+| voice error | `voice.runtime` dismissible notice below the voice controls, no `Retry`; state returns from Go; capture-error `voice.state` with `micEnabled=false` clears desired on |
 
 ## Limitations and pending gates
 
@@ -275,21 +323,25 @@ Connecting and capture states:
   measurement P3/P6 is pending and only owner evidence changes the gate.
 - Calibration and tuning limits are owned by [echo-cancellation.md](../architecture/echo-cancellation.md) —
   [Known limitations](../architecture/echo-cancellation.md#known-limitations).
-- **Non-blocking stream**: deltas render incrementally; voice status is a separate panel.
+- **Non-blocking stream**: deltas render incrementally; voice status sits in the composer control
+  row (Chat) or panel (Settings).
 - **Future**: wake-word, streaming STT, a TTS voice picker when a provider exposes voices,
-  message queue above the voice panel (items 42/59, [message-queue](../features/message-queue.md)),
-  Russian localization (item 47). No extra voice screens: controls live in chat and Settings.
+  message queue above the composer (items 42/59, [message-queue](../features/message-queue.md)),
+  Russian localization (item 47). No extra voice screens: controls live in the chat composer and
+  Settings.
 - `Stop playback` is scoped to spoken replies of the current turn; a new reply starts a fresh
   playback identity. The mock exposes automatic capture levels, permission enforcement and
   `lily.voice.mockStopPlaybackError=1`.
 
 ## Verification and pending gates
 
-- Rules rely on `frontend/src/features/voice/**` (`VoicePanel`, `VoiceLevelMeter`,
-  `useVoiceMicLevel`, `voicePanelMode.ts`, `useVoiceEvents.ts`), `stores/voiceStore.ts`,
-  `stores/voiceLifecycle.ts` and `stores/chatVoiceCoordinator.ts`. `node:test` covers
-  `voiceLifecycle.test.ts`, `voicePanelMode.test.ts`, `chatVoiceCoordinator.test.ts`,
-  `settingsDraft.test.ts`, `settingsSave.test.ts` and `lib/uiFailure.ts` (including
+- Rules rely on `frontend/src/features/voice/**` (`VoicePanel`, `VoiceDashedLevelMeter`,
+  `VoiceLevelMeter`, `useVoiceMicLevel`, `voicePanelMode.ts`, `useVoiceEvents.ts`),
+  `stores/voiceStore.ts`, `stores/voiceLifecycle.ts`, `stores/chatVoiceCoordinator.ts`,
+  `features/chat/llmProfileSelector.ts`, `stores/profileSwitch.ts` and the voice gate in
+  `Composer.tsx`. `node:test` covers `voiceLifecycle.test.ts`, `voicePanelMode.test.ts`,
+  `profileSwitch.test.ts`, `llmProfileSelector.test.ts`, `chatVoiceCoordinator.test.ts`,
+  `settingsDraft.test.ts`, `settingsSave.test.ts` and `lib/uiFailure.ts` (including the
   `voice.stopPlayback` copy); component and DOM-level voice UI behaviour is verified by review
   and mock browser checks until component tests exist ([testing.md](../standards/testing.md)).
 - Backend capability/stop/level behaviour is covered by `internal/voice/app/capabilities_test.go`,
@@ -315,4 +367,4 @@ Connecting and capture states:
 - [settings.md](settings.md) ([Advanced tab](settings.md#advanced-tab), [Voice tab](settings.md#voice-tab));
   [chat.md](chat.md); [ui-ux.md](ui-ux.md);
   [frontend-state.md](../standards/frontend-state.md#errors-and-diagnostics)
-- [product-decisions.md](../product-decisions.md) — items 45, 48–50, 54–55, 58, 61
+- [product-decisions.md](../product-decisions.md) — items 45, 48–50, 54–55, 58, 61, 63

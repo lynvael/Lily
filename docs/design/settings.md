@@ -6,7 +6,7 @@ controls), Advanced and Engine profiles tabs, the main-window voice panel slot, 
 forms, profile edit dialog and write-only secrets. Validation/update semantics:
 [settings-contracts.md](../architecture/settings-contracts.md); retry and concurrent-edit handling:
 [frontend-state.md](../standards/frontend-state.md). Shared UX: [ui-ux.md](ui-ux.md); voice behaviour:
-[voice.md](voice.md).
+[voice.md](voice.md); Chat voice control and global profile selector: [chat.md](chat.md#composer).
 
 ## Layout and tabs
 
@@ -28,7 +28,10 @@ forms, profile edit dialog and write-only secrets. Validation/update semantics:
   from Model/Voice into Advanced (item 45, implemented).
 - Settings edits auto-save 300 ms after the last change (no Save button), except the two voice
   capability switches, which flush immediately; profile create/edit/delete and secret set/clear
-  are immediate calls with their own inline statuses. Model and Advanced edits build
+  are immediate calls with their own inline statuses. The composer global LLM profile selector
+  (Chat) also uses the settings queue with an immediate flush through the same grouped
+  `UpdateDefaultModel` write; Settings keeps its 300 ms debounce for its own edits. Model and
+  Advanced edits build
   one default-model group (`llmProfileId`, `systemPrompt`, `params`) and send one grouped
   `UpdateDefaultModel` write with nullable per-field params; an edit on either tab serializes the
   complete latest group. The Engine profiles tab keeps its content mounted (`forceMount`, hidden when
@@ -73,7 +76,9 @@ forms, profile edit dialog and write-only secrets. Validation/update semantics:
   save is retried together with the next edit; a failed reload is retried by "Retry" alone (no writes
   are re-sent).
 - Voice capability switches (`microphoneEnabled`, `lilyVoiceEnabled`) flush immediately instead of
-  waiting 300 ms; after a successful write the committed capability values are patched into the
+  waiting 300 ms; the composer global LLM profile selector also flushes its default-model write
+  immediately through the same serialized queue without starting a Settings debounce. After a
+  successful capability write the committed capability values are patched into the
   store even when the following `GetSettings()` refresh fails. A failed save remains visible and
   retryable in the footer. Immediate off gestures are intentional protection: turning `Microphone`
   off immediately calls `disableMic` when voice is available and capture is active, desired or
@@ -92,7 +97,13 @@ fields in one grouped `UpdateDefaultModel` payload.
 - **LLM profile**: `Select` ("LLM profile", placeholder "Select a profile"); options show
   `profile.model || profile.id` with endpoint as muted suffix; from the profiles snapshot; empty list →
   "No profiles configured — " + inline link button "open Engine profiles". A setup wizard for a
-  missing LLM profile is deferred future work (item 53); the inline hint stays.
+  missing LLM profile is deferred future work (item 53); the inline hint stays. While a composer
+  global profile switch is pending, Model shows the effective pending profile and context-window
+  validation uses it; prompt/param edits made during the pending switch carry the pending target.
+  An explicit profile choice in Settings (including the previous committed or a third profile)
+  takes precedence, stays visible, and saves as chosen without silent rewrite
+  ([chat.md](chat.md#composer),
+  [frontend-state.md](../standards/frontend-state.md#settings-draft-and-autosave)).
 - **Small model** (planned, item 62, not implemented): one optional `Select` under the main LLM
   profile, default `Off`; options are existing `llm` profiles (including the main one if
   consciously chosen); a dedicated new profile type and silent use of the main model are rejected.
@@ -369,8 +380,8 @@ Profiles and keys apply to the next message or voice turn.", header "Add profile
   the Model Max tokens cue uses `aria-describedby`; device selects use `Label htmlFor`; the meter is
   `role="meter"` with `aria-labelledby` and `aria-valuemin/max/now`; `Slider` forwards
   `aria-describedby` to its Thumb. The `Voice controls` switches are native `Switch`es with
-  `Label htmlFor` and `aria-describedby` hints; the panel mini-meter is decorative (`aria-hidden`)
-  and non-interactive.
+  `Label htmlFor` and `aria-describedby` hints; the Settings panel mini-meter is decorative
+  (`aria-hidden`) and non-interactive (the Chat recording meter is likewise `aria-hidden`).
 - Interruption prompts use a `Collapsible` button (chevron `aria-hidden`); a closed disclosure with an
   invalid prompt is described by its "One of the custom prompts is invalid." note and the "Review
   prompts" link opens and focuses the offending textarea. All controls are native and in focus order;
@@ -399,9 +410,11 @@ Profiles and keys apply to the next message or voice turn.", header "Add profile
 - `bargeIn` stays default off until the echo-cancellation fix and the manual P6 hardware
   verification pass (item 55 accepts default barge-in on; [voice.md](voice.md)).
 - Browser mock fakes audio devices, automatic capture levels, permission enforcement, a simulated
-  ~100 ms microphone monitor stream and the `preserveThinking` setting (`DEFAULT_PRESERVE_THINKING`);
+  ~100 ms microphone monitor stream and the `preserveThinking` setting (`DEFAULT_PRESERVE_THINKING`),
+  and seeds two LLM profiles (`openai-main` default and `openai-fast`) for the composer selector;
   `lily.settings.mockSaveError=1` covers failed capability saves (with immediate off gestures still
-  stopping mock capture/playback).
+  stopping mock capture/playback) and failed selector writes; `lily.settings.mockRefreshError=1`
+  covers the refresh-only failure path.
 - UI copy is English only; Russian localization is accepted, feature doc only (item 47,
   [localization](../features/localization.md)).
 - No `Small model` selector yet: new conversations keep "New conversation" until the setting
@@ -411,19 +424,26 @@ Profiles and keys apply to the next message or voice turn.", header "Add profile
   use the shared `ErrorNotice` policy, and field/client validation stays inline.
 - Planned but not implemented: default barge-in on and its interruption default (item 55), the
   `Small model` selector (item 62), and message queue/localization (items 42/47/59). Voice
-  capability toggles (items 48, 54) are implemented.
+  capability toggles (items 48, 54) and the composer global LLM profile selector with Settings
+  integration (item 63) are implemented.
 
 ## Verification and pending gates
 
-- Rules rely on `frontend/src/features/settings/**` and `stores/settingsSave.ts`; `node:test` covers
+- Rules rely on `frontend/src/features/settings/**`, `stores/settingsSave.ts`,
+  `stores/settingsStore.ts`, `stores/profileSwitch.ts` and `features/chat/llmProfileSelector.ts`;
+  `node:test` covers
   `stores/settingsSave.ts` (statuses `idle`/`pending`/`saving`/`write-failed`/`refresh-failed`/`saved`;
   failure operation mapping; error dismissal keeps a failed write/reload non-Saved and retryable;
-  immediate capability flush and successful-capability patching), `features/settings/settingsDraft.ts`
+  immediate capability flush and successful-capability patching), `stores/profileSwitch.ts`
+  (pending/in-flight/failed/unrefreshed/committed priority, latest-settlement, failed-switch
+  cleanup), `features/chat/llmProfileSelector.ts` (options, disabled/placeholder states, target
+  quarter-window validation), `features/settings/settingsDraft.ts`
   (incl. capability fields), `defaultModelGroup.ts` (grouped serialize, empty LLM profile,
   context-window quarter rule), `settingsValidation.ts` (tab dots, closed-prompt invalid, Model cue)
   and `profileDialog.ts` (create-to-edit transition, save stays open, stale save/snapshot guards);
-  `features/voice/VoicePanel.tsx`, `VoiceLevelMeter.tsx`, `voicePanelMode.ts`,
-  `useVoiceMicLevel.ts` and `stores/voiceLifecycle.ts` cover the panel/Audio gating rules
+  `features/voice/VoicePanel.tsx`, `VoiceDashedLevelMeter.tsx`, `VoiceLevelMeter.tsx`,
+  `voicePanelMode.ts`, `useVoiceMicLevel.ts` and `stores/voiceLifecycle.ts` cover the
+  voice control/Audio gating rules
   ([voice.md](voice.md#verification-and-pending-gates)); other helpers and component tests are
   pending (Vitest planned, [testing.md](../standards/testing.md)).
 
@@ -438,4 +458,4 @@ Profiles and keys apply to the next message or voice turn.", header "Add profile
   [ADR-0026 independent voice capabilities, playback suppression and conversational metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)
 - [ui-ux.md](ui-ux.md) ([errors and feedback](ui-ux.md#errors-and-feedback)); [voice.md](voice.md);
   [chat.md](chat.md);
-  [product-decisions.md](../product-decisions.md) — items 37, 45–48, 53–56, 58, 60–62
+  [product-decisions.md](../product-decisions.md) — items 37, 45–48, 53–56, 58, 60–63

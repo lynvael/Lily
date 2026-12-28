@@ -1187,6 +1187,15 @@ const DEFAULT_PROFILES: StoredProfile[] = [
     model: "gpt-4o-mini",
     params: {},
   },
+  // Second LLM profile so the composer selector can be smoke-tested with a switch.
+  {
+    id: "openai-fast",
+    type: "llm",
+    engine: "openai",
+    endpoint: "https://api.openai.com/v1",
+    model: "gpt-4.1-mini",
+    params: { context_window: 16384 },
+  },
   {
     id: "jev-arbiter",
     type: "decision",

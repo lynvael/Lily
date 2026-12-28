@@ -32,6 +32,7 @@ interface ModelSettingsSectionProps {
   onReviewMaxTokens: () => void;
   profilesSnapshot: ProfilesSnapshot | null;
   profilesLoading: boolean;
+  effectiveLlmProfileId: string;
   onOpenProfiles: () => void;
 }
 
@@ -45,6 +46,7 @@ export function ModelSettingsSection({
   onReviewMaxTokens,
   profilesSnapshot,
   profilesLoading,
+  effectiveLlmProfileId,
   onOpenProfiles,
 }: ModelSettingsSectionProps) {
   const updatePreserveThinking = useSettingsStore(
@@ -73,7 +75,10 @@ export function ModelSettingsSection({
       <CardContent className="flex flex-col gap-5">
         <div className="flex flex-col gap-2">
           <Label htmlFor="llm-profile">LLM profile</Label>
-          <Select value={draft.llmProfileId} onValueChange={onLlmProfileChange}>
+          <Select
+            value={effectiveLlmProfileId}
+            onValueChange={onLlmProfileChange}
+          >
             <SelectTrigger id="llm-profile" className="w-full">
               <SelectValue placeholder="Select a profile" />
             </SelectTrigger>

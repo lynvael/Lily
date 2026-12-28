@@ -63,7 +63,7 @@ test("mapping covers representative operation boundaries", () => {
   });
   assert.deepEqual(failureCopy("voice.stopPlayback"), {
     explanation: "Could not stop Lily's speech.",
-    action: "Try again from the voice panel.",
+    action: "Try again from the voice controls.",
   });
   assert.deepEqual(failureCopy("settings.save"), {
     explanation: "Could not save the settings.",

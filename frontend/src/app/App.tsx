@@ -50,16 +50,16 @@ export default function App() {
     ]).catch(() => undefined);
   }, []);
 
-  const voicePanel = <VoicePanel screen={screen} />;
+  const voiceControl = <VoicePanel screen={screen} />;
 
   return (
     <div className="flex h-dvh overflow-hidden bg-background text-foreground">
       <AppSidebar />
       <main className="min-w-0 flex-1">
         {screen === "chat" ? (
-          <ChatScreen beforeComposer={voicePanel} />
+          <ChatScreen voiceControl={voiceControl} />
         ) : (
-          <SettingsScreen bottomPanel={voicePanel} />
+          <SettingsScreen bottomPanel={voiceControl} />
         )}
       </main>
     </div>

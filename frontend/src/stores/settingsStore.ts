@@ -11,6 +11,21 @@ import {
 } from "../lib/defaults";
 import { errorMessage } from "../lib/utils";
 import {
+  applySuccessfulDefaultModel,
+  cancelProfileSwitch,
+  cleanupFailedProfileSwitch,
+  cleanupPendingProfileSwitch,
+  clearProfileSwitchFailure,
+  cloneDefaultModelArgs,
+  IDLE_PROFILE_SWITCH,
+  resolveEffectiveDefaultModelArgs,
+  settleProfileSwitch,
+  startProfileSwitch,
+  withProfileId,
+  type ProfileSwitchResult,
+  type ProfileSwitchState,
+} from "./profileSwitch";
+import {
   applySuccessfulCapabilities,
   hasUpdates,
   mergeUpdates,
@@ -41,6 +56,12 @@ function normalizeSettings(settings: Settings): Settings {
   };
 }
 
+interface SelectorWaiter {
+  requestId: number;
+  profileId: string;
+  resolve: (result: ProfileSwitchResult) => void;
+}
+
 interface SettingsState {
   settings: Settings | null;
   loading: boolean;
@@ -55,9 +76,14 @@ interface SettingsState {
   writeFailed: boolean;
   /** Writes succeeded but re-reading settings failed; retry refreshes only. */
   refreshFailed: boolean;
+  /** Optimistic composer LLM-profile switch state, separate from committed settings. */
+  profileSwitch: ProfileSwitchState;
 
   load: () => Promise<void>;
   updateDefaultModel: (args: UpdateDefaultModelArgs) => void;
+  selectLlmProfile: (profileId: string) => Promise<ProfileSwitchResult>;
+  dismissProfileSwitchError: () => void;
+  effectiveDefaultModelArgs: () => UpdateDefaultModelArgs | null;
   selectSTTProfile: (id: string) => void;
   selectTTSProfile: (id: string) => void;
   selectArbiterProfile: (id: string) => void;
@@ -87,6 +113,11 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
   let lastEditAt = 0;
   let flushing = false;
   let flushImmediately = false;
+  let inFlightBatch: PendingUpdates | null = null;
+  let unrefreshedDefaultModel: UpdateDefaultModelArgs | null = null;
+  let profileSwitchRequestSeq = 0;
+  let pendingSelectorWaiter: SelectorWaiter | null = null;
+  let inFlightSelectorWaiter: SelectorWaiter | null = null;
 
   const clearTimer = (): void => {
     if (debounceTimer !== null) {
@@ -94,6 +125,18 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
       debounceTimer = null;
     }
   };
+
+  const getPendingSelectorProfile = (): string | null =>
+    pendingSelectorWaiter?.profileId ?? null;
+
+  const currentEffectiveDefaultModel = (): UpdateDefaultModelArgs | null =>
+    resolveEffectiveDefaultModelArgs({
+      pending: pending.defaultModel,
+      inFlight: inFlightBatch?.defaultModel,
+      failed: failed?.defaultModel ?? undefined,
+      unrefreshed: unrefreshedDefaultModel ?? undefined,
+      committed: get().settings?.defaultModel ?? null,
+    });
 
   function schedule(delayMs: number): void {
     clearTimer();
@@ -137,6 +180,30 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
     const refreshOnly = !hasBatch;
     refreshFailed = false;
     flushing = true;
+    inFlightBatch = batch;
+
+    if (pendingSelectorWaiter !== null) {
+      const waiter = pendingSelectorWaiter;
+      pendingSelectorWaiter = null;
+      if (batch.defaultModel?.llmProfileId === waiter.profileId) {
+        inFlightSelectorWaiter = waiter;
+      } else {
+        waiter.resolve({
+          requestId: waiter.requestId,
+          profileId: waiter.profileId,
+          outcome: "superseded",
+        });
+        const previousSwitch = get().profileSwitch;
+        set({
+          profileSwitch: cancelProfileSwitch(
+            previousSwitch,
+            waiter.requestId,
+            profileSwitchRequestSeq,
+          ),
+        });
+      }
+    }
+
     set({
       saving: true,
       pending: hasBatch,
@@ -149,6 +216,41 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
     let writeError: unknown;
     let refreshError: unknown;
     let refreshDidFail = false;
+    let rawWriteFailed = false;
+    let defaultModelWriteFailed = false;
+    let selectorDiagnostic: string | undefined;
+    let selectorFailureTarget: string | null = null;
+    const selectorBatch = inFlightSelectorWaiter !== null;
+
+    const finalizeFailedWrites = (): void => {
+      rawWriteFailed = hasUpdates(failedWrites);
+      if (
+        batch.defaultModel === undefined ||
+        failedWrites.defaultModel === undefined
+      ) {
+        return;
+      }
+      defaultModelWriteFailed = true;
+      if (inFlightSelectorWaiter === null) {
+        return;
+      }
+      selectorDiagnostic = errorMessage(writeError);
+      const cleaned = cleanupFailedProfileSwitch({
+        failedModel: failedWrites.defaultModel,
+        committed: get().settings?.defaultModel ?? null,
+        selectorTarget: inFlightSelectorWaiter.profileId,
+      });
+      if (!cleaned.selectorFailed) {
+        return;
+      }
+      selectorFailureTarget = inFlightSelectorWaiter.profileId;
+      if (cleaned.failedModel === null) {
+        const { defaultModel: _dropped, ...rest } = failedWrites;
+        failedWrites = rest;
+      } else {
+        failedWrites = { ...failedWrites, defaultModel: cleaned.failedModel };
+      }
+    };
 
     try {
       const backend = getBackend();
@@ -175,20 +277,35 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
       const outcome = await runSettingsOperations(batch, operations);
       failedWrites = outcome.failed;
       writeError = outcome.firstError;
+      finalizeFailedWrites();
 
       const currentSettings = get().settings;
       if (currentSettings) {
-        const patched = applySuccessfulCapabilities(currentSettings, batch, failedWrites);
+        let patched = applySuccessfulCapabilities(currentSettings, batch, failedWrites);
+        if (!defaultModelWriteFailed) {
+          if (batch.defaultModel !== undefined) {
+            unrefreshedDefaultModel = cloneDefaultModelArgs(batch.defaultModel);
+          }
+          patched = applySuccessfulDefaultModel(
+            patched,
+            batch.defaultModel,
+            failedWrites.defaultModel,
+          );
+        }
         if (patched !== currentSettings) {
           set({ settings: patched });
         }
+      } else if (!defaultModelWriteFailed && batch.defaultModel !== undefined) {
+        unrefreshedDefaultModel = cloneDefaultModelArgs(batch.defaultModel);
       }
 
       if (outcome.succeeded || refreshOnly) {
         try {
           // Bound updates return void: re-read so normalized backend values
           // (e.g. materialized generation params) reach the UI.
-          set({ settings: normalizeSettings(await backend.getSettings()) });
+          const refreshed = normalizeSettings(await backend.getSettings());
+          unrefreshedDefaultModel = null;
+          set({ settings: refreshed });
         } catch (error) {
           refreshDidFail = true;
           refreshError = error;
@@ -201,9 +318,30 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
       } else {
         failedWrites = batch;
         writeError = error;
+        finalizeFailedWrites();
       }
     } finally {
       flushing = false;
+      inFlightBatch = null;
+    }
+
+    const pendingModel = pending.defaultModel;
+    if (selectorFailureTarget !== null && pendingModel !== undefined) {
+      const ownedByNewSelector =
+        getPendingSelectorProfile() === pendingModel.llmProfileId;
+      if (!ownedByNewSelector) {
+        const cleanedPending = cleanupPendingProfileSwitch({
+          pendingModel,
+          committed: get().settings?.defaultModel ?? null,
+          failedTarget: selectorFailureTarget,
+        });
+        if (cleanedPending === null) {
+          const { defaultModel: _droppedPending, ...rest } = pending;
+          pending = rest;
+        } else if (cleanedPending !== pendingModel) {
+          pending = { ...pending, defaultModel: cleanedPending };
+        }
+      }
     }
 
     const next = planAfterFlush({
@@ -229,8 +367,42 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
       error,
       writeFailed: hasUpdates(next.failed),
       refreshFailed: next.refreshFailed,
-      ...(error ? {} : { lastSavedAt: Date.now() }),
+      ...(!error && !rawWriteFailed ? { lastSavedAt: Date.now() } : {}),
     });
+
+    const settledWaiter = inFlightSelectorWaiter;
+    inFlightSelectorWaiter = null;
+    if (settledWaiter !== null) {
+      const outcome: "saved" | "failed" = defaultModelWriteFailed ? "failed" : "saved";
+      set({
+        profileSwitch: settleProfileSwitch({
+          requestId: settledWaiter.requestId,
+          latestRequestId: profileSwitchRequestSeq,
+          outcome,
+          target: settledWaiter.profileId,
+          diagnostic: selectorDiagnostic ?? null,
+          previousState: get().profileSwitch,
+        }),
+      });
+      settledWaiter.resolve({
+        requestId: settledWaiter.requestId,
+        profileId: settledWaiter.profileId,
+        outcome,
+        ...(selectorDiagnostic !== undefined ? { diagnostic: selectorDiagnostic } : {}),
+      });
+    }
+
+    if (
+      !selectorBatch &&
+      batch.defaultModel !== undefined &&
+      !defaultModelWriteFailed
+    ) {
+      const currentSwitch = get().profileSwitch;
+      const cleared = clearProfileSwitchFailure(currentSwitch);
+      if (cleared !== currentSwitch) {
+        set({ profileSwitch: cleared });
+      }
+    }
 
     if (hasPending) {
       if (flushImmediately) {
@@ -252,6 +424,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
     lastSavedAt: null,
     writeFailed: false,
     refreshFailed: false,
+    profileSwitch: IDLE_PROFILE_SWITCH,
 
     load: async () => {
       if (get().settings || get().loading) {
@@ -259,13 +432,64 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
       }
       set({ loading: true, error: null });
       try {
-        set({ settings: normalizeSettings(await getBackend().getSettings()), loading: false });
+        const loaded = normalizeSettings(await getBackend().getSettings());
+        unrefreshedDefaultModel = null;
+        set({ settings: loaded, loading: false });
       } catch (error) {
         set({ loading: false, error: errorMessage(error) });
       }
     },
 
-    updateDefaultModel: (args) => queue({ defaultModel: args }),
+    updateDefaultModel: (args) => {
+      queue({ defaultModel: args });
+    },
+
+    selectLlmProfile: (profileId) => {
+      const base = currentEffectiveDefaultModel();
+      if (!base) {
+        return Promise.resolve({
+          requestId: profileSwitchRequestSeq,
+          profileId,
+          outcome: "failed",
+          diagnostic: "Settings are not loaded.",
+        });
+      }
+      const requestId = ++profileSwitchRequestSeq;
+      if (pendingSelectorWaiter !== null) {
+        const superseded = pendingSelectorWaiter;
+        pendingSelectorWaiter = null;
+        superseded.resolve({
+          requestId: superseded.requestId,
+          profileId: superseded.profileId,
+          outcome: "superseded",
+        });
+      }
+      let resolveResult!: (result: ProfileSwitchResult) => void;
+      const resultPromise = new Promise<ProfileSwitchResult>((resolve) => {
+        resolveResult = resolve;
+      });
+      pendingSelectorWaiter = { requestId, profileId, resolve: resolveResult };
+      set({ profileSwitch: startProfileSwitch(get().profileSwitch, profileId) });
+      queue({ defaultModel: withProfileId(base, profileId) }, true);
+      return resultPromise;
+    },
+
+    dismissProfileSwitchError: () => {
+      const current = get().profileSwitch;
+      if (current.error === null && current.failedTarget === null) {
+        return;
+      }
+      set({
+        profileSwitch: {
+          ...current,
+          failedTarget: null,
+          error: null,
+        },
+      });
+    },
+
+    effectiveDefaultModelArgs: () => currentEffectiveDefaultModel(),
+
     selectSTTProfile: (id) => queue({ sttProfile: id }),
     selectTTSProfile: (id) => queue({ ttsProfile: id }),
     selectArbiterProfile: (id) => queue({ arbiterProfileId: id }),
