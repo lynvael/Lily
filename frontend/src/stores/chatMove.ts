@@ -4,6 +4,7 @@ import type {
   Message,
   ReplyEventDTO,
 } from "../lib/backend";
+import { mergeActivityIndex } from "./messageActivity.ts";
 
 export interface FailedSendRetention {
   conversationId: string;
@@ -86,6 +87,7 @@ export function mergeLiveMessage(
     live.toolCalls.length > 0 && (liveTouched || snapshot.toolCalls.length === 0)
       ? live.toolCalls
       : snapshot.toolCalls;
+  const activity = mergeActivityIndex(snapshot.activity, live.activity, liveTouched);
   const status = liveTouched ? live.status : snapshot.status;
   const stats = snapshot.stats ?? live.stats;
   const updatedAt = live.updatedAt > snapshot.updatedAt ? live.updatedAt : snapshot.updatedAt;
@@ -93,13 +95,23 @@ export function mergeLiveMessage(
     content === snapshot.content &&
     reasoning === snapshot.reasoning &&
     toolCalls === snapshot.toolCalls &&
+    activity === snapshot.activity &&
     status === snapshot.status &&
     stats === snapshot.stats &&
     updatedAt === snapshot.updatedAt
   ) {
     return snapshot;
   }
-  return { ...snapshot, content, reasoning, toolCalls, status, stats, updatedAt };
+  return {
+    ...snapshot,
+    content,
+    reasoning,
+    toolCalls,
+    ...(activity !== undefined ? { activity } : {}),
+    status,
+    stats,
+    updatedAt,
+  };
 }
 
 /**

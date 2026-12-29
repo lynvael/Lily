@@ -5,6 +5,7 @@ import type {
   MessageToolCall,
   ReplyEventDTO,
 } from "../lib/backend";
+import { applyActivityUpdate } from "./messageActivity.ts";
 
 export function emptyMessageFields(): Pick<Message, "reasoning" | "toolCalls"> {
   return { reasoning: "", toolCalls: [] };
@@ -102,6 +103,23 @@ export function applyReplyEventToMessage(
         status: "streaming",
         updatedAt: timestamp,
       };
+    case "activity": {
+      const entries = event.entries ?? [];
+      const rounds = event.rounds ?? [];
+      if (entries.length === 0 && rounds.length === 0) {
+        return message;
+      }
+      const settled =
+        message.status === "completed" ||
+        message.status === "failed" ||
+        message.status === "cancelled";
+      return {
+        ...message,
+        activity: applyActivityUpdate(message.activity, entries, rounds),
+        status: settled ? message.status : "streaming",
+        updatedAt: settled ? message.updatedAt : timestamp,
+      };
+    }
     case "done":
       return {
         ...message,

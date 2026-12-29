@@ -4,13 +4,13 @@ import { cn } from "cn";
 import { ErrorNotice } from "../../components/common/ErrorNotice";
 import { useChatStore } from "../../stores/chatStore";
 import { useProfilesStore } from "../../stores/profilesStore";
+import { buildMessageActivityView } from "./activityView";
 import { CopyMessageButton } from "./CopyMessageButton";
 import { MarkdownMessage } from "./MarkdownMessage";
 import { closeOpenFence } from "./markdownStream";
 import { MessageStats } from "./MessageStats";
-import { ReasoningBlock } from "./ReasoningBlock";
+import { ReplyActivity } from "./ReplyActivity";
 import { collectSoundTags, hideSoundTags } from "./soundTags";
-import { ToolCallCard } from "./ToolCallCard";
 import { useThrottledValue } from "./useThrottledValue";
 
 const STREAM_MARKDOWN_THROTTLE_MS = 50;
@@ -46,23 +46,31 @@ export const MessageBubble = memo(function MessageBubble({
     (state) => state.replyFailures[message.id]?.diagnostic,
   );
 
+  const activityView = useMemo(
+    () => (isAssistant ? buildMessageActivityView(message) : null),
+    [isAssistant, message],
+  );
+  const rawDisplayText = activityView?.displayText ?? message.content;
+
   // Sound tags stay in stored content and history; they are hidden only here.
   const displayContent = useMemo(() => {
     if (!isAssistant) {
-      return message.content;
+      return rawDisplayText;
     }
-    const filtered = hideSoundTags(message.content, { tags: soundTags, streaming });
-    if (!streaming && filtered.trim() === "" && message.content.trim() !== "") {
-      return message.content;
+    const filtered = hideSoundTags(rawDisplayText, { tags: soundTags, streaming });
+    if (!streaming && filtered.trim() === "" && rawDisplayText.trim() !== "") {
+      return rawDisplayText;
     }
     return filtered;
-  }, [isAssistant, message.content, streaming, soundTags]);
+  }, [isAssistant, rawDisplayText, streaming, soundTags]);
 
   // Throttle the streaming markdown source so tokens do not re-parse per delta.
   const throttledContent = useThrottledValue(displayContent, STREAM_MARKDOWN_THROTTLE_MS);
   const assistantContent = streaming ? throttledContent : displayContent;
   const markdownSource = streaming ? closeOpenFence(assistantContent) : assistantContent;
   const isEmpty = displayContent.length === 0;
+  const activityVisible = activityView?.activityVisible === true;
+  const showBubble = isUser || !isEmpty || (isStreaming && !activityVisible);
   const stats = message.stats ?? null;
   const showStats =
     isAssistant &&
@@ -81,40 +89,35 @@ export const MessageBubble = memo(function MessageBubble({
     >
       <span className="px-1 text-xs text-muted-foreground">{isUser ? "You" : "Lily"}</span>
 
-      {isAssistant && message.reasoning !== "" && (
-        <ReasoningBlock reasoning={message.reasoning} streaming={streaming} />
-      )}
-      {isAssistant && message.toolCalls.length > 0 && (
-        <div className="flex w-full flex-col gap-1.5">
-          {message.toolCalls.map((call) => (
-            <ToolCallCard key={call.id} call={call} />
-          ))}
-        </div>
+      {isAssistant && activityView !== null && activityVisible && (
+        <ReplyActivity model={activityView.model} />
       )}
 
-      <div
-        className={cn(
-          "max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed break-words",
-          !isAssistant && "whitespace-pre-wrap",
-          isUser
-            ? "rounded-br-sm bg-primary text-primary-foreground"
-            : "rounded-bl-sm bg-muted text-foreground",
-          message.status === "failed" && "border border-destructive/50 bg-destructive/10",
-        )}
-      >
-        {isEmpty && isStreaming ? (
-          <TypingDots />
-        ) : (
-          <>
-            {isAssistant ? <MarkdownMessage content={markdownSource} /> : displayContent}
-            {isStreaming && !isEmpty && (
-              <span className="mt-1 inline-flex align-baseline">
-                <TypingDots />
-              </span>
-            )}
-          </>
-        )}
-      </div>
+      {showBubble && (
+        <div
+          className={cn(
+            "max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed break-words",
+            !isAssistant && "whitespace-pre-wrap",
+            isUser
+              ? "rounded-br-sm bg-primary text-primary-foreground"
+              : "rounded-bl-sm bg-muted text-foreground",
+            message.status === "failed" && "border border-destructive/50 bg-destructive/10",
+          )}
+        >
+          {isEmpty && isStreaming ? (
+            <TypingDots />
+          ) : (
+            <>
+              {isAssistant ? <MarkdownMessage content={markdownSource} /> : displayContent}
+              {isStreaming && !isEmpty && (
+                <span className="mt-1 inline-flex align-baseline">
+                  <TypingDots />
+                </span>
+              )}
+            </>
+          )}
+        </div>
+      )}
 
       {message.status === "failed" && (
         <ErrorNotice

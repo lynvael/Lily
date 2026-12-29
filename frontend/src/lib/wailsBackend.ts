@@ -40,6 +40,12 @@ import type {
   JournalTail,
   JournalTailRequest,
   Message,
+  MessageActivity,
+  MessageActivityEntry,
+  MessageActivityMetadata,
+  MessageActivityRange,
+  MessageActivityRound,
+  MessageActivityTiming,
   MessageKindUsage,
   MessageStats,
   MessageToolCall,
@@ -530,6 +536,12 @@ interface ReplyToolCallPayload {
   messageId: string;
   call: unknown;
 }
+interface ReplyActivityPayload {
+  conversationId: string;
+  messageId: string;
+  entries?: unknown;
+  rounds?: unknown;
+}
 interface ReplyDonePayload {
   conversationId: string;
   messageId: string;
@@ -765,14 +777,182 @@ function normalizeMessageToolCalls(raw: unknown): MessageToolCall[] {
   return Array.isArray(raw) ? raw.map(normalizeMessageToolCall) : [];
 }
 
+function normalizeActivityRange(raw: unknown): MessageActivityRange | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+  const source = stringOr(raw.source);
+  const start = raw.start;
+  const end = raw.end;
+  if (
+    source === "" ||
+    typeof start !== "number" ||
+    !Number.isInteger(start) ||
+    typeof end !== "number" ||
+    !Number.isInteger(end)
+  ) {
+    return undefined;
+  }
+  return { source, start, end };
+}
+
+function normalizeActivityTiming(raw: unknown): MessageActivityTiming | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+  const timing: MessageActivityTiming = {};
+  const startedAt = stringOr(raw.startedAt);
+  if (startedAt !== "") {
+    timing.startedAt = startedAt;
+  }
+  const endedAt = stringOr(raw.endedAt);
+  if (endedAt !== "") {
+    timing.endedAt = endedAt;
+  }
+  const durationMs = optionalNumber(raw.durationMs);
+  if (durationMs !== undefined) {
+    timing.durationMs = durationMs;
+  }
+  return timing.startedAt !== undefined ||
+    timing.endedAt !== undefined ||
+    timing.durationMs !== undefined
+    ? timing
+    : undefined;
+}
+
+function normalizeActivityMetadata(raw: unknown): MessageActivityMetadata | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+  const metadata: MessageActivityMetadata = {};
+  const kind = stringOr(raw.kind);
+  if (kind !== "") {
+    metadata.kind = kind;
+  }
+  const label = stringOr(raw.label);
+  if (label !== "") {
+    metadata.label = label;
+  }
+  const icon = stringOr(raw.icon);
+  if (icon !== "") {
+    metadata.icon = icon;
+  }
+  const group = stringOr(raw.group);
+  if (group !== "") {
+    metadata.group = group;
+  }
+  return metadata.kind !== undefined ||
+    metadata.label !== undefined ||
+    metadata.icon !== undefined ||
+    metadata.group !== undefined
+    ? metadata
+    : undefined;
+}
+
+function normalizeActivityEntry(raw: unknown): MessageActivityEntry | null {
+  if (!isRecord(raw)) {
+    return null;
+  }
+  const id = stringOr(raw.id);
+  const kind = stringOr(raw.kind);
+  if (id === "" || kind === "") {
+    return null;
+  }
+  const entry: MessageActivityEntry = {
+    id,
+    kind,
+    round: numberOr(raw.round, 0),
+    placement: stringOr(raw.placement),
+  };
+  const range = normalizeActivityRange(raw.range);
+  if (range !== undefined) {
+    entry.range = range;
+  }
+  const timing = normalizeActivityTiming(raw.timing);
+  if (timing !== undefined) {
+    entry.timing = timing;
+  }
+  const metadata = normalizeActivityMetadata(raw.metadata);
+  if (metadata !== undefined) {
+    entry.metadata = metadata;
+  }
+  return entry;
+}
+
+function normalizeActivityEntries(raw: unknown): MessageActivityEntry[] {
+  const entries: MessageActivityEntry[] = [];
+  for (const item of Array.isArray(raw) ? raw : []) {
+    const entry = normalizeActivityEntry(item);
+    if (entry !== null) {
+      entries.push(entry);
+    }
+  }
+  return entries;
+}
+
+function normalizeActivityRound(raw: unknown): MessageActivityRound | null {
+  if (!isRecord(raw)) {
+    return null;
+  }
+  const number = raw.number;
+  const boundary = stringOr(raw.boundary);
+  if (
+    typeof number !== "number" ||
+    !Number.isInteger(number) ||
+    number < 1 ||
+    boundary === ""
+  ) {
+    return null;
+  }
+  const round: MessageActivityRound = { number, boundary };
+  const timing = normalizeActivityTiming(raw.timing);
+  if (timing !== undefined) {
+    round.timing = timing;
+  }
+  return round;
+}
+
+function normalizeActivityRounds(raw: unknown): MessageActivityRound[] {
+  const rounds: MessageActivityRound[] = [];
+  for (const item of Array.isArray(raw) ? raw : []) {
+    const round = normalizeActivityRound(item);
+    if (round !== null) {
+      rounds.push(round);
+    }
+  }
+  return rounds;
+}
+
+function normalizeMessageActivity(raw: unknown): MessageActivity | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+  const version = raw.version;
+  if (typeof version !== "number" || !Number.isInteger(version) || version < 1) {
+    return undefined;
+  }
+  return {
+    version,
+    entries: normalizeActivityEntries(raw.entries),
+    rounds: normalizeActivityRounds(raw.rounds),
+  };
+}
+
 function normalizeMessage(raw: Message): Message {
   const partial = raw as Message & { stats?: unknown; reasoning?: unknown; toolCalls?: unknown };
-  return {
+  const activity = normalizeMessageActivity(partial.activity);
+  const normalized: Message = {
     ...raw,
     reasoning: stringOr(partial.reasoning),
     toolCalls: normalizeMessageToolCalls(partial.toolCalls),
     stats: normalizeMessageStats(partial.stats),
   };
+  if (activity !== undefined) {
+    normalized.activity = activity;
+  } else {
+    delete normalized.activity;
+  }
+  return normalized;
 }
 
 function normalizeConversation(raw: Conversation): Conversation {
@@ -1355,6 +1535,21 @@ export function createWailsBackend(): Backend {
           call: normalizeMessageToolCall(data.call),
         });
       });
+      const offActivity = Events.On("reply.activity", (ev) => {
+        const data = ev.data as ReplyActivityPayload;
+        const entries = normalizeActivityEntries(data.entries);
+        const rounds = normalizeActivityRounds(data.rounds);
+        if (entries.length === 0 && rounds.length === 0) {
+          return;
+        }
+        handler({
+          kind: "activity",
+          conversationId: data.conversationId,
+          messageId: data.messageId,
+          entries,
+          rounds,
+        });
+      });
       const offDone = Events.On("reply.done", (ev) => {
         const data = ev.data as ReplyDonePayload;
         const stats = normalizeMessageStats(data.stats);
@@ -1392,6 +1587,7 @@ export function createWailsBackend(): Backend {
         offDelta();
         offReasoning();
         offTool();
+        offActivity();
         offDone();
         offFailed();
         offCancelled();

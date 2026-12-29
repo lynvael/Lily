@@ -154,6 +154,8 @@ export const useChatStore = create<ChatState>()((set, get) => {
   const handledMoveDestinations = new Set<string>();
   // Reply ID → origin conversation; late events with the origin owner are stale.
   const movedReplyOrigins = new Map<string, string>();
+  // Reply IDs that already received their single terminal event.
+  const settledReplyMessageIds = new Set<string>();
   // Identity of the current error banner: a successful reload clears only the
   // banner it recovered from, never a newer unrelated error.
   let bannerTracking = createBannerTracking();
@@ -966,7 +968,25 @@ export const useChatStore = create<ChatState>()((set, get) => {
       ) {
         return;
       }
-      setGenerating(applyReplyEventToGenerating(get().generatingConversationIds, event), true);
+      if (
+        event.kind === "activity" &&
+        (!event.messageId ||
+          ((event.entries ?? []).length === 0 && (event.rounds ?? []).length === 0))
+      ) {
+        return;
+      }
+      const terminal =
+        event.kind === "done" || event.kind === "failed" || event.kind === "cancelled";
+      if (terminal && event.messageId) {
+        settledReplyMessageIds.add(event.messageId);
+      }
+      const lateActivity =
+        event.kind === "activity" &&
+        event.messageId !== "" &&
+        settledReplyMessageIds.has(event.messageId);
+      if (!lateActivity) {
+        setGenerating(applyReplyEventToGenerating(get().generatingConversationIds, event), true);
+      }
       if (event.kind === "failed" && event.messageId) {
         const messageId = event.messageId;
         set((state) => {
@@ -982,9 +1002,6 @@ export const useChatStore = create<ChatState>()((set, get) => {
       if (isInactive(event.conversationId)) {
         return;
       }
-
-      const terminal =
-        event.kind === "done" || event.kind === "failed" || event.kind === "cancelled";
       const isVoiceTurn = get().voiceTurnConversationId === event.conversationId;
 
       const finishVoiceTurn = (): void => {
@@ -1045,6 +1062,19 @@ export const useChatStore = create<ChatState>()((set, get) => {
             messages: applyReplyEventToMessages(state.messages, event, timestamp),
             streamingMessageId: messageId,
           }));
+          break;
+
+        case "activity":
+          set((state) => {
+            const messages = applyReplyEventToMessages(state.messages, event, timestamp);
+            const target = messages.find((message) => message.id === messageId);
+            const live =
+              target?.status === "streaming" || target?.status === "pending";
+            return {
+              messages,
+              streamingMessageId: live ? messageId : state.streamingMessageId,
+            };
+          });
           break;
 
         case "done":

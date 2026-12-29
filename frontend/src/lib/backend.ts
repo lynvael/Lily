@@ -7,8 +7,8 @@
 // (see wailsBackend.ts): the project compiles without generated bindings.
 //
 // Events (emitted by Go):
-//   reply.delta, reply.reasoning, reply.tool, reply.done, reply.failed,
-//   reply.cancelled;
+//   reply.delta, reply.reasoning, reply.tool, reply.activity, reply.done,
+//   reply.failed, reply.cancelled;
 //   conversation.created;
 //   voice.state, voice.transcript, voice.interruption, voice.micLevel.
 
@@ -99,6 +99,53 @@ export interface MessageToolCall {
   truncated?: boolean;
 }
 
+/** UTF-8 byte range into the canonical message content or reasoning text. */
+export interface MessageActivityRange {
+  source: "text" | "reasoning" | string;
+  start: number;
+  end: number;
+}
+
+/** Observed timing of an activity entry or round; absent fields are unknown. */
+export interface MessageActivityTiming {
+  startedAt?: string;
+  endedAt?: string;
+  durationMs?: number;
+}
+
+/** Optional trusted semantic metadata (open vocabulary, never provider payload). */
+export interface MessageActivityMetadata {
+  kind?: string;
+  label?: string;
+  icon?: string;
+  group?: string;
+}
+
+/** One ordered entry of the versioned activity index. */
+export interface MessageActivityEntry {
+  id: string;
+  kind: string;
+  round: number;
+  placement: string;
+  range?: MessageActivityRange;
+  timing?: MessageActivityTiming;
+  metadata?: MessageActivityMetadata;
+}
+
+/** One observed technical round and its boundary. */
+export interface MessageActivityRound {
+  number: number;
+  boundary: string;
+  timing?: MessageActivityTiming;
+}
+
+/** Versioned ordered activity index of an assistant message. */
+export interface MessageActivity {
+  version: number;
+  entries: MessageActivityEntry[];
+  rounds: MessageActivityRound[];
+}
+
 export interface Message {
   id: string;
   role: MessageRole;
@@ -109,6 +156,8 @@ export interface Message {
   createdAt: string;
   updatedAt: string;
   stats: MessageStats | null;
+  /** Absent on legacy messages without an activity index. */
+  activity?: MessageActivity;
 }
 
 export interface ConversationSummary {
@@ -298,6 +347,13 @@ export type ReplyEventDTO =
   | { kind: "delta"; conversationId: string; messageId: string; delta: string }
   | { kind: "reasoning"; conversationId: string; messageId: string; delta: string }
   | { kind: "tool"; conversationId: string; messageId: string; call: MessageToolCall }
+  | {
+      kind: "activity";
+      conversationId: string;
+      messageId: string;
+      entries?: MessageActivityEntry[];
+      rounds?: MessageActivityRound[];
+    }
   | {
       kind: "done";
       conversationId: string;

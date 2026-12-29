@@ -64,6 +64,11 @@ import type {
   JournalTail,
   JournalTailRequest,
   Message,
+  MessageActivity,
+  MessageActivityEntry,
+  MessageActivityMetadata,
+  MessageActivityRound,
+  MessageActivityTiming,
   MessageKindUsage,
   MessageStats,
   MessageToolCall,
@@ -1576,6 +1581,97 @@ function now(): string {
   return new Date().toISOString();
 }
 
+const MOCK_TOOL_METADATA: Record<string, MessageActivityMetadata> = {
+  create_conversation: {
+    kind: "conversation",
+    label: "Create conversation",
+    icon: "message-square-plus",
+    group: "conversation",
+  },
+};
+
+function mockUtf8Length(value: string): number {
+  return mockTextEncoder.encode(value).length;
+}
+
+function mockTiming(startMs: number, durationMs?: number): MessageActivityTiming {
+  const startedAt = new Date(startMs).toISOString();
+  if (durationMs === undefined) {
+    return { startedAt };
+  }
+  const observed = Math.max(0, Math.round(durationMs));
+  return {
+    startedAt,
+    endedAt: new Date(startMs + observed).toISOString(),
+    durationMs: observed,
+  };
+}
+
+function seedArtifactsActivity(
+  content: string,
+  reasoning: string,
+  base: number,
+): MessageActivity {
+  const contentBytes = mockUtf8Length(content);
+  const reasoningBytes = mockUtf8Length(reasoning);
+  return {
+    version: 1,
+    entries: [
+      {
+        id: "seg_1",
+        kind: "reasoning",
+        round: 1,
+        placement: "round",
+        range: { source: "reasoning", start: 0, end: reasoningBytes },
+        timing: mockTiming(base, 300),
+      },
+      {
+        id: "tool_seed_1",
+        kind: "action",
+        round: 1,
+        placement: "tool_boundary",
+        timing: mockTiming(base + 100, 42),
+        metadata: { ...MOCK_TOOL_METADATA.create_conversation },
+      },
+      {
+        id: "tool_seed_2",
+        kind: "action",
+        round: 1,
+        placement: "tool_boundary",
+        timing: mockTiming(base + 150, 36),
+        metadata: { ...MOCK_TOOL_METADATA.create_conversation },
+      },
+      {
+        id: "tool_seed_3",
+        kind: "action",
+        round: 1,
+        placement: "tool_boundary",
+        timing: mockTiming(base + 180, 118),
+        metadata: { ...MOCK_TOOL_METADATA.create_conversation },
+      },
+      {
+        id: "tool_seed_4",
+        kind: "action",
+        round: 1,
+        placement: "tool_boundary",
+        timing: mockTiming(base + 220, 27),
+      },
+      {
+        id: "seg_2",
+        kind: "final",
+        round: 2,
+        placement: "round",
+        range: { source: "text", start: 0, end: contentBytes },
+        timing: mockTiming(base + 250, 50),
+      },
+    ],
+    rounds: [
+      { number: 1, boundary: "tool_calls", timing: mockTiming(base, 230) },
+      { number: 2, boundary: "completed", timing: mockTiming(base + 230, 70) },
+    ],
+  };
+}
+
 class MockBackend implements Backend {
   private conversations = new Map<string, Conversation>();
   private usageRecords = new Map<string, MockUsageRecord[]>();
@@ -1631,6 +1727,10 @@ class MockBackend implements Backend {
     const interruptMessageId = this.nextId("msg");
     const interruptedAssistantId = this.nextId("msg");
     const artifactsAssistantId = this.nextId("msg");
+    const artifactsContent =
+      "I checked the workspace and created two notes conversations for you.";
+    const artifactsReasoning =
+      "The user asked me to set up notes conversations. I'll create two with create_conversation, try an invalid title, and list the workspace conversations. One call fails and a long listing is truncated, so the activity details show every tool-call state.";
     const conversation: Conversation = {
       id: conversationId,
       title: "First conversation",
@@ -1686,9 +1786,13 @@ class MockBackend implements Backend {
         {
           id: artifactsAssistantId,
           role: "assistant",
-          content: "I checked the workspace and created a notes conversation for you.",
-          reasoning:
-            "The user asked me to set up a notes conversation. I'll call create_conversation first, then check the result. One follow-up call fails, and a long listing is truncated, so the cards show every tool-call state.",
+          content: artifactsContent,
+          reasoning: artifactsReasoning,
+          activity: seedArtifactsActivity(
+            artifactsContent,
+            artifactsReasoning,
+            base + 17450,
+          ),
           toolCalls: [
             {
               id: "tool_seed_1",
@@ -1701,6 +1805,14 @@ class MockBackend implements Backend {
             {
               id: "tool_seed_2",
               name: "create_conversation",
+              arguments: '{"title":"Project notes"}',
+              result: '{"conversationId":"conv_project","title":"Project notes"}',
+              status: "completed",
+              durationMs: 36,
+            },
+            {
+              id: "tool_seed_3",
+              name: "create_conversation",
               arguments: '{"title":""}',
               result: '{"error":"conversation title is required"}',
               status: "failed",
@@ -1708,21 +1820,14 @@ class MockBackend implements Backend {
               durationMs: 118,
             },
             {
-              id: "tool_seed_3",
+              id: "tool_seed_4",
               name: "list_conversations",
               arguments: "{}",
               result:
-                '{"conversations":[{"id":"conv_notes","title":"Evening notes"},{"id":"conv_archive","title":"Archive"}]}',
+                '{"conversations":[{"id":"conv_notes","title":"Evening notes"},{"id":"conv_project","title":"Project notes"},{"id":"conv_archive","title":"Archive"}]}',
               status: "completed",
               durationMs: 27,
               truncated: true,
-            },
-            {
-              id: "tool_seed_4",
-              name: "search_history",
-              arguments: '{"query":"notes"}',
-              status: "running",
-              durationMs: 0,
             },
           ],
           status: "completed",
@@ -2996,6 +3101,8 @@ class MockBackend implements Backend {
         (message.status === "pending" || message.status === "streaming"),
     );
     if (conversation && pending) {
+      const activityEntries: MessageActivityEntry[] = [];
+      const activityRounds: MessageActivityRound[] = [];
       if (generation.runningToolCall) {
         const cancelledCall: MessageToolCall = {
           ...generation.runningToolCall,
@@ -3013,6 +3120,45 @@ class MockBackend implements Backend {
           conversationId: conversationID,
           messageId: pending.id,
           call: structuredClone(cancelledCall),
+        });
+        const actionEntry = pending.activity?.entries.find(
+          (entry) => entry.id === cancelledCall.id,
+        );
+        if (actionEntry) {
+          const parsedStart = actionEntry.timing?.startedAt
+            ? Date.parse(actionEntry.timing.startedAt)
+            : Number.NaN;
+          const startMs = Number.isFinite(parsedStart)
+            ? parsedStart
+            : generation.toolStartedAt;
+          const endMs = startMs + Math.round(cancelledCall.durationMs);
+          actionEntry.timing = {
+            startedAt: new Date(startMs).toISOString(),
+            endedAt: new Date(endMs).toISOString(),
+            durationMs: Math.round(cancelledCall.durationMs),
+          };
+          activityEntries.push(actionEntry);
+        }
+      }
+      const openRound = pending.activity?.rounds[pending.activity.rounds.length - 1];
+      if (openRound && openRound.boundary === "open") {
+        const parsedStart = openRound.timing?.startedAt
+          ? Date.parse(openRound.timing.startedAt)
+          : Number.NaN;
+        const startMs = Number.isFinite(parsedStart) ? parsedStart : Date.now();
+        const endMs = Math.max(startMs, Date.now());
+        openRound.boundary = "cancelled";
+        openRound.timing = mockTiming(startMs, endMs - startMs);
+        openRound.timing.endedAt = new Date(endMs).toISOString();
+        activityRounds.push(openRound);
+      }
+      if (activityEntries.length > 0 || activityRounds.length > 0) {
+        this.emit({
+          kind: "activity",
+          conversationId: conversationID,
+          messageId: pending.id,
+          entries: structuredClone(activityEntries),
+          rounds: structuredClone(activityRounds),
         });
       }
       const stats = mockCancelledStats();
@@ -3451,6 +3597,163 @@ class MockBackend implements Backend {
               ]
             : [];
 
+    let segmentSeq = 0;
+    const ensureActivity = (): MessageActivity => {
+      if (!assistant.activity) {
+        assistant.activity = { version: 1, entries: [], rounds: [] };
+      }
+      return assistant.activity;
+    };
+
+    const emitActivity = (
+      entries: MessageActivityEntry[] = [],
+      rounds: MessageActivityRound[] = [],
+    ): void => {
+      if (entries.length === 0 && rounds.length === 0) {
+        return;
+      }
+      this.emit({
+        kind: "activity",
+        conversationId: currentConversationId,
+        messageId: messageID,
+        entries: structuredClone(entries),
+        rounds: structuredClone(rounds),
+      });
+    };
+
+    const nextSegmentId = (activity: MessageActivity): string => {
+      const used = new Set(activity.entries.map((entry) => entry.id));
+      for (let next = segmentSeq + 1; ; next += 1) {
+        const candidate = `seg_${next}`;
+        if (!used.has(candidate)) {
+          segmentSeq = next;
+          return candidate;
+        }
+      }
+    };
+
+    const openRound = (): { round: MessageActivityRound; created: boolean } => {
+      const activity = ensureActivity();
+      const last = activity.rounds[activity.rounds.length - 1];
+      if (last && last.boundary === "open") {
+        return { round: last, created: false };
+      }
+      const round: MessageActivityRound = {
+        number: last ? last.number + 1 : 1,
+        boundary: "open",
+        timing: mockTiming(Date.now()),
+      };
+      activity.rounds.push(round);
+      return { round, created: true };
+    };
+
+    const closeRound = (
+      boundary: string,
+      createIfMissing: boolean,
+    ): MessageActivityRound | null => {
+      const activity = ensureActivity();
+      let round = activity.rounds[activity.rounds.length - 1];
+      if (!round || round.boundary !== "open") {
+        if (!createIfMissing) {
+          return null;
+        }
+        round = openRound().round;
+      }
+      const parsedStart = round.timing?.startedAt
+        ? Date.parse(round.timing.startedAt)
+        : Number.NaN;
+      const startMs = Number.isFinite(parsedStart) ? parsedStart : Date.now();
+      const endMs = Math.max(startMs, Date.now());
+      round.boundary = boundary;
+      round.timing = mockTiming(startMs, endMs - startMs);
+      round.timing.endedAt = new Date(endMs).toISOString();
+      return round;
+    };
+
+    const recordTextSegment = (
+      kind: "reasoning" | "commentary",
+      delta: string,
+    ): { entry: MessageActivityEntry; createdRound: MessageActivityRound | null } => {
+      const activity = ensureActivity();
+      const { round, created } = openRound();
+      const source = kind === "reasoning" ? "reasoning" : "text";
+      const full = kind === "reasoning" ? assistant.reasoning : assistant.content;
+      const end = mockUtf8Length(full);
+      const start = Math.max(0, end - mockUtf8Length(delta));
+      const last = activity.entries[activity.entries.length - 1];
+      if (
+        last !== undefined &&
+        last.kind === kind &&
+        last.round === round.number &&
+        last.placement === "round" &&
+        last.range !== undefined &&
+        last.range.source === source &&
+        last.range.end === start &&
+        last.metadata === undefined
+      ) {
+        last.range.end = end;
+        const parsedStart = last.timing?.startedAt
+          ? Date.parse(last.timing.startedAt)
+          : Number.NaN;
+        const startMs = Number.isFinite(parsedStart) ? parsedStart : Date.now();
+        const nowMs = Math.max(startMs, Date.now());
+        last.timing = mockTiming(startMs, nowMs - startMs);
+        last.timing.endedAt = new Date(nowMs).toISOString();
+        return { entry: last, createdRound: created ? round : null };
+      }
+      const startMs = Date.now();
+      const entry: MessageActivityEntry = {
+        id: nextSegmentId(activity),
+        kind,
+        round: round.number,
+        placement: "round",
+        range: { source, start, end },
+        timing: mockTiming(startMs, 0),
+      };
+      activity.entries.push(entry);
+      return { entry, createdRound: created ? round : null };
+    };
+
+    const syncActionEntry = (call: MessageToolCall): MessageActivityEntry | null => {
+      const activity = ensureActivity();
+      const existing = activity.entries.find((entry) => entry.id === call.id);
+      const parsedExisting = existing?.timing?.startedAt
+        ? Date.parse(existing.timing.startedAt)
+        : Number.NaN;
+      const fallbackStart =
+        generation.toolStartedAt > 0 ? generation.toolStartedAt : Date.now();
+      const startMs = Number.isFinite(parsedExisting) ? parsedExisting : fallbackStart;
+      if (existing) {
+        if (call.status === "running") {
+          existing.timing = mockTiming(startMs);
+        } else {
+          const durationMs = Math.max(0, call.durationMs);
+          existing.timing = mockTiming(startMs, durationMs);
+          existing.timing.endedAt = new Date(startMs + Math.round(durationMs)).toISOString();
+        }
+        return existing;
+      }
+      const round = activity.rounds[activity.rounds.length - 1];
+      if (!round) {
+        return null;
+      }
+      const metadata = MOCK_TOOL_METADATA[call.name];
+      const timing =
+        call.status === "running"
+          ? mockTiming(startMs)
+          : mockTiming(startMs, call.durationMs);
+      const entry: MessageActivityEntry = {
+        id: call.id,
+        kind: "action",
+        round: round.number,
+        placement: "tool_boundary",
+        timing,
+        ...(metadata !== undefined ? { metadata: { ...metadata } } : {}),
+      };
+      activity.entries.push(entry);
+      return entry;
+    };
+
     const appendReasoning = (delta: string): void => {
       assistant.reasoning += delta;
       assistant.status = "streaming";
@@ -3462,6 +3765,23 @@ class MockBackend implements Backend {
         messageId: messageID,
         delta,
       });
+      const { entry, createdRound } = recordTextSegment("reasoning", delta);
+      emitActivity([entry], createdRound !== null ? [createdRound] : []);
+    };
+
+    const appendTextDelta = (delta: string): void => {
+      assistant.status = "streaming";
+      assistant.content += delta;
+      assistant.updatedAt = now();
+      currentConversation.updatedAt = assistant.updatedAt;
+      this.emit({
+        kind: "delta",
+        conversationId: currentConversationId,
+        messageId: messageID,
+        delta,
+      });
+      const { entry, createdRound } = recordTextSegment("commentary", delta);
+      emitActivity([entry], createdRound !== null ? [createdRound] : []);
     };
 
     const setToolCall = (call: MessageToolCall): void => {
@@ -3474,20 +3794,29 @@ class MockBackend implements Backend {
       assistant.status = "streaming";
       assistant.updatedAt = now();
       currentConversation.updatedAt = assistant.updatedAt;
+      syncActionEntry(call);
     };
 
-    const emitToolCall = (call: MessageToolCall): void => {
+    const emitToolCall = (
+      call: MessageToolCall,
+      roundUpdates: MessageActivityRound[] = [],
+    ): void => {
       this.emit({
         kind: "tool",
         conversationId: currentConversationId,
         messageId: messageID,
         call: structuredClone(call),
       });
+      const entry = assistant.activity?.entries.find((item) => item.id === call.id);
+      emitActivity(entry !== undefined ? [entry] : [], roundUpdates);
     };
 
-    const upsertToolCall = (call: MessageToolCall): void => {
+    const upsertToolCall = (
+      call: MessageToolCall,
+      roundUpdates: MessageActivityRound[] = [],
+    ): void => {
       setToolCall(call);
-      emitToolCall(call);
+      emitToolCall(call, roundUpdates);
     };
 
     const performExchangeMove = (
@@ -3579,6 +3908,7 @@ class MockBackend implements Backend {
     let runningTool: MessageToolCall | null = null;
     if (usesTool) {
       push(0, () => {
+        const closedRound = closeRound("tool_calls", true);
         const call: MessageToolCall = {
           id: toolCallId,
           name: "create_conversation",
@@ -3589,7 +3919,7 @@ class MockBackend implements Backend {
         runningTool = call;
         generation.runningToolCall = call;
         generation.toolStartedAt = Date.now();
-        upsertToolCall(call);
+        upsertToolCall(call, closedRound !== null ? [closedRound] : []);
       });
     }
 
@@ -3634,16 +3964,7 @@ class MockBackend implements Backend {
       if (mockStorageFlag("lily.chat.mockFailPartial") === "1") {
         const partial = "Partial answer before the error.";
         push(120, () => {
-          assistant.status = "streaming";
-          assistant.content += partial;
-          assistant.updatedAt = now();
-          currentConversation.updatedAt = assistant.updatedAt;
-          this.emit({
-            kind: "delta",
-            conversationId: currentConversationId,
-            messageId: messageID,
-            delta: partial,
-          });
+          appendTextDelta(partial);
         });
       }
       push(400, () => {
@@ -3658,6 +3979,10 @@ class MockBackend implements Backend {
           };
           generation.runningToolCall = null;
           upsertToolCall(failedCall);
+        }
+        const closedRound = closeRound("failed", true);
+        if (closedRound !== null) {
+          emitActivity([], [closedRound]);
         }
         this.generations.delete(currentConversationId);
         const stats = statsForReply();
@@ -3686,22 +4011,28 @@ class MockBackend implements Backend {
       const chunks = reply.match(/[\s\S]{1,7}/g) ?? [];
       chunks.forEach((chunk, chunkIndex) => {
         push(chunkIndex === 0 ? (slow ? 250 : 65) : slow ? 220 : 65, () => {
-          assistant.status = "streaming";
-          assistant.content += chunk;
-          assistant.updatedAt = now();
-          currentConversation.updatedAt = assistant.updatedAt;
-          this.emit({
-            kind: "delta",
-            conversationId: currentConversationId,
-            messageId: messageID,
-            delta: chunk,
-          });
+          appendTextDelta(chunk);
         });
       });
       if (slow) {
         push(60, completeToolCall);
       }
       push(120, () => {
+        const closedRound = closeRound("completed", true);
+        const promoted: MessageActivityEntry[] = [];
+        if (closedRound !== null && assistant.activity) {
+          for (const entry of assistant.activity.entries) {
+            if (
+              entry.kind === "commentary" &&
+              entry.round === closedRound.number &&
+              entry.placement === "round"
+            ) {
+              entry.kind = "final";
+              promoted.push(entry);
+            }
+          }
+        }
+        emitActivity(promoted, closedRound !== null ? [closedRound] : []);
         this.generations.delete(currentConversationId);
         const stats = statsForReply();
         this.recordReplyUsage(currentConversationId, stats, "ok", messageID);
