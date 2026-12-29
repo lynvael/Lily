@@ -66,7 +66,12 @@ Each flow summarizes coordination; the linked contract owns the details.
    `ErrContextBudgetExhausted` is returned before any model call when nothing fits
    ([ADR-0014 LLM context budget](../decisions/0014-llm-context-budget.md)).
 3. Deltas stream as `ReplyDelta`; reasoning fragments stream as `reply.reasoning` (accepted
-   fragment only) and are stored on the assistant message. One dialogue has one active generation;
+   fragment only) and are stored on the assistant message. The reply keeps a versioned ordered
+   activity index (rounds, commentary/action entries, observed timing, trusted tool metadata;
+   `reply.activity`) that drives the compact activity UI and speech-eligibility signals; it is
+   presentation metadata and never replayed or budgeted
+   ([ADR-0027 reply activity](../decisions/0027-reply-activity-and-provider-independent-tts.md)).
+   One dialogue has one active generation;
    one synchronized terminal claim decides completion, failure or cancellation
    ([conversation-contracts.md](conversation-contracts.md#stream-emission-and-terminal-claim)).
 4. App tools (function calling): definitions, registry, validation and execution live in
@@ -97,12 +102,16 @@ Each flow summarizes coordination; the linked contract owns the details.
    suppression toggle and 0–40 dB ceiling are the only user DSP controls), resamples to 16 kHz
    mono frames, then Silero VAD (ONNX, one detector per session) segments speech → STT → the
    dialogue port → Lily shared `SendMessages` entry (per-turn prompt composer) → streaming LLM
-   reply (tools and history budget) → phrase splitting
+   reply (tools and history budget) → speech eligibility (first technical round streams and
+   flushes at a tool boundary with playback open; later rounds speak only the confirmed final text
+   after successful completion; [ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md))
+   → phrase splitting
    (`ttsPhraseLimitRunes`, default 120, sentence boundaries only; remainder flushed at reply end;
    [ADR-0018 TTS phrase limit](../decisions/0018-tts-phrase-limit.md)) → TTS (`omnivoice` streams
    PCM by default, one-shot WAV optional) → playback on `audioOutputDevice` (converted to the
    negotiated format; an explicit device failure retries once with the system default). The UI
-   stays on chat and consumes the usual `reply.*` events; a `conversation.created` exchange move
+   stays on chat and consumes the usual `reply.*` events and live voice reply activity; a
+   `conversation.created` exchange move
    follows the destination (turn ownership and, unless the user navigated elsewhere, the voice
    target). Details — [audio-pipeline.md](audio-pipeline.md),
    [echo-cancellation.md](echo-cancellation.md),
@@ -117,7 +126,8 @@ Each flow summarizes coordination; the linked contract owns the details.
    only stops capture, transcription and sending speech; it never cancels the current reply, TTS or
    playback. Presentation events use a bounded queue (256 in memory + up to 768 in the SQLite
    spool, cleared at startup; priority for `voice.state`, committed move notifications and terminal
-   reply events). Details —
+   reply events); live reasoning, tool snapshots and activity bypass the spool through an
+   out-of-band sink. Details —
    [barge-in.md](barge-in.md); decisions —
    [ADR-0007 barge-in arbiter](../decisions/0007-barge-in-arbiter.md),
    [ADR-0008 voice playback and event spool](../decisions/0008-voice-playback-and-event-spool.md),
@@ -209,6 +219,10 @@ shutdown order, and logging sinks are owned by [runtime.md](runtime.md); code pl
 - Flows above are contract-tested at the port boundaries ([testing.md](../standards/testing.md));
   the real-provider suite is manual only
   ([ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md)).
+- Reply activity and speech eligibility (item 65) are covered by automated tests and mock/fake
+  voice checks; real providers, audio hardware, the native desktop shell and a live database are
+  unverified ([conversation-contracts.md](conversation-contracts.md#verification-and-pending-gates),
+  [audio-pipeline.md](audio-pipeline.md#verification-and-pending-gates)).
 - Integration contract only: no runtime implementation, no pending gate.
 
 ## References

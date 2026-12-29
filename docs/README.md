@@ -22,7 +22,7 @@ Status: Current for all 17 documents.
 | [contexts](architecture/contexts.md) | Contexts, ubiquitous language, dependency rules, ownership |
 | [domain-model](architecture/domain-model.md) | Aggregates, invariants, transaction boundaries |
 | [ports](architecture/ports.md) | Port map, cancellation and error semantics, adapter obligations |
-| [conversation-contracts](architecture/conversation-contracts.md) | LLM port, dialogue bridge, reply streams, reasoning/tool artifacts |
+| [conversation-contracts](architecture/conversation-contracts.md) | LLM port, dialogue bridge, reply streams, reasoning/tool artifacts, reply activity index |
 | [voice-contracts](architecture/voice-contracts.md) | Voice interfaces, buffer ownership, service API, event spool |
 | [settings-contracts](architecture/settings-contracts.md) | Settings/profile validation, update semantics, secrets, keyring |
 | [statistics](architecture/statistics.md) | Ledger, attribution, pricing, per-message report, reporting DTOs |
@@ -57,7 +57,7 @@ Status: Current for all six documents.
 | Document | Owns |
 |---|---|
 | [ui-ux](design/ui-ux.md) | Shared UX: shell, theme, typography, motion, accessibility |
-| [chat](design/chat.md) | Chat, Markdown, reasoning/tool cards, composer, reply stats |
+| [chat](design/chat.md) | Chat, Markdown, reply activity, composer, reply stats |
 | [settings](design/settings.md) | Tabs, auto-save feedback, parameter forms, write-only secrets |
 | [voice](design/voice.md) | Mic, playback, interruption feedback, suppression controls |
 | [statistics](design/statistics.md) | Panel, layout modes, resize, charts, Messages block |
@@ -65,7 +65,7 @@ Status: Current for all six documents.
 
 ## Product decisions
 
-[product-decisions.md](product-decisions.md) — Status: Current. Owner register: 64 numbered
+[product-decisions.md](product-decisions.md) — Status: Current. Owner register: 65 numbered
 decisions, dropped scope, process decisions, unresolved gates.
 
 ## Roadmap
@@ -114,11 +114,12 @@ Status: Planned for all nine; none is implemented.
 | [0019](decisions/0019-echo-dominance-gate.md) | Echo-dominance gate before VAD | Accepted (Shadow-only; P3/P6 pending; hybrid evidence unsupported) |
 | [0020](decisions/0020-per-message-statistics.md) | Per-message statistics in the statistics panel | Accepted |
 | [0021](decisions/0021-real-provider-integration-tests.md) | Real-provider integration test suite | Accepted |
-| [0022](decisions/0022-lively-chat-rendering.md) | Lively chat rendering | Accepted |
+| [0022](decisions/0022-lively-chat-rendering.md) | Lively chat rendering | Accepted (amended by ADR-0027) |
 | [0023](decisions/0023-move-exchange-on-create-conversation.md) | Move the active exchange on create_conversation | Accepted (implemented) |
 | [0024](decisions/0024-one-lily-entity.md) | One Lily entity per application | Accepted (implemented) |
 | [0025](decisions/0025-standalone-tools.md) | Standalone tools package and executor port | Accepted (implemented) |
 | [0026](decisions/0026-voice-capabilities-playback-suppression-and-metering.md) | Independent voice capabilities, playback suppression and conversational metering | Accepted (implemented) |
+| [0027](decisions/0027-reply-activity-and-provider-independent-tts.md) | Reply activity index, compact action UI, provider-independent TTS | Accepted (implemented; deferred direction and open questions unchanged) |
 
 ADR-0019 is Shadow-only developer instrumentation: off by default, no muting, `EchoGateEnforce`
 rejected. P3/P6 owner-hardware verification pending — not hardware acceptance; progressive

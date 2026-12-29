@@ -2,10 +2,10 @@
 
 Status: Current
 Scope: chat screen — layout, thread, per-message copy, assistant Markdown, hidden sound tags,
-reasoning blocks and tool-call cards, composer card and control row (inline voice control, global
-LLM profile selector, profile-switch gating), conversation list (delete confirmation, rename,
-background generation marker), send-failure retention, per-reply statistics, context-occupancy
-ring, mock triggers. Shared UX: [ui-ux.md](ui-ux.md); voice: [voice.md](voice.md);
+reply activity summary and entry details, composer card and control row (inline voice control,
+global LLM profile selector, profile-switch gating), conversation list (delete confirmation,
+rename, background generation marker), send-failure retention, per-reply statistics,
+context-occupancy ring, mock triggers. Shared UX: [ui-ux.md](ui-ux.md); voice: [voice.md](voice.md);
 panel: [statistics.md](statistics.md).
 
 ## Layout and header
@@ -36,11 +36,14 @@ panel: [statistics.md](statistics.md).
 - `MessageList`: auto-scrolls to bottom on message change only within 120 px of the bottom; wrapper
   `role="log"` `aria-label="Conversation messages"`; `system` messages filtered out.
 - Bubble: caption "You"/"Lily"; user right-aligned plain text in `primary`; assistant left-aligned in
-  `muted` Markdown, preceded by reasoning block and tool-call cards; no timestamps or avatars.
+  `muted` Markdown, preceded by the activity summary line when the reply has reasoning,
+  commentary or actions; no timestamps or avatars.
   Answer presentation stays chat bubbles (item 52; free-form document styling rejected for now).
 - Per-message **Copy** (`CopyMessageButton`, item 43) sits below a bubble whenever its display text
-  is non-empty: a user message copies its plain text; an assistant message copies its visible text
-  after sound-tag hiding, as displayed. Opacity-hidden until hover, `focus-within` or
+  is non-empty: a user message copies its plain text; an assistant message copies its visible
+  display text after sound-tag hiding, as displayed — the confirmed final text for an indexed
+  reply, legacy raw content when no index exists. Reasoning, commentary and actions have their own
+  entry-level Copy buttons. Opacity-hidden until hover, `focus-within` or
   `focus-visible`, always visible on touch (`hover: none`) and while showing feedback; in the tab
   order. `Copy` → `Copied` or destructive `Copy failed` for ~1.6 s (shared `useCopyFeedback`,
   superseded completions ignored); `aria-label` "Copy message"/"Copy failed, try again", `title`
@@ -101,27 +104,75 @@ panel: [statistics.md](statistics.md).
   to raw text. Stored content, `history`, `reply.*` payloads and TTS input stay verbatim; hiding ignores
   the active TTS profile; arbitrary brackets (`[note]`, `[1]`, links) stay; render-only.
 
-## Reasoning and tool calls
+## Reply activity
 
-- Order: reasoning → tool cards → Markdown text → captions (failed/cancelled) → per-reply stats. Both use
-  the shared `Collapsible` (height/opacity, off under reduced motion) and stay in the tab order; statuses
-  are icons + sr-only words, never colour-only.
-- Both cards start collapsed and open only on manual click, whether streaming or settled (items 44,
-  57): there is no auto-open while streaming, no auto-collapse when settled and no status-driven
-  open state; a manual toggle stays as chosen until the message list remounts.
-- **Reasoning block**: "Thinking…" with a live dot while streaming, "Thought process" settled; hidden
-  when empty; `aria-live="off"`; body `role="region" aria-label="Reasoning"`, `max-h-64` scrollable,
-  muted pre-wrapped raw text.
-- **Tool-call card**: one per recorded call; trigger shows tool icon (`MessageSquarePlus` for
-  `create_conversation`, `Wrench` otherwise), monospace tool name, duration (finished, or a running
-  call's measured duration), status icon + sr-only Running/Completed/Failed/Cancelled. Body
-  `role="region"` "<tool> call details": **Arguments** JSON, "Running…" while running, else
-  **Result** JSON only when non-empty, plus a neutral muted "Tool payload truncated" note whenever
-  truncated — independent of result and running state. Persisted records render statically; manual
-  toggles reset on message-list key change.
-- Updates via `reply.reasoning`/`reply.tool`; replay/truncation in
-  [conversation-contracts.md](../architecture/conversation-contracts.md). Voice turns show reasoning/tool
-  cards only after completion (terminal reconcile). Skills out of scope.
+The single summary line and entry list supersede the separate reasoning block and tool-call cards
+(items 44 and 57; [ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)).
+The index is presentation metadata; replay and token accounting are unchanged
+([conversation-contracts.md](../architecture/conversation-contracts.md#assistant-artifacts-and-reasoning-replay)).
+
+- **Summary line above the bubble**: one compact-typography accordion line appears only when the
+  reply has reasoning, commentary or action entries; a final-only plain text reply has no summary
+  line. When present it is always visible, always above the bubble, and starts collapsed for every
+  new reply. There is no hide toggle; expanding it reveals the ordered entries (one inline level).
+  It shows the current operation while pending/streaming (`Running <tool>`, `Thinking…`,
+  `Writing…`, or the fallback `Working…`) plus cumulative semantic counts and errors separated by
+  `·`: reasoning `Thought for <duration>` only when a duration was measured else `Thought`,
+  `Created N conversation(s)` for completed non-error conversation-metadata actions, `N call(s)`
+  for other actions, `N activity/activities` for generic entries, and `N error(s)` in destructive
+  text kept visible without expanding. A running reasoning entry suppresses the settled `Thought`
+  item until it finishes; counts collapse to `Activity` only when no other item exists. The
+  trigger has `aria-expanded`/`aria-controls`, an `aria-label`/`title` with the joined summary,
+  and a chevron; the container is `aria-live="off"`.
+- **Final text only in the bubble and message Copy**: while a technical round is open, its
+  streamed text appears provisionally in the bubble until classification. When the round closes at
+  a tool boundary, its text becomes a `commentary` entry in the activity (out of the bubble) and
+  the bubble stays empty until the confirmed final text after successful completion; commentary
+  and actions never become the message-level Copy target. A final-only plain reply has no summary
+  line; the bubble and per-message Copy show the final text. Failed/cancelled replies keep their
+  commentary in activity and have no final bubble text. The message-level Copy still copies the
+  displayed text (legacy raw content when no index).
+- **Ordered entries**: expanded rows follow reply order with reasoning (`Thought`),
+  commentary (`Commentary`, with a muted collapsed-whitespace preview), action rows (`Call` +
+  monospace tool name) and generic rows (`<metadata label>` or `Activity`). Row status text is
+  shown only for non-completed states (`Running`/`Failed`/`Cancelled`), never color-only;
+  completed rows omit the word. Action rows use the tool name (metadata label only when a tool
+  name is missing); optional trusted metadata (`kind`, `label`, `icon`, `group`) supplies
+  counters and grouping only (the icon is carried in the DTO but not rendered), with
+  missing/unknown values falling back to the tool name, generic call count and metadata label.
+- **Grouping with individual access**: adjacent action entries with the same tool name, metadata
+  group/kind, status, error flag and truncation shape group into one `Call <name> ×N` row; a
+  grouped row shows a total duration only when every member has a measured duration. Expanding
+  the group shows numbered member rows (`#1` …) with accessible names `<name> call <N>`; each
+  member remains individually expandable, detail-capable and copyable. Grouping is presentation
+  only and never merges index entries or IDs.
+- **Independent inline details**: each single entry and each grouped member expands independently
+  into a details region (`<label> details` / `<name> call <N> details`) with status, measured
+  duration (absent when unknown, never zero), error text when present, text (`Thought`/`Text`
+  with Copy thought/commentary/activity), pretty-printed `Arguments` (Copy arguments) and
+  `Result` (Copy result), and the muted `Tool payload truncated` note when the sticky truncation
+  flag is set. Missing results and unknown durations render as absent; `No details available.`
+  appears when nothing else is present. Each Copy button shows `Copy`, transient `Copied` or
+  destructive `Copy failed` with accessible labels (`Copy <target>`, `Copy failed, try again`,
+  `Copy failed`) and an sr-only polite status; copy failures stay inline.
+- **Expansion persistence**: summary, group and entry-detail expansion are stored locally in
+  `localStorage` key `lily.chat.activityExpansion` as `Record<messageId, {summary?: true, groups?:
+  string[], details?: string[]}>` — only IDs and state, no payloads or text. Stale IDs are
+  ignored on render; unreadable/invalid JSON falls back to collapsed; reads/writes are sanitized,
+  failed storage access leaves in-memory expansion, and a toggle merges only the current
+  message's entry so other messages are preserved. Because keys are the stable message ID and
+  entry/group ID, expansion survives app restart, conversation switch and exchange move, and new
+  replies start collapsed.
+- **Legacy and unknown fallback**: messages without an activity index render reasoning then tool
+  calls in stable legacy order with no rounds, boundaries or inferred timing; their content stays
+  the bubble and Copy text. Unknown entry kinds or unknown future index versions fall back to a
+  generic entry or preserved content instead of inventing kinds, order or durations. Invalid
+  ranges are not rendered as text; content fallback is used where available.
+- Updates arrive via `reply.reasoning`/`reply.tool` and `reply.activity` (only changed entries and
+  rounds, upserted by stable ID/number); snapshots carry the same IDs and order. Voice turns
+  deliver the same events live (no terminal-only delay) and reconcile from the stored message.
+  Legacy/unknown shapes are tolerated in normalization ([frontend.md](../standards/frontend.md#contract-with-go)).
+  Skills and metadata producers beyond built-in tools are out of scope.
 
 ## Composer
 
@@ -326,15 +377,18 @@ panel: [statistics.md](statistics.md).
 - Thread `role="log"`; streaming and voice status `role="status"`; banner and voice/selector
   errors `role="alert"` (the inline profile-switch validation conflict is a dismiss-only
   `role="alert"`); failed reply notices use `role="none"` inside the thread log so they
-  are read with the thread and not announced twice; reasoning `aria-live="off"`; tool status
-  `aria-hidden` icon + sr-only word; the voice level meters are `aria-hidden` and
+  are read with the thread and not announced twice; the activity container is `aria-live="off"`,
+  its summary/rows are `aria-expanded`/`aria-controls` buttons, row status text is visible words
+  (never color-only), details are labelled `role="region"` regions, and copy feedback uses
+  sr-only `role="status"`; the voice level meters are `aria-hidden` and
   non-interactive; truncated note is text. Profile-switch gating exposes the hint through
   `aria-describedby` on the textarea and Send plus Send `title`. The global profile selector and
   the Chat mic control are labelled buttons/`combobox` in the tab order; the Chat mic pill does not
   use `aria-pressed` (it is an action button; Settings keeps the toggle).
-- Overflowing code `<pre>` gets `tabIndex=0` + label; Copy buttons (code and messages) `aria-label`/
-  `title` + sr-only `role="status"` feedback; meta trigger `aria-expanded`/`aria-controls`; detail
-  uses `<h3>`; ring button `aria-label` + `title` with `aria-hidden` SVG, `aria-expanded` and
+- Overflowing code `<pre>` gets `tabIndex=0` + label; Copy buttons (code, message and activity
+  entry) `aria-label`/`title` + sr-only `role="status"` feedback; meta trigger
+  `aria-expanded`/`aria-controls`; detail uses `<h3>`; ring button `aria-label` + `title` with
+  `aria-hidden` SVG, `aria-expanded` and
   `aria-controls="stats-panel"`; message Copy revealed on hover/focus and always on touch; rename
   form input labelled with `aria-invalid`/`aria-describedby` error; delete confirmation is a Radix
   `alertdialog` with focused `Cancel`, Esc dismiss and focus restored to the delete button; light
@@ -370,7 +424,14 @@ panel: [statistics.md](statistics.md).
   with a switch; `lily.settings.mockSaveError=1` / `lily.settings.mockRefreshError=1` exercise its
   failure and refresh paths. Mock voice flags and automatic levels are unchanged, and the Chat
   `VoiceDashedLevelMeter` reacts to the mock's automatic capture levels.
-- Seeded history holds persisted reasoning/tool artifacts (completed, failed, truncated, running); the
+- Seed data and live triggers emit the activity index and `reply.activity` updates: reasoning and
+  text deltas build/coalesce entries and rounds, first tool boundary closes the round, actions
+  carry durations/status and `create_conversation` metadata, completion promotes the last round to
+  final, `/fail` closes the round as failed and `/slow` cancellation closes the running action and
+  open round as cancelled. The seeded artifacts message has a two-round activity index with
+  reasoning, grouped conversation actions, a failed call, a truncated call and final text.
+- Seeded history holds persisted reasoning/tool artifacts (completed, failed, truncated, plus a
+  running call only while a mock stream is active) and the activity index; the
   mock also fakes audio devices, automatic capture levels and monitor, voice capability
   enforcement, stop playback (`lily.voice.mockStopPlaybackError=1` failure), per-reply stats, usage
   records, `preserveThinking`. Missing `usageservice` bindings make `getDialogueUsage` throw the
@@ -379,19 +440,28 @@ panel: [statistics.md](statistics.md).
 ## Verification and pending gates
 
 - Rules come from `frontend/src/features/chat/**` (`llmProfileSelector.ts`,
-  `useLlmProfileSelector.tsx`, `Composer.tsx`, `ChatScreen.tsx`), `stores/chatStore.ts`,
-  `stores/chatMove.ts`, `stores/profileSwitch.ts` and `stores/settingsStore.ts`; shared limits in
+  `useLlmProfileSelector.tsx`, `Composer.tsx`, `ChatScreen.tsx`, `activityView.ts`,
+  `activityModel.ts`, `activityExpansion.ts`, `ReplyActivity.tsx`),
+  `stores/chatStore.ts`, `stores/messageActivity.ts`, `stores/chatMove.ts`,
+  `stores/profileSwitch.ts` and `stores/settingsStore.ts`; shared limits in
   [ui-ux.md](ui-ux.md). `node:test` covers `features/chat/statsResource.ts`,
-  `features/chat/llmProfileSelector.ts`, `stores/profileSwitch.ts`, `stores/replyEvent.ts`,
+  `features/chat/llmProfileSelector.ts`, `features/chat/activityEvents.test.ts` (store
+  integration of activity events/merge), `features/chat/activityView.test.ts`,
+  `features/chat/activityExpansion.test.ts`, `features/chat/messageActivity.test.ts`,
+  `features/chat/replyActivity.test.ts`, `stores/profileSwitch.ts`, `stores/replyEvent.ts`,
   `stores/chatMove.ts`, `stores/chatVoiceCoordinator.ts`,
   `stores/chatDrafts.ts`, `stores/backgroundGeneration.ts`, `stores/conversationRename.ts`,
   `stores/replyFailures.ts`, `stores/bannerError.ts`, `lib/uiFailure.ts` and
   `lib/conversationTitle.ts`; formatting/rendering helpers and component focus behaviour (copy
-  feedback, delete confirmation, rename editor, marker, failed notice, selector/composer DOM) are
+  feedback, delete confirmation, rename editor, marker, failed notice, selector/composer DOM,
+  activity component focus/ARIA wiring) are
   untested (Vitest planned).
-- Live reasoning/tool streaming and stats parity are mock-only until the manual real-provider suite is
-  run ([testing-integration.md](../standards/testing-integration.md),
-  [testing.md](../standards/testing.md)).
+- Live reasoning/tool/activity streaming and stats parity are mock-only until the manual
+  real-provider suite is run ([testing-integration.md](../standards/testing-integration.md),
+  [testing.md](../standards/testing.md)); real providers (distinct-channel, channel-less and
+  multi-round tool callers), audio hardware, the native desktop shell and a live database remain
+  unverified. The mock browser checks covered the rendered surface manually; there is no automated
+  browser e2e suite.
 
 ## References
 
@@ -402,5 +472,6 @@ panel: [statistics.md](statistics.md).
 - [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
   [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
   [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),
+  [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
   [ADR-0006 app tools](../decisions/0006-app-tools.md),
   [ADR-0014 LLM context budget](../decisions/0014-llm-context-budget.md)

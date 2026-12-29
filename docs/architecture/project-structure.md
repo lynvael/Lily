@@ -25,7 +25,8 @@ and there is no `server` build tag.
 | Native and scaffold | `third_party/`, `assets/`, `build/`, `scripts/` | Vendored C source + bindings or provisioned binaries; embedded VAD model; Wails scaffold; `scripts/build.sh`, `scripts/fetch-onnxruntime.ps1` |
 | Examples and manifests | root files | `config.example.json`, `integration.example.json`, `.env.example`; `go.mod`/`go.sum`, `Taskfile.yml`, lint/CI configs; `frontend/dist/.gitkeep` placeholder keeps `embed` working on a clean clone |
 
-- `internal/tools` layout: `tools.go` — `Definition`, `Call`, `Result[Event]`, `Tool[Event]`,
+- `internal/tools` layout: `tools.go` — `Definition` (optional trusted `SemanticMetadata`),
+  `Call`, `Result[Event]`, `Tool[Event]`,
   `Registry[Event]`, `NewRegistry`, `NewDefaultRegistry` (custom overlay shadows built-in);
   `execute.go` — lookup/JSON-object validation/execution and error tool results;
   `create_conversation.go` — the stateless built-in definition, title argument parsing and
@@ -50,10 +51,12 @@ and there is no `server` build tag.
   `monitor.go` — microphone level publisher/monitor (capture-owned automatic publisher vs
   own-stream monitor, ticker/smoothing, `MicLevelSink`, `ErrMonitorSuperseded`, `hasLevelSource`);
   `turn.go`, `bargein.go`, `aec.go` — turn/playback (device fallback, message-scoped
-  `StopPlayback`, `speechSuppressed` silent turns, `playbackMessageID`), synchronized turn owner
+  `StopPlayback`, `speechSuppressed` silent turns, `playbackMessageID`, speech eligibility and
+  live activity delivery), synchronized turn owner
   retargeted on a committed exchange move, interruption execution (Lily resolves outcomes) and
   echo-stage orchestration;
-  `events.go`, `event_codec.go` — sink events and spool encoding; `segmenter.go`, `sentence.go` —
+  `events.go`, `event_codec.go` — sink events, out-of-band `LiveReplySink` events and spool
+  encoding; `segmenter.go`, `sentence.go` —
   speech and segment rules. Domain `VoiceSession` remains the state source of truth; `Service`
   delegates queue/spool and capture behavior unchanged.
 - `third_party/speexdsp` is a committed Go package containing upstream SpeexDSP 1.2.1 C sources

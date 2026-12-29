@@ -65,7 +65,9 @@ session reply-diagnostic helpers.
   inside a feature.
 - A store is a slice of feature state (selectors, no business rules). Settings are persisted only
   through Go (`SettingsService`), not localStorage. Browser storage keys are limited to
-  `lily.theme`, `lily.journal.bounds` and `lily.micIntentSequence`.
+  `lily.theme`, `lily.journal.bounds`, `lily.micIntentSequence` and
+  `lily.chat.activityExpansion` (reply activity summary/group/entry expansion: IDs and state only,
+  never text or payloads).
 - Bindings are generated JS modules with JSDoc, not TypeScript, and are not committed, so TS DTO
   types are mirrored in `src/lib/backend.ts` (checked against `internal/ui/dto.go`). Service
   modules attach dynamically via `import.meta.glob` in `src/lib/wailsBackend.ts` with masks for
@@ -130,10 +132,14 @@ session reply-diagnostic helpers.
     disabled), `stopPlayback(messageId)` with `lily.voice.mockStopPlaybackError=1`, and ordered
     `setMicIntent` (positive safe-integer sequence, `false` at or below the high-water
     mark or when superseded, empty conversation ID = Off, unknown conversation rejected);
-  - seeded history with persisted reasoning/tool-call artifacts (completed, failed, truncated,
-    running), deterministic reply stats, per-conversation usage records, per-message statistics
-    (seeded groups, live voice attribution, decision detail + raw response JSON, an unattributed
-    record);
+  - seeded history with persisted reasoning/tool-call artifacts (completed, failed, truncated;
+    running only while a mock stream is active) and an activity index (two rounds, grouped
+    conversation actions, failed/truncated calls, final), deterministic reply stats,
+    per-conversation usage records, per-message statistics (seeded groups, live voice attribution,
+    decision detail + raw response JSON, an unattributed record); live mock replies emit
+    `reply.activity` updates for reasoning/text deltas, round boundaries, tool actions (with
+    `create_conversation` metadata) and completion final promotion, and cancellation/failure
+    closes the open action/round;
   - `/tool` and `/new` perform the same exchange move as `create_conversation` (reparented
     messages, usage re-attribution, `conversation.created` move metadata + snapshot, retargeted
     scheduled callbacks, cancellation and voice target); `/slow` stays navigation-free
@@ -161,7 +167,7 @@ fields are camelCase from the JSON tags of `internal/ui/dto.go`.
 
 | Service | Frontend scope |
 |---|---|
-| `ChatService` | Send, streamed reply, `CancelGeneration`/`CancelReply`, history, `RenameConversation`; events `reply.*`, `conversation.created`; `Message.stats`/`reasoning`/`toolCalls`; `Conversation.context` |
+| `ChatService` | Send, streamed reply, `CancelGeneration`/`CancelReply`, history, `RenameConversation`; events `reply.*` (incl. `reply.activity`), `conversation.created`; `Message.stats`/`reasoning`/`toolCalls`/`activity`; `Conversation.context` |
 | `UsageService` | `GetDialogueUsage`, `GetDialogueMessages` ([statistics.md](../architecture/statistics.md)) |
 | `SettingsService` | Settings DTO (incl. `microphoneEnabled`/`lilyVoiceEnabled`) and immediate update methods `UpdateMicrophoneEnabled`/`UpdateLilyVoiceEnabled` (no server-side debounce; capability writes also reconcile voice in bootstrap); the Chat composer LLM profile selector uses the existing `UpdateDefaultModel` method (no new binding) |
 | `ProfilesService` | Profile CRUD, descriptors with capabilities, derived read-only `secretRef`, write-only secret status/set/clear, snapshot `keyringAvailable` |
@@ -171,12 +177,15 @@ fields are camelCase from the JSON tags of `internal/ui/dto.go`.
 
 - `SendMessage(conversationID, text)` immediately returns the assistant `messageId`; chunks and
   terminal state come as events. Streamed reply events: `reply.delta`, `reply.reasoning`,
-  `reply.tool`, `reply.done`, `reply.failed`, `reply.cancelled` for text and voice turns;
-  payloads and DTOs: [conversation-contracts.md](../architecture/conversation-contracts.md) and
-  [voice-contracts.md](../architecture/voice-contracts.md). The frontend mirrors `ReplyEventDTO`
-  variants `reasoning` and `tool` in `src/lib/backend.ts`; `wailsBackend.onReplyEvent` subscribes
-  `reply.reasoning` and `reply.tool`, routes them to the same handler and normalizes
-  `MessageToolCall`. Reducer: [frontend-state.md](frontend-state.md#reply-event-reducer).
+  `reply.tool`, `reply.activity`, `reply.done`, `reply.failed`, `reply.cancelled` for text and
+  voice turns; payloads and DTOs: [conversation-contracts.md](../architecture/conversation-contracts.md)
+  and [voice-contracts.md](../architecture/voice-contracts.md). The frontend mirrors
+  `ReplyEventDTO` variants `reasoning`, `tool` and `activity` in `src/lib/backend.ts`;
+  `wailsBackend.onReplyEvent` subscribes `reply.reasoning`, `reply.tool` and `reply.activity`,
+  routes them to the same handler, normalizes `MessageToolCall` and activity entries/rounds, and
+  drops empty activity events (`entries` and `rounds` both empty). Voice turns deliver the same
+  live reasoning/tool/activity events through the out-of-band voice sink. Reducer:
+  [frontend-state.md](frontend-state.md#reply-event-reducer).
 - `RenameConversation(id, title)` trims and validates 1..200 runes in the backend and updates
   `updatedAt`; the frontend validates locally first and surfaces backend rejects in the chat
   `ErrorBanner`. `wailsBackend.renameConversation` throws
@@ -184,8 +193,11 @@ fields are camelCase from the JSON tags of `internal/ui/dto.go`.
   when an older binding set lacks the method.
 - `Message.reasoning` (omitted when empty) and `Message.toolCalls` (always an array) are mirrored;
   `wailsBackend` normalizes legacy/missing values to `""`/`[]` and `getConversation` normalizes.
-  `preserveThinking` is mirrored (`updatePreserveThinking(enabled)`); a missing field defaults to
-  `true` in `normalizeSettings`.
+  `Message.activity` (optional `MessageActivity{version, entries, rounds}`) is absent for legacy
+  messages; `wailsBackend` normalizes version-≥1 indexes, drops malformed entries/rounds and
+  preserves unknown future versions for the view's fallback, and `getConversation` normalizes the
+  same way. `preserveThinking` is mirrored (`updatePreserveThinking(enabled)`); a missing field
+  defaults to `true` in `normalizeSettings`.
 - `conversation.created` is the exchange-move notification from `create_conversation`:
   `{conversationId, title, messageId?, userMessageIds?, originConversationId?, originDeleted?,
   messages?}`; `messages` is the text-path exchange snapshot (`Message` DTOs, assistant streaming,
@@ -342,8 +354,9 @@ only: `settingsSave`, `settingsDraft`, `defaultModelGroup`, `settingsValidation`
 `profileSwitch`, `llmProfileSelector`, `statsResource`, `replyEvent`, `chatVoiceCoordinator`,
 `chatMove`, `chatDrafts`,
 `backgroundGeneration`, `conversationRename`, `bannerError`, `replyFailures`, `uiFailure`,
-`journalFormat`, `voiceLifecycle`, `voicePanelMode` (`frontend/tests/`; `conversationRename` also
-covers `lib/conversationTitle.ts`). No DOM/React
+`journalFormat`, `voiceLifecycle`, `voicePanelMode`, `messageActivity`, `activityExpansion`,
+`activityEvents`, `activityView` and `replyActivity` (which also covers `activityModel`)
+(`frontend/tests/`; `conversationRename` also covers `lib/conversationTitle.ts`). No DOM/React
 environment and no Vitest in `package.json`/lock yet; Vitest and component tests are **planned**
 (policy: [testing.md](testing.md)). Pure modules ready for
 future tests: `statsFormat.ts`, `statsSeries.ts`, `statsTheme.ts`, the Journal pure modules,
@@ -395,4 +408,5 @@ clear), and moving to TypeScript 7 after a toolchain check.
   [0020 per-message statistics](../decisions/0020-per-message-statistics.md),
   [0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
   [0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),
-  [0026 voice capabilities, playback suppression and conversational metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)
+  [0026 voice capabilities, playback suppression and conversational metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
+  [0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md)

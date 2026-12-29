@@ -1,10 +1,11 @@
 # Owner decisions
 
 Status: Current (agreed 2026-12-23; items 20–36 approved through 2026-12-26; items 37–62 approved
-2026-12-27; items 63 and 64 approved 2026-12-28; item 12 amended 2026-12-27 by ADR-0023; item 58
-Chat placement amended by item 63; item 64 supersedes the P6-before-default gate in items 13, 23,
-45 and 55 for single-user preproduction)
-Scope: owner-approved, excluded or deferred decisions by stable number (1–64; never reused).
+2026-12-27; items 63 and 64 approved 2026-12-28; item 65 accepted for planning and implemented
+2026-12-30; item 12 amended 2026-12-27 by ADR-0023; item 58 Chat placement amended by item 63;
+item 64 supersedes the P6-before-default gate in items 13, 23, 45 and 55 for single-user
+preproduction)
+Scope: owner-approved, excluded or deferred decisions by stable number (1–65; never reused).
 Behavior and limits live in the linked architecture, standards and design documents; rationale in
 the linked ADRs. Pending gates: [Pending gates](#pending-gates-and-unverified-items).
 
@@ -17,10 +18,11 @@ preproduction policy change; each item states whether it is implemented, keeps t
 behavior, or is planned and not implemented. Implemented: items 40, 41, 43 (Copy), 44, 45
 (Advanced settings group), 46, 48–50, 54, 55 (default flip, via item 64), 56–58, 60, 61 (except
 per-message Retry tied to item 43), 63 (Chat composer redesign and global LLM profile quick
-selector, amending item 58's Chat placement) and 64, plus ADR-0026's voice capabilities,
-message-scoped stop playback and conversational metering. Remaining planned or future: item 43
-(Retry/Edit), items 47, 51, 59 and 62; P3/P6 owner-hardware verification remains pending before
-hardware acceptance. The
+selector, amending item 58's Chat placement), 64 and 65, plus ADR-0026's voice capabilities,
+message-scoped stop playback and conversational metering. Item 65 (ADR-0027) is implemented; its
+agreed direction for external OpenCode tasks and result announcements remains deferred and its
+undecided questions remain open. Remaining planned or future: item 43 (Retry/Edit), items 47, 51,
+59 and 62; P3/P6 owner-hardware verification remains pending before hardware acceptance. The
 [ADR-0019 echo-dominance gate](decisions/0019-echo-dominance-gate.md) is Shadow-only developer
 instrumentation (off by default, never mutates frames, `EchoGateEnforce` rejected); under the
 progressive hybrid its evidence is unsupported/zero and the gate stays off; P3/P6 pending before
@@ -270,7 +272,9 @@ explicit saved `false` is honored (item 64).
   [design/chat](design/chat.md#message-thread).
 - **44 — Reasoning blocks collapsed by default.** Accepted; implemented with 57: reasoning blocks
   start collapsed and never auto-open, manual click only, streaming or settled (36 defined the
-  cards themselves). [design/chat](design/chat.md#reasoning-and-tool-calls).
+  cards themselves). Presentation superseded by item 65 (2026-12-30): the activity summary and
+  entries replace the cards; collapsed-by-default and manual-open remain for summary/entries.
+  [design/chat](design/chat.md#reply-activity).
 - **45 — Advanced settings group; interrupting Lily counts as a new message.** Accepted; the
   Advanced settings group is implemented: five tabs Model/Audio/Voice/Advanced/Engine profiles.
   Advanced holds Generation parameters and Interruptions (the voice barge-in switch, Decision model
@@ -372,7 +376,9 @@ explicit saved `false` is honored (item 64).
 - **57 — Reasoning blocks and tool-call cards only on manual click.** Accepted; implemented:
   reasoning blocks and tool-call cards start collapsed and are shown only by manual click — no
   auto-open while streaming and no auto-collapse or status-driven open state. Resolves the 44
-  clarification. [design/chat](design/chat.md#reasoning-and-tool-calls).
+  clarification. Presentation superseded by item 65 (2026-12-30): the activity summary line and
+  entries replace the cards with the same manual-open rule.
+  [design/chat](design/chat.md#reply-activity).
 - **58 — One voice surface owned by the main window at the composer.** Accepted (Luno design
   recommendation, 2026-12-27); implemented 2026-12-28; **Chat placement superseded by item 63
   (2026-12-28)**: the Chat voice control is now inline in the composer control row (`Dictate`/`Stop`
@@ -543,6 +549,36 @@ explicit saved `false` is honored (item 64).
   [ADR-0013 echo cancellation](decisions/0013-echo-cancellation.md),
   [testing-voice](standards/testing-voice.md#hardware-measurement-gates).
 
+## Accepted decision (item 65, implemented 2026-12-30)
+
+- **65 — Reply activity index, compact action UI and provider-independent TTS.** Accepted
+  (owner, 2026-12-30) and implemented 2026-12-30 after independent review PASS (final integrated
+  SQLite schema passed Chisa review). Effective behavior: a versioned ordered activity index
+  persists atomically on assistant messages; migration 6 is SQL-only and replaced the draft
+  nullable `activity_json` before it was ever applied: v5 `tool_calls_json` is strictly converted
+  into `STRICT` `message_tool_calls` rows preserving opaque arguments/result (not necessarily
+  JSON) and the old column is dropped; `messages.activity_version` is nullable (`NULL` = legacy,
+  no backfill); `message_activity_rounds` and `message_activity_entries` are `STRICT` tables with
+  foreign keys to the message, round and tool call, restored through typed rows with no JSON
+  codec. Malformed containers, unknown/duplicate keys or invalid records abort the migration
+  transaction (and startup) leaving the original v5 data intact; Down is test-only and loses
+  activity; positions are stable append/update-only (reorder unsupported). Rationale: typed
+  columns and foreign keys enforce artifact shape at the storage boundary without a JSON codec,
+  and a strict one-time conversion fails closed instead of silently dropping unknown or duplicate
+  v5 fields. Exchange moves preserve the rows; payloads stay canonical; ordinary text classified
+  by round without text heuristics; one compact summary line above the bubble with provisional
+  text until classification, final text only in the bubble and message Copy, tool names with
+  trusted metadata for counters/grouping, independently expandable entries, persistent ID-only
+  expansion in browser storage `lily.chat.activityExpansion`, and legacy/unknown fallback; live
+  voice reasoning/tool/activity over an out-of-band sink that bypasses the event spool; speech
+  eligibility by first technical round streaming with a tool-boundary flush, confirmed final
+  spoken once after successful completion, action-only success without extra speech, and Decision
+  `currentReply` limited to speech-eligible text; replay and barge-in rules unchanged. The agreed
+  deferred direction (external OpenCode tasks, result announcements) and the undecided questions
+  (announcement timing, restart, ambiguous cancel, launch race, long local tools) remain open and
+  unimplemented. Full decisions, alternatives, consequences and verification goals:
+  [ADR-0027](decisions/0027-reply-activity-and-provider-independent-tts.md).
+
 ## Process decisions (owner-confirmed 2026-12-26)
 
 - **FSD-lite for the frontend**: keep `app → features → components → components/ui` with
@@ -625,6 +661,17 @@ explicit saved `false` is honored (item 64).
   [localization](features/localization.md#open-questions-owner),
   [OpenCode server ownership](integrations/opencode.md#risks-and-revalidation-before-implementation).
   The UX, message-queue and small-model questions are resolved (items 59–62).
+- **Reply activity and speech policy (item 65)**: Go build/tests/`-race`/lint (including SQLite
+  `-race`), frontend build/typecheck/lint and tests, mock browser checks and fake voice Go
+  end-to-end passed; SQLite migration/activity tests ran on temporary databases only, no live
+  database was used. Real providers (distinct-channel, channel-less and multi-round tool callers),
+  audio hardware and the native desktop shell remain unverified. Live UI after a terminal save
+  failure may temporarily differ from a restored snapshot, and unknown future activity index
+  versions are not losslessly preserved on rewrite
+  ([conversation-contracts](architecture/conversation-contracts.md#verification-and-pending-gates),
+  [audio-pipeline](architecture/audio-pipeline.md#verification-and-pending-gates),
+  [design/chat](design/chat.md#verification-and-pending-gates),
+  [ADR-0027](decisions/0027-reply-activity-and-provider-independent-tts.md)).
 - **Other unverified facts**: none; the `omnivoice` PCM response is verified as chunked s16le 24 kHz
   mono streaming ([ADR-0011 streaming TTS](decisions/0011-streaming-tts.md)).
 - **Resolved earlier**: Silero VAD ONNX inputs/outputs and pinned checksum (11,

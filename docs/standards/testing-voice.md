@@ -122,7 +122,21 @@ tails). `CGO_ENABLED=1` for cgo tests; `!cgo` validates config then returns `Err
   reply events); memory/spill/overflow 256/768/1024; eviction memory, then spill, then oldest; nil
   spool memory-only evicts a queued non-priority event first (new non-priority dropped / new priority
   evicts oldest when all are priority); shutdown drain includes spill; panicking sink isolated;
-  negotiated clip matches `audio.ToPlayback` while the request stays 48 kHz stereo.
+  negotiated clip matches `audio.ToPlayback` while the request stays 48 kHz stereo. Live
+  `reply.reasoning`/`reply.tool`/`reply.activity` bypass the spool (`LiveReplySink`) and never
+  persist reasoning or tool payloads there (`activity_live_test.go`).
+- Speech policy and live voice activity ([ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)):
+  `speech_policy_test.go` covers first-round streaming, tool-boundary flush with the playback run
+  staying open, later-round text not streamed, confirmed final through the splitter once,
+  first-equals-final once, silent first round not substituted, action-only success (silent or
+  after a spoken first round, including whitespace final), truly empty reply still failing, and
+  phrase-limit/backpressure on final text; `speech_policy_flow_test.go` covers failed/cancelled
+  replies speaking no final text, Decision `currentReply` containing only speech-eligible text,
+  stop-playback/Lily-voice suppression and TTS failure; `activity_live_test.go` covers live
+  reasoning/tool/activity on the out-of-band sink with stable IDs and no spool writes;
+  `internal/bootstrap/speech_flow_e2e_test.go` runs the fake voice pipeline end to end through
+  the conversation bridge to Wails events (including exchange move). Real-provider channel
+  variance and multi-round provider behavior remain manual/unverified.
 - Reply settlement: closing without draining releases the conversation; closing while reading yields the
   terminal then `io.EOF`; queued events are never evicted after close; cancellation is recorded before cancel
   and wins over buffered chunks/EOF; `voice/app` drains on `yield`/`retort`.
@@ -204,3 +218,4 @@ because evidence is unsupported/zero; valid mixed evidence remains open):
 - [Real-provider integration suite](testing-integration.md)
 - [ADR-0013 acoustic echo cancellation](../decisions/0013-echo-cancellation.md)
 - [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md)
+- [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md)

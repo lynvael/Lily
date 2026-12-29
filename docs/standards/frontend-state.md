@@ -18,7 +18,7 @@ testable state math (`node:test`-covered where marked).
 
 | Store or module | Owns |
 |---|---|
-| `chatStore` | Active conversation, thread, `streamingMessageId`, error banner (a `UiFailure` or null), session-only `replyFailures` keyed by assistant message id, `pendingConversationId`, history flags, `failedSends`, session-only per-conversation `drafts`, `generatingConversationIds` and `generationAnnouncement`; delegates reply transitions to `replyEvent.ts`, conversation moves to `chatMove.ts`, draft/failed-send helpers to `chatDrafts.ts`, background-generation tracking to `backgroundGeneration.ts`, rename overlays to `conversationRename.ts`, banner ownership to `bannerError.ts` and reply-failure tracking to `replyFailures.ts` |
+| `chatStore` | Active conversation, thread, `streamingMessageId`, error banner (a `UiFailure` or null), session-only `replyFailures` keyed by assistant message id, `pendingConversationId`, history flags, `failedSends`, session-only per-conversation `drafts`, `generatingConversationIds` and `generationAnnouncement`, settled reply IDs for late activity updates; delegates reply transitions to `replyEvent.ts`, activity upserts to `messageActivity.ts`, conversation moves to `chatMove.ts`, draft/failed-send helpers to `chatDrafts.ts`, background-generation tracking to `backgroundGeneration.ts`, rename overlays to `conversationRename.ts`, banner ownership to `bannerError.ts` and reply-failure tracking to `replyFailures.ts` |
 | `voiceStore` | Actual vs desired mic state, `pendingIntentDirection`, `playbackMessageId`/`playbackError`, separate `statusError` (failed status request, the only voice Retry) and `error` (runtime `voice.state`/mic-intent failure), devices, `micLevel`, `monitorError`; live rules delegated to `voiceLifecycle.ts` |
 | `settingsStore` | Settings DTO, draft, save queue, diagnostic `error` text, and the optimistic composer `profileSwitch` state (`pending`/`target`/`failedTarget`/`error`) with `selectLlmProfile`, `dismissProfileSwitchError` and `effectiveDefaultModelArgs`; tracks the in-flight batch explicitly and the unrefreshed successful default-model overlay |
 | `profilesStore` | Profiles snapshot, cached secret statuses, reload after mutations, list error text |
@@ -27,7 +27,8 @@ testable state math (`node:test`-covered where marked).
 | `uiStore` | Screen, theme (`lily.theme`), session-only statistics panel state and width |
 | `integrationStore` (planned) | Discord integration state |
 | `stores/replyEvent.ts` (tested) | Pure reply-event reducer used by `chatStore` |
-| `stores/chatMove.ts` (tested) | Pure conversation-move planning (`planConversationMove`), live/snapshot merging (`mergeLiveMessage`, `mergeSnapshotMessages`) and stale-move helpers |
+| `stores/messageActivity.ts` (tested) | Pure activity index upsert/merge: entries by stable ID (incoming appended, existing replaced), rounds by valid number sorted; `mergeActivityIndex` keeps snapshot order and prefers live only for live-touched replies, preserves unknown versions |
+| `stores/chatMove.ts` (tested) | Pure conversation-move planning (`planConversationMove`), live/snapshot merging (`mergeLiveMessage`, `mergeSnapshotMessages`, including activity index merge) and stale-move helpers |
 | `stores/chatDrafts.ts` (tested) | Pure per-conversation draft helpers (`setConversationDraft`, `restoreConversationDraft`, `removeConversationDraft`, `restoreFailedSendOnActivation`, `resolveFailedSend`) |
 | `stores/backgroundGeneration.ts` (tested) | Pure generating-conversation set transitions (`markGenerating`, `clearGenerating`, `applyReplyEventToGenerating`, `transferGenerating`, `isGenerating`, `showGeneratingMarker`) and polite announcement phrasing (`describeGeneratingChange`) |
 | `stores/conversationRename.ts` (tested) + `lib/conversationTitle.ts` (tested) | Pure optimistic rename application/re-sort, stale-list reconciliation overlay and shared title validation (trim, 1..200 runes; also used by the mock) |
@@ -36,6 +37,9 @@ testable state math (`node:test`-covered where marked).
 | `stores/profileSwitch.ts` (tested) | Pure global LLM profile-switch state/target transitions, latest-request settlement, effective default-model args priority (`pending` → in-flight → failed → unrefreshed successful overlay → committed), frozen-arg copies (`withProfileId`, nullable params, stop copy), failed-switch cleanup for failed/queued default-model edits, successful default-model patching and settled-failure clearing |
 | `stores/voiceLifecycle.ts` (tested) | Pure mic-intent ack confirmation/stale/superseded rules, actual-state reconcile, auto-disable clear rule, status response fence/success/error patches, interruption clearing on idle/listening/capturing/transcribing |
 | `features/voice/voicePanelMode.ts` (tested) | Pure voice control visibility/layout/plain-text, Chat inline action states (`dictate`/`recording`/`stopping`/`connecting`/`cancelling`, `micPressed` null in Chat vs Settings toggle `aria-pressed`, labels/reasons, destructive recording indicator), connecting/cancelling/stopping labels, meter and error visibility, `Stop playback` visibility, interruption display; no Chat compact measurement/threshold |
+| `features/chat/activityView.ts` (tested) | Pure canonical-message to activity projection: UTF-8 byte-range slicing, final/commentary/provisional bubble text, legacy and unknown-kind/version fallbacks, tool metadata/counters inputs |
+| `features/chat/activityModel.ts` (covered via view/reply-activity/expansion tests) | Pure summary/current-operation/counter/error model, entry rows, adjacent action grouping, duration formatting (only measured) and copy targets |
+| `features/chat/activityExpansion.ts` (tested) | Pure persistent expansion state for `lily.chat.activityExpansion` keyed by message/group/detail IDs (summary flag and ID lists only), sanitizing, toggles, read/write failures falling back to in-memory |
 | `features/chat/llmProfileSelector.ts` (tested) | Pure composer LLM profile selector options/labels/titles, disabled/placeholder states, optimistic pending value/busy, and target-profile quarter-window Max tokens conflict validation |
 | `features/settings/settingsDraft.ts` (tested) | Pure settings defaults, mapping, sync, validators |
 | `features/settings/defaultModelGroup.ts` (tested) | Pure default-model group serialization across Model and Advanced (`llmProfileId`, `systemPrompt`, `params` with nullable per-field params) and context-window re-validation |
@@ -44,8 +48,9 @@ testable state math (`node:test`-covered where marked).
 | `features/chat/statsResource.ts` (tested) | Pure latest-request-wins resource |
 
 Settings persist only through Go (`SettingsService`), never `localStorage`; browser storage keys
-are limited to `lily.theme`, `lily.journal.bounds` and `lily.micIntentSequence`; statistics panel
-state is session-only.
+are limited to `lily.theme`, `lily.journal.bounds`, `lily.micIntentSequence` and
+`lily.chat.activityExpansion` (expansion state: summary flag and group/detail IDs per message
+only, never payloads or text); statistics panel state is session-only.
 
 ## Wails event synchronization
 
@@ -80,7 +85,12 @@ state is session-only.
     the target is still origin or null; never disables the mic; a newer explicit target is kept).
 - `chatStore.applyReplyEvent` updates background-generation tracking for every conversation before
   the inactive filter, then ignores non-active conversations for the feed; switching clears
-  `streamingMessageId` and loads stored messages.
+  `streamingMessageId` and loads stored messages. `reply.activity` events with no message ID or
+  empty entries/rounds are ignored before generation tracking; activity events are non-terminal
+  (mark/keep generating like delta/reasoning/tool) except that an activity event arriving after the
+  reply's terminal event updates the settled message's activity without reopening generation or
+  `streamingMessageId` (`settledReplyMessageIds`). Live voice `reply.reasoning`/`reply.tool`/
+  `reply.activity` use the same handlers as text turns.
 
 ## Background generation tracking
 
@@ -107,7 +117,8 @@ Visible marker, tooltip and announcement copy: [chat.md](../design/chat.md#conve
   ephemeral normalized `[0,1]` sample, never spooled.
 - `voice.transcript` adds an optimistic user message (`applyVoiceTranscript`, `temp_voice_` id,
   dedupe) and reconciles on the voice-turn terminal `reply.*` from `GetConversation` (voice
-  artifacts arrive there).
+  reasoning/tool/activity also arrive live through `reply.*`; the snapshot remains authoritative
+  for reconciliation).
 
 ## Reply event reducer
 
@@ -118,6 +129,11 @@ Visible marker, tooltip and announcement copy: [chat.md](../design/chat.md#conve
 - `reply.reasoning` appends its `delta` to `message.reasoning`.
 - `reply.tool` upserts the call by `id` in `message.toolCalls`; a running call gains its final
   status, result and duration from the next snapshot.
+- `reply.activity` upserts its changed `entries` by stable ID and `rounds` by number onto
+  `message.activity` (creating a version-1 index when absent; never reorders existing entries,
+  duplicate IDs are idempotent); a settled message keeps its status/`updatedAt` and a live one
+  becomes/remains `streaming`. Empty payloads are no-ops; terminal reply events preserve the
+  activity index they carry.
 - Terminal reply events locally settle any still-running calls to `failed`/`cancelled`
   (`isError: true` on failed) in the store.
 - Terminal `stats` and `contextAfterTerminal` merge `Conversation.context` (occupancy from the
@@ -125,7 +141,7 @@ Visible marker, tooltip and announcement copy: [chat.md](../design/chat.md#conve
   `ensureAssistantMessage` covers an event before the snapshot; `emptyMessageFields` keeps
   normalized empty defaults. Event semantics:
   [conversation-contracts.md](../architecture/conversation-contracts.md#chat-ui-contract);
-  rendering: [chat.md](../design/chat.md#reasoning-and-tool-calls).
+  rendering: [chat.md](../design/chat.md#reply-activity).
 
 ## Chat history and snapshot races
 
@@ -141,7 +157,11 @@ Visible marker, tooltip and announcement copy: [chat.md](../design/chat.md#conve
   while sending, streaming or a voice turn is active.
 - Snapshots never overwrite live-touched messages (`liveMessagesVersion`,
   `mergeSnapshotMessages`); an assistant stream that overlapped a load is marked so its terminal
-  event requests a reconcile (the live copy can lack earlier reasoning/tool artifacts).
+  event requests a reconcile (the live copy can lack earlier reasoning/tool artifacts). The
+  activity index merges by stable ID/number: snapshot order wins, live-only entries/rounds are
+  appended, conflicting entries prefer the live copy only when the live message was touched after
+  the snapshot fetch began (`mergeActivityIndex`); unknown future index versions pass through the
+  merge unchanged and are interpreted only at render time.
 - Error banners carry source identity through `bannerError.ts`: a successful history or
   conversation-list reload clears only the history/list banner it recovered from, never a newer
   unrelated error. A `reply.failed` with a `messageId` records a session diagnostic in
@@ -464,11 +484,15 @@ the limits shown in
   `features/chat/llmProfileSelector.ts`, `features/settings/settingsDraft.ts` (incl. capability
   defaults/sync), `features/settings/defaultModelGroup.ts`,
   `features/settings/settingsValidation.ts`, `features/settings/profileDialog.ts`,
-  `features/chat/statsResource.ts`, `stores/replyEvent.ts`, `stores/chatMove.ts`,
-  `stores/chatVoiceCoordinator.ts`, `stores/chatDrafts.ts`,
+  `features/chat/statsResource.ts`, `stores/replyEvent.ts`, `stores/messageActivity.ts`,
+  `stores/chatMove.ts`, `stores/chatVoiceCoordinator.ts`, `stores/chatDrafts.ts`,
   `stores/backgroundGeneration.ts`, `stores/conversationRename.ts`, `stores/bannerError.ts`,
   `stores/replyFailures.ts`, `stores/voiceLifecycle.ts`,
-  `features/voice/voicePanelMode.ts`, `lib/uiFailure.ts` (incl. `voice.stopPlayback`),
+  `features/voice/voicePanelMode.ts`, `features/chat/activityView.ts`,
+  `features/chat/activityModel.ts` (covered through the view, reply-activity and expansion
+  suites), `features/chat/activityExpansion.ts`,
+  `features/chat/activityEvents.test.ts` (store/reducer/merge integration),
+  `features/chat/replyActivity.test.ts`, `lib/uiFailure.ts` (incl. `voice.stopPlayback`),
   `lib/conversationTitle.ts`, `features/journal/journalFormat.ts`.
 - Pending: no DOM/React runner or Vitest yet; component-level state behaviour (history scheduler,
   failed-send retention, voice guards in components, profiles store/dialog, ErrorNotice live
@@ -491,4 +515,5 @@ the limits shown in
   [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
   [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
   [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),
-  [ADR-0026 voice capabilities, playback suppression and conversational metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)
+  [ADR-0026 voice capabilities, playback suppression and conversational metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
+  [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md)

@@ -3,9 +3,10 @@
 Status: Current
 Scope: microphone, playback and interruption experience — mic enable/disable semantics, the main
 window's inline voice controls in the Chat composer and the Settings bottom panel, voice
-capabilities in Settings, barge-in feedback, stop playback, the input-level meters, echo/noise
-suppression controls as the user meets them, TTS phrase limit experience and pending hardware
-gates. Control-level detail is in [settings.md](settings.md); shared UX in [ui-ux.md](ui-ux.md);
+capabilities in Settings, barge-in feedback, stop playback, spoken-reply selection, live voice
+reply activity, the input-level meters, echo/noise suppression controls as the user meets them, TTS
+phrase limit experience and pending hardware gates. Control-level detail is in
+[settings.md](settings.md); shared UX in [ui-ux.md](ui-ux.md);
 backend contracts in [voice-contracts.md](../architecture/voice-contracts.md) and
 [audio-pipeline.md](../architecture/audio-pipeline.md).
 
@@ -160,6 +161,18 @@ Connecting and capture states:
   respond…" while the decision model runs. `voice.interruption {sessionId, conversationId,
   decision, transcript}` (legacy `emotion`/`style`/`retort` fields removed; a Go contract test
   pins the payload fields).
+- **Spoken reply selection**: speech eligibility follows reply structure
+  ([audio-pipeline.md](../architecture/audio-pipeline.md#speech-eligibility-and-live-voice-activity),
+  [ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)). The first
+  technical round can be heard while it arrives and its buffered tail flushes at a tool-call
+  boundary without interrupting playback; later-round text is shown in chat but not spoken live,
+  and only the confirmed final text of a successfully completed reply is spoken once after
+  completion. A first-round-equals-final reply is spoken once; a successful action-only reply adds
+  no speech and is not an error; failed/cancelled replies speak no final text; a truly empty reply
+  still fails. Voice replies show the same live reply activity summary and entries as text
+  (reasoning, tool snapshots and activity arrive live, not only at completion); copy, entries and
+  accessibility are owned by [chat.md](chat.md#reply-activity). Barge-in triggers, fallback,
+  stop-playback and Lily's voice suppression are unchanged.
 
 ## Stop playback
 
@@ -350,7 +363,13 @@ Connecting and capture states:
 - Backend capability/stop/level behaviour is covered by `internal/voice/app/capabilities_test.go`,
   `monitor_test.go`, `internal/voice/domain/voice_session_test.go`,
   `internal/bootstrap/app_voice_reconcile_test.go` and
-  [ADR-0026](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md).
+  [ADR-0026](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md). Speech
+  eligibility and live voice activity are covered by
+  `internal/voice/app/{speech_policy_test,speech_policy_flow_test,activity_live_test}.go`,
+  `internal/conversation/app/speech_signals_test.go` and fake voice end-to-end
+  `internal/bootstrap/speech_flow_e2e_test.go`
+  ([ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)); real providers,
+  audio hardware, the native desktop shell and a live database remain unverified.
 - Voice timing, hardware and measurement verification follow [testing-voice.md](../standards/testing-voice.md);
   the owner-hardware P3/P6 verification above (combined hybrid; `bargeIn` default on per item 64)
   is the remaining UX-relevant verification.
@@ -363,7 +382,9 @@ Connecting and capture states:
   [ADR-0018 TTS phrase length limit](../decisions/0018-tts-phrase-limit.md),
   [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md),
   [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),
-  [ADR-0026 independent voice capabilities, playback suppression and conversational metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)
+  [ADR-0026 independent voice capabilities, playback suppression and conversational
+  metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
+  [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md)
 - [audio-pipeline.md](../architecture/audio-pipeline.md) — voice lifecycle and playback;
   [barge-in.md](../architecture/barge-in.md);
   [echo-cancellation.md](../architecture/echo-cancellation.md) —

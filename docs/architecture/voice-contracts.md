@@ -472,9 +472,10 @@ error); `StopPlayback(messageID)` wraps errors as `ui: stop playback: %w`; `Star
 deviceID)` treats `voice/app.ErrMonitorSuperseded` as success and wraps other errors as `ui:
 start mic monitor: %w`; `StopMicMonitor()` wraps errors as `ui: stop mic monitor: %w`. The
 unavailable backend's `StopPlayback` is a no-op and `GetVoiceStatus` returns empty
-`ConversationID`/`PlaybackMessageID`. `ui.VoiceEventSink` implements `voice/app.EventSink` and
-`MicLevelSink`, mapping `VoiceMicLevelEvent` to Wails `voice.micLevel`
-(`VoiceMicLevelPayload{level, error?}`).
+`ConversationID`/`PlaybackMessageID`. `ui.VoiceEventSink` implements `voice/app.EventSink`,
+`MicLevelSink` and `LiveReplySink`, mapping `VoiceMicLevelEvent` to Wails `voice.micLevel`
+(`VoiceMicLevelPayload{level, error?}`) and live reply events to `reply.reasoning`/`reply.tool`/
+`reply.activity` with the same payloads as `ChatService`.
 
 Wails events (camelCase payloads from `internal/ui`): `voice.state {state, sessionId,
 conversationId, micEnabled, playbackMessageId, error?}`; `voice.transcript {conversationId, text}`;
@@ -484,11 +485,14 @@ from `create_conversation`: `{conversationId, title, messageId?, userMessageIds?
 originConversationId?, originDeleted?, messages?}` — `messages` (exchange snapshot of `Message`
 DTOs) is text-path only and absent on the voice path (`VoiceConversationCreatedEvent` carries the
 same fields minus `messages`, enforced by the event contract test allowlist);
-`reply.delta`/`reply.done`/`reply.failed`/`reply.cancelled` — emitted for voice turns too with the
-same payloads as `ChatService`. The
+`reply.delta`/`reply.reasoning`/`reply.tool`/`reply.activity`/`reply.done`/`reply.failed`/
+`reply.cancelled` — emitted for voice turns too with the same payloads as `ChatService`. The
 dialogue bridge `internal/bootstrap/dialogue.go` reads the reply stream through the terminal event
-and skips `ReplyReasoning`/`ReplyToolCall`: those updates stay out of the voice bridge and spool
-(voice turns read stored artifacts from the conversation).
+and maps `ReplyReasoning`/`ReplyToolCall`/activity/speech signals; `voice/app` delivers reasoning,
+tool snapshots and activity live through the out-of-band `LiveReplySink` (`WithLiveReplySink` or
+an `EventSink` that also implements it; sink panics are recovered and logged; implementations must
+be concurrency-safe and must not call back into `Service` synchronously), never through the event
+buffer or spool, and reads stored artifacts from `Messages` for terminal reconciliation.
 
 Internally `voice/app` delegates presentation queue/spool policy to `eventBuffer`
 (`event_buffer.go`) and enable/capture lifecycle to `capture.go` (`enableState`/`capturePipeline`);
@@ -496,7 +500,9 @@ Internally `voice/app` delegates presentation queue/spool policy to `eventBuffer
 presentation events through `voice/app.EventSink` (`VoiceState`, `VoiceTranscript`,
 `VoiceConversationCreated`, `VoiceInterruption`, `VoiceReplyDelta`, `VoiceReplyDone`,
 `VoiceReplyFailed`, `VoiceReplyCancelled`; the `VoiceReply*` types are the internal UI-bridge
-contract, not domain events). `voice.state` is emitted on every state change, mic toggle and
+contract, not domain events) and payload-bearing live reply events through
+`LiveReplySink` (`VoiceReplyReasoning`, `VoiceReplyToolCall`, `VoiceReplyActivity`, never
+buffered or spooled). `voice.state` is emitted on every state change, mic toggle and
 conversation switch; `voice.transcript` carries the recognized text sent to chat (mic on only);
 `voice.interruption` carries `{sessionId, conversationId, decision: yield|continue|retort,
 transcript}`. A committed tool-created exchange move moves the turn owner and (when it still
@@ -536,8 +542,10 @@ FIFO) with `Push(ctx, record) error`, `Pop(ctx) (record EventRecord, ok bool, er
 Payload is a JSON envelope `{"v":1,"kind":"...","data":{...}}` covering the 8 event types
 (`voice.state`, `voice.transcript`, `conversation.created`, `voice.interruption`, `reply.delta`,
 `reply.done`, `reply.failed`, `reply.cancelled`); unknown versions/kinds or missing data are
-rejected on decode and the record dropped with a warning. `voice.micLevel` is ephemeral and never
-enters the spool (`MicLevelSink` only). SQLite adapter: `adapters/persistence/sqlite`
+rejected on decode and the record dropped with a warning. `reply.reasoning`, `reply.tool`,
+`reply.activity` and `voice.micLevel` are out-of-band (`LiveReplySink` / `MicLevelSink`) and
+never enter the spool, so reasoning and tool payloads are never persisted there. SQLite adapter:
+`adapters/persistence/sqlite`
 (`event_spool.go`, migration `00002_voice_event_spool.sql`, table
 `voice_event_spool(seq, priority, payload)` — [persistence.md](persistence.md)); policy/limits —
 [ADR-0008 voice playback and event spool](../decisions/0008-voice-playback-and-event-spool.md).
@@ -609,6 +617,11 @@ Per-message attribution, deferred STT release rules, ledger mapping, pricing and
   the Settings `bottomPanel`; UI rules live in [design/voice.md](../design/voice.md)).
   `StopPlayback`/`ApplyVoicePreferences` are new; `AudioPreferences` gains the two capability
   methods.
+- Voice turns now deliver `reply.reasoning`/`reply.tool`/`reply.activity` live through
+  `LiveReplySink` out of band (superseding terminal-only voice artifacts); these payloads are
+  never spooled. Stored artifacts remain on the message for reconciliation; speech eligibility
+  signals and the resulting playback rules are owned by
+  [audio-pipeline.md](audio-pipeline.md#speech-eligibility-and-live-voice-activity).
 
 ## Verification and pending gates
 
@@ -623,6 +636,15 @@ Per-message attribution, deferred STT release rules, ledger mapping, pricing and
   ([echo-cancellation.md](echo-cancellation.md), [barge-in.md](barge-in.md)); observation-only
   provisional startup evidence is diagnostics only and authorizes no Enforce mode.
 - `voice_cgo.go` `WithEchoGate` is a temporary developer edit (no env/config/settings/UI key).
+- Event contract test (`event_contract_test.go`) pins Wails event kinds and payload field sets
+  including live `reply.reasoning`/`reply.tool`/`reply.activity`; `activity_live_test.go` proves
+  live voice activity bypasses the spool with stable IDs; `speech_policy_test.go` and
+  `speech_policy_flow_test.go` cover first-round/boundary/final speech eligibility, action-only
+  success, truly empty failures, Decision `currentReply` eligibility and suppression;
+  `internal/conversation/app/{activity_test,speech_signals_test}.go`, `internal/ui/activity_test.go`
+  and fake voice end-to-end `internal/bootstrap/speech_flow_e2e_test.go` complete the coverage
+  ([ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)). Real providers,
+  audio hardware, the native desktop shell and a live database remain unverified.
 - Exchange-move voice behavior is covered by `internal/voice/app/exchange_move_test.go` (turn
   owner/session target, preserved newer navigation, move during cancellation/deferred send,
   playback and interruption/decision usage ownership) and the event contract allowlist test.
@@ -650,7 +672,9 @@ Per-message attribution, deferred STT release rules, ledger mapping, pricing and
   [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md),
   [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
   [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),
-  [ADR-0026 independent voice capabilities, playback suppression and conversational metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)
+  [ADR-0026 independent voice capabilities, playback suppression and conversational
+  metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
+  [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md)
 - [audio-pipeline.md](audio-pipeline.md), [echo-cancellation.md](echo-cancellation.md),
   [barge-in.md](barge-in.md), [engines.md](engines.md), [providers.md](providers.md),
   [statistics.md](statistics.md), [ports.md](ports.md)

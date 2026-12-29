@@ -107,7 +107,10 @@ voice executes the decision and records usage.
   [providers.md](providers.md#decisions-typesafe-jev-protocol).
 - **State**: JSON object `{systemPrompt?, context?, currentReply?, userPhrase}` with trimmed
   values; `systemPrompt` is `defaultModel.systemPrompt`, `context` is the formatted history,
-  `currentReply` is the accumulated reply text so far, `userPhrase` is the STT transcript. Empty
+  `currentReply` is only the current reply's speech-eligible text exposed so far (first-round
+  speech text streamed to TTS plus confirmed final text after successful completion; never
+  reasoning, action arguments/results or later-round non-spoken text), `userPhrase` is the STT
+  transcript. Dialogue streams without speech signals fall back to accumulated reply text. Empty
   fields are omitted (`omitempty`). The context budget below trims the state before sending.
 - **Response**: the decisions adapter implements only the provider protocol: parses usage before
   semantic validation (returned on refusal/invalid-answer errors too), maps `refusal` →
@@ -181,6 +184,13 @@ continues and whether a retort directive is added
 - **Drain**: the old stream is drained on `yield`/`retort` to observe settlement and order
   terminal events before `SendMessages` in the same conversation
   ([conversation-contracts.md](conversation-contracts.md#stream-emission-and-terminal-claim)).
+- **Speech eligibility scope**: provider-independent speech eligibility changes only which reply
+  text is spoken and therefore what `currentReply` contains. Barge-in still requires `bargeIn`
+  enabled and an active playback run; without a Decision model valid STT yields immediately;
+  silent thinking (no playback) creates no interruption point; fallback precedence, arbitration,
+  TTS failure handling, stop-playback and Lily-voice suppression keep their semantics
+  ([audio-pipeline.md](audio-pipeline.md#speech-eligibility-and-live-voice-activity),
+  [ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)).
 - **Cancel scopes**: `yield`/`retort` cancel both `genCtx` (LLM generation) and `playbackCtx`
   (TTS worker, phrase queue, `PlaybackStream`); `continue` and `DisableMic` cancel neither;
   hard `Stop`/shutdown/`ctx` cancel both
@@ -217,8 +227,13 @@ batch reply streams as a new assistant message; a retort uses the same ordinary 
 Tests: `internal/lily/arbiter/{arbiter,interruption,budget,fallback}_test.go`;
 `internal/lily/app/service_test.go` (facade `SendMessages`); `internal/lily/domain/lily_test.go`;
 `internal/bootstrap/lily_test.go` (bridges, shared entry, history, defaults);
-`internal/voice/app/bargein_test.go`, `usage_test.go`, `event_contract_test.go`;
+`internal/voice/app/bargein_test.go`, `speech_policy_flow_test.go`, `usage_test.go`,
+`event_contract_test.go`; speech eligibility and `currentReply` filtering are covered by
+`internal/voice/app/{speech_policy_test,speech_policy_flow_test}.go` and
+`internal/bootstrap/speech_flow_e2e_test.go`
+([ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md));
 [testing-voice.md](../standards/testing-voice.md), [testing.md](../standards/testing.md).
+Real providers, audio hardware, the native desktop shell and a live database remain unverified.
 **Pending hardware verification**: `bargeIn` defaults on for fresh and legacy-missing settings and
 an explicit saved `false` is honored (items 55 and 64); P3/P6 owner-hardware verification of the
 combined Sparse→Speex hybrid remains pending before hardware acceptance, no automatic microphone
@@ -250,7 +265,9 @@ future and does not change `Transcriber` or this flow.
   [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md),
   [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md),
   [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md),
-  [ADR-0026 independent voice capabilities, playback suppression and conversational metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)
+  [ADR-0026 independent voice capabilities, playback suppression and conversational
+  metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
+  [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md)
 - [voice-contracts.md](voice-contracts.md#interruption-port),
   [domain-model.md](domain-model.md#context-lily-core),
   [audio-pipeline.md](audio-pipeline.md), [echo-cancellation.md](echo-cancellation.md),

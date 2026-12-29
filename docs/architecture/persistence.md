@@ -17,7 +17,7 @@ History lives in SQLite from the start (in-memory history MVP cancelled;
 
 | Data | Owner / port | Storage |
 |---|---|---|
-| `Conversation`, `Message`, `ReplyStats` | `conversation` / `ConversationRepository` | SQLite `conversations`, `messages`, `message_stats` (1:1) |
+| `Conversation`, `Message`, `ReplyStats` | `conversation` / `ConversationRepository` | SQLite `conversations`, `messages`, `message_stats` (1:1), `message_tool_calls`, `message_activity_rounds`, `message_activity_entries` |
 | Usage ledger (`Record`, costs, reports) | `usage` / `UsageRepository` | SQLite `usage_records` (append-only except move-time `conversation_id` re-attribution; `detail_json`; `message_id` all kinds) |
 | Channel bindings (future) | none yet | `channel_bindings` (migration 1); no binding domain/port/repository; `internal/integrations` is a root channel contract only |
 | Settings, model profile, prompts, preferences | `settings` / `SettingsStore` | JSON `settings.json` (`adapters/settings/file`) |
@@ -87,13 +87,19 @@ All application tables are `STRICT` (no string in an INTEGER column; needs SQLit
   to ms (ns lost on `Save`→`Get`, irrelevant to domain).
 - `position`: explicit order 0..n−1 with `UNIQUE (conversation_id, position)`; never reordered,
   clock-independent; append-only except an exchange move, which reparents the moved suffix rows in
-  place and renumbers them from 0 in the destination; index also serves selection/cascade.
-- `CHECK` on enum text (`role`/`status`/`channel`, usage kind/outcome) catches mapping errors on
-  write; new enum values need a table-recreating migration (SQLite cannot alter `CHECK`);
-  `title`/`external_ref` are validated by the domain on restore.
-- Cascades: `messages` cascade with their conversation; `channel_bindings` has a conversation
-  cascade and `idx_channel_bindings_conversation_id` in the table definition, but no binding
-  domain/port/repository or runtime uses the table yet.
+  place and renumbers them from 0 in the destination; index also serves selection/cascade. Child
+  row positions (`message_tool_calls`, `message_activity_entries`) and round numbers
+  (`message_activity_rounds`) are stable keys in the same way: append/update only, reorder is not
+  supported (see `Save`).
+- `CHECK` on enum text (`role`/`status`/`channel`, usage kind/outcome, tool-call status, activity
+  kind/placement/boundary/source) catches mapping errors on write; new enum values need a
+  table-recreating migration (SQLite cannot alter `CHECK`); `title`/`external_ref` are validated
+  by the domain on restore.
+- Cascades: `messages` cascade with their conversation; `message_tool_calls`,
+  `message_activity_rounds` and `message_activity_entries` cascade with their message, and
+  activity entries also cascade with their round/tool call through composite foreign keys;
+  `channel_bindings` has a conversation cascade and `idx_channel_bindings_conversation_id` in the
+  table definition, but no binding domain/port/repository or runtime uses the table yet.
 - No `version` column: one in-process writer (pool 1), `conversation/app` serializes changes; no
   inter-process contention; optimistic locking (version + CAS in `Save`) is future and changes
   domain/port.
@@ -102,15 +108,37 @@ All application tables are `STRICT` (no string in an INTEGER column; needs SQLit
 
 ### Table-specific semantics
 
-- **`messages` artifacts (migration 5)**: nullable `reasoning`/`tool_calls_json` (`STRICT`, no new
-  index/constraint, Go validation). `reasoning` = assistant reasoning (`NULL` when
-  none/non-assistant/legacy/reasoning-less). `tool_calls_json` = `NULL` without calls, else
-  call-order JSON array (`id`, `name`, `arguments`, `result`, `status`
-  running/completed/failed/cancelled, `isError`, `durationMs` ≥ 0, `truncated`). Decode needs those
-  six fields typed, ignores unknown fields (forward compat), rejects empty names, unknown statuses,
-  negative durations, `durationMs` overflow, non-array/object; `RestoreMessage` rejects empty/
-  duplicate tool-call IDs and running calls on terminal messages. Errors → `ErrCorruptData`; legacy
-  `NULL` → `""`/nil.
+- **`messages` artifacts and reply activity (migrations 5, 6)**: `reasoning` (migration 5) stays a
+  nullable `TEXT` column (`NULL` when none/non-assistant/legacy/reasoning-less). Migration 6 adds
+  nullable `INTEGER activity_version` (`NULL` = legacy or no index, `CHECK (version >= 1)`), moves
+  tool calls and activity out of JSON into three `STRICT` child tables keyed by message ID, and
+  migrates/drops the v5 `tool_calls_json` column. There is no artifact JSON column and no JSON
+  codec at runtime.
+  - **`message_tool_calls`**: `(message_id, position)` primary key, `UNIQUE (message_id, id)`, FK
+    cascade to `messages`; typed columns `id`, `name`, `arguments`, `result`, `status`
+    (`running`/`completed`/`failed`/`cancelled`), `is_error`, `duration_ms` (0..9223372036854
+    ms), `truncated` with `CHECK`s (non-empty id/name, 0/1 flags, non-negative position).
+    `arguments` and `result` are opaque `TEXT` and need not be JSON; clipping and 16 KiB caps stay
+    domain rules.
+  - **`message_activity_rounds`**: `(message_id, round_number)` primary key, FK cascade; `boundary`
+    (`open`/`tool_calls`/`completed`/`failed`/`cancelled`/`unknown`) and nullable nanosecond
+    start/end/duration with ordering and non-negative `CHECK`s.
+  - **`message_activity_entries`**: `(message_id, position)` primary key, `UNIQUE (message_id,
+    entry_id)`, FKs cascade to the message, its round (`(message_id, round_number)`) and its tool
+    call (`(message_id, tool_call_id)`) with matching indexes. `CHECK`s encode the version-1 entry
+    shape: `reasoning`/`commentary`/`final` carry a text/reasoning range and round placement;
+    `action` has placement `tool_boundary`, `tool_call_id = entry_id` and no range; `generic` has
+    no tool call; non-generic entries require a round; metadata columns are all `NULL` or all set.
+  - Restore scans typed columns (no JSON decoding): positions must be contiguous from 0,
+    IDs/rounds/ranges/metadata/timing must pass domain validation (UTF-8-aligned in-bounds ranges,
+    referenced rounds and tool calls, ordering, timing), and invalid rows or activity rows
+    without `activity_version` yield `ErrCorruptData` without a partial aggregate. Unknown future
+    `activity_version` values restore as one generic fallback entry; saving an unknown future
+    version keeps its version number but rewrites entries as that fallback entry (not losslessly
+    preserved). Legacy `NULL` `activity_version` loads `Activity() == nil` with no child rows;
+    legacy `reasoning` `NULL` loads `""` and no tool-call rows loads nil. Saved atomically with the
+    message row in the same transaction; exchange moves keep message IDs, so child rows stay
+    attached.
 - **`message_stats` (migration 3)**: 1:1 with `messages` (FK cascade); scalar totals derive from
   steps in Go (ms), re-derived on load, mismatch corrupt. `steps_json` ordered array (`kind`, `tool`,
   `failed`, `durationMs`, `firstOutputMs`, `durationNs`/`firstOutputNs` `omitempty`, `usage{…}`,
@@ -143,29 +171,36 @@ All application tables are `STRICT` (no string in an INTEGER column; needs SQLit
 
 ### `ConversationRepository`
 
-- `Get` in one read-only snapshot tx: header, ordered messages, stats join; header `sql.ErrNoRows` →
-  `ports.ErrNotFound` (wrapped op/id); zero messages valid; repo also requires
-  `updated_at >= created_at` (else `ErrCorruptData`); active generations restore as is (crash policy
-  in `conversation/app`).
+- `Get` in one read-only snapshot tx: header, ordered messages, child tool-call/activity rows,
+  stats join; header `sql.ErrNoRows` → `ports.ErrNotFound` (wrapped op/id); zero messages valid;
+  repo also requires `updated_at >= created_at` (else `ErrCorruptData`); active generations
+  restore as is (crash policy in `conversation/app`).
 - Corrupted rows are never skipped: `sqlite.ErrCorruptData` wraps the domain error, no partial
   aggregate (includes bad `message_stats` JSON/steps/totals/Ns).
-- `Save`: one immediate tx, rollback on error — upsert header, sync messages, sync `message_stats`,
-  commit; errors wrap op + conversation id. **Upsert + delete missing**, not delete-all/insert-all
-  (WAL/work bloat); changed-column `WHERE` no-ops unchanged rows (stream delta touches one message
-  row + header); `created_at` insert-only. Batched upserts and stale-id `IN` pruning (stored minus
-  retained) stay under SQLite's legacy 999-parameter limit; `NOT IN` over retained ids cannot be
-  chunked safely (a retained id in a later chunk would be deleted) and grows with history. Any
-  encode/later-batch error rolls back all. `message_stats` same tx pattern: upsert rows with
-  `Stats() != nil`, prune stale ids incl. stats becoming `nil`; no row without stats
-  (legacy/recovered/user/system); message delete cascades it.
+- `Save`: one immediate tx, rollback on error — upsert header, sync messages, sync message child
+  rows (tool calls, rounds, entries), sync `message_stats`, commit; errors wrap op + conversation
+  id. **Upsert + delete missing**, not delete-all/insert-all (WAL/work bloat); changed-column
+  `WHERE` no-ops unchanged rows (stream delta touches one message row + its changed child rows +
+  header; message sync includes `activity_version`); `created_at` insert-only. Child rows are
+  upserted by stable position/round and stale rows are pruned by rowid `IN` batches; positions are
+  append/update only — reordering existing tool calls or entries is not supported by `Save`
+  (renumbering would collide with the per-message unique ID, and a delete-and-reinsert path is not
+  implemented). Batched upserts stay under SQLite's legacy 999-parameter limit: 10 parameters per
+  message row (90 rows), 10 per tool-call row (90), 6 per round (150), 17 per entry (50); stale-id
+  `IN` pruning (stored minus retained) is batched at 100 messages/500 child rows; `NOT IN` over
+  retained ids cannot be chunked safely (a retained id in a later chunk would be deleted) and
+  grows with history. Any encode/later-batch error rolls back all. `message_stats` same tx pattern:
+  upsert rows with `Stats() != nil`, prune stale ids incl. stats becoming `nil`; no row without
+  stats (legacy/recovered/user/system); message delete cascades it and its child rows.
 - `MoveExchange` is one immediate transaction over the validated `domain.ExchangeMove`: verify the
   persisted origin exists and holds exactly the retained messages followed by the moved exchange
   (IDs, order, roles; `ports.ErrExchangeConflict` otherwise); ensure the destination header is
   absent (`ErrExchangeConflict` if present) and insert it; reparent each moved message row in place
   (`conversation_id` to the destination, `position` from 0, current message state incl. reasoning
-  and `tool_calls_json`; `message_stats` stays keyed by message ID); reattribute origin usage rows
-  carrying moved message IDs (only `conversation_id`, batched under the 999-parameter limit); then
-  update the surviving origin header or delete the origin header when empty. Any error rolls back
+  and `activity_version`; `message_stats` and child rows stay keyed by message ID); reattribute
+  origin usage rows carrying moved message IDs (only `conversation_id`, batched under the
+  999-parameter limit); then update the surviving origin header or delete the origin header when
+  empty. Any error rolls back
   all; a racing delete of an already auto-deleted origin is handled in `conversation/app`.
 - `Delete` is one atomic `DELETE FROM conversations WHERE id = ?`; messages, stats, usage records
   and bindings cascade (`RowsAffected() == 0` → `ports.ErrNotFound`); `channel_bindings` go without
@@ -192,8 +227,24 @@ imports no contexts. Any future binding semantics are not designed here.
 - Embedded goose files (`-- +goose Up`/`Down`, `//go:embed migrations/*.sql`): `00001_init`
   (conversations, messages, channel_bindings), `00002_voice_event_spool`, `00003_dialogue_stats`
   (message_stats, usage_records), `00004_voice_message_attribution` (decision `detail_json`),
-  `00005_message_artifacts`. Versions live in `goose_db_version` (never edit); version = file-name
-  number. Exchange moves need no schema change (`message_stats` stays keyed by message ID).
+  `00005_message_artifacts` (reasoning, tool_calls_json), `00006_message_activity` (SQL-only:
+  `activity_version`, `message_tool_calls`, `message_activity_rounds`, `message_activity_entries`,
+  v5 `tool_calls_json` migration and drop). Versions live in `goose_db_version` (never edit);
+  version = file-name number. Exchange moves need no schema change (`message_stats` and child rows
+  stay keyed by message ID). The draft JSON-column version of 00006 was replaced before it was
+  ever applied to a database, so the forward-only rule holds and no live database was migrated.
+  Migration 6 adds no activity backfill; legacy messages keep `activity_version = NULL` and no
+  child rows. Its v5 → v6 tool-call conversion is strict and atomic: valid JSON arrays of objects
+  with exactly the known record keys, duplicate-key and JSON5 rejection, typed required fields
+  (optional `isError`/`truncated` default false), unique IDs/positions, assistant-only messages
+  and no running call on a terminal message are enforced in SQL; any violation aborts the
+  transaction, leaving v5 schema, `tool_calls_json` and all rows untouched. Startup calls
+  `Migrate` before services and returns the error, so a corrupt migration aborts startup until
+  the data is fixed and the migration retried. `arguments` and `result` (opaque text, not
+  necessarily JSON) are preserved without validation or clipping.
+- Migration 6 `Down` is test/local-development only: it rebuilds `messages.tool_calls_json` from
+  `message_tool_calls` (NULL when no calls), drops the three child tables and `activity_version`,
+  and loses all activity rounds/entries (there is no down-conversion of the activity index).
 - `Migrate` runs once in bootstrap right after `Open`, before repositories/services/recovery/voice
   ([runtime.md](runtime.md#startup-and-shutdown)): `goose.NewProvider(goose.DialectSQLite3, …)` over
   the embedded FS with `goose.WithDisableGlobalRegistry(true)`, package mutex around setup and
@@ -260,11 +311,19 @@ never `ErrNotFound`. Error text contains no secrets or full user text
 ## Verification and pending gates
 
 SQLite tests are ordinary unit tests; strategy and coverage: [testing.md](../standards/testing.md).
-Migration tests cover populated upgrades v2→head, v3→head, v4→head and down/up round-trips. Corrupt
-rows written by direct SQL (e.g. `PRAGMA ignore_check_constraints=ON`) must yield `ErrCorruptData`
-without a partial aggregate. Exchange-move transaction tests (`exchange_move_test.go`) cover
-reparenting/renumbering, origin retention or deletion, rollback, context cancellation, usage
-re-attribution and `Append` owner resolution in either order. No pending storage gates.
+Migration tests cover populated upgrades v2→head, v3→head, v4→head, v5→head (strict v5
+`tool_calls_json` conversion with opaque arguments/results, `activity_version` NULL with no
+backfill, abort/rollback of malformed containers with original rows retained and retry after
+fixing data, and down/up round-trips where Down loses activity). All SQLite tests use temporary
+databases under `t.TempDir()`; no live database was used. Corrupt rows written by direct SQL (e.g.
+`PRAGMA ignore_check_constraints=ON`) must yield `ErrCorruptData` without a partial aggregate;
+`conversation_activity_test.go` covers typed activity round-trips, schema constraint/cascade
+tests, corrupt data, future-version fallback, save rollback and startup recovery;
+`conversation_children_test.go` covers changed-only child updates and child-failure rollback.
+Exchange-move transaction tests (`exchange_move_test.go`) cover reparenting/renumbering
+(including activity and tool-call rows), origin retention or deletion, rollback, context
+cancellation, usage re-attribution and `Append` owner resolution in either order. No pending
+storage gates.
 
 ## References
 
@@ -273,7 +332,8 @@ re-attribution and `Append` owner resolution in either order. No pending storage
   [ADR-0016 dialogue statistics](../decisions/0016-dialogue-statistics.md),
   [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
   [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
-  [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md)
+  [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),
+  [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md)
 - Related: [domain-model.md](domain-model.md), [ports.md](ports.md), [statistics.md](statistics.md),
   [settings-contracts.md](settings-contracts.md), [journal.md](journal.md), [runtime.md](runtime.md),
   [testing.md](../standards/testing.md)

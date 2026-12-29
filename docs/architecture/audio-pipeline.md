@@ -41,7 +41,8 @@ OpenCapture (AEC: {48000, 1, DeviceID}; bypass: zero rates + DeviceID → 16 kHz
   → single event loop → Transcriber → Dialogue.SendMessages → SentenceSplitter → Synthesize /
     SynthesizeStream → AudioOutput.OpenPlayback (Write / SetVolume / Drain)
   → presentation events → internal/ui → Wails (voice.state incl. playbackMessageId,
-    voice.transcript, conversation.created, voice.interruption, reply.delta/done/failed/cancelled)
+    voice.transcript, conversation.created, voice.interruption, reply.delta/reasoning/tool/activity/
+    done/failed/cancelled; live reasoning/tool/activity bypass the event buffer and spool)
 Barge-in: speaking → VAD → capturing → transcribing → [arbitrating] → yield|continue|retort
 Stop playback / Lily's voice off: detach speech, keep generation → thinking → ReplyFinished
 ```
@@ -220,8 +221,53 @@ frame (`MaxSegmentSamples >= FrameSize`, 32 ms) — else `ErrInvalidSegmenterCon
   remainder restarts at length 0; `Flush` emits all remaining buffered text as one trimmed phrase;
   empty/whitespace fragments are never emitted. A reply shorter than the limit is one phrase at
   `DialogueDone` ([ADR-0018 TTS phrase limit](../decisions/0018-tts-phrase-limit.md)).
-- **Failures**: `DialogueFailed` → `ReplyFailed` → `listening`/`idle`. An empty LLM reply (no
-  phrases) is `ReplyFailed` from `thinking` (never `SpeakingStarted`).
+- **Failures**: `DialogueFailed` → `ReplyFailed` → `listening`/`idle`. A truly empty reply (no
+  speech phrases, no speech started and no action observed) is `ReplyFailed` from `thinking`
+  (never `SpeakingStarted`); a successful action-only reply is not an empty-reply failure.
+
+## Speech eligibility and live voice activity
+
+Speech eligibility follows the reply's observed structure and explicit conversation speech signals
+(`DialogueSpeech`: `first_round` on started, `tool_boundary` on the first tool-call event,
+`final` with projected final text and `AlreadyStreamed` on successful completion;
+[conversation-contracts.md](conversation-contracts.md#dialogue-port),
+[ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)). The phrase limit
+and splitter rules above still apply to every spoken phrase.
+
+- **First technical round**: speech-eligible text of the first technical round streams to the
+  splitter and TTS as it arrives (under the phrase splitting and limit above). At the first
+  tool-call boundary the splitter is flushed so buffered text is not lost, and an already open
+  playback run stays open (not detached, drained or closed) while the action executes and across
+  later rounds. A silent first round (no speech-eligible text) is not substituted: silence stays
+  silent even if a later round produces text.
+- **Later rounds**: after the first tool boundary, later-round text still streams to the UI and
+  persists, but is never fed to the splitter live. Only the final text of a successfully completed
+  reply is spoken, after completion is observed, through the same splitter and phrase limit once.
+  Failed, cancelled or interrupted replies speak no final text; phrases already played from the
+  first round remain valid.
+- **First round is final**: when the first technical round has no tool boundary, its text streams
+  once as it arrives and the final step does not speak it again (`AlreadyStreamed`).
+- **Action-only success**: a successful reply with an action/tool result and no final text is a
+  normal outcome; it produces no additional speech even when the first round was already spoken,
+  and it is not an empty-reply speech failure. A truly empty reply (no speech text, no phrases and
+  no action) still transitions to `ReplyFailed` "empty reply" without `SpeakingStarted`.
+- **Decision input**: the interruption policy's `currentReply` carries only speech-eligible text
+  exposed by the reply (the first-round speech text streamed so far plus confirmed final text
+  after successful completion), never reasoning, action arguments/results or later-round
+  non-spoken text. For dialogue streams without speech signals (compatibility/legacy fakes), the
+  previous accumulated-delta feed and `currentReply` remain the fallback. The context budget and
+  tail trimming still apply; barge-in triggers, fallback precedence, TTS failure handling,
+  stop-playback and Lily-voice suppression are unchanged.
+- **Live voice activity**: `voice/app` consumes `DialogueReasoning`, `DialogueToolCallEvent` and
+  activity updates from every reply event and delivers them to the UI through the separate
+  out-of-band `LiveReplySink` (`VoiceReplyReasoningEvent`, `VoiceReplyToolCallEvent`,
+  `VoiceReplyActivityEvent`), bypassing the presentation event buffer and SQLite spool, so
+  reasoning and tool arguments/results never enter `voice_event_spool`. Sink calls are panic-
+  recovered and logged; sinks must be concurrency-safe and must not call back into the service
+  synchronously. Wails events are the same `reply.reasoning`/`reply.tool`/`reply.activity`
+  payloads as text turns, with stable entry IDs and order; stored artifacts remain readable from
+  `Messages` for terminal reconciliation. The event spool codec still carries only the existing 8
+  events.
 
 ## TTS and playback
 
@@ -307,9 +353,11 @@ frame (`MaxSegmentSamples >= FrameSize`, 32 ms) — else `ErrInvalidSegmenterCon
 - **Old stream settlement**: closing the old reply stream and its terminal claim are owned by
   [conversation-contracts.md](conversation-contracts.md#stream-emission-and-terminal-claim);
   `voice/app` still drains `Recv()` to terminal/`io.EOF` on `yield`/`retort` to observe settlement
-  and order terminal events before `SendMessages`. `DialogueStream` skips
-  `ReplyReasoning`/`ReplyToolCall` and the bridge never spools them
-  ([ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md)); a committed move
+  and order terminal events before `SendMessages`. The dialogue bridge maps reasoning, tool-call
+  and activity events and `voice/app` delivers them live through the out-of-band
+  `LiveReplySink`, never through the event buffer or spool
+  ([ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
+  [ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)); a committed move
   notification is still handled during this draining/cancelled turn so a deferred barge-in send
   never targets an auto-deleted origin.
 - **Event loop and errors**: capture is not blocked on downstream (dropping frame channel,
@@ -326,7 +374,9 @@ frame (`MaxSegmentSamples >= FrameSize`, 32 ms) — else `ErrInvalidSegmenterCon
   1024, priority eviction, 2 s spool timeout, throttled warnings, `voice.micLevel` exclusion) is
   in
   [voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery)
-  ([ADR-0008 voice playback and event spool](../decisions/0008-voice-playback-and-event-spool.md)). A panicking sink is
+  ([ADR-0008 voice playback and event spool](../decisions/0008-voice-playback-and-event-spool.md)).
+  Live reasoning/tool/activity events also bypass the buffer and spool (`LiveReplySink`). A
+  panicking sink is
   recovered and logged; sinks must not call back into the service synchronously. One-shot stop
   drains accepted commands in order before exit; the final drain includes spilled records. The
   spool is cleared at startup before the voice service is created (failure warns). Shutdown
@@ -438,7 +488,19 @@ failure are owned by
 enforcement, silent/stopped turns and conversational level publishing are covered by
 `internal/voice/app/capabilities_test.go`, `monitor_test.go`,
 `internal/voice/domain/voice_session_test.go` and frontend `voiceLifecycle`/`voicePanelMode` tests
-([ADR-0026](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)).
+([ADR-0026](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)). Speech
+eligibility and live voice activity are covered by
+`internal/voice/app/{speech_policy_test,speech_policy_flow_test,activity_live_test}.go`,
+`internal/conversation/app/{activity_test,activity_internal_test,activity_live_test,`
+`speech_signals_test}.go`, `internal/ui/activity_test.go` and fake voice end-to-end
+`internal/bootstrap/speech_flow_e2e_test.go` ([ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)).
+Real providers (distinct reasoning/commentary/final channels, no channels, multi-round tools),
+audio hardware, the native desktop shell and a live database are not verified for the activity
+index or speech policy; the manual real-provider checks remain pending. Reply activity coverage:
+`internal/conversation/domain/activity_test.go`, `internal/conversation/app/` activity and speech
+signal tests, `adapters/persistence/sqlite/` activity and migration tests, `internal/ui/activity_test.go`;
+frontend `activityEvents`/`activityView`/`messageActivity`/`replyActivity`/`activityExpansion`
+tests (covering `activityModel`).
 
 ## Compatibility
 
@@ -449,7 +511,11 @@ enforcement, silent/stopped turns and conversational level publishing are covere
   ([voice-contracts.md](voice-contracts.md#compatibility)).
 - Streaming STT is future (separate `StreamingTranscriber`; `Transcriber` unchanged);
   `StreamingSynthesizer` is optional and non-streaming adapters stay one-shot.
-- Audio is never persisted; `voice_event_spool` stores presentation events only.
+- Dialogue streams without speech signals keep the previous accumulated-delta speech feed and
+  `currentReply` as a compatibility fallback; new conversation streams always carry speech
+  signals.
+- Audio is never persisted; `voice_event_spool` stores presentation events only (live reasoning,
+  tool snapshots and activity bypass it).
 
 ## References
 
@@ -468,7 +534,9 @@ enforcement, silent/stopped turns and conversational level publishing are covere
   [ADR-0018 TTS phrase limit](../decisions/0018-tts-phrase-limit.md),
   [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md),
   [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
-  [ADR-0026 independent voice capabilities, playback suppression and conversational metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)
+  [ADR-0026 independent voice capabilities, playback suppression and conversational
+  metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
+  [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md)
 - [voice-contracts.md](voice-contracts.md), [echo-cancellation.md](echo-cancellation.md),
   [barge-in.md](barge-in.md), [journal.md](journal.md), [ports.md](ports.md),
   [conversation-contracts.md](conversation-contracts.md), [engines.md](engines.md),

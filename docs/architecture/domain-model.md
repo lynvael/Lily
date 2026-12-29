@@ -127,10 +127,20 @@ loaded for operations and saved by the application after every change. `MessageS
 `RestoreMessage` validate persisted state and emit no events.
 
 **Artifacts (assistant only)**: `ToolCallStatus` `running`/`completed`/`failed`/`cancelled`;
-`ToolCallRecord` (ID, name, raw JSON arguments/result, status, error flag, duration, `Truncated`);
-`RestoredArtifacts`. Caps clipped at a UTF-8 rune boundary: `MaxReasoningBytes = 128 KiB`
-(`128<<10`), `MaxToolArgumentBytes = 16 KiB`, `MaxToolResultBytes = 16 KiB`; clipping latches
-(later reasoning deltas are ignored) and `Truncated` is sticky (reasoning has no flag).
+`ToolCallRecord` (ID, name, raw argument/result text, status, error flag, duration, `Truncated`);
+`RestoredArtifacts` (reasoning, tool calls and optional `ActivityIndex`). Caps clipped at a UTF-8
+rune boundary: `MaxReasoningBytes = 128 KiB` (`128<<10`), `MaxToolArgumentBytes = 16 KiB`,
+`MaxToolResultBytes = 16 KiB`; clipping latches (later reasoning deltas are ignored) and
+`Truncated` is sticky (reasoning has no flag). `ActivityIndex` (version 1) holds ordered entries
+(`reasoning`/`commentary`/`final`/`action`/`generic`, stable IDs, round, placement, optional
+canonical UTF-8 byte range or tool-call record reference, observed timing, optional trusted
+metadata) and 1-based observed rounds with `open`/`tool_calls`/`completed`/`failed`/`cancelled`/
+`unknown` boundary; `Activity()`, `FinalText()`, `CommentaryText()` and `ActivityText(kind)`
+expose clones/projections, legacy messages have a nil index. Ordinary text deltas record
+commentary segments; `CompleteAssistantReply` promotes the last round's commentary to final;
+failed/cancelled replies have no final entry. Reasoning and tool-call caps and `Truncated` stay
+canonical ([ADR-0022](../decisions/0022-lively-chat-rendering.md),
+[ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)).
 
 **Invariants**
 
@@ -148,14 +158,19 @@ loaded for operations and saved by the application after every change. `MessageS
   `AssistantReplyStarted`; `StartAssistantStreaming` moves `pending` → `streaming` with no event
   (only from `pending`, else `ErrInvalidMessageState`).
 - `AppendAssistantDelta` requires a `streaming` message and a non-empty delta (empty ignored) and
-  accumulates text. `AppendAssistantReasoning` accumulates on a `streaming` message (empty ignored)
-  and returns the fragment accepted into storage; at `MaxReasoningBytes` clipping latches — the
-  crossing delta clips at a rune boundary, later deltas are ignored (no error).
+  accumulates text, opening/using the current activity round and recording/coalescing a
+  commentary range entry. `AppendAssistantReasoning` accumulates on a `streaming` message (empty
+  ignored), records/coalesces a reasoning range entry and returns the fragment accepted into
+  storage; at `MaxReasoningBytes` clipping latches — the crossing delta clips at a rune boundary,
+  later deltas are ignored (no error). `StartAssistantRound`/`EndAssistantRound` open/close
+  observed technical rounds (end boundary `tool_calls`/`completed`/`failed`/`cancelled`).
 - `StartToolCall` (streaming only) appends a `running` record and returns its index; non-empty name
   required (`ErrInvalidToolCall`); IDs are unique across the message via `UniqueToolCallID` (empty
-  ID → `tc_<position>`, 1-based, skipping used IDs; collision → `<id>_2`, …); arguments over
-  `MaxToolArgumentBytes` clip at a rune boundary and set `Truncated`; elapsed time is measured from
-  `now` (start time is process-local, not persisted).
+  ID → `tc_<position>`, 1-based, skipping used IDs and existing activity entry IDs; collision →
+  `<id>_2`, …); arguments over `MaxToolArgumentBytes` clip at a rune boundary and set `Truncated`;
+  elapsed time is measured from `now` (start time is process-local, not persisted).
+  `StartToolCallWithMetadata` stores trusted tool metadata on the action entry; its stable ID is
+  the record ID, placement `tool_boundary`, and its timing is observed from start to finish.
 - `FinishToolCall` (streaming only) finalizes record `index` to `completed`/`failed`/`cancelled`;
   out-of-range index, non-running record, bad status or `Duration < 0` → `ErrInvalidToolCall`;
   results over `MaxToolResultBytes` clip and set `Truncated` (sticky). `FailAssistantReply` and
@@ -174,10 +189,19 @@ loaded for operations and saved by the application after every change. `MessageS
   stats elsewhere (`ErrInvalidReplyStats`); terminal methods validate non-nil before mutating;
   immutable snapshot (copied in and out); `nil` is valid everywhere (legacy rows, recovered
   replies, budget failures before any model call).
-- **Artifacts restore**: assistant messages only; rejects reasoning or tool calls on other roles,
-  empty/duplicate tool-call IDs (`ErrInvalidMessageArtifacts`), running calls on terminal messages,
-  and invalid records (`ErrInvalidToolCall`: unknown status, empty name, negative duration). Once
-  restored immutable; snapshots clone the tool-call slice; no domain events.
+- **Artifacts restore**: assistant messages only; rejects reasoning, tool calls or activity on
+  other roles, empty/duplicate tool-call IDs (`ErrInvalidMessageArtifacts`), running calls on
+  terminal messages, and invalid records (`ErrInvalidToolCall`: unknown status, empty name,
+  negative duration). Activity validation (`ErrInvalidReplyActivity`) requires version ≥ 1,
+  contiguous/quasi-ordered 1-based rounds, only the last round open and never open on a terminal
+  message, unique entry IDs, rounds referenced by non-generic entries and ordered in version 1,
+  action entries without ranges that reference a tool-call record ID, UTF-8-aligned non-empty
+  in-bounds ranges for reasoning/text/commentary/final entries, and non-negative timing with end
+  not before start; unknown future versions decode to a generic fallback entry (saving an unknown
+  future version keeps its version number but rewrites entries as that fallback, not losslessly
+  preserved); invalid stored rows or kinds fail restore as corrupt data. Once restored immutable;
+  snapshots clone the tool-call slice and activity
+  index; no domain events.
 - Any change updates `updatedAt`; message history is never reordered (an exchange move keeps the
   relative order of the moved suffix).
 
@@ -186,7 +210,8 @@ error)` verifies that the exact ordered user IDs followed by the streaming assis
 the current suffix of the origin, that every listed ID is a user message, and that the destination
 is new; it returns both resulting aggregate states without mutating the live origin. Preceding
 origin messages of any role or status stay; moved messages keep IDs, order, timestamps, text,
-reasoning, tool calls and stats; an origin with zero remaining messages is marked for deletion.
+reasoning, tool calls, activity index (including observed timing) and stats; an origin with zero
+remaining messages is marked for deletion.
 `ExchangeMove` exposes `Origin()`, `Destination()`, `DeleteOrigin()` and `FinishToolCall(...)`
 (finalizes a running tool call on the destination candidate so the card commits in the same
 transaction). Invalid plans wrap `ErrInvalidExchange`; persistence conflicts wrap
@@ -200,15 +225,16 @@ Assistant message status transitions:
 | — | `BeginAssistantReply` | `pending` | `AssistantReplyStarted` |
 | `pending` | `StartAssistantStreaming` | `streaming` | — |
 | `streaming` | `AppendAssistantDelta` | `streaming` | — |
-| `streaming` | `AppendAssistantReasoning`, `StartToolCall`, `FinishToolCall` | `streaming` | — |
+| `streaming` | `AppendAssistantReasoning`, `StartAssistantRound`, `EndAssistantRound`, `StartToolCall`, `FinishToolCall` | `streaming` | — |
 | `streaming` | `CompleteAssistantReply(..., stats)` | `completed` | `AssistantReplyCompleted` |
 | `pending`, `streaming` | `FailAssistantReply(..., stats)` | `failed` | `AssistantReplyFailed` |
 | `pending`, `streaming` | `CancelAssistantReply(..., stats)` | `cancelled` | `AssistantReplyCancelled` |
 
 User messages are created immediately in `completed`; `pending`/`streaming` occur only on assistant
 messages. Terminal messages (`failed`/`cancelled`/`completed`) never change again, including stats
-and artifacts. `RoleTool` result messages and assistant tool-call provider messages are transient
-during a turn and never stored; tool calls are recorded on the streaming assistant message
+and artifacts (activity index included). `RoleTool` result messages and assistant tool-call
+provider messages are transient during a turn and never stored; tool calls are recorded on the
+streaming assistant message
 (model-facing data clipped for storage). Tool loop and `create_conversation` stay in
 `conversation/app`; tool definitions, registry, validation and execution live in standalone
 `internal/tools`, reached through `conversation/ports.ToolExecutor` bridged in bootstrap —
@@ -618,7 +644,7 @@ driver. No binding contract or invariants exist for future channel storage.
 | Aggregate | Consistency boundary | Key invariant |
 |---|---|---|
 | `Lily` (entity) | one application lifetime | single stable ID; no history or turn state; pure prompt policy (blank trimmed directive leaves base untouched); interruption resolution deterministic: fallback wins, invalid choice yields `invalid_response`, blank retort prompt uses default |
-| `Conversation` | one dialogue | ≤ 1 active generation; valid transitions; stats only on terminal assistant messages and immutable; assistant-only artifacts within caps; terminal messages have no running tool calls |
+| `Conversation` | one dialogue | ≤ 1 active generation; valid transitions; stats only on terminal assistant messages and immutable; assistant-only artifacts within caps; terminal messages have no running tool calls; activity index references canonical payloads and validates on restore |
 | `VoiceSession` | one voice session | strict state machine (incl. `interrupting`/`arbitrating`); mic flag never cancels reply/TTS/playback; segment only 16 kHz mono |
 | Usage ledger (`Record`) | append-only records per conversation | valid kind/outcome; non-negative quantities; cost from pricing snapshot (unpriced nil, free 0); never updated except `conversation_id` re-attribution during an exchange move; per-message costs need all LLM steps priced |
 | `Settings` | application settings | valid `ModelProfile`; profiles exist with right type (app); prompts ≤8000; volume ∈ [0,1]; `ttsVoice` ≤100; `bargeIn` defaults true (explicit false kept); `noiseSuppression` true; dB 0..40; phrase limit 20..1000; `preserveThinking` true; device IDs ≤256 |
@@ -626,9 +652,14 @@ driver. No binding contract or invariants exist for future channel storage.
 
 ## Compatibility
 
-- Legacy replies may have nil stats, empty reasoning and nil tool calls (`Stats()`, `Reasoning()`,
-  `ToolCalls()` return copies/nil); recovered interrupted replies and budget-failed replies carry
-  nil stats.
+- Legacy replies may have nil stats, empty reasoning, nil tool calls and no activity index
+  (`Stats()`, `Reasoning()`, `ToolCalls()` and `Activity()` return copies/nil); recovered
+  interrupted replies and budget-failed replies carry nil stats. Unknown future activity versions
+  decode to a generic fallback entry; saving an unknown future version keeps its version number
+  but rewrites entries as that fallback (not losslessly preserved); invalid stored rows or kinds
+  fail restore as corrupt data. After a terminal save
+  failure, live UI activity and text may temporarily differ from the restored snapshot;
+  reconciliation uses persisted state.
 - Legacy settings and `profiles.json` rules (defaults on load, explicit `false`/`0` kept,
   out-of-range values fail load, legacy `secret_ref` ignored and dropped) are above and in
   [settings-contracts.md](settings-contracts.md#compatibility).
@@ -649,12 +680,19 @@ driver. No binding contract or invariants exist for future channel storage.
   ([ADR-0024](../decisions/0024-one-lily-entity.md)). Tools registry/validation/execution and
   built-in-only callback binding are covered by `internal/tools/*_test.go`,
   `internal/bootstrap/tools_test.go` and conversation tool-loop tests
-  ([ADR-0025](../decisions/0025-standalone-tools.md)).
+  ([ADR-0025](../decisions/0025-standalone-tools.md)). Activity index generation, classification,
+  restore validation, future-version fallback, deep-copy/move preservation and
+  recovery-without-synthesized-timing are covered by `internal/conversation/domain/activity_test.go`;
+  persistence by `adapters/persistence/sqlite/{conversation_activity_test,`
+  `conversation_children_test,migration_message_activity_test}.go`; app speech signals by
+  `internal/conversation/app/speech_signals_test.go` ([ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)).
 - Pending gates are owned elsewhere: P3/P6 owner-hardware verification of the combined Sparse→Speex
   hybrid remains pending before hardware acceptance, and the echo-dominance gate stays Shadow-only
   and off under the hybrid (evidence unsupported/zero)
-  ([barge-in.md](barge-in.md), [echo-cancellation.md](echo-cancellation.md)). No domain-model gate
-  is open.
+  ([barge-in.md](barge-in.md), [echo-cancellation.md](echo-cancellation.md)). Reply activity and
+  speech policy real-provider, hardware, native shell and live-database checks remain unverified
+  ([conversation-contracts.md](conversation-contracts.md#verification-and-pending-gates)). No other
+  domain-model gate is open.
 
 ## References
 
@@ -675,4 +713,5 @@ driver. No binding contract or invariants exist for future channel storage.
   [ADR-0014 LLM context budget](../decisions/0014-llm-context-budget.md),
   [ADR-0016 dialogue statistics](../decisions/0016-dialogue-statistics.md),
   [ADR-0018 TTS phrase limit](../decisions/0018-tts-phrase-limit.md),
-  [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md)
+  [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
+  [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md)

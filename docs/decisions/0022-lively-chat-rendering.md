@@ -1,6 +1,9 @@
 # ADR-0022: Lively Chat Rendering — Reasoning, Tool-Call Artifacts, Markdown, Font and Motion
 
-Status: Accepted (owner-approved and implemented)
+Status: Accepted (owner-approved and implemented 2026-12-26; amended by
+[ADR-0027](0027-reply-activity-and-provider-independent-tts.md) 2026-12-30: the reply activity
+index and summary UI supersede the reasoning/tool-call cards and live voice artifacts supersede
+terminal-only delivery; canonical artifacts, caps and reasoning replay are unchanged)
 Date: 2026-12-26
 Deciders: owner
 
@@ -34,7 +37,7 @@ Assistant replies were rendered as plain text. The owner wanted a livelier reply
 
 **Tool-call IDs.** Record IDs are unique across the whole reply (`UniqueToolCallID`). Within a round, provider-supplied IDs are reserved before any synthesis: a missing provider ID is synthesized as `tc_<position>` (1-based, skipping used IDs) and the same value is used on the wire and as the record ID; a colliding provider ID stays unchanged on the wire and only the record gets a deduplicated ID (`<id>_2`, …); an empty provider ID is replaced by the synthesized record ID on the wire so tool-result messages match.
 
-**Persistence (migration 5).** `00005_message_artifacts.sql` adds nullable `TEXT` columns `messages.reasoning` and `messages.tool_calls_json` (Down drops both). `NULL` means no reasoning / no tool calls; legacy rows load as `""` / nil. `tool_calls_json` is a JSON array of objects with `id`, `name`, `arguments`, `result`, `status`, `isError`, `durationMs`, `truncated`. Decoding ignores unknown fields, requires every required field and its JSON type, rejects non-array/non-object JSON, empty names, unknown statuses and negative or overflowed `durationMs`; empty/duplicate IDs are rejected by `RestoreMessage`. All of these surface as `sqlite.ErrCorruptData` on read. Message upserts keep 10 parameters per row (batch 99 = 990, under SQLite's 999 host-parameter limit) and the changed-column `WHERE` compares both artifact columns with `IS NOT` (NULL-aware).
+**Persistence (migration 5).** `00005_message_artifacts.sql` adds nullable `TEXT` columns `messages.reasoning` and `messages.tool_calls_json` (Down drops both). `NULL` means no reasoning / no tool calls; legacy rows load as `""` / nil. `tool_calls_json` is a JSON array of objects with `id`, `name`, `arguments`, `result`, `status`, `isError`, `durationMs`, `truncated`. Decoding ignores unknown fields, requires every required field and its JSON type, rejects non-array/non-object JSON, empty names, unknown statuses and negative or overflowed `durationMs`; empty/duplicate IDs are rejected by `RestoreMessage`. All of these surface as `sqlite.ErrCorruptData` on read. Message upserts keep 10 parameters per row (batch 99 = 990, under SQLite's 999 host-parameter limit) and the changed-column `WHERE` compares both artifact columns with `IS NOT` (NULL-aware). **Amended by [ADR-0027](0027-reply-activity-and-provider-independent-tts.md) (2026-12-30):** migration 6 migrates `tool_calls_json` with a strict one-time conversion into `STRICT` `message_tool_calls` rows (opaque arguments/result text) and drops the column; the migration-5 JSON decode rules above describe the schema before migration 6 only.
 
 ### Live events and the voice bridge
 

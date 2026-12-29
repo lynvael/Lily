@@ -100,8 +100,14 @@ SQLite (`modernc.org/sqlite`, pure Go) is tested locally without Docker or testc
   deletion, rollback and context cancellation, usage re-attribution, `Append` owner resolution in
   both orders); schema and spool tests cover constraints/cascade, FIFO, eviction, clear, reopen
   persistence and concurrency; corrupt rows written by direct SQL (`PRAGMA
-  ignore_check_constraints=ON`) yield `ErrCorruptData` without a partial aggregate; schema,
-  indexes, pragmas and path: [persistence.md](../architecture/persistence.md);
+  ignore_check_constraints=ON`) yield `ErrCorruptData` without a partial aggregate;
+  `conversation_activity_test.go`, `conversation_children_test.go` and
+  `migration_message_activity_test.go` cover nullable `activity_version` with no activity
+  backfill, typed tool-call/activity tables and constraints/cascades, strict v5 `tool_calls_json`
+  conversion preserving opaque arguments/result, malformed-container abort/rollback with retry,
+  changed-only child writes, future-version fallback, rollback and recovery (temporary databases
+  only);
+  schema, indexes, pragmas and path: [persistence.md](../architecture/persistence.md);
 - races run under `go test -race`; transaction rollback on error is table-driven;
 - testcontainers-go is **not used** for SQLite and is not in `go.mod`;
 - `adapters/settings/file`, `internal/platform/config` and `internal/platform/atomicfile` use `t.TempDir()`:
@@ -144,10 +150,16 @@ The manual real-provider suite uses no containers, no Docker and no new dependen
 
 The frontend uses the built-in Node runner: `npm test` → `node --test tests/`, run in CI. Suites cover pure
 store/feature modules only (settings save queue and draft, stats resource, reply-event reducer,
-conversation-move planning/merge, chat/voice coordinator). There is no DOM/React runner and no Vitest yet;
+conversation-move planning/merge, chat/voice coordinator, reply activity events, view,
+`messageActivity`, `replyActivity` (covering `activityModel`) and `activityExpansion`
+persistence). There is
+no DOM/React runner and no Vitest yet;
 most stores, rendering and remaining pure modules
 are verified by typecheck, lint and build, or manually. Vitest and component tests are planned, pure logic
-only. No browser e2e tests exist in the MVP. Rules: [frontend.md](frontend.md).
+only. No automated browser e2e tests exist in the MVP; mock browser checks and the fake voice
+end-to-end test (`internal/bootstrap/speech_flow_e2e_test.go`) are additional evidence, and real
+providers, audio hardware, the native desktop shell and a live database remain unverified. Rules:
+[frontend.md](frontend.md).
 
 ## What we do not test with real hardware in CI
 
@@ -203,6 +215,20 @@ there is no Docker integration job.
 - Exchange-move contract coverage: domain/app (`exchange_test.go`, `exchange_move_test.go`),
   SQLite (`exchange_move_test.go`), UI pump/cancel (`chat_service_exchange_test.go`), voice
   (`internal/voice/app/exchange_move_test.go`) and frontend pure logic (`chatMove.test.ts`).
+- Reply activity and speech policy coverage (item 65, [ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)):
+  domain `internal/conversation/domain/activity_test.go`; app
+  `internal/conversation/app/{activity_test,activity_internal_test,activity_live_test,`
+  `speech_signals_test}.go`; persistence
+  `adapters/persistence/sqlite/conversation_activity_test.go`,
+  `adapters/persistence/sqlite/conversation_children_test.go`,
+  `adapters/persistence/sqlite/migration_message_activity_test.go`,
+  `adapters/persistence/sqlite/exchange_move_test.go`; UI `internal/ui/activity_test.go`;
+  voice `internal/voice/app/{speech_policy_test,speech_policy_flow_test,activity_live_test,`
+  `event_contract_test}.go`; bootstrap fake voice e2e
+  `internal/bootstrap/speech_flow_e2e_test.go`; frontend `activityEvents`, `activityView`,
+  `messageActivity`, `replyActivity`, `activityExpansion` (covering `activityModel`). Real providers
+  (distinct-channel, channel-less, multi-round tool callers), audio hardware, the native desktop
+  shell and a live database are unverified; manual real-provider checks remain pending.
 - Pending gates: AEC hardware verification P3/P6 of the combined Sparse→Speex hybrid in
   [testing-voice.md](testing-voice.md) (pending before hardware acceptance; echo-gate Enforce
   unavailable; `bargeIn` defaults on per item 64); Windows keyring smoke is manual; Vitest/component tests and
