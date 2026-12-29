@@ -67,10 +67,11 @@ type ToolCallRecord struct {
 }
 
 // RestoredArtifacts groups the optional assistant artifacts restored with a
-// message: reasoning text and ordered tool-call records.
+// message: reasoning text, ordered tool-call records and the activity index.
 type RestoredArtifacts struct {
 	Reasoning string
 	ToolCalls []ToolCallRecord
+	Activity  *ActivityIndex
 }
 
 // Message is an immutable-except-via-aggregate conversation message.
@@ -85,6 +86,8 @@ type Message struct {
 	reasoning        string
 	reasoningClipped bool
 	toolCalls        []ToolCallRecord
+	activity         *ActivityIndex
+	activityRestored bool
 }
 
 func (m Message) ID() MessageID         { return m.id }
@@ -106,12 +109,13 @@ func (m Message) ToolCalls() []ToolCallRecord { return cloneToolCallRecords(m.to
 // Conversation is the aggregate root: title plus an ordered, append-only
 // message history with at most one active generation.
 type Conversation struct {
-	id        ConversationID
-	title     string
-	createdAt time.Time
-	updatedAt time.Time
-	messages  []Message
-	events    []Event
+	id              ConversationID
+	title           string
+	createdAt       time.Time
+	updatedAt       time.Time
+	messages        []Message
+	events          []Event
+	activityUpdates []ActivityUpdate
 }
 
 func NewConversation(id ConversationID, title string, now time.Time) (*Conversation, error) {
@@ -196,10 +200,10 @@ func RestoreMessage(
 			return Message{}, err
 		}
 	}
-	hasArtifacts := artifacts.Reasoning != "" || len(artifacts.ToolCalls) > 0
+	hasArtifacts := artifacts.Reasoning != "" || len(artifacts.ToolCalls) > 0 || artifacts.Activity != nil
 	if hasArtifacts && role != RoleAssistant {
 		return Message{}, fmt.Errorf(
-			"%w: reasoning and tool calls are only allowed on assistant messages",
+			"%w: reasoning, tool calls and activity are only allowed on assistant messages",
 			ErrInvalidMessageArtifacts,
 		)
 	}
@@ -230,16 +234,29 @@ func RestoreMessage(
 			)
 		}
 	}
+	if artifacts.Activity != nil {
+		if err := validateActivityIndex(
+			artifacts.Activity,
+			content,
+			artifacts.Reasoning,
+			artifacts.ToolCalls,
+			status,
+		); err != nil {
+			return Message{}, err
+		}
+	}
 	return Message{
-		id:        id,
-		role:      role,
-		content:   content,
-		status:    status,
-		createdAt: createdAt,
-		updatedAt: updatedAt,
-		stats:     cloneReplyStats(stats),
-		reasoning: artifacts.Reasoning,
-		toolCalls: cloneToolCallRecords(artifacts.ToolCalls),
+		id:               id,
+		role:             role,
+		content:          content,
+		status:           status,
+		createdAt:        createdAt,
+		updatedAt:        updatedAt,
+		stats:            cloneReplyStats(stats),
+		reasoning:        artifacts.Reasoning,
+		toolCalls:        cloneToolCallRecords(artifacts.ToolCalls),
+		activity:         cloneActivityIndex(artifacts.Activity),
+		activityRestored: artifacts.Activity != nil,
 	}, nil
 }
 
@@ -269,6 +286,7 @@ func (c *Conversation) Message(id MessageID) (Message, bool) {
 
 func snapshotMessage(m Message) Message {
 	m.toolCalls = cloneToolCallRecords(m.toolCalls)
+	m.activity = cloneActivityIndex(m.activity)
 	return m
 }
 
@@ -384,7 +402,21 @@ func (c *Conversation) AppendAssistantDelta(id MessageID, delta string, now time
 	if msg.status != MessageStreaming {
 		return fmt.Errorf("%w: message %s in state %q, expected streaming", ErrInvalidMessageState, id, msg.status)
 	}
+	update := ActivityUpdate{MessageID: id}
+	if _, err := msg.ensureOpenActivityRound(now, &update); err != nil {
+		return err
+	}
+	start := len(msg.content)
 	msg.content += delta
+	msg.recordActivitySegment(
+		ActivityKindCommentary,
+		ActivitySourceText,
+		start,
+		len(msg.content),
+		now,
+		&update,
+	)
+	c.recordActivityUpdate(update)
 	msg.updatedAt = now
 	c.touch(now)
 	return nil
@@ -408,15 +440,31 @@ func (c *Conversation) AppendAssistantReasoning(id MessageID, delta string, now 
 	if msg.reasoningClipped {
 		return "", nil
 	}
+	update := ActivityUpdate{MessageID: id}
+	if _, err := msg.ensureOpenActivityRound(now, &update); err != nil {
+		return "", err
+	}
+	start := len(msg.reasoning)
 	accepted := delta
 	if len(msg.reasoning)+len(delta) > MaxReasoningBytes {
 		combined, _ := clipToBytes(msg.reasoning+delta, MaxReasoningBytes)
-		accepted = combined[len(msg.reasoning):]
+		accepted = combined[start:]
 		msg.reasoning = combined
 		msg.reasoningClipped = true
 	} else {
 		msg.reasoning += delta
 	}
+	if accepted != "" {
+		msg.recordActivitySegment(
+			ActivityKindReasoning,
+			ActivitySourceReasoning,
+			start,
+			len(msg.reasoning),
+			now,
+			&update,
+		)
+	}
+	c.recordActivityUpdate(update)
 	msg.updatedAt = now
 	c.touch(now)
 	return accepted, nil
@@ -459,6 +507,18 @@ func UniqueToolCallID(used []string, id string, position int) string {
 // MaxToolArgumentBytes are clipped at a rune boundary and mark the record
 // truncated.
 func (c *Conversation) StartToolCall(id MessageID, rec ToolCallRecord, now time.Time) (int, error) {
+	return c.StartToolCallWithMetadata(id, rec, nil, now)
+}
+
+// StartToolCallWithMetadata appends a running tool-call record together with
+// trusted semantic metadata on its activity entry. Existing callers that have
+// no trusted metadata use StartToolCall.
+func (c *Conversation) StartToolCallWithMetadata(
+	id MessageID,
+	rec ToolCallRecord,
+	metadata *ActivityMetadata,
+	now time.Time,
+) (int, error) {
 	msg, err := c.message(id)
 	if err != nil {
 		return 0, err
@@ -474,6 +534,11 @@ func (c *Conversation) StartToolCall(id MessageID, rec ToolCallRecord, now time.
 	for _, existing := range msg.toolCalls {
 		used = append(used, existing.ID)
 	}
+	if msg.activity != nil {
+		for _, entry := range msg.activity.Entries {
+			used = append(used, entry.ID)
+		}
+	}
 	rec.ID = UniqueToolCallID(used, rec.ID, index+1)
 	arguments, clipped := clipToBytes(rec.Arguments, MaxToolArgumentBytes)
 	rec.Arguments = arguments
@@ -484,6 +549,10 @@ func (c *Conversation) StartToolCall(id MessageID, rec ToolCallRecord, now time.
 	rec.Truncated = clipped
 	rec.startedAt = now
 	msg.toolCalls = append(msg.toolCalls, rec)
+	update := ActivityUpdate{MessageID: id}
+	round := msg.ensureToolActivityRound(now, &update)
+	msg.recordActivityAction(rec.ID, round, metadata, now, &update)
+	c.recordActivityUpdate(update)
 	msg.updatedAt = now
 	c.touch(now)
 	return index, nil
@@ -531,6 +600,9 @@ func (c *Conversation) FinishToolCall(
 	rec.Duration = duration
 	rec.Truncated = rec.Truncated || truncated || clipped
 	rec.startedAt = time.Time{}
+	update := ActivityUpdate{MessageID: id}
+	msg.finishActivityAction(rec.ID, now, duration, &update)
+	c.recordActivityUpdate(update)
 	msg.updatedAt = now
 	c.touch(now)
 	return nil
@@ -552,6 +624,11 @@ func (c *Conversation) CompleteAssistantReply(id MessageID, now time.Time, stats
 	if err := validateReplyStatsForMessage(msg.role, stats); err != nil {
 		return err
 	}
+	update := ActivityUpdate{MessageID: id}
+	if finalRound := msg.closeOpenActivityRound(ActivityBoundaryCompleted, now, &update); finalRound != nil {
+		msg.promoteFinalActivity(finalRound.Number, &update)
+	}
+	c.recordActivityUpdate(update)
 	msg.status = MessageCompleted
 	msg.updatedAt = now
 	msg.stats = cloneReplyStats(stats)
@@ -578,7 +655,10 @@ func (c *Conversation) FailAssistantReply(id MessageID, reason string, now time.
 	if err := validateReplyStatsForMessage(msg.role, stats); err != nil {
 		return err
 	}
-	finalizeRunningToolCalls(msg, ToolCallFailed, now)
+	update := ActivityUpdate{MessageID: id}
+	msg.closeOpenActivityRound(ActivityBoundaryFailed, now, &update)
+	finalizeRunningToolCalls(msg, ToolCallFailed, now, &update)
+	c.recordActivityUpdate(update)
 	msg.status = MessageFailed
 	msg.updatedAt = now
 	msg.stats = cloneReplyStats(stats)
@@ -603,7 +683,10 @@ func (c *Conversation) CancelAssistantReply(id MessageID, now time.Time, stats *
 	if err := validateReplyStatsForMessage(msg.role, stats); err != nil {
 		return err
 	}
-	finalizeRunningToolCalls(msg, ToolCallCancelled, now)
+	update := ActivityUpdate{MessageID: id}
+	msg.closeOpenActivityRound(ActivityBoundaryCancelled, now, &update)
+	finalizeRunningToolCalls(msg, ToolCallCancelled, now, &update)
+	c.recordActivityUpdate(update)
 	msg.status = MessageCancelled
 	msg.updatedAt = now
 	msg.stats = cloneReplyStats(stats)
@@ -644,7 +727,7 @@ func validateToolCallRecord(rec ToolCallRecord) error {
 // finalizeRunningToolCalls closes tool calls left running by a reply that
 // failed or was cancelled; elapsed time is only known for calls started in
 // this process.
-func finalizeRunningToolCalls(msg *Message, status ToolCallStatus, now time.Time) {
+func finalizeRunningToolCalls(msg *Message, status ToolCallStatus, now time.Time, update *ActivityUpdate) {
 	failed := status == ToolCallFailed
 	for i := range msg.toolCalls {
 		rec := &msg.toolCalls[i]
@@ -659,6 +742,7 @@ func finalizeRunningToolCalls(msg *Message, status ToolCallStatus, now time.Time
 				elapsed = 0
 			}
 			rec.Duration = elapsed
+			msg.finishActivityAction(rec.ID, now, elapsed, update)
 		}
 		rec.startedAt = time.Time{}
 	}
@@ -672,6 +756,27 @@ func (c *Conversation) Rename(title string, now time.Time) error {
 	c.title = normalized
 	c.touch(now)
 	return nil
+}
+
+// PullActivityUpdates returns accumulated activity changes and clears them.
+// Callers merge entries by stable ID and rounds by number.
+func (c *Conversation) PullActivityUpdates() []ActivityUpdate {
+	if len(c.activityUpdates) == 0 {
+		return nil
+	}
+	out := make([]ActivityUpdate, len(c.activityUpdates))
+	for i := range c.activityUpdates {
+		out[i] = c.activityUpdates[i].clone()
+	}
+	c.activityUpdates = nil
+	return out
+}
+
+func (c *Conversation) recordActivityUpdate(update ActivityUpdate) {
+	if len(update.Entries) == 0 && len(update.Rounds) == 0 {
+		return
+	}
+	c.activityUpdates = append(c.activityUpdates, update.clone())
 }
 
 // PullEvents returns accumulated events and clears them.

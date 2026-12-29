@@ -635,6 +635,9 @@ func TestVoiceEventSinkNilEmitter(t *testing.T) {
 		sink.VoiceReplyDone(voiceapp.VoiceReplyDoneEvent{ConversationID: "conv_1"})
 		sink.VoiceReplyFailed(voiceapp.VoiceReplyFailedEvent{ConversationID: "conv_1"})
 		sink.VoiceReplyCancelled(voiceapp.VoiceReplyCancelledEvent{ConversationID: "conv_1"})
+		sink.VoiceReplyReasoning(voiceapp.VoiceReplyReasoningEvent{ConversationID: "conv_1"})
+		sink.VoiceReplyToolCall(voiceapp.VoiceReplyToolCallEvent{ConversationID: "conv_1"})
+		sink.VoiceReplyActivity(voiceapp.VoiceReplyActivityEvent{ConversationID: "conv_1"})
 		sink.VoiceMicLevel(voiceapp.VoiceMicLevelEvent{Level: 0.1})
 	})
 }

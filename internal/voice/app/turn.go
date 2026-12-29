@@ -97,6 +97,13 @@ type turnState struct {
 	splitter         *SentenceSplitter
 	speechSuppressed bool
 
+	speechSignalled    bool
+	speechFirstRound   bool
+	speechBoundarySeen bool
+	speechFed          bool
+	speechText         strings.Builder
+	sawAction          bool
+
 	playback         *playbackRun
 	playbackFinished bool
 	speakingStarted  bool
@@ -142,6 +149,152 @@ func errorText(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+func (t *turnState) currentReplyText() string {
+	if t == nil {
+		return ""
+	}
+	if t.speechSignalled {
+		return t.speechText.String()
+	}
+	return t.accumulated.String()
+}
+
+func eventHasAction(ev ports.DialogueEvent) bool {
+	if ev.Kind == ports.DialogueToolCallEvent || ev.ToolCall != nil {
+		return true
+	}
+	if ev.Speech != nil && ev.Speech.Signal == ports.SpeechSignalToolBoundary {
+		return true
+	}
+	for _, entry := range ev.ActivityEntries {
+		if entry.Kind == "action" {
+			return true
+		}
+	}
+	return false
+}
+
+func appendSpeechText(b *strings.Builder, text string) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return
+	}
+	if b.Len() > 0 {
+		existing := b.String()
+		if !strings.HasSuffix(existing, " ") && !strings.HasSuffix(existing, "\n") {
+			b.WriteString("\n")
+		}
+	}
+	b.WriteString(trimmed)
+}
+
+func (s *Service) handleSpeechToolBoundary(turn *turnState, speech *ports.DialogueSpeech, ack chan struct{}) {
+	closeAck := func() {
+		if ack != nil {
+			close(ack)
+			ack = nil
+		}
+	}
+	if turn == nil || speech == nil {
+		closeAck()
+		return
+	}
+	turn.speechSignalled = true
+	turn.sawAction = true
+	if turn.speechBoundarySeen || speech.Signal != ports.SpeechSignalToolBoundary {
+		closeAck()
+		return
+	}
+	turn.speechBoundarySeen = true
+	turn.speechFirstRound = false
+	if turn.speechSuppressed || turn.splitter == nil {
+		closeAck()
+		return
+	}
+	phrases := turn.splitter.Flush()
+	if len(phrases) == 0 {
+		closeAck()
+		return
+	}
+	s.enqueuePhrases(turn, phrases, ack)
+}
+
+func (s *Service) handleSignalledDone(turn *turnState, ev ports.DialogueEvent, finalText string, ack chan struct{}) {
+	closeAck := func() {
+		if ack != nil {
+			close(ack)
+			ack = nil
+		}
+	}
+	turn.speechSignalled = true
+	speech := ev.Speech
+	alreadyStreamed := true
+	finalSpeechText := ""
+	if speech != nil && speech.Signal == ports.SpeechSignalFinal {
+		alreadyStreamed = speech.AlreadyStreamed
+		finalSpeechText = speech.FinalText
+	}
+	var phrases []string
+	if alreadyStreamed {
+		phrases = append(phrases, turn.splitter.Flush()...)
+		if len(phrases) == 0 && !turn.speechFed &&
+			strings.TrimSpace(turn.speechText.String()) == "" {
+			if strings.TrimSpace(finalSpeechText) != "" {
+				phrases = append(phrases, turn.splitter.Write(finalSpeechText)...)
+				phrases = append(phrases, turn.splitter.Flush()...)
+				appendSpeechText(&turn.speechText, finalSpeechText)
+			}
+		}
+	} else {
+		phrases = append(phrases, turn.splitter.Flush()...)
+		if strings.TrimSpace(finalSpeechText) != "" {
+			phrases = append(phrases, turn.splitter.Write(finalSpeechText)...)
+			phrases = append(phrases, turn.splitter.Flush()...)
+			appendSpeechText(&turn.speechText, finalSpeechText)
+		}
+	}
+	if len(phrases) == 0 && !turn.speakingStarted && !turn.sawAction {
+		closeAck()
+		s.logger.Warn("voice: reply is empty")
+		s.emitReplyFailed(turn, ev.MessageID, "empty reply")
+		s.abandonTurn(turn, "empty reply")
+		return
+	}
+	s.emitReplyDone(turn, ev.MessageID, finalText)
+	if len(phrases) == 0 {
+		closeAck()
+		s.tryCloseTurnInput(turn)
+		s.tryFinishSilentDone(turn)
+		return
+	}
+	s.enqueuePhrases(turn, phrases, ack)
+}
+
+func (s *Service) tryFinishSilentDone(turn *turnState) bool {
+	if turn == nil || s.turn != turn || turn.speechSuppressed {
+		return false
+	}
+	if turn.failure != nil || turn.replyFailed || turn.cancelRequested || turn.abandoned || turn.failureApplied {
+		return false
+	}
+	if turn.terminalKind != ports.DialogueDone || !turn.terminalReceived || !turn.streamSettled {
+		return false
+	}
+	if turn.playback != nil || len(turn.deferredPhrases) > 0 || turn.deferredAck != nil {
+		return false
+	}
+	if s.session.State() != domain.VoiceThinking {
+		return false
+	}
+	if err := s.session.ReplyFinished(s.clock()); err != nil {
+		s.logger.Warn("voice: reply finished", "error", err)
+		return false
+	}
+	s.discardDomainEvents()
+	s.completeTurn(turn)
+	return true
 }
 
 func (s *Service) emitReplyDelta(turn *turnState, messageID, delta string) {
@@ -201,6 +354,159 @@ func (s *Service) emitReplyCancelled(turn *turnState, messageID string) {
 		ConversationID: turn.owner.current(),
 		MessageID:      messageID,
 	})
+}
+
+func (s *Service) emitLiveReasoning(turn *turnState, ev ports.DialogueEvent) {
+	if s.liveSink == nil || turn == nil {
+		return
+	}
+	messageID := ev.MessageID
+	if messageID == "" {
+		messageID = turn.messageID
+	}
+	conversationID := ev.ConversationID
+	if conversationID == "" {
+		conversationID = turn.owner.current()
+	}
+	event := VoiceReplyReasoningEvent{
+		ConversationID: conversationID,
+		MessageID:      messageID,
+		Delta:          ev.Reasoning,
+	}
+	s.deliverLiveSink(func(sink LiveReplySink) { sink.VoiceReplyReasoning(event) })
+}
+
+func (s *Service) emitLiveToolCall(turn *turnState, ev ports.DialogueEvent) {
+	if s.liveSink == nil || turn == nil || ev.ToolCall == nil {
+		return
+	}
+	messageID := ev.MessageID
+	if messageID == "" {
+		messageID = turn.messageID
+	}
+	conversationID := ev.ConversationID
+	if conversationID == "" {
+		conversationID = turn.owner.current()
+	}
+	event := VoiceReplyToolCallEvent{
+		ConversationID: conversationID,
+		MessageID:      messageID,
+		Call: VoiceMessageToolCall{
+			ID:         ev.ToolCall.ID,
+			Name:       ev.ToolCall.Name,
+			Arguments:  ev.ToolCall.Arguments,
+			Result:     ev.ToolCall.Result,
+			Status:     ev.ToolCall.Status,
+			IsError:    ev.ToolCall.IsError,
+			DurationMs: ev.ToolCall.DurationMs,
+			Truncated:  ev.ToolCall.Truncated,
+		},
+	}
+	s.deliverLiveSink(func(sink LiveReplySink) { sink.VoiceReplyToolCall(event) })
+}
+
+func (s *Service) emitLiveActivity(turn *turnState, ev ports.DialogueEvent) {
+	if s.liveSink == nil || turn == nil {
+		return
+	}
+	if len(ev.ActivityEntries) == 0 && len(ev.ActivityRounds) == 0 {
+		return
+	}
+	messageID := ev.MessageID
+	if messageID == "" {
+		messageID = turn.messageID
+	}
+	conversationID := ev.ConversationID
+	if conversationID == "" {
+		conversationID = turn.owner.current()
+	}
+	event := VoiceReplyActivityEvent{
+		ConversationID: conversationID,
+		MessageID:      messageID,
+		Entries:        liveActivityEntries(ev.ActivityEntries),
+		Rounds:         liveActivityRounds(ev.ActivityRounds),
+	}
+	s.deliverLiveSink(func(sink LiveReplySink) { sink.VoiceReplyActivity(event) })
+}
+
+func (s *Service) deliverLiveSink(deliver func(LiveReplySink)) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			s.logger.Error("voice: live reply sink panic", "panic", recovered)
+		}
+	}()
+	deliver(s.liveSink)
+}
+
+func liveActivityEntries(entries []ports.DialogueActivityEntry) []VoiceActivityEntry {
+	out := make([]VoiceActivityEntry, 0, len(entries))
+	for _, entry := range entries {
+		dto := VoiceActivityEntry{
+			ID:        entry.ID,
+			Kind:      entry.Kind,
+			Round:     entry.Round,
+			Placement: entry.Placement,
+		}
+		if entry.Range != nil {
+			dto.Range = &VoiceActivityRange{
+				Source: entry.Range.Source,
+				Start:  entry.Range.Start,
+				End:    entry.Range.End,
+			}
+		}
+		if entry.Timing != nil {
+			dto.Timing = &VoiceActivityTiming{
+				StartedAt:  cloneActivityTime(entry.Timing.StartedAt),
+				EndedAt:    cloneActivityTime(entry.Timing.EndedAt),
+				DurationMs: cloneActivityInt64(entry.Timing.DurationMs),
+			}
+		}
+		if entry.Metadata != nil {
+			dto.Metadata = &VoiceActivityMetadata{
+				Kind:  entry.Metadata.Kind,
+				Label: entry.Metadata.Label,
+				Icon:  entry.Metadata.Icon,
+				Group: entry.Metadata.Group,
+			}
+		}
+		out = append(out, dto)
+	}
+	return out
+}
+
+func liveActivityRounds(rounds []ports.DialogueActivityRound) []VoiceActivityRound {
+	out := make([]VoiceActivityRound, 0, len(rounds))
+	for _, round := range rounds {
+		dto := VoiceActivityRound{
+			Number:   round.Number,
+			Boundary: round.Boundary,
+		}
+		if round.Timing != nil {
+			dto.Timing = &VoiceActivityTiming{
+				StartedAt:  cloneActivityTime(round.Timing.StartedAt),
+				EndedAt:    cloneActivityTime(round.Timing.EndedAt),
+				DurationMs: cloneActivityInt64(round.Timing.DurationMs),
+			}
+		}
+		out = append(out, dto)
+	}
+	return out
+}
+
+func cloneActivityTime(value *time.Time) *time.Time {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	return &copy
+}
+
+func cloneActivityInt64(value *int64) *int64 {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	return &copy
 }
 
 func (s *Service) startSTT(
@@ -548,6 +854,7 @@ func (s *Service) handleReplyEvent(turn *turnState, ev ports.DialogueEvent, ack 
 		if !s.stopping {
 			s.applyConversationMove(turn, ev)
 		}
+		s.emitLiveActivity(turn, ev)
 		closeAck()
 		return
 	}
@@ -561,26 +868,69 @@ func (s *Service) handleReplyEvent(turn *turnState, ev ports.DialogueEvent, ack 
 		closeAck()
 		return
 	}
+	if eventHasAction(ev) {
+		turn.sawAction = true
+	}
 	switch ev.Kind {
 	case ports.DialogueStarted:
 		if ev.MessageID != "" {
 			turn.messageID = ev.MessageID
 		}
+		if ev.Speech != nil {
+			turn.speechSignalled = true
+			if ev.Speech.Signal == ports.SpeechSignalFirstRound {
+				turn.speechFirstRound = true
+			}
+		}
 		s.bindTurnUsage(turn, ev.UserMessageIDs)
+		s.emitLiveActivity(turn, ev)
+		closeAck()
+	case ports.DialogueReasoning:
+		if ev.MessageID != "" {
+			turn.messageID = ev.MessageID
+		}
+		s.emitLiveReasoning(turn, ev)
+		s.emitLiveActivity(turn, ev)
+		closeAck()
+	case ports.DialogueToolCallEvent:
+		if ev.MessageID != "" {
+			turn.messageID = ev.MessageID
+		}
+		s.emitLiveToolCall(turn, ev)
+		s.emitLiveActivity(turn, ev)
+		if ev.Speech != nil && ev.Speech.Signal == ports.SpeechSignalToolBoundary {
+			s.handleSpeechToolBoundary(turn, ev.Speech, ack)
+			return
+		}
+		if ev.Speech != nil {
+			turn.speechSignalled = true
+		}
 		closeAck()
 	case ports.DialogueDelta:
 		if ev.MessageID != "" {
 			turn.messageID = ev.MessageID
 		}
 		if ev.Delta == "" {
+			s.emitLiveActivity(turn, ev)
 			closeAck()
 			return
 		}
 		s.emitReplyDelta(turn, ev.MessageID, ev.Delta)
+		s.emitLiveActivity(turn, ev)
 		turn.accumulated.WriteString(ev.Delta)
+		if turn.speechSignalled && turn.speechFirstRound {
+			turn.speechText.WriteString(ev.Delta)
+		}
 		if turn.speechSuppressed {
 			closeAck()
 			return
+		}
+		if turn.speechSignalled && !turn.speechFirstRound {
+			closeAck()
+			return
+		}
+		if strings.TrimSpace(ev.Delta) != "" {
+			turn.speechFed = true
 		}
 		phrases := turn.splitter.Write(ev.Delta)
 		if len(phrases) == 0 {
@@ -592,6 +942,7 @@ func (s *Service) handleReplyEvent(turn *turnState, ev ports.DialogueEvent, ack 
 		if ev.MessageID != "" {
 			turn.messageID = ev.MessageID
 		}
+		s.emitLiveActivity(turn, ev)
 		turn.terminalReceived = true
 		turn.terminalKind = ports.DialogueDone
 		if turn.speechSuppressed {
@@ -603,7 +954,7 @@ func (s *Service) handleReplyEvent(turn *turnState, ev ports.DialogueEvent, ack 
 				finalText = turn.accumulated.String()
 			}
 			closeAck()
-			if strings.TrimSpace(finalText) == "" {
+			if strings.TrimSpace(finalText) == "" && !turn.sawAction {
 				s.logger.Warn("voice: reply is empty")
 				s.emitReplyFailed(turn, ev.MessageID, "empty reply")
 				s.abandonTurn(turn, "empty reply")
@@ -611,6 +962,17 @@ func (s *Service) handleReplyEvent(turn *turnState, ev ports.DialogueEvent, ack 
 			}
 			s.emitReplyDone(turn, ev.MessageID, finalText)
 			s.tryFinishSuppressedTurn(turn)
+			return
+		}
+		if turn.speechSignalled || ev.Speech != nil {
+			finalText := ev.Text
+			if turn.accumulated.Len() == 0 && ev.Text != "" {
+				turn.accumulated.WriteString(ev.Text)
+			}
+			if finalText == "" {
+				finalText = turn.accumulated.String()
+			}
+			s.handleSignalledDone(turn, ev, finalText, ack)
 			return
 		}
 		var phrases []string
@@ -623,7 +985,7 @@ func (s *Service) handleReplyEvent(turn *turnState, ev ports.DialogueEvent, ack 
 		if finalText == "" {
 			finalText = turn.accumulated.String()
 		}
-		if len(phrases) == 0 && !turn.speakingStarted {
+		if len(phrases) == 0 && !turn.speakingStarted && !turn.sawAction {
 			closeAck()
 			s.logger.Warn("voice: reply is empty")
 			s.emitReplyFailed(turn, ev.MessageID, "empty reply")
@@ -634,6 +996,7 @@ func (s *Service) handleReplyEvent(turn *turnState, ev ports.DialogueEvent, ack 
 		if len(phrases) == 0 {
 			closeAck()
 			s.tryCloseTurnInput(turn)
+			s.tryFinishSilentDone(turn)
 			return
 		}
 		s.enqueuePhrases(turn, phrases, ack)
@@ -641,6 +1004,7 @@ func (s *Service) handleReplyEvent(turn *turnState, ev ports.DialogueEvent, ack 
 		if ev.MessageID != "" {
 			turn.messageID = ev.MessageID
 		}
+		s.emitLiveActivity(turn, ev)
 		turn.terminalReceived = true
 		turn.terminalKind = ports.DialogueFailed
 		closeAck()
@@ -653,6 +1017,7 @@ func (s *Service) handleReplyEvent(turn *turnState, ev ports.DialogueEvent, ack 
 		if ev.MessageID != "" {
 			turn.messageID = ev.MessageID
 		}
+		s.emitLiveActivity(turn, ev)
 		turn.terminalReceived = true
 		turn.terminalKind = ports.DialogueCancelled
 		closeAck()
@@ -1692,6 +2057,7 @@ func (s *Service) handleReplySettled(turn *turnState, err error) {
 			return
 		}
 		s.tryCloseTurnInput(turn)
+		s.tryFinishSilentDone(turn)
 	}
 }
 

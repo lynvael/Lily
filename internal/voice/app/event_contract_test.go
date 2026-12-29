@@ -153,6 +153,47 @@ func removeString(values []string, target string) []string {
 	return out
 }
 
+// TestLiveReplyEventsMatchUI covers the out-of-band live reply sink events:
+// they mirror the same Wails payload shapes as the text path and never enter
+// the voice event buffer or spool codec.
+func TestLiveReplyEventsMatchUI(t *testing.T) {
+	consts, structs := parseUIDTO(t)
+	uiKind, ok := consts["EventReplyActivity"]
+	require.True(t, ok)
+	require.Equal(t, "reply.activity", uiKind)
+
+	tests := []struct {
+		name     string
+		event    any
+		uiStruct string
+	}{
+		{name: "reply reasoning", event: VoiceReplyReasoningEvent{}, uiStruct: "ReplyReasoningPayload"},
+		{name: "reply tool call", event: VoiceReplyToolCallEvent{}, uiStruct: "ReplyToolCallPayload"},
+		{name: "reply activity", event: VoiceReplyActivityEvent{}, uiStruct: "ReplyActivityPayload"},
+		{name: "tool call", event: VoiceMessageToolCall{}, uiStruct: "MessageToolCall"},
+		{name: "activity entry", event: VoiceActivityEntry{}, uiStruct: "MessageActivityEntry"},
+		{name: "activity round", event: VoiceActivityRound{}, uiStruct: "MessageActivityRound"},
+		{name: "activity range", event: VoiceActivityRange{}, uiStruct: "MessageActivityRange"},
+		{name: "activity timing", event: VoiceActivityTiming{}, uiStruct: "MessageActivityTiming"},
+		{name: "activity metadata", event: VoiceActivityMetadata{}, uiStruct: "MessageActivityMetadata"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			uiFields, ok := structs[tc.uiStruct]
+			require.True(t, ok, "ui struct %s not found", tc.uiStruct)
+			require.Equal(t, uiFields, jsonFieldsOf(reflect.TypeOf(tc.event)))
+		})
+	}
+	for _, event := range []any{
+		VoiceReplyReasoningEvent{},
+		VoiceReplyToolCallEvent{},
+		VoiceReplyActivityEvent{},
+	} {
+		_, err := encodeVoiceEvent(event)
+		require.Error(t, err, "live reply events must not be spoolable")
+	}
+}
+
 // TestVoiceMicLevelEventMatchesUI covers the ephemeral voice.micLevel event
 // separately: it bypasses the event buffer and spool codec, so it is not part
 // of the spooled event tables.

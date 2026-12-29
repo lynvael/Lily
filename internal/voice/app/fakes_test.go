@@ -38,6 +38,9 @@ type recordingSink struct {
 	replyFailures []VoiceReplyFailedEvent
 	replyCancels  []VoiceReplyCancelledEvent
 	micLevels     []VoiceMicLevelEvent
+	liveReasoning []VoiceReplyReasoningEvent
+	liveTools     []VoiceReplyToolCallEvent
+	liveActivity  []VoiceReplyActivityEvent
 }
 
 func (s *recordingSink) VoiceState(event VoiceStateEvent) {
@@ -92,6 +95,42 @@ func (s *recordingSink) VoiceMicLevel(event VoiceMicLevelEvent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.micLevels = append(s.micLevels, event)
+}
+
+func (s *recordingSink) VoiceReplyReasoning(event VoiceReplyReasoningEvent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.liveReasoning = append(s.liveReasoning, event)
+}
+
+func (s *recordingSink) VoiceReplyToolCall(event VoiceReplyToolCallEvent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.liveTools = append(s.liveTools, event)
+}
+
+func (s *recordingSink) VoiceReplyActivity(event VoiceReplyActivityEvent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.liveActivity = append(s.liveActivity, event)
+}
+
+func (s *recordingSink) liveReasoningSnapshot() []VoiceReplyReasoningEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]VoiceReplyReasoningEvent(nil), s.liveReasoning...)
+}
+
+func (s *recordingSink) liveToolsSnapshot() []VoiceReplyToolCallEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]VoiceReplyToolCallEvent(nil), s.liveTools...)
+}
+
+func (s *recordingSink) liveActivitySnapshot() []VoiceReplyActivityEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]VoiceReplyActivityEvent(nil), s.liveActivity...)
 }
 
 func (s *recordingSink) micLevelsSnapshot() []VoiceMicLevelEvent {

@@ -223,14 +223,17 @@ func (s *ChatService) pump(stream conversationapp.ReplyStream, conversationID do
 				MessageID:      string(ev.MessageID),
 				Delta:          ev.Delta,
 			})
+			s.emitActivity(evOwner, ev)
 		case conversationapp.ReplyReasoning:
 			s.emit(EventReplyReasoning, ReplyReasoningPayload{
 				ConversationID: string(evOwner),
 				MessageID:      string(ev.MessageID),
 				Delta:          ev.Reasoning,
 			})
+			s.emitActivity(evOwner, ev)
 		case conversationapp.ReplyToolCall:
 			if ev.ToolCall == nil {
+				s.emitActivity(evOwner, ev)
 				continue
 			}
 			s.emit(EventReplyTool, ReplyToolCallPayload{
@@ -238,7 +241,9 @@ func (s *ChatService) pump(stream conversationapp.ReplyStream, conversationID do
 				MessageID:      string(ev.MessageID),
 				Call:           toMessageToolCall(*ev.ToolCall),
 			})
+			s.emitActivity(evOwner, ev)
 		case conversationapp.ReplyDone:
+			s.emitActivity(evOwner, ev)
 			s.emit(EventReplyDone, ReplyDonePayload{
 				ConversationID: string(evOwner),
 				MessageID:      string(ev.MessageID),
@@ -246,6 +251,7 @@ func (s *ChatService) pump(stream conversationapp.ReplyStream, conversationID do
 				Stats:          s.eventMessageStats(evOwner, ev.MessageID, ev.Stats),
 			})
 		case conversationapp.ReplyFailed:
+			s.emitActivity(evOwner, ev)
 			s.emit(EventReplyFailed, ReplyFailedPayload{
 				ConversationID: string(evOwner),
 				MessageID:      string(ev.MessageID),
@@ -253,6 +259,7 @@ func (s *ChatService) pump(stream conversationapp.ReplyStream, conversationID do
 				Stats:          s.eventMessageStats(evOwner, ev.MessageID, ev.Stats),
 			})
 		case conversationapp.ReplyCancelled:
+			s.emitActivity(evOwner, ev)
 			s.emit(EventReplyCancelled, ReplyCancelledPayload{
 				ConversationID: string(evOwner),
 				MessageID:      string(ev.MessageID),
@@ -271,9 +278,23 @@ func (s *ChatService) pump(stream conversationapp.ReplyStream, conversationID do
 				OriginDeleted:        ev.OriginDeleted,
 				Messages:             toMessageDTOs(ev.Exchange),
 			})
+			s.emitActivity(evOwner, ev)
 		default:
+			s.emitActivity(evOwner, ev)
 		}
 	}
+}
+
+func (s *ChatService) emitActivity(conversationID domain.ConversationID, ev conversationapp.ReplyEvent) {
+	if len(ev.ActivityEntries) == 0 && len(ev.ActivityRounds) == 0 {
+		return
+	}
+	s.emit(EventReplyActivity, ReplyActivityPayload{
+		ConversationID: string(conversationID),
+		MessageID:      string(ev.MessageID),
+		Entries:        toMessageActivityEntries(ev.ActivityEntries),
+		Rounds:         toMessageActivityRounds(ev.ActivityRounds),
+	})
 }
 
 func errorText(err error) string {
@@ -327,7 +348,76 @@ func toMessageDTO(m domain.Message, stats *MessageStats) Message {
 		CreatedAt: m.CreatedAt(),
 		UpdatedAt: m.UpdatedAt(),
 		Stats:     stats,
+		Activity:  toMessageActivity(m.Activity()),
 	}
+}
+
+func toMessageActivity(index *domain.ActivityIndex) *MessageActivity {
+	if index == nil {
+		return nil
+	}
+	return &MessageActivity{
+		Version: index.Version,
+		Entries: toMessageActivityEntries(index.Entries),
+		Rounds:  toMessageActivityRounds(index.Rounds),
+	}
+}
+
+func toMessageActivityEntries(entries []domain.ActivityEntry) []MessageActivityEntry {
+	out := make([]MessageActivityEntry, 0, len(entries))
+	for _, entry := range entries {
+		dto := MessageActivityEntry{
+			ID:        entry.ID,
+			Kind:      string(entry.Kind),
+			Round:     entry.Round,
+			Placement: string(entry.Placement),
+		}
+		if entry.Range != nil {
+			dto.Range = &MessageActivityRange{
+				Source: string(entry.Range.Source),
+				Start:  entry.Range.Start,
+				End:    entry.Range.End,
+			}
+		}
+		dto.Timing = toMessageActivityTiming(entry.Timing)
+		if entry.Metadata != nil {
+			dto.Metadata = &MessageActivityMetadata{
+				Kind:  entry.Metadata.Kind,
+				Label: entry.Metadata.Label,
+				Icon:  entry.Metadata.Icon,
+				Group: entry.Metadata.Group,
+			}
+		}
+		out = append(out, dto)
+	}
+	return out
+}
+
+func toMessageActivityRounds(rounds []domain.ActivityRound) []MessageActivityRound {
+	out := make([]MessageActivityRound, 0, len(rounds))
+	for _, round := range rounds {
+		out = append(out, MessageActivityRound{
+			Number:   round.Number,
+			Boundary: string(round.Boundary),
+			Timing:   toMessageActivityTiming(round.Timing),
+		})
+	}
+	return out
+}
+
+func toMessageActivityTiming(timing domain.ActivityTiming) *MessageActivityTiming {
+	if timing.Start == nil && timing.End == nil && timing.Duration == nil {
+		return nil
+	}
+	dto := &MessageActivityTiming{
+		StartedAt: timing.Start,
+		EndedAt:   timing.End,
+	}
+	if timing.Duration != nil {
+		ms := timing.Duration.Milliseconds()
+		dto.DurationMs = &ms
+	}
+	return dto
 }
 
 func toMessageDTOs(messages []domain.Message) []Message {

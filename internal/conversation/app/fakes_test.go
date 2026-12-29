@@ -36,10 +36,20 @@ func (e *testToolExecutor) Definitions() []ports.ToolDefinition {
 	definitions := e.registry.Definitions()
 	out := make([]ports.ToolDefinition, 0, len(definitions))
 	for _, definition := range definitions {
+		var metadata *domain.ActivityMetadata
+		if definition.Metadata != nil {
+			metadata = &domain.ActivityMetadata{
+				Kind:  definition.Metadata.Kind,
+				Label: definition.Metadata.Label,
+				Icon:  definition.Metadata.Icon,
+				Group: definition.Metadata.Group,
+			}
+		}
 		out = append(out, ports.ToolDefinition{
 			Name:        definition.Name,
 			Description: definition.Description,
 			Parameters:  definition.Parameters,
+			Metadata:    metadata,
 		})
 	}
 	return out
@@ -425,6 +435,7 @@ func testProfile() domain.ModelProfile {
 type fakeTool struct {
 	mu         sync.Mutex
 	definition ports.ToolDefinition
+	metadata   *tools.SemanticMetadata
 	calls      []ports.ToolCall
 	execute    func(ctx context.Context, call ports.ToolCall) (testToolResult, error)
 }
@@ -436,6 +447,7 @@ func (t *fakeTool) Definition() tools.Definition {
 		Name:        t.definition.Name,
 		Description: t.definition.Description,
 		Parameters:  t.definition.Parameters,
+		Metadata:    t.metadata,
 	}
 }
 

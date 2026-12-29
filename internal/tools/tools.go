@@ -7,11 +7,22 @@ import (
 	"encoding/json"
 )
 
+// SemanticMetadata is optional trusted open-vocabulary metadata declared by a
+// tool registration. Presentation falls back to the generic action form or the
+// tool name for missing or unknown values; provider payloads never supply it.
+type SemanticMetadata struct {
+	Kind  string
+	Label string
+	Icon  string
+	Group string
+}
+
 // Definition describes an app tool offered to the model.
 type Definition struct {
 	Name        string
 	Description string
 	Parameters  json.RawMessage
+	Metadata    *SemanticMetadata
 }
 
 // Call is one complete tool call requested by the model.

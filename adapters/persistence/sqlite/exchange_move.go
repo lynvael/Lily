@@ -74,6 +74,9 @@ func applyExchangeMove(
 	if err := reparentExchangeMessages(ctx, tx, origin.ID(), destination.ID(), moved); err != nil {
 		return err
 	}
+	if err := syncMessageChildren(ctx, tx, destination.ID(), moved); err != nil {
+		return fmt.Errorf("sync moved message children: %w", err)
+	}
 	if err := reattributeMovedUsage(ctx, tx, origin.ID(), destination.ID(), moved); err != nil {
 		return err
 	}
@@ -166,14 +169,14 @@ func reparentExchangeMessages(
 		if text := m.Reasoning(); text != "" {
 			reasoning = sql.NullString{String: text, Valid: true}
 		}
-		toolCallsJSON, err := encodeToolCallsJSON(m.ToolCalls())
+		activityVersion, err := activityVersionNull(m.Activity())
 		if err != nil {
-			return fmt.Errorf("encode message %s tool calls: %w", m.ID(), err)
+			return fmt.Errorf("message %s activity: %w", m.ID(), err)
 		}
 		res, err := tx.ExecContext(ctx,
 			`UPDATE messages
 			    SET conversation_id = ?, position = ?, role = ?, content = ?, status = ?,
-			        created_at = ?, updated_at = ?, reasoning = ?, tool_calls_json = ?
+			        created_at = ?, updated_at = ?, reasoning = ?, activity_version = ?
 			  WHERE id = ? AND conversation_id = ?`,
 			string(destinationID),
 			int64(i),
@@ -183,7 +186,7 @@ func reparentExchangeMessages(
 			m.CreatedAt().UnixMilli(),
 			m.UpdatedAt().UnixMilli(),
 			reasoning,
-			toolCallsJSON,
+			activityVersion,
 			string(m.ID()),
 			string(originID),
 		)

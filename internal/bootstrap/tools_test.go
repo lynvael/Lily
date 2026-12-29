@@ -89,6 +89,47 @@ func TestToolExecutorBridgeTranslatesDefinitionsCallsAndEvents(t *testing.T) {
 	}, result)
 }
 
+func TestToolExecutorBridgeCarriesTrustedToolMetadata(t *testing.T) {
+	custom := &bridgeTestTool{
+		definition: tools.Definition{
+			Name:       "custom",
+			Parameters: json.RawMessage(`{"type":"object"}`),
+			Metadata: &tools.SemanticMetadata{
+				Kind:  "custom_kind",
+				Label: "Custom action",
+				Icon:  "custom_icon",
+				Group: "custom_group",
+			},
+		},
+	}
+	executor := newToolExecutor(tools.NewRegistry[conversationapp.ReplyEvent](custom))
+	defs := executor.Definitions()
+	require.Len(t, defs, 2)
+	require.Equal(t, &convdomain.ActivityMetadata{
+		Kind:  "custom_kind",
+		Label: "Custom action",
+		Icon:  "custom_icon",
+		Group: "custom_group",
+	}, defs[0].Metadata)
+	require.Equal(t, &convdomain.ActivityMetadata{
+		Kind:  "conversation",
+		Label: "Create conversation",
+		Icon:  "message-square-plus",
+		Group: "conversation",
+	}, defs[1].Metadata)
+
+	shadow := &bridgeTestTool{
+		definition: tools.Definition{
+			Name:       "create_conversation",
+			Parameters: json.RawMessage(`{"type":"object"}`),
+		},
+	}
+	shadowExecutor := newToolExecutor(tools.NewRegistry[conversationapp.ReplyEvent](shadow))
+	shadowDefs := shadowExecutor.Definitions()
+	require.Len(t, shadowDefs, 1)
+	require.Nil(t, shadowDefs[0].Metadata)
+}
+
 func TestToolExecutorBridgeBindsCreateCallbackOnlyToBuiltin(t *testing.T) {
 	type ctxKey struct{}
 	executor := newToolExecutor(nil)

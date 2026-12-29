@@ -31,6 +31,120 @@ type exchangeFixture struct {
 	retainedIDs    []string
 }
 
+func fixtureTiming(start, end time.Time, duration time.Duration) convdomain.ActivityTiming {
+	s, e, d := start, end, duration
+	return convdomain.ActivityTiming{Start: &s, End: &e, Duration: &d}
+}
+
+func fixtureOpenTiming(start time.Time) convdomain.ActivityTiming {
+	s := start
+	return convdomain.ActivityTiming{Start: &s}
+}
+
+func fixtureCompletedActivity() *convdomain.ActivityIndex {
+	base := testBaseTime
+	return &convdomain.ActivityIndex{
+		Version: convdomain.ActivityIndexVersion,
+		Rounds: []convdomain.ActivityRound{{
+			Number:   1,
+			Boundary: convdomain.ActivityBoundaryCompleted,
+			Timing:   fixtureTiming(base.Add(2*time.Second), base.Add(3*time.Second), time.Second),
+		}},
+		Entries: []convdomain.ActivityEntry{
+			{
+				ID:        "seg_1",
+				Kind:      convdomain.ActivityKindReasoning,
+				Round:     1,
+				Placement: convdomain.ActivityPlacementRound,
+				Range: &convdomain.ActivityRange{
+					Source: convdomain.ActivitySourceReasoning,
+					Start:  0,
+					End:    len("old reasoning"),
+				},
+				Timing: fixtureTiming(base.Add(2*time.Second), base.Add(3*time.Second), time.Second),
+			},
+			{
+				ID:        "seg_2",
+				Kind:      convdomain.ActivityKindFinal,
+				Round:     1,
+				Placement: convdomain.ActivityPlacementRound,
+				Range: &convdomain.ActivityRange{
+					Source: convdomain.ActivitySourceText,
+					Start:  0,
+					End:    len("old answer"),
+				},
+				Timing: fixtureTiming(base.Add(2*time.Second), base.Add(3*time.Second), time.Second),
+			},
+			{
+				ID:        "old_tc",
+				Kind:      convdomain.ActivityKindAction,
+				Round:     1,
+				Placement: convdomain.ActivityPlacementToolBoundary,
+				Timing:    fixtureTiming(base.Add(2*time.Second), base.Add(3*time.Second), 10*time.Millisecond),
+			},
+		},
+	}
+}
+
+func fixtureStreamingActivity() *convdomain.ActivityIndex {
+	base := testBaseTime
+	return &convdomain.ActivityIndex{
+		Version: convdomain.ActivityIndexVersion,
+		Rounds: []convdomain.ActivityRound{
+			{
+				Number:   1,
+				Boundary: convdomain.ActivityBoundaryToolCalls,
+				Timing:   fixtureTiming(base.Add(6*time.Second), base.Add(7*time.Second), time.Second),
+			},
+			{
+				Number:   2,
+				Boundary: convdomain.ActivityBoundaryOpen,
+				Timing:   fixtureOpenTiming(base.Add(7 * time.Second)),
+			},
+		},
+		Entries: []convdomain.ActivityEntry{
+			{
+				ID:        "seg_1",
+				Kind:      convdomain.ActivityKindReasoning,
+				Round:     1,
+				Placement: convdomain.ActivityPlacementRound,
+				Range: &convdomain.ActivityRange{
+					Source: convdomain.ActivitySourceReasoning,
+					Start:  0,
+					End:    len("thinking"),
+				},
+				Timing: fixtureTiming(base.Add(6*time.Second), base.Add(7*time.Second), time.Second),
+			},
+			{
+				ID:        "seg_2",
+				Kind:      convdomain.ActivityKindCommentary,
+				Round:     1,
+				Placement: convdomain.ActivityPlacementRound,
+				Range: &convdomain.ActivityRange{
+					Source: convdomain.ActivitySourceText,
+					Start:  0,
+					End:    len("partial reply"),
+				},
+				Timing: fixtureTiming(base.Add(6*time.Second), base.Add(7*time.Second), time.Second),
+			},
+			{
+				ID:        "tc_1",
+				Kind:      convdomain.ActivityKindAction,
+				Round:     1,
+				Placement: convdomain.ActivityPlacementToolBoundary,
+				Timing:    fixtureTiming(base.Add(6*time.Second), base.Add(7*time.Second), 250*time.Millisecond),
+			},
+			{
+				ID:        "tc_2",
+				Kind:      convdomain.ActivityKindAction,
+				Round:     1,
+				Placement: convdomain.ActivityPlacementToolBoundary,
+				Timing:    fixtureOpenTiming(base.Add(7 * time.Second)),
+			},
+		},
+	}
+}
+
 func newExchangeFixture(t *testing.T, withHistory bool) *exchangeFixture {
 	t.Helper()
 	base := testBaseTime
@@ -61,6 +175,7 @@ func newExchangeFixture(t *testing.T, withHistory bool) *exchangeFixture {
 						Result: `{"ok":true}`, Status: convdomain.ToolCallCompleted,
 						Duration: 10 * time.Millisecond,
 					}},
+					Activity: fixtureCompletedActivity(),
 				},
 				fixtureReplyStats(t)),
 		)
@@ -83,6 +198,7 @@ func newExchangeFixture(t *testing.T, withHistory bool) *exchangeFixture {
 					},
 					{ID: "tc_2", Name: "lookup", Arguments: `{}`, Status: convdomain.ToolCallRunning},
 				},
+				Activity: fixtureStreamingActivity(),
 			},
 			nil,
 		),
@@ -251,6 +367,7 @@ func requireSameMessageArtifacts(t *testing.T, want, got *convdomain.Conversatio
 		require.Equal(t, wm.Status(), gm.Status(), "message %d status", i)
 		require.Equal(t, wm.Reasoning(), gm.Reasoning(), "message %d reasoning", i)
 		require.Equal(t, wm.ToolCalls(), gm.ToolCalls(), "message %d tool calls", i)
+		require.Equal(t, wm.Activity(), gm.Activity(), "message %d activity", i)
 		require.Equal(t, wm.Stats(), gm.Stats(), "message %d stats", i)
 		assertTimeMillis(t, wm.CreatedAt(), gm.CreatedAt())
 		assertTimeMillis(t, wm.UpdatedAt(), gm.UpdatedAt())
@@ -323,6 +440,175 @@ func TestConversationRepositoryMoveExchangeRetainsHistoryAndMetadata(t *testing.
 	require.NoError(t, err)
 	require.Equal(t, retainedUsageRecords(t, f), gotOriginUsage)
 	require.Equal(t, len(records), rowCount(t, db, "usage_records"))
+}
+
+func TestConversationRepositoryMoveExchangePersistsCandidateActivityAfterFinishToolCall(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := newTestDB(t)
+	repo := NewConversationRepository(db)
+	f := newExchangeFixture(t, true)
+
+	require.NoError(t, repo.Save(ctx, f.origin))
+	before, err := repo.Get(ctx, f.originID)
+	require.NoError(t, err)
+	beforeReply, ok := before.Message(f.replyID)
+	require.True(t, ok)
+	require.Equal(t, convdomain.ToolCallRunning, beforeReply.ToolCalls()[1].Status)
+	require.Len(t, beforeReply.Activity().Entries, 4)
+	beforeAction := beforeReply.Activity().Entries[3]
+	require.Equal(t, "tc_2", beforeAction.ID)
+	require.Nil(t, beforeAction.Timing.End)
+	require.Nil(t, beforeAction.Timing.Duration)
+	beforeCalls := storedToolCallRows(t, db, f.replyID)
+	beforeEntries := storedActivityEntryRows(t, db, f.replyID)
+	require.Len(t, beforeCalls, 2)
+	require.Equal(t, "running", beforeCalls[1].Status)
+	require.False(t, beforeEntries[3].EndedAtNs.Valid)
+
+	move := f.move
+	require.NoError(t, move.FinishToolCall(
+		f.replyID,
+		1,
+		`{"found":true}`,
+		convdomain.ToolCallCompleted,
+		false,
+		125*time.Millisecond,
+		false,
+		f.moveAt,
+	))
+	wantDest := move.Destination()
+	wantReply, ok := wantDest.Message(f.replyID)
+	require.True(t, ok)
+	require.Equal(t, convdomain.ToolCallCompleted, wantReply.ToolCalls()[1].Status)
+	require.Equal(t, f.moveAt.UnixMilli(), wantReply.UpdatedAt().UnixMilli())
+	wantAction := wantReply.Activity().Entries[3]
+	require.Equal(t, "tc_2", wantAction.ID)
+	require.NotNil(t, wantAction.Timing.End)
+	require.Equal(t, f.moveAt.UTC(), wantAction.Timing.End.UTC())
+	require.NotNil(t, wantAction.Timing.Duration)
+	require.Equal(t, 125*time.Millisecond, *wantAction.Timing.Duration)
+
+	require.NoError(t, repo.MoveExchange(ctx, move))
+
+	gotDest, err := repo.Get(ctx, f.destID)
+	require.NoError(t, err)
+	requireSameMessageArtifacts(t, wantDest, gotDest)
+	gotReply, ok := gotDest.Message(f.replyID)
+	require.True(t, ok)
+	require.Equal(t, `{"found":true}`, gotReply.ToolCalls()[1].Result)
+	require.Equal(t, convdomain.ToolCallCompleted, gotReply.ToolCalls()[1].Status)
+	require.Equal(t, 125*time.Millisecond, gotReply.ToolCalls()[1].Duration)
+	require.Equal(t, wantReply.Activity(), gotReply.Activity())
+
+	afterCalls := storedToolCallRows(t, db, f.replyID)
+	afterEntries := storedActivityEntryRows(t, db, f.replyID)
+	require.Equal(t, "completed", afterCalls[1].Status)
+	require.Equal(t, `{"found":true}`, afterCalls[1].Result)
+	require.Equal(t, int64(125), afterCalls[1].DurationMs)
+	require.Equal(t, "tc_2", afterEntries[3].EntryID)
+	require.Equal(t, f.moveAt.UnixNano(), afterEntries[3].EndedAtNs.Int64)
+	require.Equal(t, int64(125*time.Millisecond), afterEntries[3].DurationNs.Int64)
+
+	gotOrigin, err := repo.Get(ctx, f.originID)
+	require.NoError(t, err)
+	requireSameMessageArtifacts(t, move.Origin(), gotOrigin)
+	gotOld, ok := gotOrigin.Message(f.oldAssistantID)
+	require.True(t, ok)
+	require.Equal(t, fixtureCompletedActivity(), gotOld.Activity())
+}
+
+func TestConversationRepositoryMoveExchangeActivityRollsBackOnFailure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := newTestDB(t)
+	repo := NewConversationRepository(db)
+	f := newExchangeFixture(t, true)
+	require.NoError(t, repo.Save(ctx, f.origin))
+
+	before, err := repo.Get(ctx, f.originID)
+	require.NoError(t, err)
+	beforeReply, ok := before.Message(f.replyID)
+	require.True(t, ok)
+	beforeCalls := storedToolCallRows(t, db, f.replyID)
+	beforeEntries := storedActivityEntryRows(t, db, f.replyID)
+
+	execSQL(t, db, fmt.Sprintf(
+		`CREATE TRIGGER reject_reparent_activity BEFORE UPDATE ON messages
+		 WHEN OLD.id = '%s' AND NEW.conversation_id = '%s'
+		 BEGIN SELECT RAISE(ABORT, 'injected activity reparent failure'); END`,
+		string(f.replyID), string(f.destID)))
+
+	move := f.move
+	require.NoError(t, move.FinishToolCall(
+		f.replyID,
+		1,
+		`{"found":true}`,
+		convdomain.ToolCallCompleted,
+		false,
+		125*time.Millisecond,
+		false,
+		f.moveAt,
+	))
+	err = repo.MoveExchange(ctx, move)
+	require.ErrorContains(t, err, "injected activity reparent failure")
+
+	gotDest, err := repo.Get(ctx, f.destID)
+	require.ErrorIs(t, err, convports.ErrNotFound)
+	require.Nil(t, gotDest)
+
+	gotOrigin, err := repo.Get(ctx, f.originID)
+	require.NoError(t, err)
+	gotReply, ok := gotOrigin.Message(f.replyID)
+	require.True(t, ok)
+	require.Equal(t, convdomain.ToolCallRunning, gotReply.ToolCalls()[1].Status)
+	require.Empty(t, gotReply.ToolCalls()[1].Result)
+	require.Equal(t, beforeReply.Activity(), gotReply.Activity())
+	require.Equal(t, beforeCalls, storedToolCallRows(t, db, f.replyID))
+	require.Equal(t, beforeEntries, storedActivityEntryRows(t, db, f.replyID))
+}
+
+func TestConversationRepositoryMoveExchangeChildSyncRollsBackOnFailure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := newTestDB(t)
+	repo := NewConversationRepository(db)
+	f := newExchangeFixture(t, true)
+	require.NoError(t, repo.Save(ctx, f.origin))
+	beforeCalls := storedToolCallRows(t, db, f.replyID)
+	beforeEntries := storedActivityEntryRows(t, db, f.replyID)
+
+	execSQL(t, db, fmt.Sprintf(
+		`CREATE TRIGGER reject_moved_tool_call BEFORE UPDATE ON message_tool_calls
+		 WHEN NEW.message_id = '%s'
+		 BEGIN SELECT RAISE(ABORT, 'injected child sync failure'); END`,
+		string(f.replyID),
+	))
+
+	move := f.move
+	require.NoError(t, move.FinishToolCall(
+		f.replyID,
+		1,
+		`{"found":true}`,
+		convdomain.ToolCallCompleted,
+		false,
+		125*time.Millisecond,
+		false,
+		f.moveAt,
+	))
+	err := repo.MoveExchange(ctx, move)
+	require.ErrorContains(t, err, "injected child sync failure")
+
+	gotDest, err := repo.Get(ctx, f.destID)
+	require.ErrorIs(t, err, convports.ErrNotFound)
+	require.Nil(t, gotDest)
+	gotOrigin, err := repo.Get(ctx, f.originID)
+	require.NoError(t, err)
+	gotReply, ok := gotOrigin.Message(f.replyID)
+	require.True(t, ok)
+	require.Equal(t, convdomain.ToolCallRunning, gotReply.ToolCalls()[1].Status)
+	require.Equal(t, beforeCalls, storedToolCallRows(t, db, f.replyID))
+	require.Equal(t, beforeEntries, storedActivityEntryRows(t, db, f.replyID))
 }
 
 func TestConversationRepositoryMoveExchangeDeletesEmptyOrigin(t *testing.T) {

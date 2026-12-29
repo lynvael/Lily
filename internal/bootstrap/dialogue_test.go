@@ -185,6 +185,8 @@ func TestMapDialogueEventKind(t *testing.T) {
 	}{
 		{in: conversationapp.ReplyStarted, want: voiceports.DialogueStarted},
 		{in: conversationapp.ReplyDelta, want: voiceports.DialogueDelta},
+		{in: conversationapp.ReplyReasoning, want: voiceports.DialogueReasoning},
+		{in: conversationapp.ReplyToolCall, want: voiceports.DialogueToolCallEvent},
 		{in: conversationapp.ReplyDone, want: voiceports.DialogueDone},
 		{in: conversationapp.ReplyFailed, want: voiceports.DialogueFailed},
 		{in: conversationapp.ReplyCancelled, want: voiceports.DialogueCancelled},
@@ -211,7 +213,7 @@ func (s *dialogueReplyStream) Recv() (conversationapp.ReplyEvent, error) {
 
 func (s *dialogueReplyStream) Close() error { return nil }
 
-func TestDialogueStreamSkipsReasoningAndToolEvents(t *testing.T) {
+func TestDialogueStreamForwardsReasoningAndToolEvents(t *testing.T) {
 	msgID, err := convdomain.NewMessageID()
 	require.NoError(t, err)
 	source := &dialogueReplyStream{events: []conversationapp.ReplyEvent{
@@ -249,8 +251,15 @@ func TestDialogueStreamSkipsReasoningAndToolEvents(t *testing.T) {
 		require.NoError(t, recvErr)
 		events = append(events, ev)
 	}
+	toolCall := &voiceports.DialogueToolCall{
+		ID:     "call_1",
+		Name:   "custom",
+		Status: string(convdomain.ToolCallRunning),
+	}
 	require.Equal(t, []voiceports.DialogueEvent{
 		{Kind: voiceports.DialogueStarted, MessageID: string(msgID)},
+		{Kind: voiceports.DialogueReasoning, MessageID: string(msgID), Reasoning: "think"},
+		{Kind: voiceports.DialogueToolCallEvent, MessageID: string(msgID), ToolCall: toolCall},
 		{
 			Kind:                 voiceports.DialogueConversationCreated,
 			MessageID:            string(msgID),
@@ -263,6 +272,87 @@ func TestDialogueStreamSkipsReasoningAndToolEvents(t *testing.T) {
 		{Kind: voiceports.DialogueDelta, MessageID: string(msgID), Delta: "Hi"},
 		{Kind: voiceports.DialogueDone, MessageID: string(msgID), Text: "Hi"},
 	}, events)
+}
+
+func TestDialogueStreamMapsActivityAndSpeech(t *testing.T) {
+	msgID, err := convdomain.NewMessageID()
+	require.NoError(t, err)
+	now := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	source := &dialogueReplyStream{events: []conversationapp.ReplyEvent{
+		{
+			Kind:      conversationapp.ReplyStarted,
+			MessageID: msgID,
+			Speech: &conversationapp.SpeechEvent{
+				Signal: conversationapp.SpeechFirstRound,
+				Round:  1,
+			},
+		},
+		{
+			Kind:      conversationapp.ReplyReasoning,
+			MessageID: msgID,
+			Reasoning: "think",
+			ActivityEntries: []convdomain.ActivityEntry{{
+				ID:        "seg_1",
+				Kind:      convdomain.ActivityKindReasoning,
+				Round:     1,
+				Placement: convdomain.ActivityPlacementRound,
+				Range:     &convdomain.ActivityRange{Source: convdomain.ActivitySourceReasoning, Start: 0, End: 5},
+				Timing: convdomain.ActivityTiming{
+					Start:    &now,
+					End:      &now,
+					Duration: func() *time.Duration { d := time.Second; return &d }(),
+				},
+			}},
+			ActivityRounds: []convdomain.ActivityRound{{Number: 1, Boundary: convdomain.ActivityBoundaryOpen}},
+		},
+		{
+			Kind:      conversationapp.ReplyDone,
+			MessageID: msgID,
+			Text:      "Hi.",
+			Speech: &conversationapp.SpeechEvent{
+				Signal:          conversationapp.SpeechFinal,
+				Round:           1,
+				FinalText:       "Hi.",
+				AlreadyStreamed: true,
+			},
+		},
+	}}
+	stream := &dialogueStream{stream: source}
+	started, err := stream.Recv()
+	require.NoError(t, err)
+	require.Equal(t, voiceports.DialogueStarted, started.Kind)
+	require.NotNil(t, started.Speech)
+	require.Equal(t, string(conversationapp.SpeechFirstRound), started.Speech.Signal)
+	require.Equal(t, 1, started.Speech.Round)
+
+	reasoning, err := stream.Recv()
+	require.NoError(t, err)
+	require.Equal(t, voiceports.DialogueReasoning, reasoning.Kind)
+	require.Equal(t, "think", reasoning.Reasoning)
+	require.Len(t, reasoning.ActivityEntries, 1)
+	entry := reasoning.ActivityEntries[0]
+	require.Equal(t, "seg_1", entry.ID)
+	require.Equal(t, "reasoning", entry.Kind)
+	require.NotNil(t, entry.Range)
+	require.Equal(t, 0, entry.Range.Start)
+	require.Equal(t, 5, entry.Range.End)
+	require.NotNil(t, entry.Timing)
+	require.Equal(t, now, *entry.Timing.StartedAt)
+	require.NotNil(t, entry.Timing.DurationMs)
+	require.Equal(t, int64(1000), *entry.Timing.DurationMs)
+	require.Len(t, reasoning.ActivityRounds, 1)
+	require.Equal(t, 1, reasoning.ActivityRounds[0].Number)
+	require.Equal(t, "open", reasoning.ActivityRounds[0].Boundary)
+
+	done, err := stream.Recv()
+	require.NoError(t, err)
+	require.Equal(t, voiceports.DialogueDone, done.Kind)
+	require.Equal(t, "Hi.", done.Text)
+	require.NotNil(t, done.Speech)
+	require.Equal(t, string(conversationapp.SpeechFinal), done.Speech.Signal)
+	require.Equal(t, "Hi.", done.Speech.FinalText)
+	require.True(t, done.Speech.AlreadyStreamed)
+	require.Equal(t, 1, done.Speech.Round)
 }
 
 func TestSettingsProfileProviderPreserveThinking(t *testing.T) {
@@ -387,12 +477,23 @@ func TestDialogueAdapter(t *testing.T) {
 		require.NoError(t, recvErr)
 		events = append(events, ev)
 	}
-	require.Len(t, events, 4)
+	require.Len(t, events, 6)
 	require.Equal(t, voiceports.DialogueStarted, events[0].Kind)
 	require.Equal(t, convID, events[0].ConversationID)
 	require.NotEmpty(t, events[0].UserMessageIDs)
-	require.Equal(t, voiceports.DialogueConversationCreated, events[1].Kind)
-	move := events[1]
+	require.NotNil(t, events[0].Speech)
+	require.Equal(t, voiceports.SpeechSignalFirstRound, events[0].Speech.Signal)
+	require.Equal(t, 1, events[0].Speech.Round)
+	require.Equal(t, voiceports.DialogueToolCallEvent, events[1].Kind)
+	require.NotNil(t, events[1].ToolCall)
+	require.Equal(t, "call_1", events[1].ToolCall.ID)
+	require.NotNil(t, events[1].Speech)
+	require.Equal(t, voiceports.SpeechSignalToolBoundary, events[1].Speech.Signal)
+	require.Equal(t, 1, events[1].Speech.Round)
+	require.False(t, events[1].Speech.FirstRoundHadText)
+	require.Equal(t, convID, events[1].ConversationID)
+	require.Equal(t, voiceports.DialogueConversationCreated, events[2].Kind)
+	move := events[2]
 	require.NotEmpty(t, move.ConversationID)
 	require.NotEqual(t, convID, move.ConversationID)
 	require.Equal(t, "Fresh topic", move.Title)
@@ -401,14 +502,22 @@ func TestDialogueAdapter(t *testing.T) {
 	require.Equal(t, events[0].MessageID, move.MessageID)
 	require.Equal(t, events[0].UserMessageIDs, move.UserMessageIDs)
 	require.Len(t, move.UserMessageIDs, 2)
-	require.Equal(t, voiceports.DialogueDelta, events[2].Kind)
-	require.Equal(t, "Hello.", events[2].Delta)
-	require.Equal(t, move.ConversationID, events[2].ConversationID)
-	require.Equal(t, voiceports.DialogueDone, events[3].Kind)
-	require.Equal(t, "Hello.", events[3].Text)
-	require.NotEmpty(t, events[3].MessageID)
-	require.Equal(t, move.ConversationID, events[3].ConversationID)
-	require.Equal(t, events[0].MessageID, events[3].MessageID)
+	require.Equal(t, voiceports.DialogueToolCallEvent, events[3].Kind)
+	require.NotNil(t, events[3].ToolCall)
+	require.Equal(t, string(convdomain.ToolCallCompleted), events[3].ToolCall.Status)
+	require.Equal(t, voiceports.DialogueDelta, events[4].Kind)
+	require.Equal(t, "Hello.", events[4].Delta)
+	require.Equal(t, move.ConversationID, events[4].ConversationID)
+	require.Equal(t, voiceports.DialogueDone, events[5].Kind)
+	require.Equal(t, "Hello.", events[5].Text)
+	require.NotEmpty(t, events[5].MessageID)
+	require.Equal(t, move.ConversationID, events[5].ConversationID)
+	require.Equal(t, events[0].MessageID, events[5].MessageID)
+	require.NotNil(t, events[5].Speech)
+	require.Equal(t, voiceports.SpeechSignalFinal, events[5].Speech.Signal)
+	require.Equal(t, 2, events[5].Speech.Round)
+	require.Equal(t, "Hello.", events[5].Speech.FinalText)
+	require.False(t, events[5].Speech.AlreadyStreamed)
 
 	model.mu.Lock()
 	require.Equal(t, "You are Lily.\n\nBe brief.", model.systemPrompt)

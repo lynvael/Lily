@@ -30,6 +30,12 @@ func (t *createConversationTool[Event]) Definition() Definition {
 		Name:        createConversationToolName,
 		Description: "Create a new conversation for a new topic and return its id and title.",
 		Parameters:  createConversationParameters,
+		Metadata: &SemanticMetadata{
+			Kind:  "conversation",
+			Label: "Create conversation",
+			Icon:  "message-square-plus",
+			Group: "conversation",
+		},
 	}
 }
 

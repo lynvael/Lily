@@ -21,7 +21,7 @@ func (s *Service) startArbiter(sttAttempt *captureAttempt) {
 	interruptedMessageID := ""
 	if s.turn != nil {
 		convID = s.turn.owner.current()
-		currentReply = s.turn.accumulated.String()
+		currentReply = s.turn.currentReplyText()
 		interruptedMessageID = s.turn.messageID
 	}
 	baseCtx, baseCancel := context.WithCancel(s.ctx)

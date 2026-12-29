@@ -9,6 +9,11 @@ import (
 	"github.com/lynvael/Lily/internal/conversation/ports"
 )
 
+type completionSpeech struct {
+	AlreadyStreamed bool
+	Round           int
+}
+
 // finalize claims the reply's single terminal outcome before mutating the
 // aggregate. A cancellation requested before the claim wins over the desired
 // outcome; a claim made first makes later cancellation requests no-ops. The
@@ -22,6 +27,7 @@ func (s *Service) finalize(
 	cause error,
 	stats *domain.ReplyStats,
 	entries []ports.UsageEntry,
+	speech *completionSpeech,
 ) {
 	if s.beforeTerminalClaim != nil {
 		s.beforeTerminalClaim()
@@ -36,7 +42,7 @@ func (s *Service) finalize(
 	case terminalFailed:
 		s.finishFailed(stream, conv, replyID, pendingFinals, cause, stats, entries)
 	default:
-		s.finishCompleted(stream, conv, replyID, stats, entries)
+		s.finishCompleted(stream, conv, replyID, stats, entries, speech)
 	}
 }
 
@@ -46,21 +52,32 @@ func (s *Service) finishCompleted(
 	replyID domain.MessageID,
 	stats *domain.ReplyStats,
 	entries []ports.UsageEntry,
+	speech *completionSpeech,
 ) {
 	if err := conv.CompleteAssistantReply(replyID, s.clock(), stats); err != nil {
 		s.finishFailed(stream, conv, replyID, nil, err, nil, entries)
 		return
 	}
 	if err := s.saveTerminal(stream, conv, "conversation: save completed reply"); err != nil {
-		s.finalizePersistedFailure(stream, conv.ID(), replyID, nil, err, nil, entries, nil)
+		s.finalizePersistedFailure(stream, conv, replyID, nil, err, nil, entries, nil)
 		return
 	}
-	s.emitTerminal(stream, conv.ID(), ReplyEvent{
+	done := ReplyEvent{
 		Kind:      ReplyDone,
 		MessageID: replyID,
 		Text:      messageText(conv, replyID),
 		Stats:     stats,
-	}, entries)
+	}
+	attachActivityUpdates(conv, &done)
+	if speech != nil {
+		done.Speech = &SpeechEvent{
+			Signal:          SpeechFinal,
+			Round:           speech.Round,
+			FinalText:       messageFinalText(conv, replyID),
+			AlreadyStreamed: speech.AlreadyStreamed,
+		}
+	}
+	s.emitTerminal(stream, conv.ID(), done, entries)
 }
 
 func (s *Service) finishFailed(
@@ -74,21 +91,23 @@ func (s *Service) finishFailed(
 ) {
 	if err := conv.FailAssistantReply(replyID, cause.Error(), s.clock(), stats); err != nil {
 		s.logger.Warn("conversation: mark reply failed", "conversation", string(conv.ID()), "error", err)
-		s.finalizePersistedFailure(stream, conv.ID(), replyID, pendingFinals, cause, stats, entries, nil)
+		s.finalizePersistedFailure(stream, conv, replyID, pendingFinals, cause, stats, entries, nil)
 		return
 	}
 	localFinal := toolCallRecords(conv, replyID, pendingFinals)
 	if err := s.saveTerminal(stream, conv, "conversation: save failed reply"); err != nil {
-		s.finalizePersistedFailure(stream, conv.ID(), replyID, pendingFinals, cause, stats, entries, localFinal)
+		s.finalizePersistedFailure(stream, conv, replyID, pendingFinals, cause, stats, entries, localFinal)
 		return
 	}
 	emitFinalToolCalls(stream, conv.ID(), replyID, localFinal)
-	s.emitTerminal(stream, conv.ID(), ReplyEvent{
+	failed := ReplyEvent{
 		Kind:      ReplyFailed,
 		MessageID: replyID,
 		Err:       cause,
 		Stats:     stats,
-	}, entries)
+	}
+	attachActivityUpdates(conv, &failed)
+	s.emitTerminal(stream, conv.ID(), failed, entries)
 }
 
 // finalizePersistedFailure fails the still-active reply in the persisted
@@ -98,7 +117,7 @@ func (s *Service) finishFailed(
 // snapshots and is emitted when reconciliation cannot provide a saved state.
 func (s *Service) finalizePersistedFailure(
 	stream *replyStream,
-	conversationID domain.ConversationID,
+	conv *domain.Conversation,
 	replyID domain.MessageID,
 	pendingFinals []int,
 	cause error,
@@ -106,6 +125,7 @@ func (s *Service) finalizePersistedFailure(
 	entries []ports.UsageEntry,
 	localFinal []domain.ToolCallRecord,
 ) {
+	conversationID := conv.ID()
 	records, reconcileErr := s.reconciledFinalToolCalls(
 		stream,
 		conversationID,
@@ -120,12 +140,14 @@ func (s *Service) finalizePersistedFailure(
 		s.logger.Warn("conversation: reconcile failed reply", "conversation", string(conversationID), "error", reconcileErr)
 	}
 	emitFinalToolCalls(stream, conversationID, replyID, records)
-	s.emitTerminal(stream, conversationID, ReplyEvent{
+	failed := ReplyEvent{
 		Kind:      ReplyFailed,
 		MessageID: replyID,
 		Err:       cause,
 		Stats:     stats,
-	}, entries)
+	}
+	attachActivityUpdates(conv, &failed)
+	s.emitTerminal(stream, conversationID, failed, entries)
 }
 
 func (s *Service) finishCancelled(
@@ -161,23 +183,27 @@ func (s *Service) finishCancelled(
 				reconcileErr,
 			)
 			emitFinalToolCalls(stream, conv.ID(), replyID, records)
-			s.emitTerminal(stream, conv.ID(), ReplyEvent{
+			failed := ReplyEvent{
 				Kind:      ReplyFailed,
 				MessageID: replyID,
 				Err:       err,
 				Stats:     stats,
-			}, entries)
+			}
+			attachActivityUpdates(conv, &failed)
+			s.emitTerminal(stream, conv.ID(), failed, entries)
 			return
 		}
 		emitFinalToolCalls(stream, conv.ID(), replyID, records)
 	} else {
 		emitFinalToolCalls(stream, conv.ID(), replyID, localFinal)
 	}
-	s.emitTerminal(stream, conv.ID(), ReplyEvent{
+	cancelled := ReplyEvent{
 		Kind:      ReplyCancelled,
 		MessageID: replyID,
 		Stats:     stats,
-	}, entries)
+	}
+	attachActivityUpdates(conv, &cancelled)
+	s.emitTerminal(stream, conv.ID(), cancelled, entries)
 }
 
 // reconciledFinalToolCalls reconciles a terminal state against the persisted
@@ -247,22 +273,26 @@ func (s *Service) finishUnpersisted(
 			localFinal = toolCallRecords(conv, replyID, pendingFinals)
 		}
 		emitFinalToolCalls(stream, conv.ID(), replyID, localFinal)
-		s.emitTerminal(stream, conv.ID(), ReplyEvent{
+		cancelled := ReplyEvent{
 			Kind:      ReplyCancelled,
 			MessageID: replyID,
 			Stats:     stats,
-		}, entries)
+		}
+		attachActivityUpdates(conv, &cancelled)
+		s.emitTerminal(stream, conv.ID(), cancelled, entries)
 	default:
 		if err := conv.FailAssistantReply(replyID, cause.Error(), s.clock(), stats); err == nil {
 			localFinal = toolCallRecords(conv, replyID, pendingFinals)
 		}
 		emitFinalToolCalls(stream, conv.ID(), replyID, localFinal)
-		s.emitTerminal(stream, conv.ID(), ReplyEvent{
+		failed := ReplyEvent{
 			Kind:      ReplyFailed,
 			MessageID: replyID,
 			Err:       cause,
 			Stats:     stats,
-		}, entries)
+		}
+		attachActivityUpdates(conv, &failed)
+		s.emitTerminal(stream, conv.ID(), failed, entries)
 	}
 }
 
@@ -284,6 +314,16 @@ func (s *Service) reconcilePersistedTerminal(
 	}
 	s.drainEvents(persisted)
 	return persisted, nil
+}
+
+func messageFinalText(conv *domain.Conversation, id domain.MessageID) string {
+	if msg, ok := conv.Message(id); ok {
+		if msg.Activity() == nil {
+			return msg.Text()
+		}
+		return msg.FinalText()
+	}
+	return ""
 }
 
 const usageRecordTimeout = 2 * time.Second

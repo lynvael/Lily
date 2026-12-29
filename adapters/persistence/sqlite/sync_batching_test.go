@@ -302,6 +302,90 @@ func TestConversationRepositorySaveRollsBackOnLaterMessageBatchFailure(t *testin
 	require.Equal(t, "seed stale", stored.Messages()[0].Text())
 }
 
+func TestConversationRepositoryChildRowsBatchAcrossBatchesAndPruneStale(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := newTestDB(t)
+	repo := NewConversationRepository(db)
+	base := testBaseTime
+
+	entries := make([]convdomain.ActivityEntry, activityEntryUpsertBatchSize*10+5)
+	for i := range entries {
+		entries[i] = convdomain.ActivityEntry{
+			ID:        fmt.Sprintf("seg_%d", i+1),
+			Kind:      convdomain.ActivityKindGeneric,
+			Placement: convdomain.ActivityPlacementUnknown,
+		}
+	}
+	msgOne := mustMessageWithArtifacts(t, msgID(1), convdomain.RoleAssistant, "hello",
+		convdomain.MessageCompleted, base, base,
+		convdomain.RestoredArtifacts{Activity: &convdomain.ActivityIndex{
+			Version: convdomain.ActivityIndexVersion,
+			Entries: entries,
+			Rounds:  []convdomain.ActivityRound{},
+		}})
+
+	calls := make([]convdomain.ToolCallRecord, toolCallUpsertBatchSize*2+20)
+	for i := range calls {
+		calls[i] = convdomain.ToolCallRecord{
+			ID:        fmt.Sprintf("call_%d", i+1),
+			Name:      "tool",
+			Arguments: "{}",
+			Status:    convdomain.ToolCallCompleted,
+		}
+	}
+	msgTwo := mustMessageWithArtifacts(t, msgID(2), convdomain.RoleAssistant, "hello",
+		convdomain.MessageCompleted, base, base,
+		convdomain.RestoredArtifacts{ToolCalls: calls})
+
+	rounds := make([]convdomain.ActivityRound, activityRoundUpsertBatchSize+10)
+	for i := range rounds {
+		rounds[i] = convdomain.ActivityRound{
+			Number:   i + 1,
+			Boundary: convdomain.ActivityBoundaryCompleted,
+		}
+	}
+	msgThree := mustMessageWithArtifacts(t, msgID(3), convdomain.RoleAssistant, "hello",
+		convdomain.MessageCompleted, base, base,
+		convdomain.RestoredArtifacts{Activity: &convdomain.ActivityIndex{
+			Version: convdomain.ActivityIndexVersion,
+			Entries: []convdomain.ActivityEntry{},
+			Rounds:  rounds,
+		}})
+
+	conv := mustConversation(t, convID(1), "Child batches", base, base, msgOne, msgTwo, msgThree)
+	require.NoError(t, repo.Save(ctx, conv))
+	require.Equal(t, len(entries), rowCount(t, db, "message_activity_entries"))
+	require.Equal(t, len(calls), rowCount(t, db, "message_tool_calls"))
+	require.Equal(t, len(rounds), rowCount(t, db, "message_activity_rounds"))
+
+	got, err := repo.Get(ctx, conv.ID())
+	require.NoError(t, err)
+	assertConversationStored(t, conv, got)
+	for _, m := range got.Messages() {
+		wantMessage, ok := conv.Message(m.ID())
+		require.True(t, ok)
+		require.Equal(t, wantMessage.Activity(), m.Activity())
+		require.Equal(t, wantMessage.ToolCalls(), m.ToolCalls())
+	}
+
+	cleared := mustConversation(t, conv.ID(), "Child batches", base, base,
+		mustMessage(t, msgID(1), convdomain.RoleAssistant, "hello", convdomain.MessageCompleted, base, base),
+		mustMessage(t, msgID(2), convdomain.RoleAssistant, "hello", convdomain.MessageCompleted, base, base),
+		mustMessage(t, msgID(3), convdomain.RoleAssistant, "hello", convdomain.MessageCompleted, base, base),
+	)
+	require.NoError(t, repo.Save(ctx, cleared))
+	require.Equal(t, 0, rowCount(t, db, "message_activity_entries"))
+	require.Equal(t, 0, rowCount(t, db, "message_tool_calls"))
+	require.Equal(t, 0, rowCount(t, db, "message_activity_rounds"))
+	clearedGot, err := repo.Get(ctx, conv.ID())
+	require.NoError(t, err)
+	for _, m := range clearedGot.Messages() {
+		require.Nil(t, m.Activity())
+		require.Nil(t, m.ToolCalls())
+	}
+}
+
 func TestConversationRepositorySaveRollsBackOnLaterStatsBatchFailure(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -130,8 +130,9 @@ type VoiceEventSink struct {
 }
 
 var (
-	_ voiceapp.EventSink    = (*VoiceEventSink)(nil)
-	_ voiceapp.MicLevelSink = (*VoiceEventSink)(nil)
+	_ voiceapp.EventSink     = (*VoiceEventSink)(nil)
+	_ voiceapp.MicLevelSink  = (*VoiceEventSink)(nil)
+	_ voiceapp.LiveReplySink = (*VoiceEventSink)(nil)
 )
 
 func NewVoiceEventSink(emitter EventEmitter) *VoiceEventSink {
@@ -197,6 +198,95 @@ func (s *VoiceEventSink) VoiceReplyDelta(event voiceapp.VoiceReplyDeltaEvent) {
 		MessageID:      event.MessageID,
 		Delta:          event.Delta,
 	})
+}
+
+func (s *VoiceEventSink) VoiceReplyReasoning(event voiceapp.VoiceReplyReasoningEvent) {
+	if s.emitter == nil {
+		return
+	}
+	s.emitter.Emit(EventReplyReasoning, ReplyReasoningPayload{
+		ConversationID: event.ConversationID,
+		MessageID:      event.MessageID,
+		Delta:          event.Delta,
+	})
+}
+
+func (s *VoiceEventSink) VoiceReplyToolCall(event voiceapp.VoiceReplyToolCallEvent) {
+	if s.emitter == nil {
+		return
+	}
+	s.emitter.Emit(EventReplyTool, ReplyToolCallPayload{
+		ConversationID: event.ConversationID,
+		MessageID:      event.MessageID,
+		Call: MessageToolCall{
+			ID:         event.Call.ID,
+			Name:       event.Call.Name,
+			Arguments:  event.Call.Arguments,
+			Result:     event.Call.Result,
+			Status:     event.Call.Status,
+			IsError:    event.Call.IsError,
+			DurationMs: event.Call.DurationMs,
+			Truncated:  event.Call.Truncated,
+		},
+	})
+}
+
+func (s *VoiceEventSink) VoiceReplyActivity(event voiceapp.VoiceReplyActivityEvent) {
+	if s.emitter == nil {
+		return
+	}
+	payload := ReplyActivityPayload{
+		ConversationID: event.ConversationID,
+		MessageID:      event.MessageID,
+		Entries:        make([]MessageActivityEntry, 0, len(event.Entries)),
+		Rounds:         make([]MessageActivityRound, 0, len(event.Rounds)),
+	}
+	for _, entry := range event.Entries {
+		dto := MessageActivityEntry{
+			ID:        entry.ID,
+			Kind:      entry.Kind,
+			Round:     entry.Round,
+			Placement: entry.Placement,
+		}
+		if entry.Range != nil {
+			dto.Range = &MessageActivityRange{
+				Source: entry.Range.Source,
+				Start:  entry.Range.Start,
+				End:    entry.Range.End,
+			}
+		}
+		if entry.Timing != nil {
+			dto.Timing = &MessageActivityTiming{
+				StartedAt:  entry.Timing.StartedAt,
+				EndedAt:    entry.Timing.EndedAt,
+				DurationMs: entry.Timing.DurationMs,
+			}
+		}
+		if entry.Metadata != nil {
+			dto.Metadata = &MessageActivityMetadata{
+				Kind:  entry.Metadata.Kind,
+				Label: entry.Metadata.Label,
+				Icon:  entry.Metadata.Icon,
+				Group: entry.Metadata.Group,
+			}
+		}
+		payload.Entries = append(payload.Entries, dto)
+	}
+	for _, round := range event.Rounds {
+		dto := MessageActivityRound{
+			Number:   round.Number,
+			Boundary: round.Boundary,
+		}
+		if round.Timing != nil {
+			dto.Timing = &MessageActivityTiming{
+				StartedAt:  round.Timing.StartedAt,
+				EndedAt:    round.Timing.EndedAt,
+				DurationMs: round.Timing.DurationMs,
+			}
+		}
+		payload.Rounds = append(payload.Rounds, dto)
+	}
+	s.emitter.Emit(EventReplyActivity, payload)
 }
 
 func (s *VoiceEventSink) VoiceReplyDone(event voiceapp.VoiceReplyDoneEvent) {

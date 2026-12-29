@@ -31,6 +31,32 @@ const (
 	ReplyConversationCreated ReplyEventKind = "conversation_created"
 )
 
+// SpeechSignal is an explicit reply-structure signal for speech eligibility;
+// playback is driven from these signals in a later increment.
+type SpeechSignal string
+
+const (
+	SpeechFirstRound   SpeechSignal = "first_round"
+	SpeechToolBoundary SpeechSignal = "tool_boundary"
+	SpeechFinal        SpeechSignal = "final"
+)
+
+// SpeechEvent carries one speech-eligibility signal of a reply.
+type SpeechEvent struct {
+	Signal SpeechSignal
+	// Round is the 1-based technical round the signal describes.
+	Round int
+	// FirstRoundHadText reports whether the first technical round produced
+	// ordinary text before its tool boundary; false is a silent first round.
+	FirstRoundHadText bool
+	// FinalText is the projected final reply text for a confirmed successful
+	// completion; empty is allowed (action-only success).
+	FinalText string
+	// AlreadyStreamed reports that the final text was already streamed as the
+	// first technical round; the final step must not speak it again.
+	AlreadyStreamed bool
+}
+
 // ReplyEvent is one event of a reply stream. ConversationID is the current
 // owner of the reply on every event (the destination after an exchange move);
 // queued events keep the owner they were emitted under.
@@ -49,6 +75,14 @@ type ReplyEvent struct {
 	OriginDeleted        bool                   // set in ReplyConversationCreated
 	Exchange             []domain.Message       // set in ReplyConversationCreated: snapshot at the transfer boundary
 	Stats                *domain.ReplyStats     // set in terminal ReplyDone/ReplyFailed/ReplyCancelled
+	// ActivityEntries/ActivityRounds carry only the entries/rounds changed
+	// before this event; consumers upsert by ID/number.
+	ActivityEntries []domain.ActivityEntry
+	ActivityRounds  []domain.ActivityRound
+	// Speech carries an explicit reply-structure signal on Started (first
+	// technical round), the first tool-call event (tool boundary flush) or
+	// Done (final confirmed).
+	Speech *SpeechEvent
 }
 
 // ReplyStream delivers reply events to the caller. Recv returns io.EOF after

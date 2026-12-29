@@ -14,5 +14,6 @@ var (
 	ErrInvalidReplyStats       = errors.New("conversation: invalid reply stats")
 	ErrInvalidToolCall         = errors.New("conversation: invalid tool call")
 	ErrInvalidMessageArtifacts = errors.New("conversation: invalid message artifacts")
+	ErrInvalidReplyActivity    = errors.New("conversation: invalid reply activity")
 	ErrInvalidExchange         = errors.New("conversation: invalid exchange")
 )

@@ -145,6 +145,7 @@ func (m ExchangeMove) DeleteOrigin() bool { return m.deleteOrigin }
 func cloneMessage(m Message) Message {
 	m.stats = cloneReplyStats(m.stats)
 	m.toolCalls = cloneToolCallRecords(m.toolCalls)
+	m.activity = cloneActivityIndex(m.activity)
 	return m
 }
 
@@ -172,6 +173,12 @@ func (c *Conversation) cloneWithMessages(messages []Message, updatedAt time.Time
 	}
 	if len(c.events) > 0 {
 		out.events = append([]Event(nil), c.events...)
+	}
+	if len(c.activityUpdates) > 0 {
+		out.activityUpdates = make([]ActivityUpdate, len(c.activityUpdates))
+		for i := range c.activityUpdates {
+			out.activityUpdates[i] = c.activityUpdates[i].clone()
+		}
 	}
 	return out
 }

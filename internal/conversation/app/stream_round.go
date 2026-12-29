@@ -37,6 +37,9 @@ func (s *Service) streamRound(
 		}
 		return result
 	}
+	if err := conv.StartAssistantRound(replyID, start); err != nil {
+		return finish(), err
+	}
 	chatStream, err := model.Stream(stream.ctx, req)
 	if err != nil {
 		return finish(), err
@@ -99,12 +102,14 @@ func (s *Service) streamRound(
 				return abort(aerr)
 			}
 			if accepted != "" {
-				stream.emit(ReplyEvent{
+				event := ReplyEvent{
 					Kind:           ReplyReasoning,
 					ConversationID: conv.ID(),
 					MessageID:      replyID,
 					Reasoning:      accepted,
-				})
+				}
+				attachActivityUpdates(conv, &event)
+				stream.emit(event)
 			}
 			reasoning.WriteString(chunk.ReasoningDelta)
 		}
@@ -117,12 +122,14 @@ func (s *Service) streamRound(
 		if serr := s.store.Save(stream.ctx, conv); serr != nil {
 			return abort(serr)
 		}
-		stream.emit(ReplyEvent{
+		event := ReplyEvent{
 			Kind:           ReplyDelta,
 			ConversationID: conv.ID(),
 			MessageID:      replyID,
 			Delta:          chunk.TextDelta,
-		})
+		}
+		attachActivityUpdates(conv, &event)
+		stream.emit(event)
 		text.WriteString(chunk.TextDelta)
 	}
 }

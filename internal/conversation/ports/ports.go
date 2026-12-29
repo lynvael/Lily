@@ -31,6 +31,9 @@ type ToolDefinition struct {
 	Name        string
 	Description string
 	Parameters  json.RawMessage // JSON Schema object describing the arguments
+	// Metadata is optional trusted semantic metadata declared by the tool
+	// registration; provider arguments/results never supply it.
+	Metadata *domain.ActivityMetadata
 }
 
 // ToolCall is a complete tool call requested by the model.

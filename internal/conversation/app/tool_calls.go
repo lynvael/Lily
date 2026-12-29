@@ -118,6 +118,7 @@ func emitToolCall(
 	conv *domain.Conversation,
 	replyID domain.MessageID,
 	index int,
+	speech *SpeechEvent,
 ) {
 	msg, ok := conv.Message(replyID)
 	if !ok {
@@ -133,7 +134,9 @@ func emitToolCall(
 		ConversationID: conv.ID(),
 		MessageID:      replyID,
 		ToolCall:       &rec,
+		Speech:         speech,
 	}
+	attachActivityUpdates(conv, &ev)
 	if rec.Status == domain.ToolCallRunning {
 		stream.emit(ev)
 		return

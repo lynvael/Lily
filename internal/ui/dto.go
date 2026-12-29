@@ -10,6 +10,7 @@ const (
 	EventReplyDelta          = "reply.delta"
 	EventReplyReasoning      = "reply.reasoning"
 	EventReplyTool           = "reply.tool"
+	EventReplyActivity       = "reply.activity"
 	EventReplyDone           = "reply.done"
 	EventReplyFailed         = "reply.failed"
 	EventReplyCancelled      = "reply.cancelled"
@@ -37,6 +38,58 @@ type Message struct {
 	CreatedAt time.Time         `json:"createdAt"`
 	UpdatedAt time.Time         `json:"updatedAt"`
 	Stats     *MessageStats     `json:"stats"`
+	Activity  *MessageActivity  `json:"activity,omitempty"`
+}
+
+// MessageActivity is the versioned ordered activity index of an assistant
+// message. Entries reference canonical content/reasoning by UTF-8 byte offsets
+// or tool-call records by ID; payload fields are never duplicated here.
+type MessageActivity struct {
+	Version int                    `json:"version"`
+	Entries []MessageActivityEntry `json:"entries"`
+	Rounds  []MessageActivityRound `json:"rounds"`
+}
+
+// MessageActivityEntry is one ordered activity entry. Range offsets are UTF-8
+// byte offsets into content (source "text") or reasoning (source "reasoning").
+type MessageActivityEntry struct {
+	ID        string                   `json:"id"`
+	Kind      string                   `json:"kind"`
+	Round     int                      `json:"round"`
+	Placement string                   `json:"placement"`
+	Range     *MessageActivityRange    `json:"range,omitempty"`
+	Timing    *MessageActivityTiming   `json:"timing,omitempty"`
+	Metadata  *MessageActivityMetadata `json:"metadata,omitempty"`
+}
+
+// MessageActivityRange is a canonical payload reference.
+type MessageActivityRange struct {
+	Source string `json:"source"`
+	Start  int    `json:"start"`
+	End    int    `json:"end"`
+}
+
+// MessageActivityTiming holds observed timing; absent fields are unknown.
+type MessageActivityTiming struct {
+	StartedAt  *time.Time `json:"startedAt,omitempty"`
+	EndedAt    *time.Time `json:"endedAt,omitempty"`
+	DurationMs *int64     `json:"durationMs,omitempty"`
+}
+
+// MessageActivityMetadata is trusted open-vocabulary semantic metadata; its
+// values are not validated against a closed set.
+type MessageActivityMetadata struct {
+	Kind  string `json:"kind,omitempty"`
+	Label string `json:"label,omitempty"`
+	Icon  string `json:"icon,omitempty"`
+	Group string `json:"group,omitempty"`
+}
+
+// MessageActivityRound is one observed technical round and its boundary.
+type MessageActivityRound struct {
+	Number   int                    `json:"number"`
+	Boundary string                 `json:"boundary"`
+	Timing   *MessageActivityTiming `json:"timing,omitempty"`
 }
 
 // MessageToolCall is one recorded tool call of an assistant message.
@@ -303,6 +356,15 @@ type ReplyToolCallPayload struct {
 	ConversationID string          `json:"conversationId"`
 	MessageID      string          `json:"messageId"`
 	Call           MessageToolCall `json:"call"`
+}
+
+// ReplyActivityPayload is the reply.activity event payload: only changed
+// entries/rounds of one message, upserted by stable ID/number.
+type ReplyActivityPayload struct {
+	ConversationID string                 `json:"conversationId"`
+	MessageID      string                 `json:"messageId"`
+	Entries        []MessageActivityEntry `json:"entries,omitempty"`
+	Rounds         []MessageActivityRound `json:"rounds,omitempty"`
 }
 
 // ReplyDonePayload is the reply.done event payload.

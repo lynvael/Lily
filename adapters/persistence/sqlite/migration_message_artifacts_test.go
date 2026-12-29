@@ -33,8 +33,8 @@ func TestMigrateFromV4ToV5PreservesMessages(t *testing.T) {
 		string(msgID(1)), string(convID(1)), base.UnixMilli(), base.UnixMilli())
 
 	require.NoError(t, db.Migrate(ctx))
-	require.Equal(t, int64(5), appliedVersion(t, db))
-	for _, column := range []string{"reasoning", "tool_calls_json"} {
+	require.Equal(t, int64(6), appliedVersion(t, db))
+	for _, column := range []string{"reasoning", "activity_version"} {
 		require.True(t, hasColumn(t, db, "messages", column), "column %s", column)
 		var colType string
 		var colNotNull int
@@ -42,11 +42,20 @@ func TestMigrateFromV4ToV5PreservesMessages(t *testing.T) {
 		require.NoError(t, db.sql.QueryRowContext(ctx,
 			`SELECT type, "notnull", dflt_value FROM pragma_table_info('messages') WHERE name = ?`, column).
 			Scan(&colType, &colNotNull, &colDefault))
-		require.Equal(t, "TEXT", colType)
+		if column == "activity_version" {
+			require.Equal(t, "INTEGER", colType)
+		} else {
+			require.Equal(t, "TEXT", colType)
+		}
 		require.Equal(t, 0, colNotNull, "%s must be nullable", column)
 		require.Nil(t, colDefault)
 	}
+	require.False(t, hasColumn(t, db, "messages", "tool_calls_json"))
+	require.False(t, hasColumn(t, db, "messages", "activity_json"))
 	require.Equal(t, 1, rowCount(t, db, "messages"))
+	for _, table := range []string{"message_tool_calls", "message_activity_rounds", "message_activity_entries"} {
+		require.Equal(t, 1, tableCount(t, db, table), "table %s", table)
+	}
 
 	got, err := NewConversationRepository(db).Get(ctx, convID(1))
 	require.NoError(t, err)
@@ -54,6 +63,7 @@ func TestMigrateFromV4ToV5PreservesMessages(t *testing.T) {
 	require.Equal(t, "legacy reply", got.Messages()[0].Text())
 	require.Empty(t, got.Messages()[0].Reasoning())
 	require.Nil(t, got.Messages()[0].ToolCalls())
+	require.Nil(t, got.Messages()[0].Activity())
 }
 
 func TestMessagesV5ColumnsConstraints(t *testing.T) {
@@ -93,9 +103,15 @@ func TestMessagesV5ColumnsConstraints(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			db := newTestDB(t)
+			path := filepath.Join(t.TempDir(), "lily.db")
+			db, err := Open(ctx, path)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, db.Close()) })
+			_, err = newMigrationProvider(t, db).UpTo(ctx, 5)
+			require.NoError(t, err)
+			require.Equal(t, int64(5), appliedVersion(t, db))
 			execSQL(t, db, `INSERT INTO conversations (id, title, created_at, updated_at) VALUES ('conv_1', 'Chat', 1, 1)`)
-			_, err := db.sql.ExecContext(ctx, tc.stmt)
+			_, err = db.sql.ExecContext(ctx, tc.stmt)
 			if tc.wantErr {
 				require.Error(t, err)
 				return
@@ -113,7 +129,7 @@ func TestMigrateV5DownAndUpAgain(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	require.NoError(t, db.Migrate(ctx))
-	require.Equal(t, int64(5), appliedVersion(t, db))
+	require.Equal(t, int64(6), appliedVersion(t, db))
 
 	base := testBaseTime
 	msg := mustMessageWithArtifacts(t, msgID(1), convdomain.RoleAssistant, "reply",
@@ -132,23 +148,29 @@ func TestMigrateV5DownAndUpAgain(t *testing.T) {
 	require.Equal(t, int64(4), appliedVersion(t, db))
 	require.False(t, hasColumn(t, db, "messages", "reasoning"))
 	require.False(t, hasColumn(t, db, "messages", "tool_calls_json"))
+	require.False(t, hasColumn(t, db, "messages", "activity_version"))
+	require.Equal(t, 0, tableCount(t, db, "message_tool_calls"))
+	require.Equal(t, 0, tableCount(t, db, "message_activity_rounds"))
+	require.Equal(t, 0, tableCount(t, db, "message_activity_entries"))
 	require.Equal(t, 1, rowCount(t, db, "messages"), "down keeps existing messages")
 
 	require.NoError(t, db.Migrate(ctx))
-	require.Equal(t, int64(5), appliedVersion(t, db))
+	require.Equal(t, int64(6), appliedVersion(t, db))
 	require.True(t, hasColumn(t, db, "messages", "reasoning"))
-	require.True(t, hasColumn(t, db, "messages", "tool_calls_json"))
+	require.True(t, hasColumn(t, db, "messages", "activity_version"))
+	require.False(t, hasColumn(t, db, "messages", "tool_calls_json"))
 	require.Equal(t, 1, rowCount(t, db, "messages"))
-	var reasoning, toolCallsJSON *string
+	var reasoning, activityVersion *string
 	require.NoError(t, db.sql.QueryRowContext(ctx,
-		`SELECT reasoning, tool_calls_json FROM messages WHERE id = ?`, string(msgID(1))).
-		Scan(&reasoning, &toolCallsJSON))
+		`SELECT reasoning, activity_version FROM messages WHERE id = ?`, string(msgID(1))).
+		Scan(&reasoning, &activityVersion))
 	require.Nil(t, reasoning)
-	require.Nil(t, toolCallsJSON)
+	require.Nil(t, activityVersion)
 	got, err := NewConversationRepository(db).Get(ctx, convID(1))
 	require.NoError(t, err)
 	require.Empty(t, got.Messages()[0].Reasoning())
 	require.Nil(t, got.Messages()[0].ToolCalls())
+	require.Nil(t, got.Messages()[0].Activity())
 
 	_, err = provider.DownTo(ctx, 0)
 	require.NoError(t, err)
@@ -156,7 +178,11 @@ func TestMigrateV5DownAndUpAgain(t *testing.T) {
 	require.Equal(t, 0, tableCount(t, db, "messages"))
 
 	require.NoError(t, db.Migrate(ctx))
-	require.Equal(t, int64(5), appliedVersion(t, db))
+	require.Equal(t, int64(6), appliedVersion(t, db))
 	require.True(t, hasColumn(t, db, "messages", "reasoning"))
-	require.True(t, hasColumn(t, db, "messages", "tool_calls_json"))
+	require.True(t, hasColumn(t, db, "messages", "activity_version"))
+	require.False(t, hasColumn(t, db, "messages", "tool_calls_json"))
+	require.Equal(t, 1, tableCount(t, db, "message_tool_calls"))
+	require.Equal(t, 1, tableCount(t, db, "message_activity_rounds"))
+	require.Equal(t, 1, tableCount(t, db, "message_activity_entries"))
 }

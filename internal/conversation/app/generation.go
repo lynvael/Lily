@@ -41,16 +41,22 @@ func (s *Service) runGeneration(
 		}
 	}()
 
-	stream.emit(ReplyEvent{
+	started := ReplyEvent{
 		Kind:           ReplyStarted,
 		ConversationID: run.ownerID,
 		MessageID:      replyID,
 		UserMessageIDs: userMessageIDs,
-	})
+	}
 	if err := run.prepare(); err != nil {
+		stream.emit(started)
 		run.finish(terminalFailed, err)
 		return
 	}
+	started.Speech = &SpeechEvent{
+		Signal: SpeechFirstRound,
+		Round:  1,
+	}
+	stream.emit(started)
 	run.execute()
 }
 
@@ -75,6 +81,10 @@ type generationRun struct {
 	budget         requestBudget
 	transient      []ports.ChatMessage
 	meter          replyMeter
+	toolMetadata   map[string]*domain.ActivityMetadata
+	technicalRound int
+	toolBoundary   bool
+	pendingSpeech  *SpeechEvent
 	// pendingFinals holds tool-call indices whose final snapshot has not
 	// been emitted yet; tool calls run sequentially, so it holds at most
 	// the call currently in flight.
@@ -135,6 +145,14 @@ func (r *generationRun) prepare() error {
 	}
 	r.tools = r.svc.tools
 	definitions := r.tools.Definitions()
+	r.toolMetadata = make(map[string]*domain.ActivityMetadata, len(definitions))
+	for _, definition := range definitions {
+		if definition.Metadata == nil {
+			continue
+		}
+		metadata := *definition.Metadata
+		r.toolMetadata[definition.Name] = &metadata
+	}
 	r.systemPrompt = r.profile.SystemPrompt
 	preserveThinking := r.svc.preserveThinking(r.stream.ctx)
 	budget, err := planRequestBudget(
@@ -154,6 +172,7 @@ func (r *generationRun) prepare() error {
 
 func (r *generationRun) execute() {
 	for toolRounds := 0; ; {
+		r.technicalRound++
 		if err := r.budget.checkTransient(r.transient); err != nil {
 			r.finish(terminalFailed, err)
 			return
@@ -198,6 +217,18 @@ func (r *generationRun) execute() {
 			return
 		}
 		toolRounds++
+		if err := r.conv.EndAssistantRound(r.replyID, domain.ActivityBoundaryToolCalls, r.svc.clock()); err != nil {
+			r.finish(terminalFailed, err)
+			return
+		}
+		if r.technicalRound == 1 {
+			r.toolBoundary = true
+			r.pendingSpeech = &SpeechEvent{
+				Signal:            SpeechToolBoundary,
+				Round:             1,
+				FirstRoundHadText: result.text != "",
+			}
+		}
 		if !r.runToolRound(result) {
 			return
 		}
@@ -244,11 +275,16 @@ func (r *generationRun) runToolCall(call ports.ToolCall, recordID string) bool {
 		r.finish(terminalCancelled, nil)
 		return false
 	}
-	index, startErr := r.conv.StartToolCall(r.replyID, domain.ToolCallRecord{
-		ID:        recordID,
-		Name:      call.Name,
-		Arguments: call.Arguments,
-	}, r.svc.clock())
+	index, startErr := r.conv.StartToolCallWithMetadata(
+		r.replyID,
+		domain.ToolCallRecord{
+			ID:        recordID,
+			Name:      call.Name,
+			Arguments: call.Arguments,
+		},
+		r.toolMetadata[call.Name],
+		r.svc.clock(),
+	)
 	if startErr != nil {
 		r.finish(terminalFailed, startErr)
 		return false
@@ -258,7 +294,8 @@ func (r *generationRun) runToolCall(call ports.ToolCall, recordID string) bool {
 		r.finish(terminalFailed, saveErr)
 		return false
 	}
-	emitToolCall(r.stream, r.conv, r.replyID, index)
+	speech := r.takePendingSpeech()
+	emitToolCall(r.stream, r.conv, r.replyID, index, speech)
 	if r.stream.ctx.Err() != nil {
 		r.finish(terminalCancelled, nil)
 		return false
@@ -327,7 +364,7 @@ func (r *generationRun) runToolCall(call ports.ToolCall, recordID string) bool {
 			return false
 		}
 	}
-	emitToolCall(r.stream, r.conv, r.replyID, index)
+	emitToolCall(r.stream, r.conv, r.replyID, index, nil)
 	r.pendingFinals = r.pendingFinals[:len(r.pendingFinals)-1]
 	r.transient = append(r.transient, ports.ChatMessage{
 		Role:       domain.RoleTool,
@@ -366,7 +403,20 @@ func (r *generationRun) finish(desired terminalOutcome, cause error) {
 		cause,
 		r.stats(),
 		r.meter.entries,
+		&completionSpeech{
+			AlreadyStreamed: !r.toolBoundary,
+			Round:           r.technicalRound,
+		},
 	)
+}
+
+func (r *generationRun) takePendingSpeech() *SpeechEvent {
+	if r.pendingSpeech == nil {
+		return nil
+	}
+	speech := r.pendingSpeech
+	r.pendingSpeech = nil
+	return speech
 }
 
 func (r *generationRun) stats() *domain.ReplyStats {

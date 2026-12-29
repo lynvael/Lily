@@ -67,6 +67,7 @@ type serviceOptions struct {
 	clock                 func() time.Time
 	logger                *slog.Logger
 	sink                  EventSink
+	liveSink              LiveReplySink
 	arbiterTimeout        time.Duration
 	segCfg                SegmenterConfig
 	splitCfg              SentenceSplitterConfig
@@ -103,6 +104,13 @@ func WithLogger(logger *slog.Logger) Option {
 
 func WithEventSink(sink EventSink) Option {
 	return func(o *serviceOptions) { o.sink = sink }
+}
+
+// WithLiveReplySink overrides the out-of-band sink for live reasoning, tool
+// snapshots and activity changes; by default a sink that implements
+// LiveReplySink is used automatically.
+func WithLiveReplySink(sink LiveReplySink) Option {
+	return func(o *serviceOptions) { o.liveSink = sink }
 }
 
 // WithArbiterTimeout sets the outer barge-in deadline, including history.
@@ -199,6 +207,9 @@ type Service struct {
 	clock     func() time.Time
 	// micSink receives ephemeral mic level samples; nil drops them.
 	micSink MicLevelSink
+	// liveSink receives payload-bearing live reply events out of band (never
+	// spooled); nil drops them.
+	liveSink LiveReplySink
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -353,6 +364,11 @@ func NewService(ctx context.Context, deps Dependencies, opts ...Option) (*Servic
 	}
 	if sink, ok := o.sink.(MicLevelSink); ok {
 		s.micSink = sink
+	}
+	if o.liveSink != nil {
+		s.liveSink = o.liveSink
+	} else if sink, ok := o.sink.(LiveReplySink); ok {
+		s.liveSink = sink
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.volumeBits.Store(math.Float64bits(initialVolume))

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
@@ -95,14 +96,11 @@ func (s *dialogueStream) Recv() (voiceports.DialogueEvent, error) {
 		if err != nil {
 			return voiceports.DialogueEvent{}, err
 		}
-		// Reasoning and tool-call events stay out of the voice bridge (and its
-		// spool); voice turns read the artifacts from the conversation instead.
-		if ev.Kind == conversationapp.ReplyReasoning || ev.Kind == conversationapp.ReplyToolCall {
-			continue
-		}
 		// ReplyConversationCreated's Exchange snapshot is text-UI-only: voice
-		// follows the move metadata and reads artifacts through Messages.
-		return voiceports.DialogueEvent{
+		// follows the move metadata and reads artifacts through live events or
+		// Messages. Reasoning/tool/activity events are bridged so the voice UI
+		// path can deliver them live without storing payloads in the voice spool.
+		mapped := voiceports.DialogueEvent{
 			Kind:                 mapDialogueEventKind(ev.Kind),
 			MessageID:            string(ev.MessageID),
 			UserMessageIDs:       userMessageIDs(ev.UserMessageIDs),
@@ -113,7 +111,122 @@ func (s *dialogueStream) Recv() (voiceports.DialogueEvent, error) {
 			Title:                ev.Title,
 			OriginConversationID: string(ev.OriginConversationID),
 			OriginDeleted:        ev.OriginDeleted,
-		}, nil
+			ActivityEntries:      dialogueActivityEntries(ev.ActivityEntries),
+			ActivityRounds:       dialogueActivityRounds(ev.ActivityRounds),
+			Speech:               dialogueSpeech(ev.Speech),
+		}
+		if ev.Kind == conversationapp.ReplyReasoning {
+			mapped.Reasoning = ev.Reasoning
+		}
+		if ev.Kind == conversationapp.ReplyToolCall {
+			if ev.ToolCall == nil {
+				if len(mapped.ActivityEntries) == 0 && len(mapped.ActivityRounds) == 0 &&
+					mapped.Speech == nil {
+					continue
+				}
+			} else {
+				call := dialogueToolCall(*ev.ToolCall)
+				mapped.ToolCall = &call
+			}
+		}
+		return mapped, nil
+	}
+}
+
+func dialogueToolCall(rec convdomain.ToolCallRecord) voiceports.DialogueToolCall {
+	return voiceports.DialogueToolCall{
+		ID:         rec.ID,
+		Name:       rec.Name,
+		Arguments:  rec.Arguments,
+		Result:     rec.Result,
+		Status:     string(rec.Status),
+		IsError:    rec.IsError,
+		DurationMs: rec.Duration.Milliseconds(),
+		Truncated:  rec.Truncated,
+	}
+}
+
+func dialogueActivityEntries(entries []convdomain.ActivityEntry) []voiceports.DialogueActivityEntry {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]voiceports.DialogueActivityEntry, 0, len(entries))
+	for _, entry := range entries {
+		dto := voiceports.DialogueActivityEntry{
+			ID:        entry.ID,
+			Kind:      string(entry.Kind),
+			Round:     entry.Round,
+			Placement: string(entry.Placement),
+		}
+		if entry.Range != nil {
+			dto.Range = &voiceports.DialogueActivityRange{
+				Source: string(entry.Range.Source),
+				Start:  entry.Range.Start,
+				End:    entry.Range.End,
+			}
+		}
+		dto.Timing = dialogueActivityTiming(entry.Timing)
+		if entry.Metadata != nil {
+			dto.Metadata = &voiceports.DialogueActivityMetadata{
+				Kind:  entry.Metadata.Kind,
+				Label: entry.Metadata.Label,
+				Icon:  entry.Metadata.Icon,
+				Group: entry.Metadata.Group,
+			}
+		}
+		out = append(out, dto)
+	}
+	return out
+}
+
+func dialogueActivityRounds(rounds []convdomain.ActivityRound) []voiceports.DialogueActivityRound {
+	if len(rounds) == 0 {
+		return nil
+	}
+	out := make([]voiceports.DialogueActivityRound, 0, len(rounds))
+	for _, round := range rounds {
+		out = append(out, voiceports.DialogueActivityRound{
+			Number:   round.Number,
+			Boundary: string(round.Boundary),
+			Timing:   dialogueActivityTiming(round.Timing),
+		})
+	}
+	return out
+}
+
+func dialogueActivityTiming(timing convdomain.ActivityTiming) *voiceports.DialogueActivityTiming {
+	if timing.Start == nil && timing.End == nil && timing.Duration == nil {
+		return nil
+	}
+	dto := &voiceports.DialogueActivityTiming{
+		StartedAt: cloneTime(timing.Start),
+		EndedAt:   cloneTime(timing.End),
+	}
+	if timing.Duration != nil {
+		ms := timing.Duration.Milliseconds()
+		dto.DurationMs = &ms
+	}
+	return dto
+}
+
+func cloneTime(value *time.Time) *time.Time {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	return &copy
+}
+
+func dialogueSpeech(speech *conversationapp.SpeechEvent) *voiceports.DialogueSpeech {
+	if speech == nil {
+		return nil
+	}
+	return &voiceports.DialogueSpeech{
+		Signal:            string(speech.Signal),
+		Round:             speech.Round,
+		FirstRoundHadText: speech.FirstRoundHadText,
+		FinalText:         speech.FinalText,
+		AlreadyStreamed:   speech.AlreadyStreamed,
 	}
 }
 
@@ -138,6 +251,10 @@ func mapDialogueEventKind(kind conversationapp.ReplyEventKind) voiceports.Dialog
 		return voiceports.DialogueStarted
 	case conversationapp.ReplyDelta:
 		return voiceports.DialogueDelta
+	case conversationapp.ReplyReasoning:
+		return voiceports.DialogueReasoning
+	case conversationapp.ReplyToolCall:
+		return voiceports.DialogueToolCallEvent
 	case conversationapp.ReplyDone:
 		return voiceports.DialogueDone
 	case conversationapp.ReplyFailed:

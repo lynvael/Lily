@@ -36,15 +36,15 @@ type conversationRow struct {
 }
 
 type messageRow struct {
-	ID            string         `db:"id"`
-	Position      int64          `db:"position"`
-	Role          string         `db:"role"`
-	Content       string         `db:"content"`
-	Status        string         `db:"status"`
-	CreatedAt     int64          `db:"created_at"`
-	UpdatedAt     int64          `db:"updated_at"`
-	Reasoning     sql.NullString `db:"reasoning"`
-	ToolCallsJSON sql.NullString `db:"tool_calls_json"`
+	ID              string         `db:"id"`
+	Position        int64          `db:"position"`
+	Role            string         `db:"role"`
+	Content         string         `db:"content"`
+	Status          string         `db:"status"`
+	CreatedAt       int64          `db:"created_at"`
+	UpdatedAt       int64          `db:"updated_at"`
+	Reasoning       sql.NullString `db:"reasoning"`
+	ActivityVersion sql.NullInt64  `db:"activity_version"`
 }
 
 type summaryRow struct {
@@ -100,9 +100,22 @@ func getConversation(ctx context.Context, q sqlx.QueryerContext, id convdomain.C
 		return nil, fmt.Errorf("sqlite: %w", err)
 	}
 
+	children, err := loadMessageChildren(ctx, q, id)
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: %w", err)
+	}
+
 	messages := make([]convdomain.Message, 0, len(messageRows))
 	for _, m := range messageRows {
-		msg, err := restoreMessage(m, statsByMessage[m.ID])
+		var activityRows *messageActivityRowSet
+		if children != nil {
+			activityRows = children.activity[m.ID]
+		}
+		var toolRows []messageToolCallRow
+		if children != nil {
+			toolRows = children.toolCalls[m.ID]
+		}
+		msg, err := restoreMessage(m, statsByMessage[m.ID], toolRows, activityRows)
 		if err != nil {
 			return nil, fmt.Errorf("sqlite: get conversation %s: %w: message %s: %w", id, ErrCorruptData, m.ID, err)
 		}
@@ -128,7 +141,7 @@ func loadMessageRows(
 	id convdomain.ConversationID,
 ) (messageRows []messageRow, retErr error) {
 	rows, err := q.QueryContext(ctx,
-		`SELECT id, position, role, content, status, created_at, updated_at, reasoning, tool_calls_json
+		`SELECT id, position, role, content, status, created_at, updated_at, reasoning, activity_version
 		   FROM messages
 		  WHERE conversation_id = ?
 		  ORDER BY position`,
@@ -147,7 +160,7 @@ func loadMessageRows(
 	messageRows = make([]messageRow, 0)
 	for rows.Next() {
 		var m messageRow
-		if err := rows.Scan(&m.ID, &m.Position, &m.Role, &m.Content, &m.Status, &m.CreatedAt, &m.UpdatedAt, &m.Reasoning, &m.ToolCallsJSON); err != nil {
+		if err := rows.Scan(&m.ID, &m.Position, &m.Role, &m.Content, &m.Status, &m.CreatedAt, &m.UpdatedAt, &m.Reasoning, &m.ActivityVersion); err != nil {
 			if ctx.Err() != nil {
 				return nil, fmt.Errorf("sqlite: get conversation %s messages: %w", id, ctx.Err())
 			}
@@ -161,7 +174,12 @@ func loadMessageRows(
 	return messageRows, nil
 }
 
-func restoreMessage(m messageRow, stats *convdomain.ReplyStats) (convdomain.Message, error) {
+func restoreMessage(
+	m messageRow,
+	stats *convdomain.ReplyStats,
+	toolRows []messageToolCallRow,
+	activityRows *messageActivityRowSet,
+) (convdomain.Message, error) {
 	role, err := parseRole(m.Role)
 	if err != nil {
 		return convdomain.Message{}, err
@@ -176,12 +194,76 @@ func restoreMessage(m messageRow, stats *convdomain.ReplyStats) (convdomain.Mess
 		return convdomain.Message{}, errors.New("updated_at before created_at")
 	}
 	artifacts := convdomain.RestoredArtifacts{Reasoning: m.Reasoning.String}
-	if m.ToolCallsJSON.Valid {
-		calls, err := decodeToolCallsJSON(m.ToolCallsJSON.String)
-		if err != nil {
-			return convdomain.Message{}, err
+	if len(toolRows) > 0 {
+		calls := make([]convdomain.ToolCallRecord, 0, len(toolRows))
+		for i, row := range toolRows {
+			if row.Position != int64(i) {
+				return convdomain.Message{}, fmt.Errorf(
+					"tool call %s position %d is out of sequence",
+					row.ID,
+					row.Position,
+				)
+			}
+			call, err := restoreToolCallRow(row)
+			if err != nil {
+				return convdomain.Message{}, fmt.Errorf("tool call %s: %w", row.ID, err)
+			}
+			calls = append(calls, call)
 		}
 		artifacts.ToolCalls = calls
+	}
+	hasActivityRows := activityRows != nil && (len(activityRows.rounds) > 0 || len(activityRows.entries) > 0)
+	if m.ActivityVersion.Valid {
+		version := m.ActivityVersion.Int64
+		if version < 1 {
+			return convdomain.Message{}, fmt.Errorf("invalid activity version %d", version)
+		}
+		if version != int64(convdomain.ActivityIndexVersion) {
+			artifacts.Activity = &convdomain.ActivityIndex{
+				Version: int(version),
+				Entries: []convdomain.ActivityEntry{{
+					ID:        "generic",
+					Kind:      convdomain.ActivityKindGeneric,
+					Placement: convdomain.ActivityPlacementUnknown,
+				}},
+				Rounds: []convdomain.ActivityRound{},
+			}
+		} else {
+			rounds := make([]convdomain.ActivityRound, 0)
+			entries := make([]convdomain.ActivityEntry, 0)
+			if activityRows != nil {
+				rounds = make([]convdomain.ActivityRound, 0, len(activityRows.rounds))
+				for _, row := range activityRows.rounds {
+					round, err := restoreActivityRoundRow(row)
+					if err != nil {
+						return convdomain.Message{}, fmt.Errorf("activity round %d: %w", row.RoundNumber, err)
+					}
+					rounds = append(rounds, round)
+				}
+				entries = make([]convdomain.ActivityEntry, 0, len(activityRows.entries))
+				for i, row := range activityRows.entries {
+					if row.Position != int64(i) {
+						return convdomain.Message{}, fmt.Errorf(
+							"activity entry %s position %d is out of sequence",
+							row.EntryID,
+							row.Position,
+						)
+					}
+					entry, err := restoreActivityEntryRow(row)
+					if err != nil {
+						return convdomain.Message{}, fmt.Errorf("activity entry %s: %w", row.EntryID, err)
+					}
+					entries = append(entries, entry)
+				}
+			}
+			artifacts.Activity = &convdomain.ActivityIndex{
+				Version: int(version),
+				Entries: entries,
+				Rounds:  rounds,
+			}
+		}
+	} else if hasActivityRows {
+		return convdomain.Message{}, errors.New("activity rows without activity_version")
 	}
 	msg, err := convdomain.RestoreMessage(
 		convdomain.MessageID(m.ID),
@@ -241,6 +323,9 @@ func (r *ConversationRepository) Save(ctx context.Context, c *convdomain.Convers
 	if err := syncMessages(ctx, tx, c); err != nil {
 		return fmt.Errorf("sqlite: save conversation %s: %w", c.ID(), err)
 	}
+	if err := syncMessageChildren(ctx, tx, c.ID(), c.Messages()); err != nil {
+		return fmt.Errorf("sqlite: save conversation %s: %w", c.ID(), err)
+	}
 	if err := syncMessageStats(ctx, tx, c); err != nil {
 		return fmt.Errorf("sqlite: save conversation %s: %w", c.ID(), err)
 	}
@@ -268,22 +353,22 @@ func upsertConversation(ctx context.Context, tx *sqlx.Tx, c *convdomain.Conversa
 }
 
 type messageUpsert struct {
-	ID             string         `db:"id"`
-	ConversationID string         `db:"conversation_id"`
-	Position       int64          `db:"position"`
-	Role           string         `db:"role"`
-	Content        string         `db:"content"`
-	Status         string         `db:"status"`
-	CreatedAt      int64          `db:"created_at"`
-	UpdatedAt      int64          `db:"updated_at"`
-	Reasoning      sql.NullString `db:"reasoning"`
-	ToolCallsJSON  sql.NullString `db:"tool_calls_json"`
+	ID              string         `db:"id"`
+	ConversationID  string         `db:"conversation_id"`
+	Position        int64          `db:"position"`
+	Role            string         `db:"role"`
+	Content         string         `db:"content"`
+	Status          string         `db:"status"`
+	CreatedAt       int64          `db:"created_at"`
+	UpdatedAt       int64          `db:"updated_at"`
+	Reasoning       sql.NullString `db:"reasoning"`
+	ActivityVersion sql.NullInt64  `db:"activity_version"`
 }
 
 const (
 	// Keep each multi-row statement below SQLite's legacy 999 host-parameter
-	// limit: 10 parameters per message row (99 rows = 990).
-	messageUpsertBatchSize = 99
+	// limit: 10 parameters per message row (90 rows = 900).
+	messageUpsertBatchSize = 90
 	// One conversation parameter plus one per message id (101 parameters).
 	messageDeleteBatchSize = 100
 )
@@ -299,46 +384,46 @@ func syncMessages(ctx context.Context, tx *sqlx.Tx, c *convdomain.Conversation) 
 		if text := m.Reasoning(); text != "" {
 			reasoning = sql.NullString{String: text, Valid: true}
 		}
-		toolCallsJSON, err := encodeToolCallsJSON(m.ToolCalls())
+		activityVersion, err := activityVersionNull(m.Activity())
 		if err != nil {
-			return fmt.Errorf("encode message %s tool calls: %w", id, err)
+			return fmt.Errorf("message %s activity: %w", id, err)
 		}
 		upserts = append(upserts, messageUpsert{
-			ID:             id,
-			ConversationID: string(c.ID()),
-			Position:       int64(i),
-			Role:           string(m.Role()),
-			Content:        m.Text(),
-			Status:         string(m.Status()),
-			CreatedAt:      m.CreatedAt().UnixMilli(),
-			UpdatedAt:      m.UpdatedAt().UnixMilli(),
-			Reasoning:      reasoning,
-			ToolCallsJSON:  toolCallsJSON,
+			ID:              id,
+			ConversationID:  string(c.ID()),
+			Position:        int64(i),
+			Role:            string(m.Role()),
+			Content:         m.Text(),
+			Status:          string(m.Status()),
+			CreatedAt:       m.CreatedAt().UnixMilli(),
+			UpdatedAt:       m.UpdatedAt().UnixMilli(),
+			Reasoning:       reasoning,
+			ActivityVersion: activityVersion,
 		})
 	}
 
 	for start := 0; start < len(upserts); start += messageUpsertBatchSize {
 		batch := upserts[start:min(start+messageUpsertBatchSize, len(upserts))]
 		if _, err := tx.NamedExecContext(ctx,
-			`INSERT INTO messages (id, conversation_id, position, role, content, status, created_at, updated_at, reasoning, tool_calls_json)
-			 VALUES (:id, :conversation_id, :position, :role, :content, :status, :created_at, :updated_at, :reasoning, :tool_calls_json)
+			`INSERT INTO messages (id, conversation_id, position, role, content, status, created_at, updated_at, reasoning, activity_version)
+			 VALUES (:id, :conversation_id, :position, :role, :content, :status, :created_at, :updated_at, :reasoning, :activity_version)
 			 ON CONFLICT (id) DO UPDATE SET
-			     conversation_id = excluded.conversation_id,
-			     position        = excluded.position,
-			     content         = excluded.content,
-			     status          = excluded.status,
-			     created_at      = excluded.created_at,
-			     updated_at      = excluded.updated_at,
-			     reasoning       = excluded.reasoning,
-			     tool_calls_json = excluded.tool_calls_json
-			 WHERE messages.conversation_id <> excluded.conversation_id
-			    OR messages.position        <> excluded.position
-			    OR messages.content         <> excluded.content
-			    OR messages.status          <> excluded.status
-			    OR messages.created_at      <> excluded.created_at
-			    OR messages.updated_at      <> excluded.updated_at
-			    OR messages.reasoning       IS NOT excluded.reasoning
-			    OR messages.tool_calls_json IS NOT excluded.tool_calls_json`,
+			     conversation_id  = excluded.conversation_id,
+			     position         = excluded.position,
+			     content          = excluded.content,
+			     status           = excluded.status,
+			     created_at       = excluded.created_at,
+			     updated_at       = excluded.updated_at,
+			     reasoning        = excluded.reasoning,
+			     activity_version = excluded.activity_version
+			 WHERE messages.conversation_id  <> excluded.conversation_id
+			    OR messages.position         <> excluded.position
+			    OR messages.content          <> excluded.content
+			    OR messages.status           <> excluded.status
+			    OR messages.created_at       <> excluded.created_at
+			    OR messages.updated_at       <> excluded.updated_at
+			    OR messages.reasoning        IS NOT excluded.reasoning
+			    OR messages.activity_version IS NOT excluded.activity_version`,
 			batch,
 		); err != nil {
 			return fmt.Errorf("upsert messages: %w", err)
