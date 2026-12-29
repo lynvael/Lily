@@ -76,11 +76,3 @@ Runtime DLL (warning; voice unavailable unless the DLL is provided separately). 
 `wails3 generate bindings ./...` after a frontend build (`wails3 dev`/`wails3 build`); Go commands
 work on a clean clone (`frontend/dist/.gitkeep` keeps `embed` happy). Details:
 [runtime](docs/architecture/runtime.md).
-
-## graphify (opt-in)
-
-`graphify-out/` is a local, disposable knowledge-graph cache: untracked, not rebuilt
-automatically, fine to leave stale or absent. Graphify is opt-in — use it only when the user
-explicitly asks (including `/graphify`, via the installed graphify skill) or when broad navigation
-genuinely helps. Normal search, grep and source reads need no graph lookup, and edits need no
-update; manual refresh: `graphify update .` (AST-only, no API cost).

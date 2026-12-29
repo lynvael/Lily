@@ -94,4 +94,3 @@ Dockerfile text eol=lf
 *.db binary
 *.sqlite binary
 *.sqlite3 binary
-graphify-out/graph.json merge=graphify

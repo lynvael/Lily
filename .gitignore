@@ -116,6 +116,3 @@ Desktop.ini
 *.swp
 *.swo
 *~
-
-# Local Graphify knowledge graph (opt-in, disposable cache)
-graphify-out/*
