@@ -24,6 +24,9 @@ type Definition struct {
 	Description string
 	Parameters  json.RawMessage
 	Metadata    *SemanticMetadata
+	// Binding identifies the concrete offered tool instance while Name stays
+	// the stable tool id.
+	Binding string
 }
 
 // Call is one complete tool call requested by the model.
@@ -31,6 +34,7 @@ type Call struct {
 	ID        string
 	Name      string
 	Arguments string
+	Binding   string
 }
 
 // Result is the outcome of one app tool execution.

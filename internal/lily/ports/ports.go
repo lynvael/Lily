@@ -17,3 +17,9 @@ type Generation[Stream any] interface {
 	SendUserMessages(ctx context.Context, cmd SendUserMessagesCommand) (Stream, error)
 	CancelReply(ctx context.Context, replyID string) error
 }
+
+// SystemInstructions snapshots the ordered enabled system instructions for one
+// reply. It is read once per turn before any message is written.
+type SystemInstructions interface {
+	SystemInstructions(ctx context.Context) ([]string, error)
+}

@@ -75,6 +75,58 @@ func TestEffectiveSystemPrompt(t *testing.T) {
 	}
 }
 
+func TestEffectiveSystemPromptWithInstructions(t *testing.T) {
+	tests := []struct {
+		name         string
+		base         string
+		instructions []string
+		directive    string
+		want         string
+	}{
+		{
+			name:      "no instructions preserves base whitespace",
+			base:      " \tYou are Lily. ",
+			directive: "   ",
+			want:      " \tYou are Lily. ",
+		},
+		{
+			name:         "orders base instructions and directive",
+			base:         " You are Lily. ",
+			instructions: []string{" First. ", "", "Second."},
+			directive:    " Be brief. ",
+			want:         "You are Lily.\n\nFirst.\n\nSecond.\n\nBe brief.",
+		},
+		{
+			name:         "blank instructions fall back to directive behavior",
+			base:         "   ",
+			instructions: []string{" ", "\t"},
+			directive:    " Be brief. ",
+			want:         "Be brief.",
+		},
+		{
+			name:         "blank base and directive",
+			instructions: []string{"First."},
+			want:         "First.",
+		},
+		{
+			name:         "directive only",
+			instructions: []string{"First."},
+			directive:    "Be brief.",
+			want:         "First.\n\nBe brief.",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			lily := domain.NewLily()
+			require.Equal(t, tc.want, lily.EffectiveSystemPromptWithInstructions(
+				tc.base,
+				tc.instructions,
+				tc.directive,
+			))
+		})
+	}
+}
+
 func TestResolveInterruption(t *testing.T) {
 	tests := []struct {
 		name          string

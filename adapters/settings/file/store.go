@@ -41,24 +41,36 @@ type modelProfileDTO struct {
 }
 
 type settingsDTO struct {
-	DefaultModel        modelProfileDTO `json:"defaultModel"`
-	STTProfile          string          `json:"sttProfile"`
-	TTSProfile          string          `json:"ttsProfile"`
-	ArbiterProfileID    string          `json:"arbiterProfileId"`
-	ArbiterSystemPrompt string          `json:"arbiterSystemPrompt"`
-	ArbiterRetortPrompt string          `json:"arbiterRetortPrompt"`
-	PlaybackVolume      *float64        `json:"playbackVolume,omitempty"`
-	TTSVoice            string          `json:"ttsVoice"`
-	BargeIn             *bool           `json:"bargeIn"`
-	MicrophoneEnabled   *bool           `json:"microphoneEnabled"`
-	LilyVoiceEnabled    *bool           `json:"lilyVoiceEnabled"`
-	NoiseSuppression    *bool           `json:"noiseSuppression"`
-	NoiseSuppressionDb  *int            `json:"noiseSuppressionDb"`
-	TTSPhraseLimitRunes *int            `json:"ttsPhraseLimitRunes"`
-	PreserveThinking    *bool           `json:"preserveThinking"`
-	AudioInputDevice    string          `json:"audioInputDevice"`
-	AudioOutputDevice   string          `json:"audioOutputDevice"`
-	UpdatedAt           int64           `json:"updatedAt"`
+	DefaultModel        modelProfileDTO   `json:"defaultModel"`
+	STTProfile          string            `json:"sttProfile"`
+	TTSProfile          string            `json:"ttsProfile"`
+	ArbiterProfileID    string            `json:"arbiterProfileId"`
+	ArbiterSystemPrompt string            `json:"arbiterSystemPrompt"`
+	ArbiterRetortPrompt string            `json:"arbiterRetortPrompt"`
+	PlaybackVolume      *float64          `json:"playbackVolume,omitempty"`
+	TTSVoice            string            `json:"ttsVoice"`
+	BargeIn             *bool             `json:"bargeIn"`
+	MicrophoneEnabled   *bool             `json:"microphoneEnabled"`
+	LilyVoiceEnabled    *bool             `json:"lilyVoiceEnabled"`
+	NoiseSuppression    *bool             `json:"noiseSuppression"`
+	NoiseSuppressionDb  *int              `json:"noiseSuppressionDb"`
+	TTSPhraseLimitRunes *int              `json:"ttsPhraseLimitRunes"`
+	PreserveThinking    *bool             `json:"preserveThinking"`
+	AudioInputDevice    string            `json:"audioInputDevice"`
+	AudioOutputDevice   string            `json:"audioOutputDevice"`
+	MCPEnabled          *bool             `json:"mcpEnabled,omitempty"`
+	MCPServerEnabled    map[string]bool   `json:"mcpServerEnabled,omitempty"`
+	MCPToolEnabled      map[string]bool   `json:"mcpToolEnabled,omitempty"`
+	MCPTrust            map[string]string `json:"mcpTrust,omitempty"`
+	Instructions        []instructionDTO  `json:"instructions,omitempty"`
+	UpdatedAt           int64             `json:"updatedAt"`
+}
+
+type instructionDTO struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Content string `json:"content"`
+	Enabled bool   `json:"enabled"`
 }
 
 // Load reads settings from disk. A missing file yields default settings;
@@ -135,6 +147,10 @@ func (s *Store) Load(_ context.Context) (settingsdomain.Settings, error) {
 	if dto.PreserveThinking != nil {
 		preserveThinking = *dto.PreserveThinking
 	}
+	mcpEnabled := settingsdomain.DefaultMCPEnabled
+	if dto.MCPEnabled != nil {
+		mcpEnabled = *dto.MCPEnabled
+	}
 	settings, err := settingsdomain.RestoreSettings(
 		profile,
 		engines.ProfileID(dto.STTProfile),
@@ -158,6 +174,25 @@ func (s *Store) Load(_ context.Context) (settingsdomain.Settings, error) {
 	if err != nil {
 		return settingsdomain.Settings{}, fmt.Errorf("settings/file: parse %s: %w", s.path, err)
 	}
+	instructions := make([]settingsdomain.Instruction, 0, len(dto.Instructions))
+	for _, instruction := range dto.Instructions {
+		instructions = append(instructions, settingsdomain.Instruction{
+			ID:      instruction.ID,
+			Name:    instruction.Name,
+			Content: instruction.Content,
+			Enabled: instruction.Enabled,
+		})
+	}
+	settings, err = settingsdomain.RestoreAgentConfig(settings, settingsdomain.AgentConfig{
+		MCPEnabled:   mcpEnabled,
+		MCPServers:   dto.MCPServerEnabled,
+		MCPTools:     dto.MCPToolEnabled,
+		MCPTrust:     dto.MCPTrust,
+		Instructions: instructions,
+	})
+	if err != nil {
+		return settingsdomain.Settings{}, fmt.Errorf("settings/file: parse %s: %w", s.path, err)
+	}
 	return settings, nil
 }
 
@@ -171,6 +206,18 @@ func (s *Store) Save(_ context.Context, settings settingsdomain.Settings) error 
 	preserveThinking := settings.PreserveThinking()
 	microphoneEnabled := settings.MicrophoneEnabled()
 	lilyVoiceEnabled := settings.LilyVoiceEnabled()
+	mcpEnabled := settings.MCPEnabled()
+	prefs := settings.MCPPreferences()
+	instructions := settings.Instructions()
+	instructionDTOs := make([]instructionDTO, 0, len(instructions))
+	for _, instruction := range instructions {
+		instructionDTOs = append(instructionDTOs, instructionDTO{
+			ID:      instruction.ID,
+			Name:    instruction.Name,
+			Content: instruction.Content,
+			Enabled: instruction.Enabled,
+		})
+	}
 	dto := settingsDTO{
 		DefaultModel: modelProfileDTO{
 			LLMProfile:   string(settings.DefaultModel().LLMProfile),
@@ -193,6 +240,11 @@ func (s *Store) Save(_ context.Context, settings settingsdomain.Settings) error 
 		PreserveThinking:    &preserveThinking,
 		AudioInputDevice:    settings.AudioInputDevice(),
 		AudioOutputDevice:   settings.AudioOutputDevice(),
+		MCPEnabled:          &mcpEnabled,
+		MCPServerEnabled:    prefs.Servers,
+		MCPToolEnabled:      prefs.Tools,
+		MCPTrust:            prefs.Trust,
+		Instructions:        instructionDTOs,
 		UpdatedAt:           settings.UpdatedAt().UnixMilli(),
 	}
 	data, err := json.MarshalIndent(dto, "", "  ")

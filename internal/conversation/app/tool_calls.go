@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
@@ -118,6 +119,16 @@ func emitToolCall(
 type toolExec struct {
 	duration time.Duration
 	failed   bool
+}
+
+func toolErrorResult[Event any](message string) ports.ToolResult[Event] {
+	data, err := json.Marshal(struct {
+		Error string `json:"error"`
+	}{Error: message})
+	if err != nil {
+		return ports.ToolResult[Event]{Content: message, IsError: true}
+	}
+	return ports.ToolResult[Event]{Content: string(data), IsError: true}
 }
 
 func (s *Service) executeTool(

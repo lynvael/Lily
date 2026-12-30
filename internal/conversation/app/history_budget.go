@@ -60,21 +60,9 @@ func planRequestBudgetWithRepo(
 	effective.MaxTokens = outputReserve(window, params.MaxTokens)
 
 	avail := messageBudgetTokens(window, systemPrompt, effective.MaxTokens, tools)
-	if avail <= 0 && len(tools) > 0 {
-		if logger != nil {
-			logger.Warn(
-				"conversation: dropping tools to fit context window",
-				"window", window,
-				"system_prompt_tokens", estimateTokens(systemPrompt),
-				"max_tokens", effective.MaxTokens,
-			)
-		}
-		tools = nil
-		avail = messageBudgetTokens(window, systemPrompt, effective.MaxTokens, tools)
-	}
 	if avail <= 0 {
 		return requestBudget{}, fmt.Errorf(
-			"%w: context window %d tokens is too small for the system prompt, reply length and the new message",
+			"%w: context window %d tokens is too small for the system prompt, tools, reply length and the new message",
 			domain.ErrContextBudgetExhausted,
 			window,
 		)

@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/engines"
 	"github.com/lynvael/Lily/internal/settings/domain"
@@ -84,6 +86,8 @@ type preferenceSnapshot struct {
 	preserveThinking  bool
 	microphoneEnabled bool
 	lilyVoiceEnabled  bool
+	mcp               domain.MCPPreferences
+	instructions      []domain.Instruction
 }
 
 // Service loads settings and the profile catalog lazily, validates changes
@@ -167,7 +171,56 @@ func (s *Service) publishPreferencesLocked() {
 		preserveThinking:  s.current.PreserveThinking(),
 		microphoneEnabled: s.current.MicrophoneEnabled(),
 		lilyVoiceEnabled:  s.current.LilyVoiceEnabled(),
+		mcp:               s.current.MCPPreferences(),
+		instructions:      s.current.Instructions(),
 	})
+}
+
+// MCPPreferencesSnapshot returns the committed MCP switches and trust without
+// taking the writer lock; ok is false before settings are loaded.
+func (s *Service) MCPPreferencesSnapshot() (domain.MCPPreferences, bool) {
+	snapshot := s.preferences.Load()
+	if snapshot == nil {
+		return domain.MCPPreferences{}, false
+	}
+	return cloneMCPPreferences(snapshot.mcp), true
+}
+
+// InstructionsSnapshot returns the committed ordered instructions without
+// taking the writer lock; ok is false before settings are loaded.
+func (s *Service) InstructionsSnapshot() ([]domain.Instruction, bool) {
+	snapshot := s.preferences.Load()
+	if snapshot == nil {
+		return nil, false
+	}
+	out := make([]domain.Instruction, len(snapshot.instructions))
+	copy(out, snapshot.instructions)
+	return out, true
+}
+
+func cloneMCPPreferences(prefs domain.MCPPreferences) domain.MCPPreferences {
+	return domain.MCPPreferences{
+		Enabled: prefs.Enabled,
+		Servers: cloneBoolMap(prefs.Servers),
+		Tools:   cloneBoolMap(prefs.Tools),
+		Trust:   cloneStringMap(prefs.Trust),
+	}
+}
+
+func cloneBoolMap(values map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(values))
+	for key, value := range values {
+		out[key] = value
+	}
+	return out
+}
+
+func cloneStringMap(values map[string]string) map[string]string {
+	out := make(map[string]string, len(values))
+	for key, value := range values {
+		out[key] = value
+	}
+	return out
 }
 
 // PreserveThinkingSnapshot returns the committed preserve-thinking preference
@@ -259,6 +312,10 @@ func cleanupMissingReferences(
 		current.AudioOutputDevice(),
 		current.UpdatedAt(),
 	)
+	if err != nil {
+		return domain.Settings{}, false, err
+	}
+	cleaned, err = domain.RestoreAgentConfig(cleaned, current.AgentConfig())
 	if err != nil {
 		return domain.Settings{}, false, err
 	}
@@ -446,6 +503,110 @@ func (s *Service) UpdateAudioOutputDevice(ctx context.Context, id string) error 
 	return s.updateSetting(ctx, "audio output device", func(settings *domain.Settings, now time.Time) error {
 		return settings.SelectAudioOutputDevice(id, now)
 	})
+}
+
+// UpdateMCPEnabled toggles all MCP servers globally.
+func (s *Service) UpdateMCPEnabled(ctx context.Context, enabled bool) error {
+	return s.updateSetting(ctx, "mcp enabled", func(settings *domain.Settings, now time.Time) error {
+		return settings.UpdateMCPEnabled(enabled, now)
+	})
+}
+
+// SetMCPServerEnabled toggles one configured MCP server.
+func (s *Service) SetMCPServerEnabled(ctx context.Context, id string, enabled bool) error {
+	return s.updateSetting(ctx, "mcp server enabled", func(settings *domain.Settings, now time.Time) error {
+		return settings.SetMCPServerEnabled(id, enabled, now)
+	})
+}
+
+// SetMCPToolEnabled toggles one MCP tool by its unique tool id.
+func (s *Service) SetMCPToolEnabled(ctx context.Context, toolID string, enabled bool) error {
+	return s.updateSetting(ctx, "mcp tool enabled", func(settings *domain.Settings, now time.Time) error {
+		return settings.SetMCPToolEnabled(toolID, enabled, now)
+	})
+}
+
+// SetMCPTrust records the confirmed configuration fingerprint for a server.
+func (s *Service) SetMCPTrust(ctx context.Context, id, fingerprint string) error {
+	return s.updateSetting(ctx, "mcp trust", func(settings *domain.Settings, now time.Time) error {
+		return settings.SetMCPTrust(id, fingerprint, now)
+	})
+}
+
+// DeleteMCPTrust revokes stored trust for a server.
+func (s *Service) DeleteMCPTrust(ctx context.Context, id string) error {
+	return s.updateSetting(ctx, "mcp trust", func(settings *domain.Settings, now time.Time) error {
+		return settings.DeleteMCPTrust(id, now)
+	})
+}
+
+// ListInstructions returns the ordered instructions.
+func (s *Service) ListInstructions(ctx context.Context) ([]domain.Instruction, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.ensureLoadedLocked(ctx); err != nil {
+		return nil, err
+	}
+	return s.current.Instructions(), nil
+}
+
+// CreateInstruction appends one instruction and returns it.
+func (s *Service) CreateInstruction(
+	ctx context.Context,
+	name, content string,
+	enabled bool,
+) (domain.Instruction, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.ensureLoadedLocked(ctx); err != nil {
+		return domain.Instruction{}, err
+	}
+	id, err := newInstructionID()
+	if err != nil {
+		return domain.Instruction{}, err
+	}
+	updated := *s.current
+	created, err := updated.CreateInstruction(id, name, content, enabled, s.clock())
+	if err != nil {
+		return domain.Instruction{}, err
+	}
+	if err := s.commitSettingsLocked(ctx, "create instruction", updated); err != nil {
+		return domain.Instruction{}, err
+	}
+	return created, nil
+}
+
+// UpdateInstruction replaces an instruction by id.
+func (s *Service) UpdateInstruction(
+	ctx context.Context,
+	id, name, content string,
+	enabled bool,
+) error {
+	return s.updateSetting(ctx, "update instruction", func(settings *domain.Settings, now time.Time) error {
+		return settings.UpdateInstruction(id, name, content, enabled, now)
+	})
+}
+
+// DeleteInstruction removes an instruction by id.
+func (s *Service) DeleteInstruction(ctx context.Context, id string) error {
+	return s.updateSetting(ctx, "delete instruction", func(settings *domain.Settings, now time.Time) error {
+		return settings.DeleteInstruction(id, now)
+	})
+}
+
+// ReorderInstructions applies an exact permutation of instruction ids.
+func (s *Service) ReorderInstructions(ctx context.Context, ids []string) error {
+	return s.updateSetting(ctx, "reorder instructions", func(settings *domain.Settings, now time.Time) error {
+		return settings.ReorderInstructions(ids, now)
+	})
+}
+
+func newInstructionID() (string, error) {
+	id, err := uuid.NewV7()
+	if err != nil {
+		return "", fmt.Errorf("settings: new instruction id: %w", err)
+	}
+	return "ins_" + id.String(), nil
 }
 
 func (s *Service) updateSetting(

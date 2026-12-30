@@ -921,9 +921,14 @@ func (s *blockingStream) Close() error { return nil }
 
 type releaseStream struct {
 	release <-chan struct{}
+	started chan<- struct{}
+	once    sync.Once
 }
 
 func (s *releaseStream) Recv() (ports.ChatChunk, error) {
+	if s.started != nil {
+		s.once.Do(func() { close(s.started) })
+	}
 	<-s.release
 	return ports.ChatChunk{}, errors.New("stream released")
 }

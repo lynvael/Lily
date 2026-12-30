@@ -377,6 +377,63 @@ linters:
               desc: "platform must not import adapters (contexts.md rule 1: platform is generic)"
             - pkg: github.com/lynvael/Lily/internal/tools
               desc: "platform must not import the standalone tools context"
+        mcp-production-purity:
+          files:
+            - "**/internal/mcp/**"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/modelcontextprotocol/go-sdk/
+            - github.com/lynvael/Lily/internal/platform/config
+            - github.com/lynvael/Lily/internal/settings/domain
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "internal/mcp production imports only stdlib, MCP SDK, platform/config and settings/domain"
+            - pkg: github.com/lynvael/Lily/internal/conversation
+              desc: "internal/mcp production imports only stdlib, MCP SDK, platform/config and settings/domain"
+            - pkg: github.com/lynvael/Lily/internal/voice
+              desc: "internal/mcp production imports only stdlib, MCP SDK, platform/config and settings/domain"
+            - pkg: github.com/lynvael/Lily/internal/lily
+              desc: "internal/mcp production imports only stdlib, MCP SDK, platform/config and settings/domain"
+            - pkg: github.com/lynvael/Lily/internal/usage
+              desc: "internal/mcp production imports only stdlib, MCP SDK, platform/config and settings/domain"
+            - pkg: github.com/lynvael/Lily/internal/engines
+              desc: "internal/mcp production imports only stdlib, MCP SDK, platform/config and settings/domain"
+            - pkg: github.com/lynvael/Lily/internal/tools
+              desc: "internal/mcp production imports only stdlib, MCP SDK, platform/config and settings/domain"
+            - pkg: github.com/lynvael/Lily/internal/permissions
+              desc: "internal/mcp production imports only stdlib, MCP SDK, platform/config and settings/domain"
+            - pkg: github.com/lynvael/Lily/internal/integrations
+              desc: "internal/mcp production imports only stdlib, MCP SDK, platform/config and settings/domain"
+            - pkg: github.com/lynvael/Lily/internal/audio
+              desc: "internal/mcp production imports only stdlib, MCP SDK, platform/config and settings/domain"
+            - pkg: github.com/lynvael/Lily/internal/ui
+              desc: "internal/mcp production imports only stdlib, MCP SDK, platform/config and settings/domain"
+            - pkg: github.com/lynvael/Lily/adapters
+              desc: "internal/mcp production imports only stdlib, MCP SDK, platform/config and settings/domain"
+            - pkg: github.com/lynvael/Lily/internal/platform/atomicfile
+              desc: "internal/mcp production imports only platform/config, not other platform packages"
+            - pkg: github.com/lynvael/Lily/internal/platform/httpx
+              desc: "internal/mcp production imports only platform/config, not other platform packages"
+            - pkg: github.com/lynvael/Lily/internal/platform/logging
+              desc: "internal/mcp production imports only platform/config, not other platform packages"
+            - pkg: github.com/lynvael/Lily/internal/platform/secrets
+              desc: "internal/mcp production imports only platform/config, not other platform packages"
+            - pkg: github.com/lynvael/Lily/internal/settings/app
+              desc: "internal/mcp production imports only settings/domain"
+            - pkg: github.com/lynvael/Lily/internal/settings/ports
+              desc: "internal/mcp production imports only settings/domain"
+            - pkg: github.com/lynvael/Lily/internal/mcp
+              desc: "internal/mcp production imports only stdlib, MCP SDK, platform/config and settings/domain"
+        mcp-consumers:
+          files:
+            - "**/*.go"
+            - "!**/internal/bootstrap/**"
+            - "!**/internal/mcp/**"
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/mcp
+              desc: "internal/mcp runtime is consumed only by bootstrap (composition root)"
   exclusions:
     generated: lax
     presets:

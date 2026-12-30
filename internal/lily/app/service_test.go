@@ -241,3 +241,47 @@ func TestServiceConcurrentTurnPromptIsolation(t *testing.T) {
 		require.Equal(t, turn.wantPrompt, cmd.ComposeSystemPrompt("You are Lily."))
 	}
 }
+
+type stubInstructions struct {
+	instructions []string
+	err          error
+	calls        int
+}
+
+func (s *stubInstructions) SystemInstructions(context.Context) ([]string, error) {
+	s.calls++
+	return s.instructions, s.err
+}
+
+func TestServiceBuildsSinglePromptWithInstructionsForEachTurn(t *testing.T) {
+	generation := &recordingGeneration{stream: testStream{id: "reply"}}
+	instructions := &stubInstructions{instructions: []string{"First.", "Second."}}
+	svc, err := app.New(
+		domain.NewLily(),
+		generation,
+		app.WithInterruptionSettings(stubSettings{}),
+		app.WithHistory(stubHistory{}),
+		app.WithDecisionModels(stubDecisionFactory{}),
+		app.WithSystemInstructions(instructions),
+	)
+	require.NoError(t, err)
+	_, err = svc.SendMessages(context.Background(), app.SendMessagesCommand{
+		Texts:     []string{"hi"},
+		Directive: "Be brief.",
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, instructions.calls)
+	cmd := generation.commandsSnapshot()[0]
+	require.Equal(t, "You are Lily.\n\nFirst.\n\nSecond.\n\nBe brief.", cmd.ComposeSystemPrompt("You are Lily."))
+
+	instructions.instructions = []string{"Next."}
+	_, err = svc.SendMessages(context.Background(), app.SendMessagesCommand{Texts: []string{"again"}})
+	require.NoError(t, err)
+	cmd = generation.commandsSnapshot()[1]
+	require.Equal(t, "You are Lily.\n\nNext.", cmd.ComposeSystemPrompt("You are Lily."))
+
+	instructions.err = errors.New("settings down")
+	_, err = svc.SendMessages(context.Background(), app.SendMessagesCommand{Texts: []string{"fail"}})
+	require.ErrorContains(t, err, "settings down")
+	require.Len(t, generation.commandsSnapshot(), 2)
+}

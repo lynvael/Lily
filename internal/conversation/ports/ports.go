@@ -34,6 +34,9 @@ type ToolDefinition struct {
 	// Metadata is optional trusted semantic metadata declared by the tool
 	// registration; provider arguments/results never supply it.
 	Metadata *domain.ActivityMetadata
+	// Binding identifies the concrete offered tool instance; Name stays the
+	// stable tool id.
+	Binding string
 }
 
 // ToolCall is a complete tool call requested by the model.
@@ -41,6 +44,7 @@ type ToolCall struct {
 	ID        string
 	Name      string
 	Arguments string // complete JSON arguments object
+	Binding   string // instance binding captured from the reply's offered tools
 }
 
 // ToolCallDelta is one streamed fragment of a tool call.

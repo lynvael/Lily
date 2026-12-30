@@ -85,6 +85,7 @@ type generationRun struct {
 	transient      []ports.ChatMessage
 	meter          replyMeter
 	toolMetadata   map[string]*domain.ActivityMetadata
+	sentTools      map[string]string
 	technicalRound int
 	toolBoundary   bool
 	pendingSpeech  *SpeechEvent
@@ -98,7 +99,9 @@ func (r *generationRun) prepare() error {
 	r.tools = r.svc.tools
 	definitions := r.tools.Definitions()
 	r.toolMetadata = make(map[string]*domain.ActivityMetadata, len(definitions))
+	r.sentTools = make(map[string]string, len(definitions))
 	for _, definition := range definitions {
+		r.sentTools[definition.Name] = definition.Binding
 		if definition.Metadata == nil {
 			continue
 		}
@@ -246,7 +249,7 @@ func (r *generationRun) runToolCall(call ports.ToolCall, recordID string) bool {
 		r.finish(terminalCancelled, nil)
 		return false
 	}
-	toolResult, exec := r.svc.executeTool(r.stream.ctx, r.tools, call)
+	toolResult, exec := r.executeTool(call)
 	r.meter.recordToolStep(r.stream.ctx, call, exec)
 	for _, event := range toolResult.Events {
 		if isTerminalReplyEvent(event.Kind) {
@@ -296,6 +299,30 @@ func (r *generationRun) runToolCall(call ports.ToolCall, recordID string) bool {
 		Name:       call.Name,
 	})
 	return true
+}
+
+func (r *generationRun) executeTool(call ports.ToolCall) (ports.ToolResult[ReplyEvent], toolExec) {
+	sentBinding, sent := r.sentTools[call.Name]
+	if !sent {
+		return toolErrorResult[ReplyEvent](fmt.Sprintf("unknown tool %q", call.Name)), toolExec{failed: true}
+	}
+	currentBinding, available := r.currentToolBinding(call.Name)
+	if !available || currentBinding != sentBinding {
+		return toolErrorResult[ReplyEvent](
+			fmt.Sprintf("tool %q is not available", call.Name),
+		), toolExec{failed: true}
+	}
+	call.Binding = sentBinding
+	return r.svc.executeTool(r.stream.ctx, r.tools, call)
+}
+
+func (r *generationRun) currentToolBinding(name string) (string, bool) {
+	for _, definition := range r.tools.Definitions() {
+		if definition.Name == name {
+			return definition.Binding, true
+		}
+	}
+	return "", false
 }
 
 func (r *generationRun) finish(desired terminalOutcome, cause error) {

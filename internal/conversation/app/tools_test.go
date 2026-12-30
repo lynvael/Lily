@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -236,6 +237,167 @@ func TestSendMessageToolLoopEmptyFinalText(t *testing.T) {
 	msg := repo.snapshotMessages()[1].message
 	require.Equal(t, domain.MessageCompleted, msg.Status())
 	require.Empty(t, msg.Text())
+}
+
+type mutableToolExecutor struct {
+	mu         sync.Mutex
+	defs       []ports.ToolDefinition
+	calls      []ports.ToolCall
+	executeErr bool
+}
+
+func (e *mutableToolExecutor) Definitions() []ports.ToolDefinition {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]ports.ToolDefinition(nil), e.defs...)
+}
+
+func (e *mutableToolExecutor) Execute(_ context.Context, call ports.ToolCall) ports.ToolResult[app.ReplyEvent] {
+	e.mu.Lock()
+	e.calls = append(e.calls, call)
+	executeErr := e.executeErr
+	e.mu.Unlock()
+	if executeErr {
+		return ports.ToolResult[app.ReplyEvent]{Content: `{"error":"boom"}`, IsError: true}
+	}
+	return ports.ToolResult[app.ReplyEvent]{Content: `{"ok":true}`}
+}
+
+func (e *mutableToolExecutor) setDefinitions(defs ...ports.ToolDefinition) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.defs = append([]ports.ToolDefinition(nil), defs...)
+}
+
+func (e *mutableToolExecutor) recordedCalls() []ports.ToolCall {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]ports.ToolCall(nil), e.calls...)
+}
+
+func TestSendMessageToolLoopChecksSentIntersectionBeforeCall(t *testing.T) {
+	definition := ports.ToolDefinition{Name: "custom", Parameters: json.RawMessage(`{"type":"object"}`)}
+	tests := []struct {
+		name         string
+		mutate       func(*mutableToolExecutor)
+		call         ports.ToolCall
+		wantExecuted bool
+		wantResult   string
+	}{
+		{
+			name:       "sent tool removed after planning",
+			mutate:     func(e *mutableToolExecutor) { e.setDefinitions() },
+			call:       ports.ToolCall{ID: "call_1", Name: "custom", Arguments: `{}`},
+			wantResult: "not available",
+		},
+		{
+			name: "new tool added after planning is not sent",
+			mutate: func(e *mutableToolExecutor) {
+				e.setDefinitions(definition, ports.ToolDefinition{
+					Name:       "added",
+					Parameters: json.RawMessage(`{"type":"object"}`),
+				})
+			},
+			call:       ports.ToolCall{ID: "call_1", Name: "added", Arguments: `{}`},
+			wantResult: "unknown tool",
+		},
+		{
+			name: "same name new instance binding is rejected",
+			mutate: func(e *mutableToolExecutor) {
+				replaced := definition
+				replaced.Binding = "instance-b"
+				e.setDefinitions(replaced)
+			},
+			call:       ports.ToolCall{ID: "call_1", Name: "custom", Arguments: `{}`},
+			wantResult: "not available",
+		},
+		{
+			name:         "unchanged sent tool executes",
+			mutate:       func(*mutableToolExecutor) {},
+			call:         ports.ToolCall{ID: "call_1", Name: "custom", Arguments: `{}`},
+			wantExecuted: true,
+			wantResult:   `{"ok":true}`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			executor := &mutableToolExecutor{defs: []ports.ToolDefinition{definition}}
+			model, requests := newRequestsRecorder(
+				[]ports.ChatChunk{scriptedToolCallChunk(tc.call.ID, tc.call.Name, tc.call.Arguments, ports.FinishToolCalls)},
+				[]ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}},
+			)
+			mutated := false
+			originalStreamFn := model.streamFn
+			model.streamFn = func(ctx context.Context, req ports.ChatRequest) (ports.ChatStream, error) {
+				if !mutated {
+					mutated = true
+					tc.mutate(executor)
+				}
+				return originalStreamFn(ctx, req)
+			}
+			repo := newMemRepo()
+			svc := app.NewService(
+				repo,
+				&fakeModelFactory{model: model},
+				&profileProvider{profile: testProfile()},
+				executor,
+				app.WithClock(fixedTestTime),
+			)
+			t.Cleanup(func() { require.NoError(t, svc.Shutdown(context.Background())) })
+
+			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
+			require.NoError(t, err)
+			events := collect(stream)
+			require.Equal(t, app.ReplyDone, events[len(events)-1].Kind)
+			require.Len(t, *requests, 2)
+
+			if tc.wantExecuted {
+				require.Len(t, executor.recordedCalls(), 1)
+			} else {
+				require.Empty(t, executor.recordedCalls())
+			}
+			toolMessage := (*requests)[1].Messages[len((*requests)[1].Messages)-1]
+			require.Equal(t, domain.RoleTool, toolMessage.Role)
+			require.Contains(t, toolMessage.Content, tc.wantResult)
+			if tc.wantResult != `{"ok":true}` {
+				calls := repo.snapshotMessages()[1].message.ToolCalls()
+				require.Len(t, calls, 1)
+				require.Equal(t, domain.ToolCallFailed, calls[0].Status)
+				require.True(t, calls[0].IsError)
+			}
+		})
+	}
+}
+
+func TestSendMessageToolLoopForwardsSentToolBinding(t *testing.T) {
+	executor := &mutableToolExecutor{defs: []ports.ToolDefinition{{
+		Name:       "custom",
+		Parameters: json.RawMessage(`{"type":"object"}`),
+		Binding:    "instance-a",
+	}}}
+	model, requests := newRequestsRecorder(
+		[]ports.ChatChunk{scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls)},
+		[]ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}},
+	)
+	svc := app.NewService(
+		newMemRepo(),
+		&fakeModelFactory{model: model},
+		&profileProvider{profile: testProfile()},
+		executor,
+		app.WithClock(fixedTestTime),
+	)
+	t.Cleanup(func() { require.NoError(t, svc.Shutdown(context.Background())) })
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
+	require.NoError(t, err)
+	events := collect(stream)
+	require.Equal(t, app.ReplyDone, events[len(events)-1].Kind)
+	require.Len(t, *requests, 2)
+	require.Equal(t, []ports.ToolCall{{
+		ID:        "call_1",
+		Name:      "custom",
+		Arguments: `{}`,
+		Binding:   "instance-a",
+	}}, executor.recordedCalls())
 }
 
 func TestSendMessageToolLoopMixedContent(t *testing.T) {

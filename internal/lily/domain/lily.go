@@ -88,6 +88,35 @@ func (l *Lily) EffectiveSystemPrompt(basePrompt, directive string) string {
 	return basePrompt + "\n\n" + directive
 }
 
+// EffectiveSystemPromptWithInstructions composes the base system prompt, the
+// ordered enabled instructions and the transient directive, separated by blank
+// lines. Blank instructions are skipped. With no non-blank instructions it
+// preserves EffectiveSystemPrompt whitespace behavior.
+func (l *Lily) EffectiveSystemPromptWithInstructions(
+	basePrompt string,
+	instructions []string,
+	directive string,
+) string {
+	extra := make([]string, 0, len(instructions))
+	for _, instruction := range instructions {
+		if trimmed := strings.TrimSpace(instruction); trimmed != "" {
+			extra = append(extra, trimmed)
+		}
+	}
+	if len(extra) == 0 {
+		return l.EffectiveSystemPrompt(basePrompt, directive)
+	}
+	parts := make([]string, 0, len(extra)+2)
+	if base := strings.TrimSpace(basePrompt); base != "" {
+		parts = append(parts, base)
+	}
+	parts = append(parts, extra...)
+	if trimmed := strings.TrimSpace(directive); trimmed != "" {
+		parts = append(parts, trimmed)
+	}
+	return strings.Join(parts, "\n\n")
+}
+
 // ResolveInterruption computes the effective interruption outcome and the
 // transient retort directive for one attempt. A caller-supplied fallback wins
 // over the model choice; an unknown choice falls back to yield as an invalid

@@ -23,10 +23,12 @@ import (
 	"github.com/lynvael/Lily/internal/engines"
 	lilydomain "github.com/lynvael/Lily/internal/lily/domain"
 	lilyports "github.com/lynvael/Lily/internal/lily/ports"
+	"github.com/lynvael/Lily/internal/mcp"
 	"github.com/lynvael/Lily/internal/platform/config"
 	"github.com/lynvael/Lily/internal/platform/httpx"
 	"github.com/lynvael/Lily/internal/platform/logging"
 	settingsapp "github.com/lynvael/Lily/internal/settings/app"
+	"github.com/lynvael/Lily/internal/tools"
 	"github.com/lynvael/Lily/internal/ui"
 	usageapp "github.com/lynvael/Lily/internal/usage/app"
 	voiceports "github.com/lynvael/Lily/internal/voice/ports"
@@ -85,6 +87,7 @@ func Run(ctx context.Context) error {
 		shutdownErr  error
 		closeVoice   voiceCloser = noopVoiceCloser
 		chatSvc      *conversationapp.Service
+		mcpMgr       *mcp.Manager
 	)
 	shutdown := func() error {
 		shutdownOnce.Do(func() {
@@ -100,6 +103,13 @@ func Run(ctx context.Context) error {
 					errs = append(errs, fmt.Errorf("bootstrap: shutdown conversations: %w", err))
 				}
 				cancelConv()
+			}
+			if mcpMgr != nil {
+				mcpCtx, cancelMCP := context.WithTimeout(context.Background(), shutdownTimeout)
+				if err := mcpMgr.Close(mcpCtx); err != nil {
+					errs = append(errs, fmt.Errorf("bootstrap: close MCP: %w", err))
+				}
+				cancelMCP()
 			}
 			if err := db.Close(); err != nil {
 				errs = append(errs, fmt.Errorf("bootstrap: close database: %w", err))
@@ -194,12 +204,23 @@ func Run(ctx context.Context) error {
 		deps:     buildDeps,
 	}
 
+	baseTools := tools.NewRegistry[conversationapp.ReplyEvent]()
+	reservedTools := make([]string, 0)
+	for _, definition := range baseTools.Definitions() {
+		reservedTools = append(reservedTools, definition.Name)
+	}
+	mcpManager := mcp.New(settingsSvc, logger, reservedTools...)
+	if err := mcpManager.Start(ctx); err != nil {
+		logger.Warn("bootstrap: start MCP", "error", err)
+	}
+	mcpMgr = mcpManager
+
 	profileProvider := &settingsProfileProvider{settings: settingsSvc}
 	chatSvc = conversationapp.NewService(
 		convRepo,
 		chatFactory,
 		profileProvider,
-		newToolExecutor(nil),
+		newToolExecutor(newCombinedToolRegistry(baseTools, mcpManager)),
 		conversationapp.WithLogger(logger),
 		conversationapp.WithUsageRecorder(usageRecorder),
 		conversationapp.WithReplyPreferences(profileProvider),
@@ -236,6 +257,8 @@ func Run(ctx context.Context) error {
 		ui.WithArbiterRetortDefaultPrompt(lilydomain.DefaultRetortPrompt),
 	)
 	profilesService := ui.NewProfilesService(settingsSvc)
+	instructionsService := ui.NewInstructionsService(settingsSvc)
+	mcpService := ui.NewMCPService(newMCPUIAdapter(mcpManager))
 	voiceService := ui.NewVoiceService(voiceBackend)
 	usageService := ui.NewUsageService(usageSvc, ui.WithHistoryReader(coordinator))
 
@@ -264,6 +287,8 @@ func Run(ctx context.Context) error {
 			application.NewService(chatService),
 			application.NewService(settingsService),
 			application.NewService(profilesService),
+			application.NewService(instructionsService),
+			application.NewService(mcpService),
 			application.NewService(voiceService),
 			application.NewService(usageService),
 			application.NewService(journalService),

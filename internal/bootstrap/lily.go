@@ -95,6 +95,33 @@ func (a *lilyHistory) Messages(
 	return out, nil
 }
 
+type settingsSystemInstructions struct {
+	settings *settingsapp.Service
+}
+
+var _ lilyports.SystemInstructions = (*settingsSystemInstructions)(nil)
+
+func (p *settingsSystemInstructions) SystemInstructions(ctx context.Context) ([]string, error) {
+	instructions, ok := p.settings.InstructionsSnapshot()
+	if !ok {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		current, err := p.settings.Get(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("bootstrap: system instructions: %w", err)
+		}
+		instructions = current.Instructions()
+	}
+	out := make([]string, 0, len(instructions))
+	for _, instruction := range instructions {
+		if instruction.Enabled {
+			out = append(out, instruction.Content)
+		}
+	}
+	return out, nil
+}
+
 // newLilyService creates the one application-wide Lily entity and its bridged
 // ports for one application lifetime.
 func newLilyService(
@@ -108,6 +135,7 @@ func newLilyService(
 		lilyapp.WithInterruptionSettings(&lilyInterruptionSettings{settings: settings}),
 		lilyapp.WithHistory(&lilyHistory{conversations: conversations}),
 		lilyapp.WithDecisionModels(decisions),
+		lilyapp.WithSystemInstructions(&settingsSystemInstructions{settings: settings}),
 		lilyapp.WithLogger(logger),
 	}
 	all = append(all, opts...)

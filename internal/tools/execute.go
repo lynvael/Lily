@@ -7,6 +7,10 @@ import (
 	"strings"
 )
 
+type boundRegistry[Event any] interface {
+	LookupBound(name, binding string) (Tool[Event], bool)
+}
+
 // Execute resolves and runs one tool call from registry. Tool failures, unknown
 // tools and invalid arguments are encoded as error results.
 func Execute[Event any](
@@ -14,7 +18,15 @@ func Execute[Event any](
 	registry Registry[Event],
 	call Call,
 ) Result[Event] {
-	tool, ok := registry.Lookup(call.Name)
+	var (
+		tool Tool[Event]
+		ok   bool
+	)
+	if bound, supported := registry.(boundRegistry[Event]); supported {
+		tool, ok = bound.LookupBound(call.Name, call.Binding)
+	} else {
+		tool, ok = registry.Lookup(call.Name)
+	}
 	if !ok {
 		return errorResult[Event](fmt.Sprintf("unknown tool %q", call.Name))
 	}

@@ -1,10 +1,8 @@
 package app_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,22 +32,6 @@ func (l *requestLog) all() []ports.ChatRequest {
 	out := make([]ports.ChatRequest, len(l.requests))
 	copy(out, l.requests)
 	return out
-}
-
-type lockedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *lockedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-func (b *lockedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
 }
 
 func compactProfile() domain.ModelProfile {
@@ -201,12 +183,7 @@ func TestSendUserMessagesBatchKeptAsNewestUnit(t *testing.T) {
 	}, all[0].Messages)
 }
 
-func TestSendMessageContextBudgetDropsTools(t *testing.T) {
-	var (
-		reqs requestLog
-		logs lockedBuffer
-	)
-	logger := slog.New(slog.NewTextHandler(&logs, nil))
+func TestSendMessageContextBudgetRejectsOversizedToolsBeforeModelCall(t *testing.T) {
 	hugeTool := &fakeTool{definition: ports.ToolDefinition{
 		Name:        "huge",
 		Description: strings.Repeat("d", 1300),
@@ -217,39 +194,22 @@ func TestSendMessageContextBudgetDropsTools(t *testing.T) {
 		t,
 		1024,
 		compactProfile(),
-		func(_ context.Context, req ports.ChatRequest) (ports.ChatStream, error) {
-			reqs.add(req)
-			if streamCalls.Add(1) == 1 {
-				return &scriptedStream{chunks: []ports.ChatChunk{
-					scriptedToolCallChunk("call_1", "huge", "{}", ports.FinishToolCalls),
-				}}, nil
-			}
+		func(_ context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {
+			streamCalls.Add(1)
 			return &scriptedStream{chunks: []ports.ChatChunk{
 				{TextDelta: "done", FinishReason: ports.FinishStop},
 			}}, nil
 		},
 		newTestToolRegistry(hugeTool),
-		app.WithLogger(logger),
 	)
 	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 	require.NoError(t, err)
 	events := collect(stream)
-	require.Equal(t, []app.ReplyEventKind{
-		app.ReplyStarted, app.ReplyToolCall, app.ReplyToolCall, app.ReplyDelta, app.ReplyDone,
-	}, kinds(events))
-	require.Len(t, hugeTool.recordedCalls(), 1)
+	require.Equal(t, []app.ReplyEventKind{app.ReplyStarted, app.ReplyFailed}, kinds(events))
+	require.ErrorIs(t, events[len(events)-1].Err, domain.ErrContextBudgetExhausted)
+	require.Empty(t, hugeTool.recordedCalls())
+	require.Zero(t, streamCalls.Load())
 	require.Equal(t, 1, model.closeCount())
-
-	all := reqs.all()
-	require.Len(t, all, 2)
-	for _, req := range all {
-		require.Empty(t, req.Tools)
-		require.Equal(t, 256, req.Params.MaxTokens)
-	}
-	require.Equal(t, []ports.ChatMessage{{Role: domain.RoleUser, Content: "hi"}}, all[0].Messages)
-	require.Len(t, all[1].Messages, 3)
-	require.Contains(t, logs.String(), "dropping tools")
-	require.Contains(t, logs.String(), "window=1024")
 }
 
 func TestSendMessageContextBudgetToolLoopTransientTail(t *testing.T) {

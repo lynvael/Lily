@@ -44,6 +44,7 @@ func (a *toolExecutorAdapter) Definitions() []convports.ToolDefinition {
 			Description: definition.Description,
 			Parameters:  definition.Parameters,
 			Metadata:    metadata,
+			Binding:     definition.Binding,
 		})
 	}
 	return out
@@ -60,6 +61,7 @@ func (a *toolExecutorAdapter) Execute(
 			ID:        call.ID,
 			Name:      call.Name,
 			Arguments: call.Arguments,
+			Binding:   call.Binding,
 		},
 	)
 	return convports.ToolResult[conversationapp.ReplyEvent]{

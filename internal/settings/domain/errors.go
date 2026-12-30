@@ -13,4 +13,8 @@ var (
 	ErrInvalidSecretRef           = errors.New("settings: invalid secret ref")
 	ErrDuplicateProfile           = errors.New("settings: duplicate profile")
 	ErrProfileNotFound            = errors.New("settings: profile not found")
+	ErrInvalidInstruction         = errors.New("settings: invalid instruction")
+	ErrInstructionNotFound        = errors.New("settings: instruction not found")
+	ErrInvalidInstructionOrder    = errors.New("settings: invalid instruction order")
+	ErrInvalidMCPPreference       = errors.New("settings: invalid mcp preference")
 )

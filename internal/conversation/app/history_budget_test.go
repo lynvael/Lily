@@ -412,7 +412,7 @@ func TestPlanRequestBudgetToolsFitting(t *testing.T) {
 	require.Empty(t, buf.String())
 }
 
-func TestPlanRequestBudgetDropsToolsWhenTheyDoNotFit(t *testing.T) {
+func TestPlanRequestBudgetRejectsWhenToolsDoNotFit(t *testing.T) {
 	params := domain.DefaultGenerationParams()
 	tools := []ports.ToolDefinition{{
 		Name:        "t",
@@ -421,18 +421,13 @@ func TestPlanRequestBudgetDropsToolsWhenTheyDoNotFit(t *testing.T) {
 	}}
 	logger, buf := budgetLogger()
 	repo := repoWithGroups(userGroup(1, "hi"))
-	budget, err := planRequestBudgetWithRepo(
+	_, err := planRequestBudgetWithRepo(
 		context.Background(), repo, &windowModel{window: 1024}, params,
 		"", true, tools, logger,
 	)
-	require.NoError(t, err)
-	require.Empty(t, budget.tools)
-	require.Equal(t, []ports.ChatMessage{{Role: domain.RoleUser, Content: "hi"}}, budget.messages)
-	require.Equal(t, 1024-128-256, budget.messageBudget)
-	logs := buf.String()
-	require.Contains(t, logs, "level=WARN")
-	require.Contains(t, logs, "dropping tools")
-	require.Contains(t, logs, "window=1024")
+	require.ErrorIs(t, err, domain.ErrContextBudgetExhausted)
+	require.ErrorContains(t, err, "context window 1024 tokens")
+	require.Empty(t, buf.String())
 }
 
 func TestPlanRequestBudgetErrorsWhenSystemPromptDoesNotFit(t *testing.T) {
@@ -440,7 +435,6 @@ func TestPlanRequestBudgetErrorsWhenSystemPromptDoesNotFit(t *testing.T) {
 		name         string
 		systemPrompt string
 		tools        []ports.ToolDefinition
-		wantWarn     bool
 	}{
 		{
 			name:         "system prompt too large without tools",
@@ -454,7 +448,6 @@ func TestPlanRequestBudgetErrorsWhenSystemPromptDoesNotFit(t *testing.T) {
 				Description: strings.Repeat("d", 1500),
 				Parameters:  []byte(`{}`),
 			}},
-			wantWarn: true,
 		},
 	}
 	for _, tc := range tests {
@@ -468,11 +461,8 @@ func TestPlanRequestBudgetErrorsWhenSystemPromptDoesNotFit(t *testing.T) {
 			require.ErrorIs(t, err, domain.ErrContextBudgetExhausted)
 			require.ErrorContains(t, err, "context window 1024 tokens")
 			require.ErrorContains(t, err, "system prompt")
-			if tc.wantWarn {
-				require.Contains(t, buf.String(), "dropping tools")
-			} else {
-				require.Empty(t, buf.String())
-			}
+			require.ErrorContains(t, err, "tools")
+			require.Empty(t, buf.String())
 		})
 	}
 }

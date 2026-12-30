@@ -709,7 +709,8 @@ func TestShutdownWaitsForActiveGeneration(t *testing.T) {
 
 func TestShutdownRespectsContext(t *testing.T) {
 	release := make(chan struct{})
-	stream := &releaseStream{release: release}
+	recvStarted := make(chan struct{})
+	stream := &releaseStream{release: release, started: recvStarted}
 	model := &fakeChatModel{streamFn: func(context.Context, ports.ChatRequest) (ports.ChatStream, error) {
 		return stream, nil
 	}}
@@ -719,6 +720,7 @@ func TestShutdownRespectsContext(t *testing.T) {
 	started, err := replyStream.Recv()
 	require.NoError(t, err)
 	require.Equal(t, app.ReplyStarted, started.Kind)
+	<-recvStarted
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
