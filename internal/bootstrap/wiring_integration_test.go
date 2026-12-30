@@ -20,6 +20,11 @@ import (
 
 	sqliteadapter "github.com/lynvael/Lily/adapters/persistence/sqlite"
 	settingsfile "github.com/lynvael/Lily/adapters/settings/file"
+	conversationprefs "github.com/lynvael/Lily/internal/bootstrap/internal/conversationprefs"
+	enginecatalog "github.com/lynvael/Lily/internal/bootstrap/internal/enginecatalog"
+	enginefactory "github.com/lynvael/Lily/internal/bootstrap/internal/enginefactory"
+	mcptools "github.com/lynvael/Lily/internal/bootstrap/internal/mcptools"
+	usageadapter "github.com/lynvael/Lily/internal/bootstrap/internal/usage"
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	convports "github.com/lynvael/Lily/internal/conversation/ports"
@@ -229,7 +234,7 @@ type integrationRegistries struct {
 	stt      *engines.Registry[voiceports.Transcriber]
 	tts      *engines.Registry[voiceports.Synthesizer]
 	decision *engines.Registry[lilyports.DecisionModel]
-	catalog  *engineCatalog
+	catalog  *enginecatalog.Catalog
 }
 
 func buildIntegrationRegistries() (*integrationRegistries, error) {
@@ -254,12 +259,7 @@ func buildIntegrationRegistries() (*integrationRegistries, error) {
 		stt:      sttRegistry,
 		tts:      ttsRegistry,
 		decision: decisionRegistry,
-		catalog: &engineCatalog{
-			llm:      llmRegistry,
-			stt:      sttRegistry,
-			tts:      ttsRegistry,
-			decision: decisionRegistry,
-		},
+		catalog:  enginecatalog.New(llmRegistry, sttRegistry, ttsRegistry, decisionRegistry),
 	}, nil
 }
 
@@ -544,7 +544,7 @@ func (e *integrationEmitter) waitFor(
 
 type integrationUsage struct {
 	repo    *sqliteadapter.UsageRepository
-	adapter *usageAdapter
+	adapter *usageadapter.Adapter
 }
 
 func newIntegrationUsage(
@@ -556,7 +556,7 @@ func newIntegrationUsage(
 	t.Helper()
 	repo := sqliteadapter.NewUsageRepository(db)
 	service := usageapp.NewService(repo)
-	adapter := newUsageAdapter(service, settingsSvc, integrationLogger(t, cfg))
+	adapter := usageadapter.New(service, settingsSvc, integrationLogger(t, cfg))
 	return &integrationUsage{repo: repo, adapter: adapter}
 }
 
@@ -577,24 +577,18 @@ func newIntegrationConversation(
 	t.Helper()
 	logger := integrationLogger(t, cfg)
 	repo := sqliteadapter.NewDialogueRepository(db)
-	provider := &settingsProfileProvider{settings: settingsSvc}
-	chatFactory := &registryFactory[convports.ChatModel]{
-		registry: registries.llm,
-		lookup:   settingsSvc,
-		kind:     engines.EngineLLM,
-		deps:     deps,
-	}
-	decisionFactory := &registryFactory[lilyports.DecisionModel]{
-		registry: registries.decision,
-		lookup:   settingsSvc,
-		kind:     engines.EngineDecision,
-		deps:     deps,
-	}
+	provider := conversationprefs.New(settingsSvc)
+	chatFactory := enginefactory.New[convports.ChatModel](
+		registries.llm, settingsSvc, engines.EngineLLM, deps,
+	)
+	decisionFactory := enginefactory.New[lilyports.DecisionModel](
+		registries.decision, settingsSvc, engines.EngineDecision, deps,
+	)
 	svc := conversationapp.NewService(
 		repo,
 		chatFactory,
 		provider,
-		newToolExecutor(nil),
+		mcptools.NewExecutor(nil),
 		conversationapp.WithLogger(logger),
 		conversationapp.WithUsageRecorder(usageRecorder),
 		conversationapp.WithReplyPreferences(provider),

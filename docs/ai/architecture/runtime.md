@@ -57,8 +57,9 @@ logging to [journal.md](journal.md); settings validation to
    (re-checked before Wails starts); errors wrapping context cancellation are clean exits, all
    others exit non-zero.
 2. **Config, secrets, logging.** Load configuration and build the secret store from the resolved
-   `.env` path, OS keyring and process lookup, adapted for engines and settings; the platform
-   secret package imports no contexts or engines. Logging initializes stderr text and the shared
+   `.env` path, OS keyring and process lookup, adapted for engines and settings by the directed
+   `enginesecrets` and `settingssecrets` adapters; the platform secret package imports no
+   contexts or engines. Logging initializes stderr text and the shared
    live level, then adds a JSON Lines file sink on the same level
    ([journal.md](journal.md)). A path resolution error warns; an open error warns and stays
    stderr-only; on success the file logger becomes the default. The log file closes after the
@@ -71,31 +72,36 @@ logging to [journal.md](journal.md); settings validation to
    are cleared with warnings and best-effort saves. The event spool is cleared once with a 2 s
    timeout (failure only warns) before any voice service starts.
 4. **Registries, MCP and services.** All four registries are built in every compilation with
-   explicit registration, no `init()`; profiles resolve on every build ([engines.md](engines.md)).
-   The usage adapter implements both recorder ports, resolving model and pricing snapshot from the
-   profile (a missing profile or parse error is logged and the record stays unpriced;
-   [statistics.md](statistics.md)). The MCP supporting runtime (`internal/mcp`) is constructed by
-   the composition root from the same `config.json` and settings and starts before conversation:
-   startup loads `mcpServers`, reports per-server configuration problems without aborting (a
-   file-level parse error already fails scalar config loading), and connects only trusted,
-   enabled valid servers asynchronously; untrusted, disabled and invalid entries never start. The
-   composition root owns the runtime's lifecycle, combined tool registry (standalone tools
-   custom registry plus MCP tools), tools adapter and UI backend adapter; only bootstrap imports
-   the runtime ([ADR-0030](../decisions/0030-mcp-supporting-runtime.md)). Conversation receives
-   the tool executor bridge over the combined registry (empty custom registry by default, no
-   built-in tool, not per turn; global switch gates all offered tools;
-   [ADR-0025](../decisions/0025-standalone-tools.md),
+   explicit registration, no `init()`; profiles resolve on every build through the directed
+   `enginefactory` factories and the `enginecatalog` adapter validates the settings catalog
+   ([engines.md](engines.md)). The directed `usage` adapter implements both recorder ports,
+   resolving model and pricing snapshot from the profile (a missing profile or parse error is
+   logged and the record stays unpriced; [statistics.md](statistics.md)). The MCP supporting
+   runtime (`internal/mcp`) is constructed by the composition root from the same `config.json`
+   and settings and starts before conversation: startup loads `mcpServers`, reports per-server
+   configuration problems without aborting (a file-level parse error already fails scalar config
+   loading), and connects only trusted, enabled valid servers asynchronously; untrusted, disabled
+   and invalid entries never start. The composition root owns the runtime's lifecycle, combined
+   tool registry (standalone tools custom registry plus MCP tools), and wires the directed
+   `mcptools` tools adapter and `mcpui` UI backend adapter; only bootstrap wiring and those two
+   adapters import the runtime ([ADR-0030](../decisions/0030-mcp-supporting-runtime.md)). Conversation
+   receives the tool executor through the directed `mcptools` adapter over the combined registry
+   (empty custom registry by default, no built-in tool, not per turn; global switch gates all
+   offered tools; [ADR-0025](../decisions/0025-standalone-tools.md),
    [ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md)). Immediately after
    conversation, before voice and UI, interrupted reply recovery runs: an error aborts startup;
    unfinished pending or streaming assistant replies are marked failed with their accepted batch
    kept. One Lily service is created for the application lifetime over the single Lily entity,
-   constructing the interruption scenario over the same entity and delegating to it, with bridges
-   for generation, interruption settings snapshot, recent history (last 12 raw messages), the
-   decision factory and the ordered instructions snapshot; Lily errors abort startup. The shared
-   turn coordinator becomes the single reply reader for text and voice; UI chat sends route
-   through Lily, UI usage reads paged history and chat message costs come from usage. UI settings
-   defaults come from Lily's domain defaults
-   ([ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md)).
+   constructing the interruption scenario over the same entity and delegating to it, with
+   directed `lily` bridges for generation, interruption settings snapshot, recent history (last
+   12 raw messages), the decision factory and the ordered instructions snapshot; Lily errors
+   abort startup. The `internal/turns` coordinator becomes the single reply reader for text and
+   voice; bootstrap attaches the `chatui` UI subscriber and the directed `dialogue` voice
+   subscriber and the directed `lily` starter. UI chat sends and cancellation route through it,
+   while dialogue history and chat message costs read conversation and usage directly
+   ([ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md),
+   [ADR-0031 strict composition root](../decisions/0031-hybrid-composition-boundaries.md)).
+   UI settings defaults come from Lily's domain defaults.
 5. **Voice wiring.** With CGO, ONNX Runtime resolves (explicit path, then environment variable,
    then next to the executable) and initializes once; VAD, audio devices and shared speech
    factories are created; the decision registry and factory stay owned by Lily; the integrated
@@ -104,12 +110,17 @@ logging to [journal.md](journal.md); settings validation to
    device listing and monitor unavailable, while text replies can still synthesize and play
    through TTS and audio output when wired and Lily voice is enabled. If required output
    dependencies (settings, conversations, interruptions, synthesizers or audio output) are
-   missing or construction fails, voice falls back to an unavailable backend: availability
-   false, non-empty microphone intent fails as unavailable, empty Off is accepted, and chat keeps
-   working. Environment cleanup runs on construction failure. A closer stops voice and closes
-   ONNX Runtime only after a successful stop; a failed stop warns and skips the close. Each voice
-   session gets a fresh detector. The non-CGO stub returns the same unavailable backend
-   ([ADR-0005 cgo audio build](../decisions/0005-cgo-audio-build.md)).
+   missing or construction fails, voice falls back to the unavailable backend in
+   `internal/voice/app` (no UI or settings imports): availability false, non-empty microphone
+   intent fails as unavailable, empty Off is accepted, and chat keeps working. Environment
+   cleanup runs on construction failure. A closer stops voice and closes ONNX Runtime only after a
+   successful stop; a failed stop warns and skips the close. Each voice session gets a fresh
+   detector. The non-CGO stub returns the same unavailable backend. Voice capability writes go
+   through the `internal/voiceprefs` coordinator, which reconciles voice synchronously after a
+   successful settings write with the settings lock released and logs reconcile errors only;
+   the unavailable backend is a no-op reconciler
+   ([ADR-0005 cgo audio build](../decisions/0005-cgo-audio-build.md),
+   [ADR-0031 strict composition root](../decisions/0031-hybrid-composition-boundaries.md)).
 6. **Desktop mode.** After the pre-start cancellation check (which logs shutdown requested before
    application start and returns success), Wails starts with the bound services, embedded assets,
    a discarding logger and default signal handling disabled. Wails' logger is discarded on
@@ -119,11 +130,12 @@ logging to [journal.md](journal.md); settings validation to
    settings, profiles, instructions, MCP, voice, usage and Journal. A shutdown watcher forwards
    cancellation to the
    application once the platform exists, avoiding a nil-platform race. Journal reader, host,
-   adapter and service are wired before the Wails application is created; afterwards bootstrap
-   creates the main window (1200×800, titled Lily) whose closing hook quits the app once even
-   while the Journal is open. All events are registered; the Journal adds none. Shutdown uses the
-   unified closure, and the Wails run call blocks until exit. Server and headless mode are out of
-   scope; there is no server build tag.
+   desktop Journal adapter and service are wired before the Wails application is created, and
+   the `internal/desktop/events` emitter is created before Wails and attached once the
+   application exists; afterwards bootstrap creates the main window (1200×800, titled Lily)
+   whose closing hook quits the app once even while the Journal is open. All events are
+   registered; the Journal adds none. Shutdown uses the unified closure, and the Wails run call
+   blocks until exit. Server and headless mode are out of scope; there is no server build tag.
 7. **Shutdown.** One idempotent closure stops voice (final event drain), then stops conversation
    work (refusing new work, cancelling active generations, waiting for in-flight work), then
    closes MCP sessions (cancelling connections, bounded timeout), then closes the database. Voice,
@@ -219,7 +231,8 @@ verification: [conversation-contracts.md](conversation-contracts.md#verification
   [ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md),
   [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
   [ADR-0029 MCP tools and system instructions](../decisions/0029-mcp-tools-and-system-instructions.md),
-  [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md)
+  [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md),
+  [ADR-0031 strict composition root](../decisions/0031-hybrid-composition-boundaries.md)
 - [project-structure.md](project-structure.md), [persistence.md](persistence.md),
   [journal.md](journal.md), [settings-contracts.md](settings-contracts.md),
   [engines.md](engines.md)

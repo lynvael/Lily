@@ -17,9 +17,21 @@ import (
 	lily "github.com/lynvael/Lily"
 	sqliteadapter "github.com/lynvael/Lily/adapters/persistence/sqlite"
 	settingsfile "github.com/lynvael/Lily/adapters/settings/file"
+	chatui "github.com/lynvael/Lily/internal/bootstrap/internal/chatui"
+	conversationprefs "github.com/lynvael/Lily/internal/bootstrap/internal/conversationprefs"
+	dialogueadapter "github.com/lynvael/Lily/internal/bootstrap/internal/dialogue"
+	enginecatalog "github.com/lynvael/Lily/internal/bootstrap/internal/enginecatalog"
+	enginefactory "github.com/lynvael/Lily/internal/bootstrap/internal/enginefactory"
+	enginesecrets "github.com/lynvael/Lily/internal/bootstrap/internal/enginesecrets"
+	lilyadapter "github.com/lynvael/Lily/internal/bootstrap/internal/lily"
+	mcptools "github.com/lynvael/Lily/internal/bootstrap/internal/mcptools"
+	mcpui "github.com/lynvael/Lily/internal/bootstrap/internal/mcpui"
+	settingssecrets "github.com/lynvael/Lily/internal/bootstrap/internal/settingssecrets"
+	usageadapter "github.com/lynvael/Lily/internal/bootstrap/internal/usage"
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
-	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	convports "github.com/lynvael/Lily/internal/conversation/ports"
+	"github.com/lynvael/Lily/internal/desktop/events"
+	"github.com/lynvael/Lily/internal/desktop/journal"
 	"github.com/lynvael/Lily/internal/engines"
 	lilydomain "github.com/lynvael/Lily/internal/lily/domain"
 	lilyports "github.com/lynvael/Lily/internal/lily/ports"
@@ -32,6 +44,7 @@ import (
 	"github.com/lynvael/Lily/internal/ui"
 	usageapp "github.com/lynvael/Lily/internal/usage/app"
 	voiceports "github.com/lynvael/Lily/internal/voice/ports"
+	"github.com/lynvael/Lily/internal/voiceprefs"
 )
 
 const shutdownTimeout = 5 * time.Second
@@ -151,16 +164,11 @@ func Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	catalog := &engineCatalog{
-		llm:      llmRegistry,
-		stt:      sttRegistry,
-		tts:      ttsRegistry,
-		decision: decisionRegistry,
-	}
+	catalog := enginecatalog.New(llmRegistry, sttRegistry, ttsRegistry, decisionRegistry)
 	buildDeps := engines.BuildDeps{
 		HTTPClient: httpx.NewClient(),
 		Logger:     logger,
-		Secrets:    &engineSecretResolver{store: secretStore},
+		Secrets:    enginesecrets.New(secretStore),
 	}
 
 	configDir, err := config.DefaultConfigDir()
@@ -171,38 +179,26 @@ func Run(ctx context.Context) error {
 		settingsfile.New(filepath.Join(configDir, "settings.json")),
 		settingsfile.NewProfileStore(filepath.Join(configDir, "profiles.json")),
 		catalog,
-		&secretStoreAdapter{store: secretStore},
+		settingssecrets.New(secretStore),
 		settingsapp.WithLogger(logger),
 	)
 	if err := settingsSvc.Load(ctx); err != nil {
 		return fmt.Errorf("bootstrap: load settings: %w", err)
 	}
-	usageRecorder := newUsageAdapter(usageSvc, settingsSvc, logger)
+	usageRecorder := usageadapter.New(usageSvc, settingsSvc, logger)
 
-	chatFactory := &registryFactory[convports.ChatModel]{
-		registry: llmRegistry,
-		lookup:   settingsSvc,
-		kind:     engines.EngineLLM,
-		deps:     buildDeps,
-	}
-	transcriberFactory := &registryFactory[voiceports.Transcriber]{
-		registry: sttRegistry,
-		lookup:   settingsSvc,
-		kind:     engines.EngineSTT,
-		deps:     buildDeps,
-	}
-	synthesizerFactory := &registryFactory[voiceports.Synthesizer]{
-		registry: ttsRegistry,
-		lookup:   settingsSvc,
-		kind:     engines.EngineTTS,
-		deps:     buildDeps,
-	}
-	decisionFactory := &registryFactory[lilyports.DecisionModel]{
-		registry: decisionRegistry,
-		lookup:   settingsSvc,
-		kind:     engines.EngineDecision,
-		deps:     buildDeps,
-	}
+	chatFactory := enginefactory.New[convports.ChatModel](
+		llmRegistry, settingsSvc, engines.EngineLLM, buildDeps,
+	)
+	transcriberFactory := enginefactory.New[voiceports.Transcriber](
+		sttRegistry, settingsSvc, engines.EngineSTT, buildDeps,
+	)
+	synthesizerFactory := enginefactory.New[voiceports.Synthesizer](
+		ttsRegistry, settingsSvc, engines.EngineTTS, buildDeps,
+	)
+	decisionFactory := enginefactory.New[lilyports.DecisionModel](
+		decisionRegistry, settingsSvc, engines.EngineDecision, buildDeps,
+	)
 
 	baseTools := tools.NewRegistry[conversationapp.ReplyEvent]()
 	reservedTools := make([]string, 0)
@@ -215,12 +211,12 @@ func Run(ctx context.Context) error {
 	}
 	mcpMgr = mcpManager
 
-	profileProvider := &settingsProfileProvider{settings: settingsSvc}
+	profileProvider := conversationprefs.New(settingsSvc)
 	chatSvc = conversationapp.NewService(
 		convRepo,
 		chatFactory,
 		profileProvider,
-		newToolExecutor(newCombinedToolRegistry(baseTools, mcpManager)),
+		mcptools.NewExecutor(mcptools.NewRegistry(baseTools, mcpManager)),
 		conversationapp.WithLogger(logger),
 		conversationapp.WithUsageRecorder(usageRecorder),
 		conversationapp.WithReplyPreferences(profileProvider),
@@ -233,7 +229,7 @@ func Run(ctx context.Context) error {
 		return fmt.Errorf("bootstrap: lily: %w", err)
 	}
 
-	emitter := &appEmitter{}
+	emitter := events.New()
 	replySink := ui.NewReplyEventSink(emitter, usageSvc)
 	coordinator := newTurnCoordinator(chatSvc, lilySvc, replySink, logger)
 	voiceBackend, newCloser := newVoiceBackend(ctx, voiceDependencies{
@@ -241,8 +237,8 @@ func Run(ctx context.Context) error {
 		transcribers:  transcriberFactory,
 		synthesizers:  synthesizerFactory,
 		settings:      settingsSvc,
-		conversations: newDialogueAdapter(coordinator),
-		interruptions: newLilyInterruption(lilySvc),
+		conversations: dialogueadapter.New(coordinator),
+		interruptions: lilyadapter.NewInterruption(lilySvc),
 		emitter:       emitter,
 		spool:         voiceSpool,
 		usage:         usageRecorder,
@@ -250,25 +246,24 @@ func Run(ctx context.Context) error {
 	attachCoordinatorVoice(coordinator, voiceBackend)
 	closeVoice = newCloser
 
-	chatService := ui.NewChatService(newChatBackend(coordinator), emitter, ui.WithMessageCosts(usageSvc))
+	chatService := ui.NewChatService(chatui.NewBackend(coordinator, chatSvc), emitter, ui.WithMessageCosts(usageSvc))
+	voicePreferences := voiceprefs.New(settingsSvc, optionalVoiceReconciler(voiceBackend), logger)
 	settingsService := ui.NewSettingsService(
-		wrapSettingsWithVoiceReconcile(settingsSvc, voiceBackend, logger),
+		ui.WithVoicePreferenceWriter(settingsSvc, voicePreferences),
 		ui.WithArbiterDefaultPrompt(lilydomain.DefaultDecisionSystemPrompt),
 		ui.WithArbiterRetortDefaultPrompt(lilydomain.DefaultRetortPrompt),
 	)
 	profilesService := ui.NewProfilesService(settingsSvc)
 	instructionsService := ui.NewInstructionsService(settingsSvc)
-	mcpService := ui.NewMCPService(newMCPUIAdapter(mcpManager))
+	mcpService := ui.NewMCPService(mcpui.New(mcpManager))
 	voiceService := ui.NewVoiceService(voiceBackend)
-	usageService := ui.NewUsageService(usageSvc, ui.WithHistoryReader(coordinator))
+	usageService := ui.NewUsageService(usageSvc, ui.WithHistoryReader(chatSvc))
 
 	var journalReader *logging.Reader
 	if logPathErr == nil {
 		journalReader = logging.NewReader(logPath)
 	}
-	journalHost := &wailsJournalHost{}
-	journalOrchestrator := newJournalWindowOrchestrator(journalHost, journalHost, journalHost.Quit)
-	journalBackend := newJournalAdapter(journalReader, level, cfg.LogLevelSource, journalOrchestrator)
+	journalBackend := journal.New(journalReader, level, cfg.LogLevelSource)
 	journalService := ui.NewJournalService(journalBackend)
 
 	registerEvents()
@@ -306,15 +301,15 @@ func Run(ctx context.Context) error {
 		},
 	})
 	watcher.app = wailsApp
-	emitter.setApp(wailsApp)
-	journalHost.setApp(wailsApp)
+	emitter.AttachApp(wailsApp)
+	journalBackend.AttachApp(wailsApp)
 
 	mainWindow := wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:  "Lily",
 		Width:  1200,
 		Height: 800,
 	})
-	journalOrchestrator.AttachMainWindow(&wailsMainWindow{window: mainWindow})
+	journalBackend.AttachMainWindow(mainWindow)
 
 	logger.Info("lily starting", "db", cfg.DBPath)
 	return wailsApp.Run()
@@ -349,139 +344,4 @@ func registerEvents() {
 	application.RegisterEvent[ui.VoiceTranscriptPayload](ui.EventVoiceTranscript)
 	application.RegisterEvent[ui.VoiceInterruptionPayload](ui.EventVoiceInterruption)
 	application.RegisterEvent[ui.VoiceMicLevelPayload](ui.EventVoiceMicLevel)
-}
-
-// settingsProfileProvider adapts settings/app to conversation/ports.ProfileProvider
-// and conversation/ports.ReplyPreferences.
-type settingsProfileProvider struct {
-	settings *settingsapp.Service
-}
-
-var (
-	_ convports.ProfileProvider  = (*settingsProfileProvider)(nil)
-	_ convports.ReplyPreferences = (*settingsProfileProvider)(nil)
-)
-
-func (p *settingsProfileProvider) ActiveModelProfile(ctx context.Context) (convdomain.ModelProfile, error) {
-	settings, err := p.settings.Get(ctx)
-	if err != nil {
-		return convdomain.ModelProfile{}, fmt.Errorf("bootstrap: active model profile: %w", err)
-	}
-	return settings.DefaultModel(), nil
-}
-
-const preserveThinkingTimeout = 2 * time.Second
-
-func (p *settingsProfileProvider) PreserveThinking(ctx context.Context) (bool, error) {
-	if preserve, ok := p.settings.PreserveThinkingSnapshot(); ok {
-		return preserve, nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, preserveThinkingTimeout)
-		defer cancel()
-	}
-	// The snapshot covers every loaded service; this fallback only runs before
-	// the first load and stays bounded by the context deadline.
-	type result struct {
-		preserve bool
-		err      error
-	}
-	done := make(chan result, 1)
-	go func() {
-		settings, err := p.settings.Get(ctx)
-		if err != nil {
-			done <- result{err: fmt.Errorf("bootstrap: preserve thinking preference: %w", err)}
-			return
-		}
-		done <- result{preserve: settings.PreserveThinking()}
-	}()
-	select {
-	case res := <-done:
-		return res.preserve, res.err
-	case <-ctx.Done():
-		return false, fmt.Errorf("bootstrap: preserve thinking preference: %w", ctx.Err())
-	}
-}
-
-// voicePreferenceReconciler is the narrow voice-backend capability invoked
-// after a committed voice capability setting changes. Unavailable backends do
-// not implement it.
-type voicePreferenceReconciler interface {
-	ApplyVoicePreferences(ctx context.Context) error
-}
-
-// voiceReconcilingSettings runs the voice reconciliation after a successful
-// capability write; the settings writer lock is already released by then.
-type voiceReconcilingSettings struct {
-	ui.SettingsBackend
-	voice  any
-	logger *slog.Logger
-}
-
-func wrapSettingsWithVoiceReconcile(
-	settings ui.SettingsBackend,
-	voice any,
-	logger *slog.Logger,
-) ui.SettingsBackend {
-	if logger == nil {
-		logger = slog.Default()
-	}
-	return &voiceReconcilingSettings{
-		SettingsBackend: settings,
-		voice:           voice,
-		logger:          logger,
-	}
-}
-
-func (w *voiceReconcilingSettings) UpdateMicrophoneEnabled(ctx context.Context, enabled bool) error {
-	if err := w.SettingsBackend.UpdateMicrophoneEnabled(ctx, enabled); err != nil {
-		return err
-	}
-	w.reconcileVoicePreferences(ctx, "microphoneEnabled")
-	return nil
-}
-
-func (w *voiceReconcilingSettings) UpdateLilyVoiceEnabled(ctx context.Context, enabled bool) error {
-	if err := w.SettingsBackend.UpdateLilyVoiceEnabled(ctx, enabled); err != nil {
-		return err
-	}
-	w.reconcileVoicePreferences(ctx, "lilyVoiceEnabled")
-	return nil
-}
-
-func (w *voiceReconcilingSettings) reconcileVoicePreferences(ctx context.Context, field string) {
-	reconciler, ok := w.voice.(voicePreferenceReconciler)
-	if !ok {
-		return
-	}
-	if err := reconciler.ApplyVoicePreferences(ctx); err != nil {
-		if w.logger != nil {
-			w.logger.Warn("bootstrap: reconcile voice preferences", "field", field, "error", err)
-		}
-	}
-}
-
-// appEmitter forwards UI events to the Wails application once it exists.
-type appEmitter struct {
-	mu  sync.Mutex
-	app *application.App
-}
-
-func (e *appEmitter) setApp(app *application.App) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.app = app
-}
-
-func (e *appEmitter) Emit(name string, data any) {
-	e.mu.Lock()
-	app := e.app
-	e.mu.Unlock()
-	if app != nil {
-		app.Event.Emit(name, data)
-	}
 }

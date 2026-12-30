@@ -12,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	dialogueadapter "github.com/lynvael/Lily/internal/bootstrap/internal/dialogue"
+	lilyadapter "github.com/lynvael/Lily/internal/bootstrap/internal/lily"
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/engines"
 	settingsapp "github.com/lynvael/Lily/internal/settings/app"
@@ -266,8 +268,8 @@ func newVoiceFallbackFixture(
 		transcribers:  fallbackTranscriberFactory{},
 		synthesizers:  synth,
 		settings:      settingsSvc,
-		conversations: newDialogueAdapter(env.coord),
-		interruptions: newLilyInterruption(env.lily),
+		conversations: dialogueadapter.New(env.coord),
+		interruptions: lilyadapter.NewInterruption(env.lily),
 		emitter:       env.emitter,
 		platform:      platform,
 	})

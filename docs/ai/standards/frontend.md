@@ -147,7 +147,7 @@ fields are camelCase from the Go DTO JSON tags.
 |---|---|
 | `ChatService` | Send, streamed reply, cancel by `replyID`, paged history; `reply.*`; stats, reasoning, tool calls, activity, `HistoryPage.context` |
 | `UsageService` | Global all-time summary and paged per-message detail ([statistics.md](../architecture/statistics.md)) |
-| `SettingsService` | Settings DTO and immediate updates (no server-side debounce; capability updates reconcile voice in bootstrap); the composer selector reuses `UpdateDefaultModel` |
+| `SettingsService` | Settings DTO and immediate updates (no server-side debounce; capability updates reconcile voice through the `voiceprefs` coordinator); the composer selector reuses `UpdateDefaultModel` |
 | `ProfilesService` | Profile CRUD, descriptors/capabilities, read-only derived `secretRef`, write-only secrets, `keyringAvailable` |
 | `MCPService` | Safe MCP snapshot, manual reload, trust confirmation with fingerprint, reconnect, global/server/tool switches; no env/header values or URL query/credentials |
 | `InstructionsService` | Ordered system instruction list, create/update/delete/reorder with backend validation and updated list returns |

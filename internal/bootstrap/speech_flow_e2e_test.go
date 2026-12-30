@@ -13,6 +13,8 @@ import (
 
 	sqliteadapter "github.com/lynvael/Lily/adapters/persistence/sqlite"
 	"github.com/lynvael/Lily/internal/audio"
+	dialogueadapter "github.com/lynvael/Lily/internal/bootstrap/internal/dialogue"
+	mcptools "github.com/lynvael/Lily/internal/bootstrap/internal/mcptools"
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	convports "github.com/lynvael/Lily/internal/conversation/ports"
@@ -355,7 +357,7 @@ func TestVoiceSpeechPolicyEndToEndConversationBridgeWails(t *testing.T) {
 		store,
 		&speechFlowChatFactory{model: model},
 		dialogueProfiles{},
-		newToolExecutor(nil),
+		mcptools.NewExecutor(nil),
 		conversationapp.WithClock(clock),
 	)
 	t.Cleanup(func() {
@@ -367,7 +369,7 @@ func TestVoiceSpeechPolicyEndToEndConversationBridgeWails(t *testing.T) {
 	emitter := &speechFlowEmitter{}
 	replySink := ui.NewReplyEventSink(emitter, nil)
 	coordinator := newTurnCoordinator(convSvc, lilySvc, replySink, discardLogger())
-	dialogue := newDialogueAdapter(coordinator)
+	dialogue := dialogueadapter.New(coordinator)
 	input := newSpeechFlowInput(10, 6)
 	vad := &speechFlowVADFactory{speechFrames: 10}
 	tts := &speechFlowTTSFactory{}

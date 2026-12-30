@@ -1,4 +1,5 @@
-package bootstrap
+// Package journal owns the desktop journal backend and its window lifecycle.
+package journal
 
 import (
 	"errors"
@@ -7,6 +8,8 @@ import (
 	"os/exec"
 	"runtime"
 	"sync"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"github.com/lynvael/Lily/internal/platform/config"
 	"github.com/lynvael/Lily/internal/platform/logging"
@@ -17,9 +20,9 @@ type journalOpener interface {
 	Open(bounds *ui.JournalBounds) error
 }
 
-// journalAdapter connects the UI journal service to the platform log reader,
-// live logger level, config writer and journal window opener.
-type journalAdapter struct {
+// Backend connects the UI journal service to the platform log reader,
+// live logger level, config writer and journal window.
+type Backend struct {
 	mu          sync.Mutex
 	reader      *logging.Reader
 	level       *logging.Level
@@ -28,39 +31,78 @@ type journalAdapter struct {
 	writeLevel  func(string) error
 	reveal      func(string) error
 	maxFileSize int64
+
+	host         *wailsJournalHost
+	orchestrator *journalWindowOrchestrator
 }
 
-var _ ui.JournalBackend = (*journalAdapter)(nil)
+var _ ui.JournalBackend = (*Backend)(nil)
 
-func newJournalAdapter(
+// New creates the desktop journal backend over the platform log reader and
+// live logger level. The Wails application and main window attach afterward.
+func New(
 	reader *logging.Reader,
 	level *logging.Level,
 	levelSource string,
-	opener journalOpener,
-) *journalAdapter {
-	return &journalAdapter{
-		reader:      reader,
-		level:       level,
-		levelSource: levelSource,
-		opener:      opener,
-		writeLevel:  config.WriteLogLevel,
-		reveal:      revealLogPath,
-		maxFileSize: logging.DefaultMaxFileSize,
+) *Backend {
+	host := &wailsJournalHost{}
+	return newBackend(
+		reader,
+		level,
+		levelSource,
+		host,
+		newJournalWindowOrchestrator(host, host, host.Quit),
+	)
+}
+
+func newBackend(
+	reader *logging.Reader,
+	level *logging.Level,
+	levelSource string,
+	host *wailsJournalHost,
+	orchestrator *journalWindowOrchestrator,
+) *Backend {
+	return &Backend{
+		reader:       reader,
+		level:        level,
+		levelSource:  levelSource,
+		opener:       orchestrator,
+		writeLevel:   config.WriteLogLevel,
+		reveal:       revealLogPath,
+		maxFileSize:  logging.DefaultMaxFileSize,
+		host:         host,
+		orchestrator: orchestrator,
 	}
 }
 
-func (a *journalAdapter) OpenJournal(bounds *ui.JournalBounds) error {
-	if a.opener == nil {
+// AttachApp binds the Wails application used by later journal window opens.
+func (b *Backend) AttachApp(app *application.App) {
+	if b.host != nil {
+		b.host.setApp(app)
+	}
+}
+
+// AttachMainWindow makes closing the main window quit the whole application
+// even while the journal window is open.
+func (b *Backend) AttachMainWindow(window application.Window) {
+	if b.orchestrator == nil {
+		return
+	}
+	b.orchestrator.AttachMainWindow(&wailsMainWindow{window: window})
+}
+
+func (b *Backend) OpenJournal(bounds *ui.JournalBounds) error {
+	if b.opener == nil {
 		return errors.New("bootstrap: journal: window opener unavailable")
 	}
-	if err := a.opener.Open(bounds); err != nil {
+	if err := b.opener.Open(bounds); err != nil {
 		return fmt.Errorf("bootstrap: journal: open window: %w", err)
 	}
 	return nil
 }
 
-func (a *journalAdapter) GetJournalInfo() (ui.JournalInfo, error) {
-	reader, err := a.logReader()
+func (b *Backend) GetJournalInfo() (ui.JournalInfo, error) {
+	reader, err := b.logReader()
 	if err != nil {
 		return ui.JournalInfo{}, err
 	}
@@ -72,14 +114,14 @@ func (a *journalAdapter) GetJournalInfo() (ui.JournalInfo, error) {
 	if err != nil {
 		return ui.JournalInfo{}, fmt.Errorf("bootstrap: journal: stat backup log: %w", err)
 	}
-	lockedReason := a.levelLockedReason()
+	lockedReason := b.levelLockedReason()
 	return ui.JournalInfo{
 		LogPath:           reader.LogPath(),
 		BackupPath:        reader.BackupPath(),
 		FileSizeBytes:     current.Size,
-		MaxFileSizeBytes:  a.maxFileSize,
+		MaxFileSizeBytes:  b.maxFileSize,
 		BackupAvailable:   backup.Exists,
-		RecordingLevel:    a.level.String(),
+		RecordingLevel:    b.level.String(),
 		LevelEditable:     lockedReason == "",
 		LevelLockedReason: lockedReason,
 		AppliesLive:       true,
@@ -87,8 +129,8 @@ func (a *journalAdapter) GetJournalInfo() (ui.JournalInfo, error) {
 	}, nil
 }
 
-func (a *journalAdapter) ReadJournalTail(req ui.JournalTailRequest) (ui.JournalTail, error) {
-	reader, err := a.logReader()
+func (b *Backend) ReadJournalTail(req ui.JournalTailRequest) (ui.JournalTail, error) {
+	reader, err := b.logReader()
 	if err != nil {
 		return ui.JournalTail{}, err
 	}
@@ -110,8 +152,8 @@ func (a *journalAdapter) ReadJournalTail(req ui.JournalTailRequest) (ui.JournalT
 	}, nil
 }
 
-func (a *journalAdapter) ReadJournalSince(req ui.JournalSinceRequest) (ui.JournalBatch, error) {
-	reader, err := a.logReader()
+func (b *Backend) ReadJournalSince(req ui.JournalSinceRequest) (ui.JournalBatch, error) {
+	reader, err := b.logReader()
 	if err != nil {
 		return ui.JournalBatch{}, err
 	}
@@ -132,41 +174,41 @@ func (a *journalAdapter) ReadJournalSince(req ui.JournalSinceRequest) (ui.Journa
 	}, nil
 }
 
-func (a *journalAdapter) SetRecordingLevel(level string) (ui.RecordingLevelResult, error) {
+func (b *Backend) SetRecordingLevel(level string) (ui.RecordingLevelResult, error) {
 	canonical, err := logging.CanonicalLevel(level)
 	if err != nil {
 		return ui.RecordingLevelResult{}, fmt.Errorf("bootstrap: journal: %w", err)
 	}
 	// Serialize persist and live apply so concurrent changes cannot leave the
 	// config file and the running logger disagreeing.
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if lockedReason := a.levelLockedReason(); lockedReason != "" {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if lockedReason := b.levelLockedReason(); lockedReason != "" {
 		return ui.RecordingLevelResult{}, fmt.Errorf(
 			"bootstrap: journal: %w (%s overrides config.json)",
 			config.ErrLogLevelLocked,
 			lockedReason,
 		)
 	}
-	if a.level == nil {
+	if b.level == nil {
 		return ui.RecordingLevelResult{}, errors.New("bootstrap: journal: logger level unavailable")
 	}
 	// Persist first so a failed write leaves the running level untouched.
-	if err := a.writeLevel(canonical); err != nil {
+	if err := b.writeLevel(canonical); err != nil {
 		return ui.RecordingLevelResult{}, fmt.Errorf("bootstrap: journal: persist log level: %w", err)
 	}
-	if err := a.level.Set(canonical); err != nil {
+	if err := b.level.Set(canonical); err != nil {
 		return ui.RecordingLevelResult{}, fmt.Errorf("bootstrap: journal: apply log level: %w", err)
 	}
 	return ui.RecordingLevelResult{
-		RecordingLevel: a.level.String(),
+		RecordingLevel: b.level.String(),
 		Persisted:      true,
 		AppliedLive:    true,
 	}, nil
 }
 
-func (a *journalAdapter) OpenJournalLocation(source string) error {
-	reader, err := a.logReader()
+func (b *Backend) OpenJournalLocation(source string) error {
+	reader, err := b.logReader()
 	if err != nil {
 		return err
 	}
@@ -174,24 +216,24 @@ func (a *journalAdapter) OpenJournalLocation(source string) error {
 	if err != nil {
 		return fmt.Errorf("bootstrap: journal: %w", err)
 	}
-	if a.reveal == nil {
+	if b.reveal == nil {
 		return errors.New("bootstrap: journal: reveal unavailable")
 	}
-	if err := a.reveal(path); err != nil {
+	if err := b.reveal(path); err != nil {
 		return fmt.Errorf("bootstrap: journal: reveal log location: %w", err)
 	}
 	return nil
 }
 
-func (a *journalAdapter) logReader() (*logging.Reader, error) {
-	if a.reader == nil {
+func (b *Backend) logReader() (*logging.Reader, error) {
+	if b.reader == nil {
 		return nil, errors.New("bootstrap: journal: log file path unavailable")
 	}
-	return a.reader, nil
+	return b.reader, nil
 }
 
-func (a *journalAdapter) levelLockedReason() string {
-	switch a.levelSource {
+func (b *Backend) levelLockedReason() string {
+	switch b.levelSource {
 	case config.LogLevelSourceEnv:
 		return "env"
 	case config.LogLevelSourceDotEnv:

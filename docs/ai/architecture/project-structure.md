@@ -28,9 +28,10 @@ side effects. Runtime order and seam invariants are owned by
 ### Dependency direction follows ownership
 
 Each context owns its domain invariants, use cases and consumer-declared ports. Outside code
-reaches a context only through those ports or the provider's public app API, and bridges live only
-in the composition root. If a dependency would point the wrong way, the contract moves into a
-consumer port rather than a shared package.
+reaches a context only through those ports or the provider's public app API, and cross-context
+bridges live only in the composition root tree: bootstrap wiring and its directed adapters under
+`internal/bootstrap/internal/<direction>`. If a dependency would point the wrong way, the
+contract moves into a consumer port rather than a shared package.
 
 Why: arrows point inward toward invariants, dependency cycles stay forbidden, and infrastructure
 choices do not leak into domain rules. Allowed edges, forbidden imports and enforcement belong to
@@ -38,9 +39,24 @@ choices do not leak into domain rules. Allowed edges, forbidden imports and enfo
 
 ### Adapters are leaves; shared algorithms stay pure
 
-Adapters implement consumer ports and never import other adapters or the UI. Shared pure
+Outbound adapters implement consumer ports and never import other adapters or the UI. Shared pure
 algorithms such as resampling, frame slicing and probability-based voice segmentation live in
 pure code, avoid CGO and use table-driven tests.
+
+Directed technical adapters under `internal/bootstrap/internal/<direction>` bridge one consumer
+contract each, with one package per direction and no shared bridge package. The directions are
+`dialogue`, `usage`, `lily`, `mcptools`, `mcpui`, `conversationprefs`, `audioprefs`,
+`enginesecrets`, `settingssecrets`, `enginecatalog`, `enginefactory` and `chatui`; `chatui`
+carries the UI chat backend and UI reply-event subscriber. They have strict import allowlists,
+may not import the bootstrap root or sibling adapter packages, and are imported only by
+bootstrap wiring ([ADR-0031](../decisions/0031-hybrid-composition-boundaries.md)).
+
+The desktop layer is separate from outbound context adapters: `internal/desktop/journal`
+implements the Journal backend over platform logging/configuration and its Wails window
+orchestration with its own import allowlist, while `internal/desktop/events` forwards UI events
+to the Wails application once attached, importing only the standard library and Wails; only the
+composition root imports and wires them
+([ADR-0031](../decisions/0031-hybrid-composition-boundaries.md)).
 
 Why: leaves can be swapped and tested independently without pulling infrastructure into each
 other; pure algorithms run without audio hardware, native libraries or a build tag, so they are
@@ -85,16 +101,45 @@ without editing conversation rules
 sessions, transports, trust/fingerprint state, tool names/bindings and tool calls, without a
 domain aggregate, events, persistence or its own consumer ports. Production code there imports
 only the standard library, the MCP SDK, `internal/platform/config` and
-`internal/settings/domain`; it never imports contexts, adapters, tools, UI or bootstrap. Only the
-composition root (`internal/bootstrap`) imports it and owns construction and lifecycle, wiring,
-the combined tool registry, the tools adapter and the UI backend adapter
-([ADR-0030](../decisions/0030-mcp-supporting-runtime.md)). Trust, security and contract rules
-live in [ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md) and
+`internal/settings/domain`; it never imports contexts, adapters, tools, UI or bootstrap. Runtime
+constraints stay as in [ADR-0030](../decisions/0030-mcp-supporting-runtime.md): only bootstrap
+wiring and the `mcptools` and `mcpui` adapters under `internal/bootstrap/internal` import it;
+the composition root owns construction and lifecycle, wiring, the combined tool registry and
+those adapters ([ADR-0031](../decisions/0031-hybrid-composition-boundaries.md)). Trust, security
+and contract rules live in [ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md) and
 [settings-contracts.md](settings-contracts.md#mcp-server-configuration).
 
 Why: external process/network transports and trust state stay isolated and independently
 testable without inventing DDD ceremony, while the composition root keeps wiring and translation
 to standalone tools and safe UI DTOs in one place.
+
+### Turn coordination is a standalone package
+
+`internal/turns` coordinates application turns without becoming a context: it uses narrow
+interfaces over conversation's reply stream/events and message IDs, starts turns through the
+directed `lily` starter adapter and cancels through conversation, and fans events and settlement
+out to narrow subscribers. Bootstrap wiring attaches the UI reply-event subscriber and the
+directed `dialogue` voice subscriber; `internal/turns` imports no UI, voice, Lily, Wails or
+bootstrap ([ADR-0031](../decisions/0031-hybrid-composition-boundaries.md)). It owns no history
+or statistics: dialogue history and per-message statistics stay with conversation and usage,
+which UI services read directly, and it adds no queue — a send while a reply is active stays
+rejected or unavailable ([ADR-0028](../decisions/0028-one-lily-one-history.md)).
+
+Why: turn admission and stream fan-out stay independent of UI, voice and Wails, while
+conversation and usage keep their own durable read models.
+
+### Voice preference writes stay outside UI, settings and voice contexts
+
+`internal/voiceprefs` is a standard-library-only coordinator consumed only by bootstrap wiring.
+The UI settings backend is decorated so only the two voice capability writes delegate to it; all
+other settings calls go to settings directly. The coordinator writes through narrow settings
+interfaces and, after a successful write with the settings lock already released, synchronously
+asks the voice backend to reconcile preferences. Reconcile errors are logged only and never fail
+persistence; the unavailable voice backend, owned by `internal/voice/app` without UI or settings
+imports, is a no-op reconciler ([ADR-0031](../decisions/0031-hybrid-composition-boundaries.md)).
+
+Why: settings commit semantics stay independent of runtime reconciliation and Wails, while UI,
+settings and voice keep their own package boundaries.
 
 ### Deferred capabilities stay contract-only
 
@@ -124,6 +169,9 @@ The voice application owns service lifecycle and goroutine ownership, presentati
 spool policy, capture and voice activity lifecycle, capability reads and reconciliation, the
 microphone monitor, playback and interruption execution, reply-event handling, echo orchestration
 and speech segmentation rules; the `VoiceSession` domain entity remains the state source of truth.
+The unavailable voice backend lives in `internal/voice/app` without UI or settings imports. Turn
+coordination is owned by `internal/turns` behind narrow interfaces, with UI and voice as
+bootstrap-connected subscribers; history and statistics remain with conversation and usage.
 
 Why: orchestration can change or be tested without moving invariants out of the domain, and each
 runtime resource has one owner to avoid duplicated lifecycle state. Seam constraints stay with
@@ -137,8 +185,13 @@ reply reader connected to voice for text and speech-recognition turns
 
 Bound UI services are thin: they take primitives and DTOs, call app services, map results and
 forward reply and voice events. Business logic, data and secrets live only in Go; the frontend
-owns presentation and local UI state. The UI boundary defines event names and payloads, while
-topic documents own their meaning; the Journal window adds no events and polls its service.
+owns presentation and local UI state. The UI boundary defines event names and payloads and its
+`EventEmitter` contract; `internal/desktop/events` implements Wails event forwarding, while
+topic documents own payload meaning and the Journal window adds no events and polls its service.
+The Journal backend over platform logging/configuration and the Wails window orchestration form
+a desktop adapter in `internal/desktop/journal`, separate from cross-context bridges; the
+composition root is the only package that imports and wires both desktop packages
+([ADR-0031](../decisions/0031-hybrid-composition-boundaries.md)).
 
 Why: secrets and domain rules never cross into browser code, and backend behavior stays testable
 without a DOM or browser test runner. Generated Wails bindings are disposable build artifacts:
@@ -174,4 +227,5 @@ by [runtime.md](runtime.md#build-and-native-provisioning).
   [ADR-0025 standalone tools](../decisions/0025-standalone-tools.md),
   [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
   [ADR-0029 MCP tools and system instructions](../decisions/0029-mcp-tools-and-system-instructions.md),
-  [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md)
+  [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md),
+  [ADR-0031 strict composition root](../decisions/0031-hybrid-composition-boundaries.md)

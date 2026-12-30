@@ -149,8 +149,10 @@ durations, `speechPad >= 0`, `maxSegmentDuration >= minSpeechDuration`, at least
 
 - **Isolation**: dialogue access goes only through the voice dialogue port (send messages,
   cancel reply) and shared-reader callbacks; voice imports no conversation package. Bootstrap
-  adapters route through the shared turn coordinator and Lily's shared turn entry,
-  [conversation-contracts.md](conversation-contracts.md#dialogue-port).
+  connects the directed dialogue adapter and voice subscriber to the `internal/turns`
+  coordinator; turns starts through the directed lily adapter and Lily's shared turn entry
+  ([ADR-0031](../decisions/0031-hybrid-composition-boundaries.md),
+  [conversation-contracts.md](conversation-contracts.md#dialogue-port)).
 - **Mic intents**: mic intents are target-free and ordered; there is no conversation switch,
   target validation or move. Ordering, availability and capability rules:
   [voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery).

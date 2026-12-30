@@ -16,7 +16,8 @@ name switch, `init()` registration and external plugins were rejected
 context or adapter, keeping the registry independent of consumers.
 
 The engine core also owns the derived secret-reference policy (`LILY_<TYPE>_<ID>`, uppercase type
-and id, `-` replaced by `_`), the secret resolver consulted during build (wired in bootstrap,
+and id, `-` replaced by `_`), the secret resolver consulted during build (implemented by the
+directed `enginesecrets` adapter and supplied by bootstrap wiring,
 [ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md)), and the optional USD
 pricing snapshot shared with usage
 ([ADR-0016 dialogue statistics](../decisions/0016-dialogue-statistics.md)).
@@ -65,10 +66,11 @@ pricing snapshot shared with usage
   with engine and profile IDs.
 - Build creates a new instance; the registry neither caches nor closes engines, and the caller owns
   `Close`. Built engines must be safe for concurrent calls after construction.
-- The active engine is built per turn through composition-root factories that resolve the profile
-  catalog on every build, so profile edits apply to the next build. The previous instance closes
-  when its last stream completes or is cancelled; active streams keep running on the previous
-  instance. Caching by profile ID is acceptable later only if it accounts for active uses.
+- The active engine is built per turn through the directed `enginefactory` factories, which
+  resolve the profile catalog on every build so profile edits apply to the next build. The
+  previous instance closes when its last stream completes or is cancelled; active streams keep
+  running on the previous instance. Caching by profile ID is acceptable later only if it accounts
+  for active uses.
 - Active profile sources: the LLM profile provider; active STT/TTS audio profiles (none selected
   yields `ErrNoActiveProfile`); the decision profile snapshotted at speech onset.
 - Capabilities are declared at registration; dynamic provider capabilities such as model lists are
@@ -78,8 +80,8 @@ pricing snapshot shared with usage
   belongs to [design/chat.md](../design/chat.md).
 - One LLM port serves one or more adapters. OpenAI-compatible servers, local ones included, need
   no new engine: another profile with the `openai` engine and a different endpoint and model
-  suffices. A bootstrap catalog adapter implements the settings engine catalog across all four
-  registries.
+  suffices. The directed `enginecatalog` adapter implements the settings engine catalog across
+  all four registries.
 
 ## Validation responsibilities
 
@@ -150,7 +152,8 @@ capabilities and parameter schema including the shared price specs for its engin
 provider failures to port sentinels following [providers.md](providers.md). It registers an
 explicit factory and a rules-only profile validator so the schema runs once; descriptors, factories
 and validators stay in the adapter package and the engine core imports none of them. Composition
-root order: create registries, register adapters with validators, build the catalog, pass factories
+root order: create registries, register adapters with validators, build the `enginecatalog`
+adapter, pass `enginefactory` factories
 to services. Adapter contract tests use local HTTP test servers and validator tests cover the
 rules ([testing.md](../standards/testing.md)); `Close` releases resources and is idempotent.
 

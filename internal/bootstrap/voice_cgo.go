@@ -12,6 +12,7 @@ import (
 	aecspeexdsp "github.com/lynvael/Lily/adapters/aec/speexdsp"
 	"github.com/lynvael/Lily/adapters/audio/malgo"
 	"github.com/lynvael/Lily/adapters/vad/sileroonnx"
+	"github.com/lynvael/Lily/internal/bootstrap/internal/audioprefs"
 	"github.com/lynvael/Lily/internal/ui"
 	voiceapp "github.com/lynvael/Lily/internal/voice/app"
 	voiceports "github.com/lynvael/Lily/internal/voice/ports"
@@ -61,7 +62,9 @@ func newVoiceBackend(ctx context.Context, deps voiceDependencies) (ui.VoiceBacke
 	}
 	unavailable := func(reason string, err error) (ui.VoiceBackend, voiceCloser) {
 		logger.Warn("voice unavailable", "reason", reason, "error", err)
-		return newUnavailableVoiceBackend(readPlaybackVolume(ctx, deps.settings, logger)), noopVoiceCloser
+		return voiceapp.NewUnavailableBackend(
+			audioprefs.ReadPlaybackVolume(ctx, deps.settings, logger),
+		), noopVoiceCloser
 	}
 
 	platform := deps.platform
@@ -98,7 +101,7 @@ func newVoiceBackend(ctx context.Context, deps voiceDependencies) (ui.VoiceBacke
 		return unavailable("voice output unavailable", errors.New("tts or audio output unavailable"))
 	}
 
-	profiles := &settingsAudioProfiles{settings: deps.settings}
+	profiles := audioprefs.New(deps.settings)
 	var echoFactory voiceports.EchoCancellerFactory
 	if platform.newEcho != nil {
 		echoFactory = platform.newEcho()

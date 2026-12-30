@@ -102,7 +102,7 @@ Status: Planned or deferred unless noted; none implemented.
 | [0014](decisions/0014-llm-context-budget.md) | LLM context window budget for chat history | Accepted (amended; context reader clarified by ADR-0028; instructions included, tools never dropped by ADR-0029) |
 | [0015](decisions/0015-audio-devices-and-mic-monitor.md) | Audio device selection, mic level monitor | Accepted |
 | [0016](decisions/0016-dialogue-statistics.md) | Dialogue statistics: metrics, ledger, cost, UI | Accepted (amended; global usage and fresh schema supersede per-conversation parts via ADR-0028) |
-| [0017](decisions/0017-journal-window-and-jsonl-log.md) | Journal window, shared log level, JSON Lines log | Accepted (amended) |
+| [0017](decisions/0017-journal-window-and-jsonl-log.md) | Journal window, shared log level, JSON Lines log | Accepted (amended; Journal backend and window orchestration placement partially superseded by ADR-0031) |
 | [0018](decisions/0018-tts-phrase-limit.md) | TTS phrase length limit | Accepted |
 | [0019](decisions/0019-echo-dominance-gate.md) | Echo-dominance gate before VAD | Withdrawn (removed by item 68; historical) |
 | [0020](decisions/0020-per-message-statistics.md) | Per-message statistics in the statistics panel | Accepted (amended; per-message attribution retained without conversations by ADR-0028) |
@@ -111,11 +111,12 @@ Status: Planned or deferred unless noted; none implemented.
 | [0023](decisions/0023-move-exchange-on-create-conversation.md) | Move the active exchange on create_conversation | Superseded by ADR-0028 (historical) |
 | [0024](decisions/0024-one-lily-entity.md) | One Lily entity per application | Accepted (amended; per-conversation history parts superseded by ADR-0028) |
 | [0025](decisions/0025-standalone-tools.md) | Standalone tools package and executor port | Accepted (implemented; `create_conversation` superseded by ADR-0028) |
-| [0026](decisions/0026-voice-capabilities-playback-suppression-and-metering.md) | Independent voice capabilities, playback suppression and conversational metering | Accepted (implemented; conversation targeting removed by ADR-0028) |
+| [0026](decisions/0026-voice-capabilities-playback-suppression-and-metering.md) | Independent voice capabilities, playback suppression and conversational metering | Accepted (implemented; conversation targeting removed by ADR-0028; reconcile placement partially superseded by ADR-0031) |
 | [0027](decisions/0027-reply-activity-and-provider-independent-tts.md) | Reply activity index, compact action UI, provider-independent TTS | Accepted (implemented; MCP metadata by ADR-0029; deferred direction and open questions unchanged) |
 | [0028](decisions/0028-one-lily-one-history.md) | One Lily dialogue, turn history, shared streams and global usage | Accepted (implemented; supersedes ADR-0023 and related per-conversation parts) |
 | [0029](decisions/0029-mcp-tools-and-system-instructions.md) | MCP tools, trust and ordered system instructions | Accepted (implemented; amends ADR-0009, ADR-0014, ADR-0027; placement amended by ADR-0030) |
 | [0030](decisions/0030-mcp-supporting-runtime.md) | MCP as a supporting runtime | Accepted (implemented; `internal/mcp` is a supporting runtime, not a context) |
+| [0031](decisions/0031-hybrid-composition-boundaries.md) | Strict composition root, directed adapters, desktop packages, turns and voice preferences | Accepted (implemented; supersedes ADR-0017 placement; strict root final) |
 
 Echo cancellation and interruption policy: the echo-dominance gate and its diagnostics were
 removed (item 68; ADR-0019 is historical); P3/P6 owner-hardware verification of the combined

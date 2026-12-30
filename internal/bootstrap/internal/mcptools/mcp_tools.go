@@ -1,4 +1,4 @@
-package bootstrap
+package mcptools
 
 import (
 	"context"
@@ -62,7 +62,9 @@ type combinedToolRegistry struct {
 	mcp  *mcp.Manager
 }
 
-func newCombinedToolRegistry(
+// NewRegistry combines the standalone base registry with MCP tools behind one
+// binding-aware registry.
+func NewRegistry(
 	base tools.Registry[conversationapp.ReplyEvent],
 	mcpManager *mcp.Manager,
 ) tools.Registry[conversationapp.ReplyEvent] {

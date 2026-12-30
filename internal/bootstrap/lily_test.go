@@ -11,6 +11,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	chatui "github.com/lynvael/Lily/internal/bootstrap/internal/chatui"
+	dialogueadapter "github.com/lynvael/Lily/internal/bootstrap/internal/dialogue"
+	lilyadapter "github.com/lynvael/Lily/internal/bootstrap/internal/lily"
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	convports "github.com/lynvael/Lily/internal/conversation/ports"
@@ -239,7 +242,7 @@ func TestLilyInterruptionBridgePrepareResolve(t *testing.T) {
 	}
 	factory := &testDecisionFactory{model: model}
 	svc := newLilyTestService(t, nil, settingsSvc, factory)
-	adapter := newLilyInterruption(svc)
+	adapter := lilyadapter.NewInterruption(svc)
 
 	preparation, err := adapter.Prepare(ctx)
 	require.NoError(t, err)
@@ -326,7 +329,7 @@ func TestLilyInterruptionBridgeFallbackDetail(t *testing.T) {
 		}, nil
 	}
 	svc := newLilyTestService(t, nil, settingsSvc, &testDecisionFactory{model: model})
-	adapter := newLilyInterruption(svc)
+	adapter := lilyadapter.NewInterruption(svc)
 	prep, err := adapter.Prepare(ctx)
 	require.NoError(t, err)
 	got := adapter.Resolve(ctx, prep, voiceports.InterruptionInput{
@@ -349,14 +352,14 @@ func TestLilyInterruptionBridgePrepareUnconfiguredAndError(t *testing.T) {
 	ctx := context.Background()
 	settingsSvc := newLilySettings(t, "You are Lily.")
 	svc := newLilyTestService(t, nil, settingsSvc, newTestDecisionFactory())
-	adapter := newLilyInterruption(svc)
+	adapter := lilyadapter.NewInterruption(svc)
 	prep, err := adapter.Prepare(ctx)
 	require.NoError(t, err)
 	require.False(t, prep.Configured())
 
 	settingsErrSvc := newTestSettingsService(t, &fakeSettingsStore{err: errors.New("disk")})
 	errSvc := newLilyTestService(t, nil, settingsErrSvc, newTestDecisionFactory())
-	_, err = newLilyInterruption(errSvc).Prepare(ctx)
+	_, err = lilyadapter.NewInterruption(errSvc).Prepare(ctx)
 	require.ErrorContains(t, err, "bootstrap: arbiter config")
 }
 
@@ -384,7 +387,7 @@ func TestLilyDefaultRetortPromptSharedWithUIAndExecution(t *testing.T) {
 		}, nil
 	}
 	svc := newLilyTestService(t, nil, settingsSvc, &testDecisionFactory{model: model})
-	adapter := newLilyInterruption(svc)
+	adapter := lilyadapter.NewInterruption(svc)
 	prep, err := adapter.Prepare(ctx)
 	require.NoError(t, err)
 	got := adapter.Resolve(ctx, prep, voiceports.InterruptionInput{
@@ -405,7 +408,7 @@ func TestLilyHistoryAdapterReturnsLastTwelveRawMessages(t *testing.T) {
 		env.emitter.waitFor(t, ui.EventReplyDone, i+1)
 	}
 
-	history := &lilyHistory{conversations: env.svc}
+	history := lilyadapter.NewHistory(env.svc)
 	messages, err := history.Messages(ctx, 12)
 	require.NoError(t, err)
 	require.Len(t, messages, 12)
@@ -422,8 +425,8 @@ func TestLilySharedServiceRoutesTextAndVoiceWithPromptIsolation(t *testing.T) {
 	settingsSvc := newLilySettings(t, "You are Lily.")
 	model := &lilyPromptModel{}
 	env := newTestCoordinatorEnv(t, newDialogueMemStore(), model, settingsSvc)
-	chatService := ui.NewChatService(newChatBackend(env.coord), env.emitter)
-	adapter := newDialogueAdapter(env.coord)
+	chatService := ui.NewChatService(chatui.NewBackend(env.coord, env.svc), env.emitter)
+	adapter := dialogueadapter.New(env.coord)
 
 	replyID, err := chatService.SendMessage("hello")
 	require.NoError(t, err)
@@ -504,7 +507,7 @@ func TestUIChatBridgeCancellation(t *testing.T) {
 	settingsSvc := newLilySettings(t, "You are Lily.")
 	model := newBlockingReplyModel()
 	env := newTestCoordinatorEnv(t, newDialogueMemStore(), model, settingsSvc)
-	chatService := ui.NewChatService(newChatBackend(env.coord), env.emitter)
+	chatService := ui.NewChatService(chatui.NewBackend(env.coord, env.svc), env.emitter)
 
 	replyID, err := chatService.SendMessage("hello")
 	require.NoError(t, err)
@@ -527,7 +530,7 @@ func TestDialogueAdapterCancellation(t *testing.T) {
 	settingsSvc := newLilySettings(t, "You are Lily.")
 	model := newBlockingReplyModel()
 	env := newTestCoordinatorEnv(t, newDialogueMemStore(), model, settingsSvc)
-	adapter := newDialogueAdapter(env.coord)
+	adapter := dialogueadapter.New(env.coord)
 
 	replyID, err := adapter.SendMessages(ctx, []string{"hello"}, "")
 	require.NoError(t, err)

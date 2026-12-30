@@ -15,18 +15,23 @@ context boundaries: [contexts.md](contexts.md); engine registry: [engines.md](en
 
 The Lily service is the common turn entry: UI chat and voice send through it; it snapshots
 ordered enabled instructions, hands a per-turn system-prompt composer to conversation's send
-path and returns a reply stream. The composition root's turn coordinator is the single reply
-reader for both origins (admission order, voice origin, UI and voice dispatch, cancellation,
-retirement of residual speech). Consumers reach Lily through their own ports, bridged in the
-composition root; Lily's outbound ports are consumed by its arbiter and delegated by its app.
-Lily imports no consumer context; voice imports no conversation or Lily package and reads no
-arbiter settings or models; decision adapters are protocol-only. Conversation requires its tool
-executor port, bridged over the composition root's combined registry (standalone tools registry
-plus configured MCP tools; empty custom registry by default). The MCP supporting runtime
-(`internal/mcp`) is not a context or port layer: only the composition root imports it and adapts
-its definitions/results to the tools executor and its snapshots to the UI backend
-([ADR-0030](../decisions/0030-mcp-supporting-runtime.md)). There is no conversation target or id
-and no built-in conversation tool. The channel contract is the root contract only; tools are
+path and returns a reply stream. The `internal/turns` coordinator, consumed only inside the
+bootstrap tree, is the single reply reader for both origins through narrow interfaces and
+conversation stream/events and IDs (admission order, voice origin, subscriber dispatch,
+cancellation, retirement of residual speech). History and statistics stay with conversation and
+usage and are read directly by UI services; no queue exists. Consumers reach Lily through their
+own ports, bridged in the composition root tree (bootstrap wiring and directed adapters);
+Lily's outbound ports are consumed by its arbiter and delegated by its app. Lily imports no
+consumer context; voice imports no conversation or Lily package and reads no arbiter settings or
+models; decision adapters are protocol-only. Conversation requires its tool executor port,
+bridged over the composition root's combined registry via the directed `mcptools` adapter
+(standalone tools registry plus configured MCP tools; empty custom registry by default). The MCP
+supporting runtime (`internal/mcp`) is not a context or port layer: only bootstrap wiring and the
+directed `mcptools`/`mcpui` adapters import it, adapting definitions/results to the tools
+executor and snapshots to the UI backend
+([ADR-0030](../decisions/0030-mcp-supporting-runtime.md),
+[ADR-0031](../decisions/0031-hybrid-composition-boundaries.md)). There is no conversation target
+or id and no built-in conversation tool. The channel contract is the root contract only; tools are
 separate (roles not exclusive); no integration runtime, binding, adapter, consumer, registry,
 permission wiring or voice exists.
 
@@ -131,8 +136,8 @@ types and an authorizer; nothing consumes them yet
 - Port contracts are verified by adapter tests against local HTTP test servers
   ([testing.md](../standards/testing.md)); the real-provider suite is manual only
   ([ADR-0021](../decisions/0021-real-provider-integration-tests.md)). The channel contract and
-  permission interfaces have no behavior. Lily entry, policy and bridges, the coordinator, tools
-  and dialogue storage have automated coverage.
+  permission interfaces have no behavior. Lily entry, policy and bridges, turns coordination,
+  tools and dialogue storage have automated coverage.
 - Gate owned elsewhere: P3/P6 owner-hardware verification of the combined Sparse→Speex hybrid
   remains pending; the echo-dominance gate and its diagnostics were removed (item 68)
   ([echo-cancellation.md](echo-cancellation.md), [barge-in.md](barge-in.md),
@@ -151,5 +156,6 @@ types and an authorizer; nothing consumes them yet
   [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md),
   [ADR-0025 standalone tools package and executor port](../decisions/0025-standalone-tools.md),
   [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
-  [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md)
+  [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md),
+  [ADR-0031 strict composition root](../decisions/0031-hybrid-composition-boundaries.md)
 - [discord.md](../integrations/discord.md), [opencode.md](../integrations/opencode.md)

@@ -1,4 +1,4 @@
-package bootstrap
+package journal
 
 import (
 	"errors"

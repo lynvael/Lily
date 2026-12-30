@@ -47,8 +47,8 @@ The profile provider and reply preferences are declared here and implemented ove
 ([settings-contracts.md](settings-contracts.md#preferences-consumed-by-other-contexts));
 nil or missing reply preferences default to preserve thinking. Send commands carry an optional
 pure `ComposeSystemPrompt func(basePrompt string) string`; Lily prepares it from a per-send
-snapshot of enabled ordered instructions and the transient directive, and the composition root
-bridges Lily's generation port to the conversation send path. A missing instructions provider
+snapshot of enabled ordered instructions and the transient directive, and the directed `lily`
+adapter in the composition root bridges Lily's generation port to the conversation send path. A missing instructions provider
 composes as before; a snapshot read error fails the send before any message is written.
 Conversation applies the function to a copy of the loaded profile under its admission lock; it
 never imports Lily and never persists instructions or directives
@@ -81,10 +81,10 @@ History is not memory; the reader has no memory policy or store.
 
 Narrow consumer-owned port from voice toward the single dialogue with `SendMessages(ctx, texts,
 directive) (replyID string, err error)` and `CancelReply(ctx, replyID) error`. Voice receives
-reply events through the shared composition-root coordinator and settlement through its reply
-handler; it imports no conversation package, and the dialogue adapter plus coordinator are the
-only bridges. There is no conversation target, message or conversation-id method, or move
-notification.
+reply events through the shared `internal/turns` coordinator via a bootstrap-connected
+subscriber and settlement through its reply handler; it imports no conversation package, and
+the directed dialogue adapter plus turns coordinator are the only bridges. There is no
+conversation target, message or conversation-id method, or move notification.
 
 Dialogue event kinds (wire strings): `started`, `delta`, `reasoning`, `tool_call`, `done`,
 `failed`, `cancelled`. Events carry kind, stable reply `MessageID`, user message IDs on started,
@@ -92,20 +92,22 @@ delta and reasoning text, a tool-call snapshot, final text on done, error on fai
 activity entries and rounds (upserted by stable ID or number), speech payload (signal, round,
 first-round-had-text, final text, already-streamed), a voice-origin flag (true only for a turn
 accepted by the voice service's own send) and an admission sequence (1-based order from the
-shared coordinator; 0 when unprovided). Speech signals are `first_round` on started,
+turns coordinator; 0 when unprovided). Speech signals are `first_round` on started,
 `tool_boundary` on the first tool-call event and `final` on successful completion. `SendMessages`
 delegates through Lily to the conversation send path: texts become separate user messages in
 order, then one streaming reply with the optional transient directive. `CancelReply` takes the
 expected reply ID; stale, unknown or terminal IDs are no-ops.
 
-Lily's interruption history port is a separate composition-root adapter over the SQL tail of the
-last 12 raw messages. Reply activity, reasoning and tool events reach voice for speech and
+Lily's interruption history port is a separate directed `lily` adapter under the composition
+root over the SQL tail of the last 12 raw messages. Reply activity, reasoning and tool events reach voice for speech and
 activity handling; the UI emits `reply.*` once from the shared reader for text and STT turns
 alike.
 
 ## Public conversation API
 
-Consumers (voice adapter, UI via coordinator) call the conversation application service.
+Consumers call the conversation application service: UI sends and cancellation reach it through
+the turns coordinator, while history and per-message statistics read it directly; the voice
+dialogue port reaches the turns coordinator through the directed dialogue adapter.
 
 Reply event kinds (wire strings): `started`, `delta`, `reasoning`, `tool_call`, `done`, `failed`,
 `cancelled`; there is no `conversation_created`. Events carry kind, a stable reply `MessageID` on
@@ -129,9 +131,9 @@ App tools: ports declare a tool executor (`Definitions()`, `Execute(ctx, ToolCal
 metadata declared by the tool registration (never derived from provider arguments or results);
 MCP tools use the `mcp` kind with server group and display label. Definitions carry an opaque
 `Binding` naming the concrete offered tool instance; `Name` remains the stable tool ID, unique
-and provider-safe across custom and MCP tools. The composition root's tools adapter maps MCP
-runtime definitions and results into the standalone tools contract and supplies semantic
-metadata; conversation stores it on the action entry. The executor is a required service
+and provider-safe across custom and MCP tools. The directed `mcptools` adapter under the
+composition root maps MCP runtime definitions and results into the standalone tools contract and
+supplies semantic metadata; conversation stores it on the action entry. The executor is a required service
 dependency bridged over the composition root's combined registry (standalone tools registry plus
 configured MCP tools; empty custom registry by default, no built-in tools). Definitions go to
 the model each turn; execution is bounded to at most 4 tool
@@ -182,7 +184,7 @@ There is no completed-message insertion API: a retort is an ordinary generated r
 - One synchronized terminal claim arbitrates completion, failure and cancellation: the winner
   writes the single terminal persisted state and emits the single terminal event; a loser does
   nothing; a post-decision cancel is a no-op. Draining releases the service for the next send;
-  the shared coordinator drains to the terminal event or EOF before the next turn's started
+  the turns coordinator drains to the terminal event or EOF before the next turn's started
   barrier.
 
 ## Reply lifecycle and tool loop
@@ -291,8 +293,9 @@ rounds, references, timing, positions or activity on non-assistant messages are 
 (`ErrInvalidReplyActivity`, `ErrInvalidMessageArtifacts`, `sqlite.ErrCorruptData`). The index is
 checkpointed and finalized with the active reply and returned by history reads.
 
-The active model profile comes through the profile provider; the composition root's factory
-resolves it from the catalog on every build before building the engine and opening a stream. The
+The active model profile comes through the profile provider; the directed `enginefactory`
+factory resolves it from the catalog on every build before building the engine and opening a
+stream. The
 reply stream owns the instance and closes chat stream and model on terminal event, error or
 close. Profile edits apply to the next turn; the old engine closes when its last stream ends or
 is cancelled. Transcription and synthesis factories share this per-build rule; the decision model
@@ -332,7 +335,8 @@ loop using context groups pages
 ## Chat UI contract
 
 The chat backend contract is send message, get history, cancel reply and latest assistant stats;
-the composition root maps it to the shared coordinator. Sending returns the assistant reply ID;
+bootstrap maps sends and cancellation to the `internal/turns` coordinator and reads history and
+latest assistant stats directly from conversation. Sending returns the assistant reply ID;
 progress arrives as events `reply.started {messageId}`, `reply.delta {messageId, delta}`,
 `reply.reasoning {messageId, delta}`, `reply.tool {messageId, call}`, `reply.activity {messageId,
 entries?, rounds?}`, `reply.done {messageId, text, stats?}`, `reply.failed {messageId, error,
@@ -378,7 +382,7 @@ binding.
   settlement, single active reply and no queue, cancel, history pages, context budget (including
   tool refusal without dropping), tool loop, offered bindings and pre-dispatch revocation,
   instruction prompt composition, artifacts and activity, speech signals, domain invariants,
-  dialogue persistence, UI activity mapping and coordinator behavior.
+  dialogue persistence, UI activity mapping and turns coordination.
 - Real providers, audio hardware, the native desktop shell and a live or user database are not
   verified; manual real-provider checks remain pending. Rendering is owned by
   [design/chat.md](../design/chat.md).
@@ -395,6 +399,7 @@ binding.
   [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
   [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
   [ADR-0029 MCP tools and system instructions](../decisions/0029-mcp-tools-and-system-instructions.md),
-  [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md)
+  [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md),
+  [ADR-0031 strict composition root](../decisions/0031-hybrid-composition-boundaries.md)
 - [settings-contracts.md](settings-contracts.md), [statistics.md](statistics.md),
   [persistence.md](persistence.md), [ports.md](ports.md), [domain-model.md](domain-model.md)

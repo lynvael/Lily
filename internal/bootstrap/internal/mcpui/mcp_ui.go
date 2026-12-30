@@ -1,4 +1,5 @@
-package bootstrap
+// Package mcpui adapts the MCP runtime snapshots to the UI MCP backend.
+package mcpui
 
 import (
 	"context"
@@ -7,17 +8,18 @@ import (
 	"github.com/lynvael/Lily/internal/ui"
 )
 
-type mcpUIAdapter struct {
+type adapter struct {
 	manager *mcp.Manager
 }
 
-var _ ui.MCPBackend = (*mcpUIAdapter)(nil)
+var _ ui.MCPBackend = (*adapter)(nil)
 
-func newMCPUIAdapter(manager *mcp.Manager) *mcpUIAdapter {
-	return &mcpUIAdapter{manager: manager}
+// New adapts the MCP runtime manager to the UI MCP backend.
+func New(manager *mcp.Manager) ui.MCPBackend {
+	return &adapter{manager: manager}
 }
 
-func (a *mcpUIAdapter) Snapshot(ctx context.Context) (ui.MCPSnapshot, error) {
+func (a *adapter) Snapshot(ctx context.Context) (ui.MCPSnapshot, error) {
 	snapshot, err := a.manager.Snapshot(ctx)
 	if err != nil {
 		return ui.MCPSnapshot{}, err
@@ -25,7 +27,7 @@ func (a *mcpUIAdapter) Snapshot(ctx context.Context) (ui.MCPSnapshot, error) {
 	return toUIMCPSnapshot(snapshot), nil
 }
 
-func (a *mcpUIAdapter) Reload(ctx context.Context) (ui.MCPSnapshot, error) {
+func (a *adapter) Reload(ctx context.Context) (ui.MCPSnapshot, error) {
 	snapshot, err := a.manager.Reload(ctx)
 	if err != nil {
 		return ui.MCPSnapshot{}, err
@@ -33,7 +35,7 @@ func (a *mcpUIAdapter) Reload(ctx context.Context) (ui.MCPSnapshot, error) {
 	return toUIMCPSnapshot(snapshot), nil
 }
 
-func (a *mcpUIAdapter) ConfirmTrust(
+func (a *adapter) ConfirmTrust(
 	ctx context.Context,
 	id, fingerprint string,
 ) (ui.MCPSnapshot, error) {
@@ -44,7 +46,7 @@ func (a *mcpUIAdapter) ConfirmTrust(
 	return toUIMCPSnapshot(snapshot), nil
 }
 
-func (a *mcpUIAdapter) Reconnect(ctx context.Context, id string) (ui.MCPSnapshot, error) {
+func (a *adapter) Reconnect(ctx context.Context, id string) (ui.MCPSnapshot, error) {
 	snapshot, err := a.manager.Reconnect(ctx, id)
 	if err != nil {
 		return ui.MCPSnapshot{}, err
@@ -52,7 +54,7 @@ func (a *mcpUIAdapter) Reconnect(ctx context.Context, id string) (ui.MCPSnapshot
 	return toUIMCPSnapshot(snapshot), nil
 }
 
-func (a *mcpUIAdapter) SetEnabled(ctx context.Context, enabled bool) (ui.MCPSnapshot, error) {
+func (a *adapter) SetEnabled(ctx context.Context, enabled bool) (ui.MCPSnapshot, error) {
 	snapshot, err := a.manager.SetEnabled(ctx, enabled)
 	if err != nil {
 		return ui.MCPSnapshot{}, err
@@ -60,7 +62,7 @@ func (a *mcpUIAdapter) SetEnabled(ctx context.Context, enabled bool) (ui.MCPSnap
 	return toUIMCPSnapshot(snapshot), nil
 }
 
-func (a *mcpUIAdapter) SetServerEnabled(
+func (a *adapter) SetServerEnabled(
 	ctx context.Context,
 	id string,
 	enabled bool,
@@ -72,7 +74,7 @@ func (a *mcpUIAdapter) SetServerEnabled(
 	return toUIMCPSnapshot(snapshot), nil
 }
 
-func (a *mcpUIAdapter) SetToolEnabled(
+func (a *adapter) SetToolEnabled(
 	ctx context.Context,
 	toolID string,
 	enabled bool,

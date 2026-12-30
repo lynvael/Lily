@@ -1,9 +1,11 @@
-package bootstrap
+package usage
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -16,10 +18,56 @@ import (
 	"github.com/lynvael/Lily/internal/engines"
 	settingsapp "github.com/lynvael/Lily/internal/settings/app"
 	settingsdomain "github.com/lynvael/Lily/internal/settings/domain"
+	settingsports "github.com/lynvael/Lily/internal/settings/ports"
 	usageapp "github.com/lynvael/Lily/internal/usage/app"
 	usagedomain "github.com/lynvael/Lily/internal/usage/domain"
 	voiceports "github.com/lynvael/Lily/internal/voice/ports"
 )
+
+type fakeSettingsStore struct {
+	settings settingsdomain.Settings
+}
+
+func (f *fakeSettingsStore) Load(context.Context) (settingsdomain.Settings, error) {
+	return f.settings, nil
+}
+
+func (f *fakeSettingsStore) Save(context.Context, settingsdomain.Settings) error { return nil }
+
+type fakeProfileStore struct {
+	catalog settingsdomain.ProfileCatalog
+}
+
+func (f *fakeProfileStore) Load(context.Context) (settingsdomain.ProfileCatalog, error) {
+	return f.catalog, nil
+}
+
+func (f *fakeProfileStore) Save(_ context.Context, catalog settingsdomain.ProfileCatalog) error {
+	f.catalog = catalog
+	return nil
+}
+
+type fakeEngineCatalog struct{}
+
+func (fakeEngineCatalog) List(context.Context, engines.EngineType) ([]engines.Descriptor, error) {
+	return nil, nil
+}
+
+func (fakeEngineCatalog) ValidateProfile(context.Context, engines.Profile) error { return nil }
+
+type fakeSecretStore struct{}
+
+func (fakeSecretStore) Status(context.Context, string) (settingsports.SecretStatus, error) {
+	return settingsports.SecretStatus{Source: settingsports.SecretSourceNone}, nil
+}
+
+func (fakeSecretStore) KeyringAvailable(context.Context) bool     { return false }
+func (fakeSecretStore) Set(context.Context, string, string) error { return nil }
+func (fakeSecretStore) Delete(context.Context, string) error      { return nil }
+
+func discardLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
 
 type recordingUsageRepo struct {
 	records   []usagedomain.Record
@@ -103,7 +151,7 @@ func pricedCatalog() settingsdomain.ProfileCatalog {
 	return catalog
 }
 
-func newUsageAdapterFixture(t *testing.T, repo *recordingUsageRepo) (*usageAdapter, *settingsapp.Service) {
+func newUsageAdapterFixture(t *testing.T, repo *recordingUsageRepo) (*Adapter, *settingsapp.Service) {
 	t.Helper()
 	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 	settings, err := settingsdomain.RestoreSettings(
@@ -124,7 +172,7 @@ func newUsageAdapterFixture(t *testing.T, repo *recordingUsageRepo) (*usageAdapt
 	)
 	require.NoError(t, settingsSvc.Load(context.Background()))
 	usageSvc := usageapp.NewService(repo, usageapp.WithClock(func() time.Time { return now }))
-	adapter := newUsageAdapter(usageSvc, settingsSvc, discardLogger())
+	adapter := New(usageSvc, settingsSvc, discardLogger())
 	adapter.now = func() time.Time { return now }
 	return adapter, settingsSvc
 }

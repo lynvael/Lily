@@ -13,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	chatui "github.com/lynvael/Lily/internal/bootstrap/internal/chatui"
+	lilyadapter "github.com/lynvael/Lily/internal/bootstrap/internal/lily"
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	convports "github.com/lynvael/Lily/internal/conversation/ports"
@@ -218,7 +220,7 @@ func newCoordinatorFixture(t *testing.T, model *coordModel) (*turnCoordinator, *
 		conversationapp.WithLogger(slog.New(slog.DiscardHandler)))
 	lily, err := lilyapp.New(
 		lilydomain.NewLily(),
-		&lilyGenerationAdapter{conversations: conv},
+		lilyadapter.NewGeneration(conv),
 		lilyapp.WithInterruptionSettings(coordSettings{}),
 		lilyapp.WithHistory(coordHistory{}),
 		lilyapp.WithDecisionModels(coordDecisionFactory{}),
@@ -412,7 +414,7 @@ func TestCoordinatorPumpEOFWithoutTerminalEmitsFailure(t *testing.T) {
 func TestCoordinatorImmediateReplyFailedWithoutError(t *testing.T) {
 	stream := newCoordFakeStream([]conversationapp.ReplyEvent{{Kind: conversationapp.ReplyFailed}}, nil)
 	coord, em, voice, stream := newCoordinatorForStream(t, stream)
-	chatSvc := ui.NewChatService(newChatBackend(coord), em)
+	chatSvc := ui.NewChatService(chatui.NewBackend(coord, nil), em)
 
 	_, err := chatSvc.SendMessage("hello")
 	require.EqualError(t, err, "ui: send message: reply failed")
@@ -445,14 +447,24 @@ func TestCoordinatorSharedReaderEmitsStartedAfterBeginAndDispatchesOnce(t *testi
 	}
 	coord, repo, em, voice := newCoordinatorFixture(t, model)
 	startedAfterBegin := false
+	var (
+		orderMu sync.Mutex
+		order   []string
+	)
 	em.onEmit = func(name string) {
 		if name == ui.EventReplyStarted {
 			startedAfterBegin = repo.beginCount() == 1
+			orderMu.Lock()
+			order = append(order, "ui")
+			orderMu.Unlock()
 		}
 	}
 	voice.onEvent = func(ev voiceports.DialogueEvent) {
 		if ev.Kind == voiceports.DialogueStarted {
 			startedAfterBegin = startedAfterBegin && repo.beginCount() == 1
+			orderMu.Lock()
+			order = append(order, "voice")
+			orderMu.Unlock()
 		}
 	}
 
@@ -460,6 +472,9 @@ func TestCoordinatorSharedReaderEmitsStartedAfterBeginAndDispatchesOnce(t *testi
 	require.NoError(t, err)
 	require.NotEmpty(t, id)
 	require.True(t, startedAfterBegin)
+	orderMu.Lock()
+	require.Equal(t, []string{"ui", "voice"}, order, "UI subscriber must dispatch before voice")
+	orderMu.Unlock()
 	em.mu.Lock()
 	require.Equal(t, []string{ui.EventReplyStarted}, em.events)
 	em.mu.Unlock()
@@ -514,7 +529,7 @@ func TestCoordinatorModelBuildFailureEmitsNothing(t *testing.T) {
 	conv := conversationapp.NewService(repo, &coordFactory{err: errors.New("build failed")}, coordProfiles{}, coordTools{},
 		conversationapp.WithLogger(slog.New(slog.DiscardHandler)))
 	lily, err := lilyapp.New(
-		lilydomain.NewLily(), &lilyGenerationAdapter{conversations: conv},
+		lilydomain.NewLily(), lilyadapter.NewGeneration(conv),
 		lilyapp.WithInterruptionSettings(coordSettings{}),
 		lilyapp.WithHistory(coordHistory{}),
 		lilyapp.WithDecisionModels(coordDecisionFactory{}),

@@ -1,4 +1,6 @@
-package bootstrap
+// Package mcptools adapts the standalone tools registry and MCP runtime to
+// conversation's tool executor port and binds MCP tools for one reply.
+package mcptools
 
 import (
 	"context"
@@ -17,7 +19,8 @@ type toolExecutorAdapter struct {
 
 var _ convports.ToolExecutor[conversationapp.ReplyEvent] = (*toolExecutorAdapter)(nil)
 
-func newToolExecutor(
+// NewExecutor adapts a tools registry to conversation's tool executor port.
+func NewExecutor(
 	custom tools.Registry[conversationapp.ReplyEvent],
 ) convports.ToolExecutor[conversationapp.ReplyEvent] {
 	if custom == nil {

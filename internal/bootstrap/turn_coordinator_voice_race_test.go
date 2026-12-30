@@ -13,6 +13,8 @@ import (
 
 	sqliteadapter "github.com/lynvael/Lily/adapters/persistence/sqlite"
 	"github.com/lynvael/Lily/internal/audio"
+	dialogueadapter "github.com/lynvael/Lily/internal/bootstrap/internal/dialogue"
+	mcptools "github.com/lynvael/Lily/internal/bootstrap/internal/mcptools"
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	convports "github.com/lynvael/Lily/internal/conversation/ports"
@@ -250,7 +252,7 @@ func newRaceAssembledEnvWith(
 		repo,
 		sqliteTestFactory{model: model},
 		sqliteE2EProfiles{},
-		newToolExecutor(nil),
+		mcptools.NewExecutor(nil),
 		conversationapp.WithLogger(discardLogger()),
 	)
 	t.Cleanup(func() {
@@ -269,7 +271,7 @@ func newRaceAssembledEnvWith(
 	usage := &raceVoiceUsage{}
 	sink := &sqliteE2ESink{}
 	prefs := &sqliteE2EPrefs{lilyVoice: true}
-	dialogue := newRaceDialogue(newDialogueAdapter(coord))
+	dialogue := newRaceDialogue(dialogueadapter.New(coord))
 	allOpts := []voiceapp.Option{
 		voiceapp.WithLogger(discardLogger()), voiceapp.WithEventSink(sink),
 		voiceapp.WithSentenceSplitterConfig(voiceapp.SentenceSplitterConfig{SoftLimitRunes: 5}),

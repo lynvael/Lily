@@ -105,6 +105,7 @@ linters:
         lily-purity:
           files:
             - "**/internal/lily/**"
+            - "!**/internal/bootstrap/internal/lily/**"
           deny:
             - pkg: github.com/lynvael/Lily/internal/conversation
               desc: "lily must not import consumer contexts; bootstrap bridges consumer ports (ADR-0024, contexts.md rule 10)"
@@ -256,6 +257,7 @@ linters:
         usage-boundaries:
           files:
             - "**/internal/usage/**"
+            - "!**/internal/bootstrap/internal/usage/**"
           deny:
             - pkg: github.com/lynvael/Lily/internal/conversation
               desc: "usage is a supporting context and must not import conversation (contexts.md rules 5, 7)"
@@ -426,14 +428,303 @@ linters:
               desc: "internal/mcp production imports only settings/domain"
             - pkg: github.com/lynvael/Lily/internal/mcp
               desc: "internal/mcp production imports only stdlib, MCP SDK, platform/config and settings/domain"
-        mcp-consumers:
+        desktop-journal-purity:
+          files:
+            - "**/internal/desktop/journal/**"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/wailsapp/wails/
+            - github.com/lynvael/Lily/internal/ui
+            - github.com/lynvael/Lily/internal/platform/config
+            - github.com/lynvael/Lily/internal/platform/logging
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "desktop/journal production imports only stdlib, Wails, ui, platform/config and platform/logging"
+            - pkg: github.com/lynvael/Lily/internal/desktop
+              desc: "desktop/journal production imports only stdlib, Wails, ui, platform/config and platform/logging"
+        desktop-journal-consumers:
           files:
             - "**/*.go"
             - "!**/internal/bootstrap/**"
+            - "!**/internal/desktop/journal/**"
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/desktop/journal
+              desc: "internal/desktop/journal is consumed only by bootstrap (ADR-0031)"
+        dialogue-adapter-purity:
+          files:
+            - "**/internal/bootstrap/internal/dialogue/**"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/lynvael/Lily/internal/conversation/app
+            - github.com/lynvael/Lily/internal/conversation/domain
+            - github.com/lynvael/Lily/internal/voice/ports
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "directed adapters must not import the bootstrap root or sibling directions (ADR-0031)"
+        usage-adapter-purity:
+          files:
+            - "**/internal/bootstrap/internal/usage/**"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/lynvael/Lily/internal/conversation/domain
+            - github.com/lynvael/Lily/internal/conversation/ports
+            - github.com/lynvael/Lily/internal/engines
+            - github.com/lynvael/Lily/internal/settings/app
+            - github.com/lynvael/Lily/internal/usage/app
+            - github.com/lynvael/Lily/internal/usage/domain
+            - github.com/lynvael/Lily/internal/voice/ports
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "directed adapters must not import the bootstrap root or sibling directions (ADR-0031)"
+        lily-adapter-purity:
+          files:
+            - "**/internal/bootstrap/internal/lily/**"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/lynvael/Lily/internal/conversation/app
+            - github.com/lynvael/Lily/internal/conversation/domain
+            - github.com/lynvael/Lily/internal/lily/app
+            - github.com/lynvael/Lily/internal/lily/ports
+            - github.com/lynvael/Lily/internal/settings/app
+            - github.com/lynvael/Lily/internal/turns
+            - github.com/lynvael/Lily/internal/voice/ports
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "directed adapters must not import the bootstrap root or sibling directions (ADR-0031)"
+        mcptools-adapter-purity:
+          files:
+            - "**/internal/bootstrap/internal/mcptools/**"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/lynvael/Lily/internal/conversation/app
+            - github.com/lynvael/Lily/internal/conversation/domain
+            - github.com/lynvael/Lily/internal/conversation/ports
+            - github.com/lynvael/Lily/internal/mcp
+            - github.com/lynvael/Lily/internal/tools
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "directed adapters must not import the bootstrap root or sibling directions (ADR-0031)"
+        mcpui-adapter-purity:
+          files:
+            - "**/internal/bootstrap/internal/mcpui/**"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/lynvael/Lily/internal/mcp
+            - github.com/lynvael/Lily/internal/ui
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "directed adapters must not import the bootstrap root or sibling directions (ADR-0031)"
+        conversationprefs-adapter-purity:
+          files:
+            - "**/internal/bootstrap/internal/conversationprefs/**"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/lynvael/Lily/internal/conversation/domain
+            - github.com/lynvael/Lily/internal/conversation/ports
+            - github.com/lynvael/Lily/internal/settings/app
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "directed adapters must not import the bootstrap root or sibling directions (ADR-0031)"
+        audioprefs-adapter-purity:
+          files:
+            - "**/internal/bootstrap/internal/audioprefs/**"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/lynvael/Lily/internal/engines
+            - github.com/lynvael/Lily/internal/settings/app
+            - github.com/lynvael/Lily/internal/voice/ports
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "directed adapters must not import the bootstrap root or sibling directions (ADR-0031)"
+        enginesecrets-adapter-purity:
+          files:
+            - "**/internal/bootstrap/internal/enginesecrets/**"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/lynvael/Lily/internal/engines
+            - github.com/lynvael/Lily/internal/platform/secrets
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "directed adapters must not import the bootstrap root or sibling directions (ADR-0031)"
+        settingssecrets-adapter-purity:
+          files:
+            - "**/internal/bootstrap/internal/settingssecrets/**"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/lynvael/Lily/internal/platform/secrets
+            - github.com/lynvael/Lily/internal/settings/ports
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "directed adapters must not import the bootstrap root or sibling directions (ADR-0031)"
+        enginecatalog-adapter-purity:
+          files:
+            - "**/internal/bootstrap/internal/enginecatalog/**"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/lynvael/Lily/internal/conversation/ports
+            - github.com/lynvael/Lily/internal/engines
+            - github.com/lynvael/Lily/internal/lily/ports
+            - github.com/lynvael/Lily/internal/settings/ports
+            - github.com/lynvael/Lily/internal/voice/ports
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "directed adapters must not import the bootstrap root or sibling directions (ADR-0031)"
+        enginefactory-adapter-purity:
+          files:
+            - "**/internal/bootstrap/internal/enginefactory/**"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/lynvael/Lily/internal/engines
+            - github.com/lynvael/Lily/internal/settings/domain
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "directed adapters must not import the bootstrap root or sibling directions (ADR-0031)"
+        chatui-adapter-purity:
+          files:
+            - "**/internal/bootstrap/internal/chatui/**"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/lynvael/Lily/internal/conversation/app
+            - github.com/lynvael/Lily/internal/conversation/domain
+            - github.com/lynvael/Lily/internal/conversation/ports
+            - github.com/lynvael/Lily/internal/ui
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "directed adapters must not import the bootstrap root or sibling directions (ADR-0031)"
+        bootstrap-internal-consumers:
+          files:
+            - "**/*.go"
+            - "!**/internal/bootstrap/**"
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/bootstrap/internal/audioprefs
+              desc: "bootstrap-internal adapters are consumed only by bootstrap wiring"
+            - pkg: github.com/lynvael/Lily/internal/bootstrap/internal/chatui
+              desc: "bootstrap-internal adapters are consumed only by bootstrap wiring"
+            - pkg: github.com/lynvael/Lily/internal/bootstrap/internal/conversationprefs
+              desc: "bootstrap-internal adapters are consumed only by bootstrap wiring"
+            - pkg: github.com/lynvael/Lily/internal/bootstrap/internal/dialogue
+              desc: "bootstrap-internal adapters are consumed only by bootstrap wiring"
+            - pkg: github.com/lynvael/Lily/internal/bootstrap/internal/enginecatalog
+              desc: "bootstrap-internal adapters are consumed only by bootstrap wiring"
+            - pkg: github.com/lynvael/Lily/internal/bootstrap/internal/enginefactory
+              desc: "bootstrap-internal adapters are consumed only by bootstrap wiring"
+            - pkg: github.com/lynvael/Lily/internal/bootstrap/internal/enginesecrets
+              desc: "bootstrap-internal adapters are consumed only by bootstrap wiring"
+            - pkg: github.com/lynvael/Lily/internal/bootstrap/internal/lily
+              desc: "bootstrap-internal adapters are consumed only by bootstrap wiring"
+            - pkg: github.com/lynvael/Lily/internal/bootstrap/internal/mcptools
+              desc: "bootstrap-internal adapters are consumed only by bootstrap wiring"
+            - pkg: github.com/lynvael/Lily/internal/bootstrap/internal/mcpui
+              desc: "bootstrap-internal adapters are consumed only by bootstrap wiring"
+            - pkg: github.com/lynvael/Lily/internal/bootstrap/internal/settingssecrets
+              desc: "bootstrap-internal adapters are consumed only by bootstrap wiring"
+            - pkg: github.com/lynvael/Lily/internal/bootstrap/internal/usage
+              desc: "bootstrap-internal adapters are consumed only by bootstrap wiring"
+        turns-purity:
+          files:
+            - "**/internal/turns/**"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/lynvael/Lily/internal/conversation/app
+            - github.com/lynvael/Lily/internal/conversation/domain
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "turns imports only stdlib and conversation stream/events/ID; bootstrap, Lily, UI, voice and Wails stay outside (ADR-0031)"
+            - pkg: github.com/lynvael/Lily/internal/lily
+              desc: "turns imports only stdlib and conversation stream/events/ID; bootstrap, Lily, UI, voice and Wails stay outside (ADR-0031)"
+            - pkg: github.com/lynvael/Lily/internal/ui
+              desc: "turns imports only stdlib and conversation stream/events/ID; bootstrap, Lily, UI, voice and Wails stay outside (ADR-0031)"
+            - pkg: github.com/lynvael/Lily/internal/voice
+              desc: "turns imports only stdlib and conversation stream/events/ID; bootstrap, Lily, UI, voice and Wails stay outside (ADR-0031)"
+            - pkg: github.com/wailsapp
+              desc: "turns imports only stdlib and conversation stream/events/ID; bootstrap, Lily, UI, voice and Wails stay outside (ADR-0031)"
+        turns-consumers:
+          files:
+            - "**/*.go"
+            - "!**/internal/bootstrap/**"
+            - "!**/internal/turns/**"
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/turns
+              desc: "internal/turns is consumed only by bootstrap wiring (ADR-0031)"
+        mcp-consumers:
+          files:
+            - "**/*.go"
+            - "!**/internal/bootstrap/*.go"
+            - "!**/internal/bootstrap/internal/mcptools/**"
+            - "!**/internal/bootstrap/internal/mcpui/**"
             - "!**/internal/mcp/**"
           deny:
             - pkg: github.com/lynvael/Lily/internal/mcp
-              desc: "internal/mcp runtime is consumed only by bootstrap (composition root)"
+              desc: "internal/mcp runtime is consumed only by bootstrap wiring and its mcptools/mcpui adapters (ADR-0030, ADR-0031)"
+        desktop-events-purity:
+          files:
+            - "**/internal/desktop/events/**"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/wailsapp/wails/
+          deny:
+            - pkg: github.com/lynvael/Lily/internal
+              desc: "internal/desktop/events imports only stdlib and Wails"
+            - pkg: github.com/lynvael/Lily/adapters
+              desc: "internal/desktop/events imports only stdlib and Wails"
+        desktop-events-consumers:
+          files:
+            - "**/*.go"
+            - "!**/internal/bootstrap/**"
+            - "!**/internal/desktop/events/**"
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/desktop/events
+              desc: "internal/desktop/events is consumed only by bootstrap wiring"
+        voiceprefs-purity:
+          files:
+            - "**/internal/voiceprefs/**"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+          deny:
+            - pkg: github.com/lynvael/Lily/internal
+              desc: "internal/voiceprefs imports only the standard library"
+            - pkg: github.com/lynvael/Lily/adapters
+              desc: "internal/voiceprefs imports only the standard library"
+        voiceprefs-consumers:
+          files:
+            - "**/*.go"
+            - "!**/internal/bootstrap/**"
+            - "!**/internal/voiceprefs/**"
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/voiceprefs
+              desc: "internal/voiceprefs is consumed only by bootstrap wiring"
   exclusions:
     generated: lax
     presets:

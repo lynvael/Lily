@@ -1,7 +1,10 @@
-package bootstrap
+// Package dialogue adapts the turn coordinator to the voice dialogue port and
+// maps conversation reply events to voice dialogue events.
+package dialogue
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
@@ -9,18 +12,93 @@ import (
 	voiceports "github.com/lynvael/Lily/internal/voice/ports"
 )
 
-// dialogueAdapter adapts voice/ports.Dialogue to the shared turn coordinator.
-type dialogueAdapter struct {
-	coordinator *turnCoordinator
+// Handler receives mapped voice dialogue events and settlement.
+type Handler interface {
+	HandleReplyEvent(ev voiceports.DialogueEvent)
+	HandleReplySettled(replyID string, err error)
 }
 
-var _ voiceports.Dialogue = (*dialogueAdapter)(nil)
-
-func newDialogueAdapter(coordinator *turnCoordinator) *dialogueAdapter {
-	return &dialogueAdapter{coordinator: coordinator}
+// SpeechRetirer retires residual speech for a previous reply.
+type SpeechRetirer interface {
+	RetireReplySpeech(ctx context.Context, replyID string)
 }
 
-func (a *dialogueAdapter) SendMessages(
+// Subscriber adapts turn events to a voice handler and can be rebound while
+// bootstrap wires the voice backend.
+type Subscriber struct {
+	mu      sync.RWMutex
+	handler Handler
+}
+
+// NewSubscriber creates a voice event subscriber with no handler attached.
+func NewSubscriber() *Subscriber {
+	return &Subscriber{}
+}
+
+// SetHandler replaces or clears the voice handler.
+func (s *Subscriber) SetHandler(handler Handler) {
+	s.mu.Lock()
+	s.handler = handler
+	s.mu.Unlock()
+}
+
+func (s *Subscriber) currentHandler() Handler {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.handler
+}
+
+// HandleReplyEvent maps one turn event to the voice dialogue contract.
+func (s *Subscriber) HandleReplyEvent(
+	ev conversationapp.ReplyEvent,
+	fromVoice bool,
+	sequence uint64,
+) {
+	handler := s.currentHandler()
+	if handler == nil {
+		return
+	}
+	handler.HandleReplyEvent(MapEvent(ev, fromVoice, sequence))
+}
+
+// HandleReplySettled forwards stream settlement to the voice handler.
+func (s *Subscriber) HandleReplySettled(replyID string, err error) {
+	handler := s.currentHandler()
+	if handler == nil {
+		return
+	}
+	handler.HandleReplySettled(replyID, err)
+}
+
+// RetireReplySpeech retires residual speech when the handler supports it.
+func (s *Subscriber) RetireReplySpeech(ctx context.Context, replyID string) {
+	handler := s.currentHandler()
+	if handler == nil {
+		return
+	}
+	if retirer, ok := handler.(SpeechRetirer); ok {
+		retirer.RetireReplySpeech(ctx, replyID)
+	}
+}
+
+// Coordinator is the narrow turn-coordinator surface used by the adapter.
+type Coordinator interface {
+	SendVoice(ctx context.Context, texts []string, directive string) (string, error)
+	CancelReply(ctx context.Context, replyID convdomain.MessageID) error
+}
+
+type adapter struct {
+	coordinator Coordinator
+}
+
+var _ voiceports.Dialogue = (*adapter)(nil)
+
+// New adapts the turn coordinator to voice/ports.Dialogue.
+func New(coordinator Coordinator) voiceports.Dialogue {
+	return &adapter{coordinator: coordinator}
+}
+
+func (a *adapter) SendMessages(
 	ctx context.Context,
 	texts []string,
 	directive string,
@@ -28,7 +106,7 @@ func (a *dialogueAdapter) SendMessages(
 	return a.coordinator.SendVoice(ctx, texts, directive)
 }
 
-func (a *dialogueAdapter) CancelReply(ctx context.Context, replyID string) error {
+func (a *adapter) CancelReply(ctx context.Context, replyID string) error {
 	id, err := convdomain.ParseMessageID(replyID)
 	if err != nil {
 		return err
@@ -36,11 +114,8 @@ func (a *dialogueAdapter) CancelReply(ctx context.Context, replyID string) error
 	return a.coordinator.CancelReply(ctx, id)
 }
 
-func mapDialogueEvent(ev conversationapp.ReplyEvent) voiceports.DialogueEvent {
-	return mapDialogueEventWithOrigin(ev, false, 0)
-}
-
-func mapDialogueEventWithOrigin(
+// MapEvent converts a conversation reply event into a voice dialogue event.
+func MapEvent(
 	ev conversationapp.ReplyEvent,
 	fromVoice bool,
 	sequence uint64,

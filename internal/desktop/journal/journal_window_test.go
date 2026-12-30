@@ -1,4 +1,4 @@
-package bootstrap
+package journal
 
 import (
 	"errors"
@@ -6,7 +6,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 
+	"github.com/lynvael/Lily/internal/platform/config"
 	"github.com/lynvael/Lily/internal/ui"
 )
 
@@ -259,6 +261,41 @@ type fakeMainWindow struct {
 
 func (f *fakeMainWindow) OnClosing(callback func()) {
 	f.callback = callback
+}
+
+// fakeApplicationWindow embeds application.Window for its unexported methods
+// and overrides only the event hook the main window wrapper registers.
+type fakeApplicationWindow struct {
+	application.Window
+	eventType events.WindowEventType
+	callback  func(*application.WindowEvent)
+}
+
+func (f *fakeApplicationWindow) OnWindowEvent(
+	eventType events.WindowEventType,
+	callback func(*application.WindowEvent),
+) func() {
+	f.eventType = eventType
+	f.callback = callback
+	return func() {}
+}
+
+func TestBackendAttachMainWindowRegistersQuitOnce(t *testing.T) {
+	host := &wailsJournalHost{}
+	quitCalls := 0
+	orchestrator := newJournalWindowOrchestrator(host, host, func() {
+		quitCalls++
+	})
+	backend := newBackend(nil, nil, config.LogLevelSourceDefault, host, orchestrator)
+	window := &fakeApplicationWindow{}
+
+	backend.AttachMainWindow(window)
+
+	require.Equal(t, events.Common.WindowClosing, window.eventType)
+	require.NotNil(t, window.callback)
+	window.callback(nil)
+	window.callback(nil)
+	require.Equal(t, 1, quitCalls)
 }
 
 func TestJournalOrchestratorMainCloseQuitsOnce(t *testing.T) {

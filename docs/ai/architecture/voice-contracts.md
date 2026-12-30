@@ -65,14 +65,16 @@ exists.
 
 ## Active profiles and audio preferences
 
-Active audio profiles (declared by voice, implemented over settings in the composition root —
-voice does not import settings) expose the active STT and TTS profile IDs. An empty profile ID
+Active audio profiles (declared by voice, implemented over settings by the directed
+`audioprefs` adapter in the composition root tree — voice does not import settings) expose the
+active STT and TTS profile IDs. An empty profile ID
 means no engine selected → `ErrNoActiveProfile` (not an empty string with `nil`). Before a voice
 turn the app gets the active IDs and builds the transcriber/synthesizer strictly by the passed
 profile ID. A profile change applies to the next turn; on `ErrNoActiveProfile` the turn fails and
 the session returns to `listening` (or `idle` if the mic is off).
 
-Audio preferences (declared by voice, implemented over settings in the composition root):
+Audio preferences (declared by voice, implemented over settings by the directed `audioprefs`
+adapter in the composition root tree):
 
 | Method | Contract and read timing |
 |---|---|
@@ -93,10 +95,14 @@ off/unreadable fences pending validation/open, stops a tap monitor before disabl
 it does not reopen) and closes active capture; Lily-voice off/unreadable suppresses the current
 turn's playback. It reads both preferences and joins their errors while still applying both.
 Settings publishes microphone, Lily-voice and preserve-thinking together in the snapshot on load
-and commit. After a successful capability write (settings lock released), settings synchronously
-calls voice reconcile; an unavailable voice backend is a no-op and reconcile errors are logged,
-never failing the settings write
-([ADR-0026](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)).
+and commit. The UI settings backend is decorated so only the two voice capability writes
+delegate to the standard-library `internal/voiceprefs` coordinator; other settings writes go
+directly to settings. After a successful capability write with the settings lock released, the
+coordinator synchronously calls voice reconcile; an unavailable voice backend is a no-op and
+reconcile errors are logged only, never failing the settings write. The unavailable voice backend
+lives in `internal/voice/app` without UI or settings imports
+([ADR-0026](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
+[ADR-0031](../decisions/0031-hybrid-composition-boundaries.md)).
 
 After startup the live volume is authoritative (UI persists playback volume via the debounced
 settings update; a mid-debounce settings read must not overwrite it); enabling the mic or opening
@@ -292,7 +298,8 @@ volume `[0,1]`, and playback message ID (assistant message whose speech is curre
 empty when none); no conversation ID. Service methods: `SetMicIntent(ctx, sequence, enabled)` (UI
 path; target-free boolean), `EnableMic`/`DisableMic` (app API, not bound to Wails),
 `GetVoiceStatus`, `SetVolume`, `StopPlayback(ctx, messageID)`, `ApplyVoicePreferences` (internal
-bootstrap reconcile, not bound to Wails), `ListAudioDevices`, `StartMicMonitor`, `StopMicMonitor`,
+voiceprefs reconcile target, not bound to Wails), `ListAudioDevices`, `StartMicMonitor`,
+`StopMicMonitor`,
 plus internal shared-reader callbacks for reply events, reply settlement and residual-speech
 retirement. `StopPlayback` empty, mismatched, stale or already-stopped IDs are no-ops; a matching
 ID silences the current assistant reply's speech without cancelling generation, emitting
@@ -306,9 +313,10 @@ ID silences the current assistant reply's speech without cancelling generation, 
   available false with empty lists), monitor start → `ErrUnavailable`, `EnableMic` →
   `ErrUnavailable`; capture never opens. Text-reply TTS/playback still works through the same
   service if synthesizers and audio output are wired and Lily's voice is enabled; `StopPlayback`
-  remains effective. The `!cgo`/unavailable stub has available false, empty devices, monitor
-  start `ErrUnavailable`, monitor stop and `StopPlayback` no-ops, volume stored, empty-ID Off
-  accepted as `(true, nil)`; UI hides/disables capture and device controls from availability.
+  remains effective. The unavailable backend in `internal/voice/app` (no UI or settings imports,
+  used by `!cgo` builds and bootstrap fallback) has available false, empty devices, monitor start
+  `ErrUnavailable`, monitor stop and `StopPlayback` no-ops, volume stored, empty-ID Off accepted
+  as `(true, nil)`; UI hides/disables capture and device controls from availability.
 - **Mic intent**: positive ordering token (`sequence <= 0` → `ErrInvalidMicSequence`);
   `enabled=false` is microphone off, `enabled=true` microphone on (target-free; no conversation
   validation). A mic-on intent when the microphone capability is off/unreadable returns
@@ -327,11 +335,13 @@ ID silences the current assistant reply's speech without cancelling generation, 
   `thinking`/`speaking`, state is unchanged and capture is active for barge-in when `bargeIn=true`.
   It does not cancel an already running reply/playback. Enabling while already enabled is an
   idempotent no-op (`true`) with no conversation switch or target event.
-- **Capability writes**: successful microphone/Lily-voice capability commits call
-  `ApplyVoicePreferences` synchronously after the settings lock is released; microphone
-  off/unknown reconciles off and Lily-voice off/unknown suppresses the current turn. See audio
-  preferences and
-  [ADR-0026](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md).
+- **Capability writes**: the UI settings backend decorator routes only the two voice capability
+  writes through the standard-library `internal/voiceprefs` coordinator; after a successful
+  commit with the settings lock released, the coordinator synchronously calls
+  `ApplyVoicePreferences`; microphone off/unknown reconciles off and Lily-voice off/unknown
+  suppresses the current turn; reconcile errors are logged only. See audio preferences and
+  [ADR-0026](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
+  [ADR-0031](../decisions/0031-hybrid-composition-boundaries.md).
 - **Microphone off**: applied synchronously on the command loop, returns `(true, nil)` when
   accepted (even if already off; stopping → `ErrStopped`): closes capture, clears mic enabled,
   cancels an in-flight not-yet-sent capture/transcription (and in-flight barge-in
@@ -343,8 +353,9 @@ ID silences the current assistant reply's speech without cancelling generation, 
   `DisableMic` is the app-level wrapper; `Stop` is app-shutdown/hard teardown only, not bound to
   the mic button.
 - **Shared reply events and turn ownership**: the voice app does not start a second reply stream.
-  The reply-event callback receives every reply event from the bootstrap shared reader with an
-  admission sequence (1-based per coordinator lifetime) and a voice-origin flag (true for the
+  The reply-event callback receives every reply event from the shared `internal/turns` reader
+  through the bootstrap-connected voice subscriber, with an admission sequence (1-based per
+  coordinator lifetime) and a voice-origin flag (true for the
   voice service's own accepted send). It ignores events of an older admission sequence than the
   current turn and rejects a start with a lower sequence or same-sequence different message; a
   higher sequence retires an unseen/terminal previous turn. On a text-originated start it cancels
@@ -359,7 +370,8 @@ ID silences the current assistant reply's speech without cancelling generation, 
   message ID (published after the playback worker installs and cleared on every detach,
   including interruption). `voice.state` carries the same playback message ID and is emitted
   after the worker installs. At construction the service reads initial volume through the
-  volume preference (unavailable backend gets the same value via bootstrap; tests may pass an
+  volume preference (unavailable backend gets the same value via bootstrap wiring from
+  `audioprefs`; tests may pass an
   initial volume). Volume changes update live, apply to the open playback stream, and persist
   playback volume via the debounced settings update; new playback streams use the current
   in-memory value rather than re-reading a possibly stale (debounced) setting.
@@ -517,7 +529,8 @@ remain unverified for the voice contracts.
   [ADR-0026 independent voice capabilities, playback suppression and conversational
   metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
   [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
-  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md)
+  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
+  [ADR-0031 strict composition root](../decisions/0031-hybrid-composition-boundaries.md)
 - [audio-pipeline.md](audio-pipeline.md), [echo-cancellation.md](echo-cancellation.md),
   [barge-in.md](barge-in.md), [engines.md](engines.md), [providers.md](providers.md),
   [statistics.md](statistics.md), [ports.md](ports.md)

@@ -5,7 +5,9 @@ package bootstrap
 import (
 	"context"
 
+	"github.com/lynvael/Lily/internal/bootstrap/internal/audioprefs"
 	"github.com/lynvael/Lily/internal/ui"
+	voiceapp "github.com/lynvael/Lily/internal/voice/app"
 )
 
 // newVoiceBackend returns the unavailable voice stub: without cgo the local
@@ -14,5 +16,7 @@ func newVoiceBackend(ctx context.Context, deps voiceDependencies) (ui.VoiceBacke
 	if deps.logger != nil {
 		deps.logger.Info("voice unavailable", "reason", "build without cgo")
 	}
-	return newUnavailableVoiceBackend(readPlaybackVolume(ctx, deps.settings, deps.logger)), noopVoiceCloser
+	return voiceapp.NewUnavailableBackend(
+		audioprefs.ReadPlaybackVolume(ctx, deps.settings, deps.logger),
+	), noopVoiceCloser
 }

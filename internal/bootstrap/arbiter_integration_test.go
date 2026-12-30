@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	lilyadapter "github.com/lynvael/Lily/internal/bootstrap/internal/lily"
 	"github.com/lynvael/Lily/internal/engines"
 	lilyapp "github.com/lynvael/Lily/internal/lily/app"
 	lilydomain "github.com/lynvael/Lily/internal/lily/domain"
@@ -62,7 +63,7 @@ func TestArbiterIntegration(t *testing.T) {
 		Conversations: dialogue,
 		Profiles:      preferences,
 		Preferences:   preferences,
-		Interruptions: newLilyInterruption(lilySvc),
+		Interruptions: lilyadapter.NewInterruption(lilySvc),
 		Transcribers:  sttFactory,
 		Synthesizers:  ttsFactory,
 		VAD:           vadFactory,

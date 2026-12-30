@@ -23,9 +23,9 @@ The settings ports declare settings store load/save, profile store load/save, an
 that lists descriptors and validates profiles, secret sources `none`, `env`, `keyring` and
 `dotenv`, a secret status (reference, has-secret, source, keyring-stored, keyring-available) and a
 secret store with status, keyring availability, set and delete operations. The secret store
-sentinels are unavailable store, empty secret and secret too large. The engine catalog is
-implemented over the four registries and validates type, registered engine, parameter schema and
-adapter validator.
+sentinels are unavailable store, empty secret and secret too large. The directed `enginecatalog`
+adapter implements the catalog over the four registries and validates type, registered engine,
+parameter schema and adapter validator.
 
 The settings service validates profile create and update through the engine catalog and rejects
 deleting a profile referenced by settings with `ErrProfileInUse`. On a successful delete it
@@ -128,10 +128,10 @@ definitions.
 ## Preferences consumed by other contexts
 
 Consumer contexts declare their own preference ports so they do not import settings.
-`ProfileProvider.ActiveModelProfile` and `ReplyPreferences.PreserveThinking` are implemented in the
-composition root over settings. Preserve-thinking reads a committed lock-free atomic snapshot so a
-reply never stalls behind a settings save; only before the first load does it fall back to a
-bounded read with a 2 s bound, and read errors wrap as
+`ProfileProvider.ActiveModelProfile` and `ReplyPreferences.PreserveThinking` are implemented by
+the directed `conversationprefs` adapter over settings. Preserve-thinking reads a committed
+lock-free atomic snapshot so a reply never stalls behind a settings save; only before the first
+load does it fall back to a bounded read with a 2 s bound, and read errors wrap as
 `bootstrap: preserve thinking preference: %w`. A nil or missing reply-preferences implementation
 defaults to true (preserve). Preserve thinking defaults to true, legacy files missing it load as
 true, an explicit false is kept, and a change applies from the next reply. Conversation read
@@ -145,8 +145,8 @@ bindings are rechecked before dispatch. Tool execution and binding rules live in
 [conversation-contracts.md](conversation-contracts.md#reply-lifecycle-and-tool-loop).
 
 Ordered enabled instructions are read through Lily's system-instructions port once per send
-before any message is written. Before the first load that bridge falls back to a settings read;
-a read error fails the send without writing. Only enabled instructions are passed; ordering,
+before any message is written. The directed `lily` adapter reads the snapshot; before the first
+load it falls back to a settings read, and a read error fails the send without writing. Only enabled instructions are passed; ordering,
 trimming and prompt composition belong to
 [domain-model.md](domain-model.md#context-lily-core) and
 [conversation-contracts.md](conversation-contracts.md#sendmessages-use-case). Changes apply
@@ -154,14 +154,18 @@ from the next reply and are never stored in dialogue.
 
 Voice capabilities read the same committed lock-free snapshot: microphone and Lily voice
 switches are published on load and every successful commit together with preserve-thinking and
-never take the writer lock. The bootstrap bridge reads them; before the first load it reports a
-not-loaded error, and voice treats read errors and not-loaded as disabled (fail closed) and bounds
-reads with a 2 s context. After a successful microphone or Lily voice switch commit, with the
-writer lock already released, bootstrap synchronously asks the voice backend to reconcile
-preferences; an unavailable voice backend is a no-op, and reconcile errors are logged without
-failing persistence
+never take the writer lock. The directed `audioprefs` adapter reads them; before the first load it
+reports a not-loaded error, and voice treats read errors and not-loaded as disabled (fail closed)
+and bounds reads with a 2 s context. The two voice capability writes from the UI settings backend
+are delegated through a UI decorator to the standard-library `internal/voiceprefs` coordinator;
+all other settings writes go to settings directly. After a successful microphone or Lily voice
+switch commit, with the writer lock already released, the coordinator synchronously asks the
+voice backend to reconcile preferences; the unavailable voice backend in `internal/voice/app`
+(no UI or settings imports) is a no-op, and reconcile errors are logged without failing
+persistence
 ([ADR-0026 voice capabilities, playback suppression and
-metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)).
+metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
+[ADR-0031](../decisions/0031-hybrid-composition-boundaries.md)).
 
 Lily consumes settings through its own interruption-settings port: at speech onset it snapshots
 the decision profile id, decision instructions, main system prompt and retort prompt; a change
@@ -176,8 +180,8 @@ persisted ([ADR-0024 one Lily entity](../decisions/0024-one-lily-entity.md),
 
 The platform secret store separates the OS credential-store port (get, set, delete; a missing
 entry is not-found and an unavailable backend is unavailable) from the store that resolves
-references and reports status. The platform package imports neither engines nor any context;
-bootstrap adapts it for engines and for settings.
+references and reports status. The platform package imports neither engines nor any context; the
+directed `enginesecrets` and `settingssecrets` adapters adapt it for engines and for settings.
 
 A secret reference is a name in environment-variable form matching
 `^[A-Za-z_][A-Za-z0-9_]{0,127}$`. Engine profiles use derived references `LILY_<TYPE>_<ID>`
@@ -186,7 +190,7 @@ stay reference-based and take that derived name. Resolution precedence is proces
 then OS keyring, then `.env`; empty values count as absent. `.env` is gitignored and only
 `.env.example` is tracked; process environment remains fallback and override.
 
-A missing entry returns a not-found error; bootstrap maps it to the engine secret-not-found
+A missing entry returns a not-found error; `enginesecrets` maps it to the engine secret-not-found
 sentinel, which build treats as an empty secret (no `Authorization` header): local and keyless
 engines work, while remote endpoints fail authentication at the provider. Other resolver errors
 wrap secret-resolve. Old generic names (`OPENAI_API_KEY`, `OPENROUTER_API_KEY`) and old keyring
@@ -233,8 +237,8 @@ reference.
 
 ## MCP and instruction UI boundary
 
-`MCPService` is a thin bound boundary over the MCP backend (the composition root's adapter over
-the MCP supporting runtime): read snapshot, manual reload, confirm trust with ID and fingerprint,
+`MCPService` is a thin bound boundary over the MCP backend (the directed `mcpui` adapter over the
+MCP supporting runtime): read snapshot, manual reload, confirm trust with ID and fingerprint,
 reconnect, and set global/server/tool switches. The snapshot
 carries the global switch, the last reload/revocation error and servers sorted by ID with type,
 status (`invalid`, `untrusted`, `disabled`, `connecting`, `connected`, `error`; future statuses
@@ -262,8 +266,8 @@ aggregate. No operation returns secret or agent-file content beyond the ordered 
 - Derived-keyring cleanup on profile delete is best-effort and never blocks or fails the request.
 - Preserve-thinking never blocks on a settings save; the pre-load fallback read is bounded to 2 s.
   Voice capability snapshot reads never block on a save; before the first load they return
-  not-loaded and voice fails closed. A reconcile error after a settings commit is logged and never
-  fails the settings write.
+  not-loaded and voice fails closed. A reconcile error after a settings commit is logged by the
+  voice-preferences coordinator and never fails the settings write.
 - Settings and profile saves are atomic; a failed write leaves the previous file intact.
 - MCP configuration validation and runtime errors never contain env/header values or URL query
   secrets; errors are redacted and bounded. Manual reload preserves working servers on invalid
@@ -315,7 +319,8 @@ aggregate. No operation returns secret or agent-file content beyond the ordered 
   [ADR-0026 voice capabilities, playback suppression and conversational
   metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
   [ADR-0029 MCP tools and system instructions](../decisions/0029-mcp-tools-and-system-instructions.md),
-  [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md)
+  [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md),
+  [ADR-0031 strict composition boundaries](../decisions/0031-hybrid-composition-boundaries.md)
 - [domain-model.md](domain-model.md), [engines.md](engines.md),
   [persistence.md](persistence.md), [conversation-contracts.md](conversation-contracts.md),
   [voice-contracts.md](voice-contracts.md), [ports.md](ports.md)

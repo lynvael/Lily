@@ -16,6 +16,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lynvael/Lily/adapters/vad/sileroonnx"
+	audioprefs "github.com/lynvael/Lily/internal/bootstrap/internal/audioprefs"
+	dialogueadapter "github.com/lynvael/Lily/internal/bootstrap/internal/dialogue"
+	enginefactory "github.com/lynvael/Lily/internal/bootstrap/internal/enginefactory"
+	lilyadapter "github.com/lynvael/Lily/internal/bootstrap/internal/lily"
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/engines"
 	"github.com/lynvael/Lily/internal/ui"
@@ -63,23 +67,17 @@ func TestVoicePipelineIntegration(t *testing.T) {
 
 	vadFactory, err := sileroonnx.NewFactory()
 	requireIntegrationNoError(t, cfg, err, "build silero vad factory")
-	profiles := &settingsAudioProfiles{settings: settingsSvc}
+	profiles := audioprefs.New(settingsSvc)
 	sttFactory := &integrationDeadlineTranscriberFactory{
-		inner: &registryFactory[voiceports.Transcriber]{
-			registry: registries.stt,
-			lookup:   settingsSvc,
-			kind:     engines.EngineSTT,
-			deps:     deps,
-		},
+		inner: enginefactory.New[voiceports.Transcriber](
+			registries.stt, settingsSvc, engines.EngineSTT, deps,
+		),
 		timeout: integrationProviderTimeout,
 	}
 	ttsFactory := &integrationDeadlineSynthesizerFactory{
-		inner: &registryFactory[voiceports.Synthesizer]{
-			registry: registries.tts,
-			lookup:   settingsSvc,
-			kind:     engines.EngineTTS,
-			deps:     deps,
-		},
+		inner: enginefactory.New[voiceports.Synthesizer](
+			registries.tts, settingsSvc, engines.EngineTTS, deps,
+		),
 		timeout: integrationProviderTimeout,
 	}
 	input := newIntgAudioInput(16000, 1)
@@ -88,13 +86,13 @@ func TestVoicePipelineIntegration(t *testing.T) {
 	emitter := &integrationEmitter{}
 	logger := integrationLogger(t, cfg)
 	coordinator := newTurnCoordinator(chatSvc, lilySvc, ui.NewReplyEventSink(emitter, nil), logger)
-	dialogue := newDialogueAdapter(coordinator)
+	dialogue := dialogueadapter.New(coordinator)
 
 	created, err := voiceapp.NewService(context.Background(), voiceapp.Dependencies{
 		Conversations: dialogue,
 		Profiles:      profiles,
 		Preferences:   profiles,
-		Interruptions: newLilyInterruption(lilySvc),
+		Interruptions: lilyadapter.NewInterruption(lilySvc),
 		Transcribers:  sttFactory,
 		Synthesizers:  ttsFactory,
 		VAD:           vadFactory,

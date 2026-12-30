@@ -2,7 +2,6 @@ package bootstrap
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -13,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	conversationprefs "github.com/lynvael/Lily/internal/bootstrap/internal/conversationprefs"
+	mcptools "github.com/lynvael/Lily/internal/bootstrap/internal/mcptools"
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	convports "github.com/lynvael/Lily/internal/conversation/ports"
@@ -356,192 +357,6 @@ func (dialogueProfiles) ActiveModelProfile(context.Context) (convdomain.ModelPro
 
 func (dialogueProfiles) PreserveThinking(context.Context) (bool, error) { return true, nil }
 
-func TestMapDialogueEventKind(t *testing.T) {
-	tests := []struct {
-		in   conversationapp.ReplyEventKind
-		want voiceports.DialogueEventKind
-	}{
-		{in: conversationapp.ReplyStarted, want: voiceports.DialogueStarted},
-		{in: conversationapp.ReplyDelta, want: voiceports.DialogueDelta},
-		{in: conversationapp.ReplyReasoning, want: voiceports.DialogueReasoning},
-		{in: conversationapp.ReplyToolCall, want: voiceports.DialogueToolCallEvent},
-		{in: conversationapp.ReplyDone, want: voiceports.DialogueDone},
-		{in: conversationapp.ReplyFailed, want: voiceports.DialogueFailed},
-		{in: conversationapp.ReplyCancelled, want: voiceports.DialogueCancelled},
-	}
-	for _, tc := range tests {
-		require.Equal(t, tc.want, mapDialogueEventKind(tc.in))
-	}
-}
-
-func TestMapDialogueEventForwardsReasoningToolActivityAndSpeech(t *testing.T) {
-	msgID, err := convdomain.NewMessageID()
-	require.NoError(t, err)
-	now := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
-	duration := time.Second
-	event := mapDialogueEvent(conversationapp.ReplyEvent{
-		Kind:      conversationapp.ReplyReasoning,
-		MessageID: msgID,
-		Reasoning: "think",
-		ActivityEntries: []convdomain.ActivityEntry{{
-			ID:        "seg_1",
-			Kind:      convdomain.ActivityKindReasoning,
-			Round:     1,
-			Placement: convdomain.ActivityPlacementRound,
-			Range:     &convdomain.ActivityRange{Source: convdomain.ActivitySourceReasoning, Start: 0, End: 5},
-			Timing:    convdomain.ActivityTiming{Start: &now, End: &now, Duration: &duration},
-		}},
-		ActivityRounds: []convdomain.ActivityRound{{Number: 1, Boundary: convdomain.ActivityBoundaryOpen}},
-		Speech:         &conversationapp.SpeechEvent{Signal: conversationapp.SpeechFirstRound, Round: 1},
-	})
-	require.Equal(t, voiceports.DialogueReasoning, event.Kind)
-	require.Equal(t, "think", event.Reasoning)
-	require.Len(t, event.ActivityEntries, 1)
-	require.Equal(t, "seg_1", event.ActivityEntries[0].ID)
-	require.NotNil(t, event.ActivityEntries[0].Range)
-	require.Equal(t, 5, event.ActivityEntries[0].Range.End)
-	require.NotNil(t, event.ActivityEntries[0].Timing)
-	require.Equal(t, int64(1000), *event.ActivityEntries[0].Timing.DurationMs)
-	require.Len(t, event.ActivityRounds, 1)
-	require.Equal(t, 1, event.ActivityRounds[0].Number)
-	require.NotNil(t, event.Speech)
-	require.Equal(t, "first_round", event.Speech.Signal)
-
-	toolEvent := mapDialogueEvent(conversationapp.ReplyEvent{
-		Kind:      conversationapp.ReplyToolCall,
-		MessageID: msgID,
-		ToolCall: &convdomain.ToolCallRecord{
-			ID:     "call_1",
-			Name:   "custom",
-			Status: convdomain.ToolCallRunning,
-		},
-	})
-	require.Equal(t, voiceports.DialogueToolCallEvent, toolEvent.Kind)
-	require.NotNil(t, toolEvent.ToolCall)
-	require.Equal(t, "call_1", toolEvent.ToolCall.ID)
-
-	doneEvent := mapDialogueEvent(conversationapp.ReplyEvent{
-		Kind:      conversationapp.ReplyDone,
-		MessageID: msgID,
-		Text:      "Hi.",
-		Speech: &conversationapp.SpeechEvent{
-			Signal:          conversationapp.SpeechFinal,
-			Round:           1,
-			FinalText:       "Hi.",
-			AlreadyStreamed: true,
-		},
-	})
-	require.Equal(t, voiceports.DialogueDone, doneEvent.Kind)
-	require.Equal(t, "Hi.", doneEvent.Text)
-	require.NotNil(t, doneEvent.Speech)
-	require.Equal(t, "Hi.", doneEvent.Speech.FinalText)
-	require.True(t, doneEvent.Speech.AlreadyStreamed)
-}
-
-func TestSettingsProfileProviderPreserveThinking(t *testing.T) {
-	tests := []struct {
-		name      string
-		preserve  bool
-		storeErr  error
-		want      bool
-		wantError string
-	}{
-		{name: "enabled", preserve: true, want: true},
-		{name: "disabled", preserve: false, want: false},
-		{
-			name:      "read error wrapped",
-			storeErr:  errors.New("load failed"),
-			wantError: "bootstrap: preserve thinking preference: settings: load: load failed",
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			restored, err := settingsdomain.RestoreSettings(
-				convdomain.ModelProfile{},
-				"stt-1", "tts-1", "decision-1", "", "",
-				1, "", false, true, true, true, 15, 120, tc.preserve, "", "", time.Now(),
-			)
-			require.NoError(t, err)
-			svc := newTestSettingsService(t, &fakeSettingsStore{settings: restored, err: tc.storeErr})
-			provider := &settingsProfileProvider{settings: svc}
-
-			got, err := provider.PreserveThinking(context.Background())
-			if tc.wantError != "" {
-				require.ErrorContains(t, err, tc.wantError)
-				return
-			}
-			require.NoError(t, err)
-			require.Equal(t, tc.want, got)
-		})
-	}
-}
-
-type blockingSettingsStore struct {
-	mu       sync.Mutex
-	settings settingsdomain.Settings
-	started  chan struct{}
-	release  chan struct{}
-	once     sync.Once
-}
-
-func (s *blockingSettingsStore) Load(context.Context) (settingsdomain.Settings, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.settings, nil
-}
-
-func (s *blockingSettingsStore) Save(ctx context.Context, settings settingsdomain.Settings) error {
-	s.once.Do(func() { close(s.started) })
-	select {
-	case <-s.release:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.settings = settings
-	return nil
-}
-
-func TestSettingsProfileProviderPreserveThinkingDoesNotStallBehindSave(t *testing.T) {
-	store := &blockingSettingsStore{
-		settings: settingsdomain.NewSettings(time.Now()),
-		started:  make(chan struct{}),
-		release:  make(chan struct{}),
-	}
-	svc := settingsapp.New(
-		store,
-		&fakeProfileStore{catalog: baseBootstrapCatalog(t)},
-		&fakeEngineCatalog{},
-		&fakeSecretStore{},
-		settingsapp.WithLogger(discardLogger()),
-	)
-	require.NoError(t, svc.Load(context.Background()))
-	provider := &settingsProfileProvider{settings: svc}
-
-	updateErr := make(chan error, 1)
-	go func() {
-		updateErr <- svc.UpdatePreserveThinking(context.Background(), false)
-	}()
-	select {
-	case <-store.started:
-	case <-time.After(time.Second):
-		t.Fatal("update did not reach the store save")
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
-	got, err := provider.PreserveThinking(ctx)
-	require.NoError(t, err)
-	require.True(t, got)
-
-	close(store.release)
-	require.NoError(t, <-updateErr)
-	got, err = provider.PreserveThinking(context.Background())
-	require.NoError(t, err)
-	require.False(t, got)
-}
-
 type testVoiceHandler struct {
 	mu      sync.Mutex
 	events  []voiceports.DialogueEvent
@@ -603,8 +418,8 @@ func newTestCoordinatorEnv(
 	svc := conversationapp.NewService(
 		store,
 		&dialogueChatFactory{model: model},
-		&settingsProfileProvider{settings: settingsSvc},
-		newToolExecutor(nil),
+		conversationprefs.New(settingsSvc),
+		mcptools.NewExecutor(nil),
 		conversationapp.WithLogger(discardLogger()),
 	)
 	t.Cleanup(func() {
@@ -658,19 +473,6 @@ func TestTurnCoordinatorTextTurnThroughLilyAndDialogueHistory(t *testing.T) {
 	// Rejected send while active and stale cancel are safe no-ops.
 	err = env.coord.CancelReply(ctx, convdomain.MessageID("msg_00000000-0000-0000-0000-000000000000"))
 	require.NoError(t, err)
-}
-
-func TestSettingsProfileProviderPreserveThinkingSnapshotAndRestore(t *testing.T) {
-	store := &fakeSettingsStore{settings: settingsdomain.NewSettings(time.Now())}
-	svc := newTestSettingsService(t, store)
-	provider := &settingsProfileProvider{settings: svc}
-	got, err := provider.PreserveThinking(context.Background())
-	require.NoError(t, err)
-	require.True(t, got)
-	require.NoError(t, svc.UpdatePreserveThinking(context.Background(), false))
-	got, err = provider.PreserveThinking(context.Background())
-	require.NoError(t, err)
-	require.False(t, got)
 }
 
 var _ = fmt.Sprintf

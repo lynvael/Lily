@@ -15,6 +15,8 @@ import (
 
 	sqliteadapter "github.com/lynvael/Lily/adapters/persistence/sqlite"
 	"github.com/lynvael/Lily/internal/audio"
+	dialogueadapter "github.com/lynvael/Lily/internal/bootstrap/internal/dialogue"
+	mcptools "github.com/lynvael/Lily/internal/bootstrap/internal/mcptools"
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	convports "github.com/lynvael/Lily/internal/conversation/ports"
@@ -399,7 +401,7 @@ func newSQLiteE2EEnv(t *testing.T, model convports.ChatModel, sttTexts ...string
 		repo,
 		sqliteTestFactory{model: model},
 		sqliteE2EProfiles{},
-		newToolExecutor(nil),
+		mcptools.NewExecutor(nil),
 		conversationapp.WithLogger(discardLogger()),
 	)
 	t.Cleanup(func() {
@@ -412,7 +414,7 @@ func newSQLiteE2EEnv(t *testing.T, model convports.ChatModel, sttTexts ...string
 	lilySvc := newLilyTestService(t, convSvc, settingsSvc, newTestDecisionFactory())
 	emitter := &speechFlowEmitter{}
 	coordinator := newTurnCoordinator(convSvc, lilySvc, ui.NewReplyEventSink(emitter, nil), discardLogger())
-	dialogue := newDialogueAdapter(coordinator)
+	dialogue := dialogueadapter.New(coordinator)
 	output := &sqliteBlockingOutput{}
 	tts := &sqliteE2ETTSFactory{}
 	input := newSQLiteE2EInput()

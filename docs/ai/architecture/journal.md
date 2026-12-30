@@ -58,8 +58,10 @@ frontend parser skips those keys as attributes.
 ## Journal UI service
 
 The Journal service is a thin bound boundary over a backend interface. The UI layer declares the
-interface and its data objects without importing the logging or configuration packages; the
-composition root implements it over the log reader, the shared level and the window opener.
+interface and its data objects without importing the logging or configuration packages. The
+desktop adapter in `internal/desktop/journal` owns the backend over the log reader, the shared
+level, configuration and the window opener, plus the Wails window orchestration; the composition
+root wires it ([ADR-0031](../decisions/0031-hybrid-composition-boundaries.md)).
 
 Operations: open the Journal window with optional bounds, read Journal info, read the tail, read
 incremental lines, set the recording level, and reveal the log file location.
@@ -78,9 +80,10 @@ incremental lines, set the recording level, and reveal the log file location.
   and then applies live; a persistence failure leaves the running level unchanged. Calls are
   serialized. Revealing the file opens the system file manager on Windows and errors elsewhere or
   when the file is missing.
-- Window orchestration types are composition-root details, not UI ports. Frontend bindings are
-  resolved through the optional backend mask; missing bindings produce an actionable error to
-  regenerate bindings, and normalization fills missing or legacy fields.
+- Window orchestration types are desktop-adapter details in `internal/desktop/journal`, not UI
+  ports. Frontend bindings are resolved through the optional backend mask; missing bindings
+  produce an actionable error to regenerate bindings, and normalization fills missing or legacy
+  fields.
 
 ## Privacy and legacy compatibility
 
@@ -107,7 +110,7 @@ incremental lines, set the recording level, and reveal the log file location.
 ## Verification and pending gates
 
 - Automated checks cover the logging pipeline, level writing, reserved-key rejection, the UI
-  journal service and its composition-root adapter.
+  journal service and its desktop backend.
 - Frontend journal modules have no automated DOM coverage; manual verification is pending. The
   Node test suite covers pure modules only.
 - No pending contract gates.
@@ -115,6 +118,7 @@ incremental lines, set the recording level, and reveal the log file location.
 ## References
 
 - [ADR-0017 journal window and JSONL log](../decisions/0017-journal-window-and-jsonl-log.md),
+  [ADR-0031 strict composition root](../decisions/0031-hybrid-composition-boundaries.md),
   [ADR-0001 wails v3](../decisions/0001-wails-v3.md),
   [ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md)
 - [design/journal.md](../design/journal.md), [ports.md](ports.md),

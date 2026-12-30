@@ -1,4 +1,4 @@
-package bootstrap
+package journal
 
 import (
 	"encoding/json"
@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"github.com/lynvael/Lily/internal/platform/config"
 	"github.com/lynvael/Lily/internal/platform/logging"
@@ -31,13 +32,13 @@ func newAdapterForTest(
 	t *testing.T,
 	levelText string,
 	source string,
-) (*journalAdapter, *logging.Reader, *logging.Level, string) {
+) (*Backend, *logging.Reader, *logging.Level, string) {
 	t.Helper()
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "lily.log")
 	reader := logging.NewReader(logPath)
 	_, level := logging.New(levelText)
-	return &journalAdapter{
+	return &Backend{
 		reader:      reader,
 		level:       level,
 		levelSource: source,
@@ -45,6 +46,41 @@ func newAdapterForTest(
 		reveal:      revealLogPath,
 		maxFileSize: logging.DefaultMaxFileSize,
 	}, reader, level, logPath
+}
+
+func TestNewRoutesOpenJournalThroughHost(t *testing.T) {
+	_, level := logging.New("info")
+	backend := New(nil, level, config.LogLevelSourceDefault)
+	require.Implements(t, (*ui.JournalBackend)(nil), backend)
+	require.NotNil(t, backend.writeLevel)
+	require.NotNil(t, backend.reveal)
+	require.Equal(t, logging.DefaultMaxFileSize, backend.maxFileSize)
+
+	require.Equal(t, backend.orchestrator, backend.opener)
+	windows, ok := backend.orchestrator.windows.(*wailsJournalHost)
+	require.True(t, ok)
+	require.Same(t, backend.host, windows)
+	screens, ok := backend.orchestrator.screens.(*wailsJournalHost)
+	require.True(t, ok)
+	require.Same(t, backend.host, screens)
+
+	err := backend.OpenJournal(nil)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "wails application is not ready")
+
+	require.NotPanics(t, func() { backend.AttachMainWindow(nil) })
+}
+
+func TestBackendAttachAppBindsHost(t *testing.T) {
+	backend := New(nil, nil, config.LogLevelSourceDefault)
+	app := &application.App{}
+
+	backend.AttachApp(app)
+
+	require.Same(t, app, backend.host.currentApp())
+	windows, ok := backend.orchestrator.windows.(*wailsJournalHost)
+	require.True(t, ok)
+	require.Same(t, app, windows.currentApp())
 }
 
 func TestJournalAdapterGetJournalInfo(t *testing.T) {
@@ -96,7 +132,7 @@ func TestJournalAdapterGetJournalInfoLockState(t *testing.T) {
 }
 
 func TestJournalAdapterGetJournalInfoWithoutReader(t *testing.T) {
-	adapter := &journalAdapter{level: nil}
+	adapter := &Backend{level: nil}
 	_, err := adapter.GetJournalInfo()
 	require.Error(t, err)
 }
@@ -170,7 +206,7 @@ func TestJournalAdapterReadErrors(t *testing.T) {
 	_, err = adapter.ReadJournalSince(ui.JournalSinceRequest{Source: "bogus"})
 	require.Error(t, err)
 
-	noReader := &journalAdapter{}
+	noReader := &Backend{}
 	_, err = noReader.ReadJournalTail(ui.JournalTailRequest{Source: logging.SourceCurrent})
 	require.Error(t, err)
 	_, err = noReader.ReadJournalSince(ui.JournalSinceRequest{Source: logging.SourceCurrent})
@@ -303,7 +339,7 @@ func TestJournalAdapterOpenJournalLocation(t *testing.T) {
 	adapter.reveal = func(string) error { return boom }
 	require.ErrorIs(t, adapter.OpenJournalLocation("current"), boom)
 
-	noReader := &journalAdapter{}
+	noReader := &Backend{}
 	require.Error(t, noReader.OpenJournalLocation("current"))
 }
 

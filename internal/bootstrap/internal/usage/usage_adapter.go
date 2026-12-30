@@ -1,4 +1,6 @@
-package bootstrap
+// Package usage adapts conversation and voice usage entries to the usage
+// ledger and resolves profile model names and price snapshots at record time.
+package usage
 
 import (
 	"context"
@@ -16,9 +18,9 @@ import (
 	voiceports "github.com/lynvael/Lily/internal/voice/ports"
 )
 
-// usageAdapter maps consumer usage entries onto the usage ledger and resolves
+// Adapter maps consumer usage entries onto the usage ledger and resolves
 // profile model names and USD price snapshots at record time.
-type usageAdapter struct {
+type Adapter struct {
 	usage    *usageapp.Service
 	settings *settingsapp.Service
 	logger   *slog.Logger
@@ -26,19 +28,20 @@ type usageAdapter struct {
 }
 
 var (
-	_ convports.UsageRecorder  = (*usageAdapter)(nil)
-	_ voiceports.UsageRecorder = (*usageAdapter)(nil)
+	_ convports.UsageRecorder  = (*Adapter)(nil)
+	_ voiceports.UsageRecorder = (*Adapter)(nil)
 )
 
-func newUsageAdapter(
+// New creates the usage adapter over the usage and settings services.
+func New(
 	usage *usageapp.Service,
 	settings *settingsapp.Service,
 	logger *slog.Logger,
-) *usageAdapter {
+) *Adapter {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &usageAdapter{
+	return &Adapter{
 		usage:    usage,
 		settings: settings,
 		logger:   logger,
@@ -47,7 +50,7 @@ func newUsageAdapter(
 }
 
 // RecordUsage records the LLM and tool steps of one reply.
-func (a *usageAdapter) RecordUsage(
+func (a *Adapter) RecordUsage(
 	ctx context.Context,
 	messageID convdomain.MessageID,
 	entries []convports.UsageEntry,
@@ -100,7 +103,7 @@ func (a *usageAdapter) RecordUsage(
 }
 
 // RecordSpeechUsage records one STT or TTS call.
-func (a *usageAdapter) RecordSpeechUsage(ctx context.Context, entry voiceports.SpeechUsageEntry) error {
+func (a *Adapter) RecordSpeechUsage(ctx context.Context, entry voiceports.SpeechUsageEntry) error {
 	var (
 		kind       usagedomain.Kind
 		engineType engines.EngineType
@@ -142,7 +145,7 @@ func (a *usageAdapter) RecordSpeechUsage(ctx context.Context, entry voiceports.S
 }
 
 // RecordDecisionUsage records one decision-model (arbiter) call.
-func (a *usageAdapter) RecordDecisionUsage(ctx context.Context, entry voiceports.DecisionUsageEntry) error {
+func (a *Adapter) RecordDecisionUsage(ctx context.Context, entry voiceports.DecisionUsageEntry) error {
 	if entry.Kind != "" && entry.Kind != voiceports.UsageKindDecision {
 		return fmt.Errorf("bootstrap: usage: unsupported decision kind %q", entry.Kind)
 	}
@@ -209,7 +212,7 @@ func cloneDecisionDetail(detail *voiceports.DecisionDetail) *usagedomain.Decisio
 	return out
 }
 
-func (a *usageAdapter) resolveActiveLLMProfile(
+func (a *Adapter) resolveActiveLLMProfile(
 	ctx context.Context,
 ) (engines.ProfileID, string, *usagedomain.Pricing) {
 	if a.settings == nil {
@@ -225,7 +228,7 @@ func (a *usageAdapter) resolveActiveLLMProfile(
 	return profileID, model, pricing
 }
 
-func (a *usageAdapter) resolveProfile(
+func (a *Adapter) resolveProfile(
 	ctx context.Context,
 	kind engines.EngineType,
 	id engines.ProfileID,

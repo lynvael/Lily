@@ -19,6 +19,8 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
+	mcptools "github.com/lynvael/Lily/internal/bootstrap/internal/mcptools"
+	mcpui "github.com/lynvael/Lily/internal/bootstrap/internal/mcpui"
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	convports "github.com/lynvael/Lily/internal/conversation/ports"
@@ -27,6 +29,22 @@ import (
 	settingsdomain "github.com/lynvael/Lily/internal/settings/domain"
 	"github.com/lynvael/Lily/internal/tools"
 )
+
+type boundToolRegistry interface {
+	tools.Registry[conversationapp.ReplyEvent]
+	LookupBound(name, binding string) (tools.Tool[conversationapp.ReplyEvent], bool)
+}
+
+func newBoundToolRegistry(
+	t *testing.T,
+	base tools.Registry[conversationapp.ReplyEvent],
+	manager *mcp.Manager,
+) boundToolRegistry {
+	t.Helper()
+	registry, ok := mcptools.NewRegistry(base, manager).(boundToolRegistry)
+	require.True(t, ok)
+	return registry
+}
 
 type testMCPSettings struct {
 	mu    sync.Mutex
@@ -347,7 +365,7 @@ func TestMCPToolsFlowThroughConversationLoopAndRevokeOnSwitch(t *testing.T) {
 				}
 			}
 			base := tools.NewRegistry[conversationapp.ReplyEvent]()
-			executor := newToolExecutor(newCombinedToolRegistry(base, manager))
+			executor := mcptools.NewExecutor(mcptools.NewRegistry(base, manager))
 			store := newDialogueMemStore()
 			svc := conversationapp.NewService(
 				store,
@@ -400,7 +418,7 @@ func TestCombinedRegistryKeepsBuiltInAndMCPToolNamesUnique(t *testing.T) {
 	require.NoError(t, err)
 	waitMCPServerStatus(t, manager, "remote", "connected", 3*time.Second)
 
-	registry := &combinedToolRegistry{base: base, mcp: manager}
+	registry := newBoundToolRegistry(t, base, manager)
 	definitions := registry.Definitions()
 	require.Len(t, definitions, 2)
 	require.NotEqual(t, definitions[0].Name, definitions[1].Name)
@@ -435,10 +453,11 @@ func TestMCPReplyBindingDeniesSameNameReplacement(t *testing.T) {
 	waitMCPServerStatus(t, manager, "remote", "connected", 3*time.Second)
 	oldToolID := findMCPTool(t, snapshotFromManager(t, manager), "remote", "echo").ID
 
-	combined := &combinedToolRegistry{
-		base: tools.NewRegistry[conversationapp.ReplyEvent](),
-		mcp:  manager,
-	}
+	combined := newBoundToolRegistry(
+		t,
+		tools.NewRegistry[conversationapp.ReplyEvent](),
+		manager,
+	)
 	oldDefinitions := combined.Definitions()
 	require.Len(t, oldDefinitions, 1)
 	oldBinding := oldDefinitions[0].Binding
@@ -529,7 +548,7 @@ func TestMCPReplyBindingDeniesSameNameReplacement(t *testing.T) {
 		}
 	}
 
-	executor := newToolExecutor(combined)
+	executor := mcptools.NewExecutor(combined)
 	store := newDialogueMemStore()
 	svc := conversationapp.NewService(
 		store,
@@ -587,7 +606,7 @@ func TestCombinedRegistryGlobalDisablesBuiltInsAndInvalidatesBinding(t *testing.
 		},
 	}
 	base := tools.NewRegistry[conversationapp.ReplyEvent](builtin)
-	registry := &combinedToolRegistry{base: base, mcp: manager}
+	registry := newBoundToolRegistry(t, base, manager)
 
 	definitions := registry.Definitions()
 	require.Len(t, definitions, 1)
@@ -684,12 +703,16 @@ func TestMCPUIMappingSuppressesLeaksInUIAndToolErrors(t *testing.T) {
 	server := findMCPServer(t, snapshot, "remote")
 	require.Equal(t, connectionServer.URL+"/mcp", server.URL)
 	requireNotContainsAll(t, mustJSON(t, snapshot), leaks...)
-	requireNotContainsAll(t, mustJSON(t, toUIMCPSnapshot(snapshot)), leaks...)
+	uiAdapter := mcpui.New(manager)
+	initialUI, err := uiAdapter.Snapshot(context.Background())
+	require.NoError(t, err)
+	requireNotContainsAll(t, mustJSON(t, initialUI), leaks...)
 	_, err = manager.ConfirmTrust(context.Background(), "remote", server.Fingerprint)
 	require.NoError(t, err)
 	failed := waitMCPServerStatus(t, manager, "remote", "error", 3*time.Second)
 	require.Equal(t, "mcp: connection failed", failed.Error)
-	uiSnapshot := toUIMCPSnapshot(snapshotFromManager(t, manager))
+	uiSnapshot, err := uiAdapter.Snapshot(context.Background())
+	require.NoError(t, err)
 	requireNotContainsAll(t, mustJSON(t, uiSnapshot), leaks...)
 	require.NotContains(t, findMCPServer(t, snapshotFromManager(t, manager), "remote").URL, "?")
 	require.NotContains(t, uiSnapshot.Servers[0].Description.URL, "?")
@@ -734,10 +757,11 @@ func TestMCPUIMappingSuppressesLeaksInUIAndToolErrors(t *testing.T) {
 	_, err = leakManager.ConfirmTrust(context.Background(), "remote", server.Fingerprint)
 	require.NoError(t, err)
 	waitMCPServerStatus(t, leakManager, "remote", "connected", 3*time.Second)
-	combined := &combinedToolRegistry{
-		base: tools.NewRegistry[conversationapp.ReplyEvent](),
-		mcp:  leakManager,
-	}
+	combined := newBoundToolRegistry(
+		t,
+		tools.NewRegistry[conversationapp.ReplyEvent](),
+		leakManager,
+	)
 	definitions := combined.Definitions()
 	bindings := make(map[string]string, len(definitions))
 	for _, definition := range definitions {
@@ -774,7 +798,7 @@ func TestMCPUIMappingSuppressesLeaksInUIAndToolErrors(t *testing.T) {
 		newDialogueMemStore(),
 		mcpFlowFactory{model: model},
 		dialogueProfiles{},
-		newToolExecutor(combined),
+		mcptools.NewExecutor(combined),
 		conversationapp.WithLogger(discardLogger()),
 	)
 	t.Cleanup(func() { require.NoError(t, svc.Shutdown(context.Background())) })
