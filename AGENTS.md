@@ -73,6 +73,7 @@ scripts/build.sh               # bin/lily.exe + bin/onnxruntime.dll
 `scripts/build.sh` (Git Bash/MSYS2, `--help`) exports `CGO_ENABLED=1`, needs MinGW-w64 gcc and
 runs `wails3 task build`; `--no-cgo` is rejected (exit 2); `--skip-ort-fetch` skips a missing ONNX
 Runtime DLL (warning; voice unavailable unless the DLL is provided separately). Bindings:
-`wails3 generate bindings ./...` after a frontend build (`wails3 dev`/`wails3 build`); Go commands
-work on a clean clone (`frontend/dist/.gitkeep` keeps `embed` happy). Details:
+`wails3 generate bindings ./...` before the frontend build (`npm run build` type-checks generated
+bindings; also run by `wails3 dev`/`wails3 build`); Go commands work on a clean clone
+(`frontend/dist/.gitkeep` keeps `embed` happy). Details:
 [runtime](docs/architecture/runtime.md).
