@@ -98,7 +98,7 @@ type Settings struct {
 	audioOutputDevice   string
 	microphoneEnabled   bool
 	lilyVoiceEnabled    bool
-	mcpEnabled          bool
+	toolsEnabled        bool
 	mcpServers          map[string]bool
 	mcpTools            map[string]bool
 	mcpTrust            map[string]string
@@ -123,7 +123,7 @@ func NewSettings(now time.Time) Settings {
 		preserveThinking:    DefaultPreserveThinking,
 		microphoneEnabled:   DefaultMicrophoneEnabled,
 		lilyVoiceEnabled:    DefaultLilyVoiceEnabled,
-		mcpEnabled:          DefaultMCPEnabled,
+		toolsEnabled:        DefaultToolsEnabled,
 		mcpServers:          map[string]bool{},
 		mcpTools:            map[string]bool{},
 		mcpTrust:            map[string]string{},

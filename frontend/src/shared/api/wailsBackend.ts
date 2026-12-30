@@ -150,9 +150,13 @@ interface MCPServiceModule {
   ReloadMCP(): Promise<unknown>;
   ConfirmMCPTrust(id: string, fingerprint: string): Promise<unknown>;
   ReconnectMCP(id: string): Promise<unknown>;
-  SetMCPEnabled(enabled: boolean): Promise<unknown>;
   SetMCPServerEnabled(id: string, enabled: boolean): Promise<unknown>;
   SetMCPToolEnabled(toolID: string, enabled: boolean): Promise<unknown>;
+}
+
+interface ToolsServiceModule {
+  GetToolsEnabled(): Promise<unknown>;
+  SetToolsEnabled(enabled: boolean): Promise<unknown>;
 }
 
 interface InstructionsServiceModule {
@@ -192,6 +196,9 @@ const journalServiceModules = import.meta.glob<JournalServiceModule>(
 const mcpServiceModules = import.meta.glob<MCPServiceModule>(
   "../../../bindings/**/mcpservice.js",
 );
+const toolsServiceModules = import.meta.glob<ToolsServiceModule>(
+  "../../../bindings/**/toolsservice.js",
+);
 const instructionsServiceModules = import.meta.glob<InstructionsServiceModule>(
   "../../../bindings/**/instructionsservice.js",
 );
@@ -215,6 +222,7 @@ let voiceServicePromise: Promise<VoiceServiceModule> | null = null;
 let usageServicePromise: Promise<UsageServiceModule> | null = null;
 let journalServicePromise: Promise<JournalServiceModule> | null = null;
 let mcpServicePromise: Promise<MCPServiceModule> | null = null;
+let toolsServicePromise: Promise<ToolsServiceModule> | null = null;
 let instructionsServicePromise: Promise<InstructionsServiceModule> | null = null;
 
 // Loader from import.meta.glob — already a dynamic import of the generated module.
@@ -310,6 +318,8 @@ async function journalCall<T>(method: keyof JournalServiceModule, ...args: unkno
 
 const MISSING_MCP_BINDINGS =
   "MCPService bindings not found in frontend/bindings: run `wails3 generate bindings`";
+const MISSING_TOOLS_BINDINGS =
+  "ToolsService bindings not found in frontend/bindings: run `wails3 generate bindings`";
 const MISSING_INSTRUCTIONS_BINDINGS =
   "InstructionsService bindings not found in frontend/bindings: run `wails3 generate bindings`";
 
@@ -319,6 +329,14 @@ function loadMCPService(): Promise<MCPServiceModule> {
   }
   mcpServicePromise ??= firstLoader(mcpServiceModules, "MCPService")();
   return mcpServicePromise;
+}
+
+function loadToolsService(): Promise<ToolsServiceModule> {
+  if (Object.keys(toolsServiceModules).length === 0) {
+    return Promise.reject(new Error(MISSING_TOOLS_BINDINGS));
+  }
+  toolsServicePromise ??= firstLoader(toolsServiceModules, "ToolsService")();
+  return toolsServicePromise;
 }
 
 function loadInstructionsService(): Promise<InstructionsServiceModule> {
@@ -335,6 +353,17 @@ async function mcpCall<T>(method: keyof MCPServiceModule, ...args: unknown[]): P
   if (typeof fn !== "function") {
     throw new Error(
       `MCPService.${String(method)} is missing from generated bindings: run \`wails3 generate bindings\``,
+    );
+  }
+  return await (fn as (...callArgs: unknown[]) => Promise<T>).call(service, ...args);
+}
+
+async function toolsCall<T>(method: keyof ToolsServiceModule, ...args: unknown[]): Promise<T> {
+  const service = await loadToolsService();
+  const fn = (service as unknown as Record<string, unknown>)[method as string];
+  if (typeof fn !== "function") {
+    throw new Error(
+      `ToolsService.${String(method)} is missing from generated bindings: run \`wails3 generate bindings\``,
     );
   }
   return await (fn as (...callArgs: unknown[]) => Promise<T>).call(service, ...args);
@@ -654,7 +683,6 @@ function normalizeMCPServer(raw: unknown): MCPServer {
 function normalizeMCPSnapshot(raw: unknown): MCPSnapshot {
   const object = isRecord(raw) ? raw : {};
   const snapshot: MCPSnapshot = {
-    globalEnabled: booleanOr(object.globalEnabled, true),
     servers: Array.isArray(object.servers)
       ? object.servers.map(normalizeMCPServer)
       : [],
@@ -1510,6 +1538,14 @@ export function createWailsBackend(): Backend {
       return normalizeSecretStatus(await profilesCall<SecretStatus>("ClearSecret", ref));
     },
 
+    async getToolsEnabled() {
+      return (await toolsCall<unknown>("GetToolsEnabled")) === true;
+    },
+
+    async setToolsEnabled(enabled) {
+      return (await toolsCall<unknown>("SetToolsEnabled", enabled)) === true;
+    },
+
     async getMCPServers() {
       return normalizeMCPSnapshot(await mcpCall<unknown>("GetMCPServers"));
     },
@@ -1526,10 +1562,6 @@ export function createWailsBackend(): Backend {
 
     async reconnectMCP(id) {
       return normalizeMCPSnapshot(await mcpCall<unknown>("ReconnectMCP", id));
-    },
-
-    async setMCPEnabled(enabled) {
-      return normalizeMCPSnapshot(await mcpCall<unknown>("SetMCPEnabled", enabled));
     },
 
     async setMCPServerEnabled(id, enabled) {

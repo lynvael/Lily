@@ -25,6 +25,7 @@ import (
 
 type testMCPSettings struct {
 	mu              sync.Mutex
+	access          settingsdomain.ToolsAccess
 	prefs           settingsdomain.MCPPreferences
 	loaded          bool
 	deleteTrustErr  error
@@ -35,8 +36,8 @@ type testMCPSettings struct {
 
 func newTestMCPSettings() *testMCPSettings {
 	return &testMCPSettings{
+		access: settingsdomain.ToolsAccess{Enabled: true},
 		prefs: settingsdomain.MCPPreferences{
-			Enabled: true,
 			Servers: map[string]bool{},
 			Tools:   map[string]bool{},
 			Trust:   map[string]string{},
@@ -47,7 +48,6 @@ func newTestMCPSettings() *testMCPSettings {
 
 func cloneTestMCPPrefs(prefs settingsdomain.MCPPreferences) settingsdomain.MCPPreferences {
 	out := settingsdomain.MCPPreferences{
-		Enabled: prefs.Enabled,
 		Servers: map[string]bool{},
 		Tools:   map[string]bool{},
 		Trust:   map[string]string{},
@@ -64,6 +64,15 @@ func cloneTestMCPPrefs(prefs settingsdomain.MCPPreferences) settingsdomain.MCPPr
 	return out
 }
 
+func (s *testMCPSettings) ToolsAccessSnapshot() (settingsdomain.ToolsAccess, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.loaded {
+		return settingsdomain.ToolsAccess{}, false
+	}
+	return s.access, true
+}
+
 func (s *testMCPSettings) MCPPreferencesSnapshot() (settingsdomain.MCPPreferences, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -73,10 +82,17 @@ func (s *testMCPSettings) MCPPreferencesSnapshot() (settingsdomain.MCPPreference
 	return cloneTestMCPPrefs(s.prefs), true
 }
 
-func (s *testMCPSettings) UpdateMCPEnabled(_ context.Context, enabled bool) error {
+func (s *testMCPSettings) setToolsEnabled(enabled bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.prefs.Enabled = enabled
+	if s.access.Enabled != enabled {
+		s.access.Generation++
+	}
+	s.access.Enabled = enabled
+}
+
+func (s *testMCPSettings) UpdateToolsEnabled(_ context.Context, enabled bool) error {
+	s.setToolsEnabled(enabled)
 	return nil
 }
 
@@ -393,17 +409,16 @@ func TestMCPManagerTrustConnectCallAndSwitches(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, manager.Definitions(), 2)
 
-	_, err = manager.SetEnabled(context.Background(), false)
-	require.NoError(t, err)
+	settings.setToolsEnabled(false)
+	require.NoError(t, manager.ReconcileTools(context.Background()))
 	disabled := snapshotFromManager(t, manager)
-	require.False(t, disabled.GlobalEnabled)
 	require.Equal(t, "disabled", findMCPServer(t, disabled, "remote").Status)
 	require.Empty(t, manager.Definitions())
 	_, ok = manager.LookupBound(echo.ID, echoDefinition.Binding)
 	require.False(t, ok)
 
-	_, err = manager.SetEnabled(context.Background(), true)
-	require.NoError(t, err)
+	settings.setToolsEnabled(true)
+	require.NoError(t, manager.ReconcileTools(context.Background()))
 	waitMCPServerStatus(t, manager, "remote", "connected", 3*time.Second)
 	require.Len(t, manager.Definitions(), 2)
 
@@ -1060,4 +1075,105 @@ func mustJSON(t *testing.T, value any) string {
 	data, err := json.Marshal(value)
 	require.NoError(t, err)
 	return string(data)
+}
+
+func TestMCPManagerFailClosedBeforeLoad(t *testing.T) {
+	settings := newTestMCPSettings()
+	settings.mu.Lock()
+	settings.loaded = false
+	settings.mu.Unlock()
+	manager := newTestMCPManager(t, settings)
+
+	snapshot, err := manager.Snapshot(context.Background())
+	require.Error(t, err)
+	require.Empty(t, snapshot.Servers)
+	require.Empty(t, manager.Definitions())
+	_, ok := manager.LookupBound("tool", "binding")
+	require.False(t, ok)
+	_, err = manager.Call(context.Background(), Call{Name: "tool", Arguments: `{}`, Binding: "binding"})
+	require.ErrorIs(t, err, errMCPNotAvailable)
+}
+
+func TestMCPManagerReconcileToolsPreservesTrustAndSwitches(t *testing.T) {
+	httpServer, _ := newTestMCPHTTPServer(t, nil, "echo", "other")
+	writeTestMCPConfig(t, httpMCPConfig(httpServer.URL+"/mcp", nil))
+	settings := newTestMCPSettings()
+	manager := newTestMCPManager(t, settings)
+	snapshot, err := manager.Reload(context.Background())
+	require.NoError(t, err)
+	fingerprint := findMCPServer(t, snapshot, "remote").Fingerprint
+	_, err = manager.ConfirmTrust(context.Background(), "remote", fingerprint)
+	require.NoError(t, err)
+	waitMCPServerStatus(t, manager, "remote", "connected", 3*time.Second)
+	echo := findMCPTool(t, snapshotFromManager(t, manager), "remote", "echo")
+	_, err = manager.SetServerEnabled(context.Background(), "remote", true)
+	require.NoError(t, err)
+	_, err = manager.SetToolEnabled(context.Background(), echo.ID, true)
+	require.NoError(t, err)
+	prefsBefore, ok := settings.MCPPreferencesSnapshot()
+	require.True(t, ok)
+
+	settings.setToolsEnabled(false)
+	require.NoError(t, manager.ReconcileTools(context.Background()))
+	disabled := snapshotFromManager(t, manager)
+	require.Equal(t, "disabled", findMCPServer(t, disabled, "remote").Status)
+	require.Empty(t, manager.Definitions())
+
+	settings.setToolsEnabled(true)
+	require.NoError(t, manager.ReconcileTools(context.Background()))
+	waitMCPServerStatus(t, manager, "remote", "connected", 3*time.Second)
+	require.Len(t, manager.Definitions(), 2)
+
+	prefsAfter, ok := settings.MCPPreferencesSnapshot()
+	require.True(t, ok)
+	require.Equal(t, prefsBefore.Trust, prefsAfter.Trust)
+	require.Equal(t, prefsBefore.Servers, prefsAfter.Servers)
+	require.Equal(t, prefsBefore.Tools, prefsAfter.Tools)
+	require.Equal(t, map[string]string{"remote": fingerprint}, prefsAfter.Trust)
+}
+
+func TestMCPManagerReconcileSerializesWithReconnect(t *testing.T) {
+	httpServer, _ := newTestMCPHTTPServer(t, nil, "echo")
+	writeTestMCPConfig(t, httpMCPConfig(httpServer.URL+"/mcp", nil))
+	settings := newTestMCPSettings()
+	manager := newTestMCPManager(t, settings)
+	snapshot, err := manager.Reload(context.Background())
+	require.NoError(t, err)
+	_, err = manager.ConfirmTrust(context.Background(), "remote", findMCPServer(t, snapshot, "remote").Fingerprint)
+	require.NoError(t, err)
+	waitMCPServerStatus(t, manager, "remote", "connected", 3*time.Second)
+
+	for i := 0; i < 10; i++ {
+		settings.setToolsEnabled(true)
+		require.NoError(t, manager.ReconcileTools(context.Background()))
+		waitMCPServerStatus(t, manager, "remote", "connected", 3*time.Second)
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, _ = manager.Reconnect(context.Background(), "remote")
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			settings.setToolsEnabled(false)
+			_ = manager.ReconcileTools(context.Background())
+		}()
+		close(start)
+		wg.Wait()
+
+		snapshot := snapshotFromManager(t, manager)
+		require.Equal(t, "disabled", findMCPServer(t, snapshot, "remote").Status)
+		require.Empty(t, manager.Definitions())
+		manager.mu.Lock()
+		state := manager.servers["remote"]
+		if state != nil {
+			require.Nil(t, state.session)
+			require.Equal(t, mcpRuntimeIdle, state.status)
+		}
+		manager.mu.Unlock()
+	}
 }

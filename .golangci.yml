@@ -153,6 +153,12 @@ linters:
               desc: "tools is standalone; bootstrap bridges consumer ports"
             - pkg: github.com/lynvael/Lily/adapters
               desc: "tools is standalone; no adapter imports"
+            - pkg: github.com/lynvael/Lily/internal/nativetools
+              desc: "tools is standalone; nativetools consumes tools, not the reverse"
+            - pkg: github.com/lynvael/Lily/internal/mcp
+              desc: "tools is standalone; peer sources adapt runtimes without tools importing them"
+            - pkg: github.com/lynvael/Lily/internal/toolpool
+              desc: "tools is standalone; toolpool composes tools, not the reverse"
         permissions-purity:
           files:
             - "**/internal/permissions/**"
@@ -506,10 +512,22 @@ linters:
           list-mode: strict
           allow:
             - $gostd
+            - github.com/lynvael/Lily/internal/mcp
+            - github.com/lynvael/Lily/internal/toolpool
+            - github.com/lynvael/Lily/internal/tools
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "directed adapters must not import the bootstrap root or sibling directions (ADR-0031)"
+        toolsexecutor-adapter-purity:
+          files:
+            - "**/internal/bootstrap/internal/toolsexecutor/**"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
             - github.com/lynvael/Lily/internal/conversation/app
             - github.com/lynvael/Lily/internal/conversation/domain
             - github.com/lynvael/Lily/internal/conversation/ports
-            - github.com/lynvael/Lily/internal/mcp
             - github.com/lynvael/Lily/internal/tools
           deny:
             - pkg: github.com/lynvael/Lily/internal/bootstrap
@@ -644,6 +662,8 @@ linters:
               desc: "bootstrap-internal adapters are consumed only by bootstrap wiring"
             - pkg: github.com/lynvael/Lily/internal/bootstrap/internal/settingssecrets
               desc: "bootstrap-internal adapters are consumed only by bootstrap wiring"
+            - pkg: github.com/lynvael/Lily/internal/bootstrap/internal/toolsexecutor
+              desc: "bootstrap-internal adapters are consumed only by bootstrap wiring"
             - pkg: github.com/lynvael/Lily/internal/bootstrap/internal/usage
               desc: "bootstrap-internal adapters are consumed only by bootstrap wiring"
         turns-purity:
@@ -725,6 +745,70 @@ linters:
           deny:
             - pkg: github.com/lynvael/Lily/internal/voiceprefs
               desc: "internal/voiceprefs is consumed only by bootstrap wiring"
+        toolpool-purity:
+          files:
+            - "**/internal/toolpool/**"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/lynvael/Lily/internal/tools
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "internal/toolpool is generic; bootstrap wires it"
+            - pkg: github.com/lynvael/Lily/internal/mcp
+              desc: "internal/toolpool is neutral; sources adapt runtimes without toolpool importing them"
+        toolpool-consumers:
+          files:
+            - "**/*.go"
+            - "!**/internal/bootstrap/**"
+            - "!**/internal/toolpool/**"
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/toolpool
+              desc: "internal/toolpool is consumed only by bootstrap wiring and its adapters"
+        toolprefs-purity:
+          files:
+            - "**/internal/toolprefs/**"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/lynvael/Lily/internal/settings/domain
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "internal/toolprefs is neutral; bootstrap wires it"
+            - pkg: github.com/lynvael/Lily/internal/mcp
+              desc: "internal/toolprefs is neutral; peers are wired through narrow interfaces"
+            - pkg: github.com/lynvael/Lily/internal/tools
+              desc: "internal/toolprefs does not own the tools registry"
+        toolprefs-consumers:
+          files:
+            - "**/*.go"
+            - "!**/internal/bootstrap/**"
+            - "!**/internal/toolprefs/**"
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/toolprefs
+              desc: "internal/toolprefs is consumed only by bootstrap wiring"
+        nativetools-purity:
+          files:
+            - "**/internal/nativetools/**"
+            - "!$test"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/lynvael/Lily/internal/tools
+            - golang.org/x/sys/windows
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/bootstrap
+              desc: "internal/nativetools is standalone; bootstrap wires it"
+        nativetools-consumers:
+          files:
+            - "**/*.go"
+            - "!**/internal/bootstrap/**"
+            - "!**/internal/nativetools/**"
+          deny:
+            - pkg: github.com/lynvael/Lily/internal/nativetools
+              desc: "internal/nativetools is consumed only by bootstrap wiring"
   exclusions:
     generated: lax
     presets:

@@ -36,7 +36,7 @@ function makeServer(overrides: Partial<MCPServer> = {}): MCPServer {
 }
 
 function makeSnapshot(servers: MCPServer[]): MCPSnapshot {
-  return { globalEnabled: true, servers };
+  return { servers };
 }
 
 test("mcpStatusInfo maps every known status and falls back for unknown values", () => {
@@ -85,7 +85,7 @@ test("polling is needed only while a server is connecting and no error is shown"
 
 test("MCP pending keys stay distinct per action and target", () => {
   assert.equal(MCP_PENDING.reload, "reload");
-  assert.equal(MCP_PENDING.global, "global");
+  assert.equal("global" in MCP_PENDING, false);
   assert.equal(MCP_PENDING.server("a"), "server:a");
   assert.equal(MCP_PENDING.trust("a"), "trust:a");
   assert.equal(MCP_PENDING.reconnect("a"), "reconnect:a");

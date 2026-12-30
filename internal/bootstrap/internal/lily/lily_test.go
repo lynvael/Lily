@@ -66,7 +66,7 @@ func testSettingsService(t *testing.T, settings settingsdomain.Settings) *settin
 
 func TestSystemInstructionsSnapshotAndFallback(t *testing.T) {
 	base, err := settingsdomain.RestoreAgentConfig(settingsdomain.NewSettings(time.Now()), settingsdomain.AgentConfig{
-		MCPEnabled: true,
+		ToolsEnabled: true,
 		Instructions: []settingsdomain.Instruction{
 			{ID: "ins_1", Name: "First", Content: "One.", Enabled: true},
 			{ID: "ins_2", Name: "Second", Content: "Two.", Enabled: false},

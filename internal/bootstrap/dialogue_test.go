@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	conversationprefs "github.com/lynvael/Lily/internal/bootstrap/internal/conversationprefs"
-	mcptools "github.com/lynvael/Lily/internal/bootstrap/internal/mcptools"
+	toolsexecutor "github.com/lynvael/Lily/internal/bootstrap/internal/toolsexecutor"
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	convports "github.com/lynvael/Lily/internal/conversation/ports"
@@ -435,7 +435,7 @@ func newTestCoordinatorEnv(
 		store,
 		&dialogueChatFactory{model: model},
 		conversationprefs.New(settingsSvc),
-		mcptools.NewExecutor(nil),
+		toolsexecutor.NewExecutor(nil),
 		conversationapp.WithLogger(discardLogger()),
 	)
 	t.Cleanup(func() {

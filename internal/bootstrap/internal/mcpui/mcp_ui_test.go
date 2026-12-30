@@ -10,7 +10,6 @@ import (
 
 func TestToUIMCPSnapshotKeepsArraysAndSafeDescription(t *testing.T) {
 	uiSnapshot := toUIMCPSnapshot(mcp.Snapshot{
-		GlobalEnabled: true,
 		Servers: []mcp.ServerView{{
 			ID:          "remote",
 			Type:        "http",

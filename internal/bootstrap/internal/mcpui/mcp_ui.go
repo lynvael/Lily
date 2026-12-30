@@ -54,14 +54,6 @@ func (a *adapter) Reconnect(ctx context.Context, id string) (ui.MCPSnapshot, err
 	return toUIMCPSnapshot(snapshot), nil
 }
 
-func (a *adapter) SetEnabled(ctx context.Context, enabled bool) (ui.MCPSnapshot, error) {
-	snapshot, err := a.manager.SetEnabled(ctx, enabled)
-	if err != nil {
-		return ui.MCPSnapshot{}, err
-	}
-	return toUIMCPSnapshot(snapshot), nil
-}
-
 func (a *adapter) SetServerEnabled(
 	ctx context.Context,
 	id string,
@@ -124,8 +116,7 @@ func toUIMCPSnapshot(snapshot mcp.Snapshot) ui.MCPSnapshot {
 		})
 	}
 	return ui.MCPSnapshot{
-		GlobalEnabled: snapshot.GlobalEnabled,
-		ReloadError:   snapshot.ReloadError,
-		Servers:       servers,
+		ReloadError: snapshot.ReloadError,
+		Servers:     servers,
 	}
 }

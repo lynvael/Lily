@@ -36,6 +36,8 @@
 // `lily.mcp.mockActionError=1` makes MCP mutations reject;
 // `lily.mcp.mockReloadError=1` makes ReloadMCP return a snapshot reloadError;
 // `lily.mcp.mockConnectError=1` makes connecting servers end in an error.
+// Tools mock flags: `lily.tools.mockLoadError=1` makes GetToolsEnabled reject;
+// `lily.tools.mockSaveError=1` makes SetToolsEnabled reject.
 // Instructions mock flags: `lily.instructions.mockLoadError=1` makes
 // GetInstructions reject; `lily.instructions.mockSaveError=1` makes mutations reject.
 //
@@ -1927,7 +1929,7 @@ class MockBackend implements Backend {
   private generation: Generation | null = null;
   private settings: Settings = structuredClone(DEFAULT_SETTINGS);
   private profiles: StoredProfile[] = structuredClone(DEFAULT_PROFILES);
-  private mcpGlobalEnabled = true;
+  private toolsEnabled = true;
   private mcpReloadError = "";
   private mcpServers: MockMCPServer[] = createMockMCPServers();
   private mcpToolPrefs = new Map<string, boolean>([
@@ -2770,6 +2772,27 @@ class MockBackend implements Backend {
     return this.secretStatus(trimmedRef);
   }
 
+  async getToolsEnabled(): Promise<boolean> {
+    await delay(LATENCY_MS);
+    if (mockStorageFlag("lily.tools.mockLoadError") === "1") {
+      throw new Error("mock tools load failed (lily.tools.mockLoadError)");
+    }
+    return this.toolsEnabled;
+  }
+
+  async setToolsEnabled(enabled: boolean): Promise<boolean> {
+    await delay(LATENCY_MS);
+    if (typeof enabled !== "boolean") {
+      throw new Error("tools enabled must be a boolean");
+    }
+    if (mockStorageFlag("lily.tools.mockSaveError") === "1") {
+      throw new Error("mock tools save failed (lily.tools.mockSaveError)");
+    }
+    this.toolsEnabled = enabled;
+    this.reconcileMCPRuntime();
+    return this.toolsEnabled;
+  }
+
   async getMCPServers(): Promise<MCPSnapshot> {
     await delay(LATENCY_MS);
     if (mockStorageFlag("lily.mcp.mockLoadError") === "1") {
@@ -2824,23 +2847,12 @@ class MockBackend implements Backend {
     if (!server.valid) {
       throw new Error("bootstrap: mcp: server has no valid configuration");
     }
-    if (!this.mcpGlobalEnabled || !server.enabled || !server.trusted) {
+    if (!this.toolsEnabled || !server.enabled || !server.trusted) {
       return structuredClone(this.mcpSnapshot());
     }
     server.runtime = "connecting";
     server.connectingUntil = Date.now() + MOCK_MCP_CONNECT_MS;
     server.lastError = "";
-    return structuredClone(this.mcpSnapshot());
-  }
-
-  async setMCPEnabled(enabled: boolean): Promise<MCPSnapshot> {
-    await delay(LATENCY_MS);
-    throwIfMockMCPActionError();
-    if (typeof enabled !== "boolean") {
-      throw new Error("MCP enabled must be a boolean");
-    }
-    this.mcpGlobalEnabled = enabled;
-    this.reconcileMCPRuntime();
     return structuredClone(this.mcpSnapshot());
   }
 
@@ -2979,7 +2991,7 @@ class MockBackend implements Backend {
     if (!server.trusted) {
       return "untrusted";
     }
-    if (!this.mcpGlobalEnabled || !server.enabled) {
+    if (!this.toolsEnabled || !server.enabled) {
       return "disabled";
     }
     if (server.runtime === "error") {
@@ -3028,7 +3040,6 @@ class MockBackend implements Backend {
         };
       });
     return {
-      globalEnabled: this.mcpGlobalEnabled,
       ...(this.mcpReloadError ? { reloadError: this.mcpReloadError } : {}),
       servers,
     };
@@ -3057,7 +3068,7 @@ class MockBackend implements Backend {
       if (!server.valid) {
         continue;
       }
-      const shouldRun = this.mcpGlobalEnabled && server.enabled && server.trusted;
+      const shouldRun = this.toolsEnabled && server.enabled && server.trusted;
       if (!shouldRun) {
         if (
           server.runtime === "connecting" ||

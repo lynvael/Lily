@@ -34,8 +34,8 @@ var (
 )
 
 type SettingsStore interface {
+	ToolsAccessSnapshot() (settingsdomain.ToolsAccess, bool)
 	MCPPreferencesSnapshot() (settingsdomain.MCPPreferences, bool)
-	UpdateMCPEnabled(ctx context.Context, enabled bool) error
 	SetMCPServerEnabled(ctx context.Context, id string, enabled bool) error
 	SetMCPToolEnabled(ctx context.Context, toolID string, enabled bool) error
 	SetMCPTrust(ctx context.Context, id, fingerprint string) error
@@ -133,7 +133,6 @@ type Manager struct {
 
 	servers         map[string]*mcpServerState
 	instanceSeq     uint64
-	globalSeq       uint64
 	revokedTrust    map[string]map[string]struct{}
 	revocationError string
 	reloadError     string
@@ -277,11 +276,11 @@ func (m *Manager) Reload(ctx context.Context) (Snapshot, error) {
 
 func (m *Manager) Snapshot(ctx context.Context) (Snapshot, error) {
 	_ = ctx
-	prefs, ok := m.settings.MCPPreferencesSnapshot()
+	access, prefs, ok := m.accessPreferences()
 	if !ok {
 		return Snapshot{}, errors.New("bootstrap: mcp: settings not loaded")
 	}
-	active := m.authorizedTools(prefs)
+	active := m.authorizedTools(access, prefs)
 	activeByServer := make(map[string]map[string]struct{})
 	for _, ref := range active {
 		if activeByServer[ref.serverID] == nil {
@@ -305,9 +304,8 @@ func (m *Manager) Snapshot(ctx context.Context) (Snapshot, error) {
 		reloadError += "; " + m.revocationError
 	}
 	snapshot := Snapshot{
-		GlobalEnabled: prefs.Enabled,
-		ReloadError:   reloadError,
-		Servers:       make([]ServerView, 0, len(ids)),
+		ReloadError: reloadError,
+		Servers:     make([]ServerView, 0, len(ids)),
 	}
 	for _, id := range ids {
 		state := m.servers[id]
@@ -338,7 +336,7 @@ func (m *Manager) Snapshot(ctx context.Context) (Snapshot, error) {
 		case !view.Trusted:
 			view.Status = "untrusted"
 			view.Error = state.lastError
-		case !prefs.Enabled || !view.Enabled:
+		case !access.Enabled || !view.Enabled:
 			view.Status = "disabled"
 			view.Error = state.lastError
 		case state.status == mcpRuntimeError:
@@ -417,21 +415,12 @@ func (m *Manager) ConfirmTrust(ctx context.Context, id, fingerprint string) (Sna
 	return m.Snapshot(ctx)
 }
 
-func (m *Manager) SetEnabled(ctx context.Context, enabled bool) (Snapshot, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	before, beforeOK := m.settings.MCPPreferencesSnapshot()
-	if err := m.settings.UpdateMCPEnabled(ctx, enabled); err != nil {
-		return Snapshot{}, fmt.Errorf("bootstrap: mcp: save enabled switch: %w", err)
-	}
-	if !beforeOK || before.Enabled != enabled {
-		m.mu.Lock()
-		m.globalSeq++
-		m.mu.Unlock()
-	}
+// ReconcileTools applies the committed neutral access snapshot to the runtime.
+func (m *Manager) ReconcileTools(_ context.Context) error {
+	m.trustMu.Lock()
+	defer m.trustMu.Unlock()
 	m.reconcileRuntime()
-	return m.Snapshot(ctx)
+	return nil
 }
 
 func (m *Manager) SetServerEnabled(ctx context.Context, id string, enabled bool) (Snapshot, error) {
@@ -439,6 +428,8 @@ func (m *Manager) SetServerEnabled(ctx context.Context, id string, enabled bool)
 		ctx = context.Background()
 	}
 	id = strings.TrimSpace(id)
+	m.trustMu.Lock()
+	defer m.trustMu.Unlock()
 	m.mu.Lock()
 	_, exists := m.servers[id]
 	m.mu.Unlock()
@@ -457,6 +448,8 @@ func (m *Manager) SetToolEnabled(ctx context.Context, toolID string, enabled boo
 		ctx = context.Background()
 	}
 	toolID = strings.TrimSpace(toolID)
+	m.trustMu.Lock()
+	defer m.trustMu.Unlock()
 	if _, ok := m.settings.MCPPreferencesSnapshot(); !ok {
 		return Snapshot{}, errors.New("bootstrap: mcp: settings not loaded")
 	}
@@ -474,7 +467,9 @@ func (m *Manager) Reconnect(ctx context.Context, id string) (Snapshot, error) {
 		ctx = context.Background()
 	}
 	id = strings.TrimSpace(id)
-	prefs, ok := m.settings.MCPPreferencesSnapshot()
+	m.trustMu.Lock()
+	defer m.trustMu.Unlock()
+	access, prefs, ok := m.accessPreferences()
 	if !ok {
 		return Snapshot{}, errors.New("bootstrap: mcp: settings not loaded")
 	}
@@ -492,7 +487,7 @@ func (m *Manager) Reconnect(ctx context.Context, id string) (Snapshot, error) {
 		m.mu.Unlock()
 		return Snapshot{}, errMCPNoValidConfiguration
 	}
-	if !prefs.Enabled || !prefs.ServerEnabled(id) ||
+	if !access.Enabled || !prefs.ServerEnabled(id) ||
 		!m.trustedLocked(prefs, id, state.fingerprint) {
 		m.mu.Unlock()
 		return m.Snapshot(ctx)
@@ -530,7 +525,7 @@ func (m *Manager) Close(ctx context.Context) error {
 }
 
 func (m *Manager) reconcileRuntime() {
-	prefs, ok := m.settings.MCPPreferencesSnapshot()
+	access, prefs, ok := m.accessPreferences()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
@@ -544,7 +539,7 @@ func (m *Manager) reconcileRuntime() {
 			continue
 		}
 		shouldRun := ok &&
-			prefs.Enabled &&
+			access.Enabled &&
 			prefs.ServerEnabled(id) &&
 			m.trustedLocked(prefs, id, state.fingerprint)
 		if !shouldRun {
@@ -725,18 +720,20 @@ func (m *Manager) retryRevokedTrust(ctx context.Context) {
 	m.mu.Unlock()
 }
 
-// GlobalAccess reports the global MCP switch and its in-session generation.
-func (m *Manager) GlobalAccess() (bool, uint64) {
-	if m == nil {
-		return true, 0
+func (m *Manager) accessPreferences() (
+	settingsdomain.ToolsAccess,
+	settingsdomain.MCPPreferences,
+	bool,
+) {
+	access, ok := m.settings.ToolsAccessSnapshot()
+	if !ok {
+		return settingsdomain.ToolsAccess{}, settingsdomain.MCPPreferences{}, false
 	}
 	prefs, ok := m.settings.MCPPreferencesSnapshot()
-	if !ok || !prefs.Enabled {
-		return false, 0
+	if !ok {
+		return settingsdomain.ToolsAccess{}, settingsdomain.MCPPreferences{}, false
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return true, m.globalSeq
+	return access, prefs, true
 }
 
 type mcpToolRef struct {
@@ -747,8 +744,11 @@ type mcpToolRef struct {
 	def      Definition
 }
 
-func (m *Manager) authorizedTools(prefs settingsdomain.MCPPreferences) []mcpToolRef {
-	if !prefs.Enabled {
+func (m *Manager) authorizedTools(
+	access settingsdomain.ToolsAccess,
+	prefs settingsdomain.MCPPreferences,
+) []mcpToolRef {
+	if !access.Enabled {
 		return nil
 	}
 	m.mu.Lock()
@@ -817,11 +817,11 @@ func (m *Manager) knownTool(toolID string) bool {
 }
 
 func (m *Manager) Definitions() []Definition {
-	prefs, ok := m.settings.MCPPreferencesSnapshot()
+	access, prefs, ok := m.accessPreferences()
 	if !ok {
 		return nil
 	}
-	refs := m.authorizedTools(prefs)
+	refs := m.authorizedTools(access, prefs)
 	definitions := make([]Definition, 0, len(refs))
 	for _, ref := range refs {
 		definitions = append(definitions, ref.def)
@@ -835,11 +835,11 @@ func (m *Manager) LookupBound(name, binding string) (Definition, bool) {
 	if binding == "" {
 		return Definition{}, false
 	}
-	prefs, ok := m.settings.MCPPreferencesSnapshot()
+	access, prefs, ok := m.accessPreferences()
 	if !ok {
 		return Definition{}, false
 	}
-	for _, ref := range m.authorizedTools(prefs) {
+	for _, ref := range m.authorizedTools(access, prefs) {
 		if ref.toolID == name && ref.binding == binding {
 			return ref.def, true
 		}
@@ -856,13 +856,13 @@ func (m *Manager) Call(ctx context.Context, call Call) (Result, error) {
 	if call.Binding == "" {
 		return Result{}, errMCPNotAvailable
 	}
-	prefs, ok := m.settings.MCPPreferencesSnapshot()
-	if !ok || !prefs.Enabled {
+	access, prefs, ok := m.accessPreferences()
+	if !ok || !access.Enabled {
 		return Result{}, errMCPNotAvailable
 	}
 	var ref mcpToolRef
 	found := false
-	for _, candidate := range m.authorizedTools(prefs) {
+	for _, candidate := range m.authorizedTools(access, prefs) {
 		if candidate.toolID == call.Name && candidate.binding == call.Binding {
 			ref = candidate
 			found = true
@@ -879,9 +879,9 @@ func (m *Manager) Call(ctx context.Context, call Call) (Result, error) {
 	if !strings.HasPrefix(trimmedArguments, "{") || !json.Valid([]byte(trimmedArguments)) {
 		return Result{}, errMCPInvalidArguments
 	}
-	currentPrefs, ok := m.settings.MCPPreferencesSnapshot()
+	currentAccess, currentPrefs, ok := m.accessPreferences()
 	if !ok ||
-		!currentPrefs.Enabled ||
+		!currentAccess.Enabled ||
 		!currentPrefs.ServerEnabled(ref.serverID) ||
 		!currentPrefs.ToolEnabled(ref.toolID) {
 		return Result{}, errMCPNotAvailable
@@ -933,9 +933,8 @@ func (m *Manager) Call(ctx context.Context, call Call) (Result, error) {
 }
 
 type Snapshot struct {
-	GlobalEnabled bool
-	ReloadError   string
-	Servers       []ServerView
+	ReloadError string
+	Servers     []ServerView
 }
 
 type ServerView struct {

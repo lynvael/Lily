@@ -21,12 +21,15 @@ import (
 
 	mcptools "github.com/lynvael/Lily/internal/bootstrap/internal/mcptools"
 	mcpui "github.com/lynvael/Lily/internal/bootstrap/internal/mcpui"
+	toolsexecutor "github.com/lynvael/Lily/internal/bootstrap/internal/toolsexecutor"
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	convports "github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/engines"
 	"github.com/lynvael/Lily/internal/mcp"
 	settingsdomain "github.com/lynvael/Lily/internal/settings/domain"
+	"github.com/lynvael/Lily/internal/toolpool"
+	"github.com/lynvael/Lily/internal/toolprefs"
 	"github.com/lynvael/Lily/internal/tools"
 )
 
@@ -39,22 +42,26 @@ func newBoundToolRegistry(
 	t *testing.T,
 	base tools.Registry[conversationapp.ReplyEvent],
 	manager *mcp.Manager,
+	settings *testMCPSettings,
 ) boundToolRegistry {
 	t.Helper()
-	registry, ok := mcptools.NewRegistry(base, manager).(boundToolRegistry)
-	require.True(t, ok)
-	return registry
+	return toolpool.New(
+		base,
+		settings.accessProvider(),
+		mcptools.NewSource[conversationapp.ReplyEvent](manager),
+	)
 }
 
 type testMCPSettings struct {
-	mu    sync.Mutex
-	prefs settingsdomain.MCPPreferences
+	mu     sync.Mutex
+	access settingsdomain.ToolsAccess
+	prefs  settingsdomain.MCPPreferences
 }
 
 func newTestMCPSettings() *testMCPSettings {
 	return &testMCPSettings{
+		access: settingsdomain.ToolsAccess{Enabled: true},
 		prefs: settingsdomain.MCPPreferences{
-			Enabled: true,
 			Servers: map[string]bool{},
 			Tools:   map[string]bool{},
 			Trust:   map[string]string{},
@@ -64,7 +71,6 @@ func newTestMCPSettings() *testMCPSettings {
 
 func cloneTestMCPPrefs(prefs settingsdomain.MCPPreferences) settingsdomain.MCPPreferences {
 	out := settingsdomain.MCPPreferences{
-		Enabled: prefs.Enabled,
 		Servers: map[string]bool{},
 		Tools:   map[string]bool{},
 		Trust:   map[string]string{},
@@ -81,17 +87,39 @@ func cloneTestMCPPrefs(prefs settingsdomain.MCPPreferences) settingsdomain.MCPPr
 	return out
 }
 
+func (s *testMCPSettings) ToolsAccessSnapshot() (settingsdomain.ToolsAccess, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.access, true
+}
+
+func (s *testMCPSettings) accessProvider() toolpool.AccessProvider {
+	return func() (toolpool.Access, bool) {
+		access, ok := s.ToolsAccessSnapshot()
+		if !ok {
+			return toolpool.Access{}, false
+		}
+		return toolpool.Access{
+			Enabled:    access.Enabled,
+			Generation: access.Generation,
+		}, true
+	}
+}
+
+func (s *testMCPSettings) UpdateToolsEnabled(_ context.Context, enabled bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.access.Enabled != enabled {
+		s.access.Generation++
+	}
+	s.access.Enabled = enabled
+	return nil
+}
+
 func (s *testMCPSettings) MCPPreferencesSnapshot() (settingsdomain.MCPPreferences, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return cloneTestMCPPrefs(s.prefs), true
-}
-
-func (s *testMCPSettings) UpdateMCPEnabled(_ context.Context, enabled bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.prefs.Enabled = enabled
-	return nil
 }
 
 func (s *testMCPSettings) SetMCPServerEnabled(_ context.Context, id string, enabled bool) error {
@@ -358,14 +386,16 @@ func TestMCPToolsFlowThroughConversationLoopAndRevokeOnSwitch(t *testing.T) {
 				}},
 				{{TextDelta: "done", FinishReason: convports.FinishStop}},
 			}}
+			coordinator := toolprefs.New(settings, manager, discardLogger())
 			if tc.disableInside {
 				model.onStream = func() {
-					_, disableErr := manager.SetEnabled(context.Background(), false)
+					_, disableErr := coordinator.SetToolsEnabled(context.Background(), false)
 					require.NoError(t, disableErr)
 				}
 			}
 			base := tools.NewRegistry[conversationapp.ReplyEvent]()
-			executor := mcptools.NewExecutor(mcptools.NewRegistry(base, manager))
+			registry := newBoundToolRegistry(t, base, manager, settings)
+			executor := toolsexecutor.NewExecutor(registry)
 			store := newDialogueMemStore()
 			svc := conversationapp.NewService(
 				store,
@@ -418,7 +448,7 @@ func TestCombinedRegistryKeepsBuiltInAndMCPToolNamesUnique(t *testing.T) {
 	require.NoError(t, err)
 	waitMCPServerStatus(t, manager, "remote", "connected", 3*time.Second)
 
-	registry := newBoundToolRegistry(t, base, manager)
+	registry := newBoundToolRegistry(t, base, manager, settings)
 	definitions := registry.Definitions()
 	require.Len(t, definitions, 2)
 	require.NotEqual(t, definitions[0].Name, definitions[1].Name)
@@ -457,6 +487,7 @@ func TestMCPReplyBindingDeniesSameNameReplacement(t *testing.T) {
 		t,
 		tools.NewRegistry[conversationapp.ReplyEvent](),
 		manager,
+		settings,
 	)
 	oldDefinitions := combined.Definitions()
 	require.Len(t, oldDefinitions, 1)
@@ -548,7 +579,7 @@ func TestMCPReplyBindingDeniesSameNameReplacement(t *testing.T) {
 		}
 	}
 
-	executor := mcptools.NewExecutor(combined)
+	executor := toolsexecutor.NewExecutor(combined)
 	store := newDialogueMemStore()
 	svc := conversationapp.NewService(
 		store,
@@ -606,7 +637,8 @@ func TestCombinedRegistryGlobalDisablesBuiltInsAndInvalidatesBinding(t *testing.
 		},
 	}
 	base := tools.NewRegistry[conversationapp.ReplyEvent](builtin)
-	registry := newBoundToolRegistry(t, base, manager)
+	registry := newBoundToolRegistry(t, base, manager, settings)
+	coordinator := toolprefs.New(settings, manager, discardLogger())
 
 	definitions := registry.Definitions()
 	require.Len(t, definitions, 1)
@@ -619,7 +651,7 @@ func TestCombinedRegistryGlobalDisablesBuiltInsAndInvalidatesBinding(t *testing.
 	_, ok = registry.Lookup("builtin")
 	require.False(t, ok, "unbound lookup must not resolve")
 
-	_, err := manager.SetEnabled(context.Background(), false)
+	_, err := coordinator.SetToolsEnabled(context.Background(), false)
 	require.NoError(t, err)
 	require.Empty(t, registry.Definitions())
 	_, ok = registry.LookupBound("builtin", firstBinding)
@@ -630,7 +662,7 @@ func TestCombinedRegistryGlobalDisablesBuiltInsAndInvalidatesBinding(t *testing.
 	require.True(t, result.IsError)
 	require.Zero(t, executed)
 
-	_, err = manager.SetEnabled(context.Background(), true)
+	_, err = coordinator.SetToolsEnabled(context.Background(), true)
 	require.NoError(t, err)
 	definitions = registry.Definitions()
 	require.Len(t, definitions, 1)
@@ -761,6 +793,7 @@ func TestMCPUIMappingSuppressesLeaksInUIAndToolErrors(t *testing.T) {
 		t,
 		tools.NewRegistry[conversationapp.ReplyEvent](),
 		leakManager,
+		leakSettings,
 	)
 	definitions := combined.Definitions()
 	bindings := make(map[string]string, len(definitions))
@@ -798,7 +831,7 @@ func TestMCPUIMappingSuppressesLeaksInUIAndToolErrors(t *testing.T) {
 		newDialogueMemStore(),
 		mcpFlowFactory{model: model},
 		dialogueProfiles{},
-		mcptools.NewExecutor(combined),
+		toolsexecutor.NewExecutor(combined),
 		conversationapp.WithLogger(discardLogger()),
 	)
 	t.Cleanup(func() { require.NoError(t, svc.Shutdown(context.Background())) })

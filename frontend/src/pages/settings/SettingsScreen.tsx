@@ -10,11 +10,14 @@ import {
   saveFailureOperation,
   useSettingsStore,
 } from "../../entities/settings";
+import { useMCPStore } from "../../entities/mcp";
 import { useProfilesStore } from "../../entities/profile";
 import { AdvancedSettingsSection } from "./sections/AdvancedSettingsSection";
 import { AudioSettingsSection } from "./sections/AudioSettingsSection";
 import { EngineProfilesCard } from "./profiles/EngineProfilesCard";
 import { InstructionsSettingsSection } from "./sections/InstructionsSettingsSection";
+import { IntegrationsSettingsSection } from "./sections/IntegrationsSettingsSection";
+import { MCPSettingsSection } from "./sections/MCPSettingsSection";
 import { ModelSettingsSection } from "./sections/ModelSettingsSection";
 import { ToolsSettingsSection } from "./sections/ToolsSettingsSection";
 import type { ParamsDraft } from "./sampling";
@@ -28,6 +31,8 @@ type SettingsTab =
   | "voice"
   | "advanced"
   | "tools"
+  | "mcp"
+  | "integrations"
   | "instructions"
   | "profiles";
 
@@ -107,6 +112,10 @@ export function SettingsScreen({ bottomPanel }: { bottomPanel?: ReactNode }) {
   }, [flushPending]);
 
   const clearAdvancedFocus = useCallback(() => setAdvancedFocus(null), []);
+
+  const refreshMCPAfterToolsChange = useCallback(() => {
+    void useMCPStore.getState().refreshAfterToolsChange().catch(() => undefined);
+  }, []);
 
   const openProfilesTab = (): void => setTab("profiles");
 
@@ -208,6 +217,12 @@ export function SettingsScreen({ bottomPanel }: { bottomPanel?: ReactNode }) {
               <TabsTrigger value="tools" className="flex-none">
                 Tools
               </TabsTrigger>
+              <TabsTrigger value="mcp" className="flex-none">
+                MCP
+              </TabsTrigger>
+              <TabsTrigger value="integrations" className="flex-none">
+                Integrations
+              </TabsTrigger>
               <TabsTrigger value="instructions" className="flex-none">
                 Instructions
               </TabsTrigger>
@@ -275,7 +290,15 @@ export function SettingsScreen({ bottomPanel }: { bottomPanel?: ReactNode }) {
             </TabsContent>
 
             <TabsContent value="tools" className="flex flex-col gap-6">
-              <ToolsSettingsSection />
+              <ToolsSettingsSection onToolsSaved={refreshMCPAfterToolsChange} />
+            </TabsContent>
+
+            <TabsContent value="mcp" className="flex flex-col gap-6">
+              <MCPSettingsSection />
+            </TabsContent>
+
+            <TabsContent value="integrations" className="flex flex-col gap-6">
+              <IntegrationsSettingsSection />
             </TabsContent>
 
             <TabsContent

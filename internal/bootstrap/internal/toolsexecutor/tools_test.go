@@ -1,4 +1,4 @@
-package mcptools
+package toolsexecutor
 
 import (
 	"context"

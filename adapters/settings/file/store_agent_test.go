@@ -19,10 +19,10 @@ func TestStoreAgentSettingsRoundTrip(t *testing.T) {
 	settings, err := settingsdomain.RestoreAgentConfig(
 		settingsdomain.NewSettings(now),
 		settingsdomain.AgentConfig{
-			MCPEnabled: false,
-			MCPServers: map[string]bool{"local": false, "remote": true},
-			MCPTools:   map[string]bool{"mcp__local__echo_12345678": false},
-			MCPTrust:   map[string]string{"local": "fingerprint-local"},
+			ToolsEnabled: false,
+			MCPServers:   map[string]bool{"local": false, "remote": true},
+			MCPTools:     map[string]bool{"mcp__local__echo_12345678": false},
+			MCPTrust:     map[string]string{"local": "fingerprint-local"},
 			Instructions: []settingsdomain.Instruction{
 				{ID: "ins_1", Name: "First", Content: "First body", Enabled: true},
 				{ID: "ins_2", Name: "Second", Content: "Second body", Enabled: false},
@@ -44,7 +44,7 @@ func TestStoreAgentSettingsRoundTrip(t *testing.T) {
 
 	loaded, err := store.Load(context.Background())
 	require.NoError(t, err)
-	require.False(t, loaded.MCPEnabled())
+	require.False(t, loaded.ToolsEnabled())
 	require.False(t, loaded.MCPServerEnabled("local"))
 	require.True(t, loaded.MCPServerEnabled("remote"))
 	require.False(t, loaded.MCPToolEnabled("mcp__local__echo_12345678"))
@@ -58,7 +58,7 @@ func TestStoreAgentSettingsRoundTrip(t *testing.T) {
 	}, loaded.Instructions())
 }
 
-func TestStoreLegacySettingsDefaultMCPEnabledAndInstructions(t *testing.T) {
+func TestStoreLegacySettingsDefaultToolsEnabledAndInstructions(t *testing.T) {
 	store, path := testStore(t)
 	require.NoError(t, os.WriteFile(path, []byte(`{
 		"defaultModel": {"llmProfile": "", "systemPrompt": "", "params": {
@@ -77,7 +77,7 @@ func TestStoreLegacySettingsDefaultMCPEnabledAndInstructions(t *testing.T) {
 
 	loaded, err := store.Load(context.Background())
 	require.NoError(t, err)
-	require.True(t, loaded.MCPEnabled())
+	require.True(t, loaded.ToolsEnabled())
 	require.True(t, loaded.MCPServerEnabled("any"))
 	require.True(t, loaded.MCPToolEnabled("any"))
 	require.Empty(t, loaded.Instructions())
@@ -98,7 +98,7 @@ func TestStoreExplicitMCPEnabledFalseIsPreserved(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(`{"mcpEnabled": false}`), 0o600))
 	loaded, err := store.Load(context.Background())
 	require.NoError(t, err)
-	require.False(t, loaded.MCPEnabled())
+	require.False(t, loaded.ToolsEnabled())
 
 	require.NoError(t, store.Save(context.Background(), loaded))
 	data, err := os.ReadFile(filepath.Clean(path))

@@ -1,46 +1,72 @@
+// Package mcptools adapts the MCP runtime as a toolpool source.
 package mcptools
 
 import (
 	"context"
 	"errors"
-	"fmt"
 
-	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
 	"github.com/lynvael/Lily/internal/mcp"
+	"github.com/lynvael/Lily/internal/toolpool"
 	"github.com/lynvael/Lily/internal/tools"
 )
 
-type mcpToolAdapter struct {
+const sourceID = "mcp"
+
+type source[Event any] struct {
+	manager *mcp.Manager
+}
+
+var _ toolpool.Source[any] = (*source[any])(nil)
+
+// NewSource adapts the MCP manager as a toolpool source.
+func NewSource[Event any](manager *mcp.Manager) toolpool.Source[Event] {
+	return &source[Event]{manager: manager}
+}
+
+func (s *source[Event]) SourceID() string {
+	return sourceID
+}
+
+func (s *source[Event]) Definitions() []tools.Definition {
+	if s.manager == nil {
+		return []tools.Definition{}
+	}
+	definitions := s.manager.Definitions()
+	out := make([]tools.Definition, 0, len(definitions))
+	for _, definition := range definitions {
+		out = append(out, mcpDefinitionToTools(definition))
+	}
+	return out
+}
+
+func (s *source[Event]) LookupBound(name, binding string) (tools.Tool[Event], bool) {
+	if s.manager == nil {
+		return nil, false
+	}
+	definition, ok := s.manager.LookupBound(name, binding)
+	if !ok {
+		return nil, false
+	}
+	return &mcpToolAdapter[Event]{manager: s.manager, definition: definition}, true
+}
+
+type mcpToolAdapter[Event any] struct {
 	manager    *mcp.Manager
 	definition mcp.Definition
 }
 
-var _ tools.Tool[conversationapp.ReplyEvent] = (*mcpToolAdapter)(nil)
+var _ tools.Tool[any] = (*mcpToolAdapter[any])(nil)
 
-func (t *mcpToolAdapter) Definition() tools.Definition {
-	label := t.definition.Label
-	if label == "" {
-		label = t.definition.Name
-	}
-	return tools.Definition{
-		Name:        t.definition.Name,
-		Description: t.definition.Description,
-		Parameters:  t.definition.Parameters,
-		Binding:     t.definition.Binding,
-		Metadata: &tools.SemanticMetadata{
-			Kind:  "mcp",
-			Label: label,
-			Group: t.definition.Group,
-		},
-	}
+func (t *mcpToolAdapter[Event]) Definition() tools.Definition {
+	return mcpDefinitionToTools(t.definition)
 }
 
-func (t *mcpToolAdapter) Execute(
+func (t *mcpToolAdapter[Event]) Execute(
 	ctx context.Context,
 	call tools.Call,
-) (tools.Result[conversationapp.ReplyEvent], error) {
+) (tools.Result[Event], error) {
 	if call.Name != t.definition.Name {
-		return tools.Result[conversationapp.ReplyEvent]{}, errors.New("mcp: tool is not available")
+		return tools.Result[Event]{}, errors.New("mcp: tool is not available")
 	}
 	result, err := t.manager.Call(ctx, mcp.Call{
 		ID:        call.ID,
@@ -49,94 +75,19 @@ func (t *mcpToolAdapter) Execute(
 		Binding:   call.Binding,
 	})
 	if err != nil {
-		return tools.Result[conversationapp.ReplyEvent]{}, err
+		return tools.Result[Event]{}, err
 	}
-	return tools.Result[conversationapp.ReplyEvent]{
+	return tools.Result[Event]{
 		Content: result.Content,
 		IsError: result.IsError,
 	}, nil
 }
 
-type combinedToolRegistry struct {
-	base tools.Registry[conversationapp.ReplyEvent]
-	mcp  *mcp.Manager
-}
-
-// NewRegistry combines the standalone base registry with MCP tools behind one
-// binding-aware registry.
-func NewRegistry(
-	base tools.Registry[conversationapp.ReplyEvent],
-	mcpManager *mcp.Manager,
-) tools.Registry[conversationapp.ReplyEvent] {
-	if base == nil && mcpManager == nil {
-		return tools.NewRegistry[conversationapp.ReplyEvent]()
-	}
-	return &combinedToolRegistry{base: base, mcp: mcpManager}
-}
-
-func (r *combinedToolRegistry) globalAccess() (bool, string) {
-	if r.mcp == nil {
-		return true, ""
-	}
-	enabled, generation := r.mcp.GlobalAccess()
-	if !enabled {
-		return false, ""
-	}
-	return true, fmt.Sprintf("builtin:%d", generation)
-}
-
-func (r *combinedToolRegistry) Definitions() []tools.Definition {
-	enabled, binding := r.globalAccess()
-	if !enabled {
-		return []tools.Definition{}
-	}
-	definitions := make([]tools.Definition, 0)
-	if r.base != nil {
-		for _, definition := range r.base.Definitions() {
-			definition.Binding = binding
-			definitions = append(definitions, definition)
-		}
-	}
-	if r.mcp != nil {
-		for _, definition := range r.mcp.Definitions() {
-			definitions = append(definitions, mcpDefinitionToTools(definition))
-		}
-	}
-	return definitions
-}
-
-// Lookup stays bound-only: MCP tools and built-ins are resolved through
-// LookupBound so a stale reply cannot bypass its captured instance binding.
-func (r *combinedToolRegistry) Lookup(string) (tools.Tool[conversationapp.ReplyEvent], bool) {
-	return nil, false
-}
-
-func (r *combinedToolRegistry) LookupBound(
-	name, binding string,
-) (tools.Tool[conversationapp.ReplyEvent], bool) {
-	enabled, baseBinding := r.globalAccess()
-	if !enabled {
-		return nil, false
-	}
-	if r.base != nil {
-		if tool, ok := r.base.Lookup(name); ok {
-			if binding != baseBinding {
-				return nil, false
-			}
-			return tool, true
-		}
-	}
-	if r.mcp != nil {
-		definition, ok := r.mcp.LookupBound(name, binding)
-		if !ok {
-			return nil, false
-		}
-		return &mcpToolAdapter{manager: r.mcp, definition: definition}, true
-	}
-	return nil, false
-}
-
 func mcpDefinitionToTools(definition mcp.Definition) tools.Definition {
+	label := definition.Label
+	if label == "" {
+		label = definition.Name
+	}
 	return tools.Definition{
 		Name:        definition.Name,
 		Description: definition.Description,
@@ -144,7 +95,7 @@ func mcpDefinitionToTools(definition mcp.Definition) tools.Definition {
 		Binding:     definition.Binding,
 		Metadata: &tools.SemanticMetadata{
 			Kind:  "mcp",
-			Label: definition.Label,
+			Label: label,
 			Group: definition.Group,
 		},
 	}

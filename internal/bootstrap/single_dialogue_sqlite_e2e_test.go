@@ -16,7 +16,7 @@ import (
 	sqliteadapter "github.com/lynvael/Lily/adapters/persistence/sqlite"
 	"github.com/lynvael/Lily/internal/audio"
 	dialogueadapter "github.com/lynvael/Lily/internal/bootstrap/internal/dialogue"
-	mcptools "github.com/lynvael/Lily/internal/bootstrap/internal/mcptools"
+	toolsexecutor "github.com/lynvael/Lily/internal/bootstrap/internal/toolsexecutor"
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	convports "github.com/lynvael/Lily/internal/conversation/ports"
@@ -401,7 +401,7 @@ func newSQLiteE2EEnv(t *testing.T, model convports.ChatModel, sttTexts ...string
 		repo,
 		sqliteTestFactory{model: model},
 		sqliteE2EProfiles{},
-		mcptools.NewExecutor(nil),
+		toolsexecutor.NewExecutor(nil),
 		conversationapp.WithLogger(discardLogger()),
 	)
 	t.Cleanup(func() {

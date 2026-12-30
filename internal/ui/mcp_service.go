@@ -60,12 +60,11 @@ type MCPServer struct {
 	ConfigError string               `json:"configError,omitempty"`
 }
 
-// MCPSnapshot is the MCP management view: global switch, last reload problem
-// and servers sorted by id.
+// MCPSnapshot is the MCP management view: last reload problem and servers
+// sorted by id.
 type MCPSnapshot struct {
-	GlobalEnabled bool        `json:"globalEnabled"`
-	ReloadError   string      `json:"reloadError,omitempty"`
-	Servers       []MCPServer `json:"servers"`
+	ReloadError string      `json:"reloadError,omitempty"`
+	Servers     []MCPServer `json:"servers"`
 }
 
 // MCPBackend is the MCP management API consumed by MCPService.
@@ -74,7 +73,6 @@ type MCPBackend interface {
 	Reload(ctx context.Context) (MCPSnapshot, error)
 	ConfirmTrust(ctx context.Context, id, fingerprint string) (MCPSnapshot, error)
 	Reconnect(ctx context.Context, id string) (MCPSnapshot, error)
-	SetEnabled(ctx context.Context, enabled bool) (MCPSnapshot, error)
 	SetServerEnabled(ctx context.Context, id string, enabled bool) (MCPSnapshot, error)
 	SetToolEnabled(ctx context.Context, toolID string, enabled bool) (MCPSnapshot, error)
 }
@@ -131,15 +129,6 @@ func (s *MCPService) ReconnectMCP(id string) (MCPSnapshot, error) {
 	snapshot, err := s.backend.Reconnect(context.Background(), id)
 	if err != nil {
 		return MCPSnapshot{}, fmt.Errorf("ui: reconnect MCP server: %w", err)
-	}
-	return normalizeMCPSnapshot(snapshot), nil
-}
-
-// SetMCPEnabled toggles all MCP servers globally.
-func (s *MCPService) SetMCPEnabled(enabled bool) (MCPSnapshot, error) {
-	snapshot, err := s.backend.SetEnabled(context.Background(), enabled)
-	if err != nil {
-		return MCPSnapshot{}, fmt.Errorf("ui: set MCP enabled: %w", err)
 	}
 	return normalizeMCPSnapshot(snapshot), nil
 }

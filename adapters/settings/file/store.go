@@ -58,7 +58,7 @@ type settingsDTO struct {
 	PreserveThinking    *bool             `json:"preserveThinking"`
 	AudioInputDevice    string            `json:"audioInputDevice"`
 	AudioOutputDevice   string            `json:"audioOutputDevice"`
-	MCPEnabled          *bool             `json:"mcpEnabled,omitempty"`
+	ToolsEnabled        *bool             `json:"mcpEnabled,omitempty"`
 	MCPServerEnabled    map[string]bool   `json:"mcpServerEnabled,omitempty"`
 	MCPToolEnabled      map[string]bool   `json:"mcpToolEnabled,omitempty"`
 	MCPTrust            map[string]string `json:"mcpTrust,omitempty"`
@@ -147,9 +147,9 @@ func (s *Store) Load(_ context.Context) (settingsdomain.Settings, error) {
 	if dto.PreserveThinking != nil {
 		preserveThinking = *dto.PreserveThinking
 	}
-	mcpEnabled := settingsdomain.DefaultMCPEnabled
-	if dto.MCPEnabled != nil {
-		mcpEnabled = *dto.MCPEnabled
+	toolsEnabled := settingsdomain.DefaultToolsEnabled
+	if dto.ToolsEnabled != nil {
+		toolsEnabled = *dto.ToolsEnabled
 	}
 	settings, err := settingsdomain.RestoreSettings(
 		profile,
@@ -184,7 +184,7 @@ func (s *Store) Load(_ context.Context) (settingsdomain.Settings, error) {
 		})
 	}
 	settings, err = settingsdomain.RestoreAgentConfig(settings, settingsdomain.AgentConfig{
-		MCPEnabled:   mcpEnabled,
+		ToolsEnabled: toolsEnabled,
 		MCPServers:   dto.MCPServerEnabled,
 		MCPTools:     dto.MCPToolEnabled,
 		MCPTrust:     dto.MCPTrust,
@@ -206,7 +206,7 @@ func (s *Store) Save(_ context.Context, settings settingsdomain.Settings) error 
 	preserveThinking := settings.PreserveThinking()
 	microphoneEnabled := settings.MicrophoneEnabled()
 	lilyVoiceEnabled := settings.LilyVoiceEnabled()
-	mcpEnabled := settings.MCPEnabled()
+	toolsEnabled := settings.ToolsEnabled()
 	prefs := settings.MCPPreferences()
 	instructions := settings.Instructions()
 	instructionDTOs := make([]instructionDTO, 0, len(instructions))
@@ -240,7 +240,7 @@ func (s *Store) Save(_ context.Context, settings settingsdomain.Settings) error 
 		PreserveThinking:    &preserveThinking,
 		AudioInputDevice:    settings.AudioInputDevice(),
 		AudioOutputDevice:   settings.AudioOutputDevice(),
-		MCPEnabled:          &mcpEnabled,
+		ToolsEnabled:        &toolsEnabled,
 		MCPServerEnabled:    prefs.Servers,
 		MCPToolEnabled:      prefs.Tools,
 		MCPTrust:            prefs.Trust,

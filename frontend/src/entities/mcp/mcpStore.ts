@@ -14,10 +14,11 @@ interface MCPState {
   pending: Readonly<Record<string, boolean>>;
   load: () => Promise<void>;
   refresh: () => Promise<void>;
+  /** Refreshes the snapshot through the serialized queue after a Tools switch save. */
+  refreshAfterToolsChange: () => Promise<void>;
   reload: () => Promise<MCPSnapshot>;
   confirmTrust: (id: string, fingerprint: string) => Promise<MCPSnapshot>;
   reconnect: (id: string) => Promise<MCPSnapshot>;
-  setGlobalEnabled: (enabled: boolean) => Promise<MCPSnapshot>;
   setServerEnabled: (id: string, enabled: boolean) => Promise<MCPSnapshot>;
   setToolEnabled: (toolID: string, enabled: boolean) => Promise<MCPSnapshot>;
 }
@@ -28,6 +29,7 @@ export const useMCPStore = create<MCPState>()((set, get) => {
   let queue: Promise<void> = Promise.resolve();
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let pollInFlight = false;
+  let loadingCount = 0;
   const pendingCounts = new Map<string, number>();
 
   function changePending(key: string | null, delta: number): void {
@@ -120,19 +122,37 @@ export const useMCPStore = create<MCPState>()((set, get) => {
     }
   }
 
-  async function refresh(): Promise<void> {
-    if (get().loading) {
-      return;
+  function beginLoading(): void {
+    loadingCount += 1;
+    set({ loading: true });
+  }
+
+  function endLoading(): void {
+    loadingCount -= 1;
+    if (loadingCount <= 0) {
+      loadingCount = 0;
+      set({ loading: false });
     }
+  }
+
+  async function refreshSnapshot(): Promise<void> {
     clearPollTimer();
-    set({ loading: true, error: null });
+    beginLoading();
+    set({ error: null });
     try {
       await enqueueSnapshotCall(null, () => getBackend().getMCPServers());
     } catch (error) {
       set({ error: errorMessage(error) });
     } finally {
-      set({ loading: false });
+      endLoading();
     }
+  }
+
+  async function refresh(): Promise<void> {
+    if (get().loading) {
+      return;
+    }
+    await refreshSnapshot();
   }
 
   return {
@@ -150,6 +170,8 @@ export const useMCPStore = create<MCPState>()((set, get) => {
 
     refresh,
 
+    refreshAfterToolsChange: refreshSnapshot,
+
     reload: () => enqueueSnapshotCall(MCP_PENDING.reload, () => getBackend().reloadMCP()),
 
     confirmTrust: (id, fingerprint) =>
@@ -159,9 +181,6 @@ export const useMCPStore = create<MCPState>()((set, get) => {
 
     reconnect: (id) =>
       enqueueSnapshotCall(MCP_PENDING.reconnect(id), () => getBackend().reconnectMCP(id)),
-
-    setGlobalEnabled: (enabled) =>
-      enqueueSnapshotCall(MCP_PENDING.global, () => getBackend().setMCPEnabled(enabled)),
 
     setServerEnabled: (id, enabled) =>
       enqueueSnapshotCall(MCP_PENDING.server(id), () =>

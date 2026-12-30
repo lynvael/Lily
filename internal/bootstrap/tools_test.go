@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	mcptools "github.com/lynvael/Lily/internal/bootstrap/internal/mcptools"
+	toolsexecutor "github.com/lynvael/Lily/internal/bootstrap/internal/toolsexecutor"
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	convports "github.com/lynvael/Lily/internal/conversation/ports"
@@ -46,7 +46,7 @@ func TestToolExecutorBridgeRunsInsideConversationTurn(t *testing.T) {
 		store,
 		&dialogueChatFactory{model: model},
 		dialogueProfiles{},
-		mcptools.NewExecutor(tools.NewRegistry[conversationapp.ReplyEvent](custom)),
+		toolsexecutor.NewExecutor(tools.NewRegistry[conversationapp.ReplyEvent](custom)),
 		conversationapp.WithLogger(discardLogger()),
 	)
 	t.Cleanup(func() { require.NoError(t, svc.Shutdown(context.Background())) })

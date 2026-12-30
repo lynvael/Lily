@@ -1,6 +1,6 @@
-// Package mcptools adapts the standalone tools registry and MCP runtime to
-// conversation's tool executor port and binds MCP tools for one reply.
-package mcptools
+// Package toolsexecutor adapts the composed tools registry to conversation's
+// tool executor port.
+package toolsexecutor
 
 import (
 	"context"
@@ -11,8 +11,6 @@ import (
 	"github.com/lynvael/Lily/internal/tools"
 )
 
-// toolExecutorAdapter adapts the standalone tools registry to conversation's
-// consumer executor port.
 type toolExecutorAdapter struct {
 	registry tools.Registry[conversationapp.ReplyEvent]
 }
@@ -21,12 +19,12 @@ var _ convports.ToolExecutor[conversationapp.ReplyEvent] = (*toolExecutorAdapter
 
 // NewExecutor adapts a tools registry to conversation's tool executor port.
 func NewExecutor(
-	custom tools.Registry[conversationapp.ReplyEvent],
+	registry tools.Registry[conversationapp.ReplyEvent],
 ) convports.ToolExecutor[conversationapp.ReplyEvent] {
-	if custom == nil {
-		custom = tools.NewRegistry[conversationapp.ReplyEvent]()
+	if registry == nil {
+		registry = tools.NewRegistry[conversationapp.ReplyEvent]()
 	}
-	return &toolExecutorAdapter{registry: custom}
+	return &toolExecutorAdapter{registry: registry}
 }
 
 func (a *toolExecutorAdapter) Definitions() []convports.ToolDefinition {

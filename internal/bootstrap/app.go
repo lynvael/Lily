@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -27,6 +28,7 @@ import (
 	mcptools "github.com/lynvael/Lily/internal/bootstrap/internal/mcptools"
 	mcpui "github.com/lynvael/Lily/internal/bootstrap/internal/mcpui"
 	settingssecrets "github.com/lynvael/Lily/internal/bootstrap/internal/settingssecrets"
+	toolsexecutor "github.com/lynvael/Lily/internal/bootstrap/internal/toolsexecutor"
 	usageadapter "github.com/lynvael/Lily/internal/bootstrap/internal/usage"
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
 	convports "github.com/lynvael/Lily/internal/conversation/ports"
@@ -40,7 +42,8 @@ import (
 	"github.com/lynvael/Lily/internal/platform/httpx"
 	"github.com/lynvael/Lily/internal/platform/logging"
 	settingsapp "github.com/lynvael/Lily/internal/settings/app"
-	"github.com/lynvael/Lily/internal/tools"
+	"github.com/lynvael/Lily/internal/toolpool"
+	"github.com/lynvael/Lily/internal/toolprefs"
 	"github.com/lynvael/Lily/internal/ui"
 	usageapp "github.com/lynvael/Lily/internal/usage/app"
 	voiceports "github.com/lynvael/Lily/internal/voice/ports"
@@ -200,7 +203,12 @@ func Run(ctx context.Context) error {
 		decisionRegistry, settingsSvc, engines.EngineDecision, buildDeps,
 	)
 
-	baseTools := tools.NewRegistry[conversationapp.ReplyEvent]()
+	nativeWorkspace := filepath.Join(configDir, "workspace")
+	if err := os.MkdirAll(nativeWorkspace, 0o700); err != nil {
+		logger.Warn("bootstrap: create native workspace; file tools disabled", "error", err)
+		nativeWorkspace = ""
+	}
+	baseTools := newBaseToolRegistry(nativeWorkspace)
 	reservedTools := make([]string, 0)
 	for _, definition := range baseTools.Definitions() {
 		reservedTools = append(reservedTools, definition.Name)
@@ -211,12 +219,19 @@ func Run(ctx context.Context) error {
 	}
 	mcpMgr = mcpManager
 
+	toolCoordinator := toolprefs.New(settingsSvc, mcpManager, logger)
+	toolRegistry := toolpool.New(
+		baseTools,
+		newToolAccessProvider(settingsSvc),
+		mcptools.NewSource[conversationapp.ReplyEvent](mcpManager),
+	)
+
 	profileProvider := conversationprefs.New(settingsSvc)
 	chatSvc = conversationapp.NewService(
 		convRepo,
 		chatFactory,
 		profileProvider,
-		mcptools.NewExecutor(mcptools.NewRegistry(baseTools, mcpManager)),
+		toolsexecutor.NewExecutor(toolRegistry),
 		conversationapp.WithLogger(logger),
 		conversationapp.WithUsageRecorder(usageRecorder),
 		conversationapp.WithReplyPreferences(profileProvider),
@@ -255,6 +270,7 @@ func Run(ctx context.Context) error {
 	)
 	profilesService := ui.NewProfilesService(settingsSvc)
 	instructionsService := ui.NewInstructionsService(settingsSvc)
+	toolsService := ui.NewToolsService(toolCoordinator)
 	mcpService := ui.NewMCPService(mcpui.New(mcpManager))
 	voiceService := ui.NewVoiceService(voiceBackend)
 	usageService := ui.NewUsageService(usageSvc, ui.WithHistoryReader(chatSvc))
@@ -283,6 +299,7 @@ func Run(ctx context.Context) error {
 			application.NewService(settingsService),
 			application.NewService(profilesService),
 			application.NewService(instructionsService),
+			application.NewService(toolsService),
 			application.NewService(mcpService),
 			application.NewService(voiceService),
 			application.NewService(usageService),

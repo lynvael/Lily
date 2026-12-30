@@ -48,11 +48,6 @@ func (f *fakeMCPBackend) Reconnect(_ context.Context, id string) (ui.MCPSnapshot
 	f.lastID = id
 	return f.snapshot, f.err
 }
-func (f *fakeMCPBackend) SetEnabled(_ context.Context, enabled bool) (ui.MCPSnapshot, error) {
-	f.record("setEnabled")
-	f.lastEnabled = enabled
-	return f.snapshot, f.err
-}
 func (f *fakeMCPBackend) SetServerEnabled(_ context.Context, id string, enabled bool) (ui.MCPSnapshot, error) {
 	f.record("setServerEnabled")
 	f.lastID = id
@@ -68,7 +63,6 @@ func (f *fakeMCPBackend) SetToolEnabled(_ context.Context, toolID string, enable
 
 func TestMCPServiceDelegatesAndNormalizesSnapshot(t *testing.T) {
 	backend := &fakeMCPBackend{snapshot: ui.MCPSnapshot{
-		GlobalEnabled: true,
 		Servers: []ui.MCPServer{{
 			ID:     "local",
 			Status: ui.MCPServerStatusUntrusted,
@@ -98,10 +92,6 @@ func TestMCPServiceDelegatesAndNormalizesSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "reconnect", backend.calls[len(backend.calls)-1])
 
-	_, err = svc.SetMCPEnabled(false)
-	require.NoError(t, err)
-	require.False(t, backend.lastEnabled)
-
 	_, err = svc.SetMCPServerEnabled("local", false)
 	require.NoError(t, err)
 	require.Equal(t, "local", backend.lastID)
@@ -114,7 +104,7 @@ func TestMCPServiceDelegatesAndNormalizesSnapshot(t *testing.T) {
 
 	require.Equal(t, []string{
 		"snapshot", "reload", "confirm", "reconnect",
-		"setEnabled", "setServerEnabled", "setToolEnabled",
+		"setServerEnabled", "setToolEnabled",
 	}, backend.calls)
 }
 

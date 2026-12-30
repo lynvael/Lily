@@ -4,7 +4,6 @@ export const MCP_POLL_INTERVAL_MS = 750;
 
 export const MCP_PENDING = {
   reload: "reload",
-  global: "global",
   server: (id: string): string => `server:${id}`,
   trust: (id: string): string => `trust:${id}`,
   reconnect: (id: string): string => `reconnect:${id}`,

@@ -86,6 +86,7 @@ type preferenceSnapshot struct {
 	preserveThinking  bool
 	microphoneEnabled bool
 	lilyVoiceEnabled  bool
+	toolsAccess       domain.ToolsAccess
 	mcp               domain.MCPPreferences
 	instructions      []domain.Instruction
 }
@@ -93,17 +94,18 @@ type preferenceSnapshot struct {
 // Service loads settings and the profile catalog lazily, validates changes
 // against the engine catalog and persists them.
 type Service struct {
-	mu          sync.Mutex
-	store       ports.SettingsStore
-	profiles    ports.ProfileStore
-	engines     ports.EngineCatalog
-	secrets     ports.SecretStore
-	logger      *slog.Logger
-	clock       func() time.Time
-	loaded      bool
-	current     *domain.Settings
-	catalog     domain.ProfileCatalog
-	preferences atomic.Pointer[preferenceSnapshot]
+	mu              sync.Mutex
+	store           ports.SettingsStore
+	profiles        ports.ProfileStore
+	engines         ports.EngineCatalog
+	secrets         ports.SecretStore
+	logger          *slog.Logger
+	clock           func() time.Time
+	loaded          bool
+	current         *domain.Settings
+	catalog         domain.ProfileCatalog
+	toolsGeneration uint64
+	preferences     atomic.Pointer[preferenceSnapshot]
 }
 
 func New(
@@ -156,6 +158,10 @@ func (s *Service) loadLocked(ctx context.Context) error {
 			s.logger.Warn("settings: save cleaned profile references", "error", err)
 		}
 	}
+	previous := s.preferences.Load()
+	if previous != nil && previous.toolsAccess.Enabled != cleaned.ToolsEnabled() {
+		s.toolsGeneration++
+	}
 	s.current = &cleaned
 	s.catalog = loadedCatalog
 	s.loaded = true
@@ -171,9 +177,24 @@ func (s *Service) publishPreferencesLocked() {
 		preserveThinking:  s.current.PreserveThinking(),
 		microphoneEnabled: s.current.MicrophoneEnabled(),
 		lilyVoiceEnabled:  s.current.LilyVoiceEnabled(),
-		mcp:               s.current.MCPPreferences(),
-		instructions:      s.current.Instructions(),
+		toolsAccess: domain.ToolsAccess{
+			Enabled:    s.current.ToolsEnabled(),
+			Generation: s.toolsGeneration,
+		},
+		mcp:          s.current.MCPPreferences(),
+		instructions: s.current.Instructions(),
 	})
+}
+
+// ToolsAccessSnapshot returns the committed neutral tool switch and its
+// process-local generation without taking the writer lock; ok is false before
+// settings are loaded.
+func (s *Service) ToolsAccessSnapshot() (domain.ToolsAccess, bool) {
+	snapshot := s.preferences.Load()
+	if snapshot == nil {
+		return domain.ToolsAccess{}, false
+	}
+	return snapshot.toolsAccess, true
 }
 
 // MCPPreferencesSnapshot returns the committed MCP switches and trust without
@@ -200,7 +221,6 @@ func (s *Service) InstructionsSnapshot() ([]domain.Instruction, bool) {
 
 func cloneMCPPreferences(prefs domain.MCPPreferences) domain.MCPPreferences {
 	return domain.MCPPreferences{
-		Enabled: prefs.Enabled,
 		Servers: cloneBoolMap(prefs.Servers),
 		Tools:   cloneBoolMap(prefs.Tools),
 		Trust:   cloneStringMap(prefs.Trust),
@@ -505,10 +525,10 @@ func (s *Service) UpdateAudioOutputDevice(ctx context.Context, id string) error 
 	})
 }
 
-// UpdateMCPEnabled toggles all MCP servers globally.
-func (s *Service) UpdateMCPEnabled(ctx context.Context, enabled bool) error {
-	return s.updateSetting(ctx, "mcp enabled", func(settings *domain.Settings, now time.Time) error {
-		return settings.UpdateMCPEnabled(enabled, now)
+// UpdateToolsEnabled toggles all offered tools globally.
+func (s *Service) UpdateToolsEnabled(ctx context.Context, enabled bool) error {
+	return s.updateSetting(ctx, "tools enabled", func(settings *domain.Settings, now time.Time) error {
+		return settings.UpdateToolsEnabled(enabled, now)
 	})
 }
 
@@ -631,6 +651,9 @@ func (s *Service) updateSetting(
 func (s *Service) commitSettingsLocked(ctx context.Context, name string, updated domain.Settings) error {
 	if err := s.store.Save(ctx, updated); err != nil {
 		return fmt.Errorf("settings: save %s: %w", name, err)
+	}
+	if s.current == nil || s.current.ToolsEnabled() != updated.ToolsEnabled() {
+		s.toolsGeneration++
 	}
 	s.current = &updated
 	s.drainEvents(s.current)

@@ -11,6 +11,8 @@ export const FAILURE_OPERATIONS = [
   "profiles.delete",
   "secret.set",
   "secret.clear",
+  "tools.load",
+  "tools.toggle",
   "mcp.load",
   "mcp.reload",
   "mcp.trust",
@@ -100,6 +102,14 @@ const FAILURE_COPY: Record<FailureOperation, FailureCopy> = {
   },
   "secret.clear": {
     explanation: "Could not clear the saved API key.",
+    action: "Try again.",
+  },
+  "tools.load": {
+    explanation: "Could not load the tool settings.",
+    action: "Try again. If it still fails, check the Journal for details.",
+  },
+  "tools.toggle": {
+    explanation: "Could not change the global tool switch.",
     action: "Try again.",
   },
   "mcp.load": {

@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -22,17 +23,19 @@ func TestServiceAgentPreferencesAndSnapshots(t *testing.T) {
 	require.False(t, ok)
 
 	require.NoError(t, ts.svc.Load(ctx))
-	prefs, ok := ts.svc.MCPPreferencesSnapshot()
+	access, ok := ts.svc.ToolsAccessSnapshot()
 	require.True(t, ok)
-	require.True(t, prefs.Enabled)
+	require.True(t, access.Enabled)
 
-	require.NoError(t, ts.svc.UpdateMCPEnabled(ctx, false))
+	require.NoError(t, ts.svc.UpdateToolsEnabled(ctx, false))
 	require.NoError(t, ts.svc.SetMCPServerEnabled(ctx, "local", false))
 	require.NoError(t, ts.svc.SetMCPToolEnabled(ctx, "mcp__local__echo_12345678", false))
 	require.NoError(t, ts.svc.SetMCPTrust(ctx, "local", "fingerprint"))
-	prefs, ok = ts.svc.MCPPreferencesSnapshot()
+	access, ok = ts.svc.ToolsAccessSnapshot()
 	require.True(t, ok)
-	require.False(t, prefs.Enabled)
+	require.False(t, access.Enabled)
+	prefs, ok := ts.svc.MCPPreferencesSnapshot()
+	require.True(t, ok)
 	require.False(t, prefs.Servers["local"])
 	require.False(t, prefs.Tools["mcp__local__echo_12345678"])
 	require.Equal(t, "fingerprint", prefs.Trust["local"])
@@ -47,7 +50,7 @@ func TestServiceAgentPreferencesAndSnapshots(t *testing.T) {
 	require.False(t, exists)
 
 	_, _, saved := ts.store.snapshot()
-	require.False(t, saved.MCPEnabled())
+	require.False(t, saved.ToolsEnabled())
 	require.False(t, saved.MCPServerEnabled("local"))
 }
 
@@ -57,9 +60,9 @@ func TestServiceInstructionCRUDAndPreservesAgentSettingsOnCleanup(t *testing.T) 
 	base, err := settingsdomain.RestoreAgentConfig(
 		settingsdomain.NewSettings(time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)),
 		settingsdomain.AgentConfig{
-			MCPEnabled: false,
-			MCPServers: map[string]bool{"local": false},
-			MCPTrust:   map[string]string{"local": "fp"},
+			ToolsEnabled: false,
+			MCPServers:   map[string]bool{"local": false},
+			MCPTrust:     map[string]string{"local": "fp"},
 		},
 	)
 	require.NoError(t, err)
@@ -78,9 +81,11 @@ func TestServiceInstructionCRUDAndPreservesAgentSettingsOnCleanup(t *testing.T) 
 	ts.store.setSettings(seeded)
 
 	require.NoError(t, ts.svc.Load(ctx))
+	access, ok := ts.svc.ToolsAccessSnapshot()
+	require.True(t, ok)
+	require.False(t, access.Enabled)
 	prefs, ok := ts.svc.MCPPreferencesSnapshot()
 	require.True(t, ok)
-	require.False(t, prefs.Enabled)
 	require.False(t, prefs.Servers["local"])
 	require.Equal(t, "fp", prefs.Trust["local"])
 
@@ -117,7 +122,52 @@ func TestServiceInstructionCRUDAndPreservesAgentSettingsOnCleanup(t *testing.T) 
 	require.Len(t, listed, 1)
 
 	_, _, saved := ts.store.snapshot()
-	require.False(t, saved.MCPEnabled())
+	require.False(t, saved.ToolsEnabled())
 	require.Len(t, saved.Instructions(), 1)
 	require.Equal(t, second.ID, saved.Instructions()[0].ID)
+}
+
+func TestServiceToolsAccessGenerationCommitSemantics(t *testing.T) {
+	ts := newTestService(t)
+	ctx := context.Background()
+	_, ok := ts.svc.ToolsAccessSnapshot()
+	require.False(t, ok)
+
+	require.NoError(t, ts.svc.Load(ctx))
+	access, ok := ts.svc.ToolsAccessSnapshot()
+	require.True(t, ok)
+	require.True(t, access.Enabled)
+	require.Equal(t, uint64(0), access.Generation)
+
+	// No-op successful save keeps the committed generation.
+	require.NoError(t, ts.svc.UpdateToolsEnabled(ctx, true))
+	access, ok = ts.svc.ToolsAccessSnapshot()
+	require.True(t, ok)
+	require.Equal(t, uint64(0), access.Generation)
+
+	// A failed save leaves the committed switch and generation unchanged.
+	ts.store.saveErr = errors.New("disk full")
+	err := ts.svc.UpdateToolsEnabled(ctx, false)
+	require.ErrorContains(t, err, "disk full")
+	access, ok = ts.svc.ToolsAccessSnapshot()
+	require.True(t, ok)
+	require.True(t, access.Enabled)
+	require.Equal(t, uint64(0), access.Generation)
+	_, _, persisted := ts.store.snapshot()
+	require.True(t, persisted.ToolsEnabled())
+	ts.store.saveErr = nil
+
+	// A committed change advances the process-local generation.
+	require.NoError(t, ts.svc.UpdateToolsEnabled(ctx, false))
+	access, ok = ts.svc.ToolsAccessSnapshot()
+	require.True(t, ok)
+	require.False(t, access.Enabled)
+	require.Equal(t, uint64(1), access.Generation)
+
+	// Switching back on advances it again so earlier bindings stay stale.
+	require.NoError(t, ts.svc.UpdateToolsEnabled(ctx, true))
+	access, ok = ts.svc.ToolsAccessSnapshot()
+	require.True(t, ok)
+	require.True(t, access.Enabled)
+	require.Equal(t, uint64(2), access.Generation)
 }

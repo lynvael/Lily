@@ -380,7 +380,6 @@ export interface MCPServer {
 }
 
 export interface MCPSnapshot {
-  globalEnabled: boolean;
   reloadError?: string;
   servers: MCPServer[];
 }
@@ -718,12 +717,15 @@ export interface Backend {
   deleteProfile(kind: string, id: string): Promise<void>;
   setSecret(ref: string, value: string): Promise<SecretStatus>;
   clearSecret(ref: string): Promise<SecretStatus>;
+  /** Returns the committed global tool switch value; fails closed before load. */
+  getToolsEnabled(): Promise<boolean>;
+  /** Sets the global tool switch; resolves to the committed value. */
+  setToolsEnabled(enabled: boolean): Promise<boolean>;
   getMCPServers(): Promise<MCPSnapshot>;
   /** Reloads only the MCP section; config load problems arrive as snapshot.reloadError. */
   reloadMCP(): Promise<MCPSnapshot>;
   confirmMCPTrust(id: string, fingerprint: string): Promise<MCPSnapshot>;
   reconnectMCP(id: string): Promise<MCPSnapshot>;
-  setMCPEnabled(enabled: boolean): Promise<MCPSnapshot>;
   setMCPServerEnabled(id: string, enabled: boolean): Promise<MCPSnapshot>;
   setMCPToolEnabled(toolID: string, enabled: boolean): Promise<MCPSnapshot>;
   getInstructions(): Promise<SystemInstruction[]>;

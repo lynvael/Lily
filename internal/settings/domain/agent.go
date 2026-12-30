@@ -8,8 +8,8 @@ import (
 )
 
 const (
-	// DefaultMCPEnabled enables configured MCP servers by default.
-	DefaultMCPEnabled = true
+	// DefaultToolsEnabled enables offered tools by default.
+	DefaultToolsEnabled = true
 	// MaxInstructionNameRunes bounds an instruction name.
 	MaxInstructionNameRunes = 100
 	// MaxInstructionContentBytes bounds one instruction body.
@@ -21,7 +21,7 @@ const (
 	// MaxMCPIdentifierLength bounds MCP server ids, tool ids and fingerprints.
 	MaxMCPIdentifierLength = 128
 
-	FieldMCPEnabled       = "mcpEnabled"
+	FieldToolsEnabled     = "toolsEnabled"
 	FieldMCPServerEnabled = "mcpServerEnabled"
 	FieldMCPToolEnabled   = "mcpToolEnabled"
 	FieldMCPTrust         = "mcpTrust"
@@ -36,24 +36,30 @@ type Instruction struct {
 	Enabled bool
 }
 
-// MCPPreferences is the snapshot of MCP switches and trust consumed by tools.
+// ToolsAccess is the neutral committed global tool access snapshot.
+// Generation is process-local and changes only with a committed switch change.
+type ToolsAccess struct {
+	Enabled    bool
+	Generation uint64
+}
+
+// MCPPreferences is the snapshot of MCP server/tool switches and trust.
 type MCPPreferences struct {
-	Enabled bool
 	Servers map[string]bool
 	Tools   map[string]bool
 	Trust   map[string]string
 }
 
-// AgentConfig groups the settings persisted for agent instructions and MCP.
+// AgentConfig groups the settings persisted for agent instructions and tools.
 type AgentConfig struct {
-	MCPEnabled   bool
+	ToolsEnabled bool
 	MCPServers   map[string]bool
 	MCPTools     map[string]bool
 	MCPTrust     map[string]string
 	Instructions []Instruction
 }
 
-func (s Settings) MCPEnabled() bool { return s.mcpEnabled }
+func (s Settings) ToolsEnabled() bool { return s.toolsEnabled }
 
 func (s Settings) MCPServerEnabled(id string) bool {
 	return serverEnabled(s.mcpServers, id)
@@ -95,7 +101,6 @@ func (s Settings) MCPTrustFingerprint(id string) (string, bool) {
 // MCPPreferences returns a copy of the MCP switches and trust map.
 func (s Settings) MCPPreferences() MCPPreferences {
 	return MCPPreferences{
-		Enabled: s.mcpEnabled,
 		Servers: cloneBoolMap(s.mcpServers),
 		Tools:   cloneBoolMap(s.mcpTools),
 		Trust:   cloneStringMap(s.mcpTrust),
@@ -112,7 +117,7 @@ func (s Settings) Instructions() []Instruction {
 // AgentConfig returns a copy of the agent settings.
 func (s Settings) AgentConfig() AgentConfig {
 	return AgentConfig{
-		MCPEnabled:   s.mcpEnabled,
+		ToolsEnabled: s.toolsEnabled,
 		MCPServers:   cloneBoolMap(s.mcpServers),
 		MCPTools:     cloneBoolMap(s.mcpTools),
 		MCPTrust:     cloneStringMap(s.mcpTrust),
@@ -139,7 +144,7 @@ func RestoreAgentConfig(s Settings, cfg AgentConfig) (Settings, error) {
 	if err != nil {
 		return Settings{}, fmt.Errorf("settings: restore: %w", err)
 	}
-	s.mcpEnabled = cfg.MCPEnabled
+	s.toolsEnabled = cfg.ToolsEnabled
 	s.mcpServers = servers
 	s.mcpTools = tools
 	s.mcpTrust = trust
@@ -147,9 +152,9 @@ func RestoreAgentConfig(s Settings, cfg AgentConfig) (Settings, error) {
 	return s, nil
 }
 
-func (s *Settings) UpdateMCPEnabled(enabled bool, now time.Time) error {
-	s.mcpEnabled = enabled
-	s.touch(FieldMCPEnabled, now)
+func (s *Settings) UpdateToolsEnabled(enabled bool, now time.Time) error {
+	s.toolsEnabled = enabled
+	s.touch(FieldToolsEnabled, now)
 	return nil
 }
 

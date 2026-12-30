@@ -23,7 +23,7 @@ import (
 	conversationprefs "github.com/lynvael/Lily/internal/bootstrap/internal/conversationprefs"
 	enginecatalog "github.com/lynvael/Lily/internal/bootstrap/internal/enginecatalog"
 	enginefactory "github.com/lynvael/Lily/internal/bootstrap/internal/enginefactory"
-	mcptools "github.com/lynvael/Lily/internal/bootstrap/internal/mcptools"
+	toolsexecutor "github.com/lynvael/Lily/internal/bootstrap/internal/toolsexecutor"
 	usageadapter "github.com/lynvael/Lily/internal/bootstrap/internal/usage"
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
@@ -588,7 +588,7 @@ func newIntegrationConversation(
 		repo,
 		chatFactory,
 		provider,
-		mcptools.NewExecutor(nil),
+		toolsexecutor.NewExecutor(nil),
 		conversationapp.WithLogger(logger),
 		conversationapp.WithUsageRecorder(usageRecorder),
 		conversationapp.WithReplyPreferences(provider),

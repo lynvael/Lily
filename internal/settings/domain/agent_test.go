@@ -10,7 +10,7 @@ import (
 
 func TestNewSettingsAgentDefaults(t *testing.T) {
 	settings := NewSettings(time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC))
-	require.True(t, settings.MCPEnabled())
+	require.True(t, settings.ToolsEnabled())
 	require.True(t, settings.MCPServerEnabled("any"))
 	require.True(t, settings.MCPToolEnabled("any"))
 	_, ok := settings.MCPTrustFingerprint("any")
@@ -28,14 +28,14 @@ func TestRestoreAgentConfigValidatesAndCopies(t *testing.T) {
 		{ID: "ins_2", Name: "Second", Content: "Think.", Enabled: false},
 	}
 	restored, err := RestoreAgentConfig(settings, AgentConfig{
-		MCPEnabled:   false,
+		ToolsEnabled: false,
 		MCPServers:   servers,
 		MCPTools:     tools,
 		MCPTrust:     trust,
 		Instructions: instructions,
 	})
 	require.NoError(t, err)
-	require.False(t, restored.MCPEnabled())
+	require.False(t, restored.ToolsEnabled())
 	require.False(t, restored.MCPServerEnabled("s"))
 	require.True(t, restored.MCPServerEnabled("missing"))
 	require.False(t, restored.MCPToolEnabled("mcp__s__t"))
@@ -154,8 +154,8 @@ func TestMCPPreferencesEnabledDefaults(t *testing.T) {
 func TestAgentPreferenceUpdates(t *testing.T) {
 	settings := NewSettings(time.Now())
 	now := time.Now()
-	require.NoError(t, settings.UpdateMCPEnabled(false, now))
-	require.False(t, settings.MCPEnabled())
+	require.NoError(t, settings.UpdateToolsEnabled(false, now))
+	require.False(t, settings.ToolsEnabled())
 	require.NoError(t, settings.SetMCPServerEnabled("s", false, now))
 	require.False(t, settings.MCPServerEnabled("s"))
 	require.NoError(t, settings.SetMCPToolEnabled("t", false, now))
@@ -212,7 +212,7 @@ func TestInstructionCRUDAndOrder(t *testing.T) {
 
 func TestAgentConfigReturnsCopy(t *testing.T) {
 	settings, err := RestoreAgentConfig(NewSettings(time.Now()), AgentConfig{
-		MCPEnabled:   true,
+		ToolsEnabled: true,
 		MCPServers:   map[string]bool{"s": false},
 		MCPTools:     map[string]bool{"t": false},
 		MCPTrust:     map[string]string{"s": "fp"},
