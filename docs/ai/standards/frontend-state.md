@@ -20,8 +20,8 @@ the testable state math.
 
 | Area | Owns |
 |---|---|
-| Chat | Thread window and opaque older/newer cursors, active streaming message, sending/cancelling flags, context, single session-only draft, error banner, session-only per-message diagnostics, history loading/fetching/paging/error states, settled reply IDs |
-| Voice | Actual vs desired mic state, pending intent direction, playback message id/error, status error separate from runtime error (only status retryable), devices, mic level, measured input dBFS and processed/raw source, monitor error |
+| Chat | Thread window and opaque older/newer cursors, active streaming message, sending/cancelling flags, context, single session-only draft, recovered voice text merge and dictation notice, error banner, session-only per-message diagnostics, history loading/fetching/paging/error states, settled reply IDs |
+| Voice | Actual vs desired mic state, pending intent direction, continuous draft snapshot/version and frozen countdown total, playback message id/error, status error separate from runtime error (only status retryable), devices, mic level, measured input dBFS and processed/raw source, monitor error |
 | Settings | Settings DTO, draft, save queue, diagnostic error, optimistic composer profile switch, in-flight batch and unrefreshed successful default-model overlay |
 | Profiles | Profiles snapshot, cached secret statuses, reload after mutations, list error |
 | Tools | Committed neutral global switch, fail-closed loading/error, pending/save error, serialized load/save queue |
@@ -42,8 +42,13 @@ Storage is limited to the keys in
 ## Wails event synchronization
 
 - Reply and voice subscriptions are app-level (voice events `voice.state`/`voice.transcript`/
-  `voice.interruption`) through the Wails runtime event API; they run once at app level so a
-  reply survives screen switches and are removed on unmount. `voice.micLevel` is subscribed only
+  `voice.interruption`/`voice.draft`) through the Wails runtime event API; they run once at app
+  level so a reply survives screen switches and are removed on unmount. `voice.draft` snapshots
+  and events feed the read-only preview, countdown and recoverable-text recovery; events ignore
+  `version <= lastAppliedVersion`, snapshots apply equal or newer versions but never clobber a
+  newer event, and the frozen send-pause total is tracked from observed countdowns so settings
+  edits do not rescale progress (a mid-draft snapshot falls back until a full countdown is
+  observed). `voice.micLevel` is subscribed only
   in the meters through a shared ref-counted hook (Chat dashed, Settings panel, Audio tab
   level and sensitivity controls), never at app level; the first mount resets level, input
   dBFS, source and monitor error and subscribes, the last unmount unsubscribes.
@@ -60,7 +65,11 @@ Storage is limited to the keys in
   overlaps an active send/stream is coalesced and re-run when the turn settles; stale reconcile
   responses are ignored by sequence.
 - `voice.transcript` updates only voice status/transcripts; chat messages come from history
-  reconciliation. A late transcript never adds a message.
+  reconciliation. A late transcript never adds a message. When a recoverable draft has zero
+  pending fragments, app-level recovery merges its text into the typed draft once per draft
+  version (existing typed text preserved; duplicate snapshots/remounts retry only dismissal) and
+  calls `DismissVoiceDraft` so the preview clears; the recovered text is never auto-sent and
+  the generic dictation notice stays until dismissed.
 - `voice.interruption` updates the interruption line; a `silence` decision also requests a
   newest-history reconcile because the committed user-message batch produces no reply event. The
   request obeys the shared pending/coalescing rules (deferred while sending or streaming or while
@@ -72,7 +81,8 @@ Storage is limited to the keys in
   newer state event or capture failure wins over an older mic ack. `voice.micLevel` is ephemeral
   and never spooled; its patch clamps the normalized `[0,1]` level and the optional measured
   `inputDbfs` to `-80..0`, stores the `processed` source when reported, and clears measured input
-  and source on a level error or absent fields.
+  and source on a level error or absent fields. Draft readiness and countdown come from
+  `VoiceDraft` only, never from `voice.state`; `voice.draft` is ephemeral and never spooled.
 - No voice payload carries a conversation id; the voice store has no conversation targets or
   guard acks.
 
@@ -168,7 +178,10 @@ Visible save states, footer priority and copy:
   secret set/clear are immediate. After a batch with a successful capability write, committed
   capability values are patched even if the following settings refresh fails. `micSensitivityDb`
   (integer `-80..0` dBFS, default `-50`) saves through the debounced batch; Go validates the
-  range. Immediate off
+  range. `fragmentSilenceMs`/`sendSilenceMs` (integer `1..10000`/`1..60000`, defaults
+  `200`/`2500`, send ≥ fragment) are validated as a pair before queuing (invalid pairs queue
+  nothing; both-change saves order the enabling update and flush so Go's cross-field checks
+  pass). Immediate off
   gestures disable capture (when voice is available and capture is active/desired/pending) or
   stop playback (when Lily's voice is off during playback) in the Voice settings without waiting
   for the save; a failed save stays visible and retryable in the footer.
@@ -357,8 +370,9 @@ rules:
 
 - Pure state rules are covered by the frontend Node test suite: chat, activity, paging, reply
   failures, banner ownership, statistics resources, settings save/draft/validation/profile
-  dialog/profile switch/selector, tools switch state, MCP status/display/trust-review,
-  instruction validation/order, voice lifecycle, error copy and journal parsing.
+  dialog/profile switch/selector (including dictation pauses), tools switch state, MCP
+  status/display/trust-review, instruction validation/order, voice lifecycle, draft version and
+  countdown guards, recovered-text merge/dismissal, error copy and journal parsing.
 - Pending: no DOM/React runner or Vitest yet; component-level state behaviour is verified by
   review and manual checks — policy in [testing.md](testing.md). Native desktop and a user
   database remain unverified.
@@ -383,4 +397,5 @@ rules:
   [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
   [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
   [ADR-0032 pages-first strict FSD](../decisions/0032-frontend-fsd-pages-first.md),
-  [ADR-0038 manual microphone sensitivity](../decisions/0038-manual-microphone-sensitivity.md)
+  [ADR-0038 manual microphone sensitivity](../decisions/0038-manual-microphone-sensitivity.md),
+  [ADR-0039 continuous voice draft](../decisions/0039-continuous-voice-draft.md)

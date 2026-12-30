@@ -2,11 +2,12 @@
 
 Status: Current
 Scope: legal states, transitions, invariants and transaction boundaries of `Turn`/`Reply`/`Message`
-(the single dialogue), `Settings`, `ProfileCatalog`, `VoiceSession`, the append-only global usage
-ledger, the `Lily` entity, the permission contract and the root channel contract, with their value
-objects and errors. Lifecycle contracts, tools, replay, budgets and value formulas owned elsewhere
-are linked instead of repeated. Decision:
-[ADR-0028](../decisions/0028-one-lily-one-history.md).
+(the single dialogue), `Settings`, `ProfileCatalog`, `VoiceSession`, the continuous voice draft,
+the append-only global usage ledger, the `Lily` entity, the permission contract and the root
+channel contract, with their value objects and errors. Lifecycle contracts, tools, replay,
+budgets and value formulas owned elsewhere are linked instead of repeated. Decisions:
+[ADR-0028](../decisions/0028-one-lily-one-history.md),
+[ADR-0039](../decisions/0039-continuous-voice-draft.md).
 
 State is closed and changes go only through invariant-checking methods. Conversation has no domain
 events: streaming deltas are transport events and persistence is explicit turn
@@ -43,9 +44,10 @@ directive).
 **Interruption policy**: `InterruptionDecision` (`yield`/`continue`/`retort`/`silence`).
 Resolution order: non-empty caller fallback wins (yield with that fallback, no directive);
 invalid choice yields `invalid_response`; valid yield/continue/silence keeps empty fallback and
-directive; retort returns the trimmed retort prompt, else the default. The policy applies only
-to barge-in speech during `speaking`; `silence` is for an explicit request to stop talking and
-is not an ordinary-turn no-reply policy. Defaults are shared with settings UI. Settings snapshot,
+directive; retort returns the trimmed retort prompt, else the default. The policy applies to a
+voice draft resolved while a reply is active (`thinking` or `speaking`) with barge-in enabled;
+an ordinary draft with no active reply sends directly. `silence` is for an explicit request to
+stop talking and is not an ordinary-turn no-reply policy. Defaults are shared with settings UI. Settings snapshot,
 history, budget and provider lifecycle belong to [barge-in.md](barge-in.md#interruption-policy);
 resolution uses only the snapshot taken at speech onset, best-effort history (last 12 raw
 messages; failure logs and omits context) and its bounded timeouts; the domain owns defaults and
@@ -188,14 +190,18 @@ service has no profile list, exposes read-only built-in prompts and applies upda
 
 - Defaults: empty selection and prompts, playback volume 1.0, TTS voice `""`, barge-in on,
   microphone and Lily voice capabilities on, noise suppression on at 15 dB, microphone
-  speech-start sensitivity `-50` dBFS, TTS phrase limit 120 runes, preserve thinking on, device
+  speech-start sensitivity `-50` dBFS, dictation pauses `200` ms fragment and `2500` ms send, TTS
+  phrase limit 120 runes, preserve thinking on, device
   IDs `""`, default generation parameters, neutral tool access enabled on with empty MCP
   server/tool/trust maps, and empty ordered instructions; a missing server or tool switch means
   enabled.
 - Restore materializes default generation parameters for an empty profile with zero params;
-  non-zero params or a non-empty profile validate. Out-of-range values fail load without clamping:
+  non-zero params or a non-empty profile validate. Out-of-range or cross-field-invalid values
+  fail load without clamping:
   noise dB 0..40 (`ErrInvalidNoiseSuppressionDb`), microphone sensitivity `-80..0` dBFS
-  (`ErrInvalidMicSensitivityDb`), phrase limit 20..1000 (`ErrInvalidTTSPhraseLimitRunes`), arbiter
+  (`ErrInvalidMicSensitivityDb`), fragment pause 1..10000 ms (`ErrInvalidFragmentSilenceMs`),
+  send pause 1..60000 ms with send ≥ fragment (`ErrInvalidSendSilenceMs`), phrase limit 20..1000
+  (`ErrInvalidTTSPhraseLimitRunes`), arbiter
   prompt ≤ 8000 runes (`ErrInvalidArbiterPrompt`), playback volume finite in `[0,1]`
   (`ErrInvalidPlaybackVolume`), TTS voice trimmed ≤ 100 runes (`ErrInvalidTTSVoice`), audio
   device trimmed opaque ID ≤ 256 runes (`ErrInvalidAudioDevice`).
@@ -211,7 +217,8 @@ service has no profile list, exposes read-only built-in prompts and applies upda
   prompts replace defaults and never enter history.
 - The user controls are noise suppression and its dB (owner decision 24), microphone
   speech-start sensitivity ([ADR-0038](../decisions/0038-manual-microphone-sensitivity.md)),
-  playback volume, TTS voice, barge-in, TTS phrase limit, preserve thinking, audio devices,
+  dictation pauses, playback volume, TTS voice, barge-in, TTS phrase limit, preserve thinking,
+  audio devices,
   agent MCP switches/trust and ordered instructions, and the independent microphone and Lily
   voice capabilities. Barge-in defaults on (saved off is honored as half-duplex); AEC has no off
   switch. Neutral tool access, instructions and MCP switches are snapshot per send/reply and
@@ -282,6 +289,7 @@ else the mic target. Methods take `now` and clear segment or interrupting as app
 | `StartPendingTurn` | `listening` → `thinking` | `PendingTurnStarted` |
 | `Stop` | any → `idle` | `micEnabled=false`, clears interrupting/segment/transcript; `idle` is a no-op without event; else `VoiceSessionStopped` |
 | `AbortPendingSpeech` | `capturing`/`transcribing`/`arbitrating` → abort target | clears attempt state; no reply or playback cancel |
+| `AbortInterruption` | `arbitrating` → abort target | cancels the in-flight arbitration without a decision; `SpeechDiscarded` |
 
 **Invariants**
 
@@ -293,22 +301,42 @@ else the mic target. Methods take `now` and clear segment or interrupting as app
   `thinking` and `speaking` (state kept); there is no conversation target or target-switch event.
 - `SpeechEnded` requires a valid segment, kept until `TranscriptReady`, `TranscriptionFailed` or
   `NoSpeechDetected` (which clear it). `NoSpeechDetected` is not a failure; `arbiterAvailable`
-  comes from the interruption preparation snapshot at speech onset.
+  comes from the interruption preparation snapshot at draft speech onset.
 - `Interrupted` is domain-valid only from `speaking` with the mic enabled; the barge-in policy
-  check, active-turn and playback requirement belong to [barge-in.md](barge-in.md). Playback and
+  check, active-turn requirement and thinking-phase arbitration belong to
+  [barge-in.md](barge-in.md). Playback and
   TTS wait for the decision; `InterruptionDecided` is valid only from `arbitrating` and clears
   `interrupting`; Lily resolves policy errors, timeouts, low confidence, refusal or invalid
   results to `yield`, and voice applies the effective decision and directive. `silence` moves
   to `thinking` like `yield`; the user-only append and return to `listening`/`idle` are voice
   application behavior ([barge-in.md](barge-in.md#outcomes)).
-- Microphone effects on capture, STT, pending barge-in phrases and playback are owned by
+- Microphone effects on capture, STT, pending barge-in drafts and playback are owned by
   [voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery),
   [audio-pipeline.md](audio-pipeline.md) and [barge-in.md](barge-in.md); the session state reflects
-  the table above. Audio is never stored; only voice presentation events may spill to the event
+  the table above. The continuous voice draft is independent of the session states in the table.
+  Audio is never stored; only voice presentation events may spill to the event
   spool ([audio-pipeline.md](audio-pipeline.md#memory-and-temporary-audio-spool),
   [voice-contracts.md](voice-contracts.md#event-spool)).
 - Errors: `ErrInvalidStateTransition`, `ErrInvalidVoiceState`, `ErrInvalidDecision`,
-  `ErrInvalidSegment`, `ErrEmptyTranscript`.
+  `ErrInvalidSegment`, `ErrEmptyTranscript`, `ErrInvalidDraftConfig`, `ErrDraftActive`,
+  `ErrDraftDraining`.
+
+### Voice draft state
+
+The voice app owns one continuous `Draft` independently of the reply and `VoiceSession` state
+([ADR-0039](../decisions/0039-continuous-voice-draft.md)); its service and event contract is
+[voice-contracts.md](voice-contracts.md#continuous-voice-draft) and capture workflow
+[audio-pipeline.md](audio-pipeline.md#continuous-voice-draft).
+
+- `DraftConfig` carries positive millisecond fragment and send pauses with send ≥ fragment
+  (`ErrInvalidDraftConfig`); the app freezes one config per draft.
+- `DraftStatus` is `idle`, `capturing`, `transcribing` or `recoverable`. `autoSend` is armed in
+  `capturing`/`transcribing`; the send deadline switches to `transcribing` with countdown zero
+  and is frame-counted at 16 kHz (32 ms VAD frames). `recoverable` disables automatic submission,
+  retains recognized text and never auto-sends; accepted fragments drain before dismissal.
+- Recognized fragments are trimmed and joined by single spaces in speech order; the unit version
+  strictly increases on emitted changes. `DismissRecoverable` clears only a recoverable draft
+  (`ErrDraftActive` for active; the app adds `ErrDraftDraining` while accepted fragments drain).
 
 ## Context `usage` (supporting)
 

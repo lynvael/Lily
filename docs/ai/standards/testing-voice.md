@@ -13,7 +13,8 @@ General test rules and commands: [testing.md](testing.md); real-provider voice r
 Fake ports only: fake VAD (probability sequence), fake input/output (WAV/buffers), deterministic
 clock; real microphones and speakers are never used. Fake detector factories are per-session
 (reset isolated); fake audio preferences expose capture preferences (barge-in, sensitivity
-default `-50`), noise suppression (fallback `{true, 15}`), phrase limit and device IDs; fake echo
+default `-50`, dictation pauses default `200`/`2500`), noise suppression (fallback
+`{true, 15}`), phrase limit and device IDs; fake echo
 cancellers record calls, resets, closes, suppression, failures and reference discontinuities.
 
 Audio units verify: resampler chunked streaming matches single-pass bit-exactly (plus flush);
@@ -116,7 +117,20 @@ thresholds:
   spill/overflow 256/768/1024 and eviction order; nil-spool memory-only rule; shutdown drain
   includes spill; panicking sink isolated; negotiated clip matches one-shot conversion while the
   request stays 48 kHz stereo; shared reply events bypass the spool; the codec rejects
-  reply/move/activity payloads.
+  reply/move/activity and draft payloads; `voice.draft` is emitted out of band and never
+  buffered or spooled.
+- **Continuous voice draft**: two independent deadlines from the same speech end (fragment queues
+  STT, send permits whole-draft submission), defaults 200/2500 ms, frozen per draft with settings
+  changes applying next draft, countdown on VAD frame boundaries (32 ms), renewed speech reset
+  keeping earlier fragments, slow STT waiting without timer restart, FIFO bound 16 overflow to
+  recoverable with `too many fragments`, empty draft clearing, single combined transcript on
+  accepted send, recoverable drain and no auto-send after Stop/error/barge-in off, early
+  dismissal rejection while draining, idle dismissal no-op, keep-until-dismissal and ignored new
+  speech while recoverable, arbiter during thinking and speaking, renewed speech invalidating a
+  stale arbitration
+  decision, 25% playback ducking and restore, barge-in off blocking frames during thinking and
+  speaking, typed turns aborting active drafts while preserving recoverable ones, and draft
+  status/event contract against UI DTOs.
 - **Speech policy and live activity**
   ([ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)): coverage of
   first-round streaming, tool-boundary flush and playback continuity, later-round final-only
@@ -129,9 +143,11 @@ thresholds:
   cancellation is recorded before cancel and wins over buffered chunks/end-of-stream; the voice
   app drains on `yield`/`retort`/`silence`.
 - **Microphone, barge-in and devices**: ordering/supersession and capability errors for mic
-  intents; `bargeIn` half-duplex drop and barge-in transitions, deferred failures, pending queue
+  intents; `bargeIn` half-duplex drop during thinking and speaking, mid-interruption toggle-off
+  recovery without auto-send, barge-in transitions, deferred failures, pending continuation queue
   bound 4, `silence` batch saving/failure/supersession without a reply, typed-turn cancellation
-  of stale capture/STT/arbiter and shared admission/retirement.
+  of stale capture/STT/arbiter and shared admission/retirement; combined draft preview,
+  countdown, recovery merge/dismissal and dictation pause validation in frontend pure tests.
   Device-ID validation (trim, 256-rune cap), playback fallback retry once, capture read-error
   mic disable, monitor transitions and level delivery bypassing the event buffer/spool, level
   mapping, per-tick highest input dBFS with `-80..0` clamp and processed/raw source (raw preview
@@ -184,3 +200,4 @@ Pending P3/P6 acceptance criteria on the combined hybrid:
 - [ADR-0019 echo-dominance gate (historical, withdrawn)](../decisions/0019-echo-dominance-gate.md)
 - [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md)
 - [ADR-0038 manual microphone sensitivity](../decisions/0038-manual-microphone-sensitivity.md)
+- [ADR-0039 continuous voice draft](../decisions/0039-continuous-voice-draft.md)

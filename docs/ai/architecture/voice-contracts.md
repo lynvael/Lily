@@ -2,13 +2,14 @@
 
 Status: Current
 Scope: `voice/ports` interfaces and the voice service boundary: speech ports, active profiles and
-audio preferences, voice capabilities and playback stop, VAD, echo cancellation, the
-interruption-policy port, audio devices and monitor, audio I/O and buffer ownership, voice service
-API, event spool and voice usage entries. Workflow behavior (segmentation, playback, suppressed
-and stopped turns, barge-in fallback, AEC tuning) is in
-[audio-pipeline.md](audio-pipeline.md), [echo-cancellation.md](echo-cancellation.md) and
-[barge-in.md](barge-in.md). Single-dialogue decisions:
-[ADR-0028](../decisions/0028-one-lily-one-history.md).
+audio preferences, voice capabilities and playback stop, the continuous voice draft and status
+API, VAD, echo cancellation, the interruption-policy port, audio devices and monitor, audio I/O
+and buffer ownership, voice service API, event spool and voice usage entries. Workflow behavior
+(segmentation, draft deadlines and recovery, playback, suppressed and stopped turns, barge-in
+fallback, AEC tuning) is in [audio-pipeline.md](audio-pipeline.md),
+[echo-cancellation.md](echo-cancellation.md) and [barge-in.md](barge-in.md). Single-dialogue
+decisions: [ADR-0028](../decisions/0028-one-lily-one-history.md). Continuous voice draft:
+[ADR-0039](../decisions/0039-continuous-voice-draft.md).
 
 ## Speech ports
 
@@ -68,17 +69,18 @@ exists.
 Active audio profiles (declared by voice, implemented over settings by the directed
 `audioprefs` adapter in the composition root tree — voice does not import settings) expose the
 active STT and TTS profile IDs. An empty profile ID
-means no engine selected → `ErrNoActiveProfile` (not an empty string with `nil`). Before a voice
-turn the app gets the active IDs and builds the transcriber/synthesizer strictly by the passed
-profile ID. A profile change applies to the next turn; on `ErrNoActiveProfile` the turn fails and
-the session returns to `listening` (or `idle` if the mic is off).
+means no engine selected → `ErrNoActiveProfile` (not an empty string with `nil`). The app builds
+the transcriber and synthesizer strictly by the passed profile ID: the STT profile is resolved
+per transcription fragment and the TTS profile per reply. A profile change applies to the next
+fragment or reply; on `ErrNoActiveProfile` the fragment or turn fails and the session returns to
+`listening` (or `idle` if the mic is off).
 
 Audio preferences (declared by voice, implemented over settings by the directed `audioprefs`
 adapter in the composition root tree):
 
 | Method | Contract and read timing |
 |---|---|
-| `CapturePreferences` | barge-in (default `true` fresh/legacy-missing, saved `false` honored; off drops `speaking` frames; change applies next decision and resets VAD/segmenter, not AEC) and sensitivity dBFS (default `-50`, next start only); per frame; read error keeps last known |
+| `CapturePreferences` | barge-in (default `true` fresh/legacy-missing, saved `false` honored; off drops frames while any reply is active including `thinking` and `speaking`; change applies next frame, resets VAD/segmenter and recovers an in-flight interruption draft without auto-send), sensitivity dBFS (default `-50`, next start only) and dictation pauses (`fragmentSilenceMs` default `200` `1..10000`, `sendSilenceMs` default `2500` `1..60000`, send ≥ fragment; frozen per draft, change applies next draft); per frame; read error keeps last known |
 | `MicrophoneEnabled` | microphone capability, default `true`; read when claiming/starting a mic intent, completing an async capture open and starting the monitor; off/unreadable fails closed (`ErrMicrophoneDisabled`); read again during reconcile |
 | `LilyVoiceEnabled` | spoken-reply capability, default `true`; read once at reply start (off/unreadable makes the turn silent) and again during reconcile; enabling never resurrects a silent turn; independent of mic state and reply origin |
 | `PlaybackVolume` | startup volume `[0,1]` read at construction; status volume initializes from it; live volume wins |
@@ -91,13 +93,14 @@ Preference contract: capability and capture preference reads use the committed l
 snapshot (never blocking behind a save) and return an error wrapping the settings not-loaded
 error before the first load. Capability read errors are logged and fail closed; capture
 preference read errors are logged and keep the last known values (first read: barge-in off,
-sensitivity `-50`). Reads are bounded by a 2 s context where a settings read can block.
-`ApplyVoicePreferences` reconciles committed capabilities at runtime: microphone
+sensitivity `-50`, dictation pauses `200`/`2500`). Reads are bounded by a 2 s context where a
+settings read can block. `ApplyVoicePreferences` reconciles committed capabilities at runtime:
+microphone
 off/unreadable fences pending validation/open, stops a tap monitor before disabling capture (so
 it does not reopen) and closes active capture; Lily-voice off/unreadable suppresses the current
 turn's playback. It reads both preferences and joins their errors while still applying both.
-Settings publishes microphone, Lily-voice, barge-in, speech-start sensitivity and
-preserve-thinking together in the snapshot on load and commit. The UI settings backend is
+Settings publishes microphone, Lily-voice, barge-in, speech-start sensitivity, both dictation
+pauses and preserve-thinking together in the snapshot on load and commit. The UI settings backend is
 decorated so only the two voice capability writes
 delegate to the standard-library `internal/voiceprefs` coordinator; other settings writes go
 directly to settings. After a successful capability write with the settings lock released, the
@@ -109,10 +112,12 @@ lives in `internal/voice/app` without UI or settings imports
 
 After startup the live volume is authoritative (UI persists playback volume via the debounced
 settings update; a mid-debounce settings read must not overwrite it); enabling the mic or opening
-a playback stream applies the current in-memory volume. The pending barge-in utterance queue
+a playback stream applies the current in-memory volume. The pending barge-in continuation queue
 lives in the voice app and is cleared on `DisableMic`
 ([ADR-0007](../decisions/0007-barge-in-arbiter.md),
-[ADR-0010](../decisions/0010-decision-model-arbiter.md)). One voice service owns one voice
+[ADR-0010](../decisions/0010-decision-model-arbiter.md)). The continuous draft contract lives in
+[Voice draft](#continuous-voice-draft) and draft deadlines in
+[audio-pipeline.md](audio-pipeline.md#continuous-voice-draft). One voice service owns one voice
 session by design; future integrations (e.g. Discord per voice channel) create one service per
 channel/session. Toggling noise suppression does not reset AEC.
 
@@ -194,19 +199,19 @@ Voice keeps only the policy boundary it consumes; arbitration policy itself (set
 history, budget, model invocation, threshold, fallback, defaults) is owned by Lily
 ([barge-in.md](barge-in.md), [domain-model.md](domain-model.md#context-lily-core)). Decisions are
 `yield`, `continue`, `retort`, `silence`. Preparation is opaque with a configured predicate
-(Lily's prepared snapshot wrapper); input is current reply plus user phrase (no conversation ID);
+(Lily's prepared snapshot wrapper); input is current reply plus the combined user draft (no conversation ID);
 the result carries decision, directive, fallback, attempted, failed, duration, profile ID,
 decision token usage, decision detail and error. The interruption dependency is required (`nil` →
 `ErrInvalidOption`); bootstrap adapts Lily's prepare/resolve over the same entity. A preparation
-error logs the arbiter-config read failure and leaves the attempt unconfigured (immediate yield
-after STT). Timeout values and stage boundaries are owned by
+error logs the arbiter-config read failure and leaves the draft unconfigured (immediate yield
+when ready). Timeout values and stage boundaries are owned by
 [barge-in.md](barge-in.md#interruption-policy). Voice applies the returned decision, uses the
 directive only for retort, and records decision usage from attempted, failed, duration, profile,
 tokens and detail; it does not classify fallbacks or read arbiter settings. For `silence` it
-cancels/drains like `yield`, appends the pending + current batch as user messages without a
-reply, and emits `voice.interruption` only after that commit (including a superseded commit, for
-history reconciliation, without touching a newer turn); a write failure reports
-`failed to save message` without the event or automatic retry.
+cancels/drains like `yield`, appends the pending queued drafts plus the current combined draft
+as user messages without a reply, and emits `voice.interruption` only after that commit
+(including a superseded commit, for history reconciliation, without touching a newer turn); a
+write failure reports `failed to save message` without the event or automatic retry.
 
 Decision-model types and sentinels (`ErrInvalidDecisionResponse`, `ErrDecisionRefused`,
 `ErrDecisionLowConfidence`) live in the Lily ports; the provider-protocol adapter only speaks the
@@ -214,6 +219,60 @@ decision protocol. Request/response and profile params are in
 [providers.md](providers.md#decisions-typesafe-jev-protocol) and [engines.md](engines.md). The
 state shape, context budget, prompts, outcome semantics, fallback classification and
 `voice.interruption` payload are owned by [barge-in.md](barge-in.md).
+
+## Continuous voice draft
+
+The voice service owns one continuous voice draft independently of the reply and session state.
+The frontend never edits draft text in place or sends it automatically; the draft is a read-only
+preview with a Go-authoritative countdown. Workflow, deadlines, bounded FIFO and ducking live in
+[audio-pipeline.md](audio-pipeline.md#continuous-voice-draft); interruption decisions in
+[barge-in.md](barge-in.md); decisions in
+[ADR-0039](../decisions/0039-continuous-voice-draft.md).
+
+- **Snapshot and event**: `GetVoiceStatus().draft` and `GetVoiceDraft()` return the
+  authoritative `VoiceDraft` snapshot. Wails event `voice.draft` carries the same payload. Its
+  `version` is monotonic and strictly increases on each emitted change; consumers ignore any
+  payload with `version <= lastAppliedVersion` and use the snapshot on connect/mount (an older
+  snapshot never overwrites a newer event). Draft payloads are ephemeral and out of band: never
+  buffered in the voice event queue, spooled, logged or persisted.
+- **Fields**: `version`, `status` (`idle`/`capturing`/`transcribing`/`recoverable`), `text`
+  (combined finalized fragments joined by single spaces in speech order), `countdownMs` (Go
+  ms until auto-send; `0` when not counting), `autoSend` (automatic submission armed),
+  `recoverable` (text retained for manual recovery), `pendingFragments` (accepted fragments not
+  yet recognized: queued plus in flight) and optional `error` (generic label, never user
+  content, for example `transcription failed` or `too many fragments`).
+- **Statuses**: `idle` has empty text, zero countdown, `autoSend=false`, `recoverable=false` and
+  zero pending fragments. `capturing` means speech is ongoing or the silence countdown is
+  running with auto-send armed; `countdownMs` decreases from the frozen send pause on VAD frame
+  boundaries (32 ms precision) while quiet and resets on renewed speech; text updates as
+  fragments finish STT; slow STT never delays the countdown, and `capturing` never reports
+  `countdownMs: 0` because reaching the deadline switches to `transcribing` first.
+  `transcribing` means the quiet deadline elapsed (`countdownMs: 0`, `autoSend: true`); the
+  draft waits for outstanding STT (`pendingFragments > 0`) and/or an interruption decision
+  (`pendingFragments` may be `0` while a decision is pending). Once ready, Go sends one combined
+  user message (fragments in speech order) and emits `voice.transcript` once with the combined
+  text when accepted; the draft returns to `idle`. `recoverable` means automatic submission was
+  disabled by Stop/microphone off, a dictation error, fragment queue overflow or turning
+  barge-in off mid-interruption: `autoSend=false`, `recoverable=true`, `countdownMs: 0`,
+  `text` holds all available recognized text, and accepted fragments already queued drain with
+  `pendingFragments` and `version`/`text` updating as each finishes. Go never auto-sends
+  recoverable text and keeps the recoverable draft until the UI dismisses it; new speech while a
+  recoverable draft exists is ignored (not deferred or queued) until that dismissal.
+- **Recovery action**: `DismissVoiceDraft()` clears a recoverable draft and emits `idle` with a
+  new version. On `capturing`/`transcribing` it returns `voice: draft is active` and changes
+  nothing; on a recoverable draft whose accepted fragments are still draining it returns
+  `voice: draft is draining` and changes nothing; calling it when idle is a no-op. After
+  `pendingFragments` reaches `0`, the UI may merge `draft.text` into its own typed composer
+  without losing existing typed text (empty typed text becomes the recovered text; existing text
+  is preserved and separated) and then dismiss; the UI never includes draft text in a voice send
+  or auto-sends it.
+- **Independence**: `voice.state` remains the response/session state. Draft capture can be active
+  while `voice.state` is `transcribing`, `arbitrating`, `thinking` or `speaking`; countdown and
+  draft readiness are never inferred from `voice.state`.
+- **Privacy**: draft text is never logged, spooled or persisted outside the normal chat message
+  created by an accepted send; `voice.draft` bypasses the event buffer and spool. Playback
+  ducking is internal to the active stream volume and does not change `VoiceStatus.volume` or the
+  saved `playbackVolume`.
 
 ## Audio devices and microphone monitor
 
@@ -313,12 +372,13 @@ microphone capability (wrapping the preference read error when read fails).
 
 Status: state (`idle`/`listening`/`capturing`/`transcribing`/`arbitrating`/`thinking`/
 `speaking`), available (false when the capture pipeline is incomplete or a stub), mic enabled,
-volume `[0,1]`, and playback message ID (assistant message whose speech is currently playing;
-empty when none); no conversation ID. Service methods: `SetMicIntent(ctx, sequence, enabled)` (UI
+volume `[0,1]`, playback message ID (assistant message whose speech is currently playing;
+empty when none) and the continuous draft snapshot; no conversation ID. Service methods:
+`SetMicIntent(ctx, sequence, enabled)` (UI
 path; target-free boolean), `EnableMic`/`DisableMic` (app API, not bound to Wails),
-`GetVoiceStatus`, `SetVolume`, `StopPlayback(ctx, messageID)`, `ApplyVoicePreferences` (internal
-voiceprefs reconcile target, not bound to Wails), `ListAudioDevices`, `StartMicMonitor`,
-`StopMicMonitor`,
+`GetVoiceStatus`, `GetVoiceDraft`, `DismissVoiceDraft`, `SetVolume`, `StopPlayback(ctx, messageID)`,
+`ApplyVoicePreferences` (internal voiceprefs reconcile target, not bound to Wails),
+`ListAudioDevices`, `StartMicMonitor`, `StopMicMonitor`,
 plus internal shared-reader callbacks for reply events, reply settlement and residual-speech
 retirement. `StopPlayback` empty, mismatched, stale or already-stopped IDs are no-ops; a matching
 ID silences the current assistant reply's speech without cancelling generation, emitting
@@ -363,15 +423,16 @@ ID silences the current assistant reply's speech without cancelling generation, 
   [ADR-0031](../decisions/0031-hybrid-composition-boundaries.md).
 - **Microphone off**: applied synchronously on the command loop, returns `(true, nil)` when
   accepted (even if already off; stopping → `ErrStopped`): closes capture, clears mic enabled,
-  cancels an in-flight not-yet-sent capture/transcription (and in-flight barge-in
-  capture/arbitration) and clears the pending utterance queue. It never cancels the current LLM
-  reply, TTS or playback and does not end the session: active `thinking`/`speaking` continues
-  (an in-flight silence append still completes and returns to `idle`);
-  barge-in `capturing`/`transcribing`/`arbitrating` is cancelled and returns to `speaking`
-  (phrase discarded); normal `capturing`/`transcribing` → `idle`; `listening` → `idle`; the
-  session moves to `idle` when no turn/playback remains. Barge-in is impossible while mic is off.
-  `DisableMic` is the app-level wrapper; `Stop` is app-shutdown/hard teardown only, not bound to
-  the mic button.
+  disables automatic submission for the active draft (accepted fragments drain into a
+  `recoverable` draft with retained text; an empty draft clears to `idle`), cancels an in-flight
+  arbitration without applying a decision and clears the pending continuation queue. It never
+  cancels an already submitted voice send or the current LLM reply, TTS or playback and does not
+  end the session: active `thinking`/`speaking` continues (an in-flight silence append still
+  completes and returns to `idle`); barge-in `capturing`/`transcribing`/`arbitrating` returns to
+  `speaking`; normal `capturing`/`transcribing` → `idle` if the draft was empty, otherwise the
+  recoverable draft remains; `listening` → `idle`; the session moves to `idle` when no
+  turn/playback remains. Barge-in is impossible while mic is off. `DisableMic` is the app-level
+  wrapper; `Stop` is app-shutdown/hard teardown only, not bound to the mic button.
 - **Shared reply events and turn ownership**: the voice app does not start a second reply stream.
   The reply-event callback receives every reply event from the shared `internal/turns` reader
   through the bootstrap-connected voice subscriber, with an admission sequence (1-based per
@@ -379,9 +440,11 @@ ID silences the current assistant reply's speech without cancelling generation, 
   voice service's own accepted send). It ignores events of an older admission sequence than the
   current turn and rejects a start with a lower sequence or same-sequence different message; a
   higher sequence retires an unseen/terminal previous turn. On a text-originated start it cancels
-  pending unaccepted voice sends (stale STT callbacks are inert, usage unattributed), cancels a
-  pending/in-flight silence append, and retires/suppresses the previous turn's residual
-  playback; a silence append that already committed still emits its transcript and
+  pending unaccepted voice sends and an active non-recoverable draft (stale STT callbacks are
+  inert, usage unattributed), cancels a pending/in-flight silence append, and
+  retires/suppresses the previous turn's residual playback; a recoverable draft, including its
+  draining accepted fragments, survives typed turns until dismissed and never becomes a message.
+  A silence append that already committed still emits its transcript and
   `voice.interruption` for history reconciliation without changing the new turn. On a
   voice-originated start it marks the matching in-flight voice attempt accepted and binds held
   STT usage to the user message IDs. Reply settlement flushes usage and settles deferred voice
@@ -389,10 +452,12 @@ ID silences the current assistant reply's speech without cancelling generation, 
   after a terminal reply retires the previous reply's residual playback as an interruption before
   the new turn speaks; the finished reply stays terminal and its stored result unchanged.
   Explicit typed sends do not consult the decision model.
-- **Status and volume**: status reports state, availability, mic flag, live volume and playback
+- **Status and volume**: status reports state, availability, mic flag, live volume, playback
   message ID (published after the playback worker installs and cleared on every detach,
-  including interruption). `voice.state` carries the same playback message ID and is emitted
-  after the worker installs. At construction the service reads initial volume through the
+  including interruption) and the current draft snapshot. `voice.state` carries the same
+  playback message ID and is emitted after the worker installs. Ducking multiplies the active
+  playback stream volume without changing status volume or the saved preference. At construction
+  the service reads initial volume through the
   volume preference (unavailable backend gets the same value via bootstrap wiring from
   `audioprefs`; tests may pass an
   initial volume). Volume changes update live, apply to the open playback stream, and persist
@@ -404,24 +469,28 @@ without error) and wraps errors as `ui: set mic intent: %w`; device listing retu
 inputs and outputs with id/name/default (unavailable voice: available false, empty non-nil
 lists, no error); stop playback wraps errors as `ui: stop playback: %w`; monitor start treats
 `ErrMonitorSuperseded` as success and wraps other errors as `ui: start mic monitor: %w`; monitor
-stop wraps errors as `ui: stop mic monitor: %w`. The unavailable backend's stop playback is a
-no-op and status returns empty playback message ID. The UI voice event sink implements the event
-and mic-level sinks, mapping the level event to Wails `voice.micLevel`
-(`{level, inputDbfs?, processed, error?}`). Reply
+stop wraps errors as `ui: stop mic monitor: %w`; dismiss voice draft wraps errors as
+`ui: dismiss voice draft: %w`. The unavailable backend's stop playback is a
+no-op, status returns the idle draft and empty playback message ID, and draft dismissal is a
+no-op. The UI voice event sink implements the event, mic-level and draft sinks, mapping the
+level event to Wails `voice.micLevel`
+(`{level, inputDbfs?, processed, error?}`) and draft snapshots to `voice.draft`. Reply
 events are mapped once by the shared reply sink for both text and voice turns; there is no
 separate live voice reply sink and the voice app has no voice reply presentation callbacks.
 
 Wails events (camelCase payloads from the UI): `voice.state {state, sessionId, micEnabled,
 playbackMessageId, error?}`; `voice.transcript {text}`; `voice.interruption {sessionId, decision,
 transcript}`; `voice.micLevel {level, inputDbfs?, processed, error?}` (ephemeral, never buffered
-or spooled). No payload
+or spooled); and `voice.draft` with the `VoiceDraft` payload (versioned, ephemeral, out of band,
+never buffered, spooled, logged or persisted). No payload
 has a conversation ID. Reply events (`reply.started/delta/reasoning/tool/activity/done/failed/
 cancelled`) are emitted once by the shared reader for both origins with the payloads in
 [conversation-contracts.md](conversation-contracts.md#chat-ui-contract). `voice.state` is emitted
 on every state change and mic toggle; `voice.transcript` carries the recognized text sent to chat
-(mic on only, emitted after the turn is accepted, or for a `silence` batch after its append
-commits for each saved phrase); `voice.interruption` carries the effective decision and
-transcript before the state transition, except `silence`, which emits only after a successful
+(mic on only, emitted once with the combined draft text after the turn is accepted, or for a
+`silence` batch after its append commits for each saved phrase); `voice.interruption` carries
+the effective decision and transcript before the state transition, except `silence`, which emits
+only after a successful
 append commit (also when superseded, for history reconciliation) and never on a failed or
 canceled append. A silence append failure reports `failed to save message` via `voice.state`
 from `thinking` and returns to `listening`/`idle`, with no `voice.interruption` and no automatic
@@ -442,7 +511,8 @@ every queued event is priority, a new non-priority event is dropped and a new pr
 evicts the oldest overall. Spool calls run with a 2 s timeout; errors/drops are warned with
 throttling (first and every 100th); the spool is cleared once at startup before the voice service
 is created (failure is a warning). Only `voice.state`, `voice.transcript` and
-`voice.interruption` enter the spool; reply events and `voice.micLevel` are never spooled.
+`voice.interruption` enter the spool; reply events, `voice.micLevel` and `voice.draft` are never
+spooled.
 
 ## Event spool
 
@@ -451,9 +521,9 @@ is a thread-safe persistent FIFO with push, pop, length, evict-oldest-non-priori
 operations. The payload is a versioned JSON envelope (`v: 1`, kind, data) covering only the
 three voice events (`voice.state`, `voice.transcript`, `voice.interruption`); unknown versions
 or kinds or missing data are rejected on decode and the record dropped with a warning. Reply
-events (`reply.delta`, `reply.done`, `reply.failed`, `reply.cancelled`, etc.), move events and
-`voice.micLevel` never enter the spool, so reply/reasoning/tool payloads are never persisted
-there. SQLite storage is in [persistence.md](persistence.md); policy and limits:
+events (`reply.delta`, `reply.done`, `reply.failed`, `reply.cancelled`, etc.), move events,
+`voice.micLevel` and `voice.draft` never enter the spool, so reply/reasoning/tool and draft
+payloads are never persisted there. SQLite storage is in [persistence.md](persistence.md); policy and limits:
 [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md).
 
 ## Voice usage entries
@@ -475,10 +545,12 @@ Recording contract: the optional usage recorder is held by the service; nil disa
 Calls run off the loop in goroutines tracked by the service with a detached 2 s context (warn-log
 on error; stop waits for pending records). STT: one entry per transcription attempt including
 empty transcripts (`ok`) and failures; profile ID is the resolved STT profile; audio in is the
-segment duration; a successful transcript's usage is held and bound to the i-th user message ID
-on dialogue start, or on a committed silence append (including a superseded commit that saved
-its messages), while stale/aborted/late-attempt usage and failed/canceled silence appends without
-a commit are released unattributed. TTS: one
+fragment duration; a successful transcript's usage is held and bound to the combined draft's
+single user message ID on dialogue start (all fragments of the draft bind to that message) or to
+the appended message ID on a committed silence append (including a superseded commit that saved
+its messages). Usage is released unattributed on stale/aborted/late attempts, Stop or dictation
+errors that enter recoverable recovery, recoverable dismissal, pending-queue overflow and
+failed/canceled silence appends without a commit. TTS: one
 entry per phrase; one-shot duration equals time to first audio and audio out comes from the clip;
 streaming records time to first audio as the first non-empty chunk (playback-paced total duration
 is not stored as synthesis duration), characters in as the phrase rune count, and
@@ -513,7 +585,11 @@ STT release rules, ledger mapping, pricing and report semantics:
   voice's interruption port replaces the former arbiter abstraction; assistant-message recording
   is not part of the dialogue port.
 - Noise suppression is two-state plus dB ceiling; legacy settings missing fields load as
-  `true`/15 while explicit `false`/0 are preserved.
+  `true`/15 while explicit `false`/0 are preserved. Dictation pauses are two positive-integer
+  milliseconds fields (`fragmentSilenceMs`/`sendSilenceMs`, default `200`/`2500`, send ≥
+  fragment); legacy settings missing them load those defaults, explicit values are preserved and
+  both are always written on save; out-of-range or cross-field-invalid values fail with their
+  domain sentinels.
 - Voice capabilities microphone and Lily voice are two-state, default `true`; legacy settings
   files missing them load `true`, explicit `false` is preserved, and the file DTO always
   serializes both pointer fields. Capability read errors fail closed (microphone off, Lily's
@@ -523,7 +599,9 @@ STT release rules, ledger mapping, pricing and report semantics:
   missing the new fields leave the input reading absent and source unknown.
 - UI contract: chat-header voice indicator and old composer mic button are replaced by the main
   window's voice panel, rendered inline in the chat composer control row and as the settings
-  bottom panel; UI rules live in [design/voice.md](../design/voice.md).
+  bottom panel; the composer carries a read-only voice draft preview separate from typed text
+  and the panel carries the dictation countdown; UI rules live in
+  [design/voice.md](../design/voice.md) and [design/chat.md](../design/chat.md#composer).
 - Reply reasoning/tool/activity reach the UI through the shared reader's Wails events, not a
   voice-owned live sink; stored artifacts remain on the message for reconciliation; speech
   eligibility signals and playback rules are owned by
@@ -533,9 +611,10 @@ STT release rules, ledger mapping, pricing and report semantics:
 
 Automated checks cover voice timing and hardware strategy
 ([testing-voice.md](../standards/testing-voice.md)), adapter contracts
-([testing.md](../standards/testing.md)), event payload/spool contract, capture preferences and
-speech-start sensitivity, speech eligibility and single-dialogue sharing; the real-provider
-suite is manual only
+([testing.md](../standards/testing.md)), event payload/spool contract (including ephemeral
+`voice.draft`), continuous draft status, deadlines, bounded FIFO, recovery and dismissal,
+ducking, capture preferences and speech-start sensitivity, speech eligibility and single-dialogue
+sharing; the real-provider suite is manual only
 ([ADR-0021](../decisions/0021-real-provider-integration-tests.md)).
 
 **Pending hardware gate**: P3/P6 owner-hardware verification of the combined Sparse→Speex hybrid
@@ -567,7 +646,8 @@ remain unverified for the voice contracts.
   [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
   [ADR-0031 strict composition root](../decisions/0031-hybrid-composition-boundaries.md),
   [ADR-0034 silence as a barge-in outcome](../decisions/0034-silence-barge-in-outcome.md),
-  [ADR-0038 manual microphone sensitivity](../decisions/0038-manual-microphone-sensitivity.md)
+  [ADR-0038 manual microphone sensitivity](../decisions/0038-manual-microphone-sensitivity.md),
+  [ADR-0039 continuous voice draft](../decisions/0039-continuous-voice-draft.md)
 - [audio-pipeline.md](audio-pipeline.md), [echo-cancellation.md](echo-cancellation.md),
   [barge-in.md](barge-in.md), [engines.md](engines.md), [providers.md](providers.md),
   [statistics.md](statistics.md), [ports.md](ports.md)

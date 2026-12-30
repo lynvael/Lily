@@ -1,13 +1,15 @@
 # Voice Experience
 
 Status: Current
-Scope: microphone, playback and interruption experience — mic semantics, inline voice controls in
-Chat and Settings, voice capabilities, barge-in feedback, stop playback, spoken-reply selection,
-live voice reply activity, level meters, suppression controls as seen by the user, TTS phrase
-limit and pending hardware gates. Control detail: [settings.md](settings.md); shared UX:
+Scope: microphone, playback and interruption experience — mic semantics, continuous dictation
+preview/countdown/recovery, inline voice controls in Chat and Settings, voice capabilities,
+barge-in feedback, playback ducking, stop playback, spoken-reply selection, live voice reply
+activity, level meters, suppression controls as seen by the user, TTS phrase limit and pending
+hardware gates. Control detail: [settings.md](settings.md); shared UX:
 [ui-ux.md](ui-ux.md); backend contracts:
 [voice-contracts.md](../architecture/voice-contracts.md),
-[audio-pipeline.md](../architecture/audio-pipeline.md).
+[audio-pipeline.md](../architecture/audio-pipeline.md). Continuous voice draft:
+[ADR-0039](../decisions/0039-continuous-voice-draft.md).
 
 ## Voice panel
 
@@ -47,6 +49,14 @@ The voice surface is owned by the main window, not by the Chat or Settings scree
   (transcript in title). `Stop playback` appears only while `playbackMessageId` is set. Playback,
   status and errors work while the microphone capability is off; one status region, no duplicate
   announcements.
+- **Dictation countdown**: beside the dictation control in Chat and in the expanded Settings
+  panel, a `role="timer"` `aria-live="off"` indicator shows the Go-authoritative countdown while
+  a draft is capturing with auto-send armed (remaining seconds to one decimal with the accessible
+  label `Auto-send in N seconds`, plus a thin progress bar from the draft's frozen send pause);
+  it hides when idle, recoverable or not counting. While `transcribing`, it shows
+  `Waiting for transcription…` when `pendingFragments > 0` and `Deciding how to respond…` when
+  `pendingFragments === 0`, matching the composer preview. The value comes only from
+  `voice.draft`, never a UI timer or settings rescale.
 - **Settings**: visible only while a voice session is active, connecting or needs attention;
   hidden when the mic is off and no session is active; 40×40 mic toggle with actual `Mic on`/`Mic
   off` and solid-bar meter; cannot enable new capture. Journal has no voice controls. In Settings
@@ -85,11 +95,13 @@ The voice surface is owned by the main window, not by the Chat or Settings scree
 
 ## Mic on/off semantics
 
-- Mic off means only "do not transcribe speech to text and do not send it to chat". It closes
-  capture and makes barge-in impossible, but does **not** cancel Lily's current reply, playback or
-  TTS and does **not** end the voice session; the answer keeps playing and the state moves to
-  `idle` only after it finishes. Mic on makes capture/VAD active, including during `speaking` when
-  barge-in is enabled.
+- Mic off (the Chat `Stop` pill) means "stop capture and do not auto-send". It closes capture
+  and makes barge-in impossible, but does **not** cancel Lily's current reply, playback or TTS
+  and does **not** end the voice session; the answer keeps playing and the state moves to `idle`
+  only after it finishes. An active voice draft immediately loses automatic submission: accepted
+  fragments drain and the available text is retained as a recoverable preview for manual editing
+  and sending, never auto-sent; an empty draft clears. Mic on makes capture/VAD active, including
+  during `thinking`/`speaking` when barge-in is enabled.
 - Capture belongs to the one dialogue; there is no conversation selection or target guard.
   `voice.state` drives actual state; a superseded/false intent reconciles desired state; a voice
   turn is accepted only when no reply is active; the shared reader routes every reply to voice by
@@ -110,18 +122,33 @@ The voice surface is owned by the main window, not by the Chat or Settings scree
 ## Voice states and interruption feedback
 
 - The Chat status region (and Settings panel center) shows `listening → capturing → transcribing →
-  arbitrating → thinking → speaking`, fed only by `voice.state` from Go; no UI timers. Chat shows
-  the mic action independently of the cycle; Settings shows `Mic on`/`Mic off` independently. One
-  `role="status"` `aria-live="polite"` region carries cycle, interruption line and status; no
-  duplicate announcements.
+  arbitrating → thinking → speaking`, fed only by `voice.state` from Go; no UI timers. The
+  continuous draft preview and countdown are fed independently by `VoiceDraft` (they do not infer
+  readiness from `voice.state`). Chat shows the mic action independently of the cycle; Settings
+  shows `Mic on`/`Mic off` independently. One `role="status"` `aria-live="polite"` region carries
+  cycle, interruption line and status; no duplicate announcements.
 - Interruption feedback: the secondary line `Barge-in: Lily stopped/continued/retorted/stayed
   silent` (transcript in title) shows only after an interruption and clears on idle, listening, a
   new capture or a fresh idle/listening state;
   arbitration shows "Deciding how to respond…". `voice.interruption` carries `{sessionId,
   decision, transcript}` (no conversation ID; legacy `emotion`/`style`/`retort` removed; a Go
   contract test pins payload fields). A `silence` event is emitted only after the saved user
-  messages commit and triggers a newest-history reconcile so the committed phrases appear without
-  a reply ([frontend-state.md](../standards/frontend-state.md#wails-event-synchronization)).
+  messages commit and triggers a newest-history reconcile so the committed user messages appear
+  without a reply ([frontend-state.md](../standards/frontend-state.md#wails-event-synchronization)).
+- **Read-only draft preview and recovery**: the composer shows a `Voice draft (read-only)` group
+  separate from the typed textarea with the Go-owned combined text (or `Listening…`, `Waiting for
+  transcription…`, `Deciding how to respond…`), status labels (`Read-only`, and `Not sent
+  automatically` plus the generic error label when recoverable), and a Dismiss action only once
+  recoverable pending fragments reach zero. The UI never edits draft text in place, mixes it into
+  a voice send or auto-sends it. When a recoverable draft has no pending fragments, its text is
+  merged once into the typed composer without losing existing typed text (empty becomes the text;
+  existing text is preserved and separated) and the Go draft is dismissed; repeated snapshots or
+  remounts retry only dismissal without duplicating text. Stop recovery without an error needs no
+  notice; a dictation error also shows a dismissible status notice `Dictation stopped: <label>.
+  Recovered text was added to your message for manual sending.` Go keeps a recoverable draft
+  until the UI dismisses it, and new speech is ignored (not deferred or queued) while it exists.
+  Details:
+  [chat.md](chat.md#composer).
 - **Spoken reply selection**: speech eligibility follows reply structure
   ([audio-pipeline.md](../architecture/audio-pipeline.md#speech-eligibility-and-live-voice-activity),
   [ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)). The first
@@ -132,8 +159,8 @@ The voice surface is owned by the main window, not by the Chat or Settings scree
   speech and is not an error; failed/cancelled replies speak no final text; a truly empty reply
   still fails. Voice replies show the same live reply activity summary and entries as text
   (arriving live); copy, entries and accessibility belong to
-  [chat.md](chat.md#reply-activity). Barge-in triggers, fallback, stop-playback and Lily-voice
-  suppression are unchanged.
+  [chat.md](chat.md#reply-activity). Barge-in fallback, stop-playback and Lily-voice suppression
+  keep their semantics.
 
 ## Stop playback
 
@@ -153,25 +180,35 @@ The voice surface is owned by the main window, not by the Chat or Settings scree
 
 - **Switch**: Settings → Advanced → Interruptions "Voice barge-in (hands-free)" (`bargeIn`,
   default on for fresh and legacy-missing settings; explicit saved `false` honored) —
-  [settings.md](settings.md#advanced-tab). Off is the half-duplex fallback: speech during Lily's
-  reply is ignored. No new interruption preference exists; the Decision model and decision/retort
-  prompts sit beside the switch, and with barge-in on and no Decision model selected Lily stops
-  speaking and treats what you say as a new message. Default barge-in on is item 55, implemented
-  for single-user preproduction by item 64 (see Limitations and pending gates).
-- **When on**: you can speak while Lily speaks, with speakers or headphones; Lily's own voice is
-  removed from the microphone. Echo cancellation is always on with the microphone (no off
-  switch); mechanics, tuning and echo limits: [barge-in.md](../architecture/barge-in.md),
+  [settings.md](settings.md#advanced-tab). Off is the half-duplex fallback: speech during any
+  active reply (including `Thinking…` before playback and `Speaking…`) is ignored. Turning it off
+  mid-interruption cancels the pending decision, restores playback volume, keeps the reply
+  running and recovers the accepted input as a not-auto-sent draft; ordinary dictation without an
+  active reply is unaffected. No new interruption preference exists; the Decision model and
+  decision/retort prompts sit beside the switch, and with barge-in on and no Decision model
+  selected Lily stops speaking and treats what you say as a new message. Default barge-in on is
+  item 55, implemented for single-user preproduction by item 64 (see Limitations and pending
+  gates).
+- **When on**: you can speak while Lily is thinking or speaking, with speakers or headphones;
+  Lily's own voice is removed from the microphone. Speech onset immediately ducks the active
+  playback stream to 25% of your volume without changing your saved volume; playback restores on
+  continue, no speech, failure, decision or stop/toggle off. Echo cancellation is always on with
+  the microphone (no off switch); mechanics, tuning and echo limits:
+  [barge-in.md](../architecture/barge-in.md),
   [echo-cancellation.md](../architecture/echo-cancellation.md)
   ([ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md)). Noise suppression
   controls: [settings.md](settings.md#voice-tab). Speech starts, including barge-in, also pass
   the microphone sensitivity threshold set in Settings → Audio
   ([settings.md](settings.md#audio-tab), [ADR-0038](../decisions/0038-manual-microphone-sensitivity.md)).
-- **What you see**: a phrase spoken during playback either stops Lily and is answered, lets the
-  current reply finish and answers afterwards, receives an in-character retort, or stops Lily
+  Dictation pauses in Settings → Audio set how long silence ends a fragment and permits sending
+  the combined draft ([settings.md](settings.md#audio-tab)).
+- **What you see**: a draft spoken during an active reply either stops Lily and is answered, lets
+  the current reply finish and answers afterwards, receives an in-character retort, or stops Lily
   and is kept without a new reply (yield / continue / retort / silence). The built-in decision
-  prompt reserves silence for an explicit request to stop talking: pending and current phrases
-  are saved as user messages with no reply or TTS, and the UI shows `Lily stayed silent`. No arbiter profile is selected by
-  default; without one speech during `speaking` yields immediately. A stopped/suppressed reply
+  prompt reserves silence for an explicit request to stop talking: pending queued drafts and the
+  current combined draft are saved as user messages with no reply or TTS, and the UI shows
+  `Lily stayed silent`. No arbiter profile is selected by default; without one a ready draft
+  during an active reply yields immediately. A stopped/suppressed reply
   never returns to a false `Speaking…` state during barge-in. Decision rules, arbiter fallback
   and batching: [barge-in.md](../architecture/barge-in.md).
 
@@ -246,7 +283,9 @@ The voice surface is owned by the main window, not by the Chat or Settings scree
   No duplicate live announcements; Audio-tab monitor errors stay in Audio.
 - Missing active STT/TTS profile, synthesis failure, transcription failure or a failed
   `SetMicIntent` are reported by Go in `voice.state`; the session returns to `listening` (or
-  `idle` if mic off). A failed status request is separate (`voice.status`) and has Retry.
+  `idle` if mic off). A transcription failure or fragment overflow also leaves the draft
+  recoverable with its generic error label in the preview and notice. A failed status request is
+  separate (`voice.status`) and has Retry.
 - Provider and empty-LLM-reply failures are reported once through `reply.failed` in chat, while
   the voice state transition is emitted without a duplicate `voice.state` error. A playback
   failure that aborts a reply before its stream terminal emits `reply.cancelled` so chat
@@ -285,6 +324,10 @@ The voice surface is owned by the main window, not by the Chat or Settings scree
   [echo-cancellation.md](../architecture/echo-cancellation.md#known-limitations).
 - **Non-blocking stream**: deltas render incrementally; voice status sits in the composer control
   row (Chat) or panel (Settings).
+- **Continuous dictation**: the Go-owned draft collects fragments while STT runs and waits for
+  the frozen send pause plus outstanding STT before resolving; recoverable text is never
+  auto-sent and waits for manual recovery/dismissal. Fragment and send pauses are configurable
+  dictation preferences (defaults 200 ms and 2500 ms). Not a message queue.
 - **Future**: wake-word, streaming STT, a TTS voice picker when a provider exposes voices, Russian
   localization (item 47). No extra voice screens: controls live in the chat composer and Settings.
   Message queue old per-conversation design (items 42/59) is obsolete; a future single-dialogue
@@ -300,11 +343,14 @@ The voice surface is owned by the main window, not by the Chat or Settings scree
 - Pure voice, profile-switch, selector, coordination, settings and failure-copy logic is covered
   by the frontend Node suite; component and DOM-level voice UI behaviour is verified by review and
   mock browser checks until component tests exist ([testing.md](../standards/testing.md)).
-- Backend capability, stop, level, speech eligibility, live voice activity and barge-in silence
-  batch saving/failure/supersession are covered by Go tests and fake voice end-to-end tests
+- Backend capability, stop, level, speech eligibility, live voice activity, continuous draft
+  preview/countdown, frozen deadlines, FIFO overflow, recovery/dismissal, ducking and barge-in
+  silence batch saving/failure/supersession are covered by Go tests, fake voice end-to-end tests
+  and frontend pure-module tests
   ([ADR-0026](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
   [ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md),
-  [ADR-0034](../decisions/0034-silence-barge-in-outcome.md)); real providers, audio hardware, the
+  [ADR-0034](../decisions/0034-silence-barge-in-outcome.md),
+  [ADR-0039](../decisions/0039-continuous-voice-draft.md)); real providers, audio hardware, the
   native desktop shell and a live/user database remain unverified.
 - Voice timing, hardware and measurement verification:
   [testing-voice.md](../standards/testing-voice.md); the P3/P6 owner-hardware verification above
@@ -322,7 +368,8 @@ The voice surface is owned by the main window, not by the Chat or Settings scree
   [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
   [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
   [ADR-0034 silence as a barge-in outcome](../decisions/0034-silence-barge-in-outcome.md),
-  [ADR-0038 manual microphone sensitivity](../decisions/0038-manual-microphone-sensitivity.md)
+  [ADR-0038 manual microphone sensitivity](../decisions/0038-manual-microphone-sensitivity.md),
+  [ADR-0039 continuous voice draft](../decisions/0039-continuous-voice-draft.md)
 - [audio-pipeline.md](../architecture/audio-pipeline.md) — voice lifecycle and playback;
   [barge-in.md](../architecture/barge-in.md);
   [echo-cancellation.md](../architecture/echo-cancellation.md) —

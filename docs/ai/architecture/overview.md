@@ -109,25 +109,39 @@ Vision is future scope ([features/vision.md](../features/vision.md)).
   playback or TTS usage. Contracts: [audio-pipeline.md](audio-pipeline.md),
   [echo-cancellation.md](echo-cancellation.md),
   [ADR-0013](../decisions/0013-echo-cancellation.md).
+- Voice capture builds one Go-owned continuous draft independently of the reply
+  ([ADR-0039](../decisions/0039-continuous-voice-draft.md)): a fragment is queued after the
+  fragment pause (default 200 ms) and the combined draft sends after the send pause (default
+  2500 ms), both frozen per draft; slow STT waits without restarting the countdown, fragments
+  stay bounded FIFO (16) and join in speech order, and the composer shows a read-only preview
+  with a countdown beside the voice control. Stop, dictation errors, FIFO overflow or turning
+  barge-in off mid-interruption disable auto-send and retain accepted text for manual recovery;
+  Go never auto-sends recoverable text. Details:
+  [audio-pipeline.md](audio-pipeline.md#continuous-voice-draft),
+  [voice-contracts.md](voice-contracts.md#continuous-voice-draft).
 - Barge-in is hands-free with the barge-in setting on (default on for fresh and legacy-missing
-  settings; an explicit saved off keeps half-duplex; item 64). A phrase during speaking is
-  transcribed; discarded speech, no speech or STT failure returns to speaking without cancelling
-  the reply. Without a configured arbiter a transcript yields immediately; otherwise the optional
+  settings; an explicit saved off keeps half-duplex and drops frames while any reply is active,
+  including thinking; item 64). A draft resolved during an active reply is arbitrated under the
+  same policy in thinking and speaking; speech onset ducks playback to 25% of the user volume.
+  Without a configured arbiter a ready draft yields immediately; otherwise the optional
   arbiter chooses yield, continue, retort or silence (an explicit request to stop talking),
   and failure, timeout, low confidence, refusal or an invalid answer yields. Silence cancels and
-  drains the current reply like yield, appends pending + current phrases as user messages without
-  a reply or TTS, and reconciles the UI after commit. Microphone off stops only capture,
-  transcription and sending speech, never the reply, TTS or playback.
+  drains the current reply like yield, appends pending queued drafts plus the current combined
+  draft as user messages without a reply or TTS, and reconciles the UI after commit. Microphone
+  off stops capture and auto-send (retaining accepted text as a recoverable draft) without
+  cancelling the reply, TTS or playback.
 - Text and voice turns share one admission barrier. An accepted typed send after a terminal reply
   retires residual playback before the new turn speaks; stale voice results cannot affect a newer
-  reply. Presentation events use a bounded queue (256 in memory plus 768 in the SQLite spool,
+  reply, and a recoverable voice draft survives typed turns until dismissed. Presentation events
+  use a bounded queue (256 in memory plus 768 in the SQLite spool,
   cleared at startup); only state, transcript and interruption events may enter the spool, while
-  reply events, live artifacts and levels bypass it. Details: [barge-in.md](barge-in.md),
+  reply events, live artifacts, levels and draft updates bypass it. Details: [barge-in.md](barge-in.md),
   [ADR-0007](../decisions/0007-barge-in-arbiter.md),
   [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md),
   [ADR-0010](../decisions/0010-decision-model-arbiter.md),
-  [ADR-0024](../decisions/0024-one-lily-entity.md). Wake-word is future; settings are owned by
-  [settings-contracts.md](settings-contracts.md).
+  [ADR-0024](../decisions/0024-one-lily-entity.md),
+  [ADR-0039](../decisions/0039-continuous-voice-draft.md). Wake-word is future; settings are owned
+  by [settings-contracts.md](settings-contracts.md).
 
 ### Global usage and statistics
 

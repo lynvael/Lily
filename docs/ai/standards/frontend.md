@@ -100,8 +100,9 @@ decision ([product-decisions.md](../product-decisions.md)).
   - mirrors the profile catalog (descriptors, schemas, full capabilities including LLM context
     window and sound tags, derived secret refs with collision checks, keyring/secret statuses,
     decision profiles and arbiter prompts, preserve-reasoning, capabilities defaulting true),
-    settings validation including microphone sensitivity, fake audio devices, automatic capture
-    levels from one emitter (no duplicate ticker) with input dBFS and raw/processed source, stop
+    settings validation including microphone sensitivity and dictation pauses, fake audio devices,
+    automatic capture levels from one emitter (no duplicate ticker) with input dBFS and
+    raw/processed source, continuous voice draft preview/countdown/recovery, stop
     playback, seeded one-dialogue artifacts/activity/statistics with
     paging past one history page (running tools only during a mock stream), and capability
     updates stopping mock capture or playback;
@@ -175,7 +176,7 @@ fields are camelCase from the Go DTO JSON tags.
 | `ToolsService` | Committed neutral global tool switch (`GetToolsEnabled`, `SetToolsEnabled` returning the committed bool); peer reconcile never fails the save |
 | `MCPService` | Safe MCP snapshot, manual reload, trust confirmation with fingerprint, reconnect, server/tool switches; no global switch, global flag or legacy setter; no env/header values or URL query/credentials |
 | `InstructionsService` | Ordered system instruction list, create/update/delete/reorder with backend validation and updated list returns |
-| `VoiceService` | Target-free mic intent, status (`available`, `playbackMessageId`), volume, `StopPlayback`, devices, monitor; `voice.*` |
+| `VoiceService` | Target-free mic intent, status (`available`, `playbackMessageId`, `draft`), `GetVoiceDraft`/`DismissVoiceDraft`, volume, `StopPlayback`, devices, monitor; `voice.*` including ephemeral `voice.draft` |
 | `JournalService` | Open, info, tail/since reads, recording level, reveal; no events — the window polls |
 | `IntegrationService` (planned) | Discord connection, channel bindings, status; OpenCode is a future separate window/app tool |
 
@@ -194,20 +195,25 @@ fields are camelCase from the Go DTO JSON tags.
 - Voice events: `voice.state` (including `playbackMessageId`), `voice.transcript`,
   `voice.interruption`, `voice.micLevel` (ephemeral: normalized pre-cancellation `level` `[0,1]`,
   optional highest final-input `inputDbfs` in dBFS `-80..0` absent when no frame arrived, and
-  `processed` true after AEC or false for raw/preview input); no conversation id.
-  `emotion`/`style`/`retort` are removed from the Go event and DTO; a Go contract test pins event
-  kinds and payload fields against the DTOs and the spool codec allowlist (voice
-  state/transcript/interruption only). Subscription lifetime and meter-only `voice.micLevel`
-  handling: [frontend-state.md](frontend-state.md#wails-event-synchronization).
+  `processed` true after AEC or false for raw/preview input), and `voice.draft` (versioned,
+  ephemeral read-only draft preview, countdown, pending fragments and generic error); no
+  conversation id. `emotion`/`style`/`retort` are removed from the Go event and DTO; a Go
+  contract test pins event kinds and payload fields against the DTOs and the spool codec
+  allowlist (voice state/transcript/interruption only; `voice.draft` rejected from the spool).
+  Subscription lifetime, draft version/snapshot guards and meter-only `voice.micLevel` handling:
+  [frontend-state.md](frontend-state.md#wails-event-synchronization).
 - Cancellation is a bound method, never local emulation; the UI reflects the terminal event.
   `CancelReply(replyID)` resolves the active generation by stable reply ID; stale/finished IDs
   are no-ops. Microphone off (`SetMicIntent(sequence, false)`) is not cancellation; the voice
   session has no user-facing Stop ([voice-contracts.md](../architecture/voice-contracts.md)).
 - Settings normalization fills missing fields from older bindings (`bargeIn` missing or
   non-boolean → `true`; `noiseSuppression`/`noiseSuppressionDb` `true`/15, `micSensitivityDb`
-  missing/non-finite → `-50`, `ttsPhraseLimitRunes`
+  missing/non-finite → `-50`, `fragmentSilenceMs`/`sendSilenceMs` missing or non-finite →
+  `200`/`2500`, `ttsPhraseLimitRunes`
   120, `preserveThinking` true, `microphoneEnabled`/`lilyVoiceEnabled` true, audio device IDs
-  `""`). Capability writes flush immediately and patch committed values on success. Profile
+  `""`). Capability writes flush immediately and patch committed values on success. Dictation
+  pause validation covers bounds and send ≥ fragment in the Audio tab; valid edits use the
+  debounced settings queue. Profile
   options and schemas come from the profiles service (no profile lists in the settings DTO).
   Default-model updates return void (Go merges the partial), so the UI re-reads settings after
   saving; Model and Advanced send one grouped default-model update (profile id, system prompt,
@@ -231,9 +237,11 @@ fields are camelCase from the Go DTO JSON tags.
   uses global summary and paged message calls (old per-conversation usage calls removed); missing
   usage/journal bindings or methods throw an actionable error naming `wails3 generate bindings`.
 - Voice wrapper: missing voice bindings map to `{available: false, inputs: [], outputs: []}`,
-  empty `playbackMessageId`, no-op monitor start/stop and stop playback, and `false` from
+  empty `playbackMessageId`, idle draft, no-op monitor start/stop, stop playback and draft
+  dismissal, and `false` from
   `setMicIntent`; a module without `SetMicIntent` throws an actionable bindings error. Status
-  fields normalize to `""`; device fields default `id`/`name`/`isDefault`. In an unsupported
+  fields normalize to `""`; device fields default `id`/`name`/`isDefault`; draft fields normalize
+  to the idle snapshot. In an unsupported
   `!cgo` build (builds are CGO-only) voice is unavailable; controls hide or disable from backend
   status, not a frontend build flag ([voice-contracts.md](../architecture/voice-contracts.md)).
 - Not implemented in the frontend: i18n (English copy; Russian accepted, item 47,
@@ -355,4 +363,5 @@ toolchain check.
   [0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
   [0032 pages-first strict FSD](../decisions/0032-frontend-fsd-pages-first.md),
   [0033 Zod validation](../decisions/0033-frontend-zod-validation.md),
-  [0038 manual microphone sensitivity](../decisions/0038-manual-microphone-sensitivity.md)
+  [0038 manual microphone sensitivity](../decisions/0038-manual-microphone-sensitivity.md),
+  [0039 continuous voice draft](../decisions/0039-continuous-voice-draft.md)

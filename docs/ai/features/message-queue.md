@@ -15,9 +15,11 @@ obsolete per-conversation direction; open design questions.
 - While generation is running, the prohibition on new sends stays until a queue is implemented.
   A future queue was not rejected forever; it is deferred for the single dialogue without a
   timeline. Display, storage, ownership and architecture are undecided.
-- Barge-in `continue` still batches pending spoken phrases (up to four) inside the voice policy;
-  that is part of interruption handling, not a user-message send queue
-  ([barge-in.md](../architecture/barge-in.md#outcomes)).
+- Barge-in `continue` still batches pending combined voice drafts (up to four) inside the voice
+  policy; that is part of interruption handling, not a user-message send queue
+  ([barge-in.md](../architecture/barge-in.md#outcomes)). The continuous voice draft only
+  collects speech into the next single voice message and is not a send queue either
+  ([ADR-0039](../decisions/0039-continuous-voice-draft.md)).
 - History and usage are global across the one dialogue; there is no per-conversation queue or
   per-conversation delete cleanup.
 

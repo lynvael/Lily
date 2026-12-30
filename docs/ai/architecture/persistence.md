@@ -146,7 +146,7 @@ One SQL-only migration creates all tables, constraints and indexes. All applicat
 - **Voice event spool**: sequence primary key gives FIFO; priority 1 protects state events;
   payload is a JSON envelope `{"v":1,"kind","data"}` covering only `voice.state`,
   `voice.transcript` and `voice.interruption`. Reply events, live reasoning/tool/activity
-  payloads and microphone levels bypass the spool. Bounded by the voice app (256 + 768 = 1024;
+  payloads, microphone levels and ephemeral voice draft snapshots bypass the spool. Bounded by the voice app (256 + 768 = 1024;
   memory-only fallback at 256) and cleared at startup
   ([ADR-0008](../decisions/0008-voice-playback-and-event-spool.md)).
 

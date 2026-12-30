@@ -75,9 +75,11 @@ Lily's interruption result (effective decision, fallback, answer snapshot with t
 owns resolution and fallback classification;
 [ADR-0024](../decisions/0024-one-lily-entity.md)). STT failures and empty transcripts (outcome
 ok) are recorded immediately unattributed; a successful non-empty transcript's entry is held and
-bound to the matching user-message ID on dialogue started or a committed silence append. It is
-released exactly once, unattributed, on any drop, error, cancel, pending-queue overflow, mic
-disable, stop, aborted deferred send, canceled/failed silence append or stale voice send.
+bound to its combined draft's user-message ID on dialogue started (all fragments of one draft
+bind to that message) or to the appended message ID on a committed silence append. It is
+released exactly once, unattributed, on any drop, error, cancel, recoverable recovery/dismissal,
+pending-queue overflow, mic disable, stop, aborted deferred send, canceled/failed silence append
+or stale voice send.
 Accepted trade-offs: the deferred STT record's occurrence time
 is the release time, and a crash between STT completion and bind/flush loses that STT ledger
 record.

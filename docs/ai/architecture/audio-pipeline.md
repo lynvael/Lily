@@ -2,23 +2,24 @@
 
 Status: Current
 Scope: the voice lifecycle from capture to playback: capture, resampling and framing, Silero VAD,
-segmentation, STT and dialogue, speech eligibility, phrase splitting, TTS and playback,
-cancellation, backpressure, failure recovery, devices and monitor, diagnostics, the future audio
-spool and wake word. Interfaces, buffer ownership, the service API and the event spool:
-[voice-contracts.md](voice-contracts.md); echo cancellation:
+segmentation, the continuous voice draft, STT and dialogue, speech eligibility, phrase splitting,
+TTS and playback, ducking, cancellation, backpressure, failure recovery, devices and monitor,
+diagnostics, the future audio spool and wake word. Interfaces, buffer ownership, the service API
+and the event spool: [voice-contracts.md](voice-contracts.md); echo cancellation:
 [echo-cancellation.md](echo-cancellation.md); interruption arbitration: [barge-in.md](barge-in.md);
 logging pipeline and privacy: [journal.md](journal.md); UX: [design/voice.md](../design/voice.md).
-Single-dialogue sharing: [ADR-0028](../decisions/0028-one-lily-one-history.md).
+Single-dialogue sharing: [ADR-0028](../decisions/0028-one-lily-one-history.md). Continuous draft:
+[ADR-0039](../decisions/0039-continuous-voice-draft.md).
 
 ## Lifecycle overview
 
 Capture → AEC (cgo builds; 48 kHz mono capture, reference tap from playback,
 [ADR-0013](../decisions/0013-echo-cancellation.md)) → 16 kHz resample → Silero VAD (ONNX) →
-segment → STT → LLM through the voice dialogue port (shared turn coordinator and per-turn prompt
-composer) → shared reply stream → phrase split → TTS (one-shot, or streaming when supported;
-`omnivoice` streams PCM by default,
-[ADR-0011](../decisions/0011-streaming-tts.md)) → playback (format from stream info; streamed
-chunks converted).
+segment → continuous voice draft (fragments queued and recognized in speech order) → STT → LLM
+through the voice dialogue port (shared turn coordinator and per-turn prompt composer) → shared
+reply stream → phrase split → TTS (one-shot, or streaming when supported; `omnivoice` streams
+PCM by default, [ADR-0011](../decisions/0011-streaming-tts.md)) → playback (format from stream
+info; streamed chunks converted).
 
 - **Lily voice capability**: when on, TTS and playback speak text-originated and STT-originated
   replies regardless of microphone state; off or unreadable fails closed (no TTS provider,
@@ -28,20 +29,23 @@ chunks converted).
   text-reply TTS and playback still run when synthesizers and audio output are wired.
 - **Barge-in default**: with the mic on and `bargeIn` enabled (default on for fresh and
   legacy-missing settings; an explicit saved `false` is honored), capture and VAD stay active
-  during `speaking` and the progressive Sparse→Speex hybrid removes Lily's voice; `bargeIn=false`
-  drops `speaking` frames (half-duplex). A phrase during `speaking` interrupts immediately or
-  passes Lily's optional decision-model policy (`yield`/`continue`/`retort`/`silence`;
-  [ADR-0007](../decisions/0007-barge-in-arbiter.md),
+  during an active reply (including `thinking` before playback and `speaking`) and the
+  progressive Sparse→Speex hybrid removes Lily's voice; `bargeIn=false` drops frames while any
+  reply is active, including `thinking` (half-duplex). Speech during an active reply accumulates
+  in the continuous draft and resolves under the same optional decision-model policy
+  (`yield`/`continue`/`retort`/`silence`) during `thinking` and `speaking`
+  ([ADR-0007](../decisions/0007-barge-in-arbiter.md),
   [ADR-0010](../decisions/0010-decision-model-arbiter.md),
   [ADR-0012](../decisions/0012-decision-context-budget.md),
   [ADR-0024](../decisions/0024-one-lily-entity.md),
-  [ADR-0034](../decisions/0034-silence-barge-in-outcome.md)) — [barge-in.md](barge-in.md).
+  [ADR-0034](../decisions/0034-silence-barge-in-outcome.md),
+  [ADR-0039](../decisions/0039-continuous-voice-draft.md)) — [barge-in.md](barge-in.md).
   Wake word is future.
 
 Capture requests 48 kHz mono with AEC or zero rates without it (resolves to 16 kHz mono in shared
 mode); playback follows its negotiated format. Reply events reach the UI once through the shared
 reader; only `voice.state`, `voice.transcript` and `voice.interruption` are spoolable voice
-events.
+events. `voice.draft` and `voice.micLevel` are ephemeral and never buffered or spooled.
 
 ## Silero VAD via ONNX Runtime
 
@@ -77,8 +81,9 @@ reset zeroes state and context.
   it, not the request. Open failure propagates — **no fallback** to another mic (invalid ID →
   `ErrInvalidDevice`; explicit-device init failure → `ErrDeviceUnavailable`).
 - **Read error**: a read failure warns and disables the mic with
-  `"microphone is unavailable: <cause>"`: mic off, pending barge-in cancelled, speaking settled
-  after barge-in, final `voice.state` carries the error. A tap monitor reopens its own stream
+  `"microphone is unavailable: <cause>"`: mic off, active draft becomes recoverable without
+  auto-send, pending arbitration cancelled, speaking settled after barge-in, final `voice.state`
+  carries the error. A tap monitor reopens its own stream
   unless the microphone capability is off/unreadable. Capture errors never become
   `voice.micLevel` errors.
 - **Lifetime**: mic-on intent opens capture; mic-off closes it; capture stays open across turns
@@ -87,12 +92,13 @@ reset zeroes state and context.
   fails with `ErrMicrophoneDisabled` and reconciles capture off; re-enabling never opens capture.
   Capability revocation during a pending open fences it and closes the opened stream. Preference
   reconcile stops a tap monitor before disabling capture.
-- **Frame gating**: frames are processed in `listening`/`capturing`, and in `speaking` only with
-  `bargeIn` enabled; otherwise dropped (`bargeIn=false` half-duplex fallback). AEC runs whenever
-  the mic is enabled, independent of `bargeIn` and state. VAD/segmenter reset on return to
-  `listening` and on a `bargeIn` toggle; a change applies to the next frame. The device adapter
-  does not know the state machine; the app decides. Shared mode keeps the mic busy without
-  locking other apps out.
+- **Frame gating**: frames are processed while the mic is enabled, except that with `bargeIn`
+  off they are dropped while any reply is active (including `thinking` before playback and
+  `speaking`; half-duplex fallback). AEC runs whenever the mic is enabled, independent of
+  `bargeIn` and state. VAD/segmenter reset on return to `listening` and on a `bargeIn` toggle; a
+  change applies to the next frame, and turning `bargeIn` off during an active interruption
+  recovers the accepted draft without automatic submission. The device adapter does not know the
+  state machine; the app decides. Shared mode keeps the mic busy without locking other apps out.
 - **Conversion** (pure Go): downmix averages channels; resampling is a **box low-pass** (mean of
   `ceil(inRate/outRate)` samples when downsampling) then **linear interpolation**; 48→16 kHz is
   an exact 3-sample average. Measured alias attenuation: 48→16 kHz **5.87 dB** for 10 kHz→6 kHz
@@ -129,11 +135,13 @@ historical).
 
 Rules (in the app, not the engine) follow Silero `VADIterator`/`get_speech_timestamps`:
 `threshold = 0.5` (start), `negThreshold = 0.35` (`max(threshold-0.15, 0.01)`, exit),
-`minSpeechDuration = 250 ms`, `minSilenceDuration = 100 ms`, `speechPad = 30 ms` (pre-roll and
-minimum tail), `maxSegmentDuration = 30 s` (configurable; forced completion preserving the
-buffer). Validation: threshold in `(0,1]`, `negThreshold > 0` and `< threshold`, positive
-durations, `speechPad >= 0`, `maxSegmentDuration >= minSpeechDuration`, at least one VAD frame
-(32 ms) — else `ErrInvalidSegmenterConfig`.
+`minSpeechDuration = 250 ms`, `speechPad = 30 ms` (pre-roll and minimum tail),
+`maxSegmentDuration = 30 s` (configurable; forced completion preserving the buffer). Trailing
+silence uses the fragment pause preference (default 200 ms; the segmenter config fallback is
+100 ms) and is frozen per active draft, so a draft keeps its trailing-silence setting while
+renewed speech before that silence keeps the fragment open. Validation: threshold in `(0,1]`, `negThreshold > 0`
+and `< threshold`, positive durations, `speechPad >= 0`, `maxSegmentDuration >=
+minSpeechDuration`, at least one VAD frame (32 ms) — else `ErrInvalidSegmenterConfig`.
 
 - Ring buffer of the last 30 ms plus the accumulated segment; states `silence → speech →
   trailingSilence`.
@@ -149,10 +157,62 @@ durations, `speechPad >= 0`, `maxSegmentDuration >= minSpeechDuration`, at least
   capped by available trailing samples and room to `maxSegmentDuration` (at least one exit frame,
   32 ms, or `SpeechPad` when larger).
 - Segments shorter than `minSpeechDuration` are discarded (`SpeechDiscarded`) → `listening`.
-- In `capturing`, segments wait for a free turn worker; while busy, frames are dropped outside
-  `listening`/`capturing`/`speaking` (barge-in uses the `speaking → capturing` path). Capture
-  stays open while the mic is enabled. Segmenter and phrase splitter are pure-Go and table-tested
-  without cgo.
+- Segments become draft fragments and are recognized sequentially while capture continues;
+  accepted fragments are bounded by the draft FIFO. Capture stays open while the mic is enabled.
+  Segmenter and phrase splitter are pure-Go and table-tested without cgo.
+
+## Continuous voice draft
+
+Go owns one continuous voice draft independently of the reply and session state; the frontend
+never edits it or sends it automatically. Service and event types:
+[voice-contracts.md](voice-contracts.md#continuous-voice-draft). Decision:
+[ADR-0039](../decisions/0039-continuous-voice-draft.md).
+
+- **Capture and ordering**: speech while the mic is enabled and no reply is active, or while any
+  reply is active with `bargeIn` enabled, accumulates into one draft. Speech ends after the
+  fragment pause and queues a fragment for STT; capture continues while STT runs. Accepted fragments
+  are recognized sequentially in a bounded FIFO of **16** pending fragments (queued plus in
+  flight), and recognized text is joined by single spaces in speech order. A new fragment beyond
+  the bound disables automatic submission, restores ducking and leaves the accepted fragments and
+  text as a `recoverable` draft with the generic `too many fragments` error; accepted fragments
+  continue draining.
+- **Two deadlines from the same speech end**: the fragment pause (default 200 ms) queues a
+  fragment for recognition and the send pause (default 2500 ms) permits automatic submission of
+  the whole draft. Both are measured independently from the same end of speech and frozen per
+  draft: a settings change applies to the next draft, and renewed speech within a draft restarts
+  the countdown and preserves earlier fragments. The countdown decrements on VAD frame boundaries
+  (32 ms precision) while quiet. Slow STT never restarts the delay; at the send deadline the
+  draft waits in `transcribing` for outstanding STT without restarting the timer.
+- **Resolution**: a ready draft with no active reply sends its combined text as one ordinary
+  user message and emits `voice.transcript` once with that text when accepted. With an active
+  reply and `bargeIn` enabled, the combined draft resolves through the same interruption policy
+  in `thinking` and `speaking` ([barge-in.md](barge-in.md)); `transcribing` covers outstanding STT
+  and a pending interruption decision (pending fragments may be zero while deciding). Renewed
+  speech while arbitration is pending invalidates that decision, keeps the draft and fragments,
+  and reconsiders the combined draft when it is ready again. A draft with no text and no pending
+  work at resolution clears to `idle` and settles the session with no message or error.
+- **Recovery**: Stop/microphone off, a fragment recognition error, fragment FIFO overflow or
+  turning `bargeIn` off during an active interruption disables automatic submission immediately.
+  Accepted fragments already queued drain one by one (`pendingFragments` counts them;
+  `version`/`text` update as each finishes), recognized text is retained, and Go never auto-sends
+  recoverable text. The UI waits until `pendingFragments` is zero before merging the text into
+  the typed composer for manual editing and sending, then dismisses the draft; early dismissal
+  while draining is rejected. Go keeps the recoverable draft until UI dismissal; new speech is
+  ignored (not deferred or queued) while it exists. An empty draft on Stop clears to `idle`.
+- **Independence**: draft status and countdown are authoritative in `VoiceDraft`; `voice.state`
+  remains the response/session state and can be `transcribing`, `arbitrating`, `thinking` or
+  `speaking` while capture and STT continue. The UI does not infer readiness or countdown from
+  `voice.state`.
+- **Ducking**: with `bargeIn` enabled, speech onset while a reply is active immediately lowers
+  the active playback stream volume to 25% of the user volume. A playback stream opening while
+  speech is still active opens ducked. Ducking is internal to the stream volume (user volume and
+  the saved preference are unchanged) and is restored on `continue`, no speech, discard, STT
+  error, queue overflow, decision settlement, Stop, typed-turn abort or turning `bargeIn` off.
+- **Typed turns**: an accepted typed send aborts an active non-recoverable draft and pending
+  unaccepted voice sends; a recoverable draft, including its draining accepted fragments,
+  survives typed turns until dismissal and never becomes a message.
+- **Privacy**: draft text and fragments are never persisted, spooled or logged outside the
+  normal chat message created by an accepted send; `voice.draft` is ephemeral and out of band.
 
 ## STT and dialogue
 
@@ -169,31 +229,41 @@ durations, `speechPad >= 0`, `maxSegmentDuration >= minSpeechDuration`, at least
   only when no reply is active; if another turn becomes active first, the conversation service
   rejects it and the voice send fails its turn without creating a message. This prohibition stays
   until a future single-dialogue queue is implemented (deferred, no timeline). An accepted typed
-  send cancels pending unaccepted voice STT sends/attempts so stale speech never becomes a
-  message; a late STT completion for an aborted attempt is inert (records its STT usage
-  unattributed, emits no transcript or message). An accepted typed turn also retires residual
-  speech from a previous terminal reply before the new turn's synthesis/playback begins.
-- **Profiles**: active audio profiles yield active profile IDs; factories build per turn;
-  settings changes apply next turn; none selected → `ErrNoActiveProfile` (turn error →
-  `listening`/`idle`). `bargeIn`, speech-start sensitivity, microphone and Lily-voice
-  capabilities, noise suppression, devices and phrase limit come from audio preferences
+  send cancels pending unaccepted voice sends and an active non-recoverable draft so stale speech
+  never becomes a message; a late STT completion for an aborted attempt is inert (records its STT
+  usage unattributed, emits no transcript or message). A recoverable draft, including its
+  draining accepted fragments, survives typed turns until dismissal. An accepted typed turn also
+  retires residual speech from a previous terminal reply before the new turn's synthesis/playback
+  begins.
+- **Profiles**: active audio profiles yield active profile IDs; the STT profile is resolved per
+  fragment and the TTS profile per reply; settings changes apply to the next fragment or reply;
+  none selected → `ErrNoActiveProfile` (fragment/turn error → `listening`/`idle`). `bargeIn`,
+  speech-start sensitivity, dictation pauses, microphone and Lily-voice capabilities, noise
+  suppression, devices and phrase limit come from audio preferences
   ([voice-contracts.md](voice-contracts.md#active-profiles-and-audio-preferences)).
 - **STT**: request carries audio, language and prompt; the pipeline sends an empty language and
-  prompt. Empty or whitespace transcript is **no speech**, not failure: `NoSpeechDetected` →
-  `listening` (`idle` if mic off; a barge-in capture → `speaking`, reply kept), with no error,
-  transcript, message or `voice.interruption`. A real STT error → `TranscriptionFailed`, same
-  transitions, `voice.state` error `"transcription failed"`. Adapter parameters:
+  prompt. Each fragment is one transcription request. Empty or whitespace transcript is **no
+  speech**, not failure: it adds no text and drains its pending slot, with no error, transcript,
+  message or `voice.interruption`; a draft with no text and no pending work when resolved clears
+  to `idle` and settles the session with no-speech/discard transitions (`listening` or `idle`;
+  an interrupting capture returns to the reply state). A real STT error disables automatic
+  submission and enters a `recoverable` draft with the generic `transcription failed` label;
+  accepted fragments drain and recognized text is retained, the session leaves its in-flight
+  state, and `voice.state` reports `"transcription failed"` unless a suppressed speaking turn
+  normalizes to `thinking`/finished. Adapter parameters:
   [voice-contracts.md](voice-contracts.md#speech-ports), [providers.md](providers.md).
-- **Dialogue**: send appends texts in order as separate user messages (one phrase normally;
-  pending + current for `yield`/`retort`; all pending on a natural `continue` flush) and
-  generates one streamed reply; the directive is empty except `retort`, where voice passes the
-  interruption directive. `silence` uses a user-only append of pending + current in one
-  transaction after the old stream drains, with no reply, generation, TTS/playback or `reply.*`
-  events; the stored user messages appear in history and future context
-  ([barge-in.md](barge-in.md#outcomes)). A ready transcript moves to `thinking` (or
-  `arbitrating`); arbiter availability comes from the preparation snapshot at speech onset.
-  Voice turns are ordinary messages; reply events reach the UI once through the shared reader
-  and the voice service for speech/state
+- **Dialogue**: send appends texts in order as separate user messages (one combined draft
+  normally; pending queued drafts plus the current combined draft for `yield`/`retort`; all
+  pending on a natural `continue` flush) and generates one streamed reply; the directive is
+  empty except `retort`, where voice passes the interruption directive. `silence` uses a
+  user-only append of pending plus the current combined draft in one transaction after the old
+  stream drains, with no reply, generation, TTS/playback or `reply.*` events; the stored user
+  messages appear in history and future context ([barge-in.md](barge-in.md#outcomes)). A ready
+  draft sends directly when no reply is active, or resolves through the interruption policy
+  while a reply is active with `bargeIn` enabled during `thinking` or `speaking`; arbiter
+  availability comes from the preparation snapshot at draft speech onset (changes apply next
+  draft). Voice turns are ordinary messages; reply events reach the UI once through the shared
+  reader and the voice service for speech/state
   ([voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery),
   [ADR-0024](../decisions/0024-one-lily-entity.md)).
 - **Phrase split**: deltas accumulate; the splitter uses one limit — `ttsPhraseLimitRunes`
@@ -285,9 +355,9 @@ and splitter rules above still apply to every spoken phrase.
   to the request voice, empty uses the profile/engine default; requests send an empty language
   and speed `0`. Provider parameters: [voice-contracts.md](voice-contracts.md#speech-ports).
 - **Retort / pending**: `retort` has no special TTS/record path (ordinary assistant message). A
-  natural reply end flushes pending phrases as one batch → one ordinary reply; the pending
-  barge-in phrase queue (max 4; further phrases dropped with a warning) belongs to
-  [barge-in.md](barge-in.md).
+  natural reply end flushes pending queued drafts as one batch → one ordinary reply; the pending
+  barge-in continuation queue (max 4 combined drafts; further drafts dropped with a warning)
+  belongs to [barge-in.md](barge-in.md).
 - **Latency**: one-shot starts after the first phrase; streaming on the first chunk. Short-reply
   latency = STT + first LLM token + first TTS (full phrase / first chunk). TTS pipelining
   overlaps LLM reading; playback order is strictly sequential.
@@ -295,9 +365,12 @@ and splitter rules above still apply to every spoken phrase.
   uses the same bootstrap read) initializes the status volume; live volume changes are
   authoritative and apply to the open stream; enabling the mic or opening a stream applies the
   in-memory volume (a stale debounced value must not overwrite it); later UI changes apply
-  immediately and persist after the 300 ms debounce. The adapter applies volume at read time and
-  holds two seconds of the negotiated format clamped to 16 MiB; drain waits for queue empty plus
-  a 50 ms device-period tail.
+  immediately and persist after the 300 ms debounce. Ducking multiplies the active stream volume
+  by `0.25` on speech onset during an active reply with barge-in enabled without changing status
+  volume or the saved preference; a stream opened while speech is active starts ducked, and the
+  user volume is restored on settlement, `continue`, Stop or barge-in off. The adapter applies
+  volume at read time and holds two seconds of the negotiated format clamped to 16 MiB; drain
+  waits for queue empty plus a 50 ms device-period tail.
 - **Completion**: after drain the worker closes the playback stream and synthesizer **before**
   posting done; then the loop runs `SpeakingFinished` → `listening` if mic enabled else `idle`,
   emits `voice.state`, resets VAD when listening, and starts the pending turn (or idle). A TTS or
@@ -318,11 +391,14 @@ emitting `reply.cancelled`.
   listening` (mic on) or `idle`. Stop while `speaking` → `thinking`, then once the reply terminal
   and stream settlement are observed → finished. Stop while `thinking` (before playback) stays
   `thinking` and finishes the same way; stop before playback never creates audio.
-- **During barge-in**: capture and the pending decision are preserved; a suppressed turn that
-  would return to `speaking` silently normalizes to `thinking`/finished for continue, discard,
-  no-speech, transcription-failure and mic-disable paths (no false `speaking`).
-  `yield`/`retort`/`silence` keep their ordinary cancellation and drain; `silence` leaves an
-  already terminal reply unchanged. A new barge-in still requires an actual playback run.
+- **During barge-in**: Stop/microphone off or turning `bargeIn` off during an active
+  interruption cancels the pending arbitration without applying a decision, disables automatic
+  submission, retains accepted input as a `recoverable` draft (accepted fragments drain), restores
+  ducking and leaves the reply state intact; a suppressed turn that would return to `speaking`
+  silently normalizes to `thinking`/finished for continue, discard, no-speech,
+  transcription-failure and mic-disable paths (no false `speaking`). `yield`/`retort`/`silence`
+  keep their ordinary cancellation and drain; `silence` leaves an already terminal reply
+  unchanged. Speech during `thinking` (before playback) uses the same interruption policy.
 - **TTS usage**: already-recorded phrases stay; an in-flight synthesis cancelled by the stop is
   recorded `cancelled`; suppressed unstarted phrases record no TTS usage. Empty, mismatched,
   stale or already-stopped ids are no-ops without state events.
@@ -353,18 +429,22 @@ emitting `reply.cancelled`.
   capacity 8). One command-loop goroutine owns mutable session/turn state; helper goroutines post
   results back. Adapter errors never crash the session: logged without user text/secrets, mapped
   to UI events/state, and the session returns to `listening` (or `idle` if mic off) except stop.
-  Mapping: STT failure → transcription failed; empty transcript → no speech (no error); empty
-  LLM reply → reply failed from `thinking`; TTS/playback failure → speaking failed from
+  Mapping: STT failure → `recoverable` draft with `transcription failed` (no auto-send) and
+  `voice.state` error `"transcription failed"`; fragment FIFO overflow → `recoverable` draft with
+  `too many fragments` and the same `voice.state` error; empty transcript → no speech (no error);
+  empty LLM reply → reply failed from `thinking`; TTS/playback failure → speaking failed from
   `speaking`; interruption failure → effective `yield`; capture read error → mic off with
   `microphone is unavailable: <cause>`; silence append failure → `failed to save message` from
   `thinking` with no `voice.interruption` and no automatic retry (returns to `listening` or
   `idle`).
 - **Presentation events**: the bounded queue and SQLite spool policy (memory 256, spill 768, cap
-  1024, priority eviction, 2 s spool timeout, throttled warnings, `voice.micLevel` exclusion) is
-  owned by [voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery)
+  1024, priority eviction, 2 s spool timeout, throttled warnings, `voice.micLevel` and
+  `voice.draft` exclusion) is owned by
+  [voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery)
   ([ADR-0008](../decisions/0008-voice-playback-and-event-spool.md)). Reply events (including
   reasoning/tool/activity) are emitted once by the shared reader's UI sink and never enter the
-  voice buffer/spool. A panicking sink is recovered and logged; sinks must not call back into the
+  voice buffer/spool; `voice.draft` is emitted out of band to its draft sink and never enters
+  the buffer/spool. A panicking sink is recovered and logged; sinks must not call back into the
   service synchronously. One-shot stop drains accepted commands in order before exit; the final
   drain includes spilled records. The spool is cleared at startup before the voice service is
   created (failure warns). Shutdown order: voice stop with final drain → conversation shutdown →
@@ -408,17 +488,19 @@ policy: attributes are numeric, boolean or derived only — **never** transcript
 secrets or raw audio (text length is a rune count). Purpose: diagnose echo during barge-in and
 silent barge-in branches. AEC triage is owned by
 [echo-cancellation.md](echo-cancellation.md#diagnostics-and-logging). Voice logs cover VAD
-speech start/discard/segment and an
-ignored barge-in phrase (with reason), STT result/empty-transcript/transcription-failure (with
+speech start/discard/segment, ignored speech while barge-in is off or a recoverable draft is
+pending, draft fragment queue overflow, STT result/empty-transcript/transcription-failure (with
 timing, RMS/peak, interrupting and arbiter/text-length attributes), device preference/fallback/
 read warnings, and capability/preference-reconcile warnings that fail closed or suppress speech
-and never include transcript or audio.
+and never include draft/transcript text or audio. Draft text and `voice.draft` are never logged,
+spooled or persisted.
 
 ## Memory and temporary audio spool
 
-- **MVP**: audio is not persisted; segments, clips and queues live in memory with bounded
-  buffers; no audio archive. Separate from the presentation **event** spool (`voice_event_spool`:
-  voice UI events only, not audio).
+- **MVP**: audio and the continuous draft are not persisted; segments, draft fragments, clips
+  and queues live in memory with bounded buffers; no audio archive. Separate from the
+  presentation **event** spool (`voice_event_spool`: voice UI events only, not audio or draft
+  text).
 - **Future (optional, disabled by default)**: temporary spool of long segments/clips to files in
   the OS temp folder behind a separate internal interface (hidden from audio input, audio output
   and synthesizers). Requirements: created only when explicitly enabled and memory is short;
@@ -436,9 +518,10 @@ remains ([barge-in.md](barge-in.md)). Related: [name-trigger.md](../features/nam
 
 ## Verification and pending gates
 
-Automated checks cover the voice pipeline, devices, monitor, speech-start sensitivity, speech
-eligibility, shared reply ownership and capability behavior per
-[testing-voice.md](../standards/testing-voice.md) and
+Automated checks cover the voice pipeline, continuous voice draft (deadlines, frozen delays,
+countdown frames, bounded FIFO overflow, STT drain, recovery/dismissal, barge-in off recovery,
+ducking), devices, monitor, speech-start sensitivity, speech eligibility, shared reply ownership
+and capability behavior per [testing-voice.md](../standards/testing-voice.md) and
 [testing.md](../standards/testing.md); the real-provider suite is manual only
 ([ADR-0021](../decisions/0021-real-provider-integration-tests.md)). Real providers (distinct
 reasoning/commentary/final channels, no channels, multi-round tools), audio hardware, the native
@@ -462,8 +545,11 @@ failure are owned by
 - Dialogue streams without speech signals keep the previous accumulated-delta speech feed and
   `currentReply` as a compatibility fallback; current conversation streams always carry speech
   signals.
-- Audio is never persisted; `voice_event_spool` stores only `voice.state`, `voice.transcript`
-  and `voice.interruption`; reply events and live reasoning/tool/activity bypass it.
+- Audio and draft text are never persisted; `voice_event_spool` stores only `voice.state`,
+  `voice.transcript` and `voice.interruption`; reply events, live reasoning/tool/activity,
+  `voice.micLevel` and `voice.draft` bypass it. The continuous draft replaces single-phrase
+  capture; its read-only preview and countdown are UI contracts in
+  [voice-contracts.md](voice-contracts.md#continuous-voice-draft).
 
 ## References
 
@@ -485,7 +571,8 @@ failure are owned by
   metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
   [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
   [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
-  [ADR-0038 manual microphone sensitivity](../decisions/0038-manual-microphone-sensitivity.md)
+  [ADR-0038 manual microphone sensitivity](../decisions/0038-manual-microphone-sensitivity.md),
+  [ADR-0039 continuous voice draft](../decisions/0039-continuous-voice-draft.md)
 - [voice-contracts.md](voice-contracts.md), [echo-cancellation.md](echo-cancellation.md),
   [barge-in.md](barge-in.md), [journal.md](journal.md), [ports.md](ports.md),
   [conversation-contracts.md](conversation-contracts.md), [engines.md](engines.md),

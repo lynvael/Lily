@@ -13,13 +13,15 @@ UX: [design/voice.md](../design/voice.md).
   ordinary-turn "no reply" path.
 - **Barge-in `silence`**: the decision-model arbiter has a fourth outcome `silence`, reserved by
   the built-in prompt for an explicit request to stop talking or not answer (ADR-0034). The
-  arbiter runs only during barge-in while Lily speaks; ordinary turns do not consult it.
+  arbiter runs only for a voice draft resolved while a reply is active (`thinking` or
+  `speaking`) with barge-in enabled; ordinary turns do not consult it.
   `silence` cancels/drains the current reply like `yield` (leaving an already terminal reply
-  unchanged), atomically saves pending `continue` phrases plus the current phrase in arrival
-  order as separate completed user messages via the user-only append path, and generates no
+  unchanged), atomically saves pending queued drafts plus the current combined draft in arrival
+  order as completed user messages via the user-only append path, and generates no
   reply, generation, TTS, playback or `reply.*` events. It emits `voice.interruption` with decision `silence` only after commit (also
-  when superseded, so the UI reconciles history without touching a newer turn); each saved phrase
-  also emits `voice.transcript`. The session stays `thinking` while saving, then returns to
+  when superseded, so the UI reconciles history without touching a newer turn); each saved draft
+  also emits `voice.transcript` with its combined text. The session stays `thinking` while
+  saving, then returns to
   `listening` (mic on) or `idle`. A failed save reports `failed to save message` via
   `voice.state`, emits no `voice.interruption` and has no automatic retry. Arbiter failure,
   timeout, low confidence or refusal still falls back to `yield`.
@@ -37,8 +39,8 @@ UX: [design/voice.md](../design/voice.md).
 
 ## Decisions settled for barge-in (ADR-0034)
 
-- The transcript is kept: pending + current phrases are saved as user messages and appear in
-  history and future context.
+- The transcript is kept: pending queued drafts plus the current combined draft are saved as
+  user messages and appear in history and future context.
 - No reply, TTS, playback or reply events; the UI reconciles history on the one
   `voice.interruption` emitted after commit.
 - UI feedback: the existing interruption line shows `Lily stayed silent` (transcript in title).

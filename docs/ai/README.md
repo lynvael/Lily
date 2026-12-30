@@ -19,15 +19,15 @@ Status: Current for all 17 documents.
 | [domain-model](architecture/domain-model.md) | Aggregates, invariants, transaction boundaries |
 | [ports](architecture/ports.md) | Port map, cancellation and error semantics, adapter obligations |
 | [conversation-contracts](architecture/conversation-contracts.md) | Single dialogue, turn and reply streams, tools and bindings, prompt composition, artifacts, history and context budget |
-| [voice-contracts](architecture/voice-contracts.md) | Voice interfaces, buffer ownership, service API, event spool |
+| [voice-contracts](architecture/voice-contracts.md) | Voice interfaces, continuous draft and status API, buffer ownership, service API, event spool |
 | [settings-contracts](architecture/settings-contracts.md) | Settings, profile, neutral tool access, MCP configuration and instruction validation, update semantics, secrets |
 | [statistics](architecture/statistics.md) | Global ledger, attribution, pricing, per-message reporting |
 | [journal](architecture/journal.md) | Logging contract, reader guarantees, Journal boundary |
 | [engines](architecture/engines.md) | Engine registry, descriptors, validation, pricing |
 | [providers](architecture/providers.md) | Adapter protocols, parameters, capabilities, timeouts, redaction |
-| [audio-pipeline](architecture/audio-pipeline.md) | Voice lifecycle, segmentation, TTS, cancellation, recovery |
+| [audio-pipeline](architecture/audio-pipeline.md) | Voice lifecycle, segmentation, continuous draft, TTS, cancellation, recovery |
 | [echo-cancellation](architecture/echo-cancellation.md) | Progressive hybrid AEC, alignment, suppression, hardware gates |
-| [barge-in](architecture/barge-in.md) | Interruption trigger, arbiter budget, outcomes, fallback, prompts |
+| [barge-in](architecture/barge-in.md) | Interruption during reply phases, arbiter budget, outcomes, fallback, prompts |
 | [persistence](architecture/persistence.md) | Single-dialogue storage, transaction boundaries, compatibility guard |
 | [project-structure](architecture/project-structure.md) | Placement principles, composition root, where code belongs, MCP supporting runtime |
 | [runtime](architecture/runtime.md) | Configuration, MCP startup/reload/shutdown, startup and shutdown, build constraints |
@@ -124,6 +124,7 @@ Status: Planned or deferred unless noted; no listed ordinary-turn feature is imp
 | [0036](decisions/0036-neutral-global-tool-access.md) | Neutral global tool access and peer tool sources | Accepted (2026-12-30); composition, access gating, peer sources and binding placement moved to ADR-0037, and MCP UI global-switch compatibility entry point plus MCP snapshot global flag removed by ADR-0037 |
 | [0037](decisions/0037-toolpool-package.md) | Tool pool package and removal of the MCP global switch surface | Accepted (2026-12-30); partially supersedes ADR-0036 |
 | [0038](decisions/0038-manual-microphone-sensitivity.md) | Manual microphone sensitivity for speech start | Accepted (2026-12-30) |
+| [0039](decisions/0039-continuous-voice-draft.md) | Continuous voice draft and interruption during replies | Accepted (2026-12-30) |
 
 Echo cancellation and interruption policy: the echo-dominance gate and its diagnostics were
 removed (item 68; ADR-0019 is historical); P3/P6 owner-hardware verification of the combined

@@ -174,8 +174,9 @@ the native desktop shell and a live user database remain unverified. Rules:
 
 ## What we do not test with real hardware in CI
 
-- Real microphone, speakers, audio devices and latency: manual smoke only; CI uses fake ports and
-  audio fixtures. Echo-cancellation hardware behavior uses synthetic fixtures plus the manual
+- Real microphone, speakers, audio devices and latency (including continuous draft timing with
+  real STT latency): manual smoke only; CI uses fake ports and deterministic frames/fixtures.
+  Echo-cancellation hardware behavior uses synthetic fixtures plus the manual
   hardware smoke pass (P3/P6 in
   [ADR-0013 acoustic echo cancellation](../decisions/0013-echo-cancellation.md); P3/P6 pending
   before hardware acceptance) on the combined Sparse→Speex hybrid; Sparse-only trials do not
@@ -202,7 +203,7 @@ the native desktop shell and a live user database remain unverified. Rules:
 ```bash
 go test ./...                          # unit + adapter contract
 go test -race ./...                    # mandatory for concurrent code
-golangci-lint run                      # config .golangci.yml
+golangci-lint run                      # config .golangci.yml (unparam, modernize enabled)
 CGO_ENABLED=1 go test ./adapters/aec/speexdsp/... -v
 cd frontend
 npm run build                          # tsc && vite build --mode production

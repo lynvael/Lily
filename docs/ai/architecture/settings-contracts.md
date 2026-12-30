@@ -41,29 +41,38 @@ clears missing profile references with warnings while preserving both voice capa
 - A missing settings file loads defaults, which materialize default generation parameters.
   Validation covers custom generation parameters and prompts, playback volume, TTS voice, noise
   suppression level `0..40`, microphone speech-start sensitivity `-80..0` dBFS (integer; both
-  endpoints literal, `0` full scale, `-80` floor), TTS phrase limit `20..1000` runes and opaque
-  audio device IDs (trimmed, at most 256 runes; longer fails with `ErrInvalidAudioDevice`). There
-  is no settings-not-found sentinel.
+  endpoints literal, `0` full scale, `-80` floor), dictation pauses, TTS phrase limit `20..1000`
+  runes and opaque audio device IDs (trimmed, at most 256 runes; longer fails with
+  `ErrInvalidAudioDevice`). Dictation pauses are integer milliseconds: `fragmentSilenceMs`
+  `1..10000` (default `200`, `ErrInvalidFragmentSilenceMs`) and `sendSilenceMs` `1..60000`
+  (default `2500`, `ErrInvalidSendSilenceMs`), with `sendSilenceMs >= fragmentSilenceMs`; each
+  update validates its range and the cross-field rule against the other committed value.
+  Validation never silently clamps. There is no settings-not-found sentinel.
 - Legacy settings defaults: missing `noiseSuppression` and `noiseSuppressionDb` load as `true` and
   `15`; missing `micSensitivityDb` loads as `-50` (fresh settings also default `-50`); missing
-  `ttsPhraseLimitRunes` loads as `120`; missing `preserveThinking` loads as `true`; missing
-  `bargeIn` loads as `true` (fresh settings also default true); missing `microphoneEnabled` and
-  `lilyVoiceEnabled` load as `true`; missing audio device IDs load as empty strings; missing
-  `toolsEnabled` (or legacy `mcpEnabled`) loads as `true`; missing MCP server/tool switches load
-  as enabled; missing MCP trust loads empty; missing instructions load empty. Explicit `false` and
-  `0` are preserved. Out-of-range noise suppression, microphone sensitivity and phrase limit fail
-  load with their domain sentinels; there is no silent clamp. Both capability booleans are always
-  written on save.
-- Backend update methods are immediate, with no server-side debounce. The frontend debounces
-  settings edits by 300 ms before calling the settings service, except the two voice capability
-  switches and the chat composer global LLM profile selector, which flush immediately through the
-  serialized settings queue and grouped default-model update. The selector is a frontend
-  presentation of the same default-model update; there is no backend, API or schema change
-  ([frontend.md](../standards/frontend.md)). Playback volume applies to playback immediately while
-  being persisted through the debounced update. Noise suppression applies live through the echo
-  capture-reader poll (about 100 ms). Speech-start sensitivity applies live to the next
-  speech-start decision from committed capture preferences without restarting capture or
-  resetting VAD/segmenter. Profiles save immediately, without debounce.
+  dictation pauses load as `fragmentSilenceMs = 200` and `sendSilenceMs = 2500` (fresh settings
+  also default those values); missing `ttsPhraseLimitRunes` loads as `120`; missing
+  `preserveThinking` loads as `true`; missing `bargeIn` loads as `true` (fresh settings also
+  default true); missing `microphoneEnabled` and `lilyVoiceEnabled` load as `true`; missing audio
+  device IDs load as empty strings; missing `toolsEnabled` (or legacy `mcpEnabled`) loads as
+  `true`; missing MCP server/tool switches load as enabled; missing MCP trust loads empty;
+  missing instructions load empty. Explicit `false` and `0` are preserved. Out-of-range noise
+  suppression, microphone sensitivity, dictation pauses and phrase limit fail load with their
+  domain sentinels; there is no silent clamp. Both capability booleans and both dictation pauses
+  are always written on save.
+- Backend update methods are immediate, with no server-side debounce. `UpdateFragmentSilenceMs`
+  and `UpdateSendSilenceMs` reject non-integer/out-of-range values and cross-field violations
+  (`fragmentSilenceMs > sendSilenceMs` or `sendSilenceMs < fragmentSilenceMs`). The frontend
+  debounces settings edits by 300 ms before calling the settings service, except the two voice
+  capability switches and the chat composer global LLM profile selector, which flush immediately
+  through the serialized settings queue and grouped default-model update. The selector is a
+  frontend presentation of the same default-model update; there is no backend, API or schema
+  change ([frontend.md](../standards/frontend.md)). Playback volume applies to playback
+  immediately while being persisted through the debounced update. Noise suppression applies live
+  through the echo capture-reader poll (about 100 ms). Speech-start sensitivity applies live to
+  the next speech-start decision from committed capture preferences without restarting capture or
+  resetting VAD/segmenter. Dictation pauses apply to the next draft and are frozen for the active
+  draft. Profiles save immediately, without debounce.
 - A reply or voice turn reads the active default model profile at turn start. There is no
   profile-switch coordination API, so an already-running capture may produce a turn that reads the
   previous profile; this is an accepted frontend race.
@@ -176,13 +185,13 @@ trimming and prompt composition belong to
 from the next reply and are never stored in dialogue.
 
 Voice capabilities and capture preferences read the same committed lock-free snapshot: microphone
-and Lily voice switches, barge-in and speech-start sensitivity are published on load and every
-successful commit together with preserve-thinking and never take the writer lock. The directed
-`audioprefs` adapter reads them; before the first load it reports a not-loaded error, and voice
-treats capability read errors and not-loaded as disabled (fail closed). Capture preference read
-errors keep the last known barge-in and sensitivity; before the first successful read voice uses
-barge-in off and sensitivity `-50`. Reads are bounded by a 2 s context where a settings read can
-block. The two voice capability writes from the UI settings backend
+and Lily voice switches, barge-in, speech-start sensitivity and both dictation pauses are
+published on load and every successful commit together with preserve-thinking and never take the
+writer lock. The directed `audioprefs` adapter reads them; before the first load it reports a
+not-loaded error, and voice treats capability read errors and not-loaded as disabled (fail
+closed). Capture preference read errors keep the last known barge-in, sensitivity and dictation
+pauses; before the first successful read voice uses barge-in off, sensitivity `-50` and dictation
+pauses `200`/`2500`. Reads are bounded by a 2 s context where a settings read can block. The two voice capability writes from the UI settings backend
 are delegated through a UI decorator to the standard-library `internal/voiceprefs` coordinator;
 all other settings writes go to settings directly. After a successful microphone or Lily voice
 switch commit, with the writer lock already released, the coordinator synchronously asks the
@@ -193,9 +202,9 @@ persistence
 metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
 [ADR-0031](../decisions/0031-hybrid-composition-boundaries.md)).
 
-Lily consumes settings through its own interruption-settings port: at speech onset it snapshots
-the decision profile id, decision instructions, main system prompt and retort prompt; a change
-applies from the next barge-in attempt. Voice reads no arbiter settings. Stored arbiter prompts
+Lily consumes settings through its own interruption-settings port: at draft speech onset it
+snapshots the decision profile id, decision instructions, main system prompt and retort prompt;
+a change applies from the next draft. Voice reads no arbiter settings. Stored arbiter prompts
 are trimmed to at most 8000 runes; empty values resolve inside Lily to its defaults, which are
 also exposed read-only to the UI. Conversation replies receive their effective prompt through the
 per-turn composer created by Lily's send path, applied under the service admission lock and never
@@ -314,10 +323,11 @@ aggregate. No operation returns secret or agent-file content beyond the ordered 
 ## Compatibility
 
 - Legacy settings files: missing noise suppression and level load as true and 15; missing
-  microphone sensitivity as `-50`; missing TTS phrase limit as 120; missing preserve-thinking as
-  true; missing voice capability switches as true; missing audio device IDs as empty strings.
-  Explicit false and zero are preserved; explicit out-of-range values fail load with no silent
-  clamp. Both capability booleans are always written on save.
+  microphone sensitivity as `-50`; missing dictation pauses as `fragmentSilenceMs = 200` and
+  `sendSilenceMs = 2500`; missing TTS phrase limit as 120; missing preserve-thinking as true;
+  missing voice capability switches as true; missing audio device IDs as empty strings. Explicit
+  false and zero are preserved; explicit out-of-range or cross-field-invalid values fail load with
+  no silent clamp. Both capability booleans and both dictation pauses are always written on save.
 - `profiles.json` remains version 1; legacy `secret_ref` is ignored on load and omitted on save;
   save sorts profiles by type then id.
 - `config.json` holds `dbPath`, `logLevel` and optional `mcpServers`; legacy engine-profile
@@ -332,9 +342,10 @@ aggregate. No operation returns secret or agent-file content beyond the ordered 
 ## Verification and pending gates
 
 - Automated coverage exercises settings and profile validation through the engine catalog and
-  registry, atomic storage, defaults, legacy restore, explicit false and zero, pointer
-  serialization, lock-free snapshots including capture preferences, update methods, neutral tool
-  access generation commit semantics, keyring
+  registry, atomic storage, defaults, legacy restore, explicit false and zero, dictation pause
+  bounds, cross-field validation and next-draft freezing, pointer serialization, lock-free
+  snapshots including capture preferences, update methods, neutral tool access generation commit
+  semantics, keyring
   cleanup, not-loaded fail-closed reads, post-write voice reconcile, tool-preferences save
   serialization and reconcile-failure isolation, tool pool access gate, opaque source bindings
   and dispatch revocation, MCP read-only access/runtime reconcile, and frontend-only profile
@@ -366,7 +377,8 @@ aggregate. No operation returns secret or agent-file content beyond the ordered 
   [ADR-0035 native desktop tools](../decisions/0035-native-desktop-tools.md),
   [ADR-0036 neutral global tool access](../decisions/0036-neutral-global-tool-access.md),
   [ADR-0037 tool pool package](../decisions/0037-toolpool-package.md),
-  [ADR-0038 manual microphone sensitivity](../decisions/0038-manual-microphone-sensitivity.md)
+  [ADR-0038 manual microphone sensitivity](../decisions/0038-manual-microphone-sensitivity.md),
+  [ADR-0039 continuous voice draft](../decisions/0039-continuous-voice-draft.md)
 - [domain-model.md](domain-model.md), [engines.md](engines.md),
   [persistence.md](persistence.md), [conversation-contracts.md](conversation-contracts.md),
   [voice-contracts.md](voice-contracts.md), [ports.md](ports.md)

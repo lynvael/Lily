@@ -16,15 +16,16 @@ MCP and instruction decisions: [ADR-0029](../decisions/0029-mcp-tools-and-system
   `settings.load` error branches. Header "Settings" with subtitle that changes save automatically
   and apply to the next message or voice turn.
 - Tabs: **Model**, **Audio**, **Voice**, **Advanced**, **Tools**, **MCP**, **Integrations**,
-  **Instructions**, **Engine profiles** (default `model`). Voice and Advanced show a destructive
-  dot + sr-only "(has validation errors)" while invalid; Model has no dot (no local validation)
-  but cues the Advanced quarter-window rule. An empty LLM profile is valid (a fresh install has no
-  error state). Tools, MCP, Integrations and Instructions have their own inline notices and
-  controls, no footer validation dot.
+  **Instructions**, **Engine profiles** (default `model`). Audio, Voice and Advanced show a
+  destructive dot + sr-only "(has validation errors)" while invalid; Model has no dot (no local
+  validation) but cues the Advanced quarter-window rule. An empty LLM profile is valid (a fresh
+  install has no error state). Tools, MCP, Integrations and Instructions have their own inline
+  notices and controls, no footer validation dot.
 - Validation ownership: generation parameters and custom arbiter prompts → Advanced; `ttsVoice`
-  → Voice; Max tokens' context-window limit → Advanced, cued on Model. Generation parameters and
-  the Decision model moved from Model/Voice to Advanced (item 45); the global tool switch, MCP and
-  instructions apply independently with immediate persistence (item 67).
+  → Voice; `fragmentSilenceMs`/`sendSilenceMs` → Audio; Max tokens' context-window limit →
+  Advanced, cued on Model. Generation parameters and the Decision model moved from Model/Voice to
+  Advanced (item 45); the global tool switch, MCP and instructions apply independently with
+  immediate persistence (item 67).
 - Auto-save: 300 ms after the last change (no Save button), except the two voice capability
   switches (immediate flush); the global tool switch, profile create/edit/delete, secret
   set/clear, MCP actions and instruction mutations are immediate with inline statuses/notices.
@@ -96,7 +97,7 @@ Generation parameters moved to Advanced (item 45) and save in the same grouped p
 ## Audio tab
 
 Single card "Audio devices" for microphone/speaker selection, input level test, microphone
-sensitivity and output volume. When voice is loaded and unusable (`available=false` or device probe unavailable): muted
+sensitivity, output volume and dictation pauses. When voice is loaded and unusable (`available=false` or device probe unavailable): muted
 unavailable line, selectors and meter disabled, meter hint "Microphone test is unavailable.".
 When Microphone is off, the microphone select and meter are disabled with reason `Microphone is
 off in Settings → Voice.` (also the meter hint) and the monitor is suppressed; speaker
@@ -131,6 +132,17 @@ unavailable copy.
   value still saves). Live failure shows `audio.volume` `ErrorNotice` (optional `Details`); Retry
   repeats the live call with the current value when voice is available; stale attempts ignore
   older results.
+- **Dictation pauses**: section with two integer millisecond inputs: "Fragment pause (ms)"
+  (`fragmentSilenceMs`, default 200, 1..10000) and "Send pause (ms)" (`sendSilenceMs`, default
+  2500, 1..60000), with hints that both are measured from the end of speech, a fragment is
+  recognized after the fragment pause, the whole draft is sent after the send pause, renewed
+  speech restarts the countdown and keeps earlier fragments, and pending recognition finishes
+  before sending. Validation rejects non-integers/out-of-range values (`Enter a whole number of
+  milliseconds (1 or more)` / `At most N ms`) and send below fragment (`Must be at least the
+  fragment pause (N ms)`); errors are inline, replace the hint, and light the Audio tab dot
+  instead of saving. Valid edits auto-save with the 300 ms debounce; an invalid pair queues
+  nothing, and fixing the other field persists both valid values. Values apply from the next
+  draft; an active draft keeps its frozen pauses.
 - **Monitor lifecycle**: loads devices on mount; once loaded, audio usable and committed
   Microphone on, starts the monitor. Changing input or Retry restarts it (start supersedes the
   previous monitor; no stop→start race). Leaving, audio unusable or Microphone off stops it.
@@ -213,8 +225,10 @@ save"; Advanced dot; context failures also cued on Model.
 
 - **Voice barge-in (hands-free)**: switch `bargeIn` (default on for fresh and legacy-missing
   settings; explicit saved `false` honored), hint that it works with speakers or headphones,
-  echo cancels Lily's own voice, off gives half-duplex if she still interrupts herself, and a
-  headset hardware mute switch is invisible. Echo cancellation is always on with the microphone
+  echo cancels Lily's own voice, off gives half-duplex during any active reply (including
+  thinking) if she still interrupts herself, and a headset hardware mute switch is invisible.
+  Turning it off mid-interruption recovers accepted input as a not-auto-sent draft and leaves the
+  reply running. Echo cancellation is always on with the microphone
   and has no off switch ([ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md)).
   No new interruption preference exists; without a selected Decision model interrupting Lily
   stops the reply and treats speech as a new message. Default barge-in on is item 55,
@@ -222,10 +236,11 @@ save"; Advanced dot; context failures also cued on Model.
   ([voice.md](voice.md#limitations-and-pending-gates)).
 - **Decision model (interruption arbiter)**: select over decision profiles only; first item
   "None (treat interruption as a new message)". Helper explains the optional arbiter picks
-  yield/continue/retort/silence during playback; silence stops the current reply, keeps pending
-  and current phrases without a new reply, and returns to listening; retort replies come from the
-  main LLM with the retort prompt; with barge-in on and no Decision model Lily stops speaking and
-  treats speech as a new message. Empty list → "open Engine profiles".
+  yield/continue/retort/silence during thinking or playback; silence stops the current reply,
+  keeps pending queued drafts and the current combined draft without a new reply, and returns to
+  listening; retort replies come from the main LLM with the retort prompt; with barge-in on and
+  no Decision model Lily stops speaking and treats speech as a new message. Empty list → "open
+  Engine profiles".
 - **Decision and retort prompts**: collapsible (collapsed by default; open state local, survives
   tab switches), trigger is a full-width outline button with label and chevron. An invalid custom
   prompt while closed shows "One of the custom prompts is invalid." and "Review prompts" beside
@@ -437,11 +452,12 @@ profiles and keys apply to the next message or voice turn; header "Add profile".
 
 - No provider TTS voice list (`ttsVoice` is free text). No migration from legacy `config.json`
   engine sections: profiles live in `profiles.json`; legacy keys are ignored.
-- Changes apply to the next message or voice turn (arbiter config to the next barge-in attempt);
-  exceptions: voice capabilities immediately (reconciled after committed write; off gestures stop
-  capture/playback immediately), volume immediately, `bargeIn` to the next frame/speech decision,
-  microphone sensitivity to the next speech start live, input device to the next microphone-on
-  intent, output device to the next playback stream, phrase limit from the next reply.
+- Changes apply to the next message or voice turn (arbiter config to the next draft speech
+  onset); exceptions: voice capabilities immediately (reconciled after committed write; off
+  gestures stop capture/playback immediately), volume immediately, `bargeIn` to the next frame,
+  dictation pauses from the next draft while an active draft keeps its frozen pauses, microphone
+  sensitivity to the next speech start live, input device to the next microphone-on intent,
+  output device to the next playback stream, phrase limit from the next reply.
 - Microphone sensitivity distinguishes levels, not speakers: quiet starts may be missed and loud
   echo can still start speech; the initial threshold is a tuning starting point, not a hardware
   acceptance result.
@@ -474,8 +490,8 @@ profiles and keys apply to the next message or voice turn; header "Add profile".
   results, including clipboard text and workspace content, can reach the model provider and
   persist in local conversation history, and revocation cannot recall disclosed data or undo a
   clipboard write or application launch ([ADR-0035](../decisions/0035-native-desktop-tools.md)).
-- No arbiter profile by default: speech during `speaking` yields immediately; deleting the
-  selected profile is blocked while in use.
+- No arbiter profile by default: a ready draft during an active reply (thinking or speaking)
+  yields immediately; deleting the selected profile is blocked while in use.
 - Browser mock fakes audio devices, automatic capture levels, permission enforcement, a simulated
   microphone monitor stream and preserve-reasoning, seeds two LLM profiles for the composer
   selector, and seeds MCP servers/instructions with failure flags owned by
@@ -495,10 +511,12 @@ profiles and keys apply to the next message or voice turn; header "Add profile".
 
 ## Verification and pending gates
 
-- Pure settings save, edit-profile, validation, profile-switch, selector, tools switch store,
+- Pure settings save, edit-profile, validation (including dictation delay bounds and
+  cross-field ordering), profile-switch, selector, tools switch store,
   MCP state/display, built-in tool and integration catalog presentation and instruction
   validation/order logic is covered by the frontend Node test suite; voice/Audio
-  gating is covered under [voice.md](voice.md#verification-and-pending-gates). Real third-party
+  gating and draft recovery are covered under
+  [voice.md](voice.md#verification-and-pending-gates). Real third-party
   MCP servers, native desktop UI smoke and live provider token budgets remain manual/unverified
   ([settings-contracts.md](../architecture/settings-contracts.md#verification-and-pending-gates)).
   Remaining helpers and component tests are pending (Vitest planned,
@@ -519,6 +537,7 @@ profiles and keys apply to the next message or voice turn; header "Add profile".
   [ADR-0035 native desktop tools](../decisions/0035-native-desktop-tools.md),
   [ADR-0036 neutral global tool access](../decisions/0036-neutral-global-tool-access.md),
   [ADR-0037 tool pool package](../decisions/0037-toolpool-package.md),
-  [ADR-0038 manual microphone sensitivity](../decisions/0038-manual-microphone-sensitivity.md)
+  [ADR-0038 manual microphone sensitivity](../decisions/0038-manual-microphone-sensitivity.md),
+  [ADR-0039 continuous voice draft](../decisions/0039-continuous-voice-draft.md)
 - [ui-ux.md](ui-ux.md), [voice.md](voice.md), [chat.md](chat.md);
   [product-decisions.md](../product-decisions.md) — items 37, 45–48, 53–56, 58, 60–64, 67, 69

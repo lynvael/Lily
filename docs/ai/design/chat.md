@@ -2,11 +2,13 @@
 
 Status: Current
 Scope: chat screen — layout, one dialogue thread with bounded history paging, copy, assistant
-Markdown, hidden sound tags, reply activity, composer and profile selection, sidebar shell,
-send-failure retention, per-reply statistics and context ring. Shared UX: [ui-ux.md](ui-ux.md);
-voice: [voice.md](voice.md); panel: [statistics.md](statistics.md); event and state rules:
+Markdown, hidden sound tags, reply activity, composer, read-only voice draft preview and
+recovery, profile selection, sidebar shell, send-failure retention, per-reply statistics and
+context ring. Shared UX: [ui-ux.md](ui-ux.md); voice: [voice.md](voice.md); panel:
+[statistics.md](statistics.md); event and state rules:
 [frontend-state.md](../standards/frontend-state.md). Single-dialogue decisions:
-[ADR-0028](../decisions/0028-one-lily-one-history.md).
+[ADR-0028](../decisions/0028-one-lily-one-history.md). Continuous voice draft:
+[ADR-0039](../decisions/0039-continuous-voice-draft.md).
 
 ## Layout and header
 
@@ -151,6 +153,22 @@ The index is presentation metadata; replay and token accounting are unchanged
   ("Send message", press feedback, reduced-motion aware). No attachment control. `Enter` sends,
   `Shift+Enter` inserts a newline; whitespace-only input is not sent; Send is disabled when
   trimmed input is empty.
+- **Voice draft preview**: while a non-idle voice draft exists, the input card shows a separate
+  read-only group labelled "Voice draft (read-only)" above the textarea, divided by a border. It
+  never edits or replaces the typed textarea and its text is never included in a voice send. The
+  group shows "Voice draft" and "Read-only", the combined Go draft text (or `Listening…`,
+  `Waiting for transcription…`, or `Deciding how to respond…` while transcribing with no pending
+  fragments), a `Not sent automatically` label and the generic error label when recoverable, and
+  a `Dismiss` action only for a recoverable draft with no pending fragments. The dictation
+  countdown sits beside the voice control ([voice.md](voice.md#voice-panel)).
+- **Recovered text**: once a recoverable draft has no pending fragments, its text is merged into
+  the typed composer without losing existing typed text (empty typed text becomes the recovered
+  text; existing text is preserved and separated) and the voice draft is dismissed; the same
+  draft version merges once even across remounts, and dismissal retries without duplicating
+  text. Recovered text is sent only by the normal typed send. A dictation error also shows a
+  dismissible status notice above the input card: `Dictation stopped: <label>. Recovered text
+  was added to your message for manual sending.` The generic error label stays visible after the
+  draft is consumed until the notice is dismissed.
 - **Control row**: wrapping flex row without overflow on narrow widths. Left: inline voice control
   ([voice.md](voice.md#voice-panel)); right: context-occupancy ring, global LLM profile selector
   and a transient "Applying profile…" hint while a switch is pending. Voice and selector errors
@@ -202,10 +220,13 @@ The index is presentation metadata; replay and token accounting are unchanged
   composer string (survives Settings switches, not persisted). A `SendMessage` rejection removes
   the optimistic message, sets the `message.send` banner and restores the trimmed text into the
   draft only when no newer draft exists; there is no per-conversation error, retention, tombstone
-  or delete flow. Sends are refused while history is not loaded or a reply is active.
+  or delete flow. Sends are refused while history is not loaded or a reply is active. Recovered
+  voice text joins this typed draft only after pending recognition completes and is never sent
+  automatically.
 - Voice transcripts do not add optimistic messages: `voice.transcript` updates voice status only;
   canonical messages appear through history reconciliation triggered by `reply.started` and
-  terminal events (a late transcript never adds a message).
+  terminal events (a late transcript never adds a message). `voice.draft` updates only the
+  read-only preview, countdown and recovery notice, never the thread.
 - A successful send resolves the assistant reply ID; events update the active assistant message;
   history reconciliation after terminal events replaces optimistic placeholders with stored rows.
 
@@ -223,7 +244,8 @@ The index is presentation metadata; replay and token accounting are unchanged
 - `voice.transcript` updates only voice status; chat messages come from canonical history. There
   is no `conversation.created`, exchange move or conversation target; reply events carry no
   conversation id. `voice.micLevel` is subscribed only by the small meters
-  ([voice.md](voice.md#level-meter-and-settings-capabilities)).
+  ([voice.md](voice.md#level-meter-and-settings-capabilities)); `voice.draft` is consumed at app
+  level for the composer preview and recovery and is never a chat message.
 
 ## Per-reply statistics
 
@@ -265,7 +287,9 @@ The index is presentation metadata; replay and token accounting are unchanged
 
 - Shared baseline: [ui-ux.md](ui-ux.md#accessibility-baseline); per-control roles, labels and
   `aria-expanded`/`aria-controls` are specified above. Cross-cutting: thread `role="log"`; failed
-  notices `role="none"` inside it; activity container `aria-live="off"` with visible-word
+  notices `role="none"` inside it; voice draft preview is a labelled `role="group"` with a
+  labelled Dismiss button and the recovery notice is a `role="status"` with a labelled dismiss
+  button; activity container `aria-live="off"` with visible-word
   statuses and labelled `role="region"` details; copy feedback in sr-only `role="status"`;
   profile-switch hint referenced by `aria-describedby` on textarea and Send plus Send title;
   paging buttons `aria-busy` while loading; overflowing code focusable with a label; message
@@ -290,13 +314,15 @@ The index is presentation metadata; replay and token accounting are unchanged
   the first tool boundary closes the round, completion promotes the last round to final, failure
   closes it as failed and cancellation closes the running action and open round as cancelled.
   Seeded history holds persisted reasoning/tool artifacts and the activity index; the mock also
-  fakes audio, capture levels, monitor, capability enforcement, stop playback, per-reply stats,
-  usage records and preserve-reasoning. Failure flags and mock parity rules:
+  fakes audio, capture levels, monitor, capability enforcement, stop playback, continuous voice
+  draft preview/countdown/recovery, per-reply stats, usage records and preserve-reasoning.
+  Failure flags and mock parity rules:
   [frontend.md](../standards/frontend.md#backend-selection-and-mock-parity).
 
 ## Verification and pending gates
 
-- Pure chat state logic is covered by the frontend Node suite
+- Pure chat state logic (including voice draft preview/countdown and recovered-text merge and
+  dismissal) is covered by the frontend Node suite
   ([frontend-state.md](../standards/frontend-state.md#verification-and-pending-gates)).
   Component behaviour (copy feedback, failed notice, selector/composer DOM, activity focus/ARIA
   wiring, paging buttons) is verified by review and mock smoke only; Vitest/component tests are
@@ -319,5 +345,6 @@ The index is presentation metadata; replay and token accounting are unchanged
   [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
   [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
   [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
+  [ADR-0039 continuous voice draft](../decisions/0039-continuous-voice-draft.md),
   [ADR-0006 app tools](../decisions/0006-app-tools.md),
   [ADR-0014 LLM context budget](../decisions/0014-llm-context-budget.md)

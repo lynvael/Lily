@@ -21,8 +21,8 @@ shared limitations and owner questions. Screen behaviour: [chat.md](chat.md),
   ([message-queue](../features/message-queue.md)).
 - **Predictability**: replies stream from backend events ending on `reply.done`/`reply.failed`/
   `reply.cancelled`; settings auto-save 300 ms after the last edit (no Save button) and re-sync
-  without overwriting edits made meanwhile; voice state comes only from `voice.state`, with no UI
-  timers.
+  without overwriting edits made meanwhile; voice response state comes only from `voice.state`
+  and the continuous draft preview/countdown from `voice.draft`, with no UI timers.
 - **Minimum of modals**: errors and statuses appear inline beside the action, with one accepted
   exception: the engine-profile edit dialog (item 46); adding a profile stays inline.
   Conversation-delete confirmation was removed with conversations (item 66).
@@ -51,7 +51,8 @@ shared limitations and owner questions. Screen behaviour: [chat.md](chat.md),
   sidebar); only local `sm:` utilities collapse two-column settings grids and some flex rows.
 - **Entry flow**: backend initialization is awaited before rendering the app (failure → startup
   error screen). The app loads the single-dialogue history, settings, voice status and profiles,
-  and subscribes reply and voice events so generation survives opening settings; `voice.micLevel`
+  and subscribes reply and voice events (including `voice.draft` for the preview/recovery) so
+  generation survives opening settings; `voice.micLevel`
   is subscribed only by the small meters. The app hosts chat, the voice panel, the optional
   statistics panel and the Journal window
   ([frontend-state.md](../standards/frontend-state.md#wails-event-synchronization)).

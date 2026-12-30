@@ -180,7 +180,9 @@ logging to [journal.md](journal.md); settings validation to
   is `github.com/lynvael/Lily`. Desktop is CGO by default; purego is not the reference
   ([ADR-0001 wails v3](../decisions/0001-wails-v3.md)). CGO uses MinGW-w64 GCC.
 - **Commands.** `go build ./...`, `go test ./...`, `go test -race ./...`, `golangci-lint run`
-  (`build/` excluded); in `frontend`: `npm run build` (type-check and Vite build), `npm run lint`
+  (`build/` excluded; `.golangci.yml` enables `unparam` and `modernize` alongside the standard
+  and additional checks, so unused parameters and non-modern Go idioms fail lint); in `frontend`:
+  `npm run build` (type-check and Vite build), `npm run lint`
   and `npm test` (pure Node tests). The build script (Git Bash or MSYS2) always sets
   `CGO_ENABLED=1`, needs GCC/MinGW and runs the Wails task build to produce `bin/lily.exe` and
   `bin/onnxruntime.dll`; it rejects `--no-cgo` with exit 2, and `--skip-ort-fetch` warns and
