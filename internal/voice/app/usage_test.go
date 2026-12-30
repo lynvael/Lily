@@ -329,7 +329,7 @@ func TestArbiterDecisionUsage(t *testing.T) {
 			env.enableMic()
 			mark := env.stateMark()
 			env.feedSegment(8)
-			env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+			env.waitStateAfter(mark, domain.VoiceSpeaking)
 			env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 			env.feedSegment(8)
 			env.waitInterruptions(1)
@@ -349,8 +349,6 @@ func TestArbiterDecisionUsage(t *testing.T) {
 	}
 }
 
-func ptrFloat(v float64) *float64 { return &v }
-
 func TestInterruptionResultDrivesExecutionAndUsage(t *testing.T) {
 	t.Run("custom result drives both", func(t *testing.T) {
 		env := newTestEnv(t)
@@ -364,7 +362,7 @@ func TestInterruptionResultDrivesExecutionAndUsage(t *testing.T) {
 		answer := &testDecisionAnswer{
 			QuestionKey: "interruption_decision",
 			Choice:      "retort",
-			Threshold:   ptrFloat(0.5),
+			Threshold:   new(0.5),
 		}
 		env.arbiter.setDecideFn(func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
 			return testArbiterResult{
@@ -386,13 +384,13 @@ func TestInterruptionResultDrivesExecutionAndUsage(t *testing.T) {
 		env.enableMic()
 		mark := env.stateMark()
 		env.feedSegment(8)
-		env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+		env.waitStateAfter(mark, domain.VoiceSpeaking)
 		env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 		env.feedSegment(8)
 		env.waitInterruptions(1)
 		env.waitFor("decision usage", func() bool { return len(rec.decisionSnapshot()) >= 1 })
-		env.waitTurnDone(mark, 4, 2)
+		env.waitTurnDone(4, 2)
 
 		configs := env.arbiter.configSnapshot()
 		require.Len(t, configs, 1)
@@ -441,13 +439,13 @@ func TestInterruptionResultDrivesExecutionAndUsage(t *testing.T) {
 		env.enableMic()
 		mark := env.stateMark()
 		env.feedSegment(8)
-		env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+		env.waitStateAfter(mark, domain.VoiceSpeaking)
 		env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 		env.feedSegment(8)
 		env.waitInterruptions(1)
 		env.waitFor("decision usage", func() bool { return len(rec.decisionSnapshot()) >= 1 })
-		env.waitTurnDone(mark, 4, 2)
+		env.waitTurnDone(4, 2)
 
 		entry := rec.decisionSnapshot()[0]
 		require.Equal(t, ports.UsageOutcomeFailed, entry.Outcome)
@@ -461,14 +459,12 @@ func TestInterruptionResultDrivesExecutionAndUsage(t *testing.T) {
 	})
 }
 
-func ptrBool(v bool) *bool { return &v }
-
 func TestInterruptionResultWithoutAttemptRecordsNoUsage(t *testing.T) {
 	env := newTestEnv(t)
 	env.prefs.setBargeIn(true)
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "wait").fn)
 	env.arbiter.setDecideFn(func(context.Context, testArbiterConfig, testArbiterInput) (testArbiterResult, error) {
-		return testArbiterResult{Decision: ports.ArbiterYield, Attempted: ptrBool(false)}, nil
+		return testArbiterResult{Decision: ports.ArbiterYield, Attempted: new(false)}, nil
 	})
 	release := make(chan struct{})
 	defer close(release)
@@ -482,13 +478,13 @@ func TestInterruptionResultWithoutAttemptRecordsNoUsage(t *testing.T) {
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
 	interruptions := env.waitInterruptions(1)
 	require.Equal(t, domain.InterruptionYield, interruptions[0].Decision)
-	env.waitTurnDone(mark, 4, 2)
+	env.waitTurnDone(4, 2)
 	require.Empty(t, rec.decisionSnapshot())
 }
 
@@ -514,7 +510,7 @@ func TestInterruptionUsageRecordedBeforeStaleRejection(t *testing.T) {
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
@@ -824,7 +820,7 @@ func TestArbiterDecisionUsageDetailAndAttribution(t *testing.T) {
 			env.enableMic()
 			mark := env.stateMark()
 			env.feedSegment(8)
-			env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+			env.waitStateAfter(mark, domain.VoiceSpeaking)
 			env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 			firstReplyID := env.messages(env.convID)[1].ID
 
@@ -909,7 +905,7 @@ func TestPendingSTTUsageFlushedUnattributedOnDisableMicAndStop(t *testing.T) {
 			env.enableMic()
 			mark := env.stateMark()
 			env.feedSegment(8)
-			env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+			env.waitStateAfter(mark, domain.VoiceSpeaking)
 			env.waitFor("first chat stream", func() bool {
 				return len(env.dialogue.requestSnapshot()) == 1
 			})
@@ -1018,7 +1014,7 @@ func TestDeferredSendAbortedOnStopRecordsPendingSTTOnce(t *testing.T) {
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 	userID := env.messages(env.convID)[0].ID
 	env.waitFor("hello stt attributed", func() bool {
@@ -1100,7 +1096,7 @@ func TestBargeInContinueBatchAttributesPendingSTTUsage(t *testing.T) {
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
@@ -1110,7 +1106,7 @@ func TestBargeInContinueBatchAttributesPendingSTTUsage(t *testing.T) {
 	env.waitInterruptions(2)
 	env.waitFor("two pending phrases", func() bool { return len(env.pendingTexts()) == 2 })
 	close(release)
-	env.waitTurnDone(mark, 5, 2)
+	env.waitTurnDone(5, 2)
 
 	env.waitFor("all stt usage recorded", func() bool {
 		return len(speechEntriesOfKind(rec.speechSnapshot(), ports.UsageKindSTT)) == 3

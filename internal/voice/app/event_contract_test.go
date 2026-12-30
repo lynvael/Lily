@@ -140,7 +140,7 @@ func TestVoiceMicLevelEventMatchesUI(t *testing.T) {
 
 	uiFields, ok := structs["VoiceMicLevelPayload"]
 	require.True(t, ok, "ui struct VoiceMicLevelPayload not found")
-	require.Equal(t, uiFields, jsonFieldsOf(reflect.TypeOf(VoiceMicLevelEvent{})))
+	require.Equal(t, uiFields, jsonFieldsOf(reflect.TypeFor[VoiceMicLevelEvent]()))
 }
 
 func parseUIDTO(t *testing.T) (map[string]string, map[string][]string) {
@@ -207,7 +207,7 @@ func collectJSONStructFields(t *testing.T, decl *ast.GenDecl, out map[string][]s
 			}
 			tag, err := strconv.Unquote(field.Tag.Value)
 			require.NoError(t, err)
-			name := strings.Split(reflect.StructTag(tag).Get("json"), ",")[0]
+			name, _, _ := strings.Cut(reflect.StructTag(tag).Get("json"), ",")
 			if name == "" || name == "-" {
 				continue
 			}
@@ -220,9 +220,8 @@ func collectJSONStructFields(t *testing.T, decl *ast.GenDecl, out map[string][]s
 
 func jsonFieldsOf(typ reflect.Type) []string {
 	fields := []string{}
-	for i := range typ.NumField() {
-		field := typ.Field(i)
-		name := strings.Split(field.Tag.Get("json"), ",")[0]
+	for field := range typ.Fields() {
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 		if name == "" || name == "-" {
 			continue
 		}

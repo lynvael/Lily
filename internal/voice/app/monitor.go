@@ -106,12 +106,10 @@ func (p *micLevelPublisher) stop() {
 func (s *Service) startMicLevelPublisher(feed *micLevelFeed) *micLevelPublisher {
 	ctx, cancel := context.WithCancel(s.ctx)
 	pub := &micLevelPublisher{cancel: cancel, done: make(chan struct{})}
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.wg.Go(func() {
 		defer close(pub.done)
 		s.runMicLevelTicker(ctx, feed)
-	}()
+	})
 	return pub
 }
 
@@ -266,9 +264,7 @@ func (s *Service) beginMonitorOpen(
 	state.openCancel = cancel
 	deviceID := state.deviceID
 
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.wg.Go(func() {
 		defer stopService()
 		defer cancel()
 		stream, err := s.openMonitorCapture(openCtx, deviceID)
@@ -282,7 +278,7 @@ func (s *Service) beginMonitorOpen(
 			// callbacks drop it instead of touching the sink during teardown.
 			onComplete(ErrStopped)
 		}
-	}()
+	})
 }
 
 func (s *Service) completeMonitorOpen(
@@ -374,12 +370,10 @@ func (s *Service) startMonitorOwn(state *micMonitorState, stream ports.CaptureSt
 	state.run = run
 
 	run.wg.Add(1)
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.wg.Go(func() {
 		defer run.wg.Done()
 		s.runMonitorReader(run, stream, state)
-	}()
+	})
 }
 
 func (s *Service) startMonitorTap(state *micMonitorState) {

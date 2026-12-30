@@ -107,14 +107,25 @@ func newTestSettingsService(t *testing.T, store *fakeSettingsStore) *settingsapp
 }
 
 func TestProviderActiveModelProfile(t *testing.T) {
-	restored, err := settingsdomain.RestoreSettings(
-		convdomain.ModelProfile{
+	restored, err := settingsdomain.RestoreSettings(settingsdomain.RestoreSettingsParams{
+		DefaultModel: convdomain.ModelProfile{
 			LLMProfile:   "llm-1",
 			SystemPrompt: "You are Lily.",
 			Params:       convdomain.DefaultGenerationParams(),
 		},
-		"", "", "", "", "", 1, "", false, true, true, true, 15, -50, 120, true, "", "", time.Now(),
-	)
+		PlaybackVolume:      1,
+		BargeIn:             false,
+		MicrophoneEnabled:   true,
+		LilyVoiceEnabled:    true,
+		NoiseSuppression:    true,
+		NoiseSuppressionDb:  15,
+		MicSensitivityDb:    -50,
+		FragmentSilenceMs:   settingsdomain.DefaultFragmentSilenceMs,
+		SendSilenceMs:       settingsdomain.DefaultSendSilenceMs,
+		TTSPhraseLimitRunes: 120,
+		PreserveThinking:    true,
+		UpdatedAt:           time.Now(),
+	})
 	require.NoError(t, err)
 	svc := newTestSettingsService(t, &fakeSettingsStore{settings: restored})
 	provider := New(svc)
@@ -149,11 +160,24 @@ func TestProviderPreserveThinking(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			restored, err := settingsdomain.RestoreSettings(
-				convdomain.ModelProfile{},
-				"stt-1", "tts-1", "decision-1", "", "",
-				1, "", false, true, true, true, 15, -50, 120, tc.preserve, "", "", time.Now(),
-			)
+			restored, err := settingsdomain.RestoreSettings(settingsdomain.RestoreSettingsParams{
+				DefaultModel:        convdomain.ModelProfile{},
+				STTProfile:          "stt-1",
+				TTSProfile:          "tts-1",
+				ArbiterProfileID:    "decision-1",
+				PlaybackVolume:      1,
+				BargeIn:             false,
+				MicrophoneEnabled:   true,
+				LilyVoiceEnabled:    true,
+				NoiseSuppression:    true,
+				NoiseSuppressionDb:  15,
+				MicSensitivityDb:    -50,
+				FragmentSilenceMs:   settingsdomain.DefaultFragmentSilenceMs,
+				SendSilenceMs:       settingsdomain.DefaultSendSilenceMs,
+				TTSPhraseLimitRunes: 120,
+				PreserveThinking:    tc.preserve,
+				UpdatedAt:           time.Now(),
+			})
 			require.NoError(t, err)
 			svc := newTestSettingsService(t, &fakeSettingsStore{settings: restored, err: tc.storeErr})
 			provider := New(svc)

@@ -39,6 +39,27 @@ type VoiceMicLevelEvent struct {
 	Error     string   `json:"error,omitempty"`
 }
 
+// VoiceDraftEvent is the ephemeral versioned continuous draft status. It
+// carries read-only preview text and countdown; it is never spooled, logged or
+// persisted.
+type VoiceDraftEvent struct {
+	Version          uint64             `json:"version"`
+	Status           domain.DraftStatus `json:"status"`
+	Text             string             `json:"text"`
+	CountdownMs      int64              `json:"countdownMs"`
+	AutoSend         bool               `json:"autoSend"`
+	Recoverable      bool               `json:"recoverable"`
+	PendingFragments int                `json:"pendingFragments"`
+	Error            string             `json:"error,omitempty"`
+}
+
+// DraftSink receives ephemeral continuous draft updates out of band (never
+// buffered or spooled). Implementations may be called from the command loop
+// and must not call back into Service synchronously.
+type DraftSink interface {
+	VoiceDraft(event VoiceDraftEvent)
+}
+
 // EventSink receives voice presentation events for the UI. Reply streaming
 // events are delivered once by the shared reply reader, not by voice.
 // Implementations must not call back into Service synchronously.

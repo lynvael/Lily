@@ -178,7 +178,7 @@ func TestReplyEventsBargeInYieldCancelledThenNewTurn(t *testing.T) {
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 	env.waitFor("first delta emitted", func() bool { return len(env.sink.replyDeltasSnapshot()) >= 1 })
 
@@ -219,7 +219,7 @@ func TestReplyEventsRetortAndQueuedTurn(t *testing.T) {
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 	env.waitFor("first delta emitted", func() bool { return len(env.sink.replyDeltasSnapshot()) >= 1 })
 
@@ -272,7 +272,7 @@ func TestReplyEventsContinueQueuedTurn(t *testing.T) {
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 	env.waitFor("first delta emitted", func() bool { return len(env.sink.replyDeltasSnapshot()) >= 1 })
 
@@ -309,11 +309,11 @@ func TestReplyEventsDeferredFailureDuringBargeIn(t *testing.T) {
 	mark := env.stateMark()
 	env.feedSegment(8)
 	controlled.sendDelta("Long answer.")
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first delta emitted", func() bool { return len(env.sink.replyDeltasSnapshot()) >= 1 })
 
 	env.feedFrame(0.9, nil)
-	env.waitStateAfter(mark, domain.VoiceCapturing, "")
+	env.waitStateAfter(mark, domain.VoiceCapturing)
 	controlled.fail(errors.New("provider died"))
 	env.waitTurnFailure(turnFailureReply)
 	env.feedSegment(7)
@@ -375,7 +375,7 @@ func TestRetortReplyPlaybackFailureEmitsSingleReplyTerminal(t *testing.T) {
 
 			mark := env.stateMark()
 			env.feedSegment(8)
-			env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+			env.waitStateAfter(mark, domain.VoiceSpeaking)
 			env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 			env.feedSegment(8)
 			env.waitInterruptions(1)

@@ -312,7 +312,7 @@ func (e *raceAssembledEnv) pushSpeech(t *testing.T) {
 	ctx := context.Background()
 	capture := e.input.current()
 	require.NotNil(t, capture)
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		samples := make([]float32, audio.FrameSize)
 		for j := range samples {
 			samples[j] = 0.3
@@ -321,7 +321,7 @@ func (e *raceAssembledEnv) pushSpeech(t *testing.T) {
 			Samples: samples, SampleRate: 16000, Channels: 1,
 		}))
 	}
-	for i := 0; i < 8; i++ {
+	for range 8 {
 		require.True(t, capture.push(ctx, voiceports.AudioFrame{
 			Samples: make([]float32, audio.FrameSize), SampleRate: 16000, Channels: 1,
 		}))

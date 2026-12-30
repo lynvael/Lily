@@ -26,8 +26,8 @@ func testStore(t *testing.T) (*fileadapter.Store, string) {
 func sampleSettings(t *testing.T, now time.Time) settingsdomain.Settings {
 	t.Helper()
 	seed := int64(42)
-	settings, err := settingsdomain.RestoreSettings(
-		convdomain.ModelProfile{
+	settings, err := settingsdomain.RestoreSettings(settingsdomain.RestoreSettingsParams{
+		DefaultModel: convdomain.ModelProfile{
 			LLMProfile:   engines.ProfileID("openai-main"),
 			SystemPrompt: "You are Lily.",
 			Params: convdomain.GenerationParams{
@@ -38,25 +38,27 @@ func sampleSettings(t *testing.T, now time.Time) settingsdomain.Settings {
 				Seed:        &seed,
 			},
 		},
-		"stt-1",
-		"tts-1",
-		"arbiter-1",
-		"  You are the arbiter.\nBe brief.  ",
-		"  Retort briefly.\nStay in character.  ",
-		0.6,
-		"  alloy  ",
-		true,
-		true,
-		true,
-		true,
-		25,
-		-42,
-		300,
-		false,
-		"  mic-1  ",
-		"spk-2",
-		now,
-	)
+		STTProfile:          "stt-1",
+		TTSProfile:          "tts-1",
+		ArbiterProfileID:    "arbiter-1",
+		ArbiterSystemPrompt: "  You are the arbiter.\nBe brief.  ",
+		ArbiterRetortPrompt: "  Retort briefly.\nStay in character.  ",
+		PlaybackVolume:      0.6,
+		TTSVoice:            "  alloy  ",
+		BargeIn:             true,
+		MicrophoneEnabled:   true,
+		LilyVoiceEnabled:    true,
+		NoiseSuppression:    true,
+		NoiseSuppressionDb:  25,
+		MicSensitivityDb:    -42,
+		FragmentSilenceMs:   settingsdomain.DefaultFragmentSilenceMs,
+		SendSilenceMs:       settingsdomain.DefaultSendSilenceMs,
+		TTSPhraseLimitRunes: 300,
+		PreserveThinking:    false,
+		AudioInputDevice:    "  mic-1  ",
+		AudioOutputDevice:   "spk-2",
+		UpdatedAt:           now,
+	})
 	require.NoError(t, err)
 	return settings
 }
@@ -126,27 +128,29 @@ func TestStoreSaveLoadRoundTrip(t *testing.T) {
 func TestStoreSaveWritesVoiceFields(t *testing.T) {
 	store, path := testStore(t)
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
-	settings, err := settingsdomain.RestoreSettings(
-		convdomain.ModelProfile{},
-		"",
-		"",
-		"",
-		"",
-		"",
-		0.25,
-		"some-voice",
-		true,
-		true,
-		false,
-		false,
-		0,
-		0,
-		40,
-		false,
-		"",
-		"",
-		now,
-	)
+	settings, err := settingsdomain.RestoreSettings(settingsdomain.RestoreSettingsParams{
+		DefaultModel:        convdomain.ModelProfile{},
+		STTProfile:          "",
+		TTSProfile:          "",
+		ArbiterProfileID:    "",
+		ArbiterSystemPrompt: "",
+		ArbiterRetortPrompt: "",
+		PlaybackVolume:      0.25,
+		TTSVoice:            "some-voice",
+		BargeIn:             true,
+		MicrophoneEnabled:   true,
+		LilyVoiceEnabled:    false,
+		NoiseSuppression:    false,
+		NoiseSuppressionDb:  0,
+		MicSensitivityDb:    0,
+		FragmentSilenceMs:   settingsdomain.DefaultFragmentSilenceMs,
+		SendSilenceMs:       settingsdomain.DefaultSendSilenceMs,
+		TTSPhraseLimitRunes: 40,
+		PreserveThinking:    false,
+		AudioInputDevice:    "",
+		AudioOutputDevice:   "",
+		UpdatedAt:           now,
+	})
 	require.NoError(t, err)
 	require.NoError(t, store.Save(context.Background(), settings))
 
@@ -187,14 +191,21 @@ func TestStoreSaveWritesVoiceFields(t *testing.T) {
 func TestStoreVoiceCapabilitiesExplicitFalseRoundTrip(t *testing.T) {
 	store, path := testStore(t)
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
-	settings, err := settingsdomain.RestoreSettings(
-		convdomain.ModelProfile{},
-		"", "", "", "", "",
-		1, "", false,
-		false,
-		false,
-		true, 15, -50, 120, true, "", "", now,
-	)
+	settings, err := settingsdomain.RestoreSettings(settingsdomain.RestoreSettingsParams{
+		DefaultModel:        convdomain.ModelProfile{},
+		PlaybackVolume:      1,
+		BargeIn:             false,
+		MicrophoneEnabled:   false,
+		LilyVoiceEnabled:    false,
+		NoiseSuppression:    true,
+		NoiseSuppressionDb:  15,
+		MicSensitivityDb:    -50,
+		FragmentSilenceMs:   settingsdomain.DefaultFragmentSilenceMs,
+		SendSilenceMs:       settingsdomain.DefaultSendSilenceMs,
+		TTSPhraseLimitRunes: 120,
+		PreserveThinking:    true,
+		UpdatedAt:           now,
+	})
 	require.NoError(t, err)
 	require.NoError(t, store.Save(context.Background(), settings))
 
@@ -421,30 +432,24 @@ func TestStoreSaveOverwrites(t *testing.T) {
 
 	require.NoError(t, store.Save(context.Background(), sampleSettings(t, now)))
 
-	updated, err := settingsdomain.RestoreSettings(
-		convdomain.ModelProfile{
+	updated, err := settingsdomain.RestoreSettings(settingsdomain.RestoreSettingsParams{
+		DefaultModel: convdomain.ModelProfile{
 			LLMProfile: engines.ProfileID("local"),
 			Params:     convdomain.DefaultGenerationParams(),
 		},
-		"",
-		"",
-		"",
-		"",
-		"",
-		0.2,
-		"",
-		false,
-		true,
-		true,
-		true,
-		15,
-		-50,
-		120,
-		true,
-		"",
-		"",
-		now.Add(time.Hour),
-	)
+		PlaybackVolume:      0.2,
+		BargeIn:             false,
+		MicrophoneEnabled:   true,
+		LilyVoiceEnabled:    true,
+		NoiseSuppression:    true,
+		NoiseSuppressionDb:  15,
+		MicSensitivityDb:    -50,
+		FragmentSilenceMs:   settingsdomain.DefaultFragmentSilenceMs,
+		SendSilenceMs:       settingsdomain.DefaultSendSilenceMs,
+		TTSPhraseLimitRunes: 120,
+		PreserveThinking:    true,
+		UpdatedAt:           now.Add(time.Hour),
+	})
 	require.NoError(t, err)
 	require.NoError(t, store.Save(context.Background(), updated))
 

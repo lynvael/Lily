@@ -18,6 +18,8 @@ type VoiceBackend interface {
 	StartMicMonitor(ctx context.Context, deviceID string) error
 	StopMicMonitor(ctx context.Context) error
 	StopPlayback(ctx context.Context, messageID string) error
+	GetVoiceDraft() voiceapp.VoiceDraftEvent
+	DismissVoiceDraft(ctx context.Context) error
 }
 
 // VoiceService binds voice controls to the frontend.
@@ -52,7 +54,38 @@ func (s *VoiceService) GetVoiceStatus() VoiceStatus {
 		MicEnabled:        status.MicEnabled,
 		Volume:            status.Volume,
 		PlaybackMessageID: status.PlaybackMessageID,
+		Draft:             toVoiceDraftDTO(status.Draft),
 	}
+}
+
+func toVoiceDraftDTO(draft voiceapp.VoiceDraftEvent) VoiceDraft {
+	status := string(draft.Status)
+	if status == "" {
+		status = "idle"
+	}
+	return VoiceDraft{
+		Version:          draft.Version,
+		Status:           status,
+		Text:             draft.Text,
+		CountdownMs:      draft.CountdownMs,
+		AutoSend:         draft.AutoSend,
+		Recoverable:      draft.Recoverable,
+		PendingFragments: draft.PendingFragments,
+		Error:            draft.Error,
+	}
+}
+
+// GetVoiceDraft returns the current read-only continuous draft snapshot.
+func (s *VoiceService) GetVoiceDraft() VoiceDraft {
+	return toVoiceDraftDTO(s.voice.GetVoiceDraft())
+}
+
+// DismissVoiceDraft clears a recoverable draft after manual recovery.
+func (s *VoiceService) DismissVoiceDraft() error {
+	if err := s.voice.DismissVoiceDraft(context.Background()); err != nil {
+		return fmt.Errorf("ui: dismiss voice draft: %w", err)
+	}
+	return nil
 }
 
 // SetVolume applies the live playback volume in [0,1].
@@ -133,6 +166,7 @@ type VoiceEventSink struct {
 var (
 	_ voiceapp.EventSink    = (*VoiceEventSink)(nil)
 	_ voiceapp.MicLevelSink = (*VoiceEventSink)(nil)
+	_ voiceapp.DraftSink    = (*VoiceEventSink)(nil)
 )
 
 func NewVoiceEventSink(emitter EventEmitter) *VoiceEventSink {
@@ -170,6 +204,13 @@ func (s *VoiceEventSink) VoiceInterruption(event voiceapp.VoiceInterruptionEvent
 		Decision:   string(event.Decision),
 		Transcript: event.Transcript,
 	})
+}
+
+func (s *VoiceEventSink) VoiceDraft(event voiceapp.VoiceDraftEvent) {
+	if s.emitter == nil {
+		return
+	}
+	s.emitter.Emit(EventVoiceDraft, toVoiceDraftDTO(event))
 }
 
 func (s *VoiceEventSink) VoiceMicLevel(event voiceapp.VoiceMicLevelEvent) {

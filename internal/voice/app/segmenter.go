@@ -117,6 +117,7 @@ type ProcessResult struct {
 	SpeechStarted bool
 	Segments      []Segment
 	Discarded     bool
+	SpeechActive  bool
 }
 
 // Segmenter implements the speech segmentation rules over VAD probabilities.
@@ -178,6 +179,30 @@ func (s *Segmenter) Reset() {
 // (linear amplitude) required to start speech from silence. Once speech has
 // started the RMS gate no longer applies.
 func (s *Segmenter) Process(frame []float32, probability, minStartRMS float64) ProcessResult {
+	return s.process(frame, probability, minStartRMS, s.minSilenceSamples)
+}
+
+// ProcessWithMinSilence is Process with a per-draft trailing-silence threshold
+// in samples, letting a frozen fragment pause apply without rebuilding the
+// segmenter or losing its timeline.
+func (s *Segmenter) ProcessWithMinSilence(
+	frame []float32,
+	probability float64,
+	minStartRMS float64,
+	minSilenceSamples int,
+) ProcessResult {
+	if minSilenceSamples <= 0 {
+		minSilenceSamples = s.minSilenceSamples
+	}
+	return s.process(frame, probability, minStartRMS, minSilenceSamples)
+}
+
+func (s *Segmenter) process(
+	frame []float32,
+	probability float64,
+	minStartRMS float64,
+	minSilenceSamples int,
+) ProcessResult {
 	var res ProcessResult
 	if len(frame) == 0 {
 		return res
@@ -195,7 +220,7 @@ func (s *Segmenter) Process(frame []float32, probability, minStartRMS float64) P
 			s.state = segTrailing
 			s.exitFrameSamples = len(samples)
 			s.trailing = append(s.trailing[:0], samples...)
-			if len(s.trailing) >= s.minSilenceSamples {
+			if len(s.trailing) >= minSilenceSamples {
 				s.finalize(&res)
 			}
 		} else {
@@ -212,21 +237,19 @@ func (s *Segmenter) Process(frame []float32, probability, minStartRMS float64) P
 			s.appendSpeech(samples, &res)
 		} else {
 			s.trailing = append(s.trailing, samples...)
-			if len(s.trailing) >= s.minSilenceSamples {
+			if len(s.trailing) >= minSilenceSamples {
 				s.finalize(&res)
 			}
 		}
 	}
 	s.appendRing(samples)
 	s.processed += int64(len(samples))
+	res.SpeechActive = s.state == segSpeech
 	return res
 }
 
 func (s *Segmenter) startSpeech(frame []float32, res *ProcessResult) {
-	preRoll := len(s.ring)
-	if preRoll > s.padSamples {
-		preRoll = s.padSamples
-	}
+	preRoll := min(len(s.ring), s.padSamples)
 	s.state = segSpeech
 	res.SpeechStarted = true
 	s.seg = s.seg[:0]
@@ -269,16 +292,8 @@ func (s *Segmenter) forceMaxSegments(res *ProcessResult) {
 
 func (s *Segmenter) finalize(res *ProcessResult) {
 	enoughSpeech := s.speechSamples >= s.minSpeechSamples
-	tailLen := s.padSamples
-	if s.exitFrameSamples > tailLen {
-		tailLen = s.exitFrameSamples
-	}
-	if tailLen > len(s.trailing) {
-		tailLen = len(s.trailing)
-	}
-	if room := s.maxSegmentSamples - len(s.seg); tailLen > room {
-		tailLen = room
-	}
+	tailLen := min(max(s.exitFrameSamples, s.padSamples), len(s.trailing))
+	tailLen = min(tailLen, s.maxSegmentSamples-len(s.seg))
 	switch {
 	case enoughSpeech:
 		out := make([]float32, 0, len(s.seg)+tailLen)

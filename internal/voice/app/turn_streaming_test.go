@@ -245,7 +245,7 @@ func TestPlaybackStreamingBargeInCancelsStream(t *testing.T) {
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first streaming playback opened", func() bool { return env.output.openCount() == 1 })
 	env.waitFor("first streaming request", func() bool { return len(env.ttsFactory.requestsSnapshot()) == 1 })
 

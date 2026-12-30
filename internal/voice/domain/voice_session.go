@@ -250,6 +250,20 @@ func (v *VoiceSession) AbortPendingSpeech(now time.Time) error {
 	}
 }
 
+// AbortInterruption cancels an in-flight arbitration without applying a
+// decision, returning to the reply when interrupting or to the mic target.
+func (v *VoiceSession) AbortInterruption(now time.Time) error {
+	if v.state != VoiceArbitrating {
+		return v.invalidTransition("abort interruption", v.abortTarget())
+	}
+	v.state = v.abortTarget()
+	v.interrupting = false
+	v.segment = nil
+	v.transcript = ""
+	v.events = append(v.events, SpeechDiscarded{SessionID: v.id, OccurredAt: now})
+	return nil
+}
+
 // Interrupted starts a barge-in capture from speaking. The domain requires
 // only an enabled mic; voice/app checks the bargeIn setting.
 func (v *VoiceSession) Interrupted(now time.Time) error {

@@ -26,16 +26,30 @@ import (
 func voiceFallbackSettings(t *testing.T, lilyVoice bool) *settingsapp.Service {
 	t.Helper()
 	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
-	stored, err := settingsdomain.RestoreSettings(
-		convdomain.ModelProfile{
+	stored, err := settingsdomain.RestoreSettings(settingsdomain.RestoreSettingsParams{
+		DefaultModel: convdomain.ModelProfile{
 			LLMProfile:   "openai-main",
 			SystemPrompt: "You are Lily.",
 			Params:       convdomain.DefaultGenerationParams(),
 		},
-		"stt-1", "tts-1", "", "", "",
-		0.4, "custom-voice", true, true, lilyVoice, true, 15, -50, 120, true,
-		"in-mic", "out-dev", now,
-	)
+		STTProfile:          "stt-1",
+		TTSProfile:          "tts-1",
+		PlaybackVolume:      0.4,
+		TTSVoice:            "custom-voice",
+		BargeIn:             true,
+		MicrophoneEnabled:   true,
+		LilyVoiceEnabled:    lilyVoice,
+		NoiseSuppression:    true,
+		NoiseSuppressionDb:  15,
+		MicSensitivityDb:    -50,
+		FragmentSilenceMs:   settingsdomain.DefaultFragmentSilenceMs,
+		SendSilenceMs:       settingsdomain.DefaultSendSilenceMs,
+		TTSPhraseLimitRunes: 120,
+		PreserveThinking:    true,
+		AudioInputDevice:    "in-mic",
+		AudioOutputDevice:   "out-dev",
+		UpdatedAt:           now,
+	})
 	require.NoError(t, err)
 	svc := newTestSettingsService(t, &fakeSettingsStore{settings: stored})
 	require.NoError(t, svc.Load(context.Background()))

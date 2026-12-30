@@ -511,8 +511,10 @@ func (p *intgPreferences) ActiveTTSProfile(context.Context) (engines.ProfileID, 
 
 func (p *intgPreferences) CapturePreferences(context.Context) (voiceports.CapturePreferences, error) {
 	return voiceports.CapturePreferences{
-		BargeIn:          p.bargeIn,
-		MicSensitivityDb: voiceports.DefaultMicSensitivityDb,
+		FragmentSilenceMs: 100,
+		SendSilenceMs:     100,
+		BargeIn:           p.bargeIn,
+		MicSensitivityDb:  voiceports.DefaultMicSensitivityDb,
 	}, nil
 }
 

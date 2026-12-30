@@ -374,10 +374,10 @@ func toMessageStats(
 		costMicros := cost.Micros
 		dto.CostMicros = &costMicros
 		dto.CostBreakdown = &CostBreakdown{
-			InputMicros:      int64Ptr(cost.Breakdown.InputMicros),
-			CachedMicros:     int64Ptr(cost.Breakdown.CachedMicros),
-			CacheWriteMicros: int64Ptr(cost.Breakdown.CacheWriteMicros),
-			OutputMicros:     int64Ptr(cost.Breakdown.OutputMicros),
+			InputMicros:      new(cost.Breakdown.InputMicros),
+			CachedMicros:     new(cost.Breakdown.CachedMicros),
+			CacheWriteMicros: new(cost.Breakdown.CacheWriteMicros),
+			OutputMicros:     new(cost.Breakdown.OutputMicros),
 		}
 	}
 	if totals, ok := stats.Totals(); ok {
@@ -454,5 +454,3 @@ func wallMs(createdAt, updatedAt time.Time) int64 {
 	}
 	return updatedAt.Sub(createdAt).Milliseconds()
 }
-
-func int64Ptr(v int64) *int64 { return &v }

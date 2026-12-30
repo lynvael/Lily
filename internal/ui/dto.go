@@ -19,6 +19,7 @@ const (
 	EventVoiceTranscript   = "voice.transcript"
 	EventVoiceInterruption = "voice.interruption"
 	EventVoiceMicLevel     = "voice.micLevel"
+	EventVoiceDraft        = "voice.draft"
 )
 
 // History page directions accepted by ChatService.GetHistory.
@@ -223,6 +224,8 @@ type Settings struct {
 	NoiseSuppression           bool         `json:"noiseSuppression"`
 	NoiseSuppressionDb         int          `json:"noiseSuppressionDb"`
 	MicSensitivityDb           int          `json:"micSensitivityDb"`
+	FragmentSilenceMs          int          `json:"fragmentSilenceMs"`
+	SendSilenceMs              int          `json:"sendSilenceMs"`
 	TTSPhraseLimitRunes        int          `json:"ttsPhraseLimitRunes"`
 	PreserveThinking           bool         `json:"preserveThinking"`
 	AudioInputDevice           string       `json:"audioInputDevice"`
@@ -391,11 +394,24 @@ type ReplyCancelledPayload struct {
 
 // VoiceStatus DTO returned by GetVoiceStatus.
 type VoiceStatus struct {
-	State             string  `json:"state"`
-	Available         bool    `json:"available"`
-	MicEnabled        bool    `json:"micEnabled"`
-	Volume            float64 `json:"volume"`
-	PlaybackMessageID string  `json:"playbackMessageId"`
+	State             string     `json:"state"`
+	Available         bool       `json:"available"`
+	MicEnabled        bool       `json:"micEnabled"`
+	Volume            float64    `json:"volume"`
+	PlaybackMessageID string     `json:"playbackMessageId"`
+	Draft             VoiceDraft `json:"draft"`
+}
+
+// VoiceDraft is the ephemeral versioned continuous dictation status.
+type VoiceDraft struct {
+	Version          uint64 `json:"version"`
+	Status           string `json:"status"`
+	Text             string `json:"text"`
+	CountdownMs      int64  `json:"countdownMs"`
+	AutoSend         bool   `json:"autoSend"`
+	Recoverable      bool   `json:"recoverable"`
+	PendingFragments int    `json:"pendingFragments"`
+	Error            string `json:"error,omitempty"`
 }
 
 // VoiceStatePayload is the voice.state event payload.

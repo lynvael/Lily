@@ -169,27 +169,30 @@ func (f *fakeHistoryReader) GetHistory(
 }
 
 type fakeVoiceBackend struct {
-	status        voiceapp.VoiceStatus
-	intentResult  bool
-	intentErr     error
-	intentCalls   int
-	lastSequence  int64
-	lastEnabled   bool
-	seq           int64
-	enabled       bool
-	volume        float64
-	volumeCalls   int
-	devices       voiceports.AudioDevices
-	devicesErr    error
-	devicesCalls  int
-	monitorID     string
-	startErr      error
-	startCalls    int
-	stopErr       error
-	stopCalls     int
-	stopped       string
-	playbackErr   error
-	playbackCalls int
+	draft          voiceapp.VoiceDraftEvent
+	dismissErr     error
+	draftDismissed bool
+	status         voiceapp.VoiceStatus
+	intentResult   bool
+	intentErr      error
+	intentCalls    int
+	lastSequence   int64
+	lastEnabled    bool
+	seq            int64
+	enabled        bool
+	volume         float64
+	volumeCalls    int
+	devices        voiceports.AudioDevices
+	devicesErr     error
+	devicesCalls   int
+	monitorID      string
+	startErr       error
+	startCalls     int
+	stopErr        error
+	stopCalls      int
+	stopped        string
+	playbackErr    error
+	playbackCalls  int
 }
 
 func (b *fakeVoiceBackend) SetMicIntent(
@@ -221,6 +224,16 @@ func (b *fakeVoiceBackend) StopMicMonitor(context.Context) error {
 	b.stopCalls++
 	return b.stopErr
 }
+func (b *fakeVoiceBackend) GetVoiceDraft() voiceapp.VoiceDraftEvent { return b.draft }
+
+func (b *fakeVoiceBackend) DismissVoiceDraft(context.Context) error {
+	if b.dismissErr != nil {
+		return b.dismissErr
+	}
+	b.draftDismissed = true
+	return nil
+}
+
 func (b *fakeVoiceBackend) StopPlayback(_ context.Context, id string) error {
 	b.playbackCalls++
 	b.stopped = id

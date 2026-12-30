@@ -35,15 +35,13 @@ func (s *Service) startSilenceAppend(items []pendingUtterance, transcript string
 		transcript: transcript,
 	}
 	s.silenceAppends = append(s.silenceAppends, attempt)
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.wg.Go(func() {
 		defer cancel()
 		ids, err := s.deps.Conversations.AppendUserMessages(ctx, texts)
 		if !s.post(s.ctx, func() { s.completeSilenceAppend(attempt, ids, err) }) {
 			s.finishSilenceAppendOffLoop(items, ids, err)
 		}
-	}()
+	})
 }
 
 func (s *Service) completeSilenceAppend(
@@ -109,7 +107,7 @@ func bindPendingUsageIDs(s *Service, items []pendingUtterance, ids []string) {
 		if i < len(ids) {
 			messageID = ids[i]
 		}
-		item.usage.release(s, messageID)
+		item.release(s, messageID)
 	}
 }
 

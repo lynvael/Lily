@@ -361,4 +361,5 @@ func registerEvents() {
 	application.RegisterEvent[ui.VoiceTranscriptPayload](ui.EventVoiceTranscript)
 	application.RegisterEvent[ui.VoiceInterruptionPayload](ui.EventVoiceInterruption)
 	application.RegisterEvent[ui.VoiceMicLevelPayload](ui.EventVoiceMicLevel)
+	application.RegisterEvent[ui.VoiceDraft](ui.EventVoiceDraft)
 }

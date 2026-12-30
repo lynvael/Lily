@@ -95,18 +95,28 @@ func (m *lilyPromptModel) waitPrompts(t *testing.T, count int) []string {
 	return m.recordedPrompts()
 }
 
-func newLilySettings(t *testing.T, prompt string) *settingsapp.Service {
+func newLilySettings(t *testing.T) *settingsapp.Service {
 	t.Helper()
 	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
-	stored, err := settingsdomain.RestoreSettings(
-		convdomain.ModelProfile{
+	stored, err := settingsdomain.RestoreSettings(settingsdomain.RestoreSettingsParams{
+		DefaultModel: convdomain.ModelProfile{
 			LLMProfile:   "openai-main",
-			SystemPrompt: prompt,
+			SystemPrompt: "You are Lily.",
 			Params:       convdomain.DefaultGenerationParams(),
 		},
-		"", "", "", "", "",
-		1, "", false, true, true, true, 15, -50, 120, true, "", "", now,
-	)
+		PlaybackVolume:      1,
+		BargeIn:             false,
+		MicrophoneEnabled:   true,
+		LilyVoiceEnabled:    true,
+		NoiseSuppression:    true,
+		NoiseSuppressionDb:  15,
+		MicSensitivityDb:    -50,
+		FragmentSilenceMs:   settingsdomain.DefaultFragmentSilenceMs,
+		SendSilenceMs:       settingsdomain.DefaultSendSilenceMs,
+		TTSPhraseLimitRunes: 120,
+		PreserveThinking:    true,
+		UpdatedAt:           now,
+	})
 	require.NoError(t, err)
 	svc := newTestSettingsService(t, &fakeSettingsStore{settings: stored})
 	require.NoError(t, svc.Load(context.Background()))
@@ -210,7 +220,7 @@ func (unconfiguredInterruption) Resolve(
 
 func TestLilyInterruptionBridgePrepareResolve(t *testing.T) {
 	ctx := context.Background()
-	settingsSvc := newLilySettings(t, "You are Lily.")
+	settingsSvc := newLilySettings(t)
 	require.NoError(t, settingsSvc.SelectArbiterProfile(ctx, "decision-1"))
 	require.NoError(t, settingsSvc.UpdateArbiterSystemPrompt(ctx, "  Judge this.  "))
 	require.NoError(t, settingsSvc.UpdateArbiterRetortPrompt(ctx, "  Snap back.  "))
@@ -308,7 +318,7 @@ func TestLilyInterruptionBridgePrepareResolve(t *testing.T) {
 
 func TestLilyInterruptionBridgeSilence(t *testing.T) {
 	ctx := context.Background()
-	settingsSvc := newLilySettings(t, "You are Lily.")
+	settingsSvc := newLilySettings(t)
 	require.NoError(t, settingsSvc.SelectArbiterProfile(ctx, "decision-1"))
 	confidence := 0.9
 	threshold := 0.5
@@ -361,7 +371,7 @@ func TestLilyInterruptionBridgeSilence(t *testing.T) {
 
 func TestLilyInterruptionBridgeFallbackDetail(t *testing.T) {
 	ctx := context.Background()
-	settingsSvc := newLilySettings(t, "You are Lily.")
+	settingsSvc := newLilySettings(t)
 	require.NoError(t, settingsSvc.SelectArbiterProfile(ctx, "decision-1"))
 	confidence := 0.2
 	threshold := 0.5
@@ -403,7 +413,7 @@ func TestLilyInterruptionBridgeFallbackDetail(t *testing.T) {
 
 func TestLilyInterruptionBridgePrepareUnconfiguredAndError(t *testing.T) {
 	ctx := context.Background()
-	settingsSvc := newLilySettings(t, "You are Lily.")
+	settingsSvc := newLilySettings(t)
 	svc := newLilyTestService(t, nil, settingsSvc, newTestDecisionFactory())
 	adapter := lilyadapter.NewInterruption(svc)
 	prep, err := adapter.Prepare(ctx)
@@ -418,7 +428,7 @@ func TestLilyInterruptionBridgePrepareUnconfiguredAndError(t *testing.T) {
 
 func TestLilyDefaultRetortPromptSharedWithUIAndExecution(t *testing.T) {
 	ctx := context.Background()
-	settingsSvc := newLilySettings(t, "You are Lily.")
+	settingsSvc := newLilySettings(t)
 	require.NoError(t, settingsSvc.SelectArbiterProfile(ctx, "decision-1"))
 	settingsService := ui.NewSettingsService(
 		settingsSvc,
@@ -452,10 +462,10 @@ func TestLilyDefaultRetortPromptSharedWithUIAndExecution(t *testing.T) {
 
 func TestLilyHistoryAdapterReturnsLastTwelveRawMessages(t *testing.T) {
 	ctx := context.Background()
-	settingsSvc := newLilySettings(t, "You are Lily.")
+	settingsSvc := newLilySettings(t)
 	model := &lilyPromptModel{}
 	env := newTestCoordinatorEnv(t, newDialogueMemStore(), model, settingsSvc)
-	for i := 0; i < 7; i++ {
+	for i := range 7 {
 		_, err := env.coord.SendText(ctx, fmt.Sprintf("m%d", i))
 		require.NoError(t, err)
 		env.emitter.waitFor(t, ui.EventReplyDone, i+1)
@@ -475,7 +485,7 @@ func TestLilyHistoryAdapterReturnsLastTwelveRawMessages(t *testing.T) {
 
 func TestLilySharedServiceRoutesTextAndVoiceWithPromptIsolation(t *testing.T) {
 	ctx := context.Background()
-	settingsSvc := newLilySettings(t, "You are Lily.")
+	settingsSvc := newLilySettings(t)
 	model := &lilyPromptModel{}
 	env := newTestCoordinatorEnv(t, newDialogueMemStore(), model, settingsSvc)
 	chatService := ui.NewChatService(chatui.NewBackend(env.coord, env.svc), env.emitter)
@@ -557,7 +567,7 @@ func (s *blockingReplyStream) Close() error { return nil }
 
 func TestUIChatBridgeCancellation(t *testing.T) {
 	ctx := context.Background()
-	settingsSvc := newLilySettings(t, "You are Lily.")
+	settingsSvc := newLilySettings(t)
 	model := newBlockingReplyModel()
 	env := newTestCoordinatorEnv(t, newDialogueMemStore(), model, settingsSvc)
 	chatService := ui.NewChatService(chatui.NewBackend(env.coord, env.svc), env.emitter)
@@ -580,7 +590,7 @@ func TestUIChatBridgeCancellation(t *testing.T) {
 
 func TestDialogueAdapterCancellation(t *testing.T) {
 	ctx := context.Background()
-	settingsSvc := newLilySettings(t, "You are Lily.")
+	settingsSvc := newLilySettings(t)
 	model := newBlockingReplyModel()
 	env := newTestCoordinatorEnv(t, newDialogueMemStore(), model, settingsSvc)
 	adapter := dialogueadapter.New(env.coord)

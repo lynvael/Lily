@@ -983,27 +983,29 @@ func TestRestoreSettings(t *testing.T) {
 			if tc.lilyVoice != nil {
 				lilyVoiceEnabled = *tc.lilyVoice
 			}
-			s, err := settingsdomain.RestoreSettings(
-				tc.profile,
-				"stt-1",
-				"tts-1",
-				tc.arbiter,
-				tc.prompt,
-				tc.retortPrompt,
-				tc.volume,
-				tc.voice,
-				tc.bargeIn,
-				microphoneEnabled,
-				lilyVoiceEnabled,
-				noiseSuppression,
-				noiseSuppressionDb,
-				micSensitivityDb,
-				phraseLimit,
-				preserveThinking,
-				tc.inputDevice,
-				tc.outputDevice,
-				testNow,
-			)
+			s, err := settingsdomain.RestoreSettings(settingsdomain.RestoreSettingsParams{
+				DefaultModel:        tc.profile,
+				STTProfile:          "stt-1",
+				TTSProfile:          "tts-1",
+				ArbiterProfileID:    tc.arbiter,
+				ArbiterSystemPrompt: tc.prompt,
+				ArbiterRetortPrompt: tc.retortPrompt,
+				PlaybackVolume:      tc.volume,
+				TTSVoice:            tc.voice,
+				BargeIn:             tc.bargeIn,
+				MicrophoneEnabled:   microphoneEnabled,
+				LilyVoiceEnabled:    lilyVoiceEnabled,
+				NoiseSuppression:    noiseSuppression,
+				NoiseSuppressionDb:  noiseSuppressionDb,
+				MicSensitivityDb:    micSensitivityDb,
+				FragmentSilenceMs:   settingsdomain.DefaultFragmentSilenceMs,
+				SendSilenceMs:       settingsdomain.DefaultSendSilenceMs,
+				TTSPhraseLimitRunes: phraseLimit,
+				PreserveThinking:    preserveThinking,
+				AudioInputDevice:    tc.inputDevice,
+				AudioOutputDevice:   tc.outputDevice,
+				UpdatedAt:           testNow,
+			})
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
 				require.Empty(t, s.PullEvents())

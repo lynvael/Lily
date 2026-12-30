@@ -201,9 +201,9 @@ func hasCompletedAssistantText(messages []fakeMessage, text string) bool {
 	return false
 }
 
-func hasMessageText(messages []fakeMessage, role, text string) bool {
+func hasMessageText(messages []fakeMessage, text string) bool {
 	for _, message := range messages {
-		if message.Role == role && message.Text == text {
+		if message.Role == roleUser && message.Text == text {
 			return true
 		}
 	}
@@ -339,21 +339,21 @@ func runDeferredFailureCase(
 	} else {
 		controlled.sendDelta("Long answer.")
 	}
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first playback opened", func() bool { return env.output.openCount() == 1 })
 
 	markBarge := env.stateMark()
 	switch stateName {
 	case "capturing":
 		env.feedFrame(0.9, nil)
-		env.waitStateAfter(markBarge, domain.VoiceCapturing, "")
+		env.waitStateAfter(markBarge, domain.VoiceCapturing)
 	case "transcribing":
 		env.feedSegment(8)
-		env.waitStateAfter(markBarge, domain.VoiceTranscribing, "")
+		env.waitStateAfter(markBarge, domain.VoiceTranscribing)
 		<-sttEntered
 	case "arbitrating":
 		env.feedSegment(8)
-		env.waitStateAfter(markBarge, domain.VoiceArbitrating, "")
+		env.waitStateAfter(markBarge, domain.VoiceArbitrating)
 		<-arbiterEntered
 	}
 
@@ -372,11 +372,11 @@ func runDeferredFailureCase(
 	switch stateName {
 	case "capturing":
 		env.feedSegment(7)
-		env.waitStateAfter(markDecision, domain.VoiceArbitrating, "")
+		env.waitStateAfter(markDecision, domain.VoiceArbitrating)
 		<-arbiterEntered
 	case "transcribing":
 		close(sttRelease)
-		env.waitStateAfter(markDecision, domain.VoiceArbitrating, "")
+		env.waitStateAfter(markDecision, domain.VoiceArbitrating)
 		<-arbiterEntered
 	case "arbitrating":
 	}
@@ -409,7 +409,7 @@ func runDeferredFailureCase(
 	require.Equal(t, "phrase", transcripts[1].Text)
 
 	messages := env.messages(env.convID)
-	require.True(t, hasMessageText(messages, roleUser, "phrase"), messageRolesTexts(messages))
+	require.True(t, hasMessageText(messages, "phrase"), messageRolesTexts(messages))
 	require.True(t, hasCompletedAssistantText(messages, "After."), messageRolesTexts(messages))
 
 	ttsTexts := make([]string, 0)
@@ -463,7 +463,7 @@ func TestBargeInInRetortGapIsIgnored(t *testing.T) {
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
@@ -490,7 +490,7 @@ func TestBargeInInRetortGapIsIgnored(t *testing.T) {
 	env.waitListeningClean(2)
 	messages := env.messages(env.convID)
 	require.True(t, hasCompletedAssistantText(messages, "After."), messageRolesTexts(messages))
-	require.True(t, hasMessageText(messages, roleUser, "wait"), messageRolesTexts(messages))
+	require.True(t, hasMessageText(messages, "wait"), messageRolesTexts(messages))
 	reqs := env.dialogue.requestSnapshot()
 	require.Len(t, reqs, 2)
 	require.Equal(t, []string{"wait"}, reqs[1].Texts)
@@ -551,7 +551,7 @@ func TestEnableMicDuringThinkingAndSpeaking(t *testing.T) {
 		env.enableMic()
 		mark := env.stateMark()
 		env.feedSegment(8)
-		env.waitStateAfter(mark, domain.VoiceThinking, "")
+		env.waitStateAfter(mark, domain.VoiceThinking)
 		env.waitFor("chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 		env.disableMic()
@@ -578,7 +578,7 @@ func TestEnableMicDuringThinkingAndSpeaking(t *testing.T) {
 		env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "interrupt").fn)
 		release := make(chan struct{})
 		env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
-		startSpeakingTurn(t, env, release, "First.")
+		startSpeakingTurn(t, env, release)
 		env.dialogue.addReply("Second.")
 
 		env.disableMic()
@@ -635,7 +635,7 @@ func TestDisableMicDuringRetortPlayback(t *testing.T) {
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
@@ -663,7 +663,7 @@ func TestDisableMicDuringRetortPlayback(t *testing.T) {
 	require.Len(t, env.sink.transcriptsSnapshot(), 2)
 	messages := env.messages(env.convID)
 	require.True(t, hasCompletedAssistantText(messages, "Retort reply."), messageRolesTexts(messages))
-	require.True(t, hasMessageText(messages, roleUser, "queued"), messageRolesTexts(messages))
+	require.True(t, hasMessageText(messages, "queued"), messageRolesTexts(messages))
 }
 
 func TestRetortBatchSendFailure(t *testing.T) {
@@ -687,7 +687,7 @@ func TestRetortBatchSendFailure(t *testing.T) {
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
@@ -695,7 +695,7 @@ func TestRetortBatchSendFailure(t *testing.T) {
 	env.waitStateError(domain.VoiceListening, "failed to send message")
 	messages := env.messages(env.convID)
 	require.False(t, hasCompletedAssistantText(messages, "After."), messageRolesTexts(messages))
-	require.False(t, hasMessageText(messages, roleUser, "queued"), messageRolesTexts(messages))
+	require.False(t, hasMessageText(messages, "queued"), messageRolesTexts(messages))
 	require.Len(t, env.sink.transcriptsSnapshot(), 1)
 }
 
@@ -760,11 +760,11 @@ func TestPlaybackFailureDuringBargeInDoesNotReopenPlayback(t *testing.T) {
 	mark := env.stateMark()
 	env.feedSegment(8)
 	controlled.sendDelta("Long answer.")
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first playback opened", func() bool { return env.output.openCount() == 1 })
 
 	env.feedFrame(0.9, nil)
-	env.waitStateAfter(mark, domain.VoiceCapturing, "")
+	env.waitStateAfter(mark, domain.VoiceCapturing)
 	controlled.sendDelta("Boom.")
 	env.waitTurnFailure(turnFailurePlayback)
 	controlled.sendDelta("Extra.")

@@ -40,7 +40,7 @@ func (s *transcriptScript) fn(_ context.Context, _ ports.TranscribeRequest) (por
 	}
 }
 
-func (e *testEnv) waitTurnDone(mark, wantMessages, wantRequests int) {
+func (e *testEnv) waitTurnDone(wantMessages, wantRequests int) {
 	e.t.Helper()
 	e.waitFor("turn done", func() bool {
 		ev, ok := e.sink.lastState()
@@ -66,7 +66,7 @@ func TestBargeInContinueQueuesPendingTurn(t *testing.T) {
 
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
@@ -89,7 +89,7 @@ func TestBargeInContinueQueuesPendingTurn(t *testing.T) {
 	require.Len(t, env.dialogue.requestSnapshot(), 1, "pending phrase must wait for playback to finish")
 
 	close(release)
-	env.waitTurnDone(mark, 4, 2)
+	env.waitTurnDone(4, 2)
 
 	require.Equal(t, []string{
 		"user:hello",
@@ -143,7 +143,7 @@ func TestBargeInRetortFlushesBatchWithRetortPrompt(t *testing.T) {
 
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
@@ -152,7 +152,7 @@ func TestBargeInRetortFlushesBatchWithRetortPrompt(t *testing.T) {
 	require.Equal(t, domain.InterruptionRetort, ev.Decision)
 	require.Equal(t, "wait", ev.Transcript)
 
-	env.waitTurnDone(mark, 4, 2)
+	env.waitTurnDone(4, 2)
 
 	messages := env.messages(env.convID)
 	require.Equal(t, []string{
@@ -203,7 +203,7 @@ func TestBargeInWithoutArbiterImmediateYield(t *testing.T) {
 
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
@@ -212,7 +212,7 @@ func TestBargeInWithoutArbiterImmediateYield(t *testing.T) {
 	require.Equal(t, domain.InterruptionYield, ev.Decision)
 	require.Equal(t, "interrupt", ev.Transcript)
 
-	env.waitTurnDone(mark, 4, 2)
+	env.waitTurnDone(4, 2)
 	states := env.stateNamesAfter(mark)
 	require.False(t, containsState(states, domain.VoiceArbitrating), states)
 	require.True(t, containsState(states, domain.VoiceCapturing), states)
@@ -284,7 +284,7 @@ func TestArbiterFallbacksYield(t *testing.T) {
 
 			mark := env.stateMark()
 			env.feedSegment(8)
-			env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+			env.waitStateAfter(mark, domain.VoiceSpeaking)
 			env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 			env.feedSegment(8)
@@ -293,7 +293,7 @@ func TestArbiterFallbacksYield(t *testing.T) {
 			require.Equal(t, domain.InterruptionYield, ev.Decision)
 			require.Equal(t, "next", ev.Transcript)
 
-			env.waitTurnDone(mark, 4, 2)
+			env.waitTurnDone(4, 2)
 			states := env.stateNamesAfter(mark)
 			require.True(t, containsState(states, domain.VoiceArbitrating), states)
 			reqs := env.dialogue.requestSnapshot()
@@ -313,7 +313,7 @@ func TestBargeInSpeechDiscardedKeepsReply(t *testing.T) {
 
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	// Short barge-in speech (7 frames) is discarded and returns to speaking.
@@ -332,7 +332,7 @@ func TestBargeInSpeechDiscardedKeepsReply(t *testing.T) {
 	require.Len(t, env.dialogue.requestSnapshot(), 1)
 
 	close(release)
-	env.waitTurnDone(mark, 2, 1)
+	env.waitTurnDone(2, 1)
 	messages := env.messages(env.convID)
 	require.Equal(t, statusCompleted, messages[1].Status)
 }
@@ -367,7 +367,7 @@ func TestBargeInArbiterConfigSnapshot(t *testing.T) {
 
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
@@ -416,7 +416,7 @@ func TestBargeInArbiterConfigReadErrorImmediateYield(t *testing.T) {
 
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
@@ -450,7 +450,7 @@ func TestBargeInEmptyDecisionProfileImmediateYield(t *testing.T) {
 
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
@@ -513,7 +513,7 @@ func TestBargeInSnapshotTakenAtSpeechOnset(t *testing.T) {
 
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
@@ -544,7 +544,7 @@ func TestBargeInMissingArbiterFallsBackToYield(t *testing.T) {
 
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
@@ -600,12 +600,12 @@ func TestBargeInRetortUsesConfiguredRetortPrompt(t *testing.T) {
 
 			mark := env.stateMark()
 			env.feedSegment(8)
-			env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+			env.waitStateAfter(mark, domain.VoiceSpeaking)
 			env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 			env.feedSegment(8)
 			env.waitInterruptions(1)
-			env.waitTurnDone(mark, 4, 2)
+			env.waitTurnDone(4, 2)
 
 			reqs := env.dialogue.requestSnapshot()
 			require.Len(t, reqs, 2)
@@ -659,7 +659,7 @@ func TestBargeInContinueFlushesPendingBatchOnNaturalEnd(t *testing.T) {
 
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
@@ -672,7 +672,7 @@ func TestBargeInContinueFlushesPendingBatchOnNaturalEnd(t *testing.T) {
 	require.Equal(t, []string{"first", "second"}, env.pendingTexts())
 
 	close(release)
-	env.waitTurnDone(mark, 5, 2)
+	env.waitTurnDone(5, 2)
 	require.Empty(t, env.pendingTexts())
 
 	reqs := env.dialogue.requestSnapshot()
@@ -711,7 +711,7 @@ func TestBargeInYieldFlushesPendingAndCurrent(t *testing.T) {
 
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
@@ -721,7 +721,7 @@ func TestBargeInYieldFlushesPendingAndCurrent(t *testing.T) {
 	env.feedSegment(8)
 	interruptions := env.waitInterruptions(2)
 	require.Equal(t, domain.InterruptionYield, interruptions[1].Decision)
-	env.waitTurnDone(mark, 5, 2)
+	env.waitTurnDone(5, 2)
 	require.Empty(t, env.pendingTexts())
 
 	reqs := env.dialogue.requestSnapshot()
@@ -761,7 +761,7 @@ func TestBargeInRetortFlushesPendingAndCurrentWithConfiguredPrompt(t *testing.T)
 
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
@@ -771,7 +771,7 @@ func TestBargeInRetortFlushesPendingAndCurrentWithConfiguredPrompt(t *testing.T)
 	env.feedSegment(8)
 	interruptions := env.waitInterruptions(2)
 	require.Equal(t, domain.InterruptionRetort, interruptions[1].Decision)
-	env.waitTurnDone(mark, 5, 2)
+	env.waitTurnDone(5, 2)
 	require.Empty(t, env.pendingTexts())
 
 	reqs := env.dialogue.requestSnapshot()
@@ -828,16 +828,16 @@ func TestBargeInArbiterConfigSnapshotWhileDeciding(t *testing.T) {
 
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceArbitrating, "")
+	env.waitStateAfter(mark, domain.VoiceArbitrating)
 	<-entered
 	env.prefs.setArbiterConfig(newCfg)
 	close(release)
 	env.waitInterruptions(1)
-	env.waitTurnDone(mark, 4, 2)
+	env.waitTurnDone(4, 2)
 
 	configs := env.arbiter.configSnapshot()
 	require.Len(t, configs, 1)

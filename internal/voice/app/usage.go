@@ -15,8 +15,16 @@ const usageRecordTimeout = 2 * time.Second
 // pendingUtterance is one phrase queued for the next send together with the
 // deferred STT usage entry awaiting its user message id.
 type pendingUtterance struct {
-	text  string
-	usage *sttUsageHold
+	text   string
+	usage  *sttUsageHold
+	usages []*sttUsageHold
+}
+
+func (p pendingUtterance) release(s *Service, messageID string) {
+	p.usage.release(s, messageID)
+	for _, hold := range p.usages {
+		hold.release(s, messageID)
+	}
 }
 
 // sttUsageHold releases one deferred STT usage entry exactly once, either
@@ -75,7 +83,7 @@ func (d *deferredSend) abort(s *Service) {
 
 func (s *Service) flushPendingUsages(items []pendingUtterance) {
 	for _, item := range items {
-		item.usage.release(s, "")
+		item.release(s, "")
 	}
 }
 
@@ -99,7 +107,7 @@ func (s *Service) bindTurnUsage(turn *turnState, messageIDs []string) {
 		if i < len(messageIDs) {
 			messageID = messageIDs[i]
 		}
-		item.usage.release(s, messageID)
+		item.release(s, messageID)
 	}
 }
 
@@ -136,15 +144,13 @@ func (s *Service) recordSpeechUsage(entry ports.SpeechUsageEntry) {
 	if recorder == nil {
 		return
 	}
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.wg.Go(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), usageRecordTimeout)
 		defer cancel()
 		if err := recorder.RecordSpeechUsage(ctx, entry); err != nil {
 			s.logger.Warn("voice: record speech usage", "kind", string(entry.Kind), "error", err)
 		}
-	}()
+	})
 }
 
 func (s *Service) recordDecisionUsage(entry ports.DecisionUsageEntry) {
@@ -152,15 +158,13 @@ func (s *Service) recordDecisionUsage(entry ports.DecisionUsageEntry) {
 	if recorder == nil {
 		return
 	}
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.wg.Go(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), usageRecordTimeout)
 		defer cancel()
 		if err := recorder.RecordDecisionUsage(ctx, entry); err != nil {
 			s.logger.Warn("voice: record decision usage", "error", err)
 		}
-	}()
+	})
 }
 
 func speechOutcome(ctx context.Context, err error) ports.UsageOutcome {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"time"
 
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
@@ -202,9 +203,7 @@ func cloneDecisionDetail(detail *voiceports.DecisionDetail) *usagedomain.Decisio
 	}
 	if detail.Probabilities != nil {
 		out.Probabilities = make(map[string]float64, len(detail.Probabilities))
-		for key, probability := range detail.Probabilities {
-			out.Probabilities[key] = probability
-		}
+		maps.Copy(out.Probabilities, detail.Probabilities)
 	}
 	if len(detail.Response) > 0 {
 		out.Response = append(json.RawMessage(nil), detail.Response...)

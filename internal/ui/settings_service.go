@@ -27,6 +27,8 @@ type SettingsBackend interface {
 	UpdateNoiseSuppression(ctx context.Context, enabled bool) error
 	UpdateNoiseSuppressionDb(ctx context.Context, db int) error
 	UpdateMicSensitivityDb(ctx context.Context, db int) error
+	UpdateFragmentSilenceMs(ctx context.Context, ms int) error
+	UpdateSendSilenceMs(ctx context.Context, ms int) error
 	UpdateTTSPhraseLimitRunes(ctx context.Context, runes int) error
 	UpdatePreserveThinking(ctx context.Context, enabled bool) error
 	UpdateAudioInputDevice(ctx context.Context, id string) error
@@ -90,6 +92,8 @@ func (s *SettingsService) GetSettings() (Settings, error) {
 		NoiseSuppression:           current.NoiseSuppression(),
 		NoiseSuppressionDb:         current.NoiseSuppressionDb(),
 		MicSensitivityDb:           current.MicSensitivityDb(),
+		FragmentSilenceMs:          current.FragmentSilenceMs(),
+		SendSilenceMs:              current.SendSilenceMs(),
 		TTSPhraseLimitRunes:        current.TTSPhraseLimitRunes(),
 		PreserveThinking:           current.PreserveThinking(),
 		AudioInputDevice:           current.AudioInputDevice(),
@@ -205,6 +209,20 @@ func (s *SettingsService) UpdateNoiseSuppressionDb(db int) error {
 func (s *SettingsService) UpdateMicSensitivityDb(db int) error {
 	if err := s.settings.UpdateMicSensitivityDb(context.Background(), db); err != nil {
 		return fmt.Errorf("ui: update microphone sensitivity db: %w", err)
+	}
+	return nil
+}
+
+func (s *SettingsService) UpdateFragmentSilenceMs(ms int) error {
+	if err := s.settings.UpdateFragmentSilenceMs(context.Background(), ms); err != nil {
+		return fmt.Errorf("ui: update fragment silence ms: %w", err)
+	}
+	return nil
+}
+
+func (s *SettingsService) UpdateSendSilenceMs(ms int) error {
+	if err := s.settings.UpdateSendSilenceMs(context.Background(), ms); err != nil {
+		return fmt.Errorf("ui: update send silence ms: %w", err)
 	}
 	return nil
 }

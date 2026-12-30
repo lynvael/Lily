@@ -154,14 +154,27 @@ func pricedCatalog() settingsdomain.ProfileCatalog {
 func newUsageAdapterFixture(t *testing.T, repo *recordingUsageRepo) (*Adapter, *settingsapp.Service) {
 	t.Helper()
 	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
-	settings, err := settingsdomain.RestoreSettings(
-		convdomain.ModelProfile{
+	settings, err := settingsdomain.RestoreSettings(settingsdomain.RestoreSettingsParams{
+		DefaultModel: convdomain.ModelProfile{
 			LLMProfile: "llm-1",
 			Params:     convdomain.DefaultGenerationParams(),
 		},
-		"stt-1", "tts-1", "dec-1", "", "",
-		1, "", false, true, true, true, 15, -50, 120, true, "", "", now,
-	)
+		STTProfile:          "stt-1",
+		TTSProfile:          "tts-1",
+		ArbiterProfileID:    "dec-1",
+		PlaybackVolume:      1,
+		BargeIn:             false,
+		MicrophoneEnabled:   true,
+		LilyVoiceEnabled:    true,
+		NoiseSuppression:    true,
+		NoiseSuppressionDb:  15,
+		MicSensitivityDb:    -50,
+		FragmentSilenceMs:   settingsdomain.DefaultFragmentSilenceMs,
+		SendSilenceMs:       settingsdomain.DefaultSendSilenceMs,
+		TTSPhraseLimitRunes: 120,
+		PreserveThinking:    true,
+		UpdatedAt:           now,
+	})
 	require.NoError(t, err)
 	settingsSvc := settingsapp.New(
 		&fakeSettingsStore{settings: settings},

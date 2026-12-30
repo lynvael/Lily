@@ -17,8 +17,7 @@ func TestRunWithCanceledContextReturnsCleanly(t *testing.T) {
 func TestWatchContext(t *testing.T) {
 	t.Run("cancellation calls quit once and exits", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
-		appCtx, cancelApp := context.WithCancel(context.Background())
-		defer cancelApp()
+		appCtx := t.Context()
 		var calls atomic.Int32
 
 		done := watchContext(ctx, appCtx, func() { calls.Add(1) })
@@ -30,8 +29,7 @@ func TestWatchContext(t *testing.T) {
 	t.Run("already canceled context calls quit", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		appCtx, cancelApp := context.WithCancel(context.Background())
-		defer cancelApp()
+		appCtx := t.Context()
 		var calls atomic.Int32
 
 		done := watchContext(ctx, appCtx, func() { calls.Add(1) })
@@ -65,8 +63,7 @@ func TestWatchContext(t *testing.T) {
 	})
 
 	t.Run("nil quit is a no-op", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
+		ctx := t.Context()
 		<-watchContext(ctx, nil, nil)
 	})
 

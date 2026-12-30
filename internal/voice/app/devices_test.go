@@ -230,7 +230,7 @@ func TestPlaybackDeviceFallback(t *testing.T) {
 			mark := env.stateMark()
 			env.feedSegment(8)
 			if tc.wantFailed {
-				ev := env.waitLastStateError(domain.VoiceListening)
+				ev := env.waitLastStateError()
 				require.Equal(t, "speech synthesis failed", ev.Error)
 			} else {
 				env.waitLastStateAfter(mark, domain.VoiceListening, "")

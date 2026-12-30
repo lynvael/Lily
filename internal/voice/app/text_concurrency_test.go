@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -82,8 +83,8 @@ func TestAcceptedTextDuringCaptureStartsSpeechAndResetsVAD(t *testing.T) {
 
 	env.svc.HandleReplyEvent(textReplyStarted("msg_text_capture"))
 	env.svc.HandleReplyEvent(textReplyDelta("msg_text_capture", "Hello."))
-	env.waitStateAfter(mark, domain.VoiceListening, "")
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceListening)
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	select {
 	case <-synthStarted:
 	case <-time.After(3 * time.Second):
@@ -154,7 +155,7 @@ func TestAcceptedTextDuringTranscribingDropsLateSTT(t *testing.T) {
 	mark := env.stateMark()
 	env.svc.HandleReplyEvent(textReplyStarted("msg_text_stt"))
 	env.svc.HandleReplyEvent(textReplyDelta("msg_text_stt", "Hello."))
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	select {
 	case <-synthStarted:
 	case <-time.After(3 * time.Second):
@@ -248,13 +249,13 @@ func TestAcceptedTextDuringBargeInCaptureStopsResidualSpeech(t *testing.T) {
 
 	mark := env.stateMark()
 	env.feedFrame(0.9, nil)
-	env.waitStateAfter(mark, domain.VoiceCapturing, "")
+	env.waitStateAfter(mark, domain.VoiceCapturing)
 	resetsBefore := env.vadFactory.resetCount()
 
 	textMark := env.stateMark()
 	env.svc.HandleReplyEvent(textReplyStarted("msg_text_barge_capture"))
 	env.svc.HandleReplyEvent(textReplyDelta("msg_text_barge_capture", "New text."))
-	env.waitStateAfter(textMark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(textMark, domain.VoiceSpeaking)
 	select {
 	case <-oldSynthCanceled:
 	case <-time.After(3 * time.Second):
@@ -349,7 +350,7 @@ func TestAcceptedTextDuringBargeInTranscribingDropsLateSTT(t *testing.T) {
 
 	bargeMark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(bargeMark, domain.VoiceTranscribing, "")
+	env.waitStateAfter(bargeMark, domain.VoiceTranscribing)
 	select {
 	case <-secondEntered:
 	case <-time.After(3 * time.Second):
@@ -362,7 +363,7 @@ func TestAcceptedTextDuringBargeInTranscribingDropsLateSTT(t *testing.T) {
 	textMark := env.stateMark()
 	env.svc.HandleReplyEvent(textReplyStarted("msg_text_barge_stt"))
 	env.svc.HandleReplyEvent(textReplyDelta("msg_text_barge_stt", "New text."))
-	env.waitStateAfter(textMark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(textMark, domain.VoiceSpeaking)
 	select {
 	case <-newSynthStarted:
 	case <-time.After(3 * time.Second):
@@ -456,7 +457,7 @@ func TestAcceptedTextDuringBargeInArbitrationAbortsStaleAttempt(t *testing.T) {
 
 	arbMark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(arbMark, domain.VoiceArbitrating, "")
+	env.waitStateAfter(arbMark, domain.VoiceArbitrating)
 	select {
 	case <-arbiterEntered:
 	case <-time.After(3 * time.Second):
@@ -474,7 +475,7 @@ func TestAcceptedTextDuringBargeInArbitrationAbortsStaleAttempt(t *testing.T) {
 	textMark := env.stateMark()
 	env.svc.HandleReplyEvent(textReplyStarted("msg_text_arbiter"))
 	env.svc.HandleReplyEvent(textReplyDelta("msg_text_arbiter", "New text."))
-	env.waitStateAfter(textMark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(textMark, domain.VoiceSpeaking)
 	select {
 	case <-newSynthStarted:
 	case <-time.After(3 * time.Second):
@@ -840,12 +841,7 @@ func TestAcceptedTextDropsQueuedBargeInContinuePhrase(t *testing.T) {
 	env.svc.HandleReplyEvent(textReplyDone("msg_text_after_continue", "New text."))
 	env.svc.HandleReplySettled("msg_text_after_continue", nil)
 	env.waitFor("new text synthesized", func() bool {
-		for _, text := range ttsTexts(env) {
-			if text == "New text." {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(ttsTexts(env), "New text.")
 	})
 	env.waitFor("new text turn completed", func() bool {
 		var done bool

@@ -60,6 +60,7 @@ type VoiceStatus struct {
 	MicEnabled        bool
 	Volume            float64
 	PlaybackMessageID string
+	Draft             VoiceDraftEvent
 }
 
 type serviceOptions struct {
@@ -163,7 +164,7 @@ func WithUsageRecorder(recorder ports.UsageRecorder) Option {
 //   - Command loop (runLoop) owns session mutations and loop-local fields:
 //     capture, enable, intentSeq, pending, attempt, turn
 //     (its turnOwner is synchronized for concurrent playback reads),
-//     captureBargeIn, interruptionPreparation, stopping, loopStopping. Every accepted
+//     stopping, loopStopping. Every accepted
 //     post runs on this goroutine.
 //   - Capture reader owns its stream, resampler and AEC stage. VAD/segmenter
 //     calls are serialized by capturePipeline.mu; the capture processor posts
@@ -190,6 +191,8 @@ type Service struct {
 	clock     func() time.Time
 	// micSink receives ephemeral mic level samples; nil drops them.
 	micSink MicLevelSink
+	// draftSink receives ephemeral continuous draft status; nil drops it.
+	draftSink DraftSink
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -208,7 +211,8 @@ type Service struct {
 	statusMu sync.RWMutex
 	status   VoiceStatus
 
-	volumeBits atomic.Uint64
+	volumeBits  atomic.Uint64
+	replyActive atomic.Bool
 
 	referenceRing   atomic.Pointer[audio.ReferenceRing]
 	referenceFormat atomic.Pointer[playbackReference]
@@ -227,22 +231,22 @@ type Service struct {
 	// voiceSends tracks in-flight voice SendMessages attempts so an accepted
 	// text turn can cancel stale attempts before they are admitted.
 	voiceSends []*voiceSendAttempt
-	// capture is the active mic pipeline; captureBargeIn marks that it opened
-	// during playback and interruptionPreparation holds the speech-onset snapshot.
+	// capture is the active mic pipeline.
 	capture        *capturePipeline
 	pending        []pendingUtterance
 	pendingSends   []*deferredSend
 	silenceAppends []*silenceAppendAttempt
 	enable         enableState
 	// intentSeq is the highest microphone intent sequence accepted on the loop.
-	intentSeq               int64
-	captureBargeIn          bool
-	interruptionPreparation ports.InterruptionPreparation
-	attempt                 *captureAttempt
-	turn                    *turnState
-	monitor                 *micMonitorState
-	playbackMessageID       string
-	stopping                bool
+	intentSeq int64
+	attempt   *captureAttempt
+	// draft is the continuous dictation state independent of reply states.
+	draft             draftState
+	duckActive        bool
+	turn              *turnState
+	monitor           *micMonitorState
+	playbackMessageID string
+	stopping          bool
 }
 
 // NewService builds the voice service and starts its event loop.
@@ -349,6 +353,10 @@ func NewService(ctx context.Context, deps Dependencies, opts ...Option) (*Servic
 	if sink, ok := o.sink.(MicLevelSink); ok {
 		s.micSink = sink
 	}
+	if sink, ok := o.sink.(DraftSink); ok {
+		s.draftSink = sink
+	}
+	s.draft.model = domain.Draft{}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.volumeBits.Store(math.Float64bits(initialVolume))
 	s.status = VoiceStatus{
@@ -356,6 +364,7 @@ func NewService(ctx context.Context, deps Dependencies, opts ...Option) (*Servic
 		Available:  available,
 		MicEnabled: session.MicEnabled(),
 		Volume:     initialVolume,
+		Draft:      s.draftEventLocked(),
 	}
 	s.discardDomainEvents()
 	s.wg.Add(2)
@@ -451,11 +460,7 @@ func (s *Service) SetVolume(volume float64) {
 	done := make(chan struct{})
 	if !s.post(context.Background(), func() {
 		defer close(done)
-		if s.turn != nil && s.turn.playback != nil && s.turn.playback.stream != nil {
-			if err := s.turn.playback.stream.SetVolume(volume); err != nil {
-				s.logger.Warn("voice: apply playback volume", "error", err)
-			}
-		}
+		s.applyPlaybackVolume()
 	}) {
 		return
 	}
@@ -501,6 +506,7 @@ func (s *Service) runLoop() {
 			return
 		}
 		fn()
+		s.refreshReplyActive()
 		if s.loopStopping {
 			return
 		}
@@ -604,6 +610,27 @@ func (s *Service) postWait(ctx context.Context, fn func()) bool {
 	}
 }
 
+// refreshReplyActive publishes whether a reply is active so the capture
+// processor can drop new speech when barge-in is off without touching
+// loop-owned state from another goroutine.
+func (s *Service) refreshReplyActive() {
+	s.replyActive.Store(s.hasActiveReply())
+}
+
+// hasActiveReply reports whether a reply/response lifecycle is active,
+// including text-originated turns and the gap before playback starts.
+func (s *Service) hasActiveReply() bool {
+	if s.turn != nil {
+		return true
+	}
+	switch s.session.State() {
+	case domain.VoiceThinking, domain.VoiceSpeaking:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Service) statusState() domain.VoiceState {
 	s.statusMu.RLock()
 	defer s.statusMu.RUnlock()
@@ -622,6 +649,7 @@ func (s *Service) syncStatus() {
 		MicEnabled:        s.session.MicEnabled(),
 		Volume:            volume,
 		PlaybackMessageID: s.playbackMessageID,
+		Draft:             s.draftEventLocked(),
 	}
 	s.statusMu.Unlock()
 }
@@ -677,8 +705,12 @@ func (s *Service) stopLoop() {
 	}
 	if s.attempt != nil {
 		s.attempt.cancel()
-		s.attempt.sttUsage.release(s, "")
 		s.attempt = nil
+	}
+	s.cancelDraftWork()
+	s.releaseDraftUsages()
+	if s.draft.model.Active() {
+		s.clearDraftModel()
 	}
 	s.cancelTurn()
 	s.abortPendingSends()

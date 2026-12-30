@@ -102,7 +102,7 @@ func TestPlaybackRejectsInvalidNegotiatedInfo(t *testing.T) {
 			env.enableMic()
 			mark := env.stateMark()
 			env.feedSegment(8)
-			ev := env.waitLastStateError(domain.VoiceListening)
+			ev := env.waitLastStateError()
 			require.Equal(t, "speech synthesis failed", ev.Error)
 
 			stream := env.output.lastStream()

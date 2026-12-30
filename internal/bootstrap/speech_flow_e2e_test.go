@@ -285,8 +285,10 @@ type speechFlowPreferences struct {
 
 func (p *speechFlowPreferences) CapturePreferences(context.Context) (voiceports.CapturePreferences, error) {
 	return voiceports.CapturePreferences{
-		BargeIn:          false,
-		MicSensitivityDb: voiceports.DefaultMicSensitivityDb,
+		FragmentSilenceMs: 100,
+		SendSilenceMs:     100,
+		BargeIn:           false,
+		MicSensitivityDb:  voiceports.DefaultMicSensitivityDb,
 	}, nil
 }
 func (p *speechFlowPreferences) MicrophoneEnabled(context.Context) (bool, error) {

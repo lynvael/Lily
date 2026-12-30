@@ -103,7 +103,7 @@ func TestPhraseQueueBackpressure(t *testing.T) {
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first synthesis started", func() bool {
 		return len(env.ttsFactory.requestsSnapshot()) == 1
 	})
@@ -223,7 +223,7 @@ func TestInitialVolumeAndLiveSetVolume(t *testing.T) {
 		env.enableMic()
 		mark := env.stateMark()
 		env.feedSegment(8)
-		env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+		env.waitStateAfter(mark, domain.VoiceSpeaking)
 		env.waitFor("playback stream opened", func() bool { return env.output.openCount() == 1 })
 		stream := env.output.lastStream()
 		env.waitFor("initial volume applied", func() bool {
@@ -341,7 +341,7 @@ func TestStopTearsDownActiveTurn(t *testing.T) {
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("playback stream opened", func() bool { return env.output.openCount() == 1 })
 	stream := env.input.currentStream()
 

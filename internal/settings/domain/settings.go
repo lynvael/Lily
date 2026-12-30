@@ -37,6 +37,18 @@ const (
 	// MinMicSensitivityDb and MaxMicSensitivityDb bound the sensitivity in dBFS.
 	MinMicSensitivityDb = -80
 	MaxMicSensitivityDb = 0
+	// DefaultFragmentSilenceMs is the default silence after speech before a
+	// dictation fragment is queued for recognition.
+	DefaultFragmentSilenceMs = 200
+	// MinFragmentSilenceMs and MaxFragmentSilenceMs bound the fragment pause.
+	MinFragmentSilenceMs = 1
+	MaxFragmentSilenceMs = 10000
+	// DefaultSendSilenceMs is the default silence after speech before the whole
+	// continuous draft is sent automatically.
+	DefaultSendSilenceMs = 2500
+	// MinSendSilenceMs and MaxSendSilenceMs bound the automatic send pause.
+	MinSendSilenceMs = 1
+	MaxSendSilenceMs = 60000
 	// DefaultTTSPhraseLimitRunes is the default TTS phrase split soft limit.
 	DefaultTTSPhraseLimitRunes = 120
 	// MinTTSPhraseLimitRunes and MaxTTSPhraseLimitRunes bound the phrase limit.
@@ -64,6 +76,8 @@ const (
 	FieldNoiseSuppression    = "noiseSuppression"
 	FieldNoiseSuppressionDb  = "noiseSuppressionDb"
 	FieldMicSensitivityDb    = "micSensitivityDb"
+	FieldFragmentSilenceMs   = "fragmentSilenceMs"
+	FieldSendSilenceMs       = "sendSilenceMs"
 	FieldTTSPhraseLimitRunes = "ttsPhraseLimitRunes"
 	FieldPreserveThinking    = "preserveThinking"
 	FieldAudioInputDevice    = "audioInputDevice"
@@ -99,6 +113,8 @@ type Settings struct {
 	noiseSuppression    bool
 	noiseSuppressionDb  int
 	micSensitivityDb    int
+	fragmentSilenceMs   int
+	sendSilenceMs       int
 	ttsPhraseLimitRunes int
 	preserveThinking    bool
 	audioInputDevice    string
@@ -128,6 +144,8 @@ func NewSettings(now time.Time) Settings {
 		noiseSuppression:    DefaultNoiseSuppression,
 		noiseSuppressionDb:  DefaultNoiseSuppressionDb,
 		micSensitivityDb:    DefaultMicSensitivityDb,
+		fragmentSilenceMs:   DefaultFragmentSilenceMs,
+		sendSilenceMs:       DefaultSendSilenceMs,
 		ttsPhraseLimitRunes: DefaultTTSPhraseLimitRunes,
 		preserveThinking:    DefaultPreserveThinking,
 		microphoneEnabled:   DefaultMicrophoneEnabled,
@@ -141,28 +159,36 @@ func NewSettings(now time.Time) Settings {
 	}
 }
 
+// RestoreSettingsParams carries persisted settings into RestoreSettings.
+type RestoreSettingsParams struct {
+	DefaultModel        convdomain.ModelProfile
+	STTProfile          engines.ProfileID
+	TTSProfile          engines.ProfileID
+	ArbiterProfileID    engines.ProfileID
+	ArbiterSystemPrompt string
+	ArbiterRetortPrompt string
+	PlaybackVolume      float64
+	TTSVoice            string
+	BargeIn             bool
+	MicrophoneEnabled   bool
+	LilyVoiceEnabled    bool
+	NoiseSuppression    bool
+	NoiseSuppressionDb  int
+	MicSensitivityDb    int
+	FragmentSilenceMs   int
+	SendSilenceMs       int
+	TTSPhraseLimitRunes int
+	PreserveThinking    bool
+	AudioInputDevice    string
+	AudioOutputDevice   string
+	UpdatedAt           time.Time
+}
+
 // RestoreSettings rebuilds settings from persistence without producing events.
 // An empty LLM profile with zero params (older files) gets default generation
 // params; non-zero params and non-empty profiles are validated.
-func RestoreSettings(
-	defaultModel convdomain.ModelProfile,
-	stt, tts, arbiter engines.ProfileID,
-	arbiterSystemPrompt string,
-	arbiterRetortPrompt string,
-	playbackVolume float64,
-	ttsVoice string,
-	bargeIn bool,
-	microphoneEnabled bool,
-	lilyVoiceEnabled bool,
-	noiseSuppression bool,
-	noiseSuppressionDb int,
-	micSensitivityDb int,
-	ttsPhraseLimitRunes int,
-	preserveThinking bool,
-	audioInputDevice string,
-	audioOutputDevice string,
-	updatedAt time.Time,
-) (Settings, error) {
+func RestoreSettings(params RestoreSettingsParams) (Settings, error) {
+	defaultModel := params.DefaultModel
 	if defaultModel.LLMProfile != "" {
 		if err := defaultModel.Validate(); err != nil {
 			return Settings{}, err
@@ -172,58 +198,63 @@ func RestoreSettings(
 	} else if err := defaultModel.Params.Validate(); err != nil {
 		return Settings{}, err
 	}
-	prompt, err := normalizeArbiterPrompt(arbiterSystemPrompt)
+	prompt, err := normalizeArbiterPrompt(params.ArbiterSystemPrompt)
 	if err != nil {
 		return Settings{}, fmt.Errorf("settings: restore: %w", err)
 	}
-	retortPrompt, err := normalizeArbiterPrompt(arbiterRetortPrompt)
+	retortPrompt, err := normalizeArbiterPrompt(params.ArbiterRetortPrompt)
 	if err != nil {
 		return Settings{}, fmt.Errorf("settings: restore: %w", err)
 	}
-	if err := validatePlaybackVolume(playbackVolume); err != nil {
+	if err := validatePlaybackVolume(params.PlaybackVolume); err != nil {
 		return Settings{}, fmt.Errorf("settings: restore: %w", err)
 	}
-	voice, err := normalizeTTSVoice(ttsVoice)
+	voice, err := normalizeTTSVoice(params.TTSVoice)
 	if err != nil {
 		return Settings{}, fmt.Errorf("settings: restore: %w", err)
 	}
-	if err := validateNoiseSuppressionDb(noiseSuppressionDb); err != nil {
+	if err := validateNoiseSuppressionDb(params.NoiseSuppressionDb); err != nil {
 		return Settings{}, fmt.Errorf("settings: restore: %w", err)
 	}
-	if err := validateMicSensitivityDb(micSensitivityDb); err != nil {
+	if err := validateMicSensitivityDb(params.MicSensitivityDb); err != nil {
 		return Settings{}, fmt.Errorf("settings: restore: %w", err)
 	}
-	if err := validateTTSPhraseLimitRunes(ttsPhraseLimitRunes); err != nil {
+	if err := validateDictationDelays(params.FragmentSilenceMs, params.SendSilenceMs); err != nil {
 		return Settings{}, fmt.Errorf("settings: restore: %w", err)
 	}
-	inputDevice, err := normalizeAudioDevice(audioInputDevice)
+	if err := validateTTSPhraseLimitRunes(params.TTSPhraseLimitRunes); err != nil {
+		return Settings{}, fmt.Errorf("settings: restore: %w", err)
+	}
+	inputDevice, err := normalizeAudioDevice(params.AudioInputDevice)
 	if err != nil {
 		return Settings{}, fmt.Errorf("settings: restore: %w", err)
 	}
-	outputDevice, err := normalizeAudioDevice(audioOutputDevice)
+	outputDevice, err := normalizeAudioDevice(params.AudioOutputDevice)
 	if err != nil {
 		return Settings{}, fmt.Errorf("settings: restore: %w", err)
 	}
 	return Settings{
 		defaultModel:        defaultModel,
-		sttProfile:          stt,
-		ttsProfile:          tts,
-		arbiterProfileID:    arbiter,
+		sttProfile:          params.STTProfile,
+		ttsProfile:          params.TTSProfile,
+		arbiterProfileID:    params.ArbiterProfileID,
 		arbiterSystemPrompt: prompt,
 		arbiterRetortPrompt: retortPrompt,
-		playbackVolume:      playbackVolume,
+		playbackVolume:      params.PlaybackVolume,
 		ttsVoice:            voice,
-		bargeIn:             bargeIn,
-		microphoneEnabled:   microphoneEnabled,
-		lilyVoiceEnabled:    lilyVoiceEnabled,
-		noiseSuppression:    noiseSuppression,
-		noiseSuppressionDb:  noiseSuppressionDb,
-		micSensitivityDb:    micSensitivityDb,
-		ttsPhraseLimitRunes: ttsPhraseLimitRunes,
-		preserveThinking:    preserveThinking,
+		bargeIn:             params.BargeIn,
+		microphoneEnabled:   params.MicrophoneEnabled,
+		lilyVoiceEnabled:    params.LilyVoiceEnabled,
+		noiseSuppression:    params.NoiseSuppression,
+		noiseSuppressionDb:  params.NoiseSuppressionDb,
+		micSensitivityDb:    params.MicSensitivityDb,
+		fragmentSilenceMs:   params.FragmentSilenceMs,
+		sendSilenceMs:       params.SendSilenceMs,
+		ttsPhraseLimitRunes: params.TTSPhraseLimitRunes,
+		preserveThinking:    params.PreserveThinking,
 		audioInputDevice:    inputDevice,
 		audioOutputDevice:   outputDevice,
-		updatedAt:           updatedAt,
+		updatedAt:           params.UpdatedAt,
 	}, nil
 }
 
@@ -239,6 +270,8 @@ func (s *Settings) BargeIn() bool                         { return s.bargeIn }
 func (s *Settings) NoiseSuppression() bool                { return s.noiseSuppression }
 func (s *Settings) NoiseSuppressionDb() int               { return s.noiseSuppressionDb }
 func (s *Settings) MicSensitivityDb() int                 { return s.micSensitivityDb }
+func (s *Settings) FragmentSilenceMs() int                { return s.fragmentSilenceMs }
+func (s *Settings) SendSilenceMs() int                    { return s.sendSilenceMs }
 func (s *Settings) TTSPhraseLimitRunes() int              { return s.ttsPhraseLimitRunes }
 func (s *Settings) PreserveThinking() bool                { return s.preserveThinking }
 func (s *Settings) AudioInputDevice() string              { return s.audioInputDevice }
@@ -360,6 +393,44 @@ func (s *Settings) UpdateMicSensitivityDb(db int, now time.Time) error {
 	return nil
 }
 
+// UpdateFragmentSilenceMs sets the silence after speech before a fragment is
+// queued for recognition; it must not exceed the send silence.
+func (s *Settings) UpdateFragmentSilenceMs(ms int, now time.Time) error {
+	if err := validateFragmentSilenceMs(ms); err != nil {
+		return fmt.Errorf("settings: update fragment silence ms: %w", err)
+	}
+	if ms > s.sendSilenceMs {
+		return fmt.Errorf(
+			"settings: update fragment silence ms: %w: %d exceeds send silence %d",
+			ErrInvalidFragmentSilenceMs,
+			ms,
+			s.sendSilenceMs,
+		)
+	}
+	s.fragmentSilenceMs = ms
+	s.touch(FieldFragmentSilenceMs, now)
+	return nil
+}
+
+// UpdateSendSilenceMs sets the silence after speech before the combined draft
+// is sent automatically; it must be at least the fragment silence.
+func (s *Settings) UpdateSendSilenceMs(ms int, now time.Time) error {
+	if err := validateSendSilenceMs(ms); err != nil {
+		return fmt.Errorf("settings: update send silence ms: %w", err)
+	}
+	if ms < s.fragmentSilenceMs {
+		return fmt.Errorf(
+			"settings: update send silence ms: %w: %d below fragment silence %d",
+			ErrInvalidSendSilenceMs,
+			ms,
+			s.fragmentSilenceMs,
+		)
+	}
+	s.sendSilenceMs = ms
+	s.touch(FieldSendSilenceMs, now)
+	return nil
+}
+
 // UpdateTTSPhraseLimitRunes sets the TTS phrase split soft limit in runes.
 func (s *Settings) UpdateTTSPhraseLimitRunes(runes int, now time.Time) error {
 	if err := validateTTSPhraseLimitRunes(runes); err != nil {
@@ -470,6 +541,50 @@ func validateMicSensitivityDb(db int) error {
 			db,
 			MinMicSensitivityDb,
 			MaxMicSensitivityDb,
+		)
+	}
+	return nil
+}
+
+func validateFragmentSilenceMs(ms int) error {
+	if ms < MinFragmentSilenceMs || ms > MaxFragmentSilenceMs {
+		return fmt.Errorf(
+			"%w: %d out of [%d,%d]",
+			ErrInvalidFragmentSilenceMs,
+			ms,
+			MinFragmentSilenceMs,
+			MaxFragmentSilenceMs,
+		)
+	}
+	return nil
+}
+
+func validateSendSilenceMs(ms int) error {
+	if ms < MinSendSilenceMs || ms > MaxSendSilenceMs {
+		return fmt.Errorf(
+			"%w: %d out of [%d,%d]",
+			ErrInvalidSendSilenceMs,
+			ms,
+			MinSendSilenceMs,
+			MaxSendSilenceMs,
+		)
+	}
+	return nil
+}
+
+func validateDictationDelays(fragmentMs, sendMs int) error {
+	if err := validateFragmentSilenceMs(fragmentMs); err != nil {
+		return err
+	}
+	if err := validateSendSilenceMs(sendMs); err != nil {
+		return err
+	}
+	if sendMs < fragmentMs {
+		return fmt.Errorf(
+			"%w: send silence %d is below fragment silence %d",
+			ErrInvalidSendSilenceMs,
+			sendMs,
+			fragmentMs,
 		)
 	}
 	return nil

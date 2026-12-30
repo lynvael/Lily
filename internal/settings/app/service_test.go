@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
@@ -297,7 +296,7 @@ func validProfile() convdomain.ModelProfile {
 	}
 }
 
-func ptr[T any](v T) *T { return &v }
+func ptr[T any](v T) *T { return new(v) }
 
 func withTemperature(p convdomain.GenerationParams, v float64) convdomain.GenerationParams {
 	p.Temperature = v
@@ -662,7 +661,7 @@ func TestServiceUpdateDefaultModelPatch(t *testing.T) {
 			patch: settingsapp.DefaultModelPatch{
 				LLMProfile:   "openai-main",
 				SystemPrompt: "You are Lily.",
-				Params:       settingsapp.GenerationParamsPatch{Temperature: ptr(0.5)},
+				Params:       settingsapp.GenerationParamsPatch{Temperature: new(0.5)},
 			},
 			want: convdomain.ModelProfile{
 				LLMProfile:   "openai-main",
@@ -686,8 +685,8 @@ func TestServiceUpdateDefaultModelPatch(t *testing.T) {
 			patch: settingsapp.DefaultModelPatch{
 				LLMProfile: "openai-main",
 				Params: settingsapp.GenerationParamsPatch{
-					TopP:      ptr(0.8),
-					MaxTokens: ptr(128),
+					TopP:      new(0.8),
+					MaxTokens: new(128),
 				},
 			},
 			want: convdomain.ModelProfile{
@@ -700,11 +699,11 @@ func TestServiceUpdateDefaultModelPatch(t *testing.T) {
 			patch: settingsapp.DefaultModelPatch{
 				LLMProfile: "openai-main",
 				Params: settingsapp.GenerationParamsPatch{
-					TopK:             ptr(40),
-					PresencePenalty:  ptr(0.5),
+					TopK:             new(40),
+					PresencePenalty:  new(0.5),
 					FrequencyPenalty: ptr[float64](-1),
 					Stop:             []string{"END"},
-					Seed:             ptr(int64(9)),
+					Seed:             new(int64(9)),
 				},
 			},
 			want: convdomain.ModelProfile{
@@ -717,7 +716,7 @@ func TestServiceUpdateDefaultModelPatch(t *testing.T) {
 					PresencePenalty:  0.5,
 					FrequencyPenalty: -1,
 					Stop:             []string{"END"},
-					Seed:             ptr(int64(9)),
+					Seed:             new(int64(9)),
 				},
 			},
 		},
@@ -764,7 +763,7 @@ func TestServiceUpdateDefaultModelPatchStartsFromDefaults(t *testing.T) {
 
 	err := ts.svc.UpdateDefaultModelPatch(context.Background(), settingsapp.DefaultModelPatch{
 		LLMProfile: "openai-main",
-		Params:     settingsapp.GenerationParamsPatch{TopP: ptr(0.8)},
+		Params:     settingsapp.GenerationParamsPatch{TopP: new(0.8)},
 	})
 	require.NoError(t, err)
 	got, err := ts.svc.Get(context.Background())
@@ -788,7 +787,7 @@ func TestServiceUpdateDefaultModelPatchValidation(t *testing.T) {
 			name: "temperature above range",
 			patch: settingsapp.DefaultModelPatch{
 				LLMProfile: "openai-main",
-				Params:     settingsapp.GenerationParamsPatch{Temperature: ptr(2.5)},
+				Params:     settingsapp.GenerationParamsPatch{Temperature: new(2.5)},
 			},
 			wantErr: convdomain.ErrInvalidGenerationParams,
 		},
@@ -804,7 +803,7 @@ func TestServiceUpdateDefaultModelPatchValidation(t *testing.T) {
 			name: "topK negative",
 			patch: settingsapp.DefaultModelPatch{
 				LLMProfile: "openai-main",
-				Params:     settingsapp.GenerationParamsPatch{TopK: ptr(-1)},
+				Params:     settingsapp.GenerationParamsPatch{TopK: new(-1)},
 			},
 			wantErr: convdomain.ErrInvalidGenerationParams,
 		},
@@ -812,7 +811,7 @@ func TestServiceUpdateDefaultModelPatchValidation(t *testing.T) {
 			name: "maxTokens zero",
 			patch: settingsapp.DefaultModelPatch{
 				LLMProfile: "openai-main",
-				Params:     settingsapp.GenerationParamsPatch{MaxTokens: ptr(0)},
+				Params:     settingsapp.GenerationParamsPatch{MaxTokens: new(0)},
 			},
 			wantErr: convdomain.ErrInvalidGenerationParams,
 		},
@@ -820,7 +819,7 @@ func TestServiceUpdateDefaultModelPatchValidation(t *testing.T) {
 			name: "presence penalty out of range",
 			patch: settingsapp.DefaultModelPatch{
 				LLMProfile: "openai-main",
-				Params:     settingsapp.GenerationParamsPatch{PresencePenalty: ptr(3.0)},
+				Params:     settingsapp.GenerationParamsPatch{PresencePenalty: new(3.0)},
 			},
 			wantErr: convdomain.ErrInvalidGenerationParams,
 		},
@@ -828,7 +827,7 @@ func TestServiceUpdateDefaultModelPatchValidation(t *testing.T) {
 			name: "frequency penalty out of range",
 			patch: settingsapp.DefaultModelPatch{
 				LLMProfile: "openai-main",
-				Params:     settingsapp.GenerationParamsPatch{FrequencyPenalty: ptr(-3.0)},
+				Params:     settingsapp.GenerationParamsPatch{FrequencyPenalty: new(-3.0)},
 			},
 			wantErr: convdomain.ErrInvalidGenerationParams,
 		},
@@ -2155,17 +2154,21 @@ func TestServiceConcurrentReadsAndUpdates(t *testing.T) {
 
 	var wg sync.WaitGroup
 	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 20 {
 				_, err := ts.svc.Get(context.Background())
-				assert.NoError(t, err)
+				if err != nil {
+					t.Error(err)
+				}
 				_, err = ts.svc.ListProfiles(context.Background())
-				assert.NoError(t, err)
-				assert.NoError(t, ts.svc.UpdateBargeIn(context.Background(), true))
+				if err != nil {
+					t.Error(err)
+				}
+				if err := ts.svc.UpdateBargeIn(context.Background(), true); err != nil {
+					t.Error(err)
+				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }

@@ -165,7 +165,7 @@ func (f *fakeProfilesBackend) ClearSecret(
 	return f.clearRes, nil
 }
 
-func floatPtr(v float64) *float64 { return &v }
+func floatPtr(v float64) *float64 { return new(v) }
 
 func TestProfilesServiceGetProfiles(t *testing.T) {
 	backend := newFakeProfilesBackend()
@@ -272,7 +272,7 @@ func TestProfilesServiceGetProfiles(t *testing.T) {
 			Enum:     []engines.ParamOption{{Value: "wav", Label: "WAV"}},
 			Min:      floatPtr(0),
 			Max:      floatPtr(1),
-			Step:     floatPtr(0.05),
+			Step:     new(0.05),
 		}},
 	}}
 	backend.enginesByKind[engines.EngineDecision] = []engines.Descriptor{{
@@ -288,7 +288,7 @@ func TestProfilesServiceGetProfiles(t *testing.T) {
 			Default: 0.5,
 			Min:     floatPtr(0),
 			Max:     floatPtr(1),
-			Step:    floatPtr(0.05),
+			Step:    new(0.05),
 		}},
 	}}
 
@@ -378,7 +378,7 @@ func TestProfilesServiceGetProfiles(t *testing.T) {
 		Default: 0.5,
 		Min:     floatPtr(0),
 		Max:     floatPtr(1),
-		Step:    floatPtr(0.05),
+		Step:    new(0.05),
 	}}, snapshot.Engines[3].Params)
 	require.Equal(t, []ui.ParamOption{{Value: "wav", Label: "WAV"}}, snapshot.Engines[2].Params[0].Enum)
 	require.Equal(t, 0.0, *snapshot.Engines[2].Params[0].Min)

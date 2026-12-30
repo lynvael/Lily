@@ -616,19 +616,15 @@ func TestPublishReferenceFormatDoesNotRetainReleasedRing(t *testing.T) {
 		s.referenceRing.Store(r)
 		var wg sync.WaitGroup
 		for range 4 {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				for range 50 {
 					s.publishReferenceFormat(r, ports.PlaybackInfo{SampleRate: 48000, Channels: 2})
 				}
-			}()
+			})
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			s.releaseReferenceRing(r)
-		}()
+		})
 		wg.Wait()
 		require.Nil(t, s.referenceFormat.Load())
 	}

@@ -20,7 +20,7 @@ func TestReplyFailures(t *testing.T) {
 		env.enableMic()
 		mark := env.stateMark()
 		env.feedSegment(8)
-		ev := env.waitLastStateError(domain.VoiceListening)
+		ev := env.waitLastStateError()
 		require.Equal(t, "failed to send message", ev.Error)
 		require.Empty(t, env.sink.transcriptsSnapshot())
 		require.Empty(t, env.dialogue.requestSnapshot())
@@ -104,7 +104,7 @@ func TestReplyFailures(t *testing.T) {
 		env.enableMic()
 		mark := env.stateMark()
 		env.feedSegment(8)
-		env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+		env.waitStateAfter(mark, domain.VoiceSpeaking)
 		require.NoError(t, env.dialogue.cancelGeneration(env.convID))
 		ev := env.waitLastStateAfter(mark, domain.VoiceListening, "")
 		require.Empty(t, ev.Error)
@@ -197,7 +197,7 @@ func TestTTSAndPlaybackFailures(t *testing.T) {
 			env.enableMic()
 			mark := env.stateMark()
 			env.feedSegment(8)
-			ev := env.waitLastStateError(domain.VoiceListening)
+			ev := env.waitLastStateError()
 			require.Equal(t, "speech synthesis failed", ev.Error)
 			require.Empty(t, env.sink.replyFailuresSnapshot(), "playback errors stay local to voice")
 			require.Len(t, env.sink.replyDonesSnapshot(), 1)
@@ -229,7 +229,7 @@ func TestDisableMicPreservesReplyInThinking(t *testing.T) {
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceThinking, "")
+	env.waitStateAfter(mark, domain.VoiceThinking)
 	env.waitFor("chat stream opened", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.disableMic()
@@ -259,7 +259,7 @@ func TestDisableMicPreservesReplyInSpeaking(t *testing.T) {
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 
 	env.disableMic()
 	env.waitFor("speaking with mic off", func() bool {
@@ -283,7 +283,7 @@ func TestDisableMicStates(t *testing.T) {
 		env.enableMic()
 		mark := env.stateMark()
 		env.feedFrame(0.9, nil)
-		env.waitStateAfter(mark, domain.VoiceCapturing, "")
+		env.waitStateAfter(mark, domain.VoiceCapturing)
 		env.disableMic()
 		ev := env.waitLastStateAfter(mark, domain.VoiceIdle, "")
 		require.False(t, ev.MicEnabled)
@@ -292,24 +292,30 @@ func TestDisableMicStates(t *testing.T) {
 		require.Empty(t, env.sink.transcriptsSnapshot())
 	})
 
-	t.Run("transcribing cancels stt", func(t *testing.T) {
+	t.Run("transcribing drains accepted fragment into recoverable draft", func(t *testing.T) {
 		env := newTestEnv(t)
 		started := make(chan struct{})
-		env.sttFactory.setTranscribeFn(func(ctx context.Context, _ ports.TranscribeRequest) (ports.Transcript, error) {
+		release := make(chan struct{})
+		env.sttFactory.setTranscribeFn(func(context.Context, ports.TranscribeRequest) (ports.Transcript, error) {
 			close(started)
-			<-ctx.Done()
-			return ports.Transcript{}, ctx.Err()
+			<-release
+			return ports.Transcript{Text: "recovered"}, nil
 		})
 		env.start()
 		env.enableMic()
 		mark := env.stateMark()
 		env.feedSegment(8)
-		env.waitStateAfter(mark, domain.VoiceTranscribing, "")
+		env.waitStateAfter(mark, domain.VoiceTranscribing)
 		<-started
 		env.disableMic()
 		ev := env.waitLastStateAfter(mark, domain.VoiceIdle, "")
 		require.False(t, ev.MicEnabled)
+		close(release)
 		env.waitFor("transcriber closed", func() bool { return env.sttFactory.closeCount() == 1 })
+		env.waitFor("recoverable draft", func() bool {
+			draft := env.svc.GetVoiceDraft()
+			return draft.Status == domain.DraftRecoverable && draft.Text == "recovered" && draft.PendingFragments == 0
+		})
 		require.Empty(t, env.dialogue.requestSnapshot())
 		require.Empty(t, env.sink.transcriptsSnapshot())
 		require.Equal(t, 1, env.input.openCount())

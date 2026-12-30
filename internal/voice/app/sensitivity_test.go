@@ -63,7 +63,7 @@ func TestBargeInSensitivityGateLive(t *testing.T) {
 	env.sttFactory.setTranscribeFn(newTranscriptScript("stop").fn)
 	release := make(chan struct{})
 	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
-	startSpeakingTurn(t, env, release, "First.")
+	startSpeakingTurn(t, env, release)
 
 	mark := env.stateMark()
 	requestsBefore := len(env.sttFactory.requestsSnapshot())
@@ -76,7 +76,7 @@ func TestBargeInSensitivityGateLive(t *testing.T) {
 
 	env.prefs.setMicSensitivityDb(-60)
 	env.feedFrame(0.9, quiet)
-	env.waitStateAfter(mark, domain.VoiceCapturing, "")
+	env.waitStateAfter(mark, domain.VoiceCapturing)
 	close(release)
 }
 

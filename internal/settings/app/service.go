@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -88,6 +89,8 @@ type preferenceSnapshot struct {
 	lilyVoiceEnabled  bool
 	bargeIn           bool
 	micSensitivityDb  int
+	fragmentSilenceMs int
+	sendSilenceMs     int
 	toolsAccess       domain.ToolsAccess
 	mcp               domain.MCPPreferences
 	instructions      []domain.Instruction
@@ -181,6 +184,8 @@ func (s *Service) publishPreferencesLocked() {
 		lilyVoiceEnabled:  s.current.LilyVoiceEnabled(),
 		bargeIn:           s.current.BargeIn(),
 		micSensitivityDb:  s.current.MicSensitivityDb(),
+		fragmentSilenceMs: s.current.FragmentSilenceMs(),
+		sendSilenceMs:     s.current.SendSilenceMs(),
 		toolsAccess: domain.ToolsAccess{
 			Enabled:    s.current.ToolsEnabled(),
 			Generation: s.toolsGeneration,
@@ -233,17 +238,13 @@ func cloneMCPPreferences(prefs domain.MCPPreferences) domain.MCPPreferences {
 
 func cloneBoolMap(values map[string]bool) map[string]bool {
 	out := make(map[string]bool, len(values))
-	for key, value := range values {
-		out[key] = value
-	}
+	maps.Copy(out, values)
 	return out
 }
 
 func cloneStringMap(values map[string]string) map[string]string {
 	out := make(map[string]string, len(values))
-	for key, value := range values {
-		out[key] = value
-	}
+	maps.Copy(out, values)
 	return out
 }
 
@@ -277,6 +278,17 @@ func (s *Service) CapturePreferencesSnapshot() (bargeIn bool, micSensitivityDb i
 		return false, 0, false
 	}
 	return snapshot.bargeIn, snapshot.micSensitivityDb, true
+}
+
+// DictationSilenceSnapshot returns the committed fragment and send silence
+// preferences without taking the writer lock; ok is false before settings are
+// loaded.
+func (s *Service) DictationSilenceSnapshot() (fragmentSilenceMs, sendSilenceMs int, ok bool) {
+	snapshot := s.preferences.Load()
+	if snapshot == nil {
+		return 0, 0, false
+	}
+	return snapshot.fragmentSilenceMs, snapshot.sendSilenceMs, true
 }
 
 func (s *Service) ensureLoadedLocked(ctx context.Context) error {
@@ -327,27 +339,29 @@ func cleanupMissingReferences(
 	if !changed {
 		return current, false, nil
 	}
-	cleaned, err := domain.RestoreSettings(
-		defaultModel,
-		stt,
-		tts,
-		arbiter,
-		current.ArbiterSystemPrompt(),
-		current.ArbiterRetortPrompt(),
-		current.PlaybackVolume(),
-		current.TTSVoice(),
-		current.BargeIn(),
-		current.MicrophoneEnabled(),
-		current.LilyVoiceEnabled(),
-		current.NoiseSuppression(),
-		current.NoiseSuppressionDb(),
-		current.MicSensitivityDb(),
-		current.TTSPhraseLimitRunes(),
-		current.PreserveThinking(),
-		current.AudioInputDevice(),
-		current.AudioOutputDevice(),
-		current.UpdatedAt(),
-	)
+	cleaned, err := domain.RestoreSettings(domain.RestoreSettingsParams{
+		DefaultModel:        defaultModel,
+		STTProfile:          stt,
+		TTSProfile:          tts,
+		ArbiterProfileID:    arbiter,
+		ArbiterSystemPrompt: current.ArbiterSystemPrompt(),
+		ArbiterRetortPrompt: current.ArbiterRetortPrompt(),
+		PlaybackVolume:      current.PlaybackVolume(),
+		TTSVoice:            current.TTSVoice(),
+		BargeIn:             current.BargeIn(),
+		MicrophoneEnabled:   current.MicrophoneEnabled(),
+		LilyVoiceEnabled:    current.LilyVoiceEnabled(),
+		NoiseSuppression:    current.NoiseSuppression(),
+		NoiseSuppressionDb:  current.NoiseSuppressionDb(),
+		MicSensitivityDb:    current.MicSensitivityDb(),
+		FragmentSilenceMs:   current.FragmentSilenceMs(),
+		SendSilenceMs:       current.SendSilenceMs(),
+		TTSPhraseLimitRunes: current.TTSPhraseLimitRunes(),
+		PreserveThinking:    current.PreserveThinking(),
+		AudioInputDevice:    current.AudioInputDevice(),
+		AudioOutputDevice:   current.AudioOutputDevice(),
+		UpdatedAt:           current.UpdatedAt(),
+	})
 	if err != nil {
 		return domain.Settings{}, false, err
 	}
@@ -501,6 +515,20 @@ func (s *Service) UpdateNoiseSuppressionDb(ctx context.Context, db int) error {
 func (s *Service) UpdateMicSensitivityDb(ctx context.Context, db int) error {
 	return s.updateSetting(ctx, "microphone sensitivity db", func(settings *domain.Settings, now time.Time) error {
 		return settings.UpdateMicSensitivityDb(db, now)
+	})
+}
+
+// UpdateFragmentSilenceMs sets the silence before fragment recognition.
+func (s *Service) UpdateFragmentSilenceMs(ctx context.Context, ms int) error {
+	return s.updateSetting(ctx, "fragment silence ms", func(settings *domain.Settings, now time.Time) error {
+		return settings.UpdateFragmentSilenceMs(ms, now)
+	})
+}
+
+// UpdateSendSilenceMs sets the silence before automatic draft submission.
+func (s *Service) UpdateSendSilenceMs(ctx context.Context, ms int) error {
+	return s.updateSetting(ctx, "send silence ms", func(settings *domain.Settings, now time.Time) error {
+		return settings.UpdateSendSilenceMs(ms, now)
 	})
 }
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -56,6 +57,7 @@ type recordingSink struct {
 	replyFailures []testReplyFailure
 	replyCancels  []testReplyCancel
 	micLevels     []VoiceMicLevelEvent
+	drafts        []VoiceDraftEvent
 	reasoning     []ports.DialogueEvent
 }
 
@@ -81,6 +83,20 @@ func (s *recordingSink) VoiceMicLevel(event VoiceMicLevelEvent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.micLevels = append(s.micLevels, event)
+}
+
+func (s *recordingSink) VoiceDraft(event VoiceDraftEvent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.drafts = append(s.drafts, event)
+}
+
+func (s *recordingSink) draftSnapshot() []VoiceDraftEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]VoiceDraftEvent, len(s.drafts))
+	copy(out, s.drafts)
+	return out
 }
 
 func (s *recordingSink) recordReplyDelta(event ports.DialogueEvent) {
@@ -1545,6 +1561,7 @@ type fakeAudioOutput struct {
 	openErrAt      int
 	openErrByCall  map[int]error
 	openCalls      int
+	streamHook     func(*fakePlaybackStream)
 	writeErr       error
 	drainErr       error
 	active         atomic.Int32
@@ -1566,6 +1583,12 @@ func (f *fakeAudioOutput) setWriteErr(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.writeErr = err
+}
+
+func (f *fakeAudioOutput) setStreamHook(hook func(*fakePlaybackStream)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.streamHook = hook
 }
 
 func (f *fakeAudioOutput) setDrainErr(err error) {
@@ -1622,6 +1645,9 @@ func (f *fakeAudioOutput) OpenPlayback(_ context.Context, req ports.PlaybackRequ
 	if f.drainErr != nil {
 		err := f.drainErr
 		stream.setDrainFn(func(context.Context) error { return err })
+	}
+	if f.streamHook != nil {
+		f.streamHook(stream)
 	}
 	f.streams = append(f.streams, stream)
 	return stream, nil
@@ -1747,6 +1773,8 @@ type fakePreferences struct {
 	bargeIn          bool
 	bargeInErr       error
 	micSensitivityDb int
+	fragmentMs       int
+	sendMs           int
 	microphone       bool
 	microphoneErr    error
 	lilyVoice        bool
@@ -1772,6 +1800,8 @@ type fakePreferences struct {
 func newFakePreferences() *fakePreferences {
 	return &fakePreferences{
 		micSensitivityDb: ports.DefaultMicSensitivityDb,
+		fragmentMs:       100,
+		sendMs:           100,
 		microphone:       true,
 		lilyVoice:        true,
 		volume:           1.0,
@@ -1790,8 +1820,10 @@ func (p *fakePreferences) CapturePreferences(_ context.Context) (ports.CapturePr
 		return ports.CapturePreferences{}, p.bargeInErr
 	}
 	return ports.CapturePreferences{
-		BargeIn:          p.bargeIn,
-		MicSensitivityDb: p.micSensitivityDb,
+		BargeIn:           p.bargeIn,
+		MicSensitivityDb:  p.micSensitivityDb,
+		FragmentSilenceMs: p.fragmentMs,
+		SendSilenceMs:     p.sendMs,
 	}, nil
 }
 
@@ -1838,6 +1870,13 @@ func (p *fakePreferences) setBargeIn(v bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.bargeIn = v
+}
+
+func (p *fakePreferences) setDictationDelays(fragmentMs, sendMs int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.fragmentMs = fragmentMs
+	p.sendMs = sendMs
 }
 
 func (p *fakePreferences) setMicSensitivityDb(db int) {
@@ -2235,18 +2274,12 @@ func (e *testEnv) waitFor(desc string, cond func() bool) {
 	require.Eventually(e.t, cond, 3*time.Second, time.Millisecond, desc)
 }
 
-func (e *testEnv) waitState(want domain.VoiceState) VoiceStateEvent {
+func (e *testEnv) waitState(want domain.VoiceState) {
 	e.t.Helper()
-	var out VoiceStateEvent
 	e.waitFor("voice state "+string(want), func() bool {
 		ev, ok := e.sink.lastState()
-		if ok && ev.State == want {
-			out = ev
-			return true
-		}
-		return false
+		return ok && ev.State == want
 	})
-	return out
 }
 
 func (e *testEnv) waitListeningClean(minTranscripts int) VoiceStateEvent {
@@ -2292,28 +2325,25 @@ func (e *testEnv) waitTurnFailure(want turnFailureKind) {
 	})
 }
 
-func (e *testEnv) waitStateAfter(mark int, want domain.VoiceState, errContains string) VoiceStateEvent {
+func (e *testEnv) waitStateAfter(mark int, want domain.VoiceState) {
 	e.t.Helper()
-	var out VoiceStateEvent
 	e.waitFor("voice state "+string(want)+" after mark", func() bool {
 		states := e.sink.statesSnapshot()
 		for i := mark; i < len(states); i++ {
-			if states[i].State == want && contains(states[i].Error, errContains) {
-				out = states[i]
+			if states[i].State == want {
 				return true
 			}
 		}
 		return false
 	})
-	return out
 }
 
-func (e *testEnv) waitLastStateError(want domain.VoiceState) VoiceStateEvent {
+func (e *testEnv) waitLastStateError() VoiceStateEvent {
 	e.t.Helper()
 	var out VoiceStateEvent
-	e.waitFor("last voice state with error "+string(want), func() bool {
+	e.waitFor("last voice state with error "+string(domain.VoiceListening), func() bool {
 		ev, ok := e.sink.lastState()
-		if ok && ev.State == want && ev.Error != "" {
+		if ok && ev.State == domain.VoiceListening && ev.Error != "" {
 			out = ev
 			return true
 		}
@@ -2358,26 +2388,16 @@ func (e *testEnv) stateNamesAfter(mark int) []domain.VoiceState {
 }
 
 func containsState(states []domain.VoiceState, want domain.VoiceState) bool {
-	for _, state := range states {
-		if state == want {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(states, want)
 }
 
-func (e *testEnv) waitStateError(want domain.VoiceState, errContains string) VoiceStateEvent {
+func (e *testEnv) waitStateError(want domain.VoiceState, errContains string) {
 	e.t.Helper()
-	var out VoiceStateEvent
 	e.waitFor("voice state "+string(want)+" error", func() bool {
 		ev, ok := e.sink.lastState()
-		if ok && ev.State == want && ev.Error != "" && (errContains == "" || contains(ev.Error, errContains)) {
-			out = ev
-			return true
-		}
-		return false
+		return ok && ev.State == want && ev.Error != "" &&
+			(errContains == "" || contains(ev.Error, errContains))
 	})
-	return out
 }
 
 func contains(s, sub string) bool {

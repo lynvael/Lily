@@ -78,10 +78,10 @@ func silencePushSpeech(t *testing.T, input *sqliteE2EInput) {
 	}
 }
 
-func silenceEventCount(emitter *speechFlowEmitter, name string, decision string) int {
+func silenceEventCount(emitter *speechFlowEmitter, decision string) int {
 	count := 0
 	for _, ev := range emitter.snapshot() {
-		if ev.name != name {
+		if ev.name != ui.EventVoiceInterruption {
 			continue
 		}
 		payload, ok := ev.data.(ui.VoiceInterruptionPayload)
@@ -161,7 +161,7 @@ func TestVoiceSilenceSavesBatchThroughCoordinatorSQLite(t *testing.T) {
 
 	silencePushSpeech(t, input)
 	waitSQLiteFor(t, "first reply playback opened", func() bool {
-		streams, _ := output.snapshot()
+		streams := output.snapshot()
 		return len(streams) == 1
 	})
 	waitSQLiteFor(t, "voice speaking", func() bool {
@@ -170,7 +170,7 @@ func TestVoiceSilenceSavesBatchThroughCoordinatorSQLite(t *testing.T) {
 
 	silencePushSpeech(t, input)
 	waitSQLiteFor(t, "continue interruption event", func() bool {
-		return silenceEventCount(emitter, ui.EventVoiceInterruption, "continue") == 1
+		return silenceEventCount(emitter, "continue") == 1
 	})
 	waitSQLiteFor(t, "voice speaking after continue", func() bool {
 		return voiceSvc.GetVoiceStatus().State == domain.VoiceSpeaking
@@ -178,7 +178,7 @@ func TestVoiceSilenceSavesBatchThroughCoordinatorSQLite(t *testing.T) {
 
 	silencePushSpeech(t, input)
 	waitSQLiteFor(t, "silence interruption event", func() bool {
-		return silenceEventCount(emitter, ui.EventVoiceInterruption, "silence") == 1
+		return silenceEventCount(emitter, "silence") == 1
 	})
 	waitSQLiteFor(t, "voice listening after silence", func() bool {
 		if voiceSvc.GetVoiceStatus().State != domain.VoiceListening {
@@ -200,8 +200,8 @@ func TestVoiceSilenceSavesBatchThroughCoordinatorSQLite(t *testing.T) {
 	require.Equal(t, 1, countEvents(emitter, ui.EventReplyStarted), "no reply may start for the silence batch")
 	require.Equal(t, 0, countEvents(emitter, ui.EventReplyDone), "old reply must be cancelled, not completed")
 	require.Equal(t, 1, countEvents(emitter, ui.EventReplyCancelled), "old reply is cancelled once")
-	require.Equal(t, 1, silenceEventCount(emitter, ui.EventVoiceInterruption, "continue"))
-	require.Equal(t, 1, silenceEventCount(emitter, ui.EventVoiceInterruption, "silence"))
+	require.Equal(t, 1, silenceEventCount(emitter, "continue"))
+	require.Equal(t, 1, silenceEventCount(emitter, "silence"))
 	for _, ev := range events {
 		if ev.name != ui.EventVoiceInterruption {
 			continue
@@ -229,7 +229,7 @@ func TestVoiceSilenceSavesBatchThroughCoordinatorSQLite(t *testing.T) {
 	model.mu.Unlock()
 	require.Equal(t, 1, calls, "silence must not call the main model")
 	require.Equal(t, []string{"Long answer."}, tts.texts(), "silence must not synthesize a reply")
-	streams, _ := output.snapshot()
+	streams := output.snapshot()
 	require.Len(t, streams, 1, "silence must not open new playback")
 
 	contextPage, err := repo.ContextGroups(ctx, convports.ContextQuery{

@@ -260,7 +260,7 @@ func TestVoiceSensitivitySettingsToCaptureToSTT(t *testing.T) {
 	for range 7 {
 		feed(0.9, 0.001)
 	}
-	for range 4 {
+	for range 7 {
 		feed(0, 0)
 	}
 	require.Eventually(t, func() bool {

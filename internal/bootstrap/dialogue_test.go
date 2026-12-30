@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -160,10 +161,7 @@ func (s *dialogueMemStore) ReadHistory(_ context.Context, query convports.Histor
 	var start, end int
 	switch {
 	case query.Cursor == "":
-		start = len(msgs) - limit
-		if start < 0 {
-			start = 0
-		}
+		start = max(len(msgs)-limit, 0)
 		end = len(msgs)
 	case query.Direction == convports.PageNewer:
 		start = len(msgs)
@@ -182,10 +180,7 @@ func (s *dialogueMemStore) ReadHistory(_ context.Context, query convports.Histor
 				break
 			}
 		}
-		start = end - limit
-		if start < 0 {
-			start = 0
-		}
+		start = max(end-limit, 0)
 	}
 	for _, m := range msgs[start:end] {
 		out.Messages = append(out.Messages, convports.HistoryMessage{Seq: m.seq, Message: m.message})
@@ -227,8 +222,7 @@ func (s *dialogueMemStore) ContextGroups(_ context.Context, query convports.Cont
 		msg convports.ContextMessage
 	}
 	filtered := make([]seqMsg, 0, len(msgs))
-	for i := len(msgs) - 1; i >= 0; i-- {
-		m := msgs[i]
+	for _, m := range slices.Backward(msgs) {
 		if m.message.Status() != convdomain.MessageCompleted {
 			continue
 		}
@@ -259,8 +253,8 @@ func (s *dialogueMemStore) ContextGroups(_ context.Context, query convports.Cont
 			return
 		}
 		group := convports.ContextGroup{Seq: current[len(current)-1].seq, Messages: make([]convports.ContextMessage, 0, len(current))}
-		for i := len(current) - 1; i >= 0; i-- {
-			group.Messages = append(group.Messages, current[i].msg)
+		for _, c := range slices.Backward(current) {
+			group.Messages = append(group.Messages, c.msg)
 		}
 		groups = append(groups, group)
 		current = current[:0]
@@ -293,10 +287,7 @@ func (s *dialogueMemStore) ReadTail(_ context.Context, limit int) ([]convports.R
 	if limit <= 0 {
 		return out, nil
 	}
-	start := len(msgs) - limit
-	if start < 0 {
-		start = 0
-	}
+	start := max(len(msgs)-limit, 0)
 	for _, m := range msgs[start:] {
 		out = append(out, convports.RecentMessage{Role: m.message.Role(), Text: m.message.Text()})
 	}
@@ -419,14 +410,25 @@ func newTestCoordinatorEnv(
 		model = &dialogueChatModel{}
 	}
 	if settingsSvc == nil {
-		stored, err := settingsdomain.RestoreSettings(
-			convdomain.ModelProfile{
+		stored, err := settingsdomain.RestoreSettings(settingsdomain.RestoreSettingsParams{
+			DefaultModel: convdomain.ModelProfile{
 				LLMProfile:   "openai-main",
 				SystemPrompt: "You are Lily.",
 				Params:       convdomain.DefaultGenerationParams(),
 			},
-			"", "", "", "", "", 1, "", false, true, true, true, 15, -50, 120, true, "", "", time.Now(),
-		)
+			PlaybackVolume:      1,
+			BargeIn:             false,
+			MicrophoneEnabled:   true,
+			LilyVoiceEnabled:    true,
+			NoiseSuppression:    true,
+			NoiseSuppressionDb:  15,
+			MicSensitivityDb:    -50,
+			FragmentSilenceMs:   settingsdomain.DefaultFragmentSilenceMs,
+			SendSilenceMs:       settingsdomain.DefaultSendSilenceMs,
+			TTSPhraseLimitRunes: 120,
+			PreserveThinking:    true,
+			UpdatedAt:           time.Now(),
+		})
 		require.NoError(t, err)
 		settingsSvc = newTestSettingsService(t, &fakeSettingsStore{settings: stored})
 		require.NoError(t, settingsSvc.Load(context.Background()))

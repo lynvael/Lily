@@ -659,7 +659,7 @@ func TestStopPlaybackDuringBargeInDiscardNormalizesToThinking(t *testing.T) {
 
 	mark := env.stateMark()
 	env.feedFrame(0.9, nil)
-	env.waitStateAfter(mark, domain.VoiceCapturing, "")
+	env.waitStateAfter(mark, domain.VoiceCapturing)
 	require.NoError(t, env.svc.StopPlayback(context.Background(), msgID))
 	env.waitFor("playback id cleared while capturing", func() bool {
 		ev, ok := env.sink.lastState()
@@ -713,7 +713,7 @@ func TestStopPlaybackDuringBargeInArbitrationContinue(t *testing.T) {
 
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceArbitrating, "")
+	env.waitStateAfter(mark, domain.VoiceArbitrating)
 	require.NoError(t, env.svc.StopPlayback(context.Background(), msgID))
 	env.waitFor("playback id cleared while arbitrating", func() bool {
 		ev, ok := env.sink.lastState()
@@ -755,7 +755,7 @@ func TestStopPlaybackDuringBargeInTranscriptionFailure(t *testing.T) {
 	env.waitPlaybackID(msgID)
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceTranscribing, "")
+	env.waitStateAfter(mark, domain.VoiceTranscribing)
 	require.NoError(t, env.svc.StopPlayback(context.Background(), msgID))
 	env.waitFor("thinking after transcription failure", func() bool {
 		ev, ok := env.sink.lastState()
@@ -798,7 +798,7 @@ func TestStopPlaybackDuringBargeInDisableMic(t *testing.T) {
 	env.waitPlaybackID(msgID)
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceArbitrating, "")
+	env.waitStateAfter(mark, domain.VoiceArbitrating)
 	select {
 	case <-arbiterStarted:
 	case <-time.After(3 * time.Second):
@@ -841,7 +841,7 @@ func TestStopPlaybackDuringBargeInNoSpeech(t *testing.T) {
 	env.waitPlaybackID(msgID)
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceTranscribing, "")
+	env.waitStateAfter(mark, domain.VoiceTranscribing)
 	require.NoError(t, env.svc.StopPlayback(context.Background(), msgID))
 	env.waitFor("thinking after no speech", func() bool {
 		ev, ok := env.sink.lastState()
@@ -890,7 +890,7 @@ func TestStopPlaybackDuringBargeInYieldRetortKeepsCancellation(t *testing.T) {
 			env.waitPlaybackID(msgID)
 			mark := env.stateMark()
 			env.feedSegment(8)
-			env.waitStateAfter(mark, domain.VoiceArbitrating, "")
+			env.waitStateAfter(mark, domain.VoiceArbitrating)
 
 			require.NoError(t, env.svc.StopPlayback(context.Background(), msgID))
 			decisionRelease.Release()

@@ -12,13 +12,13 @@ import (
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
-func startSpeakingTurn(t *testing.T, env *testEnv, release chan struct{}, text string) int {
+func startSpeakingTurn(t *testing.T, env *testEnv, release chan struct{}) int {
 	t.Helper()
-	env.dialogue.addBlockingReply(release, text)
+	env.dialogue.addBlockingReply(release, "First.")
 	env.enableMic()
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) >= 1 })
 	return mark
 }
@@ -30,10 +30,10 @@ func TestDisableMicDuringBargeInStates(t *testing.T) {
 		env.sttFactory.setTranscribeFn(newTranscriptScript("hello").fn)
 		release := make(chan struct{})
 		env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
-		startSpeakingTurn(t, env, release, "First.")
+		startSpeakingTurn(t, env, release)
 		mark := env.stateMark()
 		env.feedFrame(0.9, nil)
-		env.waitStateAfter(mark, domain.VoiceCapturing, "")
+		env.waitStateAfter(mark, domain.VoiceCapturing)
 
 		env.disableMic()
 		env.waitFor("speaking with mic off", func() bool {
@@ -69,10 +69,10 @@ func TestDisableMicDuringBargeInStates(t *testing.T) {
 		})
 		release := make(chan struct{})
 		env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
-		startSpeakingTurn(t, env, release, "First.")
+		startSpeakingTurn(t, env, release)
 		mark := env.stateMark()
 		env.feedSegment(8)
-		env.waitStateAfter(mark, domain.VoiceTranscribing, "")
+		env.waitStateAfter(mark, domain.VoiceTranscribing)
 		<-secondStarted
 
 		env.disableMic()
@@ -103,10 +103,10 @@ func TestDisableMicDuringBargeInStates(t *testing.T) {
 		})
 		release := make(chan struct{})
 		env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
-		startSpeakingTurn(t, env, release, "First.")
+		startSpeakingTurn(t, env, release)
 		mark := env.stateMark()
 		env.feedSegment(8)
-		env.waitStateAfter(mark, domain.VoiceArbitrating, "")
+		env.waitStateAfter(mark, domain.VoiceArbitrating)
 		<-arbiterStarted
 
 		env.disableMic()
@@ -135,7 +135,7 @@ func TestDisableMicClearsPendingQueue(t *testing.T) {
 	})
 	release := make(chan struct{})
 	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
-	mark := startSpeakingTurn(t, env, release, "First.")
+	mark := startSpeakingTurn(t, env, release)
 	env.dialogue.addReply("Should not be sent.")
 
 	env.feedSegment(8)
@@ -164,7 +164,7 @@ func TestBargeInTranscriptionFailedKeepsReply(t *testing.T) {
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", errors.New("stt failed")).fn)
 	release := make(chan struct{})
 	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
-	startSpeakingTurn(t, env, release, "First.")
+	startSpeakingTurn(t, env, release)
 	mark := env.stateMark()
 	env.feedSegment(8)
 	env.waitStateError(domain.VoiceSpeaking, "transcription failed")
@@ -192,10 +192,10 @@ func TestBargeInNoSpeechKeepsReply(t *testing.T) {
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "   ").fn)
 	release := make(chan struct{})
 	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
-	startSpeakingTurn(t, env, release, "First.")
+	startSpeakingTurn(t, env, release)
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceTranscribing, "")
+	env.waitStateAfter(mark, domain.VoiceTranscribing)
 	env.waitFor("speaking after no speech", func() bool {
 		ev, ok := env.sink.lastState()
 		return ok && ev.State == domain.VoiceSpeaking && ev.Error == ""
@@ -227,7 +227,7 @@ func TestBargeInFalseDropsFramesDuringSpeaking(t *testing.T) {
 	env := newTestEnv(t)
 	release := make(chan struct{})
 	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
-	startSpeakingTurn(t, env, release, "First.")
+	startSpeakingTurn(t, env, release)
 	before := env.vadFactory.processedCount()
 	requestsBefore := len(env.sttFactory.requestsSnapshot())
 	for range 12 {
@@ -240,7 +240,7 @@ func TestBargeInFalseDropsFramesDuringSpeaking(t *testing.T) {
 	require.Empty(t, env.sink.interruptionsSnapshot())
 
 	close(release)
-	env.waitTurnDone(0, 2, 1)
+	env.waitTurnDone(2, 1)
 	require.Len(t, env.sink.transcriptsSnapshot(), 1)
 }
 

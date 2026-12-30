@@ -32,8 +32,10 @@ type fakePrefs struct {
 
 func (p *fakePrefs) CapturePreferences(context.Context) (ports.CapturePreferences, error) {
 	return ports.CapturePreferences{
-		BargeIn:          p.bargeIn,
-		MicSensitivityDb: ports.DefaultMicSensitivityDb,
+		BargeIn:           p.bargeIn,
+		MicSensitivityDb:  ports.DefaultMicSensitivityDb,
+		FragmentSilenceMs: 100,
+		SendSilenceMs:     100,
 	}, nil
 }
 func (p *fakePrefs) MicrophoneEnabled(context.Context) (bool, error) { return p.microphone, nil }
@@ -249,7 +251,7 @@ type env struct {
 	sink  *fakeSink
 }
 
-func newEnv(t *testing.T, opts ...voiceapp.Option) *env {
+func newEnv(t *testing.T) *env {
 	t.Helper()
 	e := &env{
 		conv:  &fakeConversations{},
@@ -266,7 +268,6 @@ func newEnv(t *testing.T, opts ...voiceapp.Option) *env {
 		voiceapp.WithLogger(slog.New(slog.DiscardHandler)),
 		voiceapp.WithUsageRecorder(e.usage),
 	}
-	base = append(base, opts...)
 	svc, err := voiceapp.NewService(context.Background(), voiceapp.Dependencies{
 		Conversations: e.conv,
 		Profiles:      fakeProfiles{},

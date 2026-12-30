@@ -56,12 +56,19 @@ func (b *UnavailableBackend) StopMicMonitor(context.Context) error { return nil 
 
 func (b *UnavailableBackend) StopPlayback(context.Context, string) error { return nil }
 
+func (b *UnavailableBackend) GetVoiceDraft() VoiceDraftEvent {
+	return VoiceDraftEvent{Status: domain.DraftIdle}
+}
+
+func (b *UnavailableBackend) DismissVoiceDraft(context.Context) error { return nil }
+
 func (b *UnavailableBackend) GetVoiceStatus() VoiceStatus {
 	return VoiceStatus{
 		State:      domain.VoiceIdle,
 		Available:  false,
 		MicEnabled: false,
 		Volume:     math.Float64frombits(b.volumeBits.Load()),
+		Draft:      VoiceDraftEvent{Status: domain.DraftIdle},
 	}
 }
 

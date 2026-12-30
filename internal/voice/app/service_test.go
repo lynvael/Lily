@@ -288,7 +288,7 @@ func TestFirstPhraseStartsBeforeReplyDone(t *testing.T) {
 
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first phrase synthesized", func() bool {
 		return len(env.ttsFactory.requestsSnapshot()) == 1
 	})
@@ -370,7 +370,7 @@ func TestTranscriptionFailures(t *testing.T) {
 			env.enableMic()
 			mark := env.stateMark()
 			env.feedSegment(8)
-			ev := env.waitLastStateError(domain.VoiceListening)
+			ev := env.waitLastStateError()
 			require.Equal(t, "transcription failed", ev.Error)
 			require.True(t, ev.MicEnabled)
 			states := env.stateNamesAfter(mark)

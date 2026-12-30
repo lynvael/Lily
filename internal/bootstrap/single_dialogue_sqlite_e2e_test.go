@@ -107,7 +107,6 @@ func (f sqliteTestFactory) Build(context.Context, engines.ProfileID) (convports.
 type sqliteBlockingOutput struct {
 	mu      sync.Mutex
 	streams []*sqliteBlockingPlayback
-	closed  []bool
 }
 
 func (o *sqliteBlockingOutput) OpenPlayback(context.Context, voiceports.PlaybackRequest) (voiceports.PlaybackStream, error) {
@@ -117,15 +116,13 @@ func (o *sqliteBlockingOutput) OpenPlayback(context.Context, voiceports.Playback
 	}
 	o.mu.Lock()
 	o.streams = append(o.streams, p)
-	o.closed = append(o.closed, false)
 	o.mu.Unlock()
 	return p, nil
 }
-func (o *sqliteBlockingOutput) snapshot() ([]*sqliteBlockingPlayback, []bool) {
+func (o *sqliteBlockingOutput) snapshot() []*sqliteBlockingPlayback {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return append([]*sqliteBlockingPlayback(nil), o.streams...),
-		append([]bool(nil), o.closed...)
+	return append([]*sqliteBlockingPlayback(nil), o.streams...)
 }
 
 type sqliteBlockingPlayback struct {
@@ -171,8 +168,10 @@ type sqliteE2EPrefs struct {
 
 func (p *sqliteE2EPrefs) CapturePreferences(context.Context) (voiceports.CapturePreferences, error) {
 	return voiceports.CapturePreferences{
-		BargeIn:          true,
-		MicSensitivityDb: voiceports.DefaultMicSensitivityDb,
+		FragmentSilenceMs: 100,
+		SendSilenceMs:     100,
+		BargeIn:           true,
+		MicSensitivityDb:  voiceports.DefaultMicSensitivityDb,
 	}, nil
 }
 func (p *sqliteE2EPrefs) MicrophoneEnabled(context.Context) (bool, error) {
@@ -501,16 +500,16 @@ func TestSQLiteTextTurnResidualSpeechAndRejection(t *testing.T) {
 	require.NoError(t, err)
 	// First phrase starts playback while generation is still active.
 	waitSQLiteFor(t, "first playback opened", func() bool {
-		streams, _ := env.output.snapshot()
+		streams := env.output.snapshot()
 		return len(streams) == 1
 	})
-	streams, _ := env.output.snapshot()
+	streams := env.output.snapshot()
 	firstPlayback := streams[0]
 
 	// Rejected send while active must not interrupt active playback.
 	_, err = env.coord.SendText(ctx, "rejected")
 	require.ErrorIs(t, err, convdomain.ErrGenerationInProgress)
-	streams, _ = env.output.snapshot()
+	streams = env.output.snapshot()
 	require.False(t, streams[0].closedFlag.Load())
 
 	close(block)
@@ -537,7 +536,7 @@ func TestSQLiteTextTurnResidualSpeechAndRejection(t *testing.T) {
 		return countEvents(env.emitter, ui.EventReplyDone) == 2
 	})
 	waitSQLiteFor(t, "second playback opened", func() bool {
-		streams, _ := env.output.snapshot()
+		streams := env.output.snapshot()
 		return len(streams) >= 2
 	})
 	msg := sqliteHistoryMessages(t, env)
@@ -568,23 +567,23 @@ func TestSQLiteSTTTurnAndBargeInThroughCoordinator(t *testing.T) {
 	capture := env.input.current()
 	require.NotNil(t, capture)
 	pushSpeech := func() {
-		for i := 0; i < 10; i++ {
+		for range 10 {
 			samples := make([]float32, audio.FrameSize)
 			for j := range samples {
 				samples[j] = 0.3
 			}
 			require.True(t, capture.push(ctx, voiceports.AudioFrame{Samples: samples, SampleRate: 16000, Channels: 1}))
 		}
-		for i := 0; i < 8; i++ {
+		for range 8 {
 			require.True(t, capture.push(ctx, voiceports.AudioFrame{Samples: make([]float32, audio.FrameSize), SampleRate: 16000, Channels: 1}))
 		}
 	}
 	pushSpeech()
 	waitSQLiteFor(t, "first STT playback", func() bool {
-		streams, _ := env.output.snapshot()
+		streams := env.output.snapshot()
 		return len(streams) >= 1 && countEvents(env.emitter, ui.EventReplyStarted) >= 1
 	})
-	streams, _ := env.output.snapshot()
+	streams := env.output.snapshot()
 	require.NotEmpty(t, streams)
 	// Barge in with second phrase; unconfigured arbiter yields and sends batch.
 	pushSpeech()
@@ -592,7 +591,7 @@ func TestSQLiteSTTTurnAndBargeInThroughCoordinator(t *testing.T) {
 		return env.sink.interruptionCount() >= 1
 	})
 	waitSQLiteFor(t, "second reply done", func() bool {
-		streams, _ := env.output.snapshot()
+		streams := env.output.snapshot()
 		return len(streams) >= 2 && countEvents(env.emitter, ui.EventReplyDone) >= 1
 	})
 	waitSQLiteFor(t, "two turns persisted", func() bool {
@@ -610,7 +609,7 @@ func TestSQLiteSTTTurnAndBargeInThroughCoordinator(t *testing.T) {
 	require.Equal(t, convdomain.RoleAssistant, msgs[3].Role())
 	require.Equal(t, convdomain.MessageCompleted, msgs[3].Status())
 	require.Equal(t, "Done.", msgs[3].Text())
-	streams, _ = env.output.snapshot()
+	streams = env.output.snapshot()
 	require.True(t, streams[0].closedFlag.Load(), "interrupted playback stream closed")
 }
 

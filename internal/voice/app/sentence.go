@@ -79,7 +79,7 @@ func (s *SentenceSplitter) extract() []string {
 // phraseEnd returns the end index of the first sentence boundary whose end
 // position reaches limit, or -1 when no boundary qualifies.
 func phraseEnd(buf []rune, limit int) int {
-	for i := 0; i < len(buf); i++ {
+	for i := range buf {
 		r := buf[i]
 		if r != '\n' && !isTerminator(r) {
 			continue

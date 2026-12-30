@@ -124,8 +124,10 @@ const DefaultMicSensitivityDb = -50
 // CapturePreferences are the per-frame capture gate preferences: hands-free
 // barge-in and the speech-start sensitivity threshold in dBFS.
 type CapturePreferences struct {
-	BargeIn          bool
-	MicSensitivityDb int
+	BargeIn           bool
+	MicSensitivityDb  int
+	FragmentSilenceMs int
+	SendSilenceMs     int
 }
 
 // AudioPreferences exposes the voice-related settings without importing

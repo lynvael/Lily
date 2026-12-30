@@ -209,11 +209,11 @@ func runAECScenario(t *testing.T) aecScenarioResult {
 			return vadFactory.processedCount() >= want
 		})
 	}
-	for i := 0; i < 32; i++ {
+	for i := range 32 {
 		pushAndWait(speech[i*block : (i+1)*block])
 	}
 	chunk := make([]float32, block)
-	for i := 0; i < 16; i++ {
+	for range 16 {
 		pushAndWait(chunk)
 	}
 	expectedProcessed := initialFrames + framesForBlocks(initialBlocks)
@@ -222,10 +222,10 @@ func runAECScenario(t *testing.T) aecScenarioResult {
 	waitState(domain.VoiceSpeaking)
 	waitFor("first dialogue request", func() bool { return len(dialogue.requestSnapshot()) == 1 })
 	waitFor("playback stream open", func() bool {
-		reqs, _ := output.snapshot()
+		reqs := output.snapshot()
 		return len(reqs) >= 1
 	})
-	reqs, _ := output.snapshot()
+	reqs := output.snapshot()
 	playReq := reqs[len(reqs)-1]
 	require.NotNil(t, playReq.Reference)
 	ring, ok := playReq.Reference.(*audio.ReferenceRing)
@@ -263,7 +263,7 @@ func runAECScenario(t *testing.T) aecScenarioResult {
 		require.True(t, stream.push(mic))
 	}
 	pushExactRange := func(start, count, baseProcessed int, nearGain float64) {
-		for i := 0; i < count; i++ {
+		for i := range count {
 			pushBlock(start+i, nearGain)
 			if (i+1)%16 == 0 {
 				barrier(baseProcessed + framesForBlocks(i+1))
@@ -271,7 +271,7 @@ func runAECScenario(t *testing.T) aecScenarioResult {
 		}
 	}
 	pushRangeNoBarrier := func(start, count int, nearGain float64) {
-		for i := 0; i < count; i++ {
+		for i := range count {
 			pushBlock(start+i, nearGain)
 		}
 	}

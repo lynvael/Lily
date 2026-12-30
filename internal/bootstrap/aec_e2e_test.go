@@ -148,8 +148,10 @@ func (e2ePrefs) ActiveTTSProfile(context.Context) (engines.ProfileID, error) {
 
 func (e2ePrefs) CapturePreferences(context.Context) (voiceports.CapturePreferences, error) {
 	return voiceports.CapturePreferences{
-		BargeIn:          true,
-		MicSensitivityDb: voiceports.DefaultMicSensitivityDb,
+		FragmentSilenceMs: 100,
+		SendSilenceMs:     100,
+		BargeIn:           true,
+		MicSensitivityDb:  voiceports.DefaultMicSensitivityDb,
 	}, nil
 }
 
@@ -358,9 +360,8 @@ func (s *e2eCaptureStream) push(samples []float32) bool {
 func (s *e2eCaptureStream) pending() int { return len(s.frames) }
 
 type e2eAudioOutput struct {
-	mu      sync.Mutex
-	reqs    []voiceports.PlaybackRequest
-	streams []*e2ePlaybackStream
+	mu   sync.Mutex
+	reqs []voiceports.PlaybackRequest
 }
 
 func (o *e2eAudioOutput) OpenPlayback(_ context.Context, req voiceports.PlaybackRequest) (voiceports.PlaybackStream, error) {
@@ -370,16 +371,14 @@ func (o *e2eAudioOutput) OpenPlayback(_ context.Context, req voiceports.Playback
 	}
 	o.mu.Lock()
 	o.reqs = append(o.reqs, req)
-	o.streams = append(o.streams, stream)
 	o.mu.Unlock()
 	return stream, nil
 }
 
-func (o *e2eAudioOutput) snapshot() ([]voiceports.PlaybackRequest, []*e2ePlaybackStream) {
+func (o *e2eAudioOutput) snapshot() []voiceports.PlaybackRequest {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return append([]voiceports.PlaybackRequest(nil), o.reqs...),
-		append([]*e2ePlaybackStream(nil), o.streams...)
+	return append([]voiceports.PlaybackRequest(nil), o.reqs...)
 }
 
 type e2ePlaybackStream struct {
@@ -557,21 +556,21 @@ func TestAECEndToEndWithRealAdapter(t *testing.T) {
 			return processed >= want
 		})
 	}
-	for i := 0; i < 32; i++ {
+	for i := range 32 {
 		pushAndWait(speech[i*block : (i+1)*block])
 	}
 	chunk := make([]float32, block)
-	for i := 0; i < 16; i++ {
+	for range 16 {
 		pushAndWait(chunk)
 	}
 	waitState(domain.VoiceSpeaking)
 	waitFor("first dialogue request", func() bool { return len(dialogue.requestSnapshot()) == 1 })
 	waitFor("playback stream open", func() bool {
-		reqs, _ := output.snapshot()
+		reqs := output.snapshot()
 		return len(reqs) >= 1
 	})
 	waitCaptureIdle()
-	reqs, _ := output.snapshot()
+	reqs := output.snapshot()
 	require.NotEmpty(t, reqs)
 	playReq := reqs[len(reqs)-1]
 	require.NotNil(t, playReq.Reference)
@@ -612,7 +611,7 @@ func TestAECEndToEndWithRealAdapter(t *testing.T) {
 	}
 	pushRange := func(start, count int, nearGain float64) {
 		baseProcessed, _, _, _ := vadFactory.stats()
-		for i := 0; i < count; i++ {
+		for i := range count {
 			pushBlock(start+i, nearGain)
 			if (i+1)%16 == 0 {
 				want := baseProcessed + ((i+1)*block/3)/audio.FrameSize

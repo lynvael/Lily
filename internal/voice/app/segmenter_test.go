@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lynvael/Lily/internal/audio"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -58,8 +59,8 @@ func TestSegmenterConfigValidate(t *testing.T) {
 	}
 }
 
-func constFrame(n int, value float32) []float32 {
-	frame := make([]float32, n)
+func constFrame(value float32) []float32 {
+	frame := make([]float32, audio.FrameSize)
 	for i := range frame {
 		frame[i] = value
 	}
@@ -72,7 +73,7 @@ func TestSegmenterPreRollTailAndTiming(t *testing.T) {
 
 	var results []ProcessResult
 	feed := func(count int, value float32, prob float64) {
-		frame := constFrame(512, value)
+		frame := constFrame(value)
 		for range count {
 			results = append(results, seg.Process(frame, prob, 0))
 		}
@@ -232,7 +233,7 @@ func TestSegmenterMaxSegmentDuration(t *testing.T) {
 	seg, err := NewSegmenter(cfg)
 	require.NoError(t, err)
 
-	frame := constFrame(512, 1)
+	frame := constFrame(1)
 	var segments []Segment
 	started := 0
 	for i := range 10 {
@@ -263,9 +264,9 @@ func TestSegmenterMaxSegmentDuration(t *testing.T) {
 func TestSegmenterResetPreservesTimelineAndClearsState(t *testing.T) {
 	seg, err := NewSegmenter(DefaultSegmenterConfig())
 	require.NoError(t, err)
-	frame := constFrame(512, 1)
+	frame := constFrame(1)
 	for range 2 {
-		seg.Process(constFrame(512, 0), 0, 0)
+		seg.Process(constFrame(0), 0, 0)
 	}
 	seg.Reset()
 	// Timeline still starts at 1024 processed samples, ring was cleared.
@@ -274,7 +275,7 @@ func TestSegmenterResetPreservesTimelineAndClearsState(t *testing.T) {
 	}
 	var got []Segment
 	for range 4 {
-		res := seg.Process(constFrame(512, 0), 0, 0)
+		res := seg.Process(constFrame(0), 0, 0)
 		got = append(got, res.Segments...)
 	}
 	require.Len(t, got, 1)
@@ -294,7 +295,7 @@ func TestSegmenterResetPreservesTimelineAndClearsState(t *testing.T) {
 	var discarded bool
 	var segments []Segment
 	for range 4 {
-		res := seg2.Process(constFrame(512, 0), 0, 0)
+		res := seg2.Process(constFrame(0), 0, 0)
 		discarded = discarded || res.Discarded
 		segments = append(segments, res.Segments...)
 	}
@@ -328,11 +329,11 @@ func TestSegmenterEmptyFrameIsIgnored(t *testing.T) {
 
 	// Empty frames neither advance the timeline nor drop the pending state.
 	for range 8 {
-		seg.Process(constFrame(512, 1), 0.9, 0)
+		seg.Process(constFrame(1), 0.9, 0)
 	}
 	var got []Segment
 	for range 4 {
-		res := seg.Process(constFrame(512, 0), 0, 0)
+		res := seg.Process(constFrame(0), 0, 0)
 		got = append(got, res.Segments...)
 	}
 	require.Len(t, got, 1)
@@ -344,14 +345,14 @@ func TestSegmenterIncludesFullExitFrameWithZeroPad(t *testing.T) {
 	cfg.SpeechPad = 0
 	seg, err := NewSegmenter(cfg)
 	require.NoError(t, err)
-	speech := constFrame(512, 1)
+	speech := constFrame(1)
 	for range 8 {
 		seg.Process(speech, 0.9, 0)
 	}
-	exit := constFrame(512, 7)
+	exit := constFrame(7)
 	var got []Segment
 	for i := range 4 {
-		frame := constFrame(512, 0)
+		frame := constFrame(0)
 		if i == 0 {
 			frame = exit
 		}
@@ -390,8 +391,8 @@ func TestSegmenterSensitivityGate(t *testing.T) {
 	t.Run("quiet frame below threshold does not start", func(t *testing.T) {
 		seg, err := NewSegmenter(cfg)
 		require.NoError(t, err)
-		quiet := constFrame(512, 0.001)
-		loud := constFrame(512, 0.01)
+		quiet := constFrame(0.001)
+		loud := constFrame(0.01)
 		for range 8 {
 			res := seg.Process(quiet, 0.9, minRMS)
 			require.False(t, res.SpeechStarted)
@@ -405,7 +406,7 @@ func TestSegmenterSensitivityGate(t *testing.T) {
 		}
 		var segments []Segment
 		for range 4 {
-			res = seg.Process(constFrame(512, 0), 0, minRMS)
+			res = seg.Process(constFrame(0), 0, minRMS)
 			segments = append(segments, res.Segments...)
 		}
 		require.Len(t, segments, 1)
@@ -419,7 +420,7 @@ func TestSegmenterSensitivityGate(t *testing.T) {
 	t.Run("boundary meets or exceeds threshold", func(t *testing.T) {
 		seg, err := NewSegmenter(cfg)
 		require.NoError(t, err)
-		frame := constFrame(512, 0.5)
+		frame := constFrame(0.5)
 		res := seg.Process(frame, 0.9, 0.5)
 		require.True(t, res.SpeechStarted)
 
@@ -432,16 +433,16 @@ func TestSegmenterSensitivityGate(t *testing.T) {
 	t.Run("gate does not apply after speech started", func(t *testing.T) {
 		seg, err := NewSegmenter(cfg)
 		require.NoError(t, err)
-		require.True(t, seg.Process(constFrame(512, 0.5), 0.9, minRMS).SpeechStarted)
+		require.True(t, seg.Process(constFrame(0.5), 0.9, minRMS).SpeechStarted)
 		// Quiet frames above the exit probability keep speech continuing.
 		for range 7 {
-			res := seg.Process(constFrame(512, 0), 0.9, minRMS)
+			res := seg.Process(constFrame(0), 0.9, minRMS)
 			require.False(t, res.Discarded)
 			require.Empty(t, res.Segments)
 		}
 		var segments []Segment
 		for range 4 {
-			res := seg.Process(constFrame(512, 0), 0, minRMS)
+			res := seg.Process(constFrame(0), 0, minRMS)
 			segments = append(segments, res.Segments...)
 		}
 		require.Len(t, segments, 1)
@@ -451,17 +452,17 @@ func TestSegmenterSensitivityGate(t *testing.T) {
 	t.Run("gate does not apply to trailing resumption", func(t *testing.T) {
 		seg, err := NewSegmenter(cfg)
 		require.NoError(t, err)
-		require.True(t, seg.Process(constFrame(512, 0.5), 0.9, minRMS).SpeechStarted)
+		require.True(t, seg.Process(constFrame(0.5), 0.9, minRMS).SpeechStarted)
 		// One trailing frame below the negative threshold, then a quiet frame
 		// above the start threshold resumes speech without the RMS gate.
-		seg.Process(constFrame(512, 0), 0.0, minRMS)
-		require.False(t, seg.Process(constFrame(512, 0), 0.9, minRMS).SpeechStarted)
+		seg.Process(constFrame(0), 0.0, minRMS)
+		require.False(t, seg.Process(constFrame(0), 0.9, minRMS).SpeechStarted)
 		for range 5 {
-			seg.Process(constFrame(512, 0), 0.9, minRMS)
+			seg.Process(constFrame(0), 0.9, minRMS)
 		}
 		var segments []Segment
 		for range 4 {
-			res := seg.Process(constFrame(512, 0), 0, minRMS)
+			res := seg.Process(constFrame(0), 0, minRMS)
 			segments = append(segments, res.Segments...)
 		}
 		require.Len(t, segments, 1)

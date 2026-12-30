@@ -102,31 +102,33 @@ func newTestSettingsService(t *testing.T, store *fakeSettingsStore) *settingsapp
 }
 
 func TestAdapter(t *testing.T) {
-	restored, err := settingsdomain.RestoreSettings(
-		convdomain.ModelProfile{
+	restored, err := settingsdomain.RestoreSettings(settingsdomain.RestoreSettingsParams{
+		DefaultModel: convdomain.ModelProfile{
 			LLMProfile:   "llm-1",
 			SystemPrompt: "You are Lily.",
 			Params:       convdomain.DefaultGenerationParams(),
 		},
-		"stt-1",
-		"tts-1",
-		"decision-1",
-		"Judge the interruption.",
-		"  Snap back in character.  ",
-		0.6,
-		"mita",
-		true,
-		true,
-		false,
-		false,
-		25,
-		-42,
-		350,
-		true,
-		"mic-1",
-		"spk-2",
-		time.Now(),
-	)
+		STTProfile:          "stt-1",
+		TTSProfile:          "tts-1",
+		ArbiterProfileID:    "decision-1",
+		ArbiterSystemPrompt: "Judge the interruption.",
+		ArbiterRetortPrompt: "  Snap back in character.  ",
+		PlaybackVolume:      0.6,
+		TTSVoice:            "mita",
+		BargeIn:             true,
+		MicrophoneEnabled:   true,
+		LilyVoiceEnabled:    false,
+		NoiseSuppression:    false,
+		NoiseSuppressionDb:  25,
+		MicSensitivityDb:    -42,
+		FragmentSilenceMs:   settingsdomain.DefaultFragmentSilenceMs,
+		SendSilenceMs:       settingsdomain.DefaultSendSilenceMs,
+		TTSPhraseLimitRunes: 350,
+		PreserveThinking:    true,
+		AudioInputDevice:    "mic-1",
+		AudioOutputDevice:   "spk-2",
+		UpdatedAt:           time.Now(),
+	})
 	require.NoError(t, err)
 
 	tests := []struct {
@@ -356,10 +358,21 @@ func TestReadPlaybackVolumeFallsBackAndClamps(t *testing.T) {
 	require.NoError(t, settingsSvc.Load(context.Background()))
 	require.Equal(t, 1.0, ReadPlaybackVolume(context.Background(), settingsSvc, discardLogger()))
 
-	restored, err := settingsdomain.RestoreSettings(
-		convdomain.ModelProfile{},
-		"", "", "", "", "", 0.4, "", true, true, true, true, 15, -50, 120, true, "", "", time.Now(),
-	)
+	restored, err := settingsdomain.RestoreSettings(settingsdomain.RestoreSettingsParams{
+		DefaultModel:        convdomain.ModelProfile{},
+		PlaybackVolume:      0.4,
+		BargeIn:             true,
+		MicrophoneEnabled:   true,
+		LilyVoiceEnabled:    true,
+		NoiseSuppression:    true,
+		NoiseSuppressionDb:  15,
+		MicSensitivityDb:    -50,
+		FragmentSilenceMs:   settingsdomain.DefaultFragmentSilenceMs,
+		SendSilenceMs:       settingsdomain.DefaultSendSilenceMs,
+		TTSPhraseLimitRunes: 120,
+		PreserveThinking:    true,
+		UpdatedAt:           time.Now(),
+	})
 	require.NoError(t, err)
 	otherSvc := newTestSettingsService(t, &fakeSettingsStore{settings: restored})
 	require.NoError(t, otherSvc.Load(context.Background()))
@@ -368,7 +381,7 @@ func TestReadPlaybackVolumeFallsBackAndClamps(t *testing.T) {
 	failed := newTestSettingsService(t, &fakeSettingsStore{err: errors.New("disk")})
 	require.Equal(t, 1.0, ReadPlaybackVolume(context.Background(), failed, discardLogger()))
 
-	require.Equal(t, 1.0, clampVolume(2, 1))
-	require.Equal(t, 0.0, clampVolume(-1, 1))
-	require.Equal(t, 0.5, clampVolume(0.5, 1))
+	require.Equal(t, 1.0, clampVolume(2))
+	require.Equal(t, 0.0, clampVolume(-1))
+	require.Equal(t, 0.5, clampVolume(0.5))
 }

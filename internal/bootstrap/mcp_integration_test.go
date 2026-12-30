@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -75,15 +76,9 @@ func cloneTestMCPPrefs(prefs settingsdomain.MCPPreferences) settingsdomain.MCPPr
 		Tools:   map[string]bool{},
 		Trust:   map[string]string{},
 	}
-	for key, value := range prefs.Servers {
-		out.Servers[key] = value
-	}
-	for key, value := range prefs.Tools {
-		out.Tools[key] = value
-	}
-	for key, value := range prefs.Trust {
-		out.Trust[key] = value
-	}
+	maps.Copy(out.Servers, prefs.Servers)
+	maps.Copy(out.Tools, prefs.Tools)
+	maps.Copy(out.Trust, prefs.Trust)
 	return out
 }
 
@@ -171,7 +166,6 @@ func (t *testMCPHTTPTrace) count() int {
 
 func newTestMCPHTTPServer(
 	t *testing.T,
-	requiredHeaders map[string]string,
 	tools ...string,
 ) (*httptest.Server, *testMCPHTTPTrace) {
 	t.Helper()
@@ -209,12 +203,6 @@ func newTestMCPHTTPServer(
 	trace := &testMCPHTTPTrace{}
 	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		trace.record(r)
-		for key, value := range requiredHeaders {
-			if r.Header.Get(key) != value {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
-				return
-			}
-		}
 		handler.ServeHTTP(w, r)
 	}))
 	t.Cleanup(httpServer.Close)
@@ -275,12 +263,11 @@ func findMCPServer(t *testing.T, snapshot mcp.Snapshot, id string) mcp.ServerVie
 func waitMCPServerStatus(
 	t *testing.T,
 	manager *mcp.Manager,
-	id string,
 	want string,
-	timeout time.Duration,
 ) mcp.ServerView {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
+	const id = "remote"
+	deadline := time.Now().Add(3 * time.Second)
 	var last mcp.ServerView
 	for {
 		snapshot, err := manager.Snapshot(context.Background())
@@ -365,7 +352,7 @@ func TestMCPToolsFlowThroughConversationLoopAndRevokeOnSwitch(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			httpServer, trace := newTestMCPHTTPServer(t, nil, "echo")
+			httpServer, trace := newTestMCPHTTPServer(t, "echo")
 			writeTestMCPConfig(t, httpMCPConfig(httpServer.URL+"/mcp", nil))
 			settings := newTestMCPSettings()
 			manager := newTestMCPManager(t, settings)
@@ -373,7 +360,7 @@ func TestMCPToolsFlowThroughConversationLoopAndRevokeOnSwitch(t *testing.T) {
 			require.NoError(t, err)
 			_, err = manager.ConfirmTrust(context.Background(), "remote", findMCPServer(t, snapshot, "remote").Fingerprint)
 			require.NoError(t, err)
-			waitMCPServerStatus(t, manager, "remote", "connected", 3*time.Second)
+			waitMCPServerStatus(t, manager, "connected")
 			toolID := findMCPTool(t, snapshotFromManager(t, manager), "remote", "echo").ID
 			requestsAfterConnect := trace.count()
 
@@ -431,7 +418,7 @@ func TestMCPToolsFlowThroughConversationLoopAndRevokeOnSwitch(t *testing.T) {
 }
 
 func TestCombinedRegistryKeepsBuiltInAndMCPToolNamesUnique(t *testing.T) {
-	httpServer, _ := newTestMCPHTTPServer(t, nil, "echo")
+	httpServer, _ := newTestMCPHTTPServer(t, "echo")
 	writeTestMCPConfig(t, httpMCPConfig(httpServer.URL+"/mcp", nil))
 	settings := newTestMCPSettings()
 	baseID := "mcp__remote__echo_reserved"
@@ -446,7 +433,7 @@ func TestCombinedRegistryKeepsBuiltInAndMCPToolNamesUnique(t *testing.T) {
 	require.NoError(t, err)
 	_, err = manager.ConfirmTrust(context.Background(), "remote", findMCPServer(t, snapshot, "remote").Fingerprint)
 	require.NoError(t, err)
-	waitMCPServerStatus(t, manager, "remote", "connected", 3*time.Second)
+	waitMCPServerStatus(t, manager, "connected")
 
 	registry := newBoundToolRegistry(t, base, manager, settings)
 	definitions := registry.Definitions()
@@ -470,8 +457,8 @@ func TestCombinedRegistryKeepsBuiltInAndMCPToolNamesUnique(t *testing.T) {
 }
 
 func TestMCPReplyBindingDeniesSameNameReplacement(t *testing.T) {
-	serverA, _ := newTestMCPHTTPServer(t, nil, "echo")
-	serverB, traceB := newTestMCPHTTPServer(t, nil, "echo")
+	serverA, _ := newTestMCPHTTPServer(t, "echo")
+	serverB, traceB := newTestMCPHTTPServer(t, "echo")
 	path := writeTestMCPConfig(t, httpMCPConfig(serverA.URL+"/mcp", nil))
 	settings := newTestMCPSettings()
 	manager := newTestMCPManager(t, settings)
@@ -480,7 +467,7 @@ func TestMCPReplyBindingDeniesSameNameReplacement(t *testing.T) {
 	require.NoError(t, err)
 	_, err = manager.ConfirmTrust(context.Background(), "remote", findMCPServer(t, snapshot, "remote").Fingerprint)
 	require.NoError(t, err)
-	waitMCPServerStatus(t, manager, "remote", "connected", 3*time.Second)
+	waitMCPServerStatus(t, manager, "connected")
 	oldToolID := findMCPTool(t, snapshotFromManager(t, manager), "remote", "echo").ID
 
 	combined := newBoundToolRegistry(
@@ -741,7 +728,7 @@ func TestMCPUIMappingSuppressesLeaksInUIAndToolErrors(t *testing.T) {
 	requireNotContainsAll(t, mustJSON(t, initialUI), leaks...)
 	_, err = manager.ConfirmTrust(context.Background(), "remote", server.Fingerprint)
 	require.NoError(t, err)
-	failed := waitMCPServerStatus(t, manager, "remote", "error", 3*time.Second)
+	failed := waitMCPServerStatus(t, manager, "error")
 	require.Equal(t, "mcp: connection failed", failed.Error)
 	uiSnapshot, err := uiAdapter.Snapshot(context.Background())
 	require.NoError(t, err)
@@ -788,7 +775,7 @@ func TestMCPUIMappingSuppressesLeaksInUIAndToolErrors(t *testing.T) {
 	server = findMCPServer(t, snapshot, "remote")
 	_, err = leakManager.ConfirmTrust(context.Background(), "remote", server.Fingerprint)
 	require.NoError(t, err)
-	waitMCPServerStatus(t, leakManager, "remote", "connected", 3*time.Second)
+	waitMCPServerStatus(t, leakManager, "connected")
 	combined := newBoundToolRegistry(
 		t,
 		tools.NewRegistry[conversationapp.ReplyEvent](),

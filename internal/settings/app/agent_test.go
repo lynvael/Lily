@@ -71,10 +71,21 @@ func TestServiceInstructionCRUDAndPreservesAgentSettingsOnCleanup(t *testing.T) 
 		SystemPrompt: "You are Lily.",
 		Params:       convdomain.DefaultGenerationParams(),
 	}
-	seeded, err := settingsdomain.RestoreSettings(
-		profile,
-		"", "", "", "", "", 1, "", true, true, true, true, 15, -50, 120, true, "", "", time.Now(),
-	)
+	seeded, err := settingsdomain.RestoreSettings(settingsdomain.RestoreSettingsParams{
+		DefaultModel:        profile,
+		PlaybackVolume:      1,
+		BargeIn:             true,
+		MicrophoneEnabled:   true,
+		LilyVoiceEnabled:    true,
+		NoiseSuppression:    true,
+		NoiseSuppressionDb:  15,
+		MicSensitivityDb:    -50,
+		FragmentSilenceMs:   settingsdomain.DefaultFragmentSilenceMs,
+		SendSilenceMs:       settingsdomain.DefaultSendSilenceMs,
+		TTSPhraseLimitRunes: 120,
+		PreserveThinking:    true,
+		UpdatedAt:           time.Now(),
+	})
 	require.NoError(t, err)
 	seeded, err = settingsdomain.RestoreAgentConfig(seeded, base.AgentConfig())
 	require.NoError(t, err)

@@ -157,9 +157,7 @@ func (s *Service) handleEnableMic(ctx context.Context, result chan<- error) {
 	stopService := context.AfterFunc(s.ctx, cancel)
 	s.enable.cancel = cancel
 
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.wg.Go(func() {
 		defer stopService()
 		defer cancel()
 		opened, err := s.openCapture(openCtx)
@@ -169,7 +167,7 @@ func (s *Service) handleEnableMic(ctx context.Context, result chan<- error) {
 			opened.close()
 			result <- ErrStopped
 		}
-	}()
+	})
 }
 
 type openedCapture struct {
@@ -298,8 +296,6 @@ func (s *Service) completeEnable(token uint64, opened *openedCapture, openErr er
 		s.referenceRing.Store(ring)
 	}
 	s.capture = pipeline
-	s.captureBargeIn = false
-	s.interruptionPreparation = nil
 	pipeline.readerDone = make(chan struct{})
 	s.wg.Add(2)
 	go s.runCaptureReader(pipeline, opened.resampler)
@@ -326,8 +322,10 @@ func (s *Service) disableMic(errMsg string) {
 	}
 	hadCapture := s.capture != nil
 	if s.capture != nil {
+		s.stopDraftOnDisable()
 		s.stopCaptureLevelPublisher()
 		pipeline := s.capture
+		pipeline.draftCfg.Store(nil)
 		s.capture = nil
 		pipeline.close()
 		if !pipeline.waitReader(2 * time.Second) {
@@ -336,16 +334,13 @@ func (s *Service) disableMic(errMsg string) {
 	}
 	s.flushPendingUsages(s.pending)
 	s.pending = nil
-	if s.attempt != nil {
+	if s.attempt != nil && s.attempt.kind != attemptSTT {
 		s.attempt.cancel()
-		s.attempt.sttUsage.release(s, "")
 		s.attempt = nil
 	}
 	if err := s.session.DisableMic(s.clock()); err != nil {
 		s.logger.Warn("voice: disable mic", "error", err)
 	}
-	s.captureBargeIn = false
-	s.interruptionPreparation = nil
 	s.discardDomainEvents()
 	if !s.normalizeSuppressedSpeaking(errMsg) {
 		s.emitState(errMsg)
@@ -387,6 +382,8 @@ type capturePipeline struct {
 	dropped    atomic.Int64
 	level      *micLevelFeed
 	levelPub   *micLevelPublisher
+	draftCfg   atomic.Pointer[domain.DraftConfig]
+	bargeIn    atomic.Bool
 
 	mu     sync.Mutex
 	closed bool
@@ -396,6 +393,7 @@ func (p *capturePipeline) processFrame(
 	ctx context.Context,
 	frame *audio.Frame,
 	minStartRMS float64,
+	minSilenceSamples int,
 ) (ProcessResult, float64, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -406,7 +404,7 @@ func (p *capturePipeline) processFrame(
 	if err != nil {
 		return ProcessResult{}, 0, err
 	}
-	return p.segmenter.Process(frame[:], prob, minStartRMS), prob, nil
+	return p.segmenter.ProcessWithMinSilence(frame[:], prob, minStartRMS, minSilenceSamples), prob, nil
 }
 
 func segmentLevel(samples []float32) (rms, peak float64) {
@@ -531,6 +529,9 @@ func (s *Service) runCaptureProcessor(p *capturePipeline) {
 	known := false
 	sensitivityDb := ports.DefaultMicSensitivityDb
 	sensitivityKnown := false
+	fragmentMs := domain.DefaultDraftFragmentSilenceMs
+	sendMs := domain.DefaultDraftSendSilenceMs
+	silenceKnown := false
 	for {
 		var frame audio.Frame
 		select {
@@ -554,23 +555,42 @@ func (s *Service) runCaptureProcessor(p *capturePipeline) {
 			} else {
 				prefs.MicSensitivityDb = ports.DefaultMicSensitivityDb
 			}
+			if silenceKnown {
+				prefs.FragmentSilenceMs = fragmentMs
+				prefs.SendSilenceMs = sendMs
+			} else {
+				prefs.FragmentSilenceMs = domain.DefaultDraftFragmentSilenceMs
+				prefs.SendSilenceMs = domain.DefaultDraftSendSilenceMs
+			}
 		}
 		if known && prefs.BargeIn != bargeIn {
 			if err := p.resetVAD(); err != nil && p.ctx.Err() == nil {
 				s.logger.Warn("voice: reset vad on barge-in toggle", "error", err)
+			}
+			if bargeIn && !prefs.BargeIn {
+				if !s.postWait(p.ctx, func() { s.handleBargeInDisabled(p) }) && p.ctx.Err() != nil {
+					return
+				}
 			}
 		}
 		bargeIn = prefs.BargeIn
 		known = true
 		sensitivityDb = prefs.MicSensitivityDb
 		sensitivityKnown = true
+		fragmentMs = prefs.FragmentSilenceMs
+		sendMs = prefs.SendSilenceMs
+		silenceKnown = true
+		p.bargeIn.Store(bargeIn)
+
 		state := s.statusState()
-		process := state == domain.VoiceListening || state == domain.VoiceCapturing ||
-			(state == domain.VoiceSpeaking && bargeIn)
-		if !process {
+		if !bargeIn && s.replyActive.Load() {
 			continue
 		}
-		res, prob, err := p.processFrame(p.ctx, &frame, micSensitivityRMS(sensitivityDb))
+		minSilence := durationSamples(time.Duration(prefs.FragmentSilenceMs) * time.Millisecond)
+		if frozen := p.draftCfg.Load(); frozen != nil {
+			minSilence = durationSamples(time.Duration(frozen.FragmentSilenceMs) * time.Millisecond)
+		}
+		res, prob, err := p.processFrame(p.ctx, &frame, micSensitivityRMS(sensitivityDb), minSilence)
 		if err != nil {
 			if p.ctx.Err() != nil {
 				return
@@ -585,7 +605,7 @@ func (s *Service) runCaptureProcessor(p *capturePipeline) {
 				"barge_in", bargeIn,
 			)
 			allowedBargeIn := bargeIn
-			if !s.postWait(p.ctx, func() { s.handleSpeechStarted(p, allowedBargeIn) }) && p.ctx.Err() != nil {
+			if !s.postWait(p.ctx, func() { s.handleDraftSpeechStarted(p, prefs, allowedBargeIn) }) && p.ctx.Err() != nil {
 				return
 			}
 		}
@@ -599,7 +619,6 @@ func (s *Service) runCaptureProcessor(p *capturePipeline) {
 			}
 		}
 		for _, seg := range res.Segments {
-			seg := seg
 			rms, peak := segmentLevel(seg.Samples)
 			s.logger.Debug("voice: vad segment",
 				"vad_prob", prob,
@@ -614,68 +633,67 @@ func (s *Service) runCaptureProcessor(p *capturePipeline) {
 				return
 			}
 		}
+		if p.draftCfg.Load() != nil {
+			samples := int64(len(frame))
+			if res.SpeechActive || res.SpeechStarted {
+				if !s.postWait(p.ctx, func() { s.handleDraftSpeechFrame(p) }) && p.ctx.Err() != nil {
+					return
+				}
+			} else if samples > 0 {
+				if !s.postWait(p.ctx, func() { s.handleDraftSilenceFrame(p, samples) }) && p.ctx.Err() != nil {
+					return
+				}
+			}
+		}
 	}
-}
-
-func (s *Service) handleSpeechStarted(p *capturePipeline, allowBargeIn bool) {
-	if s.stopping || s.capture != p {
-		return
-	}
-	switch s.session.State() {
-	case domain.VoiceListening:
-		if s.turn != nil {
-			s.logger.Debug("voice: speech ignored while reply active")
-			return
-		}
-		if err := s.session.SpeechStarted(s.clock()); err != nil {
-			s.logger.Warn("voice: speech started", "error", err)
-			return
-		}
-		s.captureBargeIn = false
-		s.interruptionPreparation = nil
-	case domain.VoiceSpeaking:
-		if !allowBargeIn {
-			s.logger.Debug("voice: barge-in speech ignored", "reason", "barge-in disabled")
-			return
-		}
-		if s.turn == nil || s.turn.playback == nil {
-			// No active turn/playback (for example the gap between a retort
-			// decision and its playback): do not enter a barge-in capture.
-			s.logger.Debug("voice: barge-in speech ignored", "reason", "no active playback")
-			return
-		}
-		if err := s.session.Interrupted(s.clock()); err != nil {
-			s.logger.Warn("voice: barge-in interrupted", "error", err)
-			return
-		}
-		preparation, err := s.deps.Interruptions.Prepare(s.ctx)
-		if err != nil {
-			s.logger.Warn("voice: read arbiter config", "error", err)
-			preparation = nil
-		}
-		s.captureBargeIn = true
-		s.interruptionPreparation = preparation
-	default:
-		return
-	}
-	s.discardDomainEvents()
-	s.emitState("")
 }
 
 func (s *Service) handleSpeechDiscarded(p *capturePipeline) {
 	if s.stopping || s.capture != p {
 		return
 	}
-	if s.session.State() != domain.VoiceCapturing {
+	if s.preserveRecoverableDraft() {
 		return
 	}
-	if err := s.session.SpeechDiscarded(s.clock()); err != nil {
-		s.logger.Warn("voice: speech discarded", "error", err)
+	if s.draft.model.Active() && !s.draft.model.Recoverable() &&
+		(s.draft.model.Text() != "" || s.draft.model.Pending() > 0 || s.draft.inFlight != nil || len(s.draft.queue) > 0) {
 		return
 	}
-	s.captureBargeIn = false
-	s.interruptionPreparation = nil
-	s.discardDomainEvents()
+	if s.draft.arbiter != nil {
+		s.cancelDraftArbiterKeepDraft()
+	}
+	s.restoreDuck()
+	if s.draft.model.Active() {
+		s.releaseDraftUsages()
+		s.cancelDraftWork()
+		s.clearDraftModel()
+	}
+	state := s.session.State()
+	transitioned := false
+	switch state {
+	case domain.VoiceCapturing:
+		if err := s.session.SpeechDiscarded(s.clock()); err == nil {
+			transitioned = true
+		} else {
+			s.logger.Warn("voice: speech discarded", "error", err)
+		}
+	case domain.VoiceTranscribing:
+		if err := s.session.NoSpeechDetected(s.clock()); err == nil {
+			transitioned = true
+		} else {
+			s.logger.Warn("voice: no speech detected", "error", err)
+		}
+	case domain.VoiceArbitrating:
+		if err := s.session.AbortInterruption(s.clock()); err == nil {
+			transitioned = true
+		} else {
+			s.logger.Warn("voice: abort interruption", "error", err)
+		}
+	case domain.VoiceListening, domain.VoiceThinking, domain.VoiceSpeaking, domain.VoiceIdle:
+	}
+	if transitioned {
+		s.discardDomainEvents()
+	}
 	if !s.normalizeSuppressedSpeaking("") {
 		s.emitState("")
 		s.resetVADIfListening()
@@ -687,7 +705,7 @@ func (s *Service) handleSpeechSegment(p *capturePipeline, seg Segment) {
 	if s.stopping || s.capture != p {
 		return
 	}
-	if s.session.State() != domain.VoiceCapturing {
+	if s.preserveRecoverableDraft() {
 		return
 	}
 	domainSeg, err := domain.NewSpeechSegment(seg.Samples, segmentSampleRate, seg.StartedAt)
@@ -695,21 +713,22 @@ func (s *Service) handleSpeechSegment(p *capturePipeline, seg Segment) {
 		s.logger.Warn("voice: invalid speech segment", "error", err)
 		return
 	}
-	if err := s.session.SpeechEnded(domainSeg, s.clock()); err != nil {
-		s.logger.Warn("voice: speech ended", "error", err)
-		return
+	if s.session.State() == domain.VoiceCapturing {
+		if err := s.session.SpeechEnded(domainSeg, s.clock()); err != nil {
+			s.logger.Warn("voice: speech ended", "error", err)
+		} else {
+			s.discardDomainEvents()
+			s.emitState("")
+		}
 	}
-	interrupting := s.captureBargeIn
-	preparation := s.interruptionPreparation
-	s.captureBargeIn = false
-	s.interruptionPreparation = nil
-	s.discardDomainEvents()
-	s.emitState("")
-	s.startSTT(domainSeg, interrupting, preparation)
+	s.enqueueDraftFragment(domainSeg)
 }
 
 func (s *Service) resetVADIfListening() {
 	if s.session.State() != domain.VoiceListening || s.capture == nil {
+		return
+	}
+	if s.draft.model.Active() && s.draft.model.AutoSend() && !s.draft.model.Recoverable() {
 		return
 	}
 	if err := s.capture.resetVAD(); err != nil {

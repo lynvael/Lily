@@ -32,7 +32,7 @@ func TestBargeInSilenceSavesPendingAndCurrentWithoutReply(t *testing.T) {
 
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
@@ -122,7 +122,7 @@ func TestBargeInSilenceAppendFailureEmitsNoSilenceEvent(t *testing.T) {
 
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
@@ -178,7 +178,7 @@ func TestBargeInSilenceWithMicDisabledReturnsIdle(t *testing.T) {
 
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 
 	env.feedSegment(8)
@@ -433,7 +433,7 @@ func TestAcceptedTextCancelsInFlightSilenceAppend(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("silence append was not cancelled by accepted text")
 	}
-	env.waitStateAfter(textMark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(textMark, domain.VoiceSpeaking)
 	require.Empty(t, env.sink.interruptionsSnapshot())
 
 	env.svc.HandleReplyEvent(textReplyDone("msg_text_during_silence", "New text."))
@@ -477,7 +477,7 @@ func TestStopCancelsInFlightSilenceAppend(t *testing.T) {
 
 	mark := env.stateMark()
 	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
 	env.feedSegment(8)
 	select {

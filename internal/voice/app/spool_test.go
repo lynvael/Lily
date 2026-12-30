@@ -75,7 +75,7 @@ func TestEventBufferSpillAndPriorityEviction(t *testing.T) {
 	sink := &collectingSink{}
 	buf := newEventBuffer(spool, slog.New(slog.DiscardHandler), sink)
 	total := maxEventQueueTotal + 10
-	for i := 0; i < total; i++ {
+	for range total {
 		buf.enqueue(VoiceTranscriptEvent{Text: "x"})
 	}
 	buf.mu.Lock()

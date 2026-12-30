@@ -108,7 +108,7 @@ func TestTextStartedCancelsPendingVoiceSendBeforeAdmission(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("stale voice send was not canceled before admission")
 	}
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
+	env.waitStateAfter(mark, domain.VoiceSpeaking)
 	select {
 	case <-synthStarted:
 	case <-time.After(3 * time.Second):

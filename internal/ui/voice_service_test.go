@@ -198,12 +198,12 @@ func TestVoiceServiceGetVoiceStatus(t *testing.T) {
 		{
 			name:   "idle unavailable",
 			status: voiceapp.VoiceStatus{State: voicedomain.VoiceIdle, Available: false, MicEnabled: false, Volume: 0.5},
-			want:   ui.VoiceStatus{State: "idle", Available: false, MicEnabled: false, Volume: 0.5},
+			want:   ui.VoiceStatus{State: "idle", Available: false, MicEnabled: false, Volume: 0.5, Draft: ui.VoiceDraft{Status: "idle"}},
 		},
 		{
 			name:   "listening available",
 			status: voiceapp.VoiceStatus{State: voicedomain.VoiceListening, Available: true, MicEnabled: true, Volume: 1},
-			want:   ui.VoiceStatus{State: "listening", Available: true, MicEnabled: true, Volume: 1},
+			want:   ui.VoiceStatus{State: "listening", Available: true, MicEnabled: true, Volume: 1, Draft: ui.VoiceDraft{Status: "idle"}},
 		},
 		{
 			name: "speaking available",
@@ -220,6 +220,7 @@ func TestVoiceServiceGetVoiceStatus(t *testing.T) {
 				MicEnabled:        false,
 				Volume:            0.25,
 				PlaybackMessageID: "msg_9",
+				Draft:             ui.VoiceDraft{Status: "idle"},
 			},
 		},
 	}
@@ -236,7 +237,8 @@ func TestVoiceServiceGetVoiceStatus(t *testing.T) {
 				"available": `+boolText(tc.want.Available)+`,
 				"micEnabled": `+boolText(tc.want.MicEnabled)+`,
 				"volume": `+floatText(tc.want.Volume)+`,
-				"playbackMessageId": "`+tc.want.PlaybackMessageID+`"
+				"playbackMessageId": "`+tc.want.PlaybackMessageID+`",
+				"draft": {"version":0,"status":"idle","text":"","countdownMs":0,"autoSend":false,"recoverable":false,"pendingFragments":0}
 			}`, string(payload))
 		})
 	}
@@ -489,4 +491,65 @@ func TestVoiceEventSinkNilEmitter(t *testing.T) {
 		sink.VoiceInterruption(voiceapp.VoiceInterruptionEvent{Decision: voicedomain.InterruptionYield})
 		sink.VoiceMicLevel(voiceapp.VoiceMicLevelEvent{Level: 0.1})
 	})
+}
+
+func TestVoiceServiceDraftSnapshotAndDismiss(t *testing.T) {
+	backend := &fakeVoiceBackend{draft: voiceapp.VoiceDraftEvent{
+		Version:          4,
+		Status:           voicedomain.DraftRecoverable,
+		Text:             "recovered text",
+		CountdownMs:      0,
+		AutoSend:         false,
+		Recoverable:      true,
+		PendingFragments: 0,
+		Error:            "transcription failed",
+	}}
+	svc := ui.NewVoiceService(backend)
+	got := svc.GetVoiceDraft()
+	require.Equal(t, ui.VoiceDraft{
+		Version:     4,
+		Status:      "recoverable",
+		Text:        "recovered text",
+		Recoverable: true,
+		Error:       "transcription failed",
+	}, got)
+	require.NoError(t, svc.DismissVoiceDraft())
+	require.True(t, backend.draftDismissed)
+
+	backend.dismissErr = voiceapp.ErrDraftActive
+	require.ErrorContains(t, svc.DismissVoiceDraft(), "ui: dismiss voice draft: voice: draft is active")
+}
+
+func TestVoiceDraftEventSinkAndNilEmitter(t *testing.T) {
+	em := &emitter{}
+	sink := ui.NewVoiceEventSink(em)
+	event := voiceapp.VoiceDraftEvent{
+		Version:          7,
+		Status:           voicedomain.DraftRecoverable,
+		Text:             "recovered",
+		CountdownMs:      0,
+		AutoSend:         false,
+		Recoverable:      true,
+		PendingFragments: 1,
+		Error:            "transcription failed",
+	}
+	sink.VoiceDraft(event)
+	events := em.snapshot()
+	require.Len(t, events, 1)
+	require.Equal(t, ui.EventVoiceDraft, events[0].name)
+	payload, ok := events[0].data.(ui.VoiceDraft)
+	require.True(t, ok)
+	require.Equal(t, ui.VoiceDraft{
+		Version:          7,
+		Status:           "recoverable",
+		Text:             "recovered",
+		CountdownMs:      0,
+		AutoSend:         false,
+		Recoverable:      true,
+		PendingFragments: 1,
+		Error:            "transcription failed",
+	}, payload)
+
+	nilSink := ui.NewVoiceEventSink(nil)
+	require.NotPanics(t, func() { nilSink.VoiceDraft(event) })
 }

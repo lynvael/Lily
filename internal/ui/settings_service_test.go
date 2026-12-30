@@ -32,6 +32,8 @@ type fakeSettingsBackend struct {
 	noiseSuppressions   []bool
 	noiseSuppressionDbs []int
 	micSensitivities    []int
+	fragmentSilences    []int
+	sendSilences        []int
 	ttsPhraseLimits     []int
 	preserveThinkings   []bool
 	audioInputs         []string
@@ -159,6 +161,22 @@ func (f *fakeSettingsBackend) UpdateMicSensitivityDb(_ context.Context, db int) 
 	return nil
 }
 
+func (f *fakeSettingsBackend) UpdateFragmentSilenceMs(_ context.Context, ms int) error {
+	if f.updateErr != nil {
+		return f.updateErr
+	}
+	f.fragmentSilences = append(f.fragmentSilences, ms)
+	return nil
+}
+
+func (f *fakeSettingsBackend) UpdateSendSilenceMs(_ context.Context, ms int) error {
+	if f.updateErr != nil {
+		return f.updateErr
+	}
+	f.sendSilences = append(f.sendSilences, ms)
+	return nil
+}
+
 func (f *fakeSettingsBackend) UpdateTTSPhraseLimitRunes(_ context.Context, runes int) error {
 	if f.updateErr != nil {
 		return f.updateErr
@@ -193,31 +211,33 @@ func (f *fakeSettingsBackend) UpdateAudioOutputDevice(_ context.Context, id stri
 
 func TestSettingsServiceGetSettings(t *testing.T) {
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
-	stored, err := settingsdomain.RestoreSettings(
-		domain.ModelProfile{
+	stored, err := settingsdomain.RestoreSettings(settingsdomain.RestoreSettingsParams{
+		DefaultModel: domain.ModelProfile{
 			LLMProfile:   engines.ProfileID("openai-main"),
 			SystemPrompt: "You are Lily.",
 			Params:       domain.DefaultGenerationParams(),
 		},
-		"stt-1",
-		"tts-1",
-		"decision-1",
-		"Judge the interruption.",
-		"Snap back.",
-		0.6,
-		"alloy",
-		true,
-		false,
-		true,
-		false,
-		25,
-		-37,
-		300,
-		false,
-		"mic-1",
-		"spk-2",
-		now,
-	)
+		STTProfile:          "stt-1",
+		TTSProfile:          "tts-1",
+		ArbiterProfileID:    "decision-1",
+		ArbiterSystemPrompt: "Judge the interruption.",
+		ArbiterRetortPrompt: "Snap back.",
+		PlaybackVolume:      0.6,
+		TTSVoice:            "alloy",
+		BargeIn:             true,
+		MicrophoneEnabled:   false,
+		LilyVoiceEnabled:    true,
+		NoiseSuppression:    false,
+		NoiseSuppressionDb:  25,
+		MicSensitivityDb:    -37,
+		FragmentSilenceMs:   settingsdomain.DefaultFragmentSilenceMs,
+		SendSilenceMs:       settingsdomain.DefaultSendSilenceMs,
+		TTSPhraseLimitRunes: 300,
+		PreserveThinking:    false,
+		AudioInputDevice:    "mic-1",
+		AudioOutputDevice:   "spk-2",
+		UpdatedAt:           now,
+	})
 	require.NoError(t, err)
 
 	backend := &fakeSettingsBackend{settings: stored}
@@ -270,6 +290,8 @@ func TestSettingsServiceGetSettings(t *testing.T) {
 		"noiseSuppression":false,
 		"noiseSuppressionDb":25,
 		"micSensitivityDb":-37,
+		"fragmentSilenceMs":200,
+		"sendSilenceMs":2500,
 		"ttsPhraseLimitRunes":300,
 		"preserveThinking":false,
 		"audioInputDevice":"mic-1",
@@ -292,6 +314,8 @@ func TestSettingsServiceGetSettingsDefaults(t *testing.T) {
 	require.True(t, settings.NoiseSuppression)
 	require.Equal(t, 15, settings.NoiseSuppressionDb)
 	require.Equal(t, -50, settings.MicSensitivityDb)
+	require.Equal(t, 200, settings.FragmentSilenceMs)
+	require.Equal(t, 2500, settings.SendSilenceMs)
 	require.Equal(t, 120, settings.TTSPhraseLimitRunes)
 	require.True(t, settings.PreserveThinking)
 	require.Empty(t, settings.AudioInputDevice)
@@ -324,6 +348,8 @@ func TestSettingsServiceGetSettingsDefaults(t *testing.T) {
 		"noiseSuppression":true,
 		"noiseSuppressionDb":15,
 		"micSensitivityDb":-50,
+		"fragmentSilenceMs":200,
+		"sendSilenceMs":2500,
 		"ttsPhraseLimitRunes":120,
 		"preserveThinking":true,
 		"audioInputDevice":"",
@@ -539,7 +565,7 @@ func TestSettingsServiceUpdateDefaultModel(t *testing.T) {
 	}, backend.patches[0])
 }
 
-func ptr[T any](v T) *T { return &v }
+func ptr[T any](v T) *T { return new(v) }
 
 func TestSettingsServiceUpdateDefaultModelMapsParamsToPatch(t *testing.T) {
 	tests := []struct {
@@ -554,8 +580,8 @@ func TestSettingsServiceUpdateDefaultModelMapsParamsToPatch(t *testing.T) {
 		},
 		{
 			name:   "temperature only",
-			params: ui.UpdateParams{Temperature: ptr(0.5)},
-			want:   settingsapp.GenerationParamsPatch{Temperature: ptr(0.5)},
+			params: ui.UpdateParams{Temperature: new(0.5)},
+			want:   settingsapp.GenerationParamsPatch{Temperature: new(0.5)},
 		},
 		{
 			name:   "explicit zero temperature",
@@ -564,30 +590,30 @@ func TestSettingsServiceUpdateDefaultModelMapsParamsToPatch(t *testing.T) {
 		},
 		{
 			name:   "topP and maxTokens",
-			params: ui.UpdateParams{TopP: ptr(0.8), MaxTokens: ptr(128)},
-			want:   settingsapp.GenerationParamsPatch{TopP: ptr(0.8), MaxTokens: ptr(128)},
+			params: ui.UpdateParams{TopP: new(0.8), MaxTokens: new(128)},
+			want:   settingsapp.GenerationParamsPatch{TopP: new(0.8), MaxTokens: new(128)},
 		},
 		{
 			name: "all params",
 			params: ui.UpdateParams{
-				Temperature:      ptr(0.4),
-				TopP:             ptr(0.9),
-				TopK:             ptr(40),
-				MaxTokens:        ptr(512),
-				PresencePenalty:  ptr(0.5),
+				Temperature:      new(0.4),
+				TopP:             new(0.9),
+				TopK:             new(40),
+				MaxTokens:        new(512),
+				PresencePenalty:  new(0.5),
 				FrequencyPenalty: ptr[float64](-1),
 				Stop:             []string{"END"},
-				Seed:             ptr(int64(9)),
+				Seed:             new(int64(9)),
 			},
 			want: settingsapp.GenerationParamsPatch{
-				Temperature:      ptr(0.4),
-				TopP:             ptr(0.9),
-				TopK:             ptr(40),
-				MaxTokens:        ptr(512),
-				PresencePenalty:  ptr(0.5),
+				Temperature:      new(0.4),
+				TopP:             new(0.9),
+				TopK:             new(40),
+				MaxTokens:        new(512),
+				PresencePenalty:  new(0.5),
 				FrequencyPenalty: ptr[float64](-1),
 				Stop:             []string{"END"},
-				Seed:             ptr(int64(9)),
+				Seed:             new(int64(9)),
 			},
 		},
 		{
@@ -628,7 +654,7 @@ func TestUpdateDefaultModelArgsJSONContract(t *testing.T) {
 	args := ui.UpdateDefaultModelArgs{
 		LLMProfileID: "openai-main",
 		SystemPrompt: "prompt",
-		Params:       ui.UpdateParams{Temperature: ptr(0.5), Stop: []string{"END"}},
+		Params:       ui.UpdateParams{Temperature: new(0.5), Stop: []string{"END"}},
 	}
 
 	payload, err := json.Marshal(args)
@@ -681,4 +707,17 @@ func TestSettingsServiceSelectProfiles(t *testing.T) {
 		svc.UpdateArbiterRetortPrompt("prompt"),
 		"ui: update arbiter retort prompt: boom",
 	)
+}
+
+func TestSettingsServiceUpdateDictationDelays(t *testing.T) {
+	backend := &fakeSettingsBackend{settings: settingsdomain.NewSettings(time.Now())}
+	svc := ui.NewSettingsService(backend)
+	require.NoError(t, svc.UpdateFragmentSilenceMs(150))
+	require.NoError(t, svc.UpdateSendSilenceMs(1500))
+	require.Equal(t, []int{150}, backend.fragmentSilences)
+	require.Equal(t, []int{1500}, backend.sendSilences)
+
+	backend.updateErr = errors.New("save failed")
+	require.ErrorContains(t, svc.UpdateFragmentSilenceMs(160), "ui: update fragment silence ms: save failed")
+	require.ErrorContains(t, svc.UpdateSendSilenceMs(1600), "ui: update send silence ms: save failed")
 }

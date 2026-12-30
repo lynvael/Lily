@@ -7,6 +7,8 @@ var (
 	ErrInvalidTTSVoice            = errors.New("settings: invalid tts voice")
 	ErrInvalidNoiseSuppressionDb  = errors.New("settings: invalid noise suppression db")
 	ErrInvalidMicSensitivityDb    = errors.New("settings: invalid microphone sensitivity db")
+	ErrInvalidFragmentSilenceMs   = errors.New("settings: invalid fragment silence ms")
+	ErrInvalidSendSilenceMs       = errors.New("settings: invalid send silence ms")
 	ErrInvalidTTSPhraseLimitRunes = errors.New("settings: invalid tts phrase limit runes")
 	ErrInvalidAudioDevice         = errors.New("settings: invalid audio device")
 	ErrInvalidArbiterPrompt       = errors.New("settings: invalid arbiter prompt")

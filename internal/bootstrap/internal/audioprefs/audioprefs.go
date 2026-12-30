@@ -60,9 +60,18 @@ func (a *Adapter) CapturePreferences(context.Context) (voiceports.CapturePrefere
 			settingsapp.ErrNotLoaded,
 		)
 	}
+	fragmentMs, sendMs, ok := a.settings.DictationSilenceSnapshot()
+	if !ok {
+		return voiceports.CapturePreferences{}, fmt.Errorf(
+			"bootstrap: capture preferences: %w",
+			settingsapp.ErrNotLoaded,
+		)
+	}
 	return voiceports.CapturePreferences{
-		BargeIn:          bargeIn,
-		MicSensitivityDb: micSensitivityDb,
+		BargeIn:           bargeIn,
+		MicSensitivityDb:  micSensitivityDb,
+		FragmentSilenceMs: fragmentMs,
+		SendSilenceMs:     sendMs,
 	}, nil
 }
 
@@ -153,12 +162,12 @@ func ReadPlaybackVolume(
 		}
 		return 1
 	}
-	return clampVolume(current.PlaybackVolume(), 1)
+	return clampVolume(current.PlaybackVolume())
 }
 
-func clampVolume(volume, fallback float64) float64 {
+func clampVolume(volume float64) float64 {
 	if math.IsNaN(volume) || math.IsInf(volume, 0) {
-		return fallback
+		return 1
 	}
 	return math.Max(0, math.Min(1, volume))
 }

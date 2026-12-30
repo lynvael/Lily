@@ -55,6 +55,8 @@ type settingsDTO struct {
 	NoiseSuppression    *bool             `json:"noiseSuppression"`
 	NoiseSuppressionDb  *int              `json:"noiseSuppressionDb"`
 	MicSensitivityDb    *int              `json:"micSensitivityDb"`
+	FragmentSilenceMs   *int              `json:"fragmentSilenceMs"`
+	SendSilenceMs       *int              `json:"sendSilenceMs"`
 	TTSPhraseLimitRunes *int              `json:"ttsPhraseLimitRunes"`
 	PreserveThinking    *bool             `json:"preserveThinking"`
 	AudioInputDevice    string            `json:"audioInputDevice"`
@@ -144,6 +146,16 @@ func (s *Store) Load(_ context.Context) (settingsdomain.Settings, error) {
 	if dto.MicSensitivityDb != nil {
 		micSensitivityDb = *dto.MicSensitivityDb
 	}
+	// Older files lack the dictation delays: keep the defaults while preserving
+	// explicit values.
+	fragmentSilenceMs := settingsdomain.DefaultFragmentSilenceMs
+	if dto.FragmentSilenceMs != nil {
+		fragmentSilenceMs = *dto.FragmentSilenceMs
+	}
+	sendSilenceMs := settingsdomain.DefaultSendSilenceMs
+	if dto.SendSilenceMs != nil {
+		sendSilenceMs = *dto.SendSilenceMs
+	}
 	// Older files lack the phrase limit: keep the default soft limit.
 	ttsPhraseLimitRunes := settingsdomain.DefaultTTSPhraseLimitRunes
 	if dto.TTSPhraseLimitRunes != nil {
@@ -158,27 +170,29 @@ func (s *Store) Load(_ context.Context) (settingsdomain.Settings, error) {
 	if dto.ToolsEnabled != nil {
 		toolsEnabled = *dto.ToolsEnabled
 	}
-	settings, err := settingsdomain.RestoreSettings(
-		profile,
-		engines.ProfileID(dto.STTProfile),
-		engines.ProfileID(dto.TTSProfile),
-		engines.ProfileID(dto.ArbiterProfileID),
-		dto.ArbiterSystemPrompt,
-		dto.ArbiterRetortPrompt,
-		playbackVolume,
-		dto.TTSVoice,
-		bargeIn,
-		microphoneEnabled,
-		lilyVoiceEnabled,
-		noiseSuppression,
-		noiseSuppressionDb,
-		micSensitivityDb,
-		ttsPhraseLimitRunes,
-		preserveThinking,
-		dto.AudioInputDevice,
-		dto.AudioOutputDevice,
-		updatedAt,
-	)
+	settings, err := settingsdomain.RestoreSettings(settingsdomain.RestoreSettingsParams{
+		DefaultModel:        profile,
+		STTProfile:          engines.ProfileID(dto.STTProfile),
+		TTSProfile:          engines.ProfileID(dto.TTSProfile),
+		ArbiterProfileID:    engines.ProfileID(dto.ArbiterProfileID),
+		ArbiterSystemPrompt: dto.ArbiterSystemPrompt,
+		ArbiterRetortPrompt: dto.ArbiterRetortPrompt,
+		PlaybackVolume:      playbackVolume,
+		TTSVoice:            dto.TTSVoice,
+		BargeIn:             bargeIn,
+		MicrophoneEnabled:   microphoneEnabled,
+		LilyVoiceEnabled:    lilyVoiceEnabled,
+		NoiseSuppression:    noiseSuppression,
+		NoiseSuppressionDb:  noiseSuppressionDb,
+		MicSensitivityDb:    micSensitivityDb,
+		FragmentSilenceMs:   fragmentSilenceMs,
+		SendSilenceMs:       sendSilenceMs,
+		TTSPhraseLimitRunes: ttsPhraseLimitRunes,
+		PreserveThinking:    preserveThinking,
+		AudioInputDevice:    dto.AudioInputDevice,
+		AudioOutputDevice:   dto.AudioOutputDevice,
+		UpdatedAt:           updatedAt,
+	})
 	if err != nil {
 		return settingsdomain.Settings{}, fmt.Errorf("settings/file: parse %s: %w", s.path, err)
 	}
@@ -211,6 +225,8 @@ func (s *Store) Save(_ context.Context, settings settingsdomain.Settings) error 
 	noiseSuppression := settings.NoiseSuppression()
 	noiseSuppressionDb := settings.NoiseSuppressionDb()
 	micSensitivityDb := settings.MicSensitivityDb()
+	fragmentSilenceMs := settings.FragmentSilenceMs()
+	sendSilenceMs := settings.SendSilenceMs()
 	ttsPhraseLimitRunes := settings.TTSPhraseLimitRunes()
 	preserveThinking := settings.PreserveThinking()
 	microphoneEnabled := settings.MicrophoneEnabled()
@@ -246,6 +262,8 @@ func (s *Store) Save(_ context.Context, settings settingsdomain.Settings) error 
 		NoiseSuppression:    &noiseSuppression,
 		NoiseSuppressionDb:  &noiseSuppressionDb,
 		MicSensitivityDb:    &micSensitivityDb,
+		FragmentSilenceMs:   &fragmentSilenceMs,
+		SendSilenceMs:       &sendSilenceMs,
 		TTSPhraseLimitRunes: &ttsPhraseLimitRunes,
 		PreserveThinking:    &preserveThinking,
 		AudioInputDevice:    settings.AudioInputDevice(),

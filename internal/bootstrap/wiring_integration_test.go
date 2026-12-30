@@ -441,31 +441,28 @@ func newIntegrationSettings(
 		if systemPrompt == "" {
 			systemPrompt = "You are Lily, a concise voice assistant."
 		}
-		restored, restoreErr := settingsdomain.RestoreSettings(
-			convdomain.ModelProfile{
+		restored, restoreErr := settingsdomain.RestoreSettings(settingsdomain.RestoreSettingsParams{
+			DefaultModel: convdomain.ModelProfile{
 				LLMProfile:   selection.LLM,
 				SystemPrompt: systemPrompt,
 				Params:       convdomain.DefaultGenerationParams(),
 			},
-			selection.STT,
-			selection.TTS,
-			selection.Arbiter,
-			"",
-			"",
-			1,
-			"",
-			selection.BargeIn,
-			true,
-			true,
-			true,
-			15,
-			-50,
-			120,
-			true,
-			"",
-			"",
-			now,
-		)
+			STTProfile:          selection.STT,
+			TTSProfile:          selection.TTS,
+			ArbiterProfileID:    selection.Arbiter,
+			PlaybackVolume:      1,
+			BargeIn:             selection.BargeIn,
+			MicrophoneEnabled:   true,
+			LilyVoiceEnabled:    true,
+			NoiseSuppression:    true,
+			NoiseSuppressionDb:  15,
+			MicSensitivityDb:    -50,
+			FragmentSilenceMs:   settingsdomain.DefaultFragmentSilenceMs,
+			SendSilenceMs:       settingsdomain.DefaultSendSilenceMs,
+			TTSPhraseLimitRunes: 120,
+			PreserveThinking:    true,
+			UpdatedAt:           now,
+		})
 		requireIntegrationNoError(t, cfg, restoreErr, "restore integration settings")
 		settings = restored
 	}
