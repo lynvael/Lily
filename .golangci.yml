@@ -31,6 +31,8 @@ linters:
     - exhaustive
     - errorlint
     - testifylint
+    - unparam
+    - modernize
   settings:
     exhaustive:
       default-signifies-exhaustive: true
