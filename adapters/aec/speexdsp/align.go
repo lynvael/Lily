@@ -24,6 +24,16 @@ const (
 	// refActiveRMS is the far-end frame level (-80 dBFS) above which a frame
 	// counts as playback activity for calibration pacing.
 	refActiveRMS = ports.EchoRefActiveRMS
+
+	// Fast recovery validates an earlier-than-shift Sparse hint over three
+	// non-overlapping 40 ms active blocks, then checks both lags on one fresh
+	// 160 ms window without running a full lag search.
+	fastEarlyMarginMs  = 2
+	fastBlockMs        = 40
+	fastRequiredBlocks = 3
+	fastFinalWindowMs  = 160
+	fastLagStabilityMs = 1
+	fastMinNCC         = 0.5
 )
 
 // alignConfig is the sample-domain alignment configuration.
@@ -128,6 +138,26 @@ func (h *sampleHistory) copyLast(dst []float32) {
 	}
 }
 
+// copyAges copies len(dst) samples oldest-first ending at age newestAge
+// (0 is the most recent sample) and reports whether the history holds them.
+func (h *sampleHistory) copyAges(dst []float32, newestAge int) bool {
+	n := len(dst)
+	if n == 0 {
+		return true
+	}
+	if newestAge < 0 || n+newestAge > h.n {
+		return false
+	}
+	capN := len(h.buf)
+	oldestAge := newestAge + n - 1
+	start := ((h.pos-1-oldestAge)%capN + capN) % capN
+	copied := copy(dst, h.buf[start:min(start+n, capN)])
+	if copied < n {
+		copy(dst[copied:], h.buf)
+	}
+	return true
+}
+
 // aligner estimates the reference-to-mic delay and delays the raw reference
 // by shift = lag - guard before it reaches the adaptive filter, so the echo
 // sits guard samples inside the filter span. The first calibration recenters
@@ -156,23 +186,54 @@ type aligner struct {
 	correlation  float64
 	calibrated   bool
 	realignments int
+
+	fastLag                int
+	fastAnchorLag          int
+	fastBlocks             int
+	fastFinal              bool
+	fastPending            int
+	fastMicEnergy          float64
+	fastCandDot            float64
+	fastCandEnergy         float64
+	fastAnchorDot          float64
+	fastAnchorEnergy       float64
+	fastRefCand            []float32
+	fastRefAnchor          []float32
+	fastEarlyMarginSamples int
+	fastBlockSamples       int
+	fastFinalSamples       int
+	fastStabilitySamples   int
+
+	// A fast realign bypasses the full-window calibration, so schedule the
+	// next full check only after the capture history holds fresh samples.
+	awaitingFreshWindow bool
+	freshSamples        int
 }
 
 func newAligner(cfg alignConfig, hintSamples int) *aligner {
 	maxLag := cfg.maxLagSamples
 	hint := min(max(hintSamples, 0), maxLag)
 	shift := min(max(hint-cfg.guardSamples, 0), maxLag)
+	fastRef := make([]float32, 2*cfg.frameSize)
+	samplesMs := func(ms int) int { return int(int64(ms) * int64(cfg.rate) / 1000) }
 	return &aligner{
-		cfg:       cfg,
-		micHist:   newSampleHistory(cfg.windowSamples),
-		refHist:   newSampleHistory(cfg.windowSamples + cfg.maxLagSamples),
-		micWindow: make([]float32, cfg.windowSamples),
-		refWindow: make([]float32, cfg.windowSamples+cfg.maxLagSamples),
-		aligned:   make([]float32, cfg.frameSize),
-		scratch:   newEstimateScratch(cfg.windowSamples, cfg.maxLagSamples),
-		lag:       hint,
-		shift:     shift,
-		refLag:    hint,
+		cfg:                    cfg,
+		micHist:                newSampleHistory(cfg.windowSamples),
+		refHist:                newSampleHistory(cfg.windowSamples + cfg.maxLagSamples),
+		micWindow:              make([]float32, cfg.windowSamples),
+		refWindow:              make([]float32, cfg.windowSamples+cfg.maxLagSamples),
+		aligned:                make([]float32, cfg.frameSize),
+		scratch:                newEstimateScratch(cfg.windowSamples, cfg.maxLagSamples),
+		lag:                    hint,
+		shift:                  shift,
+		refLag:                 hint,
+		fastLag:                -1,
+		fastRefCand:            fastRef[:cfg.frameSize],
+		fastRefAnchor:          fastRef[cfg.frameSize:],
+		fastEarlyMarginSamples: samplesMs(fastEarlyMarginMs),
+		fastBlockSamples:       samplesMs(fastBlockMs),
+		fastFinalSamples:       samplesMs(fastFinalWindowMs),
+		fastStabilitySamples:   samplesMs(fastLagStabilityMs),
 	}
 }
 
@@ -180,22 +241,179 @@ func newAligner(cfg alignConfig, hintSamples int) *aligner {
 // returns the aligned reference frame for the adaptive filter. realigned is
 // true when the reference shift changed, so the filter must be reset.
 func (a *aligner) process(mic, ref []float32) (aligned []float32, realigned bool) {
+	return a.processWithHint(mic, ref, -1)
+}
+
+func (a *aligner) processWithHint(mic, ref []float32, hintLag int) (aligned []float32, realigned bool) {
 	a.micHist.write(mic)
 	a.refHist.write(ref)
 	a.totalSamples += len(mic)
-	if frameRMS(ref) >= a.cfg.refActiveRMS {
+	if a.awaitingFreshWindow {
+		a.freshSamples += len(mic)
+	}
+	active := frameRMS(ref) >= a.cfg.refActiveRMS
+	if active {
 		a.sinceAttempt += len(ref)
 	}
 	threshold := a.cfg.retryInterval
 	if a.calibrated {
 		threshold = a.cfg.minInterval
 	}
-	if a.sinceAttempt >= threshold && a.totalSamples >= a.cfg.windowSamples+a.cfg.maxLagSamples {
+	freshReady := !a.awaitingFreshWindow || a.freshSamples >= a.cfg.windowSamples
+	switch {
+	case freshReady && a.sinceAttempt >= threshold && a.totalSamples >= a.cfg.windowSamples+a.cfg.maxLagSamples:
 		a.sinceAttempt = 0
+		a.awaitingFreshWindow = false
+		a.freshSamples = 0
+		a.clearFastCandidate()
 		realigned = a.calibrate()
+	case a.calibrated:
+		realigned = a.tryFastRecovery(mic, active, hintLag)
+	default:
+		a.clearFastCandidate()
 	}
 	a.fillAligned()
 	return a.aligned, realigned
+}
+
+func (a *aligner) clearFastCandidate() {
+	a.fastLag = -1
+	a.fastAnchorLag = 0
+	a.fastBlocks = 0
+	a.fastFinal = false
+	a.resetFastWindow()
+}
+
+func (a *aligner) resetFastWindow() {
+	a.fastPending = 0
+	a.fastMicEnergy = 0
+	a.fastCandDot = 0
+	a.fastCandEnergy = 0
+	a.fastAnchorDot = 0
+	a.fastAnchorEnergy = 0
+}
+
+func (a *aligner) fastNCC(micEnergy, refEnergy, dot float64) float64 {
+	if micEnergy <= 0 || refEnergy <= 0 {
+		return 0
+	}
+	return math.Abs(dot) / math.Sqrt(micEnergy*refEnergy)
+}
+
+func (a *aligner) fastWindowValid(samples int) bool {
+	if samples <= 0 || a.fastMicEnergy <= 0 {
+		return false
+	}
+	if math.Sqrt(a.fastCandEnergy/float64(samples)) < a.cfg.refActiveRMS {
+		return false
+	}
+	candNCC := a.fastNCC(a.fastMicEnergy, a.fastCandEnergy, a.fastCandDot)
+	anchorNCC := a.fastNCC(a.fastMicEnergy, a.fastAnchorEnergy, a.fastAnchorDot)
+	if candNCC < fastMinNCC {
+		return false
+	}
+	return candNCC >= anchorNCC+a.cfg.corrMargin
+}
+
+func (a *aligner) tryFastRecovery(mic []float32, active bool, hintLag int) bool {
+	if !active || hintLag < 0 || hintLag > a.cfg.maxLagSamples {
+		if a.fastLag >= 0 {
+			a.clearFastCandidate()
+		}
+		return false
+	}
+	if a.shift-hintLag < a.fastEarlyMarginSamples {
+		if a.fastLag >= 0 {
+			a.clearFastCandidate()
+		}
+		return false
+	}
+	if a.fastLag < 0 {
+		candidateShift := min(max(hintLag-a.cfg.guardSamples, 0), a.cfg.maxLagSamples)
+		if absInt(candidateShift-a.shift) < a.cfg.deviationSamples {
+			return false
+		}
+		a.clearFastCandidate()
+		a.fastLag = hintLag
+		a.fastAnchorLag = min(max(a.refLag, 0), a.cfg.maxLagSamples)
+	} else if absInt(hintLag-a.fastLag) > a.fastStabilitySamples {
+		a.clearFastCandidate()
+		return false
+	}
+	return a.accumulateFast(mic)
+}
+
+func (a *aligner) accumulateFast(mic []float32) bool {
+	if !a.refHist.copyAges(a.fastRefCand, a.fastLag) ||
+		!a.refHist.copyAges(a.fastRefAnchor, a.fastAnchorLag) {
+		a.clearFastCandidate()
+		return false
+	}
+	var micEnergy, candDot, candEnergy, anchorDot, anchorEnergy float64
+	for i, m := range mic {
+		fm := float64(m)
+		c := float64(a.fastRefCand[i])
+		anchor := float64(a.fastRefAnchor[i])
+		micEnergy += fm * fm
+		candDot += fm * c
+		candEnergy += c * c
+		anchorDot += fm * anchor
+		anchorEnergy += anchor * anchor
+	}
+	a.fastMicEnergy += micEnergy
+	a.fastCandDot += candDot
+	a.fastCandEnergy += candEnergy
+	a.fastAnchorDot += anchorDot
+	a.fastAnchorEnergy += anchorEnergy
+	a.fastPending += len(mic)
+
+	windowSamples := a.fastBlockSamples
+	if a.fastFinal {
+		windowSamples = a.fastFinalSamples
+	}
+	if a.fastPending < windowSamples {
+		return false
+	}
+	if a.fastFinal {
+		return a.finishFastFinal(windowSamples)
+	}
+	return a.finishFastBlock(windowSamples)
+}
+
+func (a *aligner) finishFastBlock(samples int) bool {
+	if !a.fastWindowValid(samples) {
+		a.clearFastCandidate()
+		return false
+	}
+	a.fastBlocks++
+	a.resetFastWindow()
+	if a.fastBlocks >= fastRequiredBlocks {
+		a.fastFinal = true
+	}
+	return false
+}
+
+func (a *aligner) finishFastFinal(samples int) bool {
+	if !a.fastWindowValid(samples) {
+		a.clearFastCandidate()
+		return false
+	}
+	candidateShift := min(max(a.fastLag-a.cfg.guardSamples, 0), a.cfg.maxLagSamples)
+	if absInt(candidateShift-a.shift) < a.cfg.deviationSamples {
+		a.clearFastCandidate()
+		return false
+	}
+	candNCC := a.fastNCC(a.fastMicEnergy, a.fastCandEnergy, a.fastCandDot)
+	a.lag = a.fastLag
+	a.correlation = candNCC
+	a.shift = candidateShift
+	a.refLag = a.fastLag
+	a.refCorr = candNCC
+	a.realignments++
+	a.awaitingFreshWindow = true
+	a.freshSamples = 0
+	a.clearFastCandidate()
+	return true
 }
 
 // covered reports whether lag lands the echo inside the comfortable offset
@@ -308,6 +526,9 @@ func (a *aligner) reset() {
 	a.refHist.pos, a.refHist.n = 0, 0
 	a.totalSamples = 0
 	a.sinceAttempt = 0
+	a.awaitingFreshWindow = false
+	a.freshSamples = 0
+	a.clearFastCandidate()
 }
 
 func (a *aligner) stats() (lag, shift time.Duration, corr float64, calibrated bool, realignments int) {

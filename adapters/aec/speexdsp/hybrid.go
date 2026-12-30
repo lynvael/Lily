@@ -99,7 +99,19 @@ func (c *hybridCanceller) Process(mic, ref []float32) error {
 	}
 	copy(c.rawMic[:], mic)
 	copy(c.rawRef[:], ref)
-	if err := c.speex.Process(mic, c.rawRef[:]); err != nil {
+	hintLag := -1
+	if c.weight >= 1 && c.hasPrevStats && c.prevStats.Calibrated {
+		if lag, ok := c.sparse.primaryLagHint(); ok {
+			hintLag = lag
+		}
+	}
+	if processor, ok := c.speex.(interface {
+		processWithHint(mic, ref []float32, hintLag int) error
+	}); ok {
+		if err := processor.processWithHint(mic, c.rawRef[:], hintLag); err != nil {
+			return err
+		}
+	} else if err := c.speex.Process(mic, c.rawRef[:]); err != nil {
 		return err
 	}
 	c.sparse.process(c.rawMic[:], c.rawRef[:], c.sparseOut[:])
@@ -155,6 +167,9 @@ func (c *hybridCanceller) OnReferenceDiscontinuity() {
 		return
 	}
 	c.speex.OnReferenceDiscontinuity()
+	if clearer, ok := c.speex.(interface{ clearFastCandidate() }); ok {
+		clearer.clearFastCandidate()
+	}
 	c.sparse.clearHistory()
 }
 
@@ -214,6 +229,9 @@ type sparsePredictor struct {
 	refFrameActive  [sparseHistoryFrames]bool
 	refFramePos     int
 	refActiveFrames int
+
+	primaryLag    int
+	hasPrimaryLag bool
 }
 
 func newSparsePredictor() *sparsePredictor {
@@ -239,6 +257,12 @@ func (s *sparsePredictor) clearHistory() {
 	clear(s.refFrameActive[:])
 	s.refFramePos = 0
 	s.refActiveFrames = 0
+	s.primaryLag = 0
+	s.hasPrimaryLag = false
+}
+
+func (s *sparsePredictor) primaryLagHint() (int, bool) {
+	return s.primaryLag, s.hasPrimaryLag
 }
 
 func appendBoundedHistory(history, frame []float32, capacity int) []float32 {
@@ -541,8 +565,11 @@ func residualEnergy(micWin, refWin []float32, maxLag int, lags *[sparseMaxTaps]i
 func (s *sparsePredictor) process(rawFrame, refFrame, out []float32) {
 	lags, gains, n := s.selectTaps()
 	if n == 0 {
+		s.hasPrimaryLag = false
 		copy(out, rawFrame)
 	} else {
+		s.primaryLag = lags[0]
+		s.hasPrimaryLag = true
 		histLen := len(s.refHist)
 		for i := 0; i < frameSize; i++ {
 			var y float64

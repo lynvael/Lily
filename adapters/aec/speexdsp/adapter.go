@@ -56,6 +56,10 @@ func (f *Factory) New(ctx context.Context, opts ports.EchoOptions) (ports.EchoCa
 // Both slices must be frameSize samples; a mismatch panics. It always returns
 // nil: the vendored engine has no runtime error surface.
 func (c *Canceller) Process(mic, ref []float32) error {
+	return c.processWithHint(mic, ref, -1)
+}
+
+func (c *Canceller) processWithHint(mic, ref []float32, hintLag int) error {
 	if c.closed {
 		panic("speexdsp: Process after Close")
 	}
@@ -63,12 +67,19 @@ func (c *Canceller) Process(mic, ref []float32) error {
 		panic(fmt.Sprintf("speexdsp: Process frame length mismatch: mic %d, ref %d, want %d",
 			len(mic), len(ref), frameSize))
 	}
-	aligned, realigned := c.align.process(mic, ref)
+	aligned, realigned := c.align.processWithHint(mic, ref, hintLag)
 	if realigned {
 		c.engine.Reset()
 	}
 	c.engine.Process(mic, aligned)
 	return nil
+}
+
+func (c *Canceller) clearFastCandidate() {
+	if c.closed {
+		return
+	}
+	c.align.clearFastCandidate()
 }
 
 // OnReferenceDiscontinuity is a no-op: the adaptive filter reconverges from
