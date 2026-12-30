@@ -280,6 +280,59 @@ func (s *Service) SendUserMessages(ctx context.Context, cmd SendUserMessagesComm
 	return s.sendUserTexts(ctx, cmd.Texts, cmd.ComposeSystemPrompt)
 }
 
+// AppendUserMessages appends every text as a completed user message in order
+// without starting a reply or resolving profile and model.
+func (s *Service) AppendUserMessages(ctx context.Context, texts []string) ([]domain.MessageID, error) {
+	if !s.begin() {
+		return nil, fmt.Errorf("conversation: append user messages: %w", ErrStopped)
+	}
+	defer s.end()
+
+	if len(texts) == 0 {
+		return nil, fmt.Errorf("conversation: append user messages: %w: no user messages", domain.ErrEmptyMessage)
+	}
+	for _, text := range texts {
+		if strings.TrimSpace(text) == "" {
+			return nil, fmt.Errorf("conversation: append user messages: %w: user message text is empty", domain.ErrEmptyMessage)
+		}
+	}
+	s.admitMu.Lock()
+	defer s.admitMu.Unlock()
+	s.mu.Lock()
+	active := s.gen != nil
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return nil, fmt.Errorf("conversation: append user messages: %w", ErrStopped)
+	}
+	if active {
+		return nil, fmt.Errorf("conversation: append user messages: %w", domain.ErrGenerationInProgress)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("conversation: append user messages: %w", err)
+	}
+
+	ids := make([]domain.MessageID, 0, len(texts))
+	for range texts {
+		id, err := domain.NewMessageID()
+		if err != nil {
+			return nil, fmt.Errorf("conversation: append user messages: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	messages, err := domain.NewUserMessages(ids, texts, s.clock())
+	if err != nil {
+		return nil, fmt.Errorf("conversation: append user messages: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("conversation: append user messages: %w", err)
+	}
+	if err := s.store.AppendUserMessages(ctx, messages); err != nil {
+		return nil, fmt.Errorf("conversation: append user messages: %w", err)
+	}
+	return ids, nil
+}
+
 func (s *Service) sendUserTexts(
 	ctx context.Context,
 	texts []string,

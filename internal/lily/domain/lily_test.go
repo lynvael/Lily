@@ -164,6 +164,11 @@ func TestResolveInterruption(t *testing.T) {
 			wantDirective: domain.DefaultRetortPrompt,
 		},
 		{
+			name:         "silence applied",
+			input:        domain.InterruptionInput{Choice: "silence"},
+			wantDecision: domain.InterruptionSilence,
+		},
+		{
 			name:         "invalid choice falls back to yield",
 			input:        domain.InterruptionInput{Choice: "dance"},
 			wantDecision: domain.InterruptionYield,
@@ -194,6 +199,15 @@ func TestResolveInterruption(t *testing.T) {
 			wantDecision: domain.InterruptionYield,
 			wantFallback: "timeout",
 		},
+		{
+			name: "fallback wins over silence",
+			input: domain.InterruptionInput{
+				Choice:   "silence",
+				Fallback: "low_confidence",
+			},
+			wantDecision: domain.InterruptionYield,
+			wantFallback: "low_confidence",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -210,6 +224,18 @@ func TestDefaultRetortPrompt(t *testing.T) {
 	require.NotEmpty(t, domain.DefaultRetortPrompt)
 	require.Contains(t, domain.DefaultRetortPrompt, "interrupted")
 	require.Contains(t, domain.DefaultRetortPrompt, "context")
+}
+
+func TestDefaultDecisionSystemPromptCoversOutcomes(t *testing.T) {
+	prompt := domain.DefaultDecisionSystemPrompt
+	require.Contains(t, prompt, "Choose one of: yield, continue, retort, or silence.")
+	require.Contains(t, prompt, "when in doubt, choose yield")
+	require.Contains(
+		t,
+		prompt,
+		"- silence: stop Lily's current reply and keep the user's phrase without a new reply.",
+	)
+	require.Contains(t, prompt, "explicit request to stop talking or not to answer")
 }
 
 func TestLilyIdentityIsStableAndNotASingleton(t *testing.T) {

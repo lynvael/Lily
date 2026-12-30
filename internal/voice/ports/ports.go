@@ -165,6 +165,7 @@ const (
 	ArbiterYield    ArbiterDecision = "yield"
 	ArbiterContinue ArbiterDecision = "continue"
 	ArbiterRetort   ArbiterDecision = "retort"
+	ArbiterSilence  ArbiterDecision = "silence"
 )
 
 // InterruptionPreparation is one settings snapshot taken at speech onset.
@@ -251,7 +252,7 @@ type DecisionDetail struct {
 	ResponseID    string
 	Model         string
 	Provider      string
-	Effective     string // applied decision: yield|continue|retort
+	Effective     string // applied decision: yield|continue|retort|silence
 	Fallback      string
 	Response      json.RawMessage
 }

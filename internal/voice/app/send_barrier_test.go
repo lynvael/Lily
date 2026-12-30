@@ -16,11 +16,19 @@ import (
 
 type funcDialogue struct {
 	send   func(ctx context.Context, texts []string, directive string) (string, error)
+	append func(ctx context.Context, texts []string) ([]string, error)
 	cancel func(ctx context.Context, replyID string) error
 }
 
 func (d *funcDialogue) SendMessages(ctx context.Context, texts []string, directive string) (string, error) {
 	return d.send(ctx, texts, directive)
+}
+
+func (d *funcDialogue) AppendUserMessages(ctx context.Context, texts []string) ([]string, error) {
+	if d.append == nil {
+		return nil, errors.New("test: no append script")
+	}
+	return d.append(ctx, texts)
 }
 
 func (d *funcDialogue) CancelReply(ctx context.Context, replyID string) error {

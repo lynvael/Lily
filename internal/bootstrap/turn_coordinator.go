@@ -35,8 +35,9 @@ func newTurnCoordinator(
 ) *turnCoordinator {
 	uiSubscriber := chatui.NewSubscriber(uiSink)
 	voice := dialogueadapter.NewSubscriber()
-	coordinator := turns.New(
+	coordinator := turns.NewWithAppender(
 		lilyadapter.NewTurnStarter(lily),
+		conversations,
 		conversations,
 		logger,
 		uiSubscriber,

@@ -17,7 +17,10 @@ type contextRepo struct {
 	queries []ports.ContextQuery
 }
 
-func (r *contextRepo) BeginTurn(context.Context, domain.Turn) error        { return nil }
+func (r *contextRepo) BeginTurn(context.Context, domain.Turn) error { return nil }
+func (r *contextRepo) AppendUserMessages(context.Context, []domain.Message) error {
+	return nil
+}
 func (r *contextRepo) CheckpointReply(context.Context, domain.Reply) error { return nil }
 func (r *contextRepo) FinalizeReply(context.Context, domain.Reply) error   { return nil }
 func (r *contextRepo) RecoverInterrupted(context.Context, time.Time) error { return nil }

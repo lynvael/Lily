@@ -14,12 +14,15 @@ import (
 )
 
 type fakeCoordinator struct {
-	texts     []string
-	directive string
-	replyID   string
-	sendErr   error
-	cancelID  convdomain.MessageID
-	cancelErr error
+	texts       []string
+	directive   string
+	replyID     string
+	sendErr     error
+	appendTexts []string
+	appendIDs   []convdomain.MessageID
+	appendErr   error
+	cancelID    convdomain.MessageID
+	cancelErr   error
 }
 
 func (f *fakeCoordinator) SendVoice(
@@ -30,6 +33,14 @@ func (f *fakeCoordinator) SendVoice(
 	f.texts = append([]string(nil), texts...)
 	f.directive = directive
 	return f.replyID, f.sendErr
+}
+
+func (f *fakeCoordinator) AppendUserMessages(
+	_ context.Context,
+	texts []string,
+) ([]convdomain.MessageID, error) {
+	f.appendTexts = append([]string(nil), texts...)
+	return append([]convdomain.MessageID(nil), f.appendIDs...), f.appendErr
 }
 
 func (f *fakeCoordinator) CancelReply(_ context.Context, id convdomain.MessageID) error {
@@ -119,6 +130,19 @@ func TestAdapterDelegatesSendAndCancel(t *testing.T) {
 
 	require.ErrorIs(t, adapter.CancelReply(context.Background(), string(replyID)), boom)
 	require.Equal(t, replyID, coord.cancelID)
+
+	appendedID, err := convdomain.NewMessageID()
+	require.NoError(t, err)
+	coord.appendIDs = []convdomain.MessageID{appendedID}
+	ids, err := adapter.AppendUserMessages(context.Background(), []string{"kept", "silence"})
+	require.NoError(t, err)
+	require.Equal(t, []string{string(appendedID)}, ids)
+	require.Equal(t, []string{"kept", "silence"}, coord.appendTexts)
+
+	appendErr := errors.New("append failed")
+	coord.appendErr = appendErr
+	_, err = adapter.AppendUserMessages(context.Background(), []string{"x"})
+	require.ErrorIs(t, err, appendErr)
 
 	coord.cancelErr = nil
 	require.Error(t, adapter.CancelReply(context.Background(), "bogus"))

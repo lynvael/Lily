@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"testing"
@@ -70,6 +71,14 @@ func (f *fakeConversations) SendMessages(_ context.Context, texts []string, _ st
 	}
 	return f.replyID, nil
 }
+func (f *fakeConversations) AppendUserMessages(_ context.Context, texts []string) ([]string, error) {
+	ids := make([]string, len(texts))
+	for i := range ids {
+		ids[i] = fmt.Sprintf("msg_append_%d", i+1)
+	}
+	return ids, nil
+}
+
 func (f *fakeConversations) CancelReply(_ context.Context, replyID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

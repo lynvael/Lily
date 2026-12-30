@@ -108,7 +108,10 @@ func (a *Arbiter) ResolveInterruption(
 	if err == nil {
 		choice := strings.TrimSpace(decisionResult.Choice)
 		switch choice {
-		case ports.DecisionKeyYield, ports.DecisionKeyContinue, ports.DecisionKeyRetort:
+		case ports.DecisionKeyYield,
+			ports.DecisionKeyContinue,
+			ports.DecisionKeyRetort,
+			ports.DecisionKeySilence:
 		default:
 			err = fmt.Errorf(
 				"%w: %w: unknown decision %q",

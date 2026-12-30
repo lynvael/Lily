@@ -347,6 +347,7 @@ export function createChatStore(backend: () => ChatBackend) {
             current.streamingMessageId ?? streamingAssistantId(nextWindow.items),
           ...clear,
         });
+        void pumpPending();
       } catch (error) {
         if (seq !== historySeq) {
           return;

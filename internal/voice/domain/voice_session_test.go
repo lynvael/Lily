@@ -183,6 +183,7 @@ func TestInterruptionDecisionValidate(t *testing.T) {
 		{name: "yield", decision: domain.InterruptionYield},
 		{name: "continue", decision: domain.InterruptionContinue},
 		{name: "retort", decision: domain.InterruptionRetort},
+		{name: "silence", decision: domain.InterruptionSilence},
 		{name: "empty", decision: "", wantErr: domain.ErrInvalidDecision},
 		{name: "unknown", decision: "stop", wantErr: domain.ErrInvalidDecision},
 	}
@@ -488,6 +489,15 @@ func TestVoiceSessionTransitionMatrix(t *testing.T) {
 			},
 		},
 		{
+			name: "InterruptionDecided silence",
+			run: func(v *domain.VoiceSession) error {
+				return v.InterruptionDecided(domain.InterruptionSilence, testNow)
+			},
+			allowed: map[string]outcome{
+				fxArbitrating: {state: domain.VoiceThinking, mic: true, events: []string{"InterruptionDecided"}},
+			},
+		},
+		{
 			name: "SpeakingStarted",
 			run:  func(v *domain.VoiceSession) error { return v.SpeakingStarted(testNow) },
 			allowed: map[string]outcome{
@@ -718,6 +728,7 @@ func TestVoiceSessionBargeInWithArbiter(t *testing.T) {
 		{name: "yield", decision: domain.InterruptionYield, wantState: domain.VoiceThinking},
 		{name: "continue", decision: domain.InterruptionContinue, wantState: domain.VoiceSpeaking},
 		{name: "retort", decision: domain.InterruptionRetort, wantState: domain.VoiceThinking},
+		{name: "silence", decision: domain.InterruptionSilence, wantState: domain.VoiceThinking},
 	}
 	for _, tc := range decisions {
 		t.Run(tc.name, func(t *testing.T) {
@@ -747,6 +758,7 @@ func TestVoiceSessionInterruptingClearedAfterDecision(t *testing.T) {
 		{name: "yield", decision: domain.InterruptionYield},
 		{name: "continue", decision: domain.InterruptionContinue},
 		{name: "retort", decision: domain.InterruptionRetort},
+		{name: "silence", decision: domain.InterruptionSilence},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

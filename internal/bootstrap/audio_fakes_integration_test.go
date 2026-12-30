@@ -446,6 +446,16 @@ func (d *intgDialogue) SendMessages(
 	return messageID, nil
 }
 
+func (d *intgDialogue) AppendUserMessages(_ context.Context, texts []string) ([]string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	ids := make([]string, len(texts))
+	for i := range ids {
+		ids[i] = fmt.Sprintf("msg_appended_%d_%d", len(d.requests), i+1)
+	}
+	return ids, nil
+}
+
 func (d *intgDialogue) CancelReply(_ context.Context, replyID string) error {
 	d.mu.Lock()
 	d.cancelled = append(d.cancelled, replyID)

@@ -232,10 +232,11 @@ type Service struct {
 	voiceSends []*voiceSendAttempt
 	// capture is the active mic pipeline; captureBargeIn marks that it opened
 	// during playback and interruptionPreparation holds the speech-onset snapshot.
-	capture      *capturePipeline
-	pending      []pendingUtterance
-	pendingSends []*deferredSend
-	enable       enableState
+	capture        *capturePipeline
+	pending        []pendingUtterance
+	pendingSends   []*deferredSend
+	silenceAppends []*silenceAppendAttempt
+	enable         enableState
 	// intentSeq is the highest microphone intent sequence accepted on the loop.
 	intentSeq               int64
 	captureBargeIn          bool
@@ -684,6 +685,7 @@ func (s *Service) stopLoop() {
 	}
 	s.cancelTurn()
 	s.abortPendingSends()
+	s.cancelPendingSilenceAppends()
 	for _, attempt := range s.voiceSends {
 		attempt.stale = true
 		attempt.cancel()

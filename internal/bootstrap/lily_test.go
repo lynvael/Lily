@@ -306,6 +306,59 @@ func TestLilyInterruptionBridgePrepareResolve(t *testing.T) {
 	require.Equal(t, "New instructions.", reqs[1].Question.Prompt)
 }
 
+func TestLilyInterruptionBridgeSilence(t *testing.T) {
+	ctx := context.Background()
+	settingsSvc := newLilySettings(t, "You are Lily.")
+	require.NoError(t, settingsSvc.SelectArbiterProfile(ctx, "decision-1"))
+	confidence := 0.9
+	threshold := 0.5
+	answer := &lilyports.DecisionAnswerSnapshot{
+		QuestionKey: lilyports.DecisionKey,
+		Choice:      lilyports.DecisionKeySilence,
+		Confidence:  &confidence,
+		Threshold:   &threshold,
+	}
+	model := &testDecisionModel{}
+	model.decideFn = func(_ context.Context, req lilyports.DecisionRequest) (lilyports.DecisionResult, error) {
+		return lilyports.DecisionResult{
+			Key:        req.Question.Key,
+			Choice:     lilyports.DecisionKeySilence,
+			Confidence: confidence,
+			Threshold:  threshold,
+			Answer:     answer,
+		}, nil
+	}
+	svc := newLilyTestService(t, nil, settingsSvc, &testDecisionFactory{model: model})
+	adapter := lilyadapter.NewInterruption(svc)
+	prep, err := adapter.Prepare(ctx)
+	require.NoError(t, err)
+	got := adapter.Resolve(ctx, prep, voiceports.InterruptionInput{
+		UserPhrase: "be quiet",
+	})
+	require.NoError(t, got.Err)
+	require.True(t, got.Attempted)
+	require.False(t, got.Failed)
+	require.Equal(t, voiceports.ArbiterDecision(lilydomain.InterruptionSilence), got.Decision)
+	require.Empty(t, got.Directive)
+	require.Empty(t, got.Fallback)
+	require.NotNil(t, got.Detail)
+	require.Equal(t, string(lilydomain.InterruptionSilence), got.Detail.Effective)
+	require.Equal(t, lilyports.DecisionKeySilence, got.Detail.ModelChoice)
+
+	reqs, _ := model.snapshot()
+	require.Len(t, reqs, 1)
+	require.Equal(
+		t,
+		[]string{
+			lilyports.DecisionKeyYield,
+			lilyports.DecisionKeyContinue,
+			lilyports.DecisionKeyRetort,
+			lilyports.DecisionKeySilence,
+		},
+		reqs[0].Question.Options,
+	)
+}
+
 func TestLilyInterruptionBridgeFallbackDetail(t *testing.T) {
 	ctx := context.Background()
 	settingsSvc := newLilySettings(t, "You are Lily.")

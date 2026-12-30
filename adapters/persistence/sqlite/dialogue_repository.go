@@ -78,14 +78,7 @@ func (r *DialogueRepository) BeginTurn(ctx context.Context, turn convdomain.Turn
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var activeID string
-	err = tx.GetContext(ctx, &activeID,
-		`SELECT id FROM messages WHERE role = 'assistant' AND status IN ('pending', 'streaming') LIMIT 1`,
-	)
-	if err == nil {
-		return fmt.Errorf("sqlite: begin turn: %w", convdomain.ErrGenerationInProgress)
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
+	if err := requireNoActiveReply(ctx, tx); err != nil {
 		return fmt.Errorf("sqlite: begin turn: %w", err)
 	}
 
@@ -102,6 +95,48 @@ func (r *DialogueRepository) BeginTurn(ctx context.Context, turn convdomain.Turn
 		return fmt.Errorf("sqlite: begin turn: commit: %w", err)
 	}
 	return nil
+}
+
+// AppendUserMessages atomically inserts completed user messages in input order.
+// Nothing is written when validation fails, a write fails, or an assistant
+// reply is active.
+func (r *DialogueRepository) AppendUserMessages(ctx context.Context, messages []convdomain.Message) error {
+	prepared, err := prepareUserMessages(messages)
+	if err != nil {
+		return fmt.Errorf("sqlite: append user messages: %w", err)
+	}
+	tx, err := r.db.sql.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("sqlite: append user messages: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := requireNoActiveReply(ctx, tx); err != nil {
+		return fmt.Errorf("sqlite: append user messages: %w", err)
+	}
+	for _, msg := range prepared {
+		if err := insertMessage(ctx, tx, msg); err != nil {
+			return fmt.Errorf("sqlite: append user messages: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("sqlite: append user messages: commit: %w", err)
+	}
+	return nil
+}
+
+func requireNoActiveReply(ctx context.Context, tx *sqlx.Tx) error {
+	var activeID string
+	err := tx.GetContext(ctx, &activeID,
+		`SELECT id FROM messages WHERE role = 'assistant' AND status IN ('pending', 'streaming') LIMIT 1`,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return convdomain.ErrGenerationInProgress
 }
 
 func prepareTurn(turn convdomain.Turn) ([]preparedMessage, error) {
@@ -152,9 +187,23 @@ func prepareTurn(turn convdomain.Turn) ([]preparedMessage, error) {
 		activity:        replyActivity,
 	}
 
-	seen := map[string]struct{}{string(replyID): {}}
-	out := make([]preparedMessage, 0, len(turn.UserMessages)+1)
-	for _, msg := range turn.UserMessages {
+	users, err := prepareUserMessages(turn.UserMessages, reply.id)
+	if err != nil {
+		return nil, err
+	}
+	return append(users, reply), nil
+}
+
+func prepareUserMessages(messages []convdomain.Message, reserved ...string) ([]preparedMessage, error) {
+	if len(messages) == 0 {
+		return nil, fmt.Errorf("%w: no user messages", convdomain.ErrEmptyMessage)
+	}
+	seen := make(map[string]struct{}, len(messages)+len(reserved))
+	for _, id := range reserved {
+		seen[id] = struct{}{}
+	}
+	out := make([]preparedMessage, 0, len(messages))
+	for _, msg := range messages {
 		id := msg.ID()
 		if err := id.Validate(); err != nil {
 			return nil, err
@@ -165,10 +214,10 @@ func prepareTurn(turn convdomain.Turn) ([]preparedMessage, error) {
 		}
 		seen[key] = struct{}{}
 		if msg.Role() != convdomain.RoleUser {
-			return nil, fmt.Errorf("%w: turn message %s role %q, expected user", convdomain.ErrInvalidMessageState, id, msg.Role())
+			return nil, fmt.Errorf("%w: user message %s role %q, expected user", convdomain.ErrInvalidMessageState, id, msg.Role())
 		}
 		if msg.Status() != convdomain.MessageCompleted {
-			return nil, fmt.Errorf("%w: turn message %s status %q, expected completed", convdomain.ErrInvalidMessageState, id, msg.Status())
+			return nil, fmt.Errorf("%w: user message %s status %q, expected completed", convdomain.ErrInvalidMessageState, id, msg.Status())
 		}
 		if strings.TrimSpace(msg.Text()) == "" {
 			return nil, fmt.Errorf("%w: user message %s text is empty", convdomain.ErrEmptyMessage, id)
@@ -192,7 +241,7 @@ func prepareTurn(turn convdomain.Turn) ([]preparedMessage, error) {
 			updatedAt: msg.UpdatedAt().UnixMilli(),
 		})
 	}
-	return append(out, reply), nil
+	return out, nil
 }
 
 func validateMessageTimes(createdAt, updatedAt time.Time) error {

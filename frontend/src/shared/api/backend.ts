@@ -430,7 +430,7 @@ export type VoiceState =
   | "thinking"
   | "speaking";
 
-export type InterruptionDecision = "yield" | "continue" | "retort";
+export type InterruptionDecision = "yield" | "continue" | "retort" | "silence";
 
 export interface VoiceStatus {
   state: VoiceState;

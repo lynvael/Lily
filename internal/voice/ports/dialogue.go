@@ -113,10 +113,12 @@ type DialogueEvent struct {
 }
 
 // Dialogue is the consumer-owned port to the single dialogue: sending one
-// batch of user messages through Lily and cancelling an active reply by its
-// stable reply ID. Reply events arrive through the shared reader.
+// batch of user messages through Lily, appending user messages without a
+// reply and cancelling an active reply by its stable reply ID. Reply events
+// arrive through the shared reader.
 type Dialogue interface {
 	SendMessages(ctx context.Context, texts []string, directive string) (replyID string, err error)
+	AppendUserMessages(ctx context.Context, texts []string) (messageIDs []string, err error)
 	CancelReply(ctx context.Context, replyID string) error
 }
 

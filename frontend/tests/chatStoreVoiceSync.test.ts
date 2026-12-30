@@ -220,6 +220,176 @@ test("started -> failed -> transcript with delayed snapshots keeps one terminal 
   assert.equal(state.streamingMessageId, "a2");
 });
 
+test("silence reconcile shows committed phrases without a reply or duplicates", async () => {
+  const { store, backend } = await makeLoadedStore([
+    message("u0", "user", "earlier"),
+    message("a0", "assistant", "earlier answer"),
+  ]);
+  const snapshot = page([
+    message("u0", "user", "earlier"),
+    message("a0", "assistant", "earlier answer"),
+    message("u1", "user", "pending phrase"),
+    message("u2", "user", "current phrase"),
+  ]);
+
+  store.getState().applyVoiceTranscript({ text: "pending phrase" });
+  store.getState().applyVoiceTranscript({ text: "current phrase" });
+  backend.history.push(snapshot);
+  await store.getState().reconcileHistory();
+  let state = store.getState();
+  assert.deepEqual(
+    state.messages.map((item) => item.id),
+    ["u0", "a0", "u1", "u2"],
+  );
+  assert.equal(
+    state.messages.some((item) => item.role === "assistant" && item.id !== "a0"),
+    false,
+  );
+  assert.equal(state.messages.some((item) => item.id.startsWith("temp_voice")), false);
+  assert.equal(state.streamingMessageId, null);
+
+  backend.history.push(snapshot);
+  await store.getState().reconcileHistory();
+  state = store.getState();
+  assert.deepEqual(
+    state.messages.map((item) => item.id),
+    ["u0", "a0", "u1", "u2"],
+  );
+});
+
+test("silence reconcile waits for a streaming reply terminal event without phantoms", async () => {
+  const base = [
+    message("u0", "user", "earlier"),
+    message("a0", "assistant", "earlier answer"),
+  ];
+  const { store, backend } = await makeLoadedStore(base);
+  const startedSnapshot = deferred<HistoryPage>();
+  backend.history.push(startedSnapshot.promise);
+  store.getState().applyReplyEvent({ kind: "started", messageId: "a1" });
+  startedSnapshot.resolve(
+    page([
+      ...base,
+      message("u1", "user", "voice ask"),
+      message("a1", "assistant", "", "pending"),
+    ]),
+  );
+  await flush();
+  assert.equal(store.getState().streamingMessageId, "a1");
+
+  const callsBeforeSilence = backend.historyCalls.length;
+  await store.getState().reconcileHistory();
+  assert.equal(backend.historyCalls.length, callsBeforeSilence);
+
+  const cancelledSnapshot = deferred<HistoryPage>();
+  backend.history.push(cancelledSnapshot.promise);
+  store.getState().applyReplyEvent({ kind: "cancelled", messageId: "a1" });
+  assert.equal(store.getState().streamingMessageId, null);
+  assert.equal(backend.historyCalls.length, callsBeforeSilence + 1);
+
+  cancelledSnapshot.resolve(
+    page([
+      ...base,
+      message("u1", "user", "voice ask"),
+      message("a1", "assistant", "", "cancelled"),
+      message("u2", "user", "pending phrase"),
+      message("u3", "user", "current phrase"),
+    ]),
+  );
+  await flush();
+  const state = store.getState();
+  assert.deepEqual(
+    state.messages.map((item) => item.id),
+    ["u0", "a0", "u1", "a1", "u2", "u3"],
+  );
+  assert.equal(new Set(state.messages.map((item) => item.id)).size, state.messages.length);
+  assert.equal(state.streamingMessageId, null);
+});
+
+test("silence reconcile coalesces behind an in-flight fetch and refetches after commit", async () => {
+  const { store, backend } = await makeLoadedStore([
+    message("u0", "user", "earlier"),
+    message("a0", "assistant", "earlier answer"),
+  ]);
+  const staleSnapshot = deferred<HistoryPage>();
+  const committedSnapshot = deferred<HistoryPage>();
+  backend.history.push(staleSnapshot.promise);
+  backend.history.push(committedSnapshot.promise);
+
+  store.getState().applyReplyEvent({
+    kind: "done",
+    messageId: "a0",
+    text: "earlier answer",
+  });
+  assert.equal(backend.historyCalls.length, 2);
+  await store.getState().reconcileHistory();
+  assert.equal(backend.historyCalls.length, 2);
+
+  staleSnapshot.resolve(
+    page([
+      message("u0", "user", "earlier"),
+      message("a0", "assistant", "earlier answer"),
+    ]),
+  );
+  await flush();
+  assert.equal(backend.historyCalls.length, 3);
+
+  committedSnapshot.resolve(
+    page([
+      message("u0", "user", "earlier"),
+      message("a0", "assistant", "earlier answer"),
+      message("u1", "user", "pending phrase"),
+      message("u2", "user", "current phrase"),
+    ]),
+  );
+  await flush();
+  const state = store.getState();
+  assert.deepEqual(
+    state.messages.map((item) => item.id),
+    ["u0", "a0", "u1", "u2"],
+  );
+  assert.equal(new Set(state.messages.map((item) => item.id)).size, state.messages.length);
+});
+
+test("silence reconcile requested during the initial load runs after it settles", async () => {
+  const backend = new FakeChatBackend();
+  const initialSnapshot = deferred<HistoryPage>();
+  const committedSnapshot = deferred<HistoryPage>();
+  backend.history.push(initialSnapshot.promise);
+  backend.history.push(committedSnapshot.promise);
+  const store = createChatStore(() => backend);
+
+  const load = store.getState().loadHistory();
+  assert.equal(store.getState().loadingMessages, true);
+  await store.getState().reconcileHistory();
+  assert.equal(backend.historyCalls.length, 1);
+
+  initialSnapshot.resolve(
+    page([
+      message("u0", "user", "earlier"),
+      message("a0", "assistant", "earlier answer"),
+    ]),
+  );
+  await load;
+  await flush();
+  assert.equal(backend.historyCalls.length, 2);
+
+  committedSnapshot.resolve(
+    page([
+      message("u0", "user", "earlier"),
+      message("a0", "assistant", "earlier answer"),
+      message("u1", "user", "pending phrase"),
+      message("u2", "user", "current phrase"),
+    ]),
+  );
+  await flush();
+  const state = store.getState();
+  assert.equal(state.messagesLoaded, true);
+  assert.deepEqual(
+    state.messages.map((item) => item.id),
+    ["u0", "a0", "u1", "u2"],
+  );
+});
+
 test("delayed started snapshot does not clobber a newer send after terminal", async () => {
   const { store, backend } = await makeLoadedStore();
 

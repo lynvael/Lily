@@ -28,15 +28,17 @@ type memMessage struct {
 type memRepo struct {
 	mu sync.Mutex
 
-	messages   []memMessage
-	nextSeq    int64
-	activeID   domain.MessageID
-	beginCalls int
-	cpCalls    int
-	finCalls   int
-	recCalls   int
+	messages    []memMessage
+	nextSeq     int64
+	activeID    domain.MessageID
+	beginCalls  int
+	appendCalls int
+	cpCalls     int
+	finCalls    int
+	recCalls    int
 
 	beginErr          error
+	appendErr         error
 	checkpointHook    func(domain.Reply) error
 	finalizeHook      func(domain.Reply) error
 	failFinalizeTimes int
@@ -110,6 +112,23 @@ func (r *memRepo) BeginTurn(_ context.Context, turn domain.Turn) error {
 	r.nextSeq++
 	r.messages = append(r.messages, memMessage{seq: r.nextSeq, message: turn.Reply.Message()})
 	r.activeID = turn.Reply.ID()
+	return nil
+}
+
+func (r *memRepo) AppendUserMessages(_ context.Context, messages []domain.Message) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.appendCalls++
+	if r.appendErr != nil {
+		return r.appendErr
+	}
+	if r.activeID != "" {
+		return domain.ErrGenerationInProgress
+	}
+	for _, m := range messages {
+		r.nextSeq++
+		r.messages = append(r.messages, memMessage{seq: r.nextSeq, message: m})
+	}
 	return nil
 }
 

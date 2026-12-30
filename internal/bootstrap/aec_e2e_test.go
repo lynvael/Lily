@@ -101,6 +101,17 @@ func (d *e2eDialogue) SendMessages(_ context.Context, texts []string, _ string) 
 	return msgID, nil
 }
 
+func (d *e2eDialogue) AppendUserMessages(_ context.Context, texts []string) ([]string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	ids := make([]string, len(texts))
+	for i := range ids {
+		d.nextMsg++
+		ids[i] = fmt.Sprintf("msg_%d", d.nextMsg)
+	}
+	return ids, nil
+}
+
 func (d *e2eDialogue) CancelReply(_ context.Context, replyID string) error {
 	d.mu.Lock()
 	d.cancelled = append(d.cancelled, replyID)

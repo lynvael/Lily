@@ -27,6 +27,39 @@ func TestMessageIDRoundTrip(t *testing.T) {
 	require.Error(t, domain.MessageID("bad").Validate())
 }
 
+func TestNewUserMessagesBuildsOrderedCompletedMessages(t *testing.T) {
+	u1, u2 := mustMessageID(t), mustMessageID(t)
+	messages, err := domain.NewUserMessages([]domain.MessageID{u1, u2}, []string{" one ", "two"}, testNow)
+	require.NoError(t, err)
+	require.Len(t, messages, 2)
+	for i, want := range []struct {
+		id   domain.MessageID
+		text string
+	}{{u1, "one"}, {u2, "two"}} {
+		msg := messages[i]
+		require.Equal(t, want.id, msg.ID())
+		require.Equal(t, domain.RoleUser, msg.Role())
+		require.Equal(t, domain.MessageCompleted, msg.Status())
+		require.Equal(t, want.text, msg.Text())
+		require.Equal(t, testNow, msg.CreatedAt())
+		require.Equal(t, testNow, msg.UpdatedAt())
+		require.Nil(t, msg.Stats())
+		require.Nil(t, msg.ToolCalls())
+		require.Nil(t, msg.Activity())
+	}
+
+	_, err = domain.NewUserMessages(nil, nil, testNow)
+	require.ErrorIs(t, err, domain.ErrEmptyMessage)
+	_, err = domain.NewUserMessages([]domain.MessageID{u1}, []string{"   "}, testNow)
+	require.ErrorIs(t, err, domain.ErrEmptyMessage)
+	_, err = domain.NewUserMessages([]domain.MessageID{u1}, []string{"x", "y"}, testNow)
+	require.Error(t, err)
+	_, err = domain.NewUserMessages([]domain.MessageID{u1, u1}, []string{"x", "y"}, testNow)
+	require.Error(t, err)
+	_, err = domain.NewUserMessages([]domain.MessageID{domain.MessageID("bad")}, []string{"x"}, testNow)
+	require.Error(t, err)
+}
+
 func TestNewTurnValidatesBatchAndBuildsOrderedMessages(t *testing.T) {
 	replyID := mustMessageID(t)
 	u1, u2 := mustMessageID(t), mustMessageID(t)

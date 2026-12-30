@@ -12,6 +12,7 @@ const (
 	DecisionKeyYield    = "yield"
 	DecisionKeyContinue = "continue"
 	DecisionKeyRetort   = "retort"
+	DecisionKeySilence  = "silence"
 )
 
 // InterruptionSettings is the settings snapshot for one barge-in attempt.

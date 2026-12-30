@@ -57,7 +57,7 @@ func validRequest() lilyports.DecisionRequest {
 		Question: lilyports.DecisionQuestion{
 			Key:     "interruption_decision",
 			Prompt:  "Pick one.",
-			Options: []string{"yield", "continue", "retort"},
+			Options: []string{"yield", "continue", "retort", "silence"},
 		},
 	}
 }
@@ -356,7 +356,7 @@ func TestDecisionModelSuccess(t *testing.T) {
 				"interruption_decision": {
 					"type": "choice",
 					"instructions": "Pick one.",
-					"criteria": {"yield": null, "continue": null, "retort": null}
+					"criteria": {"yield": null, "continue": null, "retort": null, "silence": null}
 				}
 			}
 		}`,
@@ -1105,6 +1105,21 @@ func TestDecisionModelRequestValidation(t *testing.T) {
 			require.False(t, called, "invalid request must not reach the provider")
 		})
 	}
+}
+
+func TestDecisionModelAcceptsSilenceChoice(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(
+			`{"answers":{"interruption_decision":{"type":"choice","choice":"silence","confidence":0.9}}}`,
+		))
+	}))
+	defer srv.Close()
+
+	model := buildModel(t, testConfig(srv.URL, `{}`))
+	result, err := model.Decide(context.Background(), validRequest())
+	require.NoError(t, err)
+	require.Equal(t, "silence", result.Choice)
+	require.Equal(t, "silence", result.Answer.Choice)
 }
 
 func TestDecisionModelCloseIdempotent(t *testing.T) {

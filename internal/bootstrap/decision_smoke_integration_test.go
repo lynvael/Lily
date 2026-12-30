@@ -43,6 +43,7 @@ func TestDecisionSmokeIntegration(t *testing.T) {
 			lilyports.DecisionKeyYield,
 			lilyports.DecisionKeyContinue,
 			lilyports.DecisionKeyRetort,
+			lilyports.DecisionKeySilence,
 		},
 	}
 	result, err := model.Decide(ctx, lilyports.DecisionRequest{

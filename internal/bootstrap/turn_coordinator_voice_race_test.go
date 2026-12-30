@@ -203,6 +203,10 @@ func (d *raceDialogue) SendMessages(ctx context.Context, texts []string, directi
 	return replyID, err
 }
 
+func (d *raceDialogue) AppendUserMessages(ctx context.Context, texts []string) ([]string, error) {
+	return d.inner.AppendUserMessages(ctx, texts)
+}
+
 func (d *raceDialogue) CancelReply(ctx context.Context, replyID string) error {
 	return d.inner.CancelReply(ctx, replyID)
 }

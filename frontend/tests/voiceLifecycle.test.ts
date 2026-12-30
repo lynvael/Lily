@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import type { VoiceInterruptionEvent, VoiceStatus } from "../src/shared/api/backend.ts";
 import {
   autoDisableClearsDesired,
+  decisionReconcilesHistory,
   intentDirection,
   interruptionAfterStateEvent,
   reconcileDesiredToActual,
@@ -161,6 +162,13 @@ test("unavailable voice status keeps playback identity for Stop playback", () =>
   const errorPatch = statusErrorPatch("microphone unavailable");
   assert.equal(errorPatch.available, false);
   assert.equal(Object.hasOwn(errorPatch, "playbackMessageId"), false);
+});
+
+test("only silence interruptions reconcile committed history", () => {
+  assert.equal(decisionReconcilesHistory("silence"), true);
+  assert.equal(decisionReconcilesHistory("yield"), false);
+  assert.equal(decisionReconcilesHistory("continue"), false);
+  assert.equal(decisionReconcilesHistory("retort"), false);
 });
 
 test("status fence ignores superseded or stale status responses", () => {

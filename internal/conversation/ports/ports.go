@@ -258,6 +258,11 @@ type DialogueRepository interface {
 	// pending/streaming reply. It returns domain.ErrGenerationInProgress when
 	// any assistant reply is active (pending or streaming).
 	BeginTurn(ctx context.Context, turn domain.Turn) error
+	// AppendUserMessages atomically inserts completed user messages in input
+	// order without a reply. It returns domain.ErrGenerationInProgress when
+	// any assistant reply is active (pending or streaming), and writes nothing
+	// when validation or a write fails.
+	AppendUserMessages(ctx context.Context, messages []domain.Message) error
 	// CheckpointReply atomically persists the current reply's mutable state
 	// (content, reasoning, tool calls, activity) without touching history or
 	// stats. It applies only to the active reply and returns ErrStaleReply

@@ -48,8 +48,9 @@ func (s *trackedDialogueStream) Close() error { return s.stream.Close() }
 
 // hookDialogue wraps a Dialogue with optional hooks.
 type hookDialogue struct {
-	base   ports.Dialogue
-	sendFn func(ctx context.Context, conversationID string, texts []string, directive string) (dialogueStream, error)
+	base     ports.Dialogue
+	sendFn   func(ctx context.Context, conversationID string, texts []string, directive string) (dialogueStream, error)
+	appendFn func(ctx context.Context, texts []string) ([]string, error)
 
 	mu      sync.Mutex
 	svc     *Service
@@ -119,6 +120,16 @@ func (h *hookDialogue) SendMessages(ctx context.Context, texts []string, directi
 		}()
 	}
 	return replyID, nil
+}
+
+func (h *hookDialogue) AppendUserMessages(ctx context.Context, texts []string) ([]string, error) {
+	if h.appendFn != nil {
+		return h.appendFn(ctx, texts)
+	}
+	if h.base != nil {
+		return h.base.AppendUserMessages(ctx, texts)
+	}
+	return nil, errors.New("test: nil append base")
 }
 
 func (h *hookDialogue) CancelReply(ctx context.Context, replyID string) error {
@@ -376,7 +387,7 @@ func runDeferredFailureCase(
 	require.Equal(t, "phrase", interruptions[0].Transcript)
 
 	switch wantDecision {
-	case domain.InterruptionYield:
+	case domain.InterruptionYield, domain.InterruptionSilence:
 		env.waitListeningClean(2)
 	case domain.InterruptionContinue:
 		env.waitFor("deferred failure applied on continue", func() bool {

@@ -110,7 +110,9 @@ func (s *Service) completeArbiter(attempt *captureAttempt, result ports.Interrup
 	if result.Err != nil {
 		s.logger.Warn("voice: arbiter failed, yielding", "error", result.Err)
 	}
-	s.emitInterruption(decision, attempt.transcript)
+	if decision != domain.InterruptionSilence {
+		s.emitInterruption(decision, attempt.transcript)
+	}
 	if dErr := s.session.InterruptionDecided(decision, s.clock()); dErr != nil {
 		s.logger.Warn("voice: interruption decided", "error", dErr)
 		usage.release(s, "")
@@ -132,6 +134,12 @@ func (s *Service) completeArbiter(attempt *captureAttempt, result ports.Interrup
 		s.flushPendingAndSend(
 			[]pendingUtterance{{text: attempt.transcript, usage: usage}},
 			result.Directive,
+		)
+	case domain.InterruptionSilence:
+		s.emitState("")
+		s.flushPendingAndSilence(
+			attempt.transcript,
+			[]pendingUtterance{{text: attempt.transcript, usage: usage}},
 		)
 	}
 }

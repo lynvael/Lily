@@ -716,6 +716,7 @@ func (s *Service) ensureTurn(replyID string, admissionSeq uint64) *turnState {
 		s.emitState("")
 	}
 	s.abortPendingSends()
+	s.cancelPendingSilenceAppends()
 	s.flushPendingUsages(s.pending)
 	s.pending = nil
 	speechSuppressed := !s.lilyVoiceEnabled() ||
@@ -2010,14 +2011,27 @@ func (s *Service) cancelCurrentTurn(plan *deferredSend) {
 }
 
 func (s *Service) flushPendingAndSend(extra []pendingUtterance, directive string) {
-	items := make([]pendingUtterance, 0, len(s.pending)+len(extra))
-	items = append(items, s.pending...)
-	items = append(items, extra...)
-	s.pending = nil
+	items := s.takePendingBatch(extra)
 	if len(items) == 0 {
 		return
 	}
 	s.cancelCurrentTurn(&deferredSend{items: items, directive: directive})
+}
+
+func (s *Service) flushPendingAndSilence(transcript string, extra []pendingUtterance) {
+	items := s.takePendingBatch(extra)
+	if len(items) == 0 {
+		return
+	}
+	s.cancelCurrentTurn(&deferredSend{items: items, silence: true, transcript: transcript})
+}
+
+func (s *Service) takePendingBatch(extra []pendingUtterance) []pendingUtterance {
+	items := make([]pendingUtterance, 0, len(s.pending)+len(extra))
+	items = append(items, s.pending...)
+	items = append(items, extra...)
+	s.pending = nil
+	return items
 }
 
 func (s *Service) maybeStartPending() {

@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { getBackend } from "../shared/api/backend";
 import { useChatStore } from "../entities/conversation";
-import { useVoiceStore } from "../entities/voice";
+import { decisionReconcilesHistory, useVoiceStore } from "../entities/voice";
 
 /**
  * Subscribes to voice.state / voice.transcript / voice.interruption.
@@ -21,6 +21,10 @@ export function useVoiceEvents(): void {
     });
     const offInterruption = backend.onVoiceInterruption((event) => {
       useVoiceStore.getState().applyInterruption(event);
+      if (decisionReconcilesHistory(event.decision)) {
+        // Silence commits pending and current phrases without a new reply event.
+        void useChatStore.getState().reconcileHistory();
+      }
     });
 
     return () => {

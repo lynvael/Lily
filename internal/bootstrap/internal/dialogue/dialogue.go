@@ -84,6 +84,7 @@ func (s *Subscriber) RetireReplySpeech(ctx context.Context, replyID string) {
 // Coordinator is the narrow turn-coordinator surface used by the adapter.
 type Coordinator interface {
 	SendVoice(ctx context.Context, texts []string, directive string) (string, error)
+	AppendUserMessages(ctx context.Context, texts []string) ([]convdomain.MessageID, error)
 	CancelReply(ctx context.Context, replyID convdomain.MessageID) error
 }
 
@@ -104,6 +105,21 @@ func (a *adapter) SendMessages(
 	directive string,
 ) (string, error) {
 	return a.coordinator.SendVoice(ctx, texts, directive)
+}
+
+func (a *adapter) AppendUserMessages(
+	ctx context.Context,
+	texts []string,
+) ([]string, error) {
+	ids, err := a.coordinator.AppendUserMessages(ctx, texts)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = string(id)
+	}
+	return out, nil
 }
 
 func (a *adapter) CancelReply(ctx context.Context, replyID string) error {

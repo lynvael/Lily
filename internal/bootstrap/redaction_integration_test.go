@@ -160,9 +160,14 @@ func TestSecretRedactionIntegration(t *testing.T) {
 		_, decideErr := model.Decide(context.Background(), lilyports.DecisionRequest{
 			State: json.RawMessage(`{"userPhrase":"wait"}`),
 			Question: lilyports.DecisionQuestion{
-				Key:     lilyports.DecisionKey,
-				Prompt:  "Choose one outcome.",
-				Options: []string{lilyports.DecisionKeyYield, lilyports.DecisionKeyContinue, lilyports.DecisionKeyRetort},
+				Key:    lilyports.DecisionKey,
+				Prompt: "Choose one outcome.",
+				Options: []string{
+					lilyports.DecisionKeyYield,
+					lilyports.DecisionKeyContinue,
+					lilyports.DecisionKeyRetort,
+					lilyports.DecisionKeySilence,
+				},
 			},
 		})
 		require.Error(t, decideErr)
@@ -405,9 +410,14 @@ func TestSecretRedactionIntegration(t *testing.T) {
 	_, err = model.Decide(context.Background(), lilyports.DecisionRequest{
 		State: json.RawMessage(`{"userPhrase":"wait"}`),
 		Question: lilyports.DecisionQuestion{
-			Key:     lilyports.DecisionKey,
-			Prompt:  "Choose one outcome.",
-			Options: []string{lilyports.DecisionKeyYield, lilyports.DecisionKeyContinue, lilyports.DecisionKeyRetort},
+			Key:    lilyports.DecisionKey,
+			Prompt: "Choose one outcome.",
+			Options: []string{
+				lilyports.DecisionKeyYield,
+				lilyports.DecisionKeyContinue,
+				lilyports.DecisionKeyRetort,
+				lilyports.DecisionKeySilence,
+			},
 		},
 	})
 	require.Error(t, err)

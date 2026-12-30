@@ -45,6 +45,21 @@ func (r *coordRepo) BeginTurn(_ context.Context, turn convdomain.Turn) error {
 	r.messages = append(r.messages, turn.Reply.Message())
 	return nil
 }
+func (r *coordRepo) AppendUserMessages(_ context.Context, messages []convdomain.Message) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.active != "" {
+		return convdomain.ErrGenerationInProgress
+	}
+	for _, message := range messages {
+		if message.Role() != convdomain.RoleUser || message.Status() != convdomain.MessageCompleted {
+			return convdomain.ErrInvalidMessageState
+		}
+		r.messages = append(r.messages, message)
+	}
+	return nil
+}
+
 func (r *coordRepo) CheckpointReply(_ context.Context, reply convdomain.Reply) error {
 	return nil
 }

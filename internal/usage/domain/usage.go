@@ -190,7 +190,7 @@ func ValidateRecord(rec Record) error {
 
 func validateDecisionDetail(detail DecisionDetail) error {
 	switch detail.Effective {
-	case "yield", "continue", "retort":
+	case "yield", "continue", "retort", "silence":
 	default:
 		return fmt.Errorf("%w: decision effective %q is invalid", ErrInvalidRecord, detail.Effective)
 	}

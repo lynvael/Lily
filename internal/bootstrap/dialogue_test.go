@@ -66,6 +66,22 @@ func (s *dialogueMemStore) BeginTurn(_ context.Context, turn convdomain.Turn) er
 	return nil
 }
 
+func (s *dialogueMemStore) AppendUserMessages(_ context.Context, messages []convdomain.Message) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.activeID != "" {
+		return convdomain.ErrGenerationInProgress
+	}
+	for _, message := range messages {
+		if message.Role() != convdomain.RoleUser || message.Status() != convdomain.MessageCompleted {
+			return convdomain.ErrInvalidMessageState
+		}
+		s.nextSeq++
+		s.messages = append(s.messages, dialogueMemMessage{seq: s.nextSeq, message: message})
+	}
+	return nil
+}
+
 func (s *dialogueMemStore) CheckpointReply(_ context.Context, reply convdomain.Reply) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

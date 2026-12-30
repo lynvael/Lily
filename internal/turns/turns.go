@@ -28,6 +28,11 @@ type Canceller interface {
 	CancelReply(ctx context.Context, replyID convdomain.MessageID) error
 }
 
+// UserMessageAppender appends completed user messages without a reply.
+type UserMessageAppender interface {
+	AppendUserMessages(ctx context.Context, texts []string) ([]convdomain.MessageID, error)
+}
+
 // EventSubscriber receives every reply event with its turn origin and
 // admission sequence.
 type EventSubscriber interface {
@@ -57,11 +62,13 @@ type Subscriber interface {
 type Coordinator struct {
 	starter     Starter
 	canceller   Canceller
+	appender    UserMessageAppender
 	logger      *slog.Logger
 	subscribers []Subscriber
 
-	// admitMu serializes accepted turns and keeps voice/turn admission
-	// ordered with presentation and settlement of the previous turn.
+	// admitMu serializes accepted turns and user-message appends and keeps
+	// voice/turn admission ordered with presentation and settlement of the
+	// previous turn.
 	admitMu      sync.Mutex
 	sequence     uint64
 	lastReplyID  string
@@ -72,6 +79,17 @@ type Coordinator struct {
 func New(
 	starter Starter,
 	canceller Canceller,
+	logger *slog.Logger,
+	subscribers ...Subscriber,
+) *Coordinator {
+	return NewWithAppender(starter, canceller, nil, logger, subscribers...)
+}
+
+// NewWithAppender creates the turn coordinator with a user-message appender.
+func NewWithAppender(
+	starter Starter,
+	canceller Canceller,
+	appender UserMessageAppender,
 	logger *slog.Logger,
 	subscribers ...Subscriber,
 ) *Coordinator {
@@ -87,6 +105,7 @@ func New(
 	return &Coordinator{
 		starter:     starter,
 		canceller:   canceller,
+		appender:    appender,
 		logger:      logger,
 		subscribers: active,
 	}
@@ -236,6 +255,38 @@ func (c *Coordinator) pump(
 		}
 		c.dispatch(ev, fromVoice, sequence)
 	}
+}
+
+// AppendUserMessages appends completed user messages atomically after the
+// previous reply stream is drained. It takes part in turn admission without
+// starting a reply or emitting reply events.
+func (c *Coordinator) AppendUserMessages(
+	ctx context.Context,
+	texts []string,
+) ([]convdomain.MessageID, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if c.appender == nil {
+		return nil, errors.New("turns: no user message appender")
+	}
+	c.admitMu.Lock()
+	defer c.admitMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if previous := c.lastPumpDone; previous != nil {
+		select {
+		case <-previous:
+			c.lastPumpDone = nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return c.appender.AppendUserMessages(ctx, texts)
 }
 
 func (c *Coordinator) CancelReply(ctx context.Context, replyID convdomain.MessageID) error {

@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { VoiceInterruptionEvent } from "../src/shared/api/backend.ts";
 import {
+  VOICE_INTERRUPTION_LABEL,
   VOICE_PROFILE_SWITCHING_REASON,
   deriveVoicePanelMode,
   type VoicePanelModeInput,
@@ -431,6 +432,22 @@ test("expanded panel surfaces interruption and all applicable error flags", () =
   assert.equal(mode.showRuntimeError, true);
   assert.equal(mode.showPlaybackError, true);
   assert.equal(mode.statusLabel, "Thinking…");
+});
+
+test("interruption labels cover every decision including silence", () => {
+  assert.deepEqual(VOICE_INTERRUPTION_LABEL, {
+    yield: "Lily stopped",
+    continue: "Lily continued",
+    retort: "Lily retorted",
+    silence: "Lily stayed silent",
+  });
+  const mode = deriveVoicePanelMode(
+    panelInput({
+      state: "thinking",
+      interruption: { sessionId: "vs-1", decision: "silence", transcript: "hmm" },
+    }),
+  );
+  assert.equal(mode.showInterruption, true);
 });
 
 test("profile switching gates new chat capture but keeps active capture, stops and settings usable", () => {

@@ -35,12 +35,13 @@ const (
 	InterruptionYield    InterruptionDecision = "yield"
 	InterruptionContinue InterruptionDecision = "continue"
 	InterruptionRetort   InterruptionDecision = "retort"
+	InterruptionSilence  InterruptionDecision = "silence"
 )
 
-// Validate reports whether the decision is yield, continue or retort.
+// Validate reports whether the decision is yield, continue, retort or silence.
 func (d InterruptionDecision) Validate() error {
 	switch d {
-	case InterruptionYield, InterruptionContinue, InterruptionRetort:
+	case InterruptionYield, InterruptionContinue, InterruptionRetort, InterruptionSilence:
 		return nil
 	default:
 		return fmt.Errorf("%w: %q", ErrInvalidDecision, d)
@@ -268,8 +269,8 @@ func (v *VoiceSession) Interrupted(now time.Time) error {
 	return nil
 }
 
-// InterruptionDecided applies the arbiter verdict: yield and retort cancel the
-// current reply and move to thinking for a new reply, continue keeps speaking.
+// InterruptionDecided applies the arbiter verdict: yield, retort and silence
+// stop the current reply and move to thinking, continue keeps speaking.
 // It is allowed only from arbitrating.
 func (v *VoiceSession) InterruptionDecided(d InterruptionDecision, now time.Time) error {
 	if err := d.Validate(); err != nil {

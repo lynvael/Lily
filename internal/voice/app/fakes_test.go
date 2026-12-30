@@ -234,16 +234,19 @@ type replyScript func(ctx context.Context, d *fakeDialogue, run *replyRun)
 
 // fakeDialogue is a scripted in-memory ports.Dialogue for voice tests.
 type fakeDialogue struct {
-	mu          sync.Mutex
-	convs       map[string]*fakeConversation
-	defaultConv string
-	scripts     []replyScript
-	requests    []dialogueRequest
-	active      map[string]*replyRun
-	nextConv    int
-	nextMsg     int
-	sendErr     error
-	driver      *replyDriver
+	mu             sync.Mutex
+	convs          map[string]*fakeConversation
+	defaultConv    string
+	scripts        []replyScript
+	requests       []dialogueRequest
+	appendRequests [][]string
+	appendFn       func(ctx context.Context, texts []string) error
+	appendErr      error
+	active         map[string]*replyRun
+	nextConv       int
+	nextMsg        int
+	sendErr        error
+	driver         *replyDriver
 }
 
 func newFakeDialogue() *fakeDialogue {
@@ -360,6 +363,70 @@ func (d *fakeDialogue) SendMessages(
 	}()
 	go run.pump()
 	return msg.ID, nil
+}
+
+func (d *fakeDialogue) AppendUserMessages(ctx context.Context, texts []string) ([]string, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	d.mu.Lock()
+	d.appendRequests = append(d.appendRequests, append([]string(nil), texts...))
+	hook := d.appendFn
+	d.mu.Unlock()
+	if hook != nil {
+		if err := hook(ctx, texts); err != nil {
+			return nil, err
+		}
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.appendErr != nil {
+		err := d.appendErr
+		return nil, err
+	}
+	convID := d.defaultConv
+	conv, ok := d.convs[convID]
+	if !ok {
+		return nil, ports.ErrDialogueNotFound
+	}
+	ids := make([]string, 0, len(texts))
+	for _, text := range texts {
+		msg, err := d.appendMessageLocked(conv.ID, roleUser, strings.TrimSpace(text), statusCompleted)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, msg.ID)
+	}
+	return ids, nil
+}
+
+func (d *fakeDialogue) appendRequestSnapshot() [][]string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([][]string, len(d.appendRequests))
+	for i, texts := range d.appendRequests {
+		out[i] = append([]string(nil), texts...)
+	}
+	return out
+}
+
+func (d *fakeDialogue) setAppendErr(err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.appendErr = err
+}
+
+func (d *fakeDialogue) setAppendFn(fn func(ctx context.Context, texts []string) error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.appendFn = fn
 }
 
 func (d *fakeDialogue) CancelReply(_ context.Context, replyID string) error {
@@ -1954,7 +2021,7 @@ func (a *fakeArbiter) Resolve(
 		}
 	}
 	switch decision {
-	case ports.ArbiterYield, ports.ArbiterContinue, ports.ArbiterRetort:
+	case ports.ArbiterYield, ports.ArbiterContinue, ports.ArbiterRetort, ports.ArbiterSilence:
 	default:
 		decision = ports.ArbiterYield
 		failed = true

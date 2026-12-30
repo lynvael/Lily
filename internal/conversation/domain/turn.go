@@ -13,19 +13,15 @@ type Turn struct {
 	Reply        Reply
 }
 
-// NewTurn validates the batch, builds completed user messages in order and a
-// pending assistant reply placeholder.
-func NewTurn(userIDs []MessageID, replyID MessageID, texts []string, now time.Time) (*Turn, error) {
+// NewUserMessages validates the batch and builds completed user messages in order.
+func NewUserMessages(userIDs []MessageID, texts []string, now time.Time) ([]Message, error) {
 	if len(texts) == 0 {
 		return nil, fmt.Errorf("%w: no user messages", ErrEmptyMessage)
 	}
 	if len(userIDs) != len(texts) {
-		return nil, fmt.Errorf("domain: turn has %d user ids for %d texts", len(userIDs), len(texts))
+		return nil, fmt.Errorf("domain: user message batch has %d ids for %d texts", len(userIDs), len(texts))
 	}
-	if err := replyID.Validate(); err != nil {
-		return nil, err
-	}
-	userMessages := make([]Message, 0, len(texts))
+	messages := make([]Message, 0, len(texts))
 	seen := make(map[MessageID]struct{}, len(userIDs))
 	for i, text := range texts {
 		content := strings.TrimSpace(text)
@@ -36,14 +32,11 @@ func NewTurn(userIDs []MessageID, replyID MessageID, texts []string, now time.Ti
 		if err := id.Validate(); err != nil {
 			return nil, err
 		}
-		if id == replyID {
-			return nil, fmt.Errorf("domain: reply id %s used as user message", replyID)
-		}
 		if _, duplicate := seen[id]; duplicate {
 			return nil, fmt.Errorf("domain: duplicate user message id %s", id)
 		}
 		seen[id] = struct{}{}
-		userMessages = append(userMessages, Message{
+		messages = append(messages, Message{
 			id:        id,
 			role:      RoleUser,
 			content:   content,
@@ -51,6 +44,24 @@ func NewTurn(userIDs []MessageID, replyID MessageID, texts []string, now time.Ti
 			createdAt: now,
 			updatedAt: now,
 		})
+	}
+	return messages, nil
+}
+
+// NewTurn validates the batch, builds completed user messages in order and a
+// pending assistant reply placeholder.
+func NewTurn(userIDs []MessageID, replyID MessageID, texts []string, now time.Time) (*Turn, error) {
+	userMessages, err := NewUserMessages(userIDs, texts, now)
+	if err != nil {
+		return nil, err
+	}
+	if err := replyID.Validate(); err != nil {
+		return nil, err
+	}
+	for _, msg := range userMessages {
+		if msg.id == replyID {
+			return nil, fmt.Errorf("domain: reply id %s used as user message", replyID)
+		}
 	}
 	reply, err := NewPendingReply(replyID, now)
 	if err != nil {

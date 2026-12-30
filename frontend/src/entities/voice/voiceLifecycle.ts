@@ -1,4 +1,9 @@
-import type { VoiceInterruptionEvent, VoiceState, VoiceStatus } from "../../shared/api/backend";
+import type {
+  InterruptionDecision,
+  VoiceInterruptionEvent,
+  VoiceState,
+  VoiceStatus,
+} from "../../shared/api/backend";
 
 export type MicIntentDirection = "enable" | "disable";
 
@@ -98,6 +103,10 @@ export function autoDisableClearsDesired(input: AutoDisableInput): boolean {
     return false;
   }
   return input.pendingIntentDirection !== "enable";
+}
+
+export function decisionReconcilesHistory(decision: InterruptionDecision): boolean {
+  return decision === "silence";
 }
 
 export function interruptionAfterStateEvent(

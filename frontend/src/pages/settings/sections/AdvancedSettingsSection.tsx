@@ -314,11 +314,13 @@ export function AdvancedSettingsSection({
               />
             )}
             <p className="text-xs text-muted-foreground">
-              Optional decision model that picks yield, continue or retort when you
-              speak during playback; retort replies are written by the main LLM with the
-              retort prompt under &ldquo;Decision and retort prompts&rdquo;. With
-              barge-in on and no Decision model selected, Lily stops speaking and treats
-              what you say as a new message. Used when voice barge-in is on.
+              Optional decision model that picks yield, continue, retort or silence when
+              you speak during playback; silence stops the current reply, keeps the
+              pending and current phrases without a new reply, and returns to listening;
+              retort replies are written by the main LLM with the retort prompt under
+              &ldquo;Decision and retort prompts&rdquo;. With barge-in on and no
+              Decision model selected, Lily stops speaking and treats what you say as a
+              new message. Used when voice barge-in is on.
             </p>
           </div>
 
@@ -410,9 +412,9 @@ export function AdvancedSettingsSection({
                     id="arbiter-system-prompt-hint"
                     className="text-xs text-muted-foreground"
                   >
-                    Outcome choices yield / continue / retort stay fixed; custom text
-                    replaces the built-in prompt. Only used when a decision model is
-                    selected.
+                    Outcome choices yield / continue / retort / silence stay fixed;
+                    custom text replaces the built-in prompt. Only used when a decision
+                    model is selected.
                   </p>
                 )}
               </div>
@@ -472,9 +474,9 @@ export function AdvancedSettingsSection({
                     id="arbiter-retort-prompt-hint"
                     className="text-xs text-muted-foreground"
                   >
-                    Used only for retort replies; yield replies use no instruction and
-                    continue replies are queued. The prompt is transient and is not
-                    stored in the dialogue.
+                    Used only for retort replies; yield and silence outcomes use no
+                    instruction and continue replies are queued. The prompt is transient
+                    and is not stored in the dialogue.
                   </p>
                 )}
               </div>

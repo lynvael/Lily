@@ -789,6 +789,15 @@ func TestDecisionDetailValidation(t *testing.T) {
 		})
 	}
 
+	for _, effective := range []string{"yield", "continue", "retort", "silence"} {
+		t.Run("effective "+effective, func(t *testing.T) {
+			_, err := domain.NewRecord(withDetail(func(d *domain.DecisionDetail) {
+				d.Effective = effective
+			}))
+			require.NoError(t, err)
+		})
+	}
+
 	for _, fallback := range []string{
 		"",
 		"low_confidence",

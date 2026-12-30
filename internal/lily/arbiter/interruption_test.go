@@ -95,6 +95,7 @@ func TestResolveInterruptionOutcomes(t *testing.T) {
 			wantDecision:  domain.InterruptionRetort,
 			wantDirective: domain.DefaultRetortPrompt,
 		},
+		{choice: ports.DecisionKeySilence, wantDecision: domain.InterruptionSilence},
 	}
 	for _, tc := range tests {
 		t.Run(tc.choice, func(t *testing.T) {
@@ -117,7 +118,20 @@ func TestResolveInterruptionOutcomes(t *testing.T) {
 			req := reqs[0]
 			require.Equal(t, ports.DecisionKey, req.Question.Key)
 			require.Equal(t, domain.DefaultDecisionSystemPrompt, req.Question.Prompt)
-			require.Equal(t, []string{"yield", "continue", "retort"}, req.Question.Options)
+			require.Equal(
+				t,
+				[]string{"yield", "continue", "retort", "silence"},
+				req.Question.Options,
+			)
+			require.GreaterOrEqual(t, len(req.Question.Options), 2)
+			require.LessOrEqual(t, len(req.Question.Options), 255)
+			seen := make(map[string]struct{}, len(req.Question.Options))
+			for _, option := range req.Question.Options {
+				require.NotEmpty(t, strings.TrimSpace(option))
+				_, duplicate := seen[option]
+				require.False(t, duplicate, "duplicate option %q", option)
+				seen[option] = struct{}{}
+			}
 
 			var state map[string]any
 			require.NoError(t, json.Unmarshal(req.State, &state))
@@ -150,6 +164,11 @@ func TestResolveInterruptionCustomInstructionsAndRetortPrompt(t *testing.T) {
 	reqs, _ := fx.model.snapshot()
 	require.Len(t, reqs, 1)
 	require.Equal(t, "Pick the best option.", reqs[0].Question.Prompt)
+	require.Equal(
+		t,
+		[]string{"yield", "continue", "retort", "silence"},
+		reqs[0].Question.Options,
+	)
 
 	settings.RetortPrompt = "   "
 	fx.settings.set(settings)
@@ -217,6 +236,24 @@ func TestResolveInterruptionThresholdAndChoice(t *testing.T) {
 		require.Empty(t, got.Directive)
 		require.Same(t, usage, got.Tokens)
 		require.Same(t, answer, got.Answer)
+	})
+
+	t.Run("silence below threshold falls back to yield", func(t *testing.T) {
+		fx := newFixture(t)
+		fx.model.decideFn = func(_ context.Context, req ports.DecisionRequest) (ports.DecisionResult, error) {
+			return ports.DecisionResult{
+				Key:        req.Question.Key,
+				Choice:     ports.DecisionKeySilence,
+				Confidence: 0.3,
+				Threshold:  0.5,
+			}, nil
+		}
+		got := resolvePrepared(t, fx, context.Background(), baseInput())
+		require.ErrorIs(t, got.Err, ports.ErrDecisionLowConfidence)
+		require.True(t, got.Failed)
+		require.Equal(t, domain.InterruptionYield, got.Decision)
+		require.Equal(t, "low_confidence", got.Fallback)
+		require.Empty(t, got.Directive)
 	})
 
 	t.Run("confidence at threshold applies", func(t *testing.T) {

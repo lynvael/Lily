@@ -24,6 +24,7 @@ func interruptionQuestion(instructions string) ports.DecisionQuestion {
 			ports.DecisionKeyYield,
 			ports.DecisionKeyContinue,
 			ports.DecisionKeyRetort,
+			ports.DecisionKeySilence,
 		},
 	}
 }

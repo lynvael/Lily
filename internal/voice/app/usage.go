@@ -43,11 +43,14 @@ func (h *sttUsageHold) release(s *Service, messageID string) {
 }
 
 // deferredSend is a batch waiting for the previous turn stream to settle
-// before it is sent; abort records held STT usage unattributed on shutdown.
+// before it is sent or appended; abort records held STT usage unattributed on
+// shutdown.
 type deferredSend struct {
-	items     []pendingUtterance
-	directive string
-	done      bool
+	items      []pendingUtterance
+	directive  string
+	silence    bool
+	transcript string
+	done       bool
 }
 
 func (d *deferredSend) run(s *Service) {
@@ -55,6 +58,10 @@ func (d *deferredSend) run(s *Service) {
 		return
 	}
 	d.done = true
+	if d.silence {
+		s.startSilenceAppend(d.items, d.transcript)
+		return
+	}
 	s.sendVoiceTurn(d.items, d.directive)
 }
 

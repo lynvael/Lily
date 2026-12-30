@@ -19,6 +19,7 @@ export const VOICE_INTERRUPTION_LABEL: Record<InterruptionDecision, string> = {
   yield: "Lily stopped",
   continue: "Lily continued",
   retort: "Lily retorted",
+  silence: "Lily stayed silent",
 };
 
 export type VoicePanelScreen = "chat" | "settings";
