@@ -468,8 +468,9 @@ export function ToolsSettingsSection() {
       <CardHeader>
         <CardTitle>Tools</CardTitle>
         <CardDescription>
-          Connect Model Context Protocol (MCP) servers to give Lily external tools. Changes
-          apply to the next reply.
+          Manage Lily's tools. Connect Model Context Protocol (MCP) servers to add
+          external tools; the master switch controls all tools, including built-ins.
+          Changes apply to the next reply.
         </CardDescription>
         <CardAction>
           <Button
@@ -557,10 +558,11 @@ export function ToolsSettingsSection() {
 
             <div className="flex items-start justify-between gap-4 rounded-lg border bg-muted/30 p-3">
               <div className="flex flex-col gap-1">
-                <Label htmlFor="mcp-global-enabled">Enable MCP tools</Label>
+                <Label htmlFor="mcp-global-enabled">Enable all tools</Label>
                 <p id="mcp-global-hint" className="text-xs text-muted-foreground">
-                  Master switch for all configured MCP servers. Individual server switches
-                  keep their saved values while this is off.
+                  Master switch for all Lily tools, including built-in tools and configured
+                  MCP servers. Individual server switches keep their saved values while
+                  this is off.
                 </p>
               </div>
               <Switch
