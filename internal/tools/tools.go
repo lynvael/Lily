@@ -1,5 +1,6 @@
-// Package tools implements app tools exposed to the model: definitions,
-// registries, validation, execution and the built-in create_conversation tool.
+// Package tools implements standalone app tools exposed to the model:
+// definitions, registries, validation and execution. It has no built-in tools
+// and no persistence.
 package tools
 
 import (
@@ -91,48 +92,4 @@ func (r *registry[Event]) Definitions() []Definition {
 func (r *registry[Event]) Lookup(name string) (Tool[Event], bool) {
 	tool, ok := r.byName[name]
 	return tool, ok
-}
-
-// overlayRegistry puts primary tools in front of fallback tools; a primary
-// tool with the same name shadows the fallback one.
-type overlayRegistry[Event any] struct {
-	primary  Registry[Event]
-	fallback Registry[Event]
-}
-
-// NewDefaultRegistry returns the built-in create_conversation registry with
-// custom tools overlaid first; a custom tool with the same name shadows the
-// built-in.
-func NewDefaultRegistry[Event any](custom Registry[Event]) Registry[Event] {
-	builtin := NewRegistry[Event](&createConversationTool[Event]{})
-	if custom == nil {
-		return builtin
-	}
-	return overlayRegistry[Event]{primary: custom, fallback: builtin}
-}
-
-var _ Registry[any] = overlayRegistry[any]{}
-
-func (r overlayRegistry[Event]) Definitions() []Definition {
-	primaryDefs := r.primary.Definitions()
-	shadowed := make(map[string]struct{}, len(primaryDefs))
-	defs := make([]Definition, 0, len(primaryDefs)+1)
-	for _, def := range primaryDefs {
-		defs = append(defs, def)
-		shadowed[def.Name] = struct{}{}
-	}
-	for _, def := range r.fallback.Definitions() {
-		if _, ok := shadowed[def.Name]; ok {
-			continue
-		}
-		defs = append(defs, def)
-	}
-	return defs
-}
-
-func (r overlayRegistry[Event]) Lookup(name string) (Tool[Event], bool) {
-	if tool, ok := r.primary.Lookup(name); ok {
-		return tool, true
-	}
-	return r.fallback.Lookup(name)
 }

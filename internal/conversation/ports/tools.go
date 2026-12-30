@@ -10,17 +10,8 @@ type ToolResult[Event any] struct {
 	Events []Event
 }
 
-// ToolCreateConversationFunc asks the active generation to create and move the
-// exchange for the built-in create_conversation tool and returns the committed
-// result content.
-type ToolCreateConversationFunc func(ctx context.Context, title string) (string, error)
-
 // ToolExecutor lists app tool definitions and executes tool calls.
 type ToolExecutor[Event any] interface {
 	Definitions() []ToolDefinition
-	Execute(
-		ctx context.Context,
-		call ToolCall,
-		create ToolCreateConversationFunc,
-	) ToolResult[Event]
+	Execute(ctx context.Context, call ToolCall) ToolResult[Event]
 }

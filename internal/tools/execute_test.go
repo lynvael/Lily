@@ -24,19 +24,19 @@ func TestExecuteLookupBeforeJSONValidation(t *testing.T) {
 	}
 	registry := tools.NewRegistry[string](echo)
 
-	unknown := tools.Execute(context.Background(), registry, tools.Call{Name: "missing", Arguments: `{"x":`}, nil)
+	unknown := tools.Execute(context.Background(), registry, tools.Call{Name: "missing", Arguments: `{"x":`})
 	require.True(t, unknown.IsError)
 	require.Equal(t, `{"error":"unknown tool \"missing\""}`, unknown.Content)
 	require.False(t, executed)
 
 	for _, arguments := range []string{`{"x":`, `"text"`, ` [] `, ``} {
-		result := tools.Execute(context.Background(), registry, tools.Call{Name: "echo", Arguments: arguments}, nil)
+		result := tools.Execute(context.Background(), registry, tools.Call{Name: "echo", Arguments: arguments})
 		require.True(t, result.IsError)
 		require.Equal(t, `{"error":"invalid arguments for tool \"echo\": expected a JSON object"}`, result.Content)
 		require.False(t, executed, "arguments %q", arguments)
 	}
 
-	ok := tools.Execute(context.Background(), registry, tools.Call{Name: "echo", Arguments: `{"x":1}`}, nil)
+	ok := tools.Execute(context.Background(), registry, tools.Call{Name: "echo", Arguments: `{"x":1}`})
 	require.False(t, ok.IsError)
 	require.Equal(t, `{"x":1}`, ok.Content)
 	require.True(t, executed)
@@ -97,7 +97,6 @@ func TestExecuteResults(t *testing.T) {
 				context.Background(),
 				registry,
 				tools.Call{ID: "call_1", Name: "echo", Arguments: `{}`},
-				nil,
 			)
 			require.Equal(t, tc.wantContent, result.Content)
 			require.Equal(t, tc.wantError, result.IsError)

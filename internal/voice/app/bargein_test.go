@@ -75,11 +75,9 @@ func TestBargeInContinueQueuesPendingTurn(t *testing.T) {
 	require.Equal(t, domain.InterruptionContinue, ev.Decision)
 	require.Equal(t, "queued phrase", ev.Transcript)
 	require.NotEmpty(t, ev.SessionID)
-	require.Equal(t, string(env.convID), ev.ConversationID)
 
 	inputs := env.arbiter.inputSnapshot()
 	require.Len(t, inputs, 1)
-	require.Equal(t, string(env.convID), inputs[0].ConversationID)
 	require.Equal(t, "queued phrase", inputs[0].UserPhrase)
 	require.Contains(t, inputs[0].CurrentReply, "Long answer.")
 
@@ -107,8 +105,8 @@ func TestBargeInContinueQueuesPendingTurn(t *testing.T) {
 
 	transcripts := env.sink.transcriptsSnapshot()
 	require.Equal(t, []VoiceTranscriptEvent{
-		{ConversationID: string(env.convID), Text: "hello"},
-		{ConversationID: string(env.convID), Text: "queued phrase"},
+		{Text: "hello"},
+		{Text: "queued phrase"},
 	}, transcripts)
 	tts := env.ttsFactory.requestsSnapshot()
 	texts := make([]string, 0, len(tts))
@@ -186,8 +184,8 @@ func TestBargeInRetortFlushesBatchWithRetortPrompt(t *testing.T) {
 
 	transcripts := env.sink.transcriptsSnapshot()
 	require.Equal(t, []VoiceTranscriptEvent{
-		{ConversationID: string(env.convID), Text: "hello"},
-		{ConversationID: string(env.convID), Text: "wait"},
+		{Text: "hello"},
+		{Text: "wait"},
 	}, transcripts)
 }
 
@@ -690,9 +688,9 @@ func TestBargeInContinueFlushesPendingBatchOnNaturalEnd(t *testing.T) {
 	}, messageRolesTexts(env.messages(env.convID)))
 	transcripts := env.sink.transcriptsSnapshot()
 	require.Equal(t, []VoiceTranscriptEvent{
-		{ConversationID: string(env.convID), Text: "hello"},
-		{ConversationID: string(env.convID), Text: "first"},
-		{ConversationID: string(env.convID), Text: "second"},
+		{Text: "hello"},
+		{Text: "first"},
+		{Text: "second"},
 	}, transcripts)
 }
 

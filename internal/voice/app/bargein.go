@@ -16,11 +16,9 @@ func (s *Service) startArbiter(sttAttempt *captureAttempt) {
 		s.fallbackYield(transcriptText, sttUsage)
 		return
 	}
-	convID := s.conversationID
 	currentReply := ""
 	interruptedMessageID := ""
 	if s.turn != nil {
-		convID = s.turn.owner.current()
 		currentReply = s.turn.currentReplyText()
 		interruptedMessageID = s.turn.messageID
 	}
@@ -42,9 +40,8 @@ func (s *Service) startArbiter(sttAttempt *captureAttempt) {
 	s.attempt = attempt
 	sessionID := string(s.session.ID())
 	input := ports.InterruptionInput{
-		ConversationID: convID,
-		CurrentReply:   currentReply,
-		UserPhrase:     transcriptText,
+		CurrentReply: currentReply,
+		UserPhrase:   transcriptText,
 	}
 	s.wg.Add(1)
 	go func() {
@@ -57,16 +54,15 @@ func (s *Service) startArbiter(sttAttempt *captureAttempt) {
 				outcome = ports.UsageOutcomeFailed
 			}
 			s.recordDecisionUsage(ports.DecisionUsageEntry{
-				Kind:           ports.UsageKindDecision,
-				ConversationID: convID,
-				MessageID:      interruptedMessageID,
-				SessionID:      sessionID,
-				ProfileID:      result.ProfileID,
-				Outcome:        outcome,
-				Duration:       result.Duration,
-				Tokens:         decisionTokens(result.Tokens),
-				TokensKnown:    result.Tokens != nil,
-				Detail:         result.Detail,
+				Kind:        ports.UsageKindDecision,
+				MessageID:   interruptedMessageID,
+				SessionID:   sessionID,
+				ProfileID:   result.ProfileID,
+				Outcome:     outcome,
+				Duration:    result.Duration,
+				Tokens:      decisionTokens(result.Tokens),
+				TokensKnown: result.Tokens != nil,
+				Detail:      result.Detail,
 			})
 		}
 		if !s.post(s.ctx, func() { s.completeArbiter(attempt, result) }) {

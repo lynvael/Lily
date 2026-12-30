@@ -9,53 +9,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	app "github.com/lynvael/Lily/internal/conversation/app"
+	"github.com/lynvael/Lily/internal/conversation/app"
 	"github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/tools"
 )
-
-func mergeActivityEvents(t *testing.T, events []app.ReplyEvent) *domain.ActivityIndex {
-	t.Helper()
-	var entries []domain.ActivityEntry
-	var rounds []domain.ActivityRound
-	entryPos := map[string]int{}
-	roundPos := map[int]int{}
-	for _, ev := range events {
-		for _, entry := range ev.ActivityEntries {
-			if index, ok := entryPos[entry.ID]; ok {
-				entries[index] = entry
-				continue
-			}
-			entryPos[entry.ID] = len(entries)
-			entries = append(entries, entry)
-		}
-		for _, round := range ev.ActivityRounds {
-			if index, ok := roundPos[round.Number]; ok {
-				rounds[index] = round
-				continue
-			}
-			roundPos[round.Number] = len(rounds)
-			rounds = append(rounds, round)
-		}
-	}
-	return &domain.ActivityIndex{
-		Version: domain.ActivityIndexVersion,
-		Entries: entries,
-		Rounds:  rounds,
-	}
-}
-
-func firstEventOfKind(t *testing.T, events []app.ReplyEvent, kind app.ReplyEventKind) app.ReplyEvent {
-	t.Helper()
-	for _, ev := range events {
-		if ev.Kind == kind {
-			return ev
-		}
-	}
-	t.Fatalf("event %s not found", kind)
-	return app.ReplyEvent{}
-}
 
 func TestActivityEventsMergeToSnapshotAndSpeechSignals(t *testing.T) {
 	tests := []struct {
@@ -65,7 +23,6 @@ func TestActivityEventsMergeToSnapshotAndSpeechSignals(t *testing.T) {
 		wantAlreadyStream  bool
 		wantFirstHadText   bool
 		wantToolBoundary   bool
-		wantFinalSignal    bool
 		wantBoundaries     []domain.ActivityBoundary
 		wantKinds          []domain.ActivityKind
 		wantCommentary     string
@@ -82,7 +39,6 @@ func TestActivityEventsMergeToSnapshotAndSpeechSignals(t *testing.T) {
 			},
 			wantFinalText:      "hi there",
 			wantAlreadyStream:  true,
-			wantFinalSignal:    true,
 			wantBoundaries:     []domain.ActivityBoundary{domain.ActivityBoundaryCompleted},
 			wantKinds:          []domain.ActivityKind{domain.ActivityKindFinal},
 			wantFirstRoundOnly: true,
@@ -98,14 +54,11 @@ func TestActivityEventsMergeToSnapshotAndSpeechSignals(t *testing.T) {
 					{FinishReason: ports.FinishStop},
 				}},
 			},
-			wantFinalText:     "done",
-			wantToolBoundary:  true,
-			wantFirstHadText:  false,
-			wantFinalSignal:   true,
-			wantBoundaries:    []domain.ActivityBoundary{domain.ActivityBoundaryToolCalls, domain.ActivityBoundaryCompleted},
-			wantKinds:         []domain.ActivityKind{domain.ActivityKindAction, domain.ActivityKindFinal},
-			wantCommentary:    "",
-			wantAlreadyStream: false,
+			wantFinalText:    "done",
+			wantToolBoundary: true,
+			wantFirstHadText: false,
+			wantBoundaries:   []domain.ActivityBoundary{domain.ActivityBoundaryToolCalls, domain.ActivityBoundaryCompleted},
+			wantKinds:        []domain.ActivityKind{domain.ActivityKindAction, domain.ActivityKindFinal},
 		},
 		{
 			name: "first round text then tool then final",
@@ -119,14 +72,16 @@ func TestActivityEventsMergeToSnapshotAndSpeechSignals(t *testing.T) {
 					{FinishReason: ports.FinishStop},
 				}},
 			},
-			wantFinalText:     "answer",
-			wantToolBoundary:  true,
-			wantFirstHadText:  true,
-			wantFinalSignal:   true,
-			wantBoundaries:    []domain.ActivityBoundary{domain.ActivityBoundaryToolCalls, domain.ActivityBoundaryCompleted},
-			wantKinds:         []domain.ActivityKind{domain.ActivityKindCommentary, domain.ActivityKindAction, domain.ActivityKindFinal},
-			wantCommentary:    "checking ",
-			wantAlreadyStream: false,
+			wantFinalText:    "answer",
+			wantToolBoundary: true,
+			wantFirstHadText: true,
+			wantBoundaries:   []domain.ActivityBoundary{domain.ActivityBoundaryToolCalls, domain.ActivityBoundaryCompleted},
+			wantKinds: []domain.ActivityKind{
+				domain.ActivityKindCommentary,
+				domain.ActivityKindAction,
+				domain.ActivityKindFinal,
+			},
+			wantCommentary: "checking ",
 		},
 		{
 			name: "action-only success final empty",
@@ -136,32 +91,25 @@ func TestActivityEventsMergeToSnapshotAndSpeechSignals(t *testing.T) {
 				}},
 				{chunks: []ports.ChatChunk{{FinishReason: ports.FinishStop}}},
 			},
-			wantFinalText:     "",
-			wantToolBoundary:  true,
-			wantFirstHadText:  false,
-			wantFinalSignal:   true,
-			wantBoundaries:    []domain.ActivityBoundary{domain.ActivityBoundaryToolCalls, domain.ActivityBoundaryCompleted},
-			wantKinds:         []domain.ActivityKind{domain.ActivityKindAction},
-			wantAlreadyStream: false,
+			wantFinalText:    "",
+			wantToolBoundary: true,
+			wantFirstHadText: false,
+			wantBoundaries:   []domain.ActivityBoundary{domain.ActivityBoundaryToolCalls, domain.ActivityBoundaryCompleted},
+			wantKinds:        []domain.ActivityKind{domain.ActivityKindAction},
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			model, _ := newRoundsModel(tc.rounds...)
-			tool := customTool("ok")
-			svc, _, _ := setupWithTools(
+			svc, repo, _ := setupWithTools(
 				t,
 				model,
-				newTestToolRegistry(tool),
+				newTestToolRegistry(customTool("ok")),
 				app.WithClock(steppingClock(time.Millisecond)),
 			)
-			id := createConversation(t, svc)
-			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-				ConversationID: id,
-				Text:           "hi",
-			})
+			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 			require.NoError(t, err)
-			events := collect(t, stream)
+			events := collect(stream)
 
 			started := firstEventOfKind(t, events, app.ReplyStarted)
 			require.NotNil(t, started.Speech)
@@ -185,19 +133,13 @@ func TestActivityEventsMergeToSnapshotAndSpeechSignals(t *testing.T) {
 			}
 
 			done := firstEventOfKind(t, events, app.ReplyDone)
-			if tc.wantFinalSignal {
-				require.NotNil(t, done.Speech)
-				require.Equal(t, app.SpeechFinal, done.Speech.Signal)
-				require.Equal(t, tc.wantFinalText, done.Speech.FinalText)
-				require.Equal(t, tc.wantAlreadyStream, done.Speech.AlreadyStreamed)
-				require.GreaterOrEqual(t, done.Speech.Round, 1)
-			} else {
-				require.Nil(t, done.Speech)
-			}
+			require.NotNil(t, done.Speech)
+			require.Equal(t, app.SpeechFinal, done.Speech.Signal)
+			require.Equal(t, tc.wantFinalText, done.Speech.FinalText)
+			require.Equal(t, tc.wantAlreadyStream, done.Speech.AlreadyStreamed)
+			require.GreaterOrEqual(t, done.Speech.Round, 1)
 
-			conv, err := svc.GetConversation(context.Background(), id)
-			require.NoError(t, err)
-			snapshot := conv.Messages()[1]
+			snapshot := repo.snapshotMessages()[1].message
 			require.Equal(t, tc.wantFinalText, snapshot.FinalText())
 			require.Equal(t, tc.wantCommentary, snapshot.CommentaryText())
 
@@ -219,6 +161,12 @@ func TestActivityEventsMergeToSnapshotAndSpeechSignals(t *testing.T) {
 			require.NotContains(t, string(raw), "hi there")
 			require.NotContains(t, string(raw), "checking ")
 			require.NotContains(t, string(raw), "answer")
+
+			for _, ev := range events {
+				if ev.Kind != app.ReplyStarted {
+					require.Equal(t, started.MessageID, ev.MessageID, "event %s message id", ev.Kind)
+				}
+			}
 		})
 	}
 }
@@ -283,13 +231,12 @@ func TestActivityEventsFailedAndCancelled(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			model, _ := newRoundsModel(tc.rounds...)
-			svc, _, _ := setupWithTools(
+			svc, repo, _ := setupWithTools(
 				t,
 				model,
 				newTestToolRegistry(customTool("ok")),
 				app.WithClock(steppingClock(time.Millisecond)),
 			)
-			id := createConversation(t, svc)
 			var claim chan struct{}
 			var release chan struct{}
 			if tc.cancelAtClaim {
@@ -300,17 +247,14 @@ func TestActivityEventsFailedAndCancelled(t *testing.T) {
 					<-release
 				})
 			}
-			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-				ConversationID: id,
-				Text:           "hi",
-			})
+			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 			require.NoError(t, err)
 			if tc.cancelAtClaim {
 				<-claim
 				require.NoError(t, stream.Close())
 				close(release)
 			}
-			events := collect(t, stream)
+			events := collect(stream)
 			started := firstEventOfKind(t, events, app.ReplyStarted)
 			require.NotNil(t, started.Speech)
 			require.Equal(t, app.SpeechFirstRound, started.Speech.Signal)
@@ -324,9 +268,7 @@ func TestActivityEventsFailedAndCancelled(t *testing.T) {
 			require.Equal(t, tc.wantTerminalKind, terminal.Kind)
 			require.Nil(t, terminal.Speech)
 
-			conv, err := svc.GetConversation(context.Background(), id)
-			require.NoError(t, err)
-			snapshot := conv.Messages()[1]
+			snapshot := repo.snapshotMessages()[1].message
 			require.Equal(t, tc.wantStatus, snapshot.Status())
 			require.Empty(t, snapshot.FinalText())
 			require.Equal(t, tc.wantCommentary, snapshot.CommentaryText())
@@ -344,41 +286,6 @@ func TestActivityEventsFailedAndCancelled(t *testing.T) {
 }
 
 func TestActivityToolMetadataTrustedRegistration(t *testing.T) {
-	t.Run("builtin metadata ignores provider json", func(t *testing.T) {
-		model, _ := newRoundsModel(
-			scriptedRound{chunks: []ports.ChatChunk{
-				scriptedToolCallChunk(
-					"call_1",
-					"create_conversation",
-					`{"title":"Topic","kind":"provider_kind","label":"provider label"}`,
-					ports.FinishToolCalls,
-				),
-			}},
-			scriptedRound{chunks: []ports.ChatChunk{
-				{TextDelta: "done"},
-				{FinishReason: ports.FinishStop},
-			}},
-		)
-		svc, _, _ := setupWithTools(t, model, nil, app.WithClock(steppingClock(time.Millisecond)))
-		id := createConversation(t, svc)
-		stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-			ConversationID: id,
-			Text:           "create",
-		})
-		require.NoError(t, err)
-		events := collect(t, stream)
-		created := firstEventOfKind(t, events, app.ReplyConversationCreated)
-		conv, err := svc.GetConversation(context.Background(), created.ConversationID)
-		require.NoError(t, err)
-		action := findActionEntry(t, conv.Messages()[1].Activity(), "call_1")
-		require.Equal(t, &domain.ActivityMetadata{
-			Kind:  "conversation",
-			Label: "Create conversation",
-			Icon:  "message-square-plus",
-			Group: "conversation",
-		}, action.Metadata)
-	})
-
 	t.Run("custom open metadata trusted", func(t *testing.T) {
 		tool := customTool("ok")
 		tool.metadata = &tools.SemanticMetadata{
@@ -389,24 +296,18 @@ func TestActivityToolMetadataTrustedRegistration(t *testing.T) {
 		}
 		model, _ := newRoundsModel(
 			scriptedRound{chunks: []ports.ChatChunk{
-				scriptedToolCallChunk("call_1", "custom", `{"kind":"provider_kind"}`, ports.FinishToolCalls),
+				scriptedToolCallChunk("call_1", "custom", `{"kind":"provider_kind","label":"provider label"}`, ports.FinishToolCalls),
 			}},
 			scriptedRound{chunks: []ports.ChatChunk{
 				{TextDelta: "done"},
 				{FinishReason: ports.FinishStop},
 			}},
 		)
-		svc, _, _ := setupWithTools(t, model, newTestToolRegistry(tool), app.WithClock(steppingClock(time.Millisecond)))
-		id := createConversation(t, svc)
-		stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-			ConversationID: id,
-			Text:           "hi",
-		})
+		svc, repo, _ := setupWithTools(t, model, newTestToolRegistry(tool), app.WithClock(steppingClock(time.Millisecond)))
+		stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 		require.NoError(t, err)
-		_ = collect(t, stream)
-		conv, err := svc.GetConversation(context.Background(), id)
-		require.NoError(t, err)
-		action := findActionEntry(t, conv.Messages()[1].Activity(), "call_1")
+		_ = collect(stream)
+		action := findActionEntry(t, repo.snapshotMessages()[1].message.Activity(), "call_1")
 		require.Equal(t, &domain.ActivityMetadata{
 			Kind:  "future_kind",
 			Label: "Future action",
@@ -415,98 +316,21 @@ func TestActivityToolMetadataTrustedRegistration(t *testing.T) {
 		}, action.Metadata)
 	})
 
-	t.Run("shadowed builtin does not inherit metadata", func(t *testing.T) {
-		shadow := &fakeTool{
-			definition: ports.ToolDefinition{
-				Name:       "create_conversation",
-				Parameters: json.RawMessage(`{"type":"object"}`),
-			},
-		}
+	t.Run("tool without metadata ignores provider json", func(t *testing.T) {
 		model, _ := newRoundsModel(
 			scriptedRound{chunks: []ports.ChatChunk{
-				scriptedToolCallChunk("call_1", "create_conversation", `{"title":"Topic"}`, ports.FinishToolCalls),
+				scriptedToolCallChunk("call_1", "custom", `{"kind":"provider_kind","label":"provider label"}`, ports.FinishToolCalls),
 			}},
 			scriptedRound{chunks: []ports.ChatChunk{
 				{TextDelta: "done"},
 				{FinishReason: ports.FinishStop},
 			}},
 		)
-		svc, _, _ := setupWithTools(t, model, newTestToolRegistry(shadow), app.WithClock(steppingClock(time.Millisecond)))
-		id := createConversation(t, svc)
-		stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-			ConversationID: id,
-			Text:           "hi",
-		})
+		svc, repo, _ := setupWithTools(t, model, newTestToolRegistry(customTool("ok")), app.WithClock(steppingClock(time.Millisecond)))
+		stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 		require.NoError(t, err)
-		_ = collect(t, stream)
-		conv, err := svc.GetConversation(context.Background(), id)
-		require.NoError(t, err)
-		action := findActionEntry(t, conv.Messages()[1].Activity(), "call_1")
-		require.Nil(t, action.Metadata)
-	})
-
-	t.Run("shadowed builtin uses shadow metadata", func(t *testing.T) {
-		shadow := &fakeTool{
-			definition: ports.ToolDefinition{
-				Name:       "create_conversation",
-				Parameters: json.RawMessage(`{"type":"object"}`),
-			},
-			metadata: &tools.SemanticMetadata{
-				Kind:  "shadow_kind",
-				Label: "Shadow action",
-				Icon:  "shadow_icon",
-				Group: "shadow_group",
-			},
-		}
-		model, _ := newRoundsModel(
-			scriptedRound{chunks: []ports.ChatChunk{
-				scriptedToolCallChunk("call_1", "create_conversation", `{"title":"Topic"}`, ports.FinishToolCalls),
-			}},
-			scriptedRound{chunks: []ports.ChatChunk{
-				{TextDelta: "done"},
-				{FinishReason: ports.FinishStop},
-			}},
-		)
-		svc, _, _ := setupWithTools(t, model, newTestToolRegistry(shadow), app.WithClock(steppingClock(time.Millisecond)))
-		id := createConversation(t, svc)
-		stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-			ConversationID: id,
-			Text:           "hi",
-		})
-		require.NoError(t, err)
-		_ = collect(t, stream)
-		conv, err := svc.GetConversation(context.Background(), id)
-		require.NoError(t, err)
-		action := findActionEntry(t, conv.Messages()[1].Activity(), "call_1")
-		require.Equal(t, &domain.ActivityMetadata{
-			Kind:  "shadow_kind",
-			Label: "Shadow action",
-			Icon:  "shadow_icon",
-			Group: "shadow_group",
-		}, action.Metadata)
-	})
-
-	t.Run("alias-like unknown name does not inherit builtin metadata", func(t *testing.T) {
-		model, _ := newRoundsModel(
-			scriptedRound{chunks: []ports.ChatChunk{
-				scriptedToolCallChunk("call_1", "create_conversation_alias", `{"title":"Topic"}`, ports.FinishToolCalls),
-			}},
-			scriptedRound{chunks: []ports.ChatChunk{
-				{TextDelta: "done"},
-				{FinishReason: ports.FinishStop},
-			}},
-		)
-		svc, _, _ := setupWithTools(t, model, nil, app.WithClock(steppingClock(time.Millisecond)))
-		id := createConversation(t, svc)
-		stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-			ConversationID: id,
-			Text:           "hi",
-		})
-		require.NoError(t, err)
-		_ = collect(t, stream)
-		conv, err := svc.GetConversation(context.Background(), id)
-		require.NoError(t, err)
-		action := findActionEntry(t, conv.Messages()[1].Activity(), "call_1")
+		_ = collect(stream)
+		action := findActionEntry(t, repo.snapshotMessages()[1].message.Activity(), "call_1")
 		require.Nil(t, action.Metadata)
 	})
 
@@ -523,22 +347,16 @@ func TestActivityToolMetadataTrustedRegistration(t *testing.T) {
 				{FinishReason: ports.FinishStop},
 			}},
 		)
-		svc, _, _ := setupWithTools(
+		svc, repo, _ := setupWithTools(
 			t,
 			model,
 			newTestToolRegistry(customTool("ok")),
 			app.WithClock(steppingClock(time.Millisecond)),
 		)
-		id := createConversation(t, svc)
-		stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-			ConversationID: id,
-			Text:           "hi",
-		})
+		stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 		require.NoError(t, err)
-		_ = collect(t, stream)
-		conv, err := svc.GetConversation(context.Background(), id)
-		require.NoError(t, err)
-		msg := conv.Messages()[1]
+		_ = collect(stream)
+		msg := repo.snapshotMessages()[1].message
 		calls := msg.ToolCalls()
 		require.Len(t, calls, 2)
 		require.Equal(t, "call_1", calls[0].ID)
@@ -557,105 +375,11 @@ func TestActivityToolMetadataTrustedRegistration(t *testing.T) {
 				{FinishReason: ports.FinishStop},
 			}},
 		)
-		svc, _, _ := setupWithTools(t, model, nil, app.WithClock(steppingClock(time.Millisecond)))
-		id := createConversation(t, svc)
-		stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-			ConversationID: id,
-			Text:           "hi",
-		})
+		svc, repo, _ := setupWithTools(t, model, nil, app.WithClock(steppingClock(time.Millisecond)))
+		stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 		require.NoError(t, err)
-		_ = collect(t, stream)
-		conv, err := svc.GetConversation(context.Background(), id)
-		require.NoError(t, err)
-		action := findActionEntry(t, conv.Messages()[1].Activity(), "call_1")
+		_ = collect(stream)
+		action := findActionEntry(t, repo.snapshotMessages()[1].message.Activity(), "call_1")
 		require.Nil(t, action.Metadata)
 	})
-}
-
-func TestActivityEventsMoveAndLiveMerge(t *testing.T) {
-	model, _ := newRoundsModel(
-		scriptedRound{chunks: []ports.ChatChunk{
-			{ReasoningDelta: "plan"},
-			{TextDelta: "before"},
-			scriptedToolCallChunk("call_1", "create_conversation", `{"title":"Moved"}`, ports.FinishToolCalls),
-		}},
-		scriptedRound{chunks: []ports.ChatChunk{
-			{TextDelta: "after"},
-			{FinishReason: ports.FinishStop},
-		}},
-	)
-	svc, _, _ := setupWithTools(t, model, nil, app.WithClock(steppingClock(time.Millisecond)))
-	originID := createConversation(t, svc)
-	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-		ConversationID: originID,
-		Text:           "hi",
-	})
-	require.NoError(t, err)
-	events := collect(t, stream)
-
-	createdIndex := -1
-	for i, ev := range events {
-		if ev.Kind == app.ReplyConversationCreated {
-			createdIndex = i
-			break
-		}
-	}
-	require.Greater(t, createdIndex, -1)
-	created := events[createdIndex]
-	destinationID := created.ConversationID
-	require.NotEqual(t, originID, destinationID)
-
-	beforeIDs := make([]string, 0)
-	afterIDs := make([]string, 0)
-	for i, ev := range events {
-		for _, entry := range ev.ActivityEntries {
-			if i < createdIndex {
-				require.Equal(t, originID, ev.ConversationID, "pre-move activity owner")
-				beforeIDs = append(beforeIDs, entry.ID)
-				continue
-			}
-			require.Equal(t, destinationID, ev.ConversationID, "post-move activity owner")
-			afterIDs = append(afterIDs, entry.ID)
-		}
-		for range ev.ActivityRounds {
-			if i < createdIndex {
-				require.Equal(t, originID, ev.ConversationID)
-				continue
-			}
-			require.Equal(t, destinationID, ev.ConversationID)
-		}
-	}
-	require.NotEmpty(t, beforeIDs)
-	require.NotEmpty(t, afterIDs)
-
-	require.Len(t, created.Exchange, 2)
-	moveSnapshot := created.Exchange[1].Activity()
-	require.NotNil(t, moveSnapshot)
-	require.Len(t, moveSnapshot.Entries, 3)
-
-	destination, err := svc.GetConversation(context.Background(), destinationID)
-	require.NoError(t, err)
-	finalActivity := destination.Messages()[1].Activity()
-	require.NotNil(t, finalActivity)
-	require.Len(t, finalActivity.Entries, 4)
-	for i := range moveSnapshot.Entries {
-		require.Equal(t, moveSnapshot.Entries[i].ID, finalActivity.Entries[i].ID)
-		require.Equal(t, moveSnapshot.Entries[i].Kind, finalActivity.Entries[i].Kind)
-		require.Equal(t, moveSnapshot.Entries[i].Range, finalActivity.Entries[i].Range)
-		require.Equal(t, moveSnapshot.Entries[i].Timing, finalActivity.Entries[i].Timing)
-		require.Equal(t, moveSnapshot.Entries[i].Metadata, finalActivity.Entries[i].Metadata)
-	}
-	require.Equal(t, finalActivity, mergeActivityEvents(t, events))
-}
-
-func findActionEntry(t *testing.T, activity *domain.ActivityIndex, id string) domain.ActivityEntry {
-	t.Helper()
-	require.NotNil(t, activity)
-	for _, entry := range activity.Entries {
-		if entry.ID == id && entry.Kind == domain.ActivityKindAction {
-			return entry
-		}
-	}
-	t.Fatalf("action entry %s not found", id)
-	return domain.ActivityEntry{}
 }

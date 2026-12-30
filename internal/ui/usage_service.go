@@ -4,40 +4,38 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/lynvael/Lily/internal/conversation/domain"
+	convports "github.com/lynvael/Lily/internal/conversation/ports"
 	usageapp "github.com/lynvael/Lily/internal/usage/app"
 	usagedomain "github.com/lynvael/Lily/internal/usage/domain"
 )
 
 // UsageBackend is the usage app API consumed by UsageService.
 type UsageBackend interface {
-	DialogueSummary(ctx context.Context, conversationID string) (usagedomain.DialogueSummary, error)
+	GlobalSummary(ctx context.Context) (usageapp.GlobalSummary, error)
 	MessageUsageDetails(
 		ctx context.Context,
-		conversationID string,
-		knownMessageIDs []string,
+		messageIDs []string,
 	) (usageapp.MessageUsageDetails, error)
 }
 
-// ConversationReader reads the conversation aggregate needed to join messages
-// with their metered usage.
-type ConversationReader interface {
-	GetConversation(ctx context.Context, id domain.ConversationID) (domain.Conversation, error)
+// HistoryReader reads dialogue history pages needed to join messages with
+// their metered usage.
+type HistoryReader interface {
+	GetHistory(ctx context.Context, query convports.HistoryPageQuery) (convports.HistoryPage, error)
 }
 
 // UsageOption configures UsageService.
 type UsageOption func(*UsageService)
 
-// WithConversationReader attaches the conversation lookup used by
-// GetDialogueMessages.
-func WithConversationReader(reader ConversationReader) UsageOption {
-	return func(s *UsageService) { s.conversations = reader }
+// WithHistoryReader attaches the history reader used by GetUsageMessages.
+func WithHistoryReader(reader HistoryReader) UsageOption {
+	return func(s *UsageService) { s.history = reader }
 }
 
-// UsageService binds dialogue usage statistics to the frontend.
+// UsageService binds global usage statistics to the frontend.
 type UsageService struct {
-	usage         UsageBackend
-	conversations ConversationReader
+	usage   UsageBackend
+	history HistoryReader
 }
 
 func NewUsageService(usage UsageBackend, opts ...UsageOption) *UsageService {
@@ -50,69 +48,83 @@ func NewUsageService(usage UsageBackend, opts ...UsageOption) *UsageService {
 	return s
 }
 
-// GetDialogueUsage aggregates the metering ledger of one dialogue into the
-// Overall and per-profile views.
-func (s *UsageService) GetDialogueUsage(conversationID string) (DialogueUsage, error) {
-	id, err := domain.ParseConversationID(conversationID)
+// GetUsageSummary aggregates the metering ledger over all time into the
+// Overall and per-profile views plus the unattributed detail bucket.
+func (s *UsageService) GetUsageSummary() (UsageSummary, error) {
+	global, err := s.usage.GlobalSummary(context.Background())
 	if err != nil {
-		return DialogueUsage{}, fmt.Errorf("ui: get dialogue usage: %w", err)
+		return UsageSummary{}, fmt.Errorf("ui: get usage summary: %w", err)
 	}
-	summary, err := s.usage.DialogueSummary(context.Background(), string(id))
-	if err != nil {
-		return DialogueUsage{}, fmt.Errorf("ui: get dialogue usage %s: %w", conversationID, err)
+	out := UsageSummary{
+		Overall:      toOverallUsageDTO(global.Summary.Overall),
+		Profiles:     make([]ProfileUsage, 0, len(global.Summary.Profiles)),
+		Unattributed: make([]MessageKindUsage, 0, len(global.Unattributed)),
 	}
-	return toDialogueUsageDTO(summary), nil
+	for _, profile := range global.Summary.Profiles {
+		out.Profiles = append(out.Profiles, ProfileUsage{
+			Kind:                  string(profile.Kind),
+			ProfileID:             profile.ProfileID,
+			Model:                 profile.Model,
+			Calls:                 profile.Calls,
+			FailedCalls:           profile.FailedCalls,
+			CancelledCalls:        profile.CancelledCalls,
+			Tokens:                usageTokenStats(profile.Tokens),
+			TokensKnown:           profile.TokensKnown,
+			DecodeTokensPerSecond: profile.DecodeTokensPerSecond,
+			AvgTtftMs:             profile.AvgTTFTMs,
+			TimeMs:                profile.TimeMs,
+			AudioInMs:             profile.AudioInMs,
+			CharsIn:               profile.CharsIn,
+			AudioOutMs:            profile.AudioOutMs,
+			Cost:                  costSummaryDTO(profile.Cost),
+		})
+	}
+	for _, group := range global.Unattributed {
+		out.Unattributed = append(out.Unattributed, toMessageKindUsageDTO(group))
+	}
+	return out, nil
 }
 
-// GetDialogueMessages joins conversation messages with their metered usage
-// groups, reply statistics and per-call decision details. Ledger records whose
-// message id is unknown to the conversation are folded into Unattributed.
-func (s *UsageService) GetDialogueMessages(conversationID string) (DialogueMessages, error) {
-	id, err := domain.ParseConversationID(conversationID)
+// GetUsageMessages joins a keyset page of dialogue messages with their metered
+// usage groups, reply statistics and per-call decision details. Ledger records
+// are selected only for the message ids on the page.
+func (s *UsageService) GetUsageMessages(cursor string, direction string, limit int) (UsageMessagesPage, error) {
+	query, err := convports.NormalizeHistoryPageQuery(cursor, convports.PageDirection(direction), limit)
 	if err != nil {
-		return DialogueMessages{}, fmt.Errorf("ui: get dialogue messages: %w", err)
+		return UsageMessagesPage{}, fmt.Errorf("ui: get usage messages: %w", err)
 	}
-	if s.conversations == nil {
-		return DialogueMessages{}, fmt.Errorf(
-			"ui: get dialogue messages %s: conversation reader unavailable",
-			conversationID,
-		)
+	if s.history == nil {
+		return UsageMessagesPage{}, fmt.Errorf("ui: get usage messages: history reader unavailable")
 	}
-	conv, err := s.conversations.GetConversation(context.Background(), id)
+	page, err := s.history.GetHistory(context.Background(), query)
 	if err != nil {
-		return DialogueMessages{}, fmt.Errorf("ui: get dialogue messages %s: %w", conversationID, err)
+		return UsageMessagesPage{}, fmt.Errorf("ui: get usage messages: %w", err)
 	}
-	messages := conv.Messages()
-	knownIDs := make([]string, 0, len(messages))
-	for _, message := range messages {
-		knownIDs = append(knownIDs, string(message.ID()))
+	knownIDs := make([]string, 0, len(page.Messages))
+	for _, item := range page.Messages {
+		knownIDs = append(knownIDs, string(item.Message.ID()))
 	}
-	details, err := s.usage.MessageUsageDetails(
-		context.Background(),
-		string(id),
-		knownIDs,
-	)
+	details, err := s.usage.MessageUsageDetails(context.Background(), knownIDs)
 	if err != nil {
-		return DialogueMessages{}, fmt.Errorf("ui: get dialogue messages %s: %w", conversationID, err)
+		return UsageMessagesPage{}, fmt.Errorf("ui: get usage messages: %w", err)
 	}
-	report := details.Report
-	costs := details.Costs
-	groupsByMessage := make(map[string][]usagedomain.MessageKindUsage, len(report.Messages))
-	for _, usageMessage := range report.Messages {
+	groupsByMessage := make(map[string][]usagedomain.MessageKindUsage, len(details.Report.Messages))
+	for _, usageMessage := range details.Report.Messages {
 		groupsByMessage[usageMessage.MessageID] = usageMessage.Groups
 	}
-
-	out := DialogueMessages{
-		Messages:     make([]DialogueMessage, 0, len(messages)),
-		Unattributed: make([]MessageKindUsage, 0, len(report.Unattributed)),
+	out := UsageMessagesPage{
+		Messages:    make([]UsageMessage, 0, len(page.Messages)),
+		OlderCursor: page.OlderCursor,
+		NewerCursor: page.NewerCursor,
 	}
-	for _, message := range messages {
+	for _, item := range page.Messages {
+		message := item.Message
 		stats := message.Stats()
 		groups := groupsByMessage[string(message.ID())]
 		if stats == nil && len(groups) == 0 {
 			continue
 		}
-		dto := DialogueMessage{
+		dto := UsageMessage{
 			MessageID: string(message.ID()),
 			Role:      string(message.Role()),
 			Status:    string(message.Status()),
@@ -125,17 +137,14 @@ func (s *UsageService) GetDialogueMessages(conversationID string) (DialogueMessa
 		}
 		if stats != nil {
 			var cost *usagedomain.MessageCost
-			if costs != nil {
-				if found, ok := costs[string(message.ID())]; ok {
+			if details.Costs != nil {
+				if found, ok := details.Costs[string(message.ID())]; ok {
 					cost = &found
 				}
 			}
 			dto.Reply = toMessageStats(stats, message.CreatedAt(), message.UpdatedAt(), cost)
 		}
 		out.Messages = append(out.Messages, dto)
-	}
-	for _, group := range report.Unattributed {
-		out.Unattributed = append(out.Unattributed, toMessageKindUsageDTO(group))
 	}
 	return out, nil
 }
@@ -191,33 +200,6 @@ func toDecisionDetailDTO(detail *usagedomain.DecisionDetail) *DecisionDetail {
 		Fallback:      detail.Fallback,
 		ResponseJSON:  string(detail.Response),
 	}
-}
-
-func toDialogueUsageDTO(summary usagedomain.DialogueSummary) DialogueUsage {
-	out := DialogueUsage{
-		Overall:  toOverallUsageDTO(summary.Overall),
-		Profiles: make([]ProfileUsage, 0, len(summary.Profiles)),
-	}
-	for _, profile := range summary.Profiles {
-		out.Profiles = append(out.Profiles, ProfileUsage{
-			Kind:                  string(profile.Kind),
-			ProfileID:             profile.ProfileID,
-			Model:                 profile.Model,
-			Calls:                 profile.Calls,
-			FailedCalls:           profile.FailedCalls,
-			CancelledCalls:        profile.CancelledCalls,
-			Tokens:                usageTokenStats(profile.Tokens),
-			TokensKnown:           profile.TokensKnown,
-			DecodeTokensPerSecond: profile.DecodeTokensPerSecond,
-			AvgTtftMs:             profile.AvgTTFTMs,
-			TimeMs:                profile.TimeMs,
-			AudioInMs:             profile.AudioInMs,
-			CharsIn:               profile.CharsIn,
-			AudioOutMs:            profile.AudioOutMs,
-			Cost:                  costSummaryDTO(profile.Cost),
-		})
-	}
-	return out
 }
 
 func toOverallUsageDTO(overall usagedomain.OverallTotals) OverallUsage {

@@ -25,9 +25,8 @@ func (p InterruptionPreparation) Configured() bool { return p.configured }
 
 // InterruptionInput carries the voice observations for one attempt.
 type InterruptionInput struct {
-	ConversationID string
-	CurrentReply   string
-	UserPhrase     string
+	CurrentReply string
+	UserPhrase   string
 }
 
 // InterruptionResult is the effective outcome and usage payload of one attempt.
@@ -74,7 +73,7 @@ func (a *Arbiter) ResolveInterruption(
 		Decision:  lilydomain.InterruptionYield,
 		ProfileID: prep.settings.DecisionProfileID,
 	}
-	contextText := a.loadContext(outer, in.ConversationID)
+	contextText := a.loadContext(outer)
 	if err := outer.Err(); err != nil {
 		result.Failed = true
 		result.Err = fmt.Errorf("lily: interruption: decide: %w", err)
@@ -151,8 +150,8 @@ func failedInterruptionResult(result InterruptionResult, err error) Interruption
 	return result
 }
 
-func (a *Arbiter) loadContext(ctx context.Context, conversationID string) string {
-	messages, err := a.history.Messages(ctx, conversationID, interruptionContextMessages)
+func (a *Arbiter) loadContext(ctx context.Context) string {
+	messages, err := a.history.Messages(ctx, interruptionContextMessages)
 	if err != nil {
 		if ctx.Err() == nil {
 			a.logger.Warn("lily: interruption context", "error", err)

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"unicode/utf8"
@@ -26,20 +27,32 @@ type requestBudget struct {
 	historyCost   int
 }
 
-func planRequestBudget(
+// planRequestBudgetWithRepo loads the lightweight context projection in
+// bounded backward pages and applies the ADR-0014 whole-unit budget.
+func planRequestBudgetWithRepo(
+	ctx context.Context,
+	repo ports.DialogueRepository,
 	model ports.ChatModel,
 	params domain.GenerationParams,
 	systemPrompt string,
-	history []ports.ChatMessage,
+	preserveThinking bool,
 	tools []ports.ToolDefinition,
 	logger *slog.Logger,
 ) (requestBudget, error) {
 	reporter, ok := model.(ports.ContextWindowReporter)
 	if !ok {
+		history, err := loadAllContext(ctx, repo, preserveThinking)
+		if err != nil {
+			return requestBudget{}, err
+		}
 		return unfittedBudget(params, history, tools), nil
 	}
 	window := reporter.ContextWindowTokens()
 	if window <= 0 {
+		history, err := loadAllContext(ctx, repo, preserveThinking)
+		if err != nil {
+			return requestBudget{}, err
+		}
 		return unfittedBudget(params, history, tools), nil
 	}
 
@@ -67,7 +80,7 @@ func planRequestBudget(
 		)
 	}
 
-	trimmed, err := trimHistoryToBudget(history, avail, window)
+	trimmed, used, err := loadBudgetedContext(ctx, repo, preserveThinking, avail, window)
 	if err != nil {
 		return requestBudget{}, err
 	}
@@ -77,7 +90,7 @@ func planRequestBudget(
 		tools:         tools,
 		window:        window,
 		messageBudget: avail,
-		historyCost:   messagesTokens(trimmed),
+		historyCost:   used,
 	}, nil
 }
 
@@ -114,67 +127,107 @@ func messageBudgetTokens(window int, systemPrompt string, maxTokens int, tools [
 	return window - requestOverheadTokens - estimateTokens(systemPrompt) - maxTokens - estimateToolsTokens(tools)
 }
 
-// trimHistoryToBudget keeps whole conversation units newest to oldest until
-// the next older unit no longer fits.
-func trimHistoryToBudget(history []ports.ChatMessage, avail, window int) ([]ports.ChatMessage, error) {
-	units := splitHistoryUnits(history)
-	if len(units) == 0 {
-		return history, nil
-	}
-	newestIndex := len(units) - 1
-	newestCost := messagesTokens(units[newestIndex])
-	if newestCost > avail {
-		return nil, fmt.Errorf(
-			"%w: context window %d tokens is too small for the new message (%d tokens needed, %d available)",
-			domain.ErrContextBudgetExhausted,
-			window,
-			newestCost,
-			avail,
-		)
-	}
-
-	start := newestIndex
-	used := newestCost
-	for start > 0 {
-		cost := messagesTokens(units[start-1])
-		if used+cost > avail {
+func loadAllContext(
+	ctx context.Context,
+	repo ports.DialogueRepository,
+	preserveThinking bool,
+) ([]ports.ChatMessage, error) {
+	var groups [][]ports.ChatMessage
+	before := int64(0)
+	for {
+		page, err := repo.ContextGroups(ctx, ports.ContextQuery{
+			PreserveThinking: preserveThinking,
+			BeforeSeq:        before,
+			Limit:            ports.DefaultContextGroupLimit,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if len(page.Groups) == 0 {
 			break
 		}
-		start--
-		used += cost
+		for _, group := range page.Groups {
+			groups = append(groups, contextGroupMessages(group))
+		}
+		if !page.HasMore {
+			break
+		}
+		before = page.Groups[len(page.Groups)-1].Seq
 	}
-	if start == 0 {
-		return history, nil
+	history := make([]ports.ChatMessage, 0)
+	for i := len(groups) - 1; i >= 0; i-- {
+		history = append(history, groups[i]...)
 	}
-	trimmed := make([]ports.ChatMessage, 0)
-	for _, unit := range units[start:] {
-		trimmed = append(trimmed, unit...)
-	}
-	return trimmed, nil
+	return history, nil
 }
 
-// splitHistoryUnits groups consecutive user messages and the assistant
-// messages that follow them into one unit. Leading assistant-only messages
-// form their own oldest unit.
-func splitHistoryUnits(history []ports.ChatMessage) [][]ports.ChatMessage {
-	units := make([][]ports.ChatMessage, 0, len(history))
-	currentClosed := true
-	for _, msg := range history {
-		if msg.Role == domain.RoleUser {
-			if currentClosed {
-				units = append(units, nil)
-				currentClosed = false
-			}
-		} else {
-			if len(units) == 0 {
-				units = append(units, nil)
-			}
-			currentClosed = true
+func loadBudgetedContext(
+	ctx context.Context,
+	repo ports.DialogueRepository,
+	preserveThinking bool,
+	avail, window int,
+) ([]ports.ChatMessage, int, error) {
+	var selected [][]ports.ChatMessage
+	used := 0
+	newest := true
+	stopped := false
+	before := int64(0)
+	for !stopped {
+		page, err := repo.ContextGroups(ctx, ports.ContextQuery{
+			PreserveThinking: preserveThinking,
+			BeforeSeq:        before,
+			Limit:            ports.DefaultContextGroupLimit,
+		})
+		if err != nil {
+			return nil, 0, err
 		}
-		last := len(units) - 1
-		units[last] = append(units[last], msg)
+		if len(page.Groups) == 0 {
+			break
+		}
+		for _, group := range page.Groups {
+			messages := contextGroupMessages(group)
+			cost := messagesTokens(messages)
+			if newest {
+				newest = false
+				if cost > avail {
+					return nil, 0, fmt.Errorf(
+						"%w: context window %d tokens is too small for the new message (%d tokens needed, %d available)",
+						domain.ErrContextBudgetExhausted,
+						window,
+						cost,
+						avail,
+					)
+				}
+			}
+			if used+cost > avail {
+				stopped = true
+				break
+			}
+			selected = append(selected, messages)
+			used += cost
+		}
+		if stopped || !page.HasMore {
+			break
+		}
+		before = page.Groups[len(page.Groups)-1].Seq
 	}
-	return units
+	history := make([]ports.ChatMessage, 0)
+	for i := len(selected) - 1; i >= 0; i-- {
+		history = append(history, selected[i]...)
+	}
+	return history, used, nil
+}
+
+func contextGroupMessages(group ports.ContextGroup) []ports.ChatMessage {
+	out := make([]ports.ChatMessage, 0, len(group.Messages))
+	for _, msg := range group.Messages {
+		out = append(out, ports.ChatMessage{
+			Role:             msg.Role,
+			Content:          msg.Text,
+			ReasoningContent: msg.Reasoning,
+		})
+	}
+	return out
 }
 
 func outputReserve(window, maxTokens int) int {

@@ -113,7 +113,30 @@ func TestDefaultDBPath(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
 	cfg, err := load(filepath.Join(t.TempDir(), "absent.json"), "", nil)
 	require.NoError(t, err)
-	require.Contains(t, cfg.DBPath, "lily.db")
+	require.Equal(t, DefaultDBFileName, filepath.Base(cfg.DBPath))
+	require.NotEqual(t, "lily.db", filepath.Base(cfg.DBPath))
+}
+
+func TestLegacyDefaultConfigDBPathRedirectsSibling(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("APPDATA", dir)
+	legacy := filepath.Join(dir, "Lily", "lily.db")
+	content := `{"dbPath": "` + strings.ReplaceAll(legacy, `\`, `\\`) + `"}`
+	cfg, err := load(writeConfig(t, content), "", nil)
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(dir, "Lily", DefaultDBFileName), cfg.DBPath)
+}
+
+func TestLegacyEnvDBPathRejected(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("APPDATA", dir)
+	legacy := filepath.Join(dir, "Lily", "lily.db")
+	_, err := load(
+		filepath.Join(t.TempDir(), "absent.json"),
+		"",
+		[]string{"LILY_DB_PATH=" + legacy},
+	)
+	require.ErrorIs(t, err, ErrLegacyDBPath)
 }
 
 func TestLoadEnvFileOverrides(t *testing.T) {

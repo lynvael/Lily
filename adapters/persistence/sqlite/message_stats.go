@@ -189,164 +189,114 @@ func boolToInt(v bool) int64 {
 	return 0
 }
 
-func loadMessageStats(
+const messageStatsQueryBatchSize = 200
+
+// loadMessageStatsByIDs loads stats snapshots only for the requested message ids.
+func loadMessageStatsByIDs(
 	ctx context.Context,
 	q sqlx.QueryerContext,
-	conversationID convdomain.ConversationID,
+	ids []string,
 ) (map[string]*convdomain.ReplyStats, error) {
-	rows, err := q.QueryContext(ctx,
-		`SELECT ms.message_id, ms.model, ms.profile_id, ms.context_window,
-		        ms.usage_known, ms.prompt_tokens, ms.completion_tokens, ms.total_tokens,
-		        ms.cached_prompt_tokens, ms.cache_write_tokens, ms.reasoning_tokens,
-		        ms.model_ms, ms.tool_ms, ms.decode_ms, ms.steps_json
-		   FROM message_stats ms
-		   JOIN messages m ON m.id = ms.message_id
-		  WHERE m.conversation_id = ?`,
-		string(conversationID),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("get conversation %s message_stats: %w", conversationID, err)
-	}
-	defer rows.Close()
-
 	out := make(map[string]*convdomain.ReplyStats)
-	for rows.Next() {
-		var row messageStatsRow
-		if err := rows.Scan(
-			&row.MessageID,
-			&row.Model,
-			&row.ProfileID,
-			&row.ContextWindow,
-			&row.UsageKnown,
-			&row.PromptTokens,
-			&row.CompletionTokens,
-			&row.TotalTokens,
-			&row.CachedPrompt,
-			&row.CacheWrite,
-			&row.Reasoning,
-			&row.ModelMs,
-			&row.ToolMs,
-			&row.DecodeMs,
-			&row.StepsJSON,
-		); err != nil {
-			if ctx.Err() != nil {
-				return nil, fmt.Errorf("get conversation %s message_stats: %w", conversationID, ctx.Err())
-			}
-			return nil, fmt.Errorf("get conversation %s: %w: scan message_stats: %w", conversationID, ErrCorruptData, err)
-		}
-		stats, err := restoreMessageStats(row)
-		if err != nil {
-			return nil, fmt.Errorf("get conversation %s: %w: message stats %s: %w", conversationID, ErrCorruptData, row.MessageID, err)
-		}
-		out[row.MessageID] = stats
+	if len(ids) == 0 {
+		return out, nil
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("get conversation %s message_stats: %w", conversationID, err)
+	for start := 0; start < len(ids); start += messageStatsQueryBatchSize {
+		batch := ids[start:min(start+messageStatsQueryBatchSize, len(ids))]
+		query, args, err := sqlx.In(
+			`SELECT message_id, model, profile_id, context_window,
+			        usage_known, prompt_tokens, completion_tokens, total_tokens,
+			        cached_prompt_tokens, cache_write_tokens, reasoning_tokens,
+			        model_ms, tool_ms, decode_ms, steps_json
+			   FROM message_stats
+			  WHERE message_id IN (?)`,
+			batch,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("build message_stats lookup: %w", err)
+		}
+		var rows []messageStatsRow
+		if err := sqlx.SelectContext(ctx, q, &rows, query, args...); err != nil {
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("message_stats: %w", ctx.Err())
+			}
+			return nil, fmt.Errorf("%w: read message_stats: %w", ErrCorruptData, err)
+		}
+		for _, row := range rows {
+			stats, err := restoreMessageStats(row)
+			if err != nil {
+				return nil, fmt.Errorf("%w: message stats %s: %w", ErrCorruptData, row.MessageID, err)
+			}
+			out[row.MessageID] = stats
+		}
 	}
 	return out, nil
 }
 
-const (
-	// Keep each multi-row statement below SQLite's legacy 999 host-parameter
-	// limit: 15 parameters per stats row (50 rows = 750).
-	messageStatsUpsertBatchSize = 50
-	// One parameter per message id (100 parameters).
-	messageStatsDeleteBatchSize = 100
-)
-
-func syncMessageStats(ctx context.Context, tx *sqlx.Tx, c *convdomain.Conversation) error {
-	retained := make(map[string]struct{})
-	upserts := make([]messageStatsRow, 0)
-	for _, m := range c.Messages() {
-		stats := m.Stats()
-		if stats == nil {
-			continue
-		}
-		row, err := buildMessageStatsRow(string(m.ID()), stats)
-		if err != nil {
-			return fmt.Errorf("build message stats %s: %w", m.ID(), err)
-		}
-		retained[row.MessageID] = struct{}{}
-		upserts = append(upserts, row)
-	}
-
-	for start := 0; start < len(upserts); start += messageStatsUpsertBatchSize {
-		batch := upserts[start:min(start+messageStatsUpsertBatchSize, len(upserts))]
-		if _, err := tx.NamedExecContext(ctx,
-			`INSERT INTO message_stats (
-			     message_id, model, profile_id, context_window, usage_known,
-			     prompt_tokens, completion_tokens, total_tokens,
-			     cached_prompt_tokens, cache_write_tokens, reasoning_tokens,
-			     model_ms, tool_ms, decode_ms, steps_json
-			 ) VALUES (
-			     :message_id, :model, :profile_id, :context_window, :usage_known,
-			     :prompt_tokens, :completion_tokens, :total_tokens,
-			     :cached_prompt_tokens, :cache_write_tokens, :reasoning_tokens,
-			     :model_ms, :tool_ms, :decode_ms, :steps_json
-			 )
-			 ON CONFLICT (message_id) DO UPDATE SET
-			     model = excluded.model,
-			     profile_id = excluded.profile_id,
-			     context_window = excluded.context_window,
-			     usage_known = excluded.usage_known,
-			     prompt_tokens = excluded.prompt_tokens,
-			     completion_tokens = excluded.completion_tokens,
-			     total_tokens = excluded.total_tokens,
-			     cached_prompt_tokens = excluded.cached_prompt_tokens,
-			     cache_write_tokens = excluded.cache_write_tokens,
-			     reasoning_tokens = excluded.reasoning_tokens,
-			     model_ms = excluded.model_ms,
-			     tool_ms = excluded.tool_ms,
-			     decode_ms = excluded.decode_ms,
-			     steps_json = excluded.steps_json
-			 WHERE message_stats.model <> excluded.model
-			    OR message_stats.profile_id <> excluded.profile_id
-			    OR message_stats.context_window <> excluded.context_window
-			    OR message_stats.usage_known <> excluded.usage_known
-			    OR message_stats.prompt_tokens <> excluded.prompt_tokens
-			    OR message_stats.completion_tokens <> excluded.completion_tokens
-			    OR message_stats.total_tokens <> excluded.total_tokens
-			    OR message_stats.cached_prompt_tokens <> excluded.cached_prompt_tokens
-			    OR message_stats.cache_write_tokens <> excluded.cache_write_tokens
-			    OR message_stats.reasoning_tokens <> excluded.reasoning_tokens
-			    OR message_stats.model_ms <> excluded.model_ms
-			    OR message_stats.tool_ms <> excluded.tool_ms
-			    OR message_stats.decode_ms <> excluded.decode_ms
-			    OR message_stats.steps_json <> excluded.steps_json`,
-			batch,
+// saveMessageStats upserts the terminal stats snapshot or removes a stale row
+// when the reply has no stats.
+func saveMessageStats(
+	ctx context.Context,
+	tx *sqlx.Tx,
+	messageID string,
+	stats *convdomain.ReplyStats,
+) error {
+	if stats == nil {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM message_stats WHERE message_id = ?`, messageID,
 		); err != nil {
-			return fmt.Errorf("upsert message_stats: %w", err)
+			return fmt.Errorf("delete message_stats %s: %w", messageID, err)
 		}
+		return nil
 	}
-
-	var existing []string
-	if err := sqlx.SelectContext(ctx, tx, &existing,
-		`SELECT ms.message_id
-		   FROM message_stats ms
-		   JOIN messages m ON m.id = ms.message_id
-		  WHERE m.conversation_id = ?`,
-		string(c.ID()),
+	row, err := buildMessageStatsRow(messageID, stats)
+	if err != nil {
+		return fmt.Errorf("build message stats %s: %w", messageID, err)
+	}
+	if _, err := tx.NamedExecContext(ctx,
+		`INSERT INTO message_stats (
+		     message_id, model, profile_id, context_window, usage_known,
+		     prompt_tokens, completion_tokens, total_tokens,
+		     cached_prompt_tokens, cache_write_tokens, reasoning_tokens,
+		     model_ms, tool_ms, decode_ms, steps_json
+		 ) VALUES (
+		     :message_id, :model, :profile_id, :context_window, :usage_known,
+		     :prompt_tokens, :completion_tokens, :total_tokens,
+		     :cached_prompt_tokens, :cache_write_tokens, :reasoning_tokens,
+		     :model_ms, :tool_ms, :decode_ms, :steps_json
+		 )
+		 ON CONFLICT (message_id) DO UPDATE SET
+		     model = excluded.model,
+		     profile_id = excluded.profile_id,
+		     context_window = excluded.context_window,
+		     usage_known = excluded.usage_known,
+		     prompt_tokens = excluded.prompt_tokens,
+		     completion_tokens = excluded.completion_tokens,
+		     total_tokens = excluded.total_tokens,
+		     cached_prompt_tokens = excluded.cached_prompt_tokens,
+		     cache_write_tokens = excluded.cache_write_tokens,
+		     reasoning_tokens = excluded.reasoning_tokens,
+		     model_ms = excluded.model_ms,
+		     tool_ms = excluded.tool_ms,
+		     decode_ms = excluded.decode_ms,
+		     steps_json = excluded.steps_json
+		 WHERE message_stats.model <> excluded.model
+		    OR message_stats.profile_id <> excluded.profile_id
+		    OR message_stats.context_window <> excluded.context_window
+		    OR message_stats.usage_known <> excluded.usage_known
+		    OR message_stats.prompt_tokens <> excluded.prompt_tokens
+		    OR message_stats.completion_tokens <> excluded.completion_tokens
+		    OR message_stats.total_tokens <> excluded.total_tokens
+		    OR message_stats.cached_prompt_tokens <> excluded.cached_prompt_tokens
+		    OR message_stats.cache_write_tokens <> excluded.cache_write_tokens
+		    OR message_stats.reasoning_tokens <> excluded.reasoning_tokens
+		    OR message_stats.model_ms <> excluded.model_ms
+		    OR message_stats.tool_ms <> excluded.tool_ms
+		    OR message_stats.decode_ms <> excluded.decode_ms
+		    OR message_stats.steps_json <> excluded.steps_json`,
+		row,
 	); err != nil {
-		return fmt.Errorf("delete orphan message_stats: %w", err)
-	}
-	stale := make([]string, 0, len(existing))
-	for _, id := range existing {
-		if _, ok := retained[id]; !ok {
-			stale = append(stale, id)
-		}
-	}
-	for start := 0; start < len(stale); start += messageStatsDeleteBatchSize {
-		batch := stale[start:min(start+messageStatsDeleteBatchSize, len(stale))]
-		query, args, err := sqlx.In(
-			`DELETE FROM message_stats WHERE message_id IN (?)`,
-			batch,
-		)
-		if err != nil {
-			return fmt.Errorf("build delete orphan message_stats: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, tx.Rebind(query), args...); err != nil {
-			return fmt.Errorf("delete orphan message_stats: %w", err)
-		}
+		return fmt.Errorf("upsert message_stats %s: %w", messageID, err)
 	}
 	return nil
 }

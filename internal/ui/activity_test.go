@@ -9,16 +9,14 @@ import (
 
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
 	"github.com/lynvael/Lily/internal/conversation/domain"
+	convports "github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/ui"
-	voiceapp "github.com/lynvael/Lily/internal/voice/app"
 )
 
 func testActivityFixture(
 	t *testing.T,
-) (domain.ConversationID, domain.MessageID, domain.Message, *domain.ActivityIndex, []domain.Message) {
+) (domain.MessageID, *domain.ActivityIndex, []domain.Message) {
 	t.Helper()
-	convID, err := domain.NewConversationID()
-	require.NoError(t, err)
 	userID, err := domain.NewMessageID()
 	require.NoError(t, err)
 	replyID, err := domain.NewMessageID()
@@ -62,10 +60,10 @@ func testActivityFixture(
 					Duration: &toolDuration,
 				},
 				Metadata: &domain.ActivityMetadata{
-					Kind:  "conversation",
-					Label: "Create conversation",
-					Icon:  "message-square-plus",
-					Group: "conversation",
+					Kind:  "utility",
+					Label: "Calculate",
+					Icon:  "calculator",
+					Group: "tools",
 				},
 			},
 			{
@@ -108,9 +106,9 @@ func testActivityFixture(
 			Reasoning: "think",
 			ToolCalls: []domain.ToolCallRecord{{
 				ID:        "call_1",
-				Name:      "create_conversation",
-				Arguments: `{"title":"T"}`,
-				Result:    `{"conversationId":"conv_x"}`,
+				Name:      "calculator",
+				Arguments: `{"v":1}`,
+				Result:    `{"ok":true}`,
 				Status:    domain.ToolCallCompleted,
 				Duration:  toolDuration,
 			}},
@@ -119,87 +117,7 @@ func testActivityFixture(
 		nil,
 	)
 	require.NoError(t, err)
-	conv, err := domain.RestoreConversation(convID, "Chat", now, now, []domain.Message{user, reply})
-	require.NoError(t, err)
-	messages := conv.Messages()
-	return convID, replyID, reply, messages[1].Activity(), messages
-}
-
-func TestChatServiceHistoryActivityDTO(t *testing.T) {
-	convID, replyID, _, snapshot, activityMessages := testActivityFixture(t)
-	legacyReplyID, err := domain.NewMessageID()
-	require.NoError(t, err)
-	now := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
-	legacyConvID, err := domain.NewConversationID()
-	require.NoError(t, err)
-	legacyConv, err := domain.NewConversation(legacyConvID, "Legacy", now)
-	require.NoError(t, err)
-	_, err = legacyConv.AppendUserMessage(mustMessageID(t), "hello", now)
-	require.NoError(t, err)
-	legacyMsg, err := domain.RestoreMessage(
-		legacyReplyID,
-		domain.RoleAssistant,
-		"legacy answer",
-		domain.MessageCompleted,
-		now,
-		now,
-		domain.RestoredArtifacts{},
-		nil,
-	)
-	require.NoError(t, err)
-	legacyConv, err = domain.RestoreConversation(
-		legacyConvID,
-		"Legacy",
-		now,
-		now,
-		append(legacyConv.Messages(), legacyMsg),
-	)
-	require.NoError(t, err)
-	require.Nil(t, legacyConv.Messages()[1].Activity())
-
-	backend := &fakeChatBackend{conversations: map[domain.ConversationID]domain.Conversation{}}
-	activityConv, err := domain.RestoreConversation(
-		convID,
-		"Chat",
-		now,
-		now,
-		activityMessages,
-	)
-	require.NoError(t, err)
-	backend.conversations[convID] = *activityConv
-	backend.conversations[legacyConvID] = *legacyConv
-	svc := ui.NewChatService(backend, &fakeEmitter{})
-
-	convDTO, err := svc.GetConversation(string(convID))
-	require.NoError(t, err)
-	require.Len(t, convDTO.Messages, 2)
-	msgDTO := convDTO.Messages[1]
-	require.Equal(t, string(replyID), msgDTO.ID)
-	require.NotNil(t, msgDTO.Activity)
-	require.Equal(t, snapshot, mustDomainActivityFromDTO(t, msgDTO.Activity))
-	require.Equal(t, "pre final", msgDTO.Content)
-	require.Equal(t, "think", msgDTO.Reasoning)
-	require.Len(t, msgDTO.Activity.Entries, 4)
-	require.Equal(t, &ui.MessageActivityRange{Source: "text", Start: 4, End: 9}, msgDTO.Activity.Entries[3].Range)
-	require.NotNil(t, msgDTO.Activity.Entries[0].Timing)
-	require.NotNil(t, msgDTO.Activity.Entries[0].Timing.DurationMs)
-	require.Equal(t, int64(500), *msgDTO.Activity.Entries[0].Timing.DurationMs)
-	require.Equal(t, "conversation", msgDTO.Activity.Entries[2].Metadata.Kind)
-	require.Equal(t, "Create conversation", msgDTO.Activity.Entries[2].Metadata.Label)
-
-	legacyDTO, err := svc.GetConversation(string(legacyConvID))
-	require.NoError(t, err)
-	require.Nil(t, legacyDTO.Messages[1].Activity)
-	payload, err := json.Marshal(legacyDTO.Messages[1])
-	require.NoError(t, err)
-	require.NotContains(t, string(payload), `"activity"`)
-}
-
-func mustMessageID(t *testing.T) domain.MessageID {
-	t.Helper()
-	id, err := domain.NewMessageID()
-	require.NoError(t, err)
-	return id
+	return replyID, reply.Activity(), []domain.Message{user, reply}
 }
 
 func mustDomainActivityFromDTO(t *testing.T, dto *ui.MessageActivity) *domain.ActivityIndex {
@@ -264,62 +182,15 @@ func mustDomainActivityFromDTO(t *testing.T, dto *ui.MessageActivity) *domain.Ac
 	return index
 }
 
-func TestChatServiceLiveActivityOrderAndMove(t *testing.T) {
-	_, replyID, _, snapshot, _ := testActivityFixture(t)
-	originID, err := domain.NewConversationID()
+func TestChatServiceHistoryActivityDTO(t *testing.T) {
+	replyID, snapshot, messages := testActivityFixture(t)
+	legacyReplyID, err := domain.NewMessageID()
 	require.NoError(t, err)
-	destID, err := domain.NewConversationID()
-	require.NoError(t, err)
-	userID := mustMessageID(t)
 	now := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
-
-	reasoningEntry := snapshot.Entries[0]
-	toolEntry := snapshot.Entries[2]
-	finalEntry := domain.ActivityEntry{
-		ID:        "seg_2",
-		Kind:      domain.ActivityKindFinal,
-		Round:     2,
-		Placement: domain.ActivityPlacementRound,
-		Range:     &domain.ActivityRange{Source: domain.ActivitySourceText, Start: 0, End: 3},
-	}
-	commentaryEntry := domain.ActivityEntry{
-		ID:        "seg_2",
-		Kind:      domain.ActivityKindCommentary,
-		Round:     2,
-		Placement: domain.ActivityPlacementRound,
-		Range:     &domain.ActivityRange{Source: domain.ActivitySourceText, Start: 0, End: 3},
-	}
-	round1 := domain.ActivityRound{Number: 1, Boundary: domain.ActivityBoundaryToolCalls}
-	round2Open := domain.ActivityRound{Number: 2, Boundary: domain.ActivityBoundaryOpen}
-	round2Done := domain.ActivityRound{Number: 2, Boundary: domain.ActivityBoundaryCompleted}
-
-	exchangeAssistant := snapshot
-	exchangeReply, err := domain.RestoreMessage(
-		replyID,
+	legacyMsg, err := domain.RestoreMessage(
+		legacyReplyID,
 		domain.RoleAssistant,
-		"pre final",
-		domain.MessageStreaming,
-		now,
-		now,
-		domain.RestoredArtifacts{
-			Reasoning: "think",
-			ToolCalls: []domain.ToolCallRecord{{
-				ID:        "call_1",
-				Name:      "create_conversation",
-				Arguments: `{"title":"T"}`,
-				Result:    `{"conversationId":"conv_x"}`,
-				Status:    domain.ToolCallCompleted,
-				Duration:  250 * time.Millisecond,
-			}},
-			Activity: exchangeAssistant,
-		},
-		nil,
-	)
-	require.NoError(t, err)
-	exchangeUser, err := domain.RestoreMessage(
-		userID,
-		domain.RoleUser,
-		"hi",
+		"legacy answer",
 		domain.MessageCompleted,
 		now,
 		now,
@@ -327,36 +198,83 @@ func TestChatServiceLiveActivityOrderAndMove(t *testing.T) {
 		nil,
 	)
 	require.NoError(t, err)
+	require.Nil(t, legacyMsg.Activity())
 
-	stream := &scriptedReplyStream{events: []conversationapp.ReplyEvent{
-		{Kind: conversationapp.ReplyStarted, ConversationID: originID, MessageID: replyID, UserMessageIDs: []domain.MessageID{userID}},
+	backend := &fakeChatBackend{page: convports.HistoryPage{
+		Messages: []convports.HistoryMessage{
+			{Seq: 1, Message: messages[0]},
+			{Seq: 2, Message: messages[1]},
+			{Seq: 3, Message: legacyMsg},
+		},
+		OlderCursor: "older", NewerCursor: "newer",
+	}}
+	svc := ui.NewChatService(backend, &emitter{})
+
+	page, err := svc.GetHistory("", "", 10)
+	require.NoError(t, err)
+	require.Equal(t, "older", page.OlderCursor)
+	require.Equal(t, "newer", page.NewerCursor)
+	require.Len(t, page.Messages, 3)
+	require.Nil(t, page.Messages[0].Activity)
+	msgDTO := page.Messages[1]
+	require.Equal(t, string(replyID), msgDTO.ID)
+	require.NotNil(t, msgDTO.Activity)
+	require.Equal(t, snapshot, mustDomainActivityFromDTO(t, msgDTO.Activity))
+	require.Equal(t, "pre final", msgDTO.Content)
+	require.Equal(t, "think", msgDTO.Reasoning)
+	require.Len(t, msgDTO.Activity.Entries, 4)
+	require.Equal(t, &ui.MessageActivityRange{Source: "text", Start: 4, End: 9}, msgDTO.Activity.Entries[3].Range)
+	require.NotNil(t, msgDTO.Activity.Entries[0].Timing)
+	require.NotNil(t, msgDTO.Activity.Entries[0].Timing.DurationMs)
+	require.Equal(t, int64(500), *msgDTO.Activity.Entries[0].Timing.DurationMs)
+	require.Equal(t, "utility", msgDTO.Activity.Entries[2].Metadata.Kind)
+	require.Equal(t, "Calculate", msgDTO.Activity.Entries[2].Metadata.Label)
+	require.Equal(t, "tool_calls", msgDTO.Activity.Rounds[0].Boundary)
+	require.Equal(t, "completed", msgDTO.Activity.Rounds[1].Boundary)
+
+	legacyDTO := page.Messages[2]
+	require.Nil(t, legacyDTO.Activity)
+	payload, err := json.Marshal(legacyDTO)
+	require.NoError(t, err)
+	require.NotContains(t, string(payload), `"activity"`)
+}
+
+func TestReplyEventSinkLiveActivityOrder(t *testing.T) {
+	replyID, snapshot, _ := testActivityFixture(t)
+	now := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+
+	reasoningEntry := snapshot.Entries[0]
+	commentaryEntry := snapshot.Entries[1]
+	toolEntry := snapshot.Entries[2]
+	finalEntry := snapshot.Entries[3]
+	round1 := snapshot.Rounds[0]
+	round2Open := domain.ActivityRound{Number: 2, Boundary: domain.ActivityBoundaryOpen}
+	round2Done := snapshot.Rounds[1]
+
+	events := []conversationapp.ReplyEvent{
+		{Kind: conversationapp.ReplyStarted, MessageID: replyID},
 		{
 			Kind:            conversationapp.ReplyReasoning,
-			ConversationID:  originID,
 			MessageID:       replyID,
 			Reasoning:       "think",
 			ActivityEntries: []domain.ActivityEntry{reasoningEntry},
 			ActivityRounds:  []domain.ActivityRound{round1},
 		},
 		{
-			Kind:                 conversationapp.ReplyConversationCreated,
-			ConversationID:       destID,
-			MessageID:            replyID,
-			Title:                "Moved",
-			OriginConversationID: originID,
-			OriginDeleted:        true,
-			Exchange:             []domain.Message{exchangeUser, exchangeReply},
-		},
-		{
-			Kind:            conversationapp.ReplyToolCall,
-			ConversationID:  destID,
-			MessageID:       replyID,
-			ToolCall:        &domain.ToolCallRecord{ID: "call_1", Name: "create_conversation", Arguments: `{"title":"T"}`, Result: `{"conversationId":"conv_x"}`, Status: domain.ToolCallCompleted, Duration: 250 * time.Millisecond},
+			Kind:      conversationapp.ReplyToolCall,
+			MessageID: replyID,
+			ToolCall: &domain.ToolCallRecord{
+				ID:        "call_1",
+				Name:      "calculator",
+				Arguments: `{"v":1}`,
+				Result:    `{"ok":true}`,
+				Status:    domain.ToolCallCompleted,
+				Duration:  250 * time.Millisecond,
+			},
 			ActivityEntries: []domain.ActivityEntry{toolEntry},
 		},
 		{
 			Kind:            conversationapp.ReplyDelta,
-			ConversationID:  destID,
 			MessageID:       replyID,
 			Delta:           "Hi.",
 			ActivityEntries: []domain.ActivityEntry{commentaryEntry},
@@ -364,83 +282,131 @@ func TestChatServiceLiveActivityOrderAndMove(t *testing.T) {
 		},
 		{
 			Kind:            conversationapp.ReplyDone,
-			ConversationID:  destID,
 			MessageID:       replyID,
 			Text:            "preHi.",
 			ActivityEntries: []domain.ActivityEntry{finalEntry},
 			ActivityRounds:  []domain.ActivityRound{round2Done},
+			CreatedAt:       now,
+			UpdatedAt:       now.Add(time.Second),
 		},
-	}}
-	backend := &fakeChatBackend{
-		conversations: map[domain.ConversationID]domain.Conversation{},
-		stream:        stream,
 	}
-	emitter := &fakeEmitter{}
-	svc := ui.NewChatService(backend, emitter)
-	gotID, err := svc.SendMessage(string(originID), "hi")
-	require.NoError(t, err)
-	require.Equal(t, string(replyID), gotID)
 
-	require.Eventually(t, func() bool {
-		return len(emitter.snapshot()) == 9
-	}, time.Second, 10*time.Millisecond)
-	events := emitter.snapshot()
+	em := &emitter{}
+	sink := ui.NewReplyEventSink(em, nil)
+	for _, ev := range events {
+		sink.EmitReplyEvent(ev)
+	}
+
+	got := em.snapshot()
 	require.Equal(t, []string{
+		ui.EventReplyStarted,
 		ui.EventReplyReasoning,
 		ui.EventReplyActivity,
-		ui.EventConversationCreated,
 		ui.EventReplyTool,
 		ui.EventReplyActivity,
 		ui.EventReplyDelta,
 		ui.EventReplyActivity,
 		ui.EventReplyActivity,
 		ui.EventReplyDone,
-	}, eventNames(events))
+	}, eventNames(got))
 
-	reasoningActivity := events[1].Data.(ui.ReplyActivityPayload)
-	require.Equal(t, string(originID), reasoningActivity.ConversationID)
+	started := got[0].data.(ui.ReplyStartedPayload)
+	require.Equal(t, string(replyID), started.MessageID)
+
+	reasoning := got[1].data.(ui.ReplyReasoningPayload)
+	require.Equal(t, "think", reasoning.Delta)
+
+	reasoningActivity := got[2].data.(ui.ReplyActivityPayload)
 	require.Equal(t, string(replyID), reasoningActivity.MessageID)
 	require.Equal(t, "seg_1", reasoningActivity.Entries[0].ID)
 	require.Equal(t, round1, domainRound(t, reasoningActivity.Rounds[0]))
 
-	created := events[2].Data.(ui.ConversationCreatedPayload)
-	require.Equal(t, string(destID), created.ConversationID)
-	require.Len(t, created.Messages, 2)
-	require.NotNil(t, created.Messages[1].Activity)
-	require.Equal(t, snapshot, mustDomainActivityFromDTO(t, created.Messages[1].Activity))
+	toolEvent := got[3].data.(ui.ReplyToolCallPayload)
+	require.Equal(t, "call_1", toolEvent.Call.ID)
+	require.Equal(t, int64(250), toolEvent.Call.DurationMs)
 
-	toolActivity := events[4].Data.(ui.ReplyActivityPayload)
-	require.Equal(t, string(destID), toolActivity.ConversationID)
+	toolActivity := got[4].data.(ui.ReplyActivityPayload)
 	require.Equal(t, "call_1", toolActivity.Entries[0].ID)
 	require.Equal(t, "action", toolActivity.Entries[0].Kind)
+	require.Equal(t, "tool_boundary", toolActivity.Entries[0].Placement)
+	require.Equal(t, "utility", toolActivity.Entries[0].Metadata.Kind)
 
-	deltaActivity := events[6].Data.(ui.ReplyActivityPayload)
-	require.Equal(t, string(destID), deltaActivity.ConversationID)
+	delta := got[5].data.(ui.ReplyDeltaPayload)
+	require.Equal(t, "Hi.", delta.Delta)
+
+	deltaActivity := got[6].data.(ui.ReplyActivityPayload)
 	require.Equal(t, "seg_2", deltaActivity.Entries[0].ID)
 	require.Equal(t, "commentary", deltaActivity.Entries[0].Kind)
+	require.Equal(t, "open", deltaActivity.Rounds[0].Boundary)
 
-	terminalActivity := events[7].Data.(ui.ReplyActivityPayload)
-	require.Equal(t, "seg_2", terminalActivity.Entries[0].ID)
+	terminalActivity := got[7].data.(ui.ReplyActivityPayload)
+	require.Equal(t, "seg_3", terminalActivity.Entries[0].ID)
 	require.Equal(t, "final", terminalActivity.Entries[0].Kind)
 	require.Equal(t, "completed", terminalActivity.Rounds[0].Boundary)
-	require.Equal(t, ui.EventReplyDone, events[8].Name)
+
+	done := got[8].data.(ui.ReplyDonePayload)
+	require.Equal(t, "preHi.", done.Text)
+	require.Nil(t, done.Stats)
 
 	// Live activity payloads never duplicate canonical payload strings.
-	for _, index := range []int{1, 4, 6, 7} {
-		raw, marshalErr := json.Marshal(events[index].Data)
+	for _, index := range []int{2, 4, 6, 7} {
+		raw, marshalErr := json.Marshal(got[index].data)
 		require.NoError(t, marshalErr)
-		for _, payload := range []string{"think", `{"title":"T"}`, "conv_x", "Hi."} {
+		for _, payload := range []string{"think", `{"v":1}`, `{"ok":true}`, "Hi."} {
 			require.NotContains(t, string(raw), payload)
 		}
 	}
+	for _, ev := range got {
+		raw, marshalErr := json.Marshal(ev.data)
+		require.NoError(t, marshalErr)
+		require.NotContains(t, string(raw), "conversationId")
+	}
 }
 
-func eventNames(events []recordedEvent) []string {
-	out := make([]string, len(events))
-	for i, ev := range events {
-		out[i] = ev.Name
+func TestActivityHistoryAndLiveDTOParity(t *testing.T) {
+	replyID, snapshot, messages := testActivityFixture(t)
+	backend := &fakeChatBackend{page: convports.HistoryPage{
+		Messages: []convports.HistoryMessage{{Seq: 1, Message: messages[1]}},
+	}}
+	svc := ui.NewChatService(backend, &emitter{})
+	page, err := svc.GetHistory("", "", 10)
+	require.NoError(t, err)
+	require.Len(t, page.Messages, 1)
+	historyActivity := page.Messages[0].Activity
+	require.NotNil(t, historyActivity)
+
+	em := &emitter{}
+	sink := ui.NewReplyEventSink(em, nil)
+	sink.EmitReplyEvent(conversationapp.ReplyEvent{
+		Kind:            conversationapp.ReplyDelta,
+		MessageID:       replyID,
+		Delta:           "x",
+		ActivityEntries: snapshot.Entries,
+		ActivityRounds:  snapshot.Rounds,
+	})
+	var live ui.ReplyActivityPayload
+	found := false
+	for _, ev := range em.snapshot() {
+		if ev.name == ui.EventReplyActivity {
+			live = ev.data.(ui.ReplyActivityPayload)
+			found = true
+		}
 	}
-	return out
+	require.True(t, found)
+	require.Equal(t, historyActivity.Entries, live.Entries)
+	require.Equal(t, historyActivity.Rounds, live.Rounds)
+
+	historyEntries, err := json.Marshal(historyActivity.Entries)
+	require.NoError(t, err)
+	liveEntries, err := json.Marshal(live.Entries)
+	require.NoError(t, err)
+	require.JSONEq(t, string(historyEntries), string(liveEntries))
+
+	historyRounds, err := json.Marshal(historyActivity.Rounds)
+	require.NoError(t, err)
+	liveRounds, err := json.Marshal(live.Rounds)
+	require.NoError(t, err)
+	require.JSONEq(t, string(historyRounds), string(liveRounds))
 }
 
 func domainRound(t *testing.T, round ui.MessageActivityRound) domain.ActivityRound {
@@ -449,207 +415,4 @@ func domainRound(t *testing.T, round ui.MessageActivityRound) domain.ActivityRou
 		Number:   round.Number,
 		Boundary: domain.ActivityBoundary(round.Boundary),
 	}
-}
-
-func TestVoiceTextActivityParity(t *testing.T) {
-	now := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
-	duration := int64(120)
-	entries := []domain.ActivityEntry{
-		{
-			ID:        "seg_1",
-			Kind:      domain.ActivityKindReasoning,
-			Round:     1,
-			Placement: domain.ActivityPlacementRound,
-			Range:     &domain.ActivityRange{Source: domain.ActivitySourceReasoning, Start: 0, End: 5},
-			Timing:    domain.ActivityTiming{Start: &now, End: &now, Duration: func() *time.Duration { d := time.Duration(duration) * time.Millisecond; return &d }()},
-		},
-		{
-			ID:        "call_1",
-			Kind:      domain.ActivityKindAction,
-			Round:     1,
-			Placement: domain.ActivityPlacementToolBoundary,
-			Metadata:  &domain.ActivityMetadata{Kind: "conversation", Label: "Create conversation", Icon: "message-square-plus", Group: "conversation"},
-		},
-		{
-			ID:        "seg_2",
-			Kind:      domain.ActivityKindFinal,
-			Round:     2,
-			Placement: domain.ActivityPlacementRound,
-			Range:     &domain.ActivityRange{Source: domain.ActivitySourceText, Start: 0, End: 3},
-		},
-	}
-	rounds := []domain.ActivityRound{
-		{Number: 1, Boundary: domain.ActivityBoundaryToolCalls},
-		{Number: 2, Boundary: domain.ActivityBoundaryCompleted},
-	}
-	convID, err := domain.NewConversationID()
-	require.NoError(t, err)
-	msgID, err := domain.NewMessageID()
-	require.NoError(t, err)
-	toolCall := domain.ToolCallRecord{
-		ID:        "call_1",
-		Name:      "create_conversation",
-		Arguments: `{"title":"T"}`,
-		Result:    `{"conversationId":"conv_x"}`,
-		Status:    domain.ToolCallCompleted,
-		Duration:  250 * time.Millisecond,
-		Truncated: false,
-	}
-
-	stream := &scriptedReplyStream{events: []conversationapp.ReplyEvent{
-		{Kind: conversationapp.ReplyStarted, ConversationID: convID, MessageID: msgID},
-		{
-			Kind:            conversationapp.ReplyReasoning,
-			ConversationID:  convID,
-			MessageID:       msgID,
-			Reasoning:       "think",
-			ActivityEntries: []domain.ActivityEntry{entries[0]},
-			ActivityRounds:  []domain.ActivityRound{rounds[1]},
-		},
-		{
-			Kind:            conversationapp.ReplyToolCall,
-			ConversationID:  convID,
-			MessageID:       msgID,
-			ToolCall:        &toolCall,
-			ActivityEntries: []domain.ActivityEntry{entries[1]},
-		},
-		{
-			Kind:            conversationapp.ReplyDelta,
-			ConversationID:  convID,
-			MessageID:       msgID,
-			Delta:           "Hi.",
-			ActivityEntries: []domain.ActivityEntry{entries[2]},
-		},
-		{
-			Kind:            conversationapp.ReplyDone,
-			ConversationID:  convID,
-			MessageID:       msgID,
-			Text:            "Hi.",
-			ActivityEntries: []domain.ActivityEntry{entries[2]},
-			ActivityRounds:  []domain.ActivityRound{rounds[1]},
-		},
-	}}
-	backend := &fakeChatBackend{conversations: map[domain.ConversationID]domain.Conversation{}, stream: stream}
-	textEmitter := &fakeEmitter{}
-	textSvc := ui.NewChatService(backend, textEmitter)
-	_, err = textSvc.SendMessage(string(convID), "hi")
-	require.NoError(t, err)
-	require.Eventually(t, func() bool { return len(textEmitter.snapshot()) == 8 }, time.Second, 10*time.Millisecond)
-	textEvents := textEmitter.snapshot()
-
-	voiceEmitter := &fakeEmitter{}
-	voiceSink := ui.NewVoiceEventSink(voiceEmitter)
-	voiceSink.VoiceReplyReasoning(voiceapp.VoiceReplyReasoningEvent{
-		ConversationID: string(convID),
-		MessageID:      string(msgID),
-		Delta:          "think",
-	})
-	voiceSink.VoiceReplyActivity(voiceapp.VoiceReplyActivityEvent{
-		ConversationID: string(convID),
-		MessageID:      string(msgID),
-		Entries:        voiceEntries(entries[0:1]),
-		Rounds:         voiceRounds(rounds[1:]),
-	})
-	voiceSink.VoiceReplyToolCall(voiceapp.VoiceReplyToolCallEvent{
-		ConversationID: string(convID),
-		MessageID:      string(msgID),
-		Call: voiceapp.VoiceMessageToolCall{
-			ID:         toolCall.ID,
-			Name:       toolCall.Name,
-			Arguments:  toolCall.Arguments,
-			Result:     toolCall.Result,
-			Status:     string(toolCall.Status),
-			IsError:    toolCall.IsError,
-			DurationMs: toolCall.Duration.Milliseconds(),
-			Truncated:  toolCall.Truncated,
-		},
-	})
-	voiceSink.VoiceReplyActivity(voiceapp.VoiceReplyActivityEvent{
-		ConversationID: string(convID),
-		MessageID:      string(msgID),
-		Entries:        voiceEntries(entries[1:2]),
-	})
-	voiceSink.VoiceReplyDelta(voiceapp.VoiceReplyDeltaEvent{
-		ConversationID: string(convID),
-		MessageID:      string(msgID),
-		Delta:          "Hi.",
-	})
-	voiceSink.VoiceReplyActivity(voiceapp.VoiceReplyActivityEvent{
-		ConversationID: string(convID),
-		MessageID:      string(msgID),
-		Entries:        voiceEntries(entries[2:3]),
-	})
-	voiceSink.VoiceReplyActivity(voiceapp.VoiceReplyActivityEvent{
-		ConversationID: string(convID),
-		MessageID:      string(msgID),
-		Entries:        voiceEntries(entries[2:3]),
-		Rounds:         voiceRounds(rounds[1:]),
-	})
-	voiceSink.VoiceReplyDone(voiceapp.VoiceReplyDoneEvent{
-		ConversationID: string(convID),
-		MessageID:      string(msgID),
-		Text:           "Hi.",
-	})
-	voiceEvents := voiceEmitter.snapshot()
-
-	require.Len(t, voiceEvents, len(textEvents))
-	for i := range textEvents {
-		require.Equal(t, textEvents[i].Name, voiceEvents[i].Name, "event %d name", i)
-		textJSON, marshalErr := json.Marshal(textEvents[i].Data)
-		require.NoError(t, marshalErr)
-		voiceJSON, marshalErr := json.Marshal(voiceEvents[i].Data)
-		require.NoError(t, marshalErr)
-		require.JSONEq(t, string(textJSON), string(voiceJSON), "event %d payload", i)
-	}
-}
-
-func voiceEntries(entries []domain.ActivityEntry) []voiceapp.VoiceActivityEntry {
-	out := make([]voiceapp.VoiceActivityEntry, 0, len(entries))
-	for _, entry := range entries {
-		dto := voiceapp.VoiceActivityEntry{
-			ID:        entry.ID,
-			Kind:      string(entry.Kind),
-			Round:     entry.Round,
-			Placement: string(entry.Placement),
-		}
-		if entry.Range != nil {
-			dto.Range = &voiceapp.VoiceActivityRange{
-				Source: string(entry.Range.Source),
-				Start:  entry.Range.Start,
-				End:    entry.Range.End,
-			}
-		}
-		if entry.Timing.Start != nil || entry.Timing.End != nil || entry.Timing.Duration != nil {
-			timing := &voiceapp.VoiceActivityTiming{
-				StartedAt: entry.Timing.Start,
-				EndedAt:   entry.Timing.End,
-			}
-			if entry.Timing.Duration != nil {
-				ms := entry.Timing.Duration.Milliseconds()
-				timing.DurationMs = &ms
-			}
-			dto.Timing = timing
-		}
-		if entry.Metadata != nil {
-			dto.Metadata = &voiceapp.VoiceActivityMetadata{
-				Kind:  entry.Metadata.Kind,
-				Label: entry.Metadata.Label,
-				Icon:  entry.Metadata.Icon,
-				Group: entry.Metadata.Group,
-			}
-		}
-		out = append(out, dto)
-	}
-	return out
-}
-
-func voiceRounds(rounds []domain.ActivityRound) []voiceapp.VoiceActivityRound {
-	out := make([]voiceapp.VoiceActivityRound, 0, len(rounds))
-	for _, round := range rounds {
-		out = append(out, voiceapp.VoiceActivityRound{
-			Number:   round.Number,
-			Boundary: string(round.Boundary),
-		})
-	}
-	return out
 }

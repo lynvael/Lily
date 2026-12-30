@@ -19,6 +19,8 @@ const (
 	activityEntryUpsertBatchSize = 50
 	// One rowid parameter per deletion (500).
 	childDeleteBatchSize = 500
+	// One message-id parameter per child lookup (200).
+	messageChildQueryBatchSize = 200
 )
 
 type messageActivityRowSet struct {
@@ -31,161 +33,129 @@ type messageChildRows struct {
 	activity  map[string]*messageActivityRowSet
 }
 
-func loadMessageChildren(
-	ctx context.Context,
-	q sqlx.QueryerContext,
-	id convdomain.ConversationID,
-) (*messageChildRows, error) {
-	out := &messageChildRows{
+func newMessageChildRows() *messageChildRows {
+	return &messageChildRows{
 		toolCalls: make(map[string][]messageToolCallRow),
 		activity:  make(map[string]*messageActivityRowSet),
 	}
-	if err := loadToolCallRows(ctx, q, id, out.toolCalls); err != nil {
-		return nil, err
+}
+
+// loadMessageChildrenByIDs loads child artifacts only for the requested message
+// ids, in bounded parameter chunks and without per-message queries.
+func loadMessageChildrenByIDs(
+	ctx context.Context,
+	q sqlx.QueryerContext,
+	ids []string,
+) (*messageChildRows, error) {
+	out := newMessageChildRows()
+	if len(ids) == 0 {
+		return out, nil
 	}
-	if err := loadRoundRows(ctx, q, id, out.activity); err != nil {
-		return nil, err
-	}
-	if err := loadEntryRows(ctx, q, id, out.activity); err != nil {
-		return nil, err
+	for start := 0; start < len(ids); start += messageChildQueryBatchSize {
+		batch := ids[start:min(start+messageChildQueryBatchSize, len(ids))]
+		if err := loadToolCallRowsForIDs(ctx, q, batch, out.toolCalls); err != nil {
+			return nil, err
+		}
+		if err := loadRoundRowsForIDs(ctx, q, batch, out.activity); err != nil {
+			return nil, err
+		}
+		if err := loadEntryRowsForIDs(ctx, q, batch, out.activity); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
 
-func loadToolCallRows(
+func loadToolCallRowsForIDs(
 	ctx context.Context,
 	q sqlx.QueryerContext,
-	id convdomain.ConversationID,
+	ids []string,
 	out map[string][]messageToolCallRow,
 ) error {
-	rows, err := q.QueryContext(ctx,
-		`SELECT tc.message_id, tc.position, tc.id, tc.name, tc.arguments, tc.result,
-		        tc.status, tc.is_error, tc.duration_ms, tc.truncated
-		   FROM message_tool_calls tc
-		   JOIN messages m ON m.id = tc.message_id
-		  WHERE m.conversation_id = ?
-		  ORDER BY tc.message_id, tc.position`,
-		string(id),
+	query, args, err := sqlx.In(
+		`SELECT message_id, position, id, name, arguments, result,
+		        status, is_error, duration_ms, truncated
+		   FROM message_tool_calls
+		  WHERE message_id IN (?)
+		  ORDER BY message_id, position`,
+		ids,
 	)
 	if err != nil {
-		return fmt.Errorf("get conversation %s message_tool_calls: %w", id, err)
+		return fmt.Errorf("build message_tool_calls lookup: %w", err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var row messageToolCallRow
-		if err := rows.Scan(
-			&row.MessageID,
-			&row.Position,
-			&row.ID,
-			&row.Name,
-			&row.Arguments,
-			&row.Result,
-			&row.Status,
-			&row.IsError,
-			&row.DurationMs,
-			&row.Truncated,
-		); err != nil {
-			return wrapChildScanError(ctx, id, "message_tool_calls", err)
-		}
+	var rows []messageToolCallRow
+	if err := sqlx.SelectContext(ctx, q, &rows, query, args...); err != nil {
+		return wrapChildQueryError(ctx, "message_tool_calls", err)
+	}
+	for _, row := range rows {
 		out[row.MessageID] = append(out[row.MessageID], row)
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("get conversation %s message_tool_calls: %w", id, err)
 	}
 	return nil
 }
 
-func loadRoundRows(
+func loadRoundRowsForIDs(
 	ctx context.Context,
 	q sqlx.QueryerContext,
-	id convdomain.ConversationID,
+	ids []string,
 	out map[string]*messageActivityRowSet,
 ) error {
-	rows, err := q.QueryContext(ctx,
-		`SELECT r.message_id, r.round_number, r.boundary, r.started_at_ns, r.ended_at_ns, r.duration_ns
-		   FROM message_activity_rounds r
-		   JOIN messages m ON m.id = r.message_id
-		  WHERE m.conversation_id = ?
-		  ORDER BY r.message_id, r.round_number`,
-		string(id),
+	query, args, err := sqlx.In(
+		`SELECT message_id, round_number, boundary, started_at_ns, ended_at_ns, duration_ns
+		   FROM message_activity_rounds
+		  WHERE message_id IN (?)
+		  ORDER BY message_id, round_number`,
+		ids,
 	)
 	if err != nil {
-		return fmt.Errorf("get conversation %s message_activity_rounds: %w", id, err)
+		return fmt.Errorf("build message_activity_rounds lookup: %w", err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var row messageActivityRoundRow
-		if err := rows.Scan(
-			&row.MessageID,
-			&row.RoundNumber,
-			&row.Boundary,
-			&row.StartedAtNs,
-			&row.EndedAtNs,
-			&row.DurationNs,
-		); err != nil {
-			return wrapChildScanError(ctx, id, "message_activity_rounds", err)
-		}
+	var rows []messageActivityRoundRow
+	if err := sqlx.SelectContext(ctx, q, &rows, query, args...); err != nil {
+		return wrapChildQueryError(ctx, "message_activity_rounds", err)
+	}
+	for _, row := range rows {
 		set := ensureActivityRows(out, row.MessageID)
 		set.rounds = append(set.rounds, row)
 	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("get conversation %s message_activity_rounds: %w", id, err)
+	return nil
+}
+
+func loadEntryRowsForIDs(
+	ctx context.Context,
+	q sqlx.QueryerContext,
+	ids []string,
+	out map[string]*messageActivityRowSet,
+) error {
+	query, args, err := sqlx.In(
+		`SELECT message_id, position, entry_id, kind, placement,
+		        round_number, range_source, range_start, range_end,
+		        started_at_ns, ended_at_ns, duration_ns,
+		        metadata_kind, metadata_label, metadata_icon, metadata_group,
+		        tool_call_id
+		   FROM message_activity_entries
+		  WHERE message_id IN (?)
+		  ORDER BY message_id, position`,
+		ids,
+	)
+	if err != nil {
+		return fmt.Errorf("build message_activity_entries lookup: %w", err)
+	}
+	var rows []messageActivityEntryRow
+	if err := sqlx.SelectContext(ctx, q, &rows, query, args...); err != nil {
+		return wrapChildQueryError(ctx, "message_activity_entries", err)
+	}
+	for _, row := range rows {
+		set := ensureActivityRows(out, row.MessageID)
+		set.entries = append(set.entries, row)
 	}
 	return nil
 }
 
-func loadEntryRows(
-	ctx context.Context,
-	q sqlx.QueryerContext,
-	id convdomain.ConversationID,
-	out map[string]*messageActivityRowSet,
-) error {
-	rows, err := q.QueryContext(ctx,
-		`SELECT e.message_id, e.position, e.entry_id, e.kind, e.placement,
-		        e.round_number, e.range_source, e.range_start, e.range_end,
-		        e.started_at_ns, e.ended_at_ns, e.duration_ns,
-		        e.metadata_kind, e.metadata_label, e.metadata_icon, e.metadata_group,
-		        e.tool_call_id
-		   FROM message_activity_entries e
-		   JOIN messages m ON m.id = e.message_id
-		  WHERE m.conversation_id = ?
-		  ORDER BY e.message_id, e.position`,
-		string(id),
-	)
-	if err != nil {
-		return fmt.Errorf("get conversation %s message_activity_entries: %w", id, err)
+func wrapChildQueryError(ctx context.Context, table string, err error) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("%s: %w", table, ctx.Err())
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var row messageActivityEntryRow
-		if err := rows.Scan(
-			&row.MessageID,
-			&row.Position,
-			&row.EntryID,
-			&row.Kind,
-			&row.Placement,
-			&row.RoundNumber,
-			&row.RangeSource,
-			&row.RangeStart,
-			&row.RangeEnd,
-			&row.StartedAtNs,
-			&row.EndedAtNs,
-			&row.DurationNs,
-			&row.MetadataKind,
-			&row.MetadataLabel,
-			&row.MetadataIcon,
-			&row.MetadataGroup,
-			&row.ToolCallID,
-		); err != nil {
-			return wrapChildScanError(ctx, id, "message_activity_entries", err)
-		}
-		set := ensureActivityRows(out, row.MessageID)
-		set.entries = append(set.entries, row)
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("get conversation %s message_activity_entries: %w", id, err)
-	}
-	return nil
+	return fmt.Errorf("%w: read %s: %w", ErrCorruptData, table, err)
 }
 
 func ensureActivityRows(
@@ -200,113 +170,63 @@ func ensureActivityRows(
 	return set
 }
 
-func wrapChildScanError(
-	ctx context.Context,
-	id convdomain.ConversationID,
-	table string,
-	err error,
-) error {
-	if ctx.Err() != nil {
-		return fmt.Errorf("get conversation %s %s: %w", id, table, ctx.Err())
-	}
-	return fmt.Errorf("get conversation %s: %w: scan %s: %w", id, ErrCorruptData, table, err)
-}
-
-type toolCallKey struct {
-	MessageID string
-	Position  int64
-}
-
-type activityRoundKey struct {
-	MessageID   string
-	RoundNumber int64
-}
-
-type activityEntryKey struct {
-	MessageID string
-	Position  int64
-}
-
 type childRowRef struct {
-	RowID     int64  `db:"row_id"`
-	MessageID string `db:"message_id"`
-	KeyValue  int64  `db:"key_value"`
+	RowID    int64 `db:"row_id"`
+	KeyValue int64 `db:"key_value"`
 }
 
-// syncMessageChildren upserts changed tool-call and activity child rows for
-// the messages in one conversation scope and prunes stale rows.
-func syncMessageChildren(
+// syncMessageChildrenForReply upserts changed tool-call and activity child rows
+// for one assistant reply and prunes stale rows. It never touches other messages.
+func syncMessageChildrenForReply(
 	ctx context.Context,
 	tx *sqlx.Tx,
-	conversationID convdomain.ConversationID,
-	messages []convdomain.Message,
+	messageID string,
+	calls []convdomain.ToolCallRecord,
+	activity *convdomain.ActivityIndex,
 ) error {
 	var toolRows []messageToolCallRow
+	toolDesired := make(map[int64]struct{})
+	if len(calls) > 0 {
+		rows, err := buildToolCallRows(messageID, calls)
+		if err != nil {
+			return fmt.Errorf("message %s: %w", messageID, err)
+		}
+		toolRows = rows
+		for _, row := range rows {
+			toolDesired[row.Position] = struct{}{}
+		}
+	}
 	var roundRows []messageActivityRoundRow
 	var entryRows []messageActivityEntryRow
-	toolDesired := make(map[toolCallKey]struct{})
-	roundDesired := make(map[activityRoundKey]struct{})
-	entryDesired := make(map[activityEntryKey]struct{})
-
-	for _, m := range messages {
-		id := string(m.ID())
-		calls := m.ToolCalls()
-		if len(calls) > 0 {
-			rows, err := buildToolCallRows(id, calls)
-			if err != nil {
-				return fmt.Errorf("message %s: %w", id, err)
-			}
-			toolRows = append(toolRows, rows...)
-			for _, row := range rows {
-				toolDesired[toolCallKey{MessageID: id, Position: row.Position}] = struct{}{}
-			}
-		}
-		activity := m.Activity()
-		if activity == nil {
-			continue
-		}
-		_, rounds, entries, err := buildActivityRows(id, activity)
+	roundDesired := make(map[int64]struct{})
+	entryDesired := make(map[int64]struct{})
+	if activity != nil {
+		_, rounds, entries, err := buildActivityRows(messageID, activity)
 		if err != nil {
-			return fmt.Errorf("message %s: %w", id, err)
+			return fmt.Errorf("message %s: %w", messageID, err)
 		}
-		roundRows = append(roundRows, rounds...)
+		roundRows = rounds
 		for _, row := range rounds {
-			roundDesired[activityRoundKey{MessageID: id, RoundNumber: row.RoundNumber}] = struct{}{}
+			roundDesired[row.RoundNumber] = struct{}{}
 		}
-		entryRows = append(entryRows, entries...)
+		entryRows = entries
 		for _, row := range entries {
-			entryDesired[activityEntryKey{MessageID: id, Position: row.Position}] = struct{}{}
+			entryDesired[row.Position] = struct{}{}
 		}
 	}
 
-	if err := pruneChildRows(ctx, tx, conversationID,
-		"message_activity_entries", "position", childDeleteBatchSize,
-		func(ref childRowRef) bool {
-			_, ok := entryDesired[activityEntryKey{MessageID: ref.MessageID, Position: ref.KeyValue}]
-			return !ok
-		},
-	); err != nil {
+	if err := pruneMessageChildRows(ctx, tx, messageID,
+		"message_activity_entries", "position", entryDesired); err != nil {
 		return err
 	}
-	if err := pruneChildRows(ctx, tx, conversationID,
-		"message_activity_rounds", "round_number", childDeleteBatchSize,
-		func(ref childRowRef) bool {
-			_, ok := roundDesired[activityRoundKey{MessageID: ref.MessageID, RoundNumber: ref.KeyValue}]
-			return !ok
-		},
-	); err != nil {
+	if err := pruneMessageChildRows(ctx, tx, messageID,
+		"message_activity_rounds", "round_number", roundDesired); err != nil {
 		return err
 	}
-	if err := pruneChildRows(ctx, tx, conversationID,
-		"message_tool_calls", "position", childDeleteBatchSize,
-		func(ref childRowRef) bool {
-			_, ok := toolDesired[toolCallKey{MessageID: ref.MessageID, Position: ref.KeyValue}]
-			return !ok
-		},
-	); err != nil {
+	if err := pruneMessageChildRows(ctx, tx, messageID,
+		"message_tool_calls", "position", toolDesired); err != nil {
 		return err
 	}
-
 	if err := upsertActivityRoundRows(ctx, tx, roundRows); err != nil {
 		return err
 	}
@@ -316,41 +236,36 @@ func syncMessageChildren(
 	return upsertActivityEntryRows(ctx, tx, entryRows)
 }
 
-func pruneChildRows(
+func pruneMessageChildRows(
 	ctx context.Context,
 	tx *sqlx.Tx,
-	conversationID convdomain.ConversationID,
+	messageID string,
 	table string,
 	keyColumn string,
-	batchSize int,
-	isStale func(childRowRef) bool,
+	desired map[int64]struct{},
 ) error {
 	query := fmt.Sprintf(
-		`SELECT c.rowid AS row_id, c.message_id AS message_id, c.%s AS key_value
-		   FROM %s c
-		   JOIN messages m ON m.id = c.message_id
-		  WHERE m.conversation_id = ?`,
+		`SELECT rowid AS row_id, %s AS key_value FROM %s WHERE message_id = ?`,
 		keyColumn,
 		table,
 	)
 	var existing []childRowRef
-	if err := sqlx.SelectContext(ctx, tx, &existing, query, string(conversationID)); err != nil {
+	if err := sqlx.SelectContext(ctx, tx, &existing, query, messageID); err != nil {
 		return fmt.Errorf("load %s keys: %w", table, err)
 	}
 	stale := make([]int64, 0)
 	for _, ref := range existing {
-		if isStale(ref) {
+		if _, ok := desired[ref.KeyValue]; !ok {
 			stale = append(stale, ref.RowID)
 		}
 	}
-	deleteQuery := fmt.Sprintf(`DELETE FROM %s WHERE rowid IN (?)`, table)
-	for start := 0; start < len(stale); start += batchSize {
-		batch := stale[start:min(start+batchSize, len(stale))]
-		q, args, err := sqlx.In(deleteQuery, batch)
+	for start := 0; start < len(stale); start += childDeleteBatchSize {
+		batch := stale[start:min(start+childDeleteBatchSize, len(stale))]
+		q, args, err := sqlx.In(fmt.Sprintf(`DELETE FROM %s WHERE rowid IN (?)`, table), batch)
 		if err != nil {
 			return fmt.Errorf("build delete stale %s: %w", table, err)
 		}
-		if _, err := tx.ExecContext(ctx, tx.Rebind(q), args...); err != nil {
+		if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 			return fmt.Errorf("delete stale %s: %w", table, err)
 		}
 	}

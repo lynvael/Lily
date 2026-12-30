@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"sync/atomic"
@@ -15,26 +16,126 @@ import (
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
+type trackedDialogueStream struct {
+	stream dialogueStream
+	mu     sync.Mutex
+	ended  bool
+}
+
+func (s *trackedDialogueStream) markEnded() {
+	s.mu.Lock()
+	s.ended = true
+	s.mu.Unlock()
+}
+
+func (s *trackedDialogueStream) isEnded() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ended
+}
+
+func (s *trackedDialogueStream) Recv() (ports.DialogueEvent, error) {
+	ev, err := s.stream.Recv()
+	if err != nil {
+		s.markEnded()
+	} else if ev.Kind == ports.DialogueDone || ev.Kind == ports.DialogueFailed || ev.Kind == ports.DialogueCancelled {
+		s.markEnded()
+	}
+	return ev, err
+}
+
+func (s *trackedDialogueStream) Close() error { return s.stream.Close() }
+
 // hookDialogue wraps a Dialogue with optional hooks.
 type hookDialogue struct {
 	base   ports.Dialogue
-	sendFn func(ctx context.Context, conversationID string, texts []string, directive string) (ports.DialogueStream, error)
+	sendFn func(ctx context.Context, conversationID string, texts []string, directive string) (dialogueStream, error)
+
+	mu      sync.Mutex
+	svc     *Service
+	sink    *recordingSink
+	streams map[string]*trackedDialogueStream
+	nextID  int
 }
 
-func (h *hookDialogue) SendMessages(
-	ctx context.Context,
-	conversationID string,
-	texts []string,
-	directive string,
-) (ports.DialogueStream, error) {
-	if h.sendFn != nil {
-		return h.sendFn(ctx, conversationID, texts, directive)
+func (h *hookDialogue) bind(svc *Service, sink *recordingSink) {
+	h.mu.Lock()
+	h.svc = svc
+	h.sink = sink
+	h.mu.Unlock()
+	if binder, ok := h.base.(interface {
+		bind(*Service, *recordingSink)
+	}); ok {
+		binder.bind(svc, sink)
 	}
-	return h.base.SendMessages(ctx, conversationID, texts, directive)
 }
 
-func (h *hookDialogue) Messages(ctx context.Context, conversationID string, limit int) ([]ports.DialogueMessage, error) {
-	return h.base.Messages(ctx, conversationID, limit)
+func (h *hookDialogue) allocID() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.nextID++
+	return fmt.Sprintf("msg_hook_%d", h.nextID)
+}
+
+func (h *hookDialogue) SendMessages(ctx context.Context, texts []string, directive string) (string, error) {
+	if h.sendFn == nil {
+		return h.base.SendMessages(ctx, texts, directive)
+	}
+	raw, err := h.sendFn(ctx, "", texts, directive)
+	if err != nil {
+		return "", err
+	}
+	if raw == nil {
+		if h.base == nil {
+			return "", errors.New("test: nil reply stream")
+		}
+		return h.base.SendMessages(ctx, texts, directive)
+	}
+	tracked := &trackedDialogueStream{stream: raw}
+	firstEv, recvErr := tracked.Recv()
+	var first *ports.DialogueEvent
+	replyID := ""
+	if recvErr == nil {
+		first = &firstEv
+		replyID = firstEv.MessageID
+	}
+	if replyID == "" {
+		replyID = h.allocID()
+	}
+	h.mu.Lock()
+	if h.streams == nil {
+		h.streams = map[string]*trackedDialogueStream{}
+	}
+	h.streams[replyID] = tracked
+	svc := h.svc
+	sink := h.sink
+	h.mu.Unlock()
+	if svc != nil {
+		go func() {
+			pumpReplyStream(&replyDriver{svc: svc, sink: sink}, replyID, tracked, first, recvErr)
+			h.mu.Lock()
+			delete(h.streams, replyID)
+			h.mu.Unlock()
+		}()
+	}
+	return replyID, nil
+}
+
+func (h *hookDialogue) CancelReply(ctx context.Context, replyID string) error {
+	h.mu.Lock()
+	tracked := h.streams[replyID]
+	sink := h.sink
+	h.mu.Unlock()
+	if tracked != nil {
+		if !tracked.isEnded() && sink != nil {
+			sink.recordReplyCancel(replyID)
+		}
+		return tracked.Close()
+	}
+	if h.base != nil {
+		return h.base.CancelReply(ctx, replyID)
+	}
+	return nil
 }
 
 // controlledReplyStream is a DialogueStream driven manually by a test.
@@ -205,11 +306,11 @@ func runDeferredFailureCase(
 		var sent atomic.Int32
 		env.conversations = &hookDialogue{
 			base: env.dialogue,
-			sendFn: func(ctx context.Context, conversationID string, texts []string, directive string) (ports.DialogueStream, error) {
+			sendFn: func(ctx context.Context, conversationID string, texts []string, directive string) (dialogueStream, error) {
 				if sent.Add(1) == 1 {
 					return replyErr, nil
 				}
-				return env.dialogue.SendMessages(ctx, conversationID, texts, directive)
+				return nil, nil
 			},
 		}
 	} else {
@@ -334,7 +435,7 @@ func TestBargeInInRetortGapIsIgnored(t *testing.T) {
 	var sendOnce sync.Once
 	env.conversations = &hookDialogue{
 		base: env.dialogue,
-		sendFn: func(ctx context.Context, conversationID string, texts []string, directive string) (ports.DialogueStream, error) {
+		sendFn: func(ctx context.Context, conversationID string, texts []string, directive string) (dialogueStream, error) {
 			if directive == testRetortPrompt {
 				sendOnce.Do(func() { close(retortSendEntered) })
 				select {
@@ -343,7 +444,7 @@ func TestBargeInInRetortGapIsIgnored(t *testing.T) {
 					return nil, ctx.Err()
 				}
 			}
-			return env.dialogue.SendMessages(ctx, conversationID, texts, directive)
+			return nil, nil
 		},
 	}
 
@@ -385,87 +486,6 @@ func TestBargeInInRetortGapIsIgnored(t *testing.T) {
 	require.Equal(t, testRetortPrompt, reqs[1].Directive)
 }
 
-func TestStopGateDrainsReturnedStream(t *testing.T) {
-	env := newTestEnv(t)
-	stream := &trackingReplyStream{}
-	lockHeld := &atomic.Bool{}
-	var sendOnce sync.Once
-	sendEntered := make(chan struct{})
-	sendRelease := make(chan struct{})
-	env.conversations = &hookDialogue{
-		base: env.dialogue,
-		sendFn: func(context.Context, string, []string, string) (ports.DialogueStream, error) {
-			sendOnce.Do(func() { close(sendEntered) })
-			<-sendRelease
-			lockHeld.Store(true)
-			stream.onDrain = func() { lockHeld.Store(false) }
-			return stream, nil
-		},
-	}
-	env.start()
-	env.enableMic()
-	env.feedSegment(8)
-	<-sendEntered
-
-	stopDone := make(chan error, 1)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		stopDone <- env.svc.Stop(ctx)
-	}()
-	env.waitFor("stop gate closed", func() bool {
-		env.svc.cmdMu.Lock()
-		defer env.svc.cmdMu.Unlock()
-		return env.svc.cmdClosed
-	})
-	close(sendRelease)
-	require.NoError(t, <-stopDone)
-	require.True(t, stream.isClosed(), "stream must be closed when post fails after the stop gate")
-	require.True(t, stream.isDrained(), "stream must be drained to EOF to release the conversation lock")
-	require.False(t, lockHeld.Load(), "conversation lock must be released")
-}
-
-type trackingReplyStream struct {
-	mu        sync.Mutex
-	closed    bool
-	recvCalls int
-	onDrain   func()
-}
-
-func (s *trackingReplyStream) Recv() (ports.DialogueEvent, error) {
-	s.mu.Lock()
-	s.recvCalls++
-	closed := s.closed
-	onDrain := s.onDrain
-	s.mu.Unlock()
-	if closed {
-		if onDrain != nil {
-			onDrain()
-		}
-		return ports.DialogueEvent{}, io.EOF
-	}
-	return ports.DialogueEvent{}, io.EOF
-}
-
-func (s *trackingReplyStream) Close() error {
-	s.mu.Lock()
-	s.closed = true
-	s.mu.Unlock()
-	return nil
-}
-
-func (s *trackingReplyStream) isClosed() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.closed
-}
-
-func (s *trackingReplyStream) isDrained() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.recvCalls > 0
-}
-
 // sequenceReplyStream emits a fixed list of events/errors then io.EOF.
 type sequenceReplyStream struct {
 	items []replyOrErr
@@ -495,7 +515,7 @@ func TestEventsAfterReplyTerminalAreIgnored(t *testing.T) {
 	var sent atomic.Int32
 	env.conversations = &hookDialogue{
 		base: env.dialogue,
-		sendFn: func(context.Context, string, []string, string) (ports.DialogueStream, error) {
+		sendFn: func(context.Context, string, []string, string) (dialogueStream, error) {
 			sent.Add(1)
 			return stream, nil
 		},
@@ -528,7 +548,7 @@ func TestEnableMicDuringThinkingAndSpeaking(t *testing.T) {
 			ev, ok := env.sink.lastState()
 			return ok && ev.State == domain.VoiceThinking && !ev.MicEnabled
 		})
-		require.NoError(t, env.svc.EnableMic(context.Background(), string(env.convID)))
+		require.NoError(t, env.svc.EnableMic(context.Background()))
 		env.waitFor("thinking mic on", func() bool {
 			ev, ok := env.sink.lastState()
 			return ok && ev.State == domain.VoiceThinking && ev.MicEnabled
@@ -555,7 +575,7 @@ func TestEnableMicDuringThinkingAndSpeaking(t *testing.T) {
 			ev, ok := env.sink.lastState()
 			return ok && ev.State == domain.VoiceSpeaking && !ev.MicEnabled
 		})
-		require.NoError(t, env.svc.EnableMic(context.Background(), string(env.convID)))
+		require.NoError(t, env.svc.EnableMic(context.Background()))
 		env.waitFor("speaking mic on", func() bool {
 			ev, ok := env.sink.lastState()
 			return ok && ev.State == domain.VoiceSpeaking && ev.MicEnabled
@@ -574,62 +594,6 @@ func TestEnableMicDuringThinkingAndSpeaking(t *testing.T) {
 		messages := env.messages(env.convID)
 		require.True(t, hasCompletedAssistantText(messages, "Second."), messageRolesTexts(messages))
 	})
-}
-
-func TestConversationSwitchDuringBargeInArbitrating(t *testing.T) {
-	env := newTestEnv(t)
-	env.prefs.setBargeIn(true)
-	second := env.dialogue.createConversation("Second")
-	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "queued").fn)
-	arbiterEntered := make(chan struct{})
-	decideRelease := make(chan struct{})
-	var arbiterOnce sync.Once
-	env.arbiter.setDecideFn(func(ctx context.Context, _ testArbiterConfig, _ testArbiterInput) (testArbiterResult, error) {
-		arbiterOnce.Do(func() { close(arbiterEntered) })
-		select {
-		case <-decideRelease:
-		case <-ctx.Done():
-			return testArbiterResult{}, ctx.Err()
-		}
-		return testArbiterResult{Decision: ports.ArbiterContinue}, nil
-	})
-	release := make(chan struct{})
-	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
-	startSpeakingTurn(t, env, release, "First.")
-	env.dialogue.addReply("Second.")
-
-	markBarge := env.stateMark()
-	env.feedSegment(8)
-	env.waitStateAfter(markBarge, domain.VoiceArbitrating, "")
-	<-arbiterEntered
-	resets := env.vadFactory.resetCount()
-
-	markSwitch := env.stateMark()
-	require.NoError(t, env.svc.EnableMic(context.Background(), second))
-	switched := env.waitStateAfter(markSwitch, domain.VoiceArbitrating, "")
-	require.Equal(t, second, switched.ConversationID)
-	require.True(t, switched.MicEnabled)
-	require.Greater(t, env.vadFactory.resetCount(), resets)
-	require.Equal(t, 1, env.input.openCount())
-
-	close(decideRelease)
-	env.waitInterruptions(1)
-	close(release)
-	env.waitFor("pending turn uses switched conversation", func() bool {
-		messages := env.messages(second)
-		if len(messages) != 2 {
-			return false
-		}
-		ev, ok := env.sink.lastState()
-		return ok && ev.State == domain.VoiceListening && ev.Error == "" && ev.ConversationID == second
-	})
-	secondMessages := env.messages(second)
-	require.True(t, hasMessageText(secondMessages, roleUser, "queued"), messageRolesTexts(secondMessages))
-	require.True(t, hasCompletedAssistantText(secondMessages, "Second."), messageRolesTexts(secondMessages))
-	transcripts := env.sink.transcriptsSnapshot()
-	require.Len(t, transcripts, 2)
-	require.Equal(t, string(env.convID), transcripts[0].ConversationID)
-	require.Equal(t, second, transcripts[1].ConversationID)
 }
 
 func TestDisableMicDuringRetortPlayback(t *testing.T) {
@@ -701,11 +665,11 @@ func TestRetortBatchSendFailure(t *testing.T) {
 	env.dialogue.addBlockingReply(make(chan struct{}), "Long answer.")
 	env.conversations = &hookDialogue{
 		base: env.dialogue,
-		sendFn: func(ctx context.Context, conversationID string, texts []string, directive string) (ports.DialogueStream, error) {
+		sendFn: func(ctx context.Context, conversationID string, texts []string, directive string) (dialogueStream, error) {
 			if directive == testRetortPrompt {
 				return nil, errors.New("send failed")
 			}
-			return env.dialogue.SendMessages(ctx, conversationID, texts, directive)
+			return nil, nil
 		},
 	}
 	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
@@ -744,35 +708,15 @@ func (s *panicOnceSink) VoiceTranscript(event VoiceTranscriptEvent) {
 	s.inner.VoiceTranscript(event)
 }
 
-func (s *panicOnceSink) VoiceConversationCreated(event VoiceConversationCreatedEvent) {
-	s.inner.VoiceConversationCreated(event)
-}
-
 func (s *panicOnceSink) VoiceInterruption(event VoiceInterruptionEvent) {
 	s.inner.VoiceInterruption(event)
-}
-
-func (s *panicOnceSink) VoiceReplyDelta(event VoiceReplyDeltaEvent) {
-	s.inner.VoiceReplyDelta(event)
-}
-
-func (s *panicOnceSink) VoiceReplyDone(event VoiceReplyDoneEvent) {
-	s.inner.VoiceReplyDone(event)
-}
-
-func (s *panicOnceSink) VoiceReplyFailed(event VoiceReplyFailedEvent) {
-	s.inner.VoiceReplyFailed(event)
-}
-
-func (s *panicOnceSink) VoiceReplyCancelled(event VoiceReplyCancelledEvent) {
-	s.inner.VoiceReplyCancelled(event)
 }
 
 func TestSinkPanicIsRecovered(t *testing.T) {
 	env := newTestEnv(t)
 	sink := &panicOnceSink{inner: env.sink}
 	env.start(WithEventSink(sink))
-	require.NoError(t, env.svc.EnableMic(context.Background(), string(env.convID)))
+	require.NoError(t, env.svc.EnableMic(context.Background()))
 	env.waitFor("sink panic recovered only once", func() bool { return sink.panics.Load() == 1 })
 	require.NoError(t, env.svc.DisableMic(context.Background()))
 	env.waitState(domain.VoiceIdle)
@@ -852,20 +796,15 @@ func (s *blockingSink) block() {
 	s.mu.Unlock()
 }
 
-func (s *blockingSink) VoiceState(VoiceStateEvent)                             { s.block() }
-func (s *blockingSink) VoiceTranscript(VoiceTranscriptEvent)                   {}
-func (s *blockingSink) VoiceConversationCreated(VoiceConversationCreatedEvent) {}
-func (s *blockingSink) VoiceInterruption(VoiceInterruptionEvent)               {}
-func (s *blockingSink) VoiceReplyDelta(VoiceReplyDeltaEvent)                   {}
-func (s *blockingSink) VoiceReplyDone(VoiceReplyDoneEvent)                     {}
-func (s *blockingSink) VoiceReplyFailed(VoiceReplyFailedEvent)                 {}
-func (s *blockingSink) VoiceReplyCancelled(VoiceReplyCancelledEvent)           {}
+func (s *blockingSink) VoiceState(VoiceStateEvent)               { s.block() }
+func (s *blockingSink) VoiceTranscript(VoiceTranscriptEvent)     {}
+func (s *blockingSink) VoiceInterruption(VoiceInterruptionEvent) {}
 
 func TestEventQueueIsBoundedAndDoesNotBlockCommandLoop(t *testing.T) {
 	env := newTestEnv(t)
 	sink := &blockingSink{started: make(chan struct{}), release: make(chan struct{})}
 	env.start(WithEventSink(sink))
-	require.NoError(t, env.svc.EnableMic(context.Background(), string(env.convID)))
+	require.NoError(t, env.svc.EnableMic(context.Background()))
 	<-sink.started
 
 	done := make(chan struct{})

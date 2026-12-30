@@ -47,8 +47,7 @@ func (f *fakeSettings) callCount() int {
 }
 
 type historyCall struct {
-	conversationID string
-	limit          int
+	limit int
 }
 
 type fakeHistory struct {
@@ -56,22 +55,21 @@ type fakeHistory struct {
 	messages []ports.DialogueMessage
 	err      error
 	calls    []historyCall
-	fn       func(ctx context.Context, conversationID string, limit int) ([]ports.DialogueMessage, error)
+	fn       func(ctx context.Context, limit int) ([]ports.DialogueMessage, error)
 }
 
 func (f *fakeHistory) Messages(
 	ctx context.Context,
-	conversationID string,
 	limit int,
 ) ([]ports.DialogueMessage, error) {
 	f.mu.Lock()
-	f.calls = append(f.calls, historyCall{conversationID: conversationID, limit: limit})
+	f.calls = append(f.calls, historyCall{limit: limit})
 	fn := f.fn
 	err := f.err
 	messages := append([]ports.DialogueMessage(nil), f.messages...)
 	f.mu.Unlock()
 	if fn != nil {
-		return fn(ctx, conversationID, limit)
+		return fn(ctx, limit)
 	}
 	if err != nil {
 		return nil, err
@@ -220,9 +218,8 @@ func baseConfig() ports.InterruptionSettings {
 
 func baseInput() arbiter.InterruptionInput {
 	return arbiter.InterruptionInput{
-		ConversationID: "conv_1",
-		CurrentReply:   " Lily: hi there ",
-		UserPhrase:     "  wait a second  ",
+		CurrentReply: " Lily: hi there ",
+		UserPhrase:   "  wait a second  ",
 	}
 }
 

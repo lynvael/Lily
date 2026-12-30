@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"math/rand/v2"
 	"sync"
@@ -43,18 +42,10 @@ func (s *e2eSink) VoiceTranscript(ev voiceapp.VoiceTranscriptEvent) {
 	s.transcripts = append(s.transcripts, ev)
 }
 
-func (s *e2eSink) VoiceConversationCreated(voiceapp.VoiceConversationCreatedEvent) {}
-
 func (s *e2eSink) VoiceInterruption(ev voiceapp.VoiceInterruptionEvent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.interruptions = append(s.interruptions, ev)
-}
-
-func (s *e2eSink) VoiceReplyDelta(voiceapp.VoiceReplyDeltaEvent)   {}
-func (s *e2eSink) VoiceReplyDone(voiceapp.VoiceReplyDoneEvent)     {}
-func (s *e2eSink) VoiceReplyFailed(voiceapp.VoiceReplyFailedEvent) {}
-func (s *e2eSink) VoiceReplyCancelled(voiceapp.VoiceReplyCancelledEvent) {
 }
 
 func (s *e2eSink) snapshot() (states []voiceapp.VoiceStateEvent, transcripts []voiceapp.VoiceTranscriptEvent, interruptions []voiceapp.VoiceInterruptionEvent) {
@@ -65,36 +56,63 @@ func (s *e2eSink) snapshot() (states []voiceapp.VoiceStateEvent, transcripts []v
 		append([]voiceapp.VoiceInterruptionEvent(nil), s.interruptions...)
 }
 
+type e2eVoiceHandler interface {
+	HandleReplyEvent(voiceports.DialogueEvent)
+	HandleReplySettled(string, error)
+}
+
 type e2eDialogue struct {
-	mu       sync.Mutex
-	requests [][]string
-	replies  []string
-	nextMsg  int
+	mu        sync.Mutex
+	requests  [][]string
+	replies   []string
+	nextMsg   int
+	voice     e2eVoiceHandler
+	cancelled []string
 }
 
-func (d *e2eDialogue) Messages(_ context.Context, id string, _ int) ([]voiceports.DialogueMessage, error) {
-	if id != "conv_1" {
-		return nil, voiceports.ErrDialogueNotFound
-	}
-	return nil, nil
+func (d *e2eDialogue) setVoice(voice e2eVoiceHandler) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.voice = voice
 }
 
-func (d *e2eDialogue) SendMessages(_ context.Context, id string, texts []string, _ string) (voiceports.DialogueStream, error) {
-	if id != "conv_1" {
-		return nil, voiceports.ErrDialogueNotFound
-	}
+func (d *e2eDialogue) SendMessages(_ context.Context, texts []string, _ string) (string, error) {
 	d.mu.Lock()
 	d.requests = append(d.requests, append([]string(nil), texts...))
 	reply := d.replies[min(len(d.requests)-1, len(d.replies)-1)]
 	d.nextMsg++
 	msgID := fmt.Sprintf("msg_%d", d.nextMsg)
+	voice := d.voice
 	d.mu.Unlock()
-	events := []voiceports.DialogueEvent{
-		{Kind: voiceports.DialogueStarted, MessageID: msgID},
-		{Kind: voiceports.DialogueDelta, MessageID: msgID, Delta: reply},
-		{Kind: voiceports.DialogueDone, MessageID: msgID, Text: reply},
+	if voice != nil {
+		go func() {
+			voice.HandleReplyEvent(voiceports.DialogueEvent{
+				Kind: voiceports.DialogueStarted, MessageID: msgID,
+				Speech: &voiceports.DialogueSpeech{Signal: voiceports.SpeechSignalFirstRound, Round: 1},
+			})
+			voice.HandleReplyEvent(voiceports.DialogueEvent{Kind: voiceports.DialogueDelta, MessageID: msgID, Delta: reply})
+			voice.HandleReplyEvent(voiceports.DialogueEvent{
+				Kind: voiceports.DialogueDone, MessageID: msgID, Text: reply,
+				Speech: &voiceports.DialogueSpeech{Signal: voiceports.SpeechSignalFinal, FinalText: reply, AlreadyStreamed: true},
+			})
+			voice.HandleReplySettled(msgID, nil)
+		}()
 	}
-	return &e2eDialogueStream{events: events}, nil
+	return msgID, nil
+}
+
+func (d *e2eDialogue) CancelReply(_ context.Context, replyID string) error {
+	d.mu.Lock()
+	d.cancelled = append(d.cancelled, replyID)
+	voice := d.voice
+	d.mu.Unlock()
+	if voice != nil {
+		go func() {
+			voice.HandleReplyEvent(voiceports.DialogueEvent{Kind: voiceports.DialogueCancelled, MessageID: replyID})
+			voice.HandleReplySettled(replyID, nil)
+		}()
+	}
+	return nil
 }
 
 func (d *e2eDialogue) requestSnapshot() [][]string {
@@ -106,24 +124,6 @@ func (d *e2eDialogue) requestSnapshot() [][]string {
 	}
 	return out
 }
-
-type e2eDialogueStream struct {
-	mu     sync.Mutex
-	events []voiceports.DialogueEvent
-}
-
-func (s *e2eDialogueStream) Recv() (voiceports.DialogueEvent, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.events) == 0 {
-		return voiceports.DialogueEvent{}, io.EOF
-	}
-	ev := s.events[0]
-	s.events = s.events[1:]
-	return ev, nil
-}
-
-func (s *e2eDialogueStream) Close() error { return nil }
 
 type e2ePrefs struct{}
 
@@ -511,7 +511,8 @@ func TestAECEndToEndWithRealAdapter(t *testing.T) {
 		})
 	}
 
-	require.NoError(t, svc.EnableMic(ctx, "conv_1"))
+	dialogue.setVoice(svc)
+	require.NoError(t, svc.EnableMic(ctx))
 	waitState(domain.VoiceListening)
 	require.Equal(t, []voiceports.CaptureRequest{{SampleRate: 48000, Channels: 1}}, input.requestSnapshot())
 	stream := input.current()

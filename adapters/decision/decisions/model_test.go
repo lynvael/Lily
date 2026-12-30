@@ -643,16 +643,15 @@ func TestDecisionInvalidAnswerDetailPersistsInUsageRecord(t *testing.T) {
 
 	answer := result.Answer
 	record, err := usagedomain.NewRecord(usagedomain.Record{
-		ID:             "use_1",
-		ConversationID: "conv_1",
-		MessageID:      "msg_1",
-		SessionID:      "vs_1",
-		Kind:           usagedomain.KindDecision,
-		ProfileID:      "dec-1",
-		Model:          "jev",
-		Outcome:        usagedomain.OutcomeFailed,
-		OccurredAt:     time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC),
-		DurationMs:     10,
+		ID:         "use_1",
+		MessageID:  "msg_1",
+		SessionID:  "vs_1",
+		Kind:       usagedomain.KindDecision,
+		ProfileID:  "dec-1",
+		Model:      "jev",
+		Outcome:    usagedomain.OutcomeFailed,
+		OccurredAt: time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC),
+		DurationMs: 10,
 		Detail: &usagedomain.DecisionDetail{
 			QuestionKey:   answer.QuestionKey,
 			ModelChoice:   answer.Choice,

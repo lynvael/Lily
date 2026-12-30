@@ -33,7 +33,6 @@ func TestReplyEventsHappyPath(t *testing.T) {
 
 	deltas := env.sink.replyDeltasSnapshot()
 	require.Len(t, deltas, 2)
-	require.Equal(t, string(env.convID), deltas[0].ConversationID)
 	require.Equal(t, "Hello. ", deltas[0].Delta)
 	require.Equal(t, "World.", deltas[1].Delta)
 	require.NotEmpty(t, deltas[0].MessageID)
@@ -41,7 +40,6 @@ func TestReplyEventsHappyPath(t *testing.T) {
 
 	dones := env.sink.replyDonesSnapshot()
 	require.Len(t, dones, 1)
-	require.Equal(t, string(env.convID), dones[0].ConversationID)
 	require.Equal(t, deltas[0].MessageID, dones[0].MessageID)
 	require.Equal(t, "Hello. World.", dones[0].Text)
 	require.Empty(t, env.sink.replyFailuresSnapshot())
@@ -62,7 +60,6 @@ func TestReplyEventsEmptyAndFailed(t *testing.T) {
 		})
 		failures := env.sink.replyFailuresSnapshot()
 		require.Len(t, failures, 1)
-		require.Equal(t, string(env.convID), failures[0].ConversationID)
 		require.Equal(t, "empty reply", failures[0].Error)
 		require.NotEmpty(t, failures[0].MessageID)
 		require.Empty(t, env.sink.replyDonesSnapshot())
@@ -82,7 +79,6 @@ func TestReplyEventsEmptyAndFailed(t *testing.T) {
 		})
 		failures := env.sink.replyFailuresSnapshot()
 		require.Len(t, failures, 1)
-		require.Equal(t, string(env.convID), failures[0].ConversationID)
 		require.Contains(t, failures[0].Error, "provider boom")
 		require.NotEmpty(t, failures[0].MessageID)
 		require.Empty(t, env.sink.replyDonesSnapshot())
@@ -112,7 +108,7 @@ func TestReplyEventsEmptyAndFailed(t *testing.T) {
 				}
 				env.conversations = &hookDialogue{
 					base: env.dialogue,
-					sendFn: func(context.Context, string, []string, string) (ports.DialogueStream, error) {
+					sendFn: func(context.Context, string, []string, string) (dialogueStream, error) {
 						return stream, nil
 					},
 				}
@@ -199,7 +195,6 @@ func TestReplyEventsBargeInYieldCancelledThenNewTurn(t *testing.T) {
 
 	cancels := env.sink.replyCancelsSnapshot()
 	require.Len(t, cancels, 1)
-	require.Equal(t, string(env.convID), cancels[0].ConversationID)
 	require.Equal(t, deltas[0].MessageID, cancels[0].MessageID)
 
 	dones := env.sink.replyDonesSnapshot()
@@ -235,7 +230,6 @@ func TestReplyEventsRetortAndQueuedTurn(t *testing.T) {
 
 	dones := env.sink.replyDonesSnapshot()
 	require.Len(t, dones, 1)
-	require.Equal(t, string(env.convID), dones[0].ConversationID)
 	require.NotEmpty(t, dones[0].MessageID)
 	require.Equal(t, "Okay.", dones[0].Text)
 

@@ -59,7 +59,6 @@ type VoiceStatus struct {
 	Available         bool
 	MicEnabled        bool
 	Volume            float64
-	ConversationID    string
 	PlaybackMessageID string
 }
 
@@ -67,7 +66,6 @@ type serviceOptions struct {
 	clock                 func() time.Time
 	logger                *slog.Logger
 	sink                  EventSink
-	liveSink              LiveReplySink
 	arbiterTimeout        time.Duration
 	segCfg                SegmenterConfig
 	splitCfg              SentenceSplitterConfig
@@ -104,13 +102,6 @@ func WithLogger(logger *slog.Logger) Option {
 
 func WithEventSink(sink EventSink) Option {
 	return func(o *serviceOptions) { o.sink = sink }
-}
-
-// WithLiveReplySink overrides the out-of-band sink for live reasoning, tool
-// snapshots and activity changes; by default a sink that implements
-// LiveReplySink is used automatically.
-func WithLiveReplySink(sink LiveReplySink) Option {
-	return func(o *serviceOptions) { o.liveSink = sink }
 }
 
 // WithArbiterTimeout sets the outer barge-in deadline, including history.
@@ -178,7 +169,7 @@ func WithEchoGate(cfg EchoGateConfig) Option {
 // Concurrency and ownership:
 //   - Immutable after construction: deps, available, cfg, logger, clock.
 //   - Command loop (runLoop) owns session mutations and loop-local fields:
-//     conversationID, capture, enable, intentSeq, pending, attempt, turn
+//     capture, enable, intentSeq, pending, attempt, turn
 //     (its turnOwner is synchronized for concurrent playback reads),
 //     captureBargeIn, interruptionPreparation, stopping, loopStopping. Every accepted
 //     post runs on this goroutine.
@@ -188,8 +179,8 @@ func WithEchoGate(cfg EchoGateConfig) Option {
 //     (handleEnableMic, resetVADIfListening, stopLoop).
 //   - Event loop (runEvents) is the only sink caller; eventBuffer.mu guards its
 //     queue/spill accounting and wake/stop channels coordinate enqueue.
-//   - STT, arbiter, dialogue send/reply streams and playback workers own their
-//     local state and post outcomes back to the command loop.
+//   - STT, arbiter, dialogue sends, shared reply-reader callbacks and playback
+//     workers own their local state and post outcomes back to the command loop.
 //   - The microphone monitor is loop-owned (monitor state and transitions);
 //     its own-stream reader and level ticker goroutines only read their stream
 //     and publish levels through atomics.
@@ -207,9 +198,6 @@ type Service struct {
 	clock     func() time.Time
 	// micSink receives ephemeral mic level samples; nil drops them.
 	micSink MicLevelSink
-	// liveSink receives payload-bearing live reply events out of band (never
-	// spooled); nil drops them.
-	liveSink LiveReplySink
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -240,8 +228,16 @@ type Service struct {
 	events *eventBuffer
 
 	// Loop-owned state.
-	session        *domain.VoiceSession
-	conversationID string
+	session *domain.VoiceSession
+	// turns indexes active/recent turns by stable reply ID for shared reader
+	// event and settlement routing.
+	turns map[string]*turnState
+	// admissionSeq is the highest accepted turn sequence observed from the
+	// shared reader; zero when the reader provides no ordering.
+	admissionSeq uint64
+	// voiceSends tracks in-flight voice SendMessages attempts so an accepted
+	// text turn can cancel stale attempts before they are admitted.
+	voiceSends []*voiceSendAttempt
 	// capture is the active mic pipeline; captureBargeIn marks that it opened
 	// during playback and interruptionPreparation holds the speech-onset snapshot.
 	capture      *capturePipeline
@@ -361,14 +357,10 @@ func NewService(ctx context.Context, deps Dependencies, opts ...Option) (*Servic
 		loopDone:  make(chan struct{}),
 		events:    newEventBuffer(deps.Spool, o.logger, o.sink),
 		session:   session,
+		turns:     make(map[string]*turnState),
 	}
 	if sink, ok := o.sink.(MicLevelSink); ok {
 		s.micSink = sink
-	}
-	if o.liveSink != nil {
-		s.liveSink = o.liveSink
-	} else if sink, ok := o.sink.(LiveReplySink); ok {
-		s.liveSink = sink
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.volumeBits.Store(math.Float64bits(initialVolume))
@@ -385,16 +377,16 @@ func NewService(ctx context.Context, deps Dependencies, opts ...Option) (*Servic
 	return s, nil
 }
 
-// EnableMic opens microphone capture for conversationID.
-func (s *Service) EnableMic(ctx context.Context, conversationID string) error {
+// EnableMic opens microphone capture for the single dialogue.
+func (s *Service) EnableMic(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := s.validateMicConversation(ctx, conversationID); err != nil {
-		return err
+	if !s.available {
+		return ErrUnavailable
 	}
 	result := make(chan error, 1)
-	if !s.post(ctx, func() { s.handleEnableMic(ctx, conversationID, result) }) {
+	if !s.post(ctx, func() { s.handleEnableMic(ctx, result) }) {
 		return ErrStopped
 	}
 	select {
@@ -642,7 +634,6 @@ func (s *Service) syncStatus() {
 		Available:         s.available,
 		MicEnabled:        s.session.MicEnabled(),
 		Volume:            volume,
-		ConversationID:    s.conversationID,
 		PlaybackMessageID: s.playbackMessageID,
 	}
 	s.statusMu.Unlock()
@@ -653,7 +644,6 @@ func (s *Service) emitState(errMsg string) {
 	event := VoiceStateEvent{
 		State:             s.session.State(),
 		SessionID:         string(s.session.ID()),
-		ConversationID:    s.conversationID,
 		MicEnabled:        s.session.MicEnabled(),
 		PlaybackMessageID: s.playbackMessageID,
 		Error:             errMsg,
@@ -661,16 +651,15 @@ func (s *Service) emitState(errMsg string) {
 	s.enqueueEvent(event)
 }
 
-func (s *Service) emitTranscript(conversationID, text string) {
-	s.enqueueEvent(VoiceTranscriptEvent{ConversationID: conversationID, Text: text})
+func (s *Service) emitTranscript(text string) {
+	s.enqueueEvent(VoiceTranscriptEvent{Text: text})
 }
 
 func (s *Service) emitInterruption(decision domain.InterruptionDecision, transcript string) {
 	s.enqueueEvent(VoiceInterruptionEvent{
-		SessionID:      string(s.session.ID()),
-		ConversationID: s.conversationID,
-		Decision:       decision,
-		Transcript:     transcript,
+		SessionID:  string(s.session.ID()),
+		Decision:   decision,
+		Transcript: transcript,
 	})
 }
 
@@ -706,6 +695,12 @@ func (s *Service) stopLoop() {
 	}
 	s.cancelTurn()
 	s.abortPendingSends()
+	for _, attempt := range s.voiceSends {
+		attempt.stale = true
+		attempt.cancel()
+		s.flushPendingUsages(attempt.items)
+	}
+	s.voiceSends = nil
 	s.flushPendingUsages(s.pending)
 	s.pending = nil
 	wasActive := s.session.State() != domain.VoiceIdle || s.session.MicEnabled()

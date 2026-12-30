@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,14 +28,13 @@ type micIntentClaim struct {
 	err      error
 }
 
-// SetMicIntent applies a sequenced microphone intent. A positive sequence
-// orders concurrent callers: the highest sequence accepted on the command loop
-// wins, and older pending opens or in-flight validations are invalidated even
-// when the newer intent later fails validation. An empty conversationID turns
-// the microphone off. The boolean reports whether this intent was applied;
-// stale or superseded intents return (false, nil). Validation and capture
-// errors are returned as errors.
-func (s *Service) SetMicIntent(ctx context.Context, sequence int64, conversationID string) (bool, error) {
+// SetMicIntent applies a sequenced target-free microphone intent. A positive
+// sequence orders concurrent callers: the highest sequence accepted on the
+// command loop wins, and older pending opens are invalidated even when the
+// newer intent later fails. enabled=false turns the microphone off. The
+// boolean reports whether this intent was applied; stale or superseded intents
+// return (false, nil). Validation and capture errors are returned as errors.
+func (s *Service) SetMicIntent(ctx context.Context, sequence int64, enabled bool) (bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -45,7 +43,7 @@ func (s *Service) SetMicIntent(ctx context.Context, sequence int64, conversation
 	}
 	claim := make(chan micIntentClaim, 1)
 	if !s.post(ctx, func() {
-		accepted, err := s.claimMicIntent(sequence, conversationID)
+		accepted, err := s.claimMicIntent(sequence, enabled)
 		claim <- micIntentClaim{accepted: accepted, err: err}
 	}) {
 		return false, ErrStopped
@@ -64,11 +62,11 @@ func (s *Service) SetMicIntent(ctx context.Context, sequence int64, conversation
 	if !claimed.accepted {
 		return false, nil
 	}
-	if conversationID == "" {
+	if !enabled {
 		return true, nil
 	}
-	if err := s.validateMicConversation(ctx, conversationID); err != nil {
-		return false, err
+	if !s.available {
+		return false, ErrUnavailable
 	}
 	result := make(chan error, 1)
 	if !s.post(ctx, func() {
@@ -80,7 +78,7 @@ func (s *Service) SetMicIntent(ctx context.Context, sequence int64, conversation
 			result <- ErrEnableSuperseded
 			return
 		}
-		s.handleEnableMic(ctx, conversationID, result)
+		s.handleEnableMic(ctx, result)
 	}) {
 		return false, ErrStopped
 	}
@@ -101,9 +99,8 @@ func (s *Service) SetMicIntent(ctx context.Context, sequence int64, conversation
 }
 
 // claimMicIntent runs on the command loop. Accepting a newer sequence fences
-// every earlier validation and cancels any pending capture open before any
-// slow validation or device work starts.
-func (s *Service) claimMicIntent(sequence int64, conversationID string) (bool, error) {
+// every earlier pending open before slow work starts.
+func (s *Service) claimMicIntent(sequence int64, enabled bool) (bool, error) {
 	if s.stopping {
 		return false, ErrStopped
 	}
@@ -111,7 +108,8 @@ func (s *Service) claimMicIntent(sequence int64, conversationID string) (bool, e
 		return false, nil
 	}
 	s.intentSeq = sequence
-	if conversationID == "" {
+	if !enabled {
+		s.supersedePendingOpen()
 		s.disableMic("")
 		return true, nil
 	}
@@ -121,19 +119,6 @@ func (s *Service) claimMicIntent(sequence int64, conversationID string) (bool, e
 		return false, err
 	}
 	return true, nil
-}
-
-func (s *Service) validateMicConversation(ctx context.Context, conversationID string) error {
-	if strings.TrimSpace(conversationID) == "" {
-		return ErrInvalidConversationID
-	}
-	if !s.available {
-		return ErrUnavailable
-	}
-	if _, err := s.deps.Conversations.Messages(ctx, conversationID, 0); err != nil {
-		return fmt.Errorf("voice: enable mic: conversation %s: %w", conversationID, err)
-	}
-	return nil
 }
 
 func (s *Service) supersedePendingOpen() {
@@ -148,7 +133,7 @@ func (s *Service) supersedePendingOpen() {
 	s.enable.cancel = nil
 }
 
-func (s *Service) handleEnableMic(ctx context.Context, conversationID string, result chan<- error) {
+func (s *Service) handleEnableMic(ctx context.Context, result chan<- error) {
 	if s.stopping {
 		result <- ErrStopped
 		return
@@ -159,20 +144,6 @@ func (s *Service) handleEnableMic(ctx context.Context, conversationID string, re
 		return
 	}
 	if s.session.MicEnabled() {
-		if s.conversationID == conversationID {
-			result <- nil
-			return
-		}
-		s.conversationID = conversationID
-		s.flushPendingUsages(s.pending)
-		s.pending = nil
-		if s.capture != nil {
-			if err := s.capture.resetVAD(); err != nil {
-				s.logger.Warn("voice: reset vad on conversation switch", "error", err)
-			}
-		}
-		s.emitState("")
-		s.discardDomainEvents()
 		result <- nil
 		return
 	}
@@ -193,7 +164,7 @@ func (s *Service) handleEnableMic(ctx context.Context, conversationID string, re
 		defer cancel()
 		opened, err := s.openCapture(openCtx)
 		if !s.post(s.ctx, func() {
-			s.completeEnable(token, conversationID, opened, err, result)
+			s.completeEnable(token, opened, err, result)
 		}) {
 			opened.close()
 			result <- ErrStopped
@@ -265,7 +236,7 @@ func (s *Service) openCapture(ctx context.Context) (*openedCapture, error) {
 	return o, nil
 }
 
-func (s *Service) completeEnable(token uint64, conversationID string, opened *openedCapture, openErr error, result chan<- error) {
+func (s *Service) completeEnable(token uint64, opened *openedCapture, openErr error, result chan<- error) {
 	current := token == s.enable.token
 	if current {
 		s.enable.pending = false
@@ -315,10 +286,7 @@ func (s *Service) completeEnable(token uint64, conversationID string, opened *op
 		info:      opened.info,
 		ring:      ring,
 	}
-	oldConversation := s.conversationID
-	s.conversationID = conversationID
 	if err := s.session.EnableMic(s.clock()); err != nil {
-		s.conversationID = oldConversation
 		pipeline.close()
 		s.releaseReferenceRing(ring)
 		result <- fmt.Errorf("voice: enable mic: %w", err)
@@ -644,6 +612,10 @@ func (s *Service) handleSpeechStarted(p *capturePipeline, allowBargeIn bool) {
 	}
 	switch s.session.State() {
 	case domain.VoiceListening:
+		if s.turn != nil {
+			s.logger.Debug("voice: speech ignored while reply active")
+			return
+		}
 		if err := s.session.SpeechStarted(s.clock()); err != nil {
 			s.logger.Warn("voice: speech started", "error", err)
 			return

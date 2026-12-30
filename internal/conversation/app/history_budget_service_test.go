@@ -12,20 +12,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	app "github.com/lynvael/Lily/internal/conversation/app"
+	"github.com/lynvael/Lily/internal/conversation/app"
 	"github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/tools"
 )
-
-type windowedChatModel struct {
-	*fakeChatModel
-	window int
-}
-
-func (m *windowedChatModel) ContextWindowTokens() int { return m.window }
-
-var _ ports.ContextWindowReporter = (*windowedChatModel)(nil)
 
 type requestLog struct {
 	mu       sync.Mutex
@@ -37,7 +28,6 @@ func (l *requestLog) add(req ports.ChatRequest) {
 	defer l.mu.Unlock()
 	l.requests = append(l.requests, req)
 }
-
 func (l *requestLog) all() []ports.ChatRequest {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -56,11 +46,16 @@ func (b *lockedBuffer) Write(p []byte) (int, error) {
 	defer b.mu.Unlock()
 	return b.buf.Write(p)
 }
-
 func (b *lockedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+func compactProfile() domain.ModelProfile {
+	profile := testProfile()
+	profile.SystemPrompt = ""
+	return profile
 }
 
 func setupWindowed(
@@ -69,7 +64,7 @@ func setupWindowed(
 	profile domain.ModelProfile,
 	streamFn func(context.Context, ports.ChatRequest) (ports.ChatStream, error),
 	opts ...app.Option,
-) (*app.Service, *fakeStore, *fakeChatModel) {
+) (*app.Service, *memRepo, *fakeChatModel) {
 	t.Helper()
 	return setupWindowedWithTools(t, window, profile, streamFn, nil, opts...)
 }
@@ -81,64 +76,38 @@ func setupWindowedWithTools(
 	streamFn func(context.Context, ports.ChatRequest) (ports.ChatStream, error),
 	custom tools.Registry[app.ReplyEvent],
 	opts ...app.Option,
-) (*app.Service, *fakeStore, *fakeChatModel) {
+) (*app.Service, *memRepo, *fakeChatModel) {
 	t.Helper()
-	model := &fakeChatModel{streamFn: streamFn}
-	windowed := &windowedChatModel{fakeChatModel: model, window: window}
-	store := newFakeStore()
-	factory := &fakeChatFactory{model: windowed}
+	model := &fakeChatModel{window: window, streamFn: streamFn}
+	repo := newMemRepo()
+	factory := &fakeModelFactory{model: model}
+	profiles := &profileProvider{profile: profile}
 	all := append([]app.Option{app.WithClock(fixedTestTime)}, opts...)
-	svc := app.NewService(
-		store,
-		factory,
-		staticProfileProvider{profile: profile},
-		newTestToolExecutor(custom),
-		all...,
-	)
-	return svc, store, model
+	svc := app.NewService(repo, factory, profiles, newTestToolExecutor(custom), all...)
+	return svc, repo, model
 }
 
-func populateOldUnit(t *testing.T, store *fakeStore, id domain.ConversationID) {
+func populateOldUnit(t *testing.T, repo *memRepo) {
 	t.Helper()
-	conv, err := store.Get(context.Background(), id)
-	require.NoError(t, err)
-	userID, err := domain.NewMessageID()
-	require.NoError(t, err)
-	_, err = conv.AppendUserMessage(userID, strings.Repeat("o", 1400), fixedTestTime())
-	require.NoError(t, err)
-	assistantID, err := domain.NewMessageID()
-	require.NoError(t, err)
-	_, err = conv.AppendAssistantMessage(assistantID, "old reply", fixedTestTime())
-	require.NoError(t, err)
-	require.NoError(t, store.Save(context.Background(), conv))
-}
-
-func compactProfile() domain.ModelProfile {
-	profile := testProfile()
-	profile.SystemPrompt = ""
-	return profile
+	seedCompletedTurn(t, repo, []string{strings.Repeat("o", 1400)}, "old reply", domain.RestoredArtifacts{}, nil)
 }
 
 func TestSendMessageContextBudgetFailsBeforeStream(t *testing.T) {
 	var calls atomic.Int32
-	profile := compactProfile()
 	svc, _, model := setupWindowed(
 		t,
 		1024,
-		profile,
+		compactProfile(),
 		func(context.Context, ports.ChatRequest) (ports.ChatStream, error) {
 			calls.Add(1)
 			return &scriptedStream{chunks: []ports.ChatChunk{{TextDelta: "ok", FinishReason: ports.FinishStop}}}, nil
 		},
 	)
-	id := createConversation(t, svc)
-
 	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-		ConversationID: id,
-		Text:           strings.Repeat("u", 2000),
+		Text: strings.Repeat("u", 2000),
 	})
 	require.NoError(t, err)
-	events := collect(t, stream)
+	events := collect(stream)
 	require.Equal(t, []app.ReplyEventKind{app.ReplyStarted, app.ReplyFailed}, kinds(events))
 	require.ErrorIs(t, events[1].Err, domain.ErrContextBudgetExhausted)
 	require.ErrorContains(t, events[1].Err, "context window 1024 tokens")
@@ -153,30 +122,10 @@ func TestSendMessageContextBudgetClampsMaxTokens(t *testing.T) {
 		profileMax    int
 		wantMaxTokens int
 	}{
-		{
-			name:          "window quarter limits max tokens",
-			window:        4096,
-			profileMax:    2048,
-			wantMaxTokens: 1024,
-		},
-		{
-			name:          "large window keeps max tokens",
-			window:        16384,
-			profileMax:    2048,
-			wantMaxTokens: 2048,
-		},
-		{
-			name:          "minimum window clamps max tokens",
-			window:        1024,
-			profileMax:    2048,
-			wantMaxTokens: 256,
-		},
-		{
-			name:          "small max tokens kept",
-			window:        4096,
-			profileMax:    300,
-			wantMaxTokens: 300,
-		},
+		{name: "window quarter limits max tokens", window: 4096, profileMax: 2048, wantMaxTokens: 1024},
+		{name: "large window keeps max tokens", window: 16384, profileMax: 2048, wantMaxTokens: 2048},
+		{name: "minimum window clamps max tokens", window: 1024, profileMax: 2048, wantMaxTokens: 256},
+		{name: "small max tokens kept", window: 4096, profileMax: 300, wantMaxTokens: 300},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -192,14 +141,9 @@ func TestSendMessageContextBudgetClampsMaxTokens(t *testing.T) {
 					return &scriptedStream{chunks: []ports.ChatChunk{{TextDelta: "ok", FinishReason: ports.FinishStop}}}, nil
 				},
 			)
-			id := createConversation(t, svc)
-
-			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-				ConversationID: id,
-				Text:           "hi",
-			})
+			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 			require.NoError(t, err)
-			collect(t, stream)
+			_ = collect(stream)
 
 			all := reqs.all()
 			require.Len(t, all, 1)
@@ -212,7 +156,7 @@ func TestSendMessageContextBudgetClampsMaxTokens(t *testing.T) {
 
 func TestSendMessageContextBudgetDropsOldUnits(t *testing.T) {
 	var reqs requestLog
-	svc, store, _ := setupWindowed(
+	svc, repo, _ := setupWindowed(
 		t,
 		1024,
 		compactProfile(),
@@ -221,26 +165,19 @@ func TestSendMessageContextBudgetDropsOldUnits(t *testing.T) {
 			return &scriptedStream{chunks: []ports.ChatChunk{{TextDelta: "ok", FinishReason: ports.FinishStop}}}, nil
 		},
 	)
-	id := createConversation(t, svc)
-	populateOldUnit(t, store, id)
-
-	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-		ConversationID: id,
-		Text:           "hi",
-	})
+	populateOldUnit(t, repo)
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 	require.NoError(t, err)
-	collect(t, stream)
+	_ = collect(stream)
 
 	all := reqs.all()
 	require.Len(t, all, 1)
-	require.Equal(t, []ports.ChatMessage{
-		{Role: domain.RoleUser, Content: "hi"},
-	}, all[0].Messages)
+	require.Equal(t, []ports.ChatMessage{{Role: domain.RoleUser, Content: "hi"}}, all[0].Messages)
 }
 
 func TestSendUserMessagesBatchKeptAsNewestUnit(t *testing.T) {
 	var reqs requestLog
-	svc, store, _ := setupWindowed(
+	svc, repo, _ := setupWindowed(
 		t,
 		1024,
 		compactProfile(),
@@ -249,15 +186,12 @@ func TestSendUserMessagesBatchKeptAsNewestUnit(t *testing.T) {
 			return &scriptedStream{chunks: []ports.ChatChunk{{TextDelta: "ok", FinishReason: ports.FinishStop}}}, nil
 		},
 	)
-	id := createConversation(t, svc)
-	populateOldUnit(t, store, id)
-
+	populateOldUnit(t, repo)
 	stream, err := svc.SendUserMessages(context.Background(), app.SendUserMessagesCommand{
-		ConversationID: id,
-		Texts:          []string{"batch one", "batch two"},
+		Texts: []string{"batch one", "batch two"},
 	})
 	require.NoError(t, err)
-	collect(t, stream)
+	_ = collect(stream)
 
 	all := reqs.all()
 	require.Len(t, all, 1)
@@ -297,14 +231,9 @@ func TestSendMessageContextBudgetDropsTools(t *testing.T) {
 		newTestToolRegistry(hugeTool),
 		app.WithLogger(logger),
 	)
-	id := createConversation(t, svc)
-
-	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-		ConversationID: id,
-		Text:           "hi",
-	})
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 	require.NoError(t, err)
-	events := collect(t, stream)
+	events := collect(stream)
 	require.Equal(t, []app.ReplyEventKind{
 		app.ReplyStarted, app.ReplyToolCall, app.ReplyToolCall, app.ReplyDelta, app.ReplyDone,
 	}, kinds(events))
@@ -317,9 +246,7 @@ func TestSendMessageContextBudgetDropsTools(t *testing.T) {
 		require.Empty(t, req.Tools)
 		require.Equal(t, 256, req.Params.MaxTokens)
 	}
-	require.Equal(t, []ports.ChatMessage{
-		{Role: domain.RoleUser, Content: "hi"},
-	}, all[0].Messages)
+	require.Equal(t, []ports.ChatMessage{{Role: domain.RoleUser, Content: "hi"}}, all[0].Messages)
 	require.Len(t, all[1].Messages, 3)
 	require.Contains(t, logs.String(), "dropping tools")
 	require.Contains(t, logs.String(), "window=1024")
@@ -341,7 +268,7 @@ func TestSendMessageContextBudgetToolLoopTransientTail(t *testing.T) {
 		},
 		{
 			name:        "transient tail overflows on later round",
-			toolContent: strings.Repeat("x", 1200),
+			toolContent: strings.Repeat("x", 1300),
 			wantErr:     true,
 			wantStreams: 1,
 		},
@@ -379,14 +306,9 @@ func TestSendMessageContextBudgetToolLoopTransientTail(t *testing.T) {
 				},
 				newTestToolRegistry(tool),
 			)
-			id := createConversation(t, svc)
-
-			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-				ConversationID: id,
-				Text:           "hi",
-			})
+			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 			require.NoError(t, err)
-			events := collect(t, stream)
+			events := collect(stream)
 
 			require.Equal(t, tc.wantStreams, streamCall.Load())
 			if tc.wantErr {
@@ -429,14 +351,9 @@ func TestSendMessageContextBudgetSystemPromptTooLarge(t *testing.T) {
 			return &scriptedStream{}, nil
 		},
 	)
-	id := createConversation(t, svc)
-
-	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-		ConversationID: id,
-		Text:           "hi",
-	})
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 	require.NoError(t, err)
-	events := collect(t, stream)
+	events := collect(stream)
 	require.Equal(t, []app.ReplyEventKind{app.ReplyStarted, app.ReplyFailed}, kinds(events))
 	require.ErrorIs(t, events[1].Err, domain.ErrContextBudgetExhausted)
 	require.ErrorContains(t, events[1].Err, "context window 1024 tokens")
@@ -469,15 +386,12 @@ func TestSendMessageContextBudgetDirectiveEstimated(t *testing.T) {
 					}}, nil
 				},
 			)
-			id := createConversation(t, svc)
-
 			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-				ConversationID:      id,
 				Text:                strings.Repeat("u", 400),
 				ComposeSystemPrompt: testComposeSystemPrompt(tc.directive),
 			})
 			require.NoError(t, err)
-			events := collect(t, stream)
+			events := collect(stream)
 			if tc.wantFail {
 				require.Equal(t, []app.ReplyEventKind{app.ReplyStarted, app.ReplyFailed}, kinds(events))
 				require.ErrorIs(t, events[1].Err, domain.ErrContextBudgetExhausted)

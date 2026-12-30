@@ -6,7 +6,6 @@ import (
 	"go/parser"
 	"go/token"
 	"reflect"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,40 +40,10 @@ func TestVoiceEventKindsMatchUIEvents(t *testing.T) {
 			uiConst: "EventVoiceTranscript",
 		},
 		{
-			name:    "conversation created",
-			event:   VoiceConversationCreatedEvent{},
-			kind:    eventKindConversationCreated,
-			uiConst: "EventConversationCreated",
-		},
-		{
 			name:    "voice interruption",
 			event:   VoiceInterruptionEvent{},
 			kind:    eventKindVoiceInterruption,
 			uiConst: "EventVoiceInterruption",
-		},
-		{
-			name:    "reply delta",
-			event:   VoiceReplyDeltaEvent{},
-			kind:    eventKindReplyDelta,
-			uiConst: "EventReplyDelta",
-		},
-		{
-			name:    "reply done",
-			event:   VoiceReplyDoneEvent{},
-			kind:    eventKindReplyDone,
-			uiConst: "EventReplyDone",
-		},
-		{
-			name:    "reply failed",
-			event:   VoiceReplyFailedEvent{},
-			kind:    eventKindReplyFailed,
-			uiConst: "EventReplyFailed",
-		},
-		{
-			name:    "reply cancelled",
-			event:   VoiceReplyCancelledEvent{},
-			kind:    eventKindReplyCancelled,
-			uiConst: "EventReplyCancelled",
 		},
 	}
 	for _, tc := range tests {
@@ -99,6 +68,10 @@ func TestVoiceEventKindsMatchUIEvents(t *testing.T) {
 			require.Equal(t, reflect.TypeOf(tc.event), reflect.TypeOf(decoded))
 		})
 	}
+	for _, removed := range []string{"conversation.created", "reply.delta", "reply.done", "reply.failed", "reply.cancelled"} {
+		_, err := decodeVoiceEvent([]byte(`{"v":1,"kind":"` + removed + `","data":{}}`))
+		require.Error(t, err, "voice spool must not decode %s", removed)
+	}
 }
 
 func TestVoiceEventPayloadFieldsMatchUIPayloads(t *testing.T) {
@@ -110,73 +83,32 @@ func TestVoiceEventPayloadFieldsMatchUIPayloads(t *testing.T) {
 	}{
 		{name: "voice state", event: VoiceStateEvent{}, uiStruct: "VoiceStatePayload"},
 		{name: "voice transcript", event: VoiceTranscriptEvent{}, uiStruct: "VoiceTranscriptPayload"},
-		{name: "conversation created", event: VoiceConversationCreatedEvent{}, uiStruct: "ConversationCreatedPayload"},
 		{name: "voice interruption", event: VoiceInterruptionEvent{}, uiStruct: "VoiceInterruptionPayload"},
-		{name: "reply delta", event: VoiceReplyDeltaEvent{}, uiStruct: "ReplyDeltaPayload"},
-		{name: "reply done", event: VoiceReplyDoneEvent{}, uiStruct: "ReplyDonePayload"},
-		{name: "reply failed", event: VoiceReplyFailedEvent{}, uiStruct: "ReplyFailedPayload"},
-		{name: "reply cancelled", event: VoiceReplyCancelledEvent{}, uiStruct: "ReplyCancelledPayload"},
-	}
-	// Voice payloads omit optional UI-only fields:
-	// - ConversationCreatedPayload carries the immutable exchange snapshot
-	//   ("messages") for the text path only; voice follows the new owner and
-	//   reads stored artifacts instead (ADR-0023 §5/§7).
-	// - Conversation reply terminal events carry optional stats; voice reply
-	//   events do not.
-	uiOnlyOptional := map[string][]string{
-		"ConversationCreatedPayload": {"messages"},
-		"ReplyDonePayload":           {"stats"},
-		"ReplyFailedPayload":         {"stats"},
-		"ReplyCancelledPayload":      {"stats"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			uiFields, ok := uiStructs[tc.uiStruct]
 			require.True(t, ok, "ui struct %s not found", tc.uiStruct)
-			uiFields = slices.Clone(uiFields)
-			for _, optional := range uiOnlyOptional[tc.uiStruct] {
-				require.Contains(t, uiStructs[tc.uiStruct], optional)
-				uiFields = removeString(uiFields, optional)
-			}
 			require.Equal(t, uiFields, jsonFieldsOf(reflect.TypeOf(tc.event)))
 		})
 	}
 }
 
-func removeString(values []string, target string) []string {
-	out := values[:0]
-	for _, v := range values {
-		if v != target {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
-// TestLiveReplyEventsMatchUI covers the out-of-band live reply sink events:
-// they mirror the same Wails payload shapes as the text path and never enter
-// the voice event buffer or spool codec.
-func TestLiveReplyEventsMatchUI(t *testing.T) {
-	consts, structs := parseUIDTO(t)
-	uiKind, ok := consts["EventReplyActivity"]
-	require.True(t, ok)
-	require.Equal(t, "reply.activity", uiKind)
-
+// TestActivityTypesMatchUI keeps the voice activity DTOs aligned with the
+// shared presentation contract; they are no longer spoolable voice events.
+func TestActivityTypesMatchUI(t *testing.T) {
 	tests := []struct {
 		name     string
 		event    any
 		uiStruct string
 	}{
-		{name: "reply reasoning", event: VoiceReplyReasoningEvent{}, uiStruct: "ReplyReasoningPayload"},
-		{name: "reply tool call", event: VoiceReplyToolCallEvent{}, uiStruct: "ReplyToolCallPayload"},
-		{name: "reply activity", event: VoiceReplyActivityEvent{}, uiStruct: "ReplyActivityPayload"},
-		{name: "tool call", event: VoiceMessageToolCall{}, uiStruct: "MessageToolCall"},
 		{name: "activity entry", event: VoiceActivityEntry{}, uiStruct: "MessageActivityEntry"},
 		{name: "activity round", event: VoiceActivityRound{}, uiStruct: "MessageActivityRound"},
 		{name: "activity range", event: VoiceActivityRange{}, uiStruct: "MessageActivityRange"},
 		{name: "activity timing", event: VoiceActivityTiming{}, uiStruct: "MessageActivityTiming"},
 		{name: "activity metadata", event: VoiceActivityMetadata{}, uiStruct: "MessageActivityMetadata"},
 	}
+	_, structs := parseUIDTO(t)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			uiFields, ok := structs[tc.uiStruct]
@@ -185,12 +117,14 @@ func TestLiveReplyEventsMatchUI(t *testing.T) {
 		})
 	}
 	for _, event := range []any{
-		VoiceReplyReasoningEvent{},
-		VoiceReplyToolCallEvent{},
-		VoiceReplyActivityEvent{},
+		VoiceActivityEntry{},
+		VoiceActivityRound{},
+		VoiceActivityRange{},
+		VoiceActivityTiming{},
+		VoiceActivityMetadata{},
 	} {
 		_, err := encodeVoiceEvent(event)
-		require.Error(t, err, "live reply events must not be spoolable")
+		require.Error(t, err, "activity payloads must not be spoolable")
 	}
 }
 

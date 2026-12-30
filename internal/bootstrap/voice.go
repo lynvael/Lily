@@ -31,11 +31,21 @@ type voiceDependencies struct {
 	emitter       ui.EventEmitter
 	spool         voiceports.EventSpool
 	usage         voiceports.UsageRecorder
+	platform      *voicePlatform
+}
+
+// voicePlatform overrides the cgo local adapters and VAD initialization for
+// tests; nil fields leave that capability unavailable.
+type voicePlatform struct {
+	setupVAD func() (voiceports.VoiceActivityDetectorFactory, func() error, error)
+	newAudio func() (voiceports.AudioInput, voiceports.AudioOutput, voiceports.AudioDeviceLister)
+	newEcho  func() voiceports.EchoCancellerFactory
 }
 
 var (
 	_ ui.VoiceBackend                = (*voiceapp.Service)(nil)
 	_ ui.VoiceBackend                = (*unavailableVoiceBackend)(nil)
+	_ replyEventHandler              = (*voiceapp.Service)(nil)
 	_ voiceports.ActiveAudioProfiles = (*settingsAudioProfiles)(nil)
 	_ voiceports.AudioPreferences    = (*settingsAudioProfiles)(nil)
 )
@@ -157,11 +167,11 @@ func newUnavailableVoiceBackend(volume float64) *unavailableVoiceBackend {
 	return backend
 }
 
-func (b *unavailableVoiceBackend) SetMicIntent(_ context.Context, sequence int64, conversationID string) (bool, error) {
+func (b *unavailableVoiceBackend) SetMicIntent(_ context.Context, sequence int64, enabled bool) (bool, error) {
 	if sequence <= 0 {
 		return false, fmt.Errorf("bootstrap: set mic intent: %w", voiceapp.ErrInvalidMicSequence)
 	}
-	if conversationID == "" {
+	if !enabled {
 		return true, nil
 	}
 	return false, fmt.Errorf("bootstrap: enable mic: %w", voiceapp.ErrUnavailable)

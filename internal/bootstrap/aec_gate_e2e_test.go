@@ -238,7 +238,8 @@ func runAECGateScenario(t *testing.T, gate *voiceapp.EchoGateConfig, requireSupp
 		})
 	}
 
-	require.NoError(t, svc.EnableMic(ctx, "conv_1"))
+	dialogue.setVoice(svc)
+	require.NoError(t, svc.EnableMic(ctx))
 	waitState(domain.VoiceListening)
 	stream := input.current()
 	require.NotNil(t, stream)

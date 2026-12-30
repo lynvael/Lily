@@ -5,7 +5,8 @@ import (
 	"time"
 )
 
-// DialogueEventKind classifies an event of a dialogue reply stream.
+// DialogueEventKind classifies an event delivered by the shared reply reader
+// for text and STT turns alike.
 type DialogueEventKind string
 
 // DialogueSpeech signal values mirror conversation speech-eligibility signals.
@@ -16,14 +17,13 @@ const (
 )
 
 const (
-	DialogueStarted             DialogueEventKind = "started"
-	DialogueDelta               DialogueEventKind = "delta"
-	DialogueReasoning           DialogueEventKind = "reasoning"
-	DialogueToolCallEvent       DialogueEventKind = "tool_call"
-	DialogueDone                DialogueEventKind = "done"
-	DialogueFailed              DialogueEventKind = "failed"
-	DialogueCancelled           DialogueEventKind = "cancelled"
-	DialogueConversationCreated DialogueEventKind = "conversation_created"
+	DialogueStarted       DialogueEventKind = "started"
+	DialogueDelta         DialogueEventKind = "delta"
+	DialogueReasoning     DialogueEventKind = "reasoning"
+	DialogueToolCallEvent DialogueEventKind = "tool_call"
+	DialogueDone          DialogueEventKind = "done"
+	DialogueFailed        DialogueEventKind = "failed"
+	DialogueCancelled     DialogueEventKind = "cancelled"
 )
 
 // DialogueToolCall is one tool-call snapshot of a reply for the voice UI path.
@@ -89,48 +89,40 @@ type DialogueSpeech struct {
 	AlreadyStreamed   bool
 }
 
-// DialogueEvent is one event of a dialogue reply stream. ConversationID is
-// the current owner of the reply on every event (the destination after a
-// committed exchange move); queued events keep the owner they were emitted
-// under. ActivityEntries/ActivityRounds carry only changed activity entries
-// and rounds; Speech carries explicit speech-eligibility signals.
+// DialogueEvent is one reply event delivered to voice for TTS/playback and
+// voice state. ActivityEntries/ActivityRounds carry only changed activity
+// entries and rounds; Speech carries explicit speech-eligibility signals.
 type DialogueEvent struct {
-	Kind                 DialogueEventKind
-	MessageID            string
-	UserMessageIDs       []string // set in DialogueStarted and DialogueConversationCreated
-	Delta                string
-	Reasoning            string // set in DialogueReasoning
-	ToolCall             *DialogueToolCall
-	Text                 string // set in DialogueDone
-	Err                  error  // set in DialogueFailed
-	ConversationID       string // current owner; destination in DialogueConversationCreated
-	Title                string // set in DialogueConversationCreated
-	OriginConversationID string // set in DialogueConversationCreated
-	OriginDeleted        bool   // set in DialogueConversationCreated
-	ActivityEntries      []DialogueActivityEntry
-	ActivityRounds       []DialogueActivityRound
-	Speech               *DialogueSpeech
+	Kind            DialogueEventKind
+	MessageID       string
+	UserMessageIDs  []string // set in DialogueStarted
+	Delta           string
+	Reasoning       string // set in DialogueReasoning
+	ToolCall        *DialogueToolCall
+	Text            string // set in DialogueDone
+	Err             error  // set in DialogueFailed
+	ActivityEntries []DialogueActivityEntry
+	ActivityRounds  []DialogueActivityRound
+	Speech          *DialogueSpeech
+	// FromVoice marks events of a turn accepted for the voice service's own
+	// SendMessages request; text-originated turns leave it false.
+	FromVoice bool
+	// AdmissionSeq orders accepted turns from the shared reply reader. Zero
+	// means the producer does not provide turn ordering.
+	AdmissionSeq uint64
 }
 
-// DialogueStream delivers events of one reply. Recv returns io.EOF after the
-// terminal event; Close requests cancellation.
-type DialogueStream interface {
-	Recv() (DialogueEvent, error)
-	Close() error
-}
-
-// DialogueMessage is a message of a dialogue as seen through the port.
-type DialogueMessage struct {
-	Role string
-	Text string
-}
-
-// Dialogue is the consumer-owned port to the conversation context: sending
-// one batch of user messages with a streaming reply and reading recent
-// history. Identifiers are opaque strings.
+// Dialogue is the consumer-owned port to the single dialogue: sending one
+// batch of user messages through Lily and cancelling an active reply by its
+// stable reply ID. Reply events arrive through the shared reader.
 type Dialogue interface {
-	SendMessages(ctx context.Context, conversationID string, texts []string, directive string) (DialogueStream, error)
-	// Messages returns up to the last limit messages in chronological order;
-	// limit <= 0 only checks that the conversation exists.
-	Messages(ctx context.Context, conversationID string, limit int) ([]DialogueMessage, error)
+	SendMessages(ctx context.Context, texts []string, directive string) (replyID string, err error)
+	CancelReply(ctx context.Context, replyID string) error
+}
+
+// ReplyHandler is implemented by the voice service and called by the shared
+// reply reader for every turn the voice pipeline should speak or reflect in
+// its state (text and STT turns alike).
+type ReplyHandler interface {
+	HandleReplyEvent(event DialogueEvent)
 }

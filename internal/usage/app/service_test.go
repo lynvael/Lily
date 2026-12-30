@@ -10,15 +10,27 @@ import (
 
 	usageapp "github.com/lynvael/Lily/internal/usage/app"
 	"github.com/lynvael/Lily/internal/usage/domain"
+	usageports "github.com/lynvael/Lily/internal/usage/ports"
 )
 
 type fakeRepo struct {
-	appended  []domain.Record
-	list      []domain.Record
-	listSeq   [][]domain.Record
-	listCalls int
-	appendErr error
-	listErr   error
+	summary      domain.Summary
+	summaryErr   error
+	summaryCalls int
+	page         usageports.Page
+	pageErr      error
+	pageQuery    usageports.PageQuery
+	pageCalls    int
+	msgRecords   []domain.Record
+	msgSeq       [][]domain.Record
+	msgErr       error
+	msgIDs       []string
+	msgCalls     int
+	unattributed []domain.Record
+	unattrErr    error
+	unattrCalls  int
+	appended     []domain.Record
+	appendErr    error
 }
 
 func (f *fakeRepo) Append(_ context.Context, records []domain.Record) error {
@@ -29,29 +41,65 @@ func (f *fakeRepo) Append(_ context.Context, records []domain.Record) error {
 	return nil
 }
 
-func (f *fakeRepo) ListByConversation(_ context.Context, conversationID string) ([]domain.Record, error) {
-	f.listCalls++
-	if f.listErr != nil {
-		return nil, f.listErr
+func (f *fakeRepo) Summary(context.Context) (domain.Summary, error) {
+	f.summaryCalls++
+	if f.summaryErr != nil {
+		return domain.Summary{}, f.summaryErr
 	}
-	if len(f.listSeq) > 0 {
-		next := f.listSeq[0]
-		f.listSeq = f.listSeq[1:]
-		return next, nil
-	}
-	out := make([]domain.Record, 0)
-	for _, rec := range f.list {
-		if rec.ConversationID == conversationID {
-			out = append(out, rec)
-		}
-	}
-	return out, nil
+	return f.summary, nil
 }
 
-func floatPtr(v float64) *float64 { return &v }
+func (f *fakeRepo) ListPage(_ context.Context, query usageports.PageQuery) (usageports.Page, error) {
+	f.pageCalls++
+	f.pageQuery = query
+	if f.pageErr != nil {
+		return usageports.Page{}, f.pageErr
+	}
+	return f.page, nil
+}
 
-func TestServiceRecord(t *testing.T) {
-	fixed := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+func (f *fakeRepo) ListByMessageIDs(_ context.Context, ids []string) ([]domain.Record, error) {
+	f.msgCalls++
+	f.msgIDs = append([]string(nil), ids...)
+	if f.msgErr != nil {
+		return nil, f.msgErr
+	}
+	if len(f.msgSeq) > 0 {
+		next := f.msgSeq[0]
+		f.msgSeq = f.msgSeq[1:]
+		return next, nil
+	}
+	return f.msgRecords, nil
+}
+
+func (f *fakeRepo) ListUnattributed(context.Context) ([]domain.Record, error) {
+	f.unattrCalls++
+	if f.unattrErr != nil {
+		return nil, f.unattrErr
+	}
+	return f.unattributed, nil
+}
+
+func record(id, messageID string, kind domain.Kind) domain.Record {
+	return domain.Record{
+		ID:          id,
+		MessageID:   messageID,
+		Kind:        kind,
+		Outcome:     domain.OutcomeOK,
+		OccurredAt:  time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC),
+		DurationMs:  10,
+		ProfileID:   "p1",
+		Model:       "m1",
+		TokensKnown: true,
+		Tokens:      domain.TokenUsage{PromptTokens: 10, CompletionTokens: 5},
+		Pricing:     &domain.Pricing{InputPerMTok: ptrFloat(1), OutputPerMTok: ptrFloat(2)},
+	}
+}
+
+func ptrFloat(v float64) *float64 { return &v }
+
+func TestRecordAssignsIDAndCost(t *testing.T) {
+	fixed := time.Date(2026, 12, 30, 11, 0, 0, 0, time.UTC)
 	repo := &fakeRepo{}
 	svc := usageapp.NewService(repo, usageapp.WithClock(func() time.Time { return fixed }))
 
@@ -59,13 +107,12 @@ func TestServiceRecord(t *testing.T) {
 	require.Empty(t, repo.appended)
 
 	rec := domain.Record{
-		ConversationID: "conv_1",
-		Kind:           domain.KindTTS,
-		ProfileID:      "tts-1",
-		Model:          "voice",
-		Outcome:        domain.OutcomeOK,
-		CharsIn:        100,
-		Pricing:        &domain.Pricing{PerMChar: floatPtr(15)},
+		Kind:      domain.KindTTS,
+		ProfileID: "tts-1",
+		Model:     "voice",
+		Outcome:   domain.OutcomeOK,
+		CharsIn:   100,
+		Pricing:   &domain.Pricing{PerMChar: ptrFloat(15)},
 	}
 	require.NoError(t, svc.Record(context.Background(), []domain.Record{rec}))
 	require.Len(t, repo.appended, 1)
@@ -76,15 +123,14 @@ func TestServiceRecord(t *testing.T) {
 	require.Equal(t, int64(1500), *got.CostMicros)
 }
 
-func TestServiceRecordValidationAndRepoError(t *testing.T) {
+func TestRecordValidationAndRepoError(t *testing.T) {
 	repo := &fakeRepo{}
 	svc := usageapp.NewService(repo)
 
 	bad := domain.Record{
-		ConversationID: "conv_1",
-		Kind:           domain.Kind("bogus"),
-		Outcome:        domain.OutcomeOK,
-		OccurredAt:     time.Now(),
+		Kind:       domain.Kind("bogus"),
+		Outcome:    domain.OutcomeOK,
+		OccurredAt: time.Now(),
 	}
 	err := svc.Record(context.Background(), []domain.Record{bad})
 	require.ErrorIs(t, err, domain.ErrInvalidRecord)
@@ -93,85 +139,56 @@ func TestServiceRecordValidationAndRepoError(t *testing.T) {
 	boom := errors.New("disk full")
 	repo.appendErr = boom
 	err = svc.Record(context.Background(), []domain.Record{{
-		ConversationID: "conv_1",
-		Kind:           domain.KindTTS,
-		Outcome:        domain.OutcomeOK,
-		OccurredAt:     time.Now(),
+		Kind:       domain.KindTTS,
+		Outcome:    domain.OutcomeOK,
+		OccurredAt: time.Now(),
 	}})
 	require.ErrorIs(t, err, boom)
 }
 
-func TestServiceSummaries(t *testing.T) {
-	rec := domain.Record{
-		ID:             "use_1",
-		ConversationID: "conv_1",
-		MessageID:      "msg_1",
-		Kind:           domain.KindLLM,
-		ProfileID:      "llm",
-		Model:          "m",
-		Outcome:        domain.OutcomeOK,
-		OccurredAt:     time.Now(),
-		DurationMs:     100,
-		TokensKnown:    true,
-		Tokens:         domain.TokenUsage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15},
-		Pricing:        &domain.Pricing{InputPerMTok: floatPtr(1), OutputPerMTok: floatPtr(2)},
+func TestGlobalSummaryIncludesUnattributed(t *testing.T) {
+	llm := domain.Record{
+		ID: "u1", Kind: domain.KindLLM, ProfileID: "llm", Model: "m",
+		Outcome: domain.OutcomeOK, OccurredAt: time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC),
+		DurationMs: 100, TokensKnown: true,
+		Tokens:  domain.TokenUsage{PromptTokens: 10, CompletionTokens: 5},
+		Pricing: &domain.Pricing{InputPerMTok: ptrFloat(1), OutputPerMTok: ptrFloat(2)},
 	}
-	normalized, err := domain.NewRecord(rec)
+	normalizedLLM, err := domain.NewRecord(llm)
 	require.NoError(t, err)
-	repo := &fakeRepo{list: []domain.Record{normalized}}
+	tts := record("u2", "missing", domain.KindTTS)
+	normalizedTTS, err := domain.NewRecord(tts)
+	require.NoError(t, err)
+
+	repo := &fakeRepo{
+		summary:      domain.Summary{Overall: domain.OverallTotals{LLMCalls: 1}},
+		unattributed: []domain.Record{normalizedLLM, normalizedTTS},
+	}
 	svc := usageapp.NewService(repo)
-
-	summary, err := svc.DialogueSummary(context.Background(), "conv_1")
+	got, err := svc.GlobalSummary(context.Background())
 	require.NoError(t, err)
-	require.Equal(t, 1, summary.Overall.LLMCalls)
-	require.Equal(t, 10, summary.Overall.LLMTokens.PromptTokens)
-	require.Equal(t, int64(20), *summary.Overall.Cost.CostMicros)
+	require.Equal(t, 1, got.Summary.Overall.LLMCalls)
+	require.Equal(t, 1, repo.summaryCalls)
+	require.Equal(t, 1, repo.unattrCalls)
+	require.Len(t, got.Unattributed, 2)
+	require.Equal(t, domain.KindLLM, got.Unattributed[0].Kind)
+	require.Equal(t, 1, got.Unattributed[0].Calls)
+	require.Equal(t, int64(20), *got.Unattributed[0].Cost.CostMicros)
+	require.Equal(t, domain.KindTTS, got.Unattributed[1].Kind)
+	require.Equal(t, 1, got.Unattributed[1].Calls)
+}
 
-	costs, err := svc.MessageCosts(context.Background(), "conv_1")
-	require.NoError(t, err)
-	require.Equal(t, int64(20), costs["msg_1"].Micros)
-	require.Equal(t, domain.CostBreakdown{InputMicros: 10, OutputMicros: 10}, costs["msg_1"].Breakdown)
+func TestGlobalSummaryPropagatesErrors(t *testing.T) {
+	svc := usageapp.NewService(&fakeRepo{summaryErr: errors.New("boom")})
+	_, err := svc.GlobalSummary(context.Background())
+	require.ErrorContains(t, err, "usage: summary: boom")
 
-	details, err := svc.MessageUsageDetails(
-		context.Background(),
-		"conv_1",
-		[]string{"msg_1"},
-	)
-	require.NoError(t, err)
-	usages := details.Report
-	require.Len(t, usages.Messages, 1)
-	require.Equal(t, "msg_1", usages.Messages[0].MessageID)
-	require.Len(t, usages.Messages[0].Groups, 1)
-	group := usages.Messages[0].Groups[0]
-	require.Equal(t, domain.KindLLM, group.Kind)
-	require.Equal(t, "llm", group.ProfileID)
-	require.Equal(t, "m", group.Model)
-	require.Equal(t, 1, group.Calls)
-	require.Equal(t, domain.TokenUsage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15}, group.Tokens)
-	require.Equal(t, int64(20), *group.Cost.CostMicros)
-	require.NotNil(t, usages.Unattributed)
-	require.Empty(t, usages.Unattributed)
-
-	orphanDetails, err := svc.MessageUsageDetails(context.Background(), "conv_1", []string{"other"})
-	require.NoError(t, err)
-	orphan := orphanDetails.Report
-	require.NotNil(t, orphan.Messages)
-	require.Empty(t, orphan.Messages)
-	require.Len(t, orphan.Unattributed, 1)
-	require.Equal(t, group, orphan.Unattributed[0])
-
-	other, err := svc.DialogueSummary(context.Background(), "conv_2")
-	require.NoError(t, err)
-	require.Empty(t, other.Profiles)
-
-	boom := errors.New("read failed")
-	repo.listErr = boom
-	_, err = svc.DialogueSummary(context.Background(), "conv_1")
-	require.ErrorIs(t, err, boom)
-	_, err = svc.MessageCosts(context.Background(), "conv_1")
-	require.ErrorIs(t, err, boom)
-	_, err = svc.MessageUsageDetails(context.Background(), "conv_1", []string{"msg_1"})
-	require.ErrorIs(t, err, boom)
+	repo := &fakeRepo{unattrErr: errors.New("unattributed down")}
+	svc = usageapp.NewService(repo)
+	_, err = svc.GlobalSummary(context.Background())
+	require.ErrorContains(t, err, "usage: unattributed: unattributed down")
+	require.Equal(t, 1, repo.summaryCalls)
+	require.Equal(t, 1, repo.unattrCalls)
 }
 
 func mustUsageRecord(t *testing.T, rec domain.Record) domain.Record {
@@ -187,40 +204,42 @@ func mustUsageRecord(t *testing.T, rec domain.Record) domain.Record {
 func TestServiceMessageUsageDetailsMatchesSeparatePaths(t *testing.T) {
 	records := []domain.Record{
 		mustUsageRecord(t, domain.Record{
-			ID: "use_llm", ConversationID: "conv_1", MessageID: "msg_1",
+			ID: "use_llm", MessageID: "msg_1",
 			Kind: domain.KindLLM, ProfileID: "llm", Model: "m",
 			Outcome: domain.OutcomeOK, DurationMs: 100,
 			TokensKnown: true,
 			Tokens:      domain.TokenUsage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15},
-			Pricing:     &domain.Pricing{InputPerMTok: floatPtr(1), OutputPerMTok: floatPtr(2)},
+			Pricing:     &domain.Pricing{InputPerMTok: ptrFloat(1), OutputPerMTok: ptrFloat(2)},
 		}),
 		mustUsageRecord(t, domain.Record{
-			ID: "use_stt", ConversationID: "conv_1", MessageID: "msg_user",
+			ID: "use_stt", MessageID: "msg_user",
 			Kind: domain.KindSTT, ProfileID: "stt", Model: "whisper",
 			Outcome: domain.OutcomeOK, DurationMs: 200, AudioInMs: 1000,
 		}),
 		mustUsageRecord(t, domain.Record{
-			ID: "use_orphan", ConversationID: "conv_1", MessageID: "msg_orphan",
+			ID: "use_orphan", MessageID: "msg_orphan",
 			Kind: domain.KindLLM, ProfileID: "llm", Model: "m",
 			Outcome: domain.OutcomeOK, DurationMs: 50,
 		}),
 	}
 	known := []string{"msg_1", "msg_user"}
 
-	repo := &fakeRepo{list: records}
+	repo := &fakeRepo{msgRecords: records}
 	svc := usageapp.NewService(repo)
-	details, err := svc.MessageUsageDetails(context.Background(), "conv_1", known)
+	details, err := svc.MessageUsageDetails(context.Background(), known)
 	require.NoError(t, err)
-	require.Equal(t, 1, repo.listCalls)
+	require.Equal(t, 1, repo.msgCalls)
+	require.Equal(t, known, repo.msgIDs)
 
-	report := domain.MessageUsagesForConversation(records, known)
+	report := domain.MessageUsagesForKnown(records, known)
 	require.Equal(t, report, details.Report)
 
-	separateRepo := &fakeRepo{list: records}
+	separateRepo := &fakeRepo{msgRecords: records}
 	separateSvc := usageapp.NewService(separateRepo)
-	costs, err := separateSvc.MessageCosts(context.Background(), "conv_1")
+	costs, err := separateSvc.MessageCosts(context.Background(), known)
 	require.NoError(t, err)
-	require.Equal(t, 1, separateRepo.listCalls)
+	require.Equal(t, 1, separateRepo.msgCalls)
+	require.Equal(t, known, separateRepo.msgIDs)
 
 	require.Equal(t, costs, details.Costs)
 	require.Len(t, details.Report.Messages, 2)
@@ -229,18 +248,32 @@ func TestServiceMessageUsageDetailsMatchesSeparatePaths(t *testing.T) {
 
 func TestServiceMessageUsageDetails(t *testing.T) {
 	tests := []struct {
-		name      string
-		records   []domain.Record
-		known     []string
-		listErr   error
-		wantReads int
-		check     func(t *testing.T, details usageapp.MessageUsageDetails)
+		name        string
+		records     []domain.Record
+		messageIDs  []string
+		msgErr      error
+		wantCalls   int
+		wantErrText string
+		check       func(t *testing.T, details usageapp.MessageUsageDetails)
 	}{
 		{
-			name:      "empty ledger",
-			records:   []domain.Record{},
-			known:     []string{"msg_1"},
-			wantReads: 1,
+			name:       "empty ledger",
+			records:    []domain.Record{},
+			messageIDs: []string{"msg_1"},
+			wantCalls:  1,
+			check: func(t *testing.T, details usageapp.MessageUsageDetails) {
+				require.NotNil(t, details.Report.Messages)
+				require.Empty(t, details.Report.Messages)
+				require.NotNil(t, details.Report.Unattributed)
+				require.Empty(t, details.Report.Unattributed)
+				require.NotNil(t, details.Costs)
+				require.Empty(t, details.Costs)
+			},
+		},
+		{
+			name:       "empty message ids short-circuit",
+			messageIDs: nil,
+			wantCalls:  0,
 			check: func(t *testing.T, details usageapp.MessageUsageDetails) {
 				require.NotNil(t, details.Report.Messages)
 				require.Empty(t, details.Report.Messages)
@@ -254,13 +287,13 @@ func TestServiceMessageUsageDetails(t *testing.T) {
 			name: "record without decision detail",
 			records: []domain.Record{
 				mustUsageRecord(t, domain.Record{
-					ID: "use_decision", ConversationID: "conv_1", MessageID: "msg_1",
+					ID: "use_decision", MessageID: "msg_1",
 					Kind: domain.KindDecision, ProfileID: "dec", Model: "jev",
 					Outcome: domain.OutcomeFailed, DurationMs: 300,
 				}),
 			},
-			known:     []string{"msg_1"},
-			wantReads: 1,
+			messageIDs: []string{"msg_1"},
+			wantCalls:  1,
 			check: func(t *testing.T, details usageapp.MessageUsageDetails) {
 				require.Len(t, details.Report.Messages, 1)
 				require.Equal(t, "msg_1", details.Report.Messages[0].MessageID)
@@ -274,27 +307,29 @@ func TestServiceMessageUsageDetails(t *testing.T) {
 			},
 		},
 		{
-			name:      "repository error",
-			listErr:   errors.New("disk full"),
-			known:     []string{"msg_1"},
-			wantReads: 1,
+			name:        "repository error",
+			msgErr:      errors.New("disk full"),
+			messageIDs:  []string{"msg_1"},
+			wantCalls:   1,
+			wantErrText: "usage: message usages: disk full",
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			repo := &fakeRepo{list: tc.records, listErr: tc.listErr}
+			repo := &fakeRepo{msgRecords: tc.records, msgErr: tc.msgErr}
 			svc := usageapp.NewService(repo)
-			details, err := svc.MessageUsageDetails(context.Background(), "conv_1", tc.known)
-			require.Equal(t, 1, repo.listCalls)
-			if tc.listErr != nil {
-				require.ErrorIs(t, err, tc.listErr)
-				require.Contains(t, err.Error(), "usage: message usages conv_1")
+			details, err := svc.MessageUsageDetails(context.Background(), tc.messageIDs)
+			require.Equal(t, tc.wantCalls, repo.msgCalls)
+			if tc.wantErrText != "" {
+				require.ErrorContains(t, err, tc.wantErrText)
 				require.Equal(t, usageapp.MessageUsageDetails{}, details)
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, tc.wantReads, repo.listCalls)
-			require.Equal(t, domain.MessageUsagesForConversation(tc.records, tc.known), details.Report)
+			if tc.wantCalls > 0 {
+				require.Equal(t, tc.messageIDs, repo.msgIDs)
+			}
+			require.Equal(t, domain.MessageUsagesForKnown(tc.records, tc.messageIDs), details.Report)
 			require.Equal(t, domain.MessageCosts(tc.records), details.Costs)
 			if tc.check != nil {
 				tc.check(t, details)
@@ -306,37 +341,127 @@ func TestServiceMessageUsageDetails(t *testing.T) {
 func TestServiceMessageUsageDetailsSnapshotIsConsistent(t *testing.T) {
 	first := []domain.Record{
 		mustUsageRecord(t, domain.Record{
-			ID: "use_llm", ConversationID: "conv_1", MessageID: "msg_1",
+			ID: "use_llm", MessageID: "msg_1",
 			Kind: domain.KindLLM, ProfileID: "llm", Model: "m",
 			Outcome: domain.OutcomeOK, DurationMs: 100,
 			TokensKnown: true,
 			Tokens:      domain.TokenUsage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15},
-			Pricing:     &domain.Pricing{InputPerMTok: floatPtr(1), OutputPerMTok: floatPtr(2)},
+			Pricing:     &domain.Pricing{InputPerMTok: ptrFloat(1), OutputPerMTok: ptrFloat(2)},
 		}),
 	}
 	second := []domain.Record{
 		mustUsageRecord(t, domain.Record{
-			ID: "use_llm_next", ConversationID: "conv_1", MessageID: "msg_1",
+			ID: "use_llm_next", MessageID: "msg_1",
 			Kind: domain.KindLLM, ProfileID: "llm", Model: "m",
 			Outcome: domain.OutcomeOK, DurationMs: 100,
 			TokensKnown: true,
 			Tokens:      domain.TokenUsage{PromptTokens: 50, CompletionTokens: 50, TotalTokens: 100},
-			Pricing:     &domain.Pricing{InputPerMTok: floatPtr(10), OutputPerMTok: floatPtr(10)},
+			Pricing:     &domain.Pricing{InputPerMTok: ptrFloat(10), OutputPerMTok: ptrFloat(10)},
 		}),
 	}
-	repo := &fakeRepo{listSeq: [][]domain.Record{first, second}}
+	repo := &fakeRepo{msgSeq: [][]domain.Record{first, second}}
 	svc := usageapp.NewService(repo)
 
-	details, err := svc.MessageUsageDetails(context.Background(), "conv_1", []string{"msg_1"})
+	details, err := svc.MessageUsageDetails(context.Background(), []string{"msg_1"})
 	require.NoError(t, err)
-	require.Equal(t, 1, repo.listCalls)
+	require.Equal(t, 1, repo.msgCalls)
 	require.Equal(t, int64(20), details.Costs["msg_1"].Micros)
 	require.Len(t, details.Report.Messages, 1)
 	require.Equal(t, int64(20), *details.Report.Messages[0].Groups[0].Cost.CostMicros)
 
-	next, err := svc.MessageUsageDetails(context.Background(), "conv_1", []string{"msg_1"})
+	next, err := svc.MessageUsageDetails(context.Background(), []string{"msg_1"})
 	require.NoError(t, err)
-	require.Equal(t, 2, repo.listCalls)
+	require.Equal(t, 2, repo.msgCalls)
 	require.Equal(t, int64(1000), next.Costs["msg_1"].Micros)
 	require.Equal(t, int64(1000), *next.Report.Messages[0].Groups[0].Cost.CostMicros)
+}
+
+func TestMessageCostsUsesOnlyRequestedIDs(t *testing.T) {
+	records := []domain.Record{
+		mustUsageRecord(t, domain.Record{
+			ID: "use_a", MessageID: "msg_a", Kind: domain.KindLLM, ProfileID: "p", Model: "m",
+			Outcome: domain.OutcomeOK, DurationMs: 10,
+			TokensKnown: true,
+			Tokens:      domain.TokenUsage{PromptTokens: 10, CompletionTokens: 5},
+			Pricing:     &domain.Pricing{InputPerMTok: ptrFloat(1), OutputPerMTok: ptrFloat(2)},
+		}),
+		mustUsageRecord(t, domain.Record{
+			ID: "use_b", MessageID: "msg_b", Kind: domain.KindLLM, ProfileID: "p", Model: "m",
+			Outcome: domain.OutcomeOK, DurationMs: 10,
+			TokensKnown: true,
+			Tokens:      domain.TokenUsage{PromptTokens: 10, CompletionTokens: 5},
+			Pricing:     &domain.Pricing{InputPerMTok: ptrFloat(1), OutputPerMTok: ptrFloat(2)},
+		}),
+	}
+	repo := &fakeRepo{msgRecords: records}
+	svc := usageapp.NewService(repo)
+
+	costs, err := svc.MessageCosts(context.Background(), []string{"msg_a"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"msg_a"}, repo.msgIDs)
+	require.Equal(t, 1, repo.msgCalls)
+	require.Equal(t, int64(20), costs["msg_a"].Micros)
+	require.Equal(t, domain.CostBreakdown{InputMicros: 10, OutputMicros: 10}, costs["msg_a"].Breakdown)
+
+	empty, err := svc.MessageCosts(context.Background(), nil)
+	require.NoError(t, err)
+	require.NotNil(t, empty)
+	require.Empty(t, empty)
+	require.Equal(t, 1, repo.msgCalls)
+
+	repo.msgErr = errors.New("boom")
+	_, err = svc.MessageCosts(context.Background(), []string{"msg_a"})
+	require.ErrorContains(t, err, "usage: message costs: boom")
+}
+
+func TestRecordsPageNormalizesLimit(t *testing.T) {
+	repo := &fakeRepo{page: usageports.Page{Records: []domain.Record{}, NextCursor: "n"}}
+	svc := usageapp.NewService(repo)
+
+	got, err := svc.RecordsPage(context.Background(), "c", 0)
+	require.NoError(t, err)
+	require.Equal(t, "n", got.NextCursor)
+	require.NotNil(t, got.Records)
+	require.Equal(t, usageports.PageQuery{Cursor: "c", Limit: usageports.DefaultPageLimit}, repo.pageQuery)
+
+	_, err = svc.RecordsPage(context.Background(), "", -5)
+	require.NoError(t, err)
+	require.Equal(t, usageports.DefaultPageLimit, repo.pageQuery.Limit)
+	require.Empty(t, repo.pageQuery.Cursor)
+
+	_, err = svc.RecordsPage(context.Background(), "c", usageports.MaxPageLimit+50)
+	require.NoError(t, err)
+	require.Equal(t, usageports.MaxPageLimit, repo.pageQuery.Limit)
+
+	repo.page = usageports.Page{}
+	got, err = svc.RecordsPage(context.Background(), "", 10)
+	require.NoError(t, err)
+	require.NotNil(t, got.Records)
+	require.Empty(t, got.Records)
+	require.Equal(t, 4, repo.pageCalls)
+}
+
+func TestRecordsPagePropagatesErrors(t *testing.T) {
+	repo := &fakeRepo{pageErr: errors.New("cursor broke")}
+	svc := usageapp.NewService(repo)
+	_, err := svc.RecordsPage(context.Background(), "bad", 10)
+	require.ErrorIs(t, err, repo.pageErr)
+	require.ErrorContains(t, err, "usage: records page")
+	require.Equal(t, 1, repo.pageCalls)
+
+	repo = &fakeRepo{pageErr: usageports.ErrInvalidCursor}
+	svc = usageapp.NewService(repo)
+	_, err = svc.RecordsPage(context.Background(), "bad", 10)
+	require.ErrorIs(t, err, usageports.ErrInvalidCursor)
+}
+
+func TestMessageUsageDetailsEmptyIDsDoesNotReadLedger(t *testing.T) {
+	repo := &fakeRepo{}
+	svc := usageapp.NewService(repo)
+	got, err := svc.MessageUsageDetails(context.Background(), []string{})
+	require.NoError(t, err)
+	require.NotNil(t, got.Report.Messages)
+	require.NotNil(t, got.Report.Unattributed)
+	require.NotNil(t, got.Costs)
+	require.Equal(t, 0, repo.msgCalls)
 }

@@ -419,7 +419,8 @@ func TestSecretRedactionIntegration(t *testing.T) {
 }
 
 func runIntegrationChildTest(configPath, runPattern string) (string, error) {
-	cmd := exec.Command(
+	cmd := exec.CommandContext(
+		context.Background(),
 		os.Args[0],
 		"-test.run="+runPattern,
 		"-test.v",

@@ -3,7 +3,10 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"sort"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -14,94 +17,279 @@ import (
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	convports "github.com/lynvael/Lily/internal/conversation/ports"
 	"github.com/lynvael/Lily/internal/engines"
+	lilyapp "github.com/lynvael/Lily/internal/lily/app"
 	settingsapp "github.com/lynvael/Lily/internal/settings/app"
 	settingsdomain "github.com/lynvael/Lily/internal/settings/domain"
+	"github.com/lynvael/Lily/internal/ui"
 	voiceports "github.com/lynvael/Lily/internal/voice/ports"
 )
 
+type dialogueMemMessage struct {
+	seq     int64
+	message convdomain.Message
+}
+
+// dialogueMemStore is an in-memory single-dialogue repository used by
+// bootstrap unit tests.
 type dialogueMemStore struct {
-	mu    sync.Mutex
-	convs map[convdomain.ConversationID]*convdomain.Conversation
+	mu         sync.Mutex
+	messages   []dialogueMemMessage
+	nextSeq    int64
+	activeID   convdomain.MessageID
+	latestStat *convdomain.ReplyStats
 }
 
-func newDialogueMemStore() *dialogueMemStore {
-	return &dialogueMemStore{convs: map[convdomain.ConversationID]*convdomain.Conversation{}}
-}
+func newDialogueMemStore() *dialogueMemStore { return &dialogueMemStore{} }
 
-func cloneDialogueConversation(c *convdomain.Conversation) (*convdomain.Conversation, error) {
-	return convdomain.RestoreConversation(c.ID(), c.Title(), c.CreatedAt(), c.UpdatedAt(), c.Messages())
-}
-
-func (s *dialogueMemStore) Get(_ context.Context, id convdomain.ConversationID) (*convdomain.Conversation, error) {
+func (s *dialogueMemStore) snapshot() []dialogueMemMessage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	conv, ok := s.convs[id]
-	if !ok {
-		return nil, convports.ErrNotFound
-	}
-	return cloneDialogueConversation(conv)
+	out := append([]dialogueMemMessage(nil), s.messages...)
+	sort.Slice(out, func(i, j int) bool { return out[i].seq < out[j].seq })
+	return out
 }
 
-func (s *dialogueMemStore) Save(_ context.Context, c *convdomain.Conversation) error {
-	cp, err := cloneDialogueConversation(c)
-	if err != nil {
-		return err
-	}
+func (s *dialogueMemStore) BeginTurn(_ context.Context, turn convdomain.Turn) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.convs[c.ID()] = cp
+	if s.activeID != "" {
+		return convdomain.ErrGenerationInProgress
+	}
+	for _, m := range turn.UserMessages {
+		s.nextSeq++
+		s.messages = append(s.messages, dialogueMemMessage{seq: s.nextSeq, message: m})
+	}
+	s.nextSeq++
+	s.messages = append(s.messages, dialogueMemMessage{seq: s.nextSeq, message: turn.Reply.Message()})
+	s.activeID = turn.Reply.ID()
 	return nil
 }
 
-func (s *dialogueMemStore) Delete(_ context.Context, id convdomain.ConversationID) error {
+func (s *dialogueMemStore) CheckpointReply(_ context.Context, reply convdomain.Reply) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.convs[id]; !ok {
-		return convports.ErrNotFound
+	if s.activeID != reply.ID() {
+		return convports.ErrStaleReply
 	}
-	delete(s.convs, id)
+	s.replaceLocked(reply.Message())
 	return nil
 }
 
-func (s *dialogueMemStore) MoveExchange(_ context.Context, move convdomain.ExchangeMove) error {
-	origin := move.Origin()
-	destination := move.Destination()
-	if origin == nil || destination == nil {
-		return convports.ErrExchangeConflict
-	}
+func (s *dialogueMemStore) FinalizeReply(_ context.Context, reply convdomain.Reply) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.convs[origin.ID()]; !ok {
-		return convports.ErrNotFound
+	if s.activeID != "" && s.activeID != reply.ID() {
+		return convports.ErrStaleReply
 	}
-	if _, exists := s.convs[destination.ID()]; exists {
-		return convports.ErrExchangeConflict
+	s.replaceLocked(reply.Message())
+	if stats := reply.Stats(); stats != nil {
+		s.latestStat = stats
 	}
-	if move.DeleteOrigin() {
-		delete(s.convs, origin.ID())
-	} else {
-		cp, err := cloneDialogueConversation(origin)
+	if s.activeID == reply.ID() {
+		s.activeID = ""
+	}
+	return nil
+}
+
+func (s *dialogueMemStore) replaceLocked(msg convdomain.Message) {
+	for i := range s.messages {
+		if s.messages[i].message.ID() == msg.ID() {
+			s.messages[i].message = msg
+			return
+		}
+	}
+}
+
+func (s *dialogueMemStore) RecoverInterrupted(_ context.Context, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.activeID = ""
+	for i := range s.messages {
+		m := s.messages[i].message
+		if m.Status() != convdomain.MessagePending && m.Status() != convdomain.MessageStreaming {
+			continue
+		}
+		fixed, err := convdomain.RestoreMessage(m.ID(), m.Role(), m.Text(), convdomain.MessageFailed, m.CreatedAt(), now, convdomain.RestoredArtifacts{
+			Reasoning: m.Reasoning(),
+			ToolCalls: m.ToolCalls(),
+			Activity:  m.Activity(),
+		}, nil)
 		if err != nil {
 			return err
 		}
-		s.convs[origin.ID()] = cp
+		s.messages[i].message = fixed
 	}
-	cp, err := cloneDialogueConversation(destination)
-	if err != nil {
-		return err
-	}
-	s.convs[destination.ID()] = cp
 	return nil
 }
 
-func (s *dialogueMemStore) List(context.Context) ([]convports.ConversationSummary, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]convports.ConversationSummary, 0, len(s.convs))
-	for _, conv := range s.convs {
-		out = append(out, convports.ConversationSummary{ID: conv.ID(), Title: conv.Title(), UpdatedAt: conv.UpdatedAt()})
+func (s *dialogueMemStore) ReadHistory(_ context.Context, query convports.HistoryPageQuery) (convports.HistoryPage, error) {
+	msgs := s.snapshot()
+	out := convports.HistoryPage{Messages: []convports.HistoryMessage{}}
+	if len(msgs) == 0 {
+		return out, nil
+	}
+	var cursor int64
+	if query.Cursor != "" {
+		parsed, err := strconv.ParseInt(query.Cursor, 10, 64)
+		if err != nil {
+			return convports.HistoryPage{}, convports.ErrInvalidCursor
+		}
+		cursor = parsed
+	}
+	limit := query.Limit
+	if limit <= 0 {
+		limit = convports.DefaultHistoryLimit
+	}
+	var start, end int
+	switch {
+	case query.Cursor == "":
+		start = len(msgs) - limit
+		if start < 0 {
+			start = 0
+		}
+		end = len(msgs)
+	case query.Direction == convports.PageNewer:
+		start = len(msgs)
+		for i, m := range msgs {
+			if m.seq > cursor {
+				start = i
+				break
+			}
+		}
+		end = min(start+limit, len(msgs))
+	default:
+		end = 0
+		for i, m := range msgs {
+			if m.seq >= cursor {
+				end = i
+				break
+			}
+		}
+		start = end - limit
+		if start < 0 {
+			start = 0
+		}
+	}
+	for _, m := range msgs[start:end] {
+		out.Messages = append(out.Messages, convports.HistoryMessage{Seq: m.seq, Message: m.message})
+	}
+	if len(out.Messages) > 0 {
+		if start > 0 {
+			out.OlderCursor = strconv.FormatInt(out.Messages[0].Seq, 10)
+		}
+		if end < len(msgs) {
+			out.NewerCursor = strconv.FormatInt(out.Messages[len(out.Messages)-1].Seq, 10)
+		}
 	}
 	return out, nil
+}
+
+func (s *dialogueMemStore) ContextGroups(_ context.Context, query convports.ContextQuery) (convports.ContextPage, error) {
+	msgs := s.snapshot()
+	rows := make([]convports.ContextMessage, 0, len(msgs))
+	for _, m := range msgs {
+		if m.message.Status() != convdomain.MessageCompleted {
+			continue
+		}
+		if m.message.Role() != convdomain.RoleUser && m.message.Role() != convdomain.RoleAssistant {
+			continue
+		}
+		if query.BeforeSeq != 0 && m.seq >= query.BeforeSeq {
+			continue
+		}
+		// Newest-first grouping is built below from the reversed scan.
+		rows = append(rows, convports.ContextMessage{
+			Role: m.message.Role(),
+			Text: m.message.Text(),
+		})
+	}
+	_ = rows
+	// Build newest-first groups by scanning completed messages backwards.
+	type seqMsg struct {
+		seq int64
+		msg convports.ContextMessage
+	}
+	filtered := make([]seqMsg, 0, len(msgs))
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if m.message.Status() != convdomain.MessageCompleted {
+			continue
+		}
+		role := m.message.Role()
+		if role != convdomain.RoleUser && role != convdomain.RoleAssistant {
+			continue
+		}
+		if query.BeforeSeq != 0 && m.seq >= query.BeforeSeq {
+			continue
+		}
+		cm := convports.ContextMessage{Role: role, Text: m.message.Text()}
+		if query.PreserveThinking && role == convdomain.RoleAssistant {
+			cm.Reasoning = m.message.Reasoning()
+		}
+		filtered = append(filtered, seqMsg{seq: m.seq, msg: cm})
+	}
+	// Newest-first scan: a group ends when a user message is followed by an
+	// older assistant message (chronological assistant then user boundary).
+	limit := query.Limit
+	if limit <= 0 {
+		limit = convports.DefaultContextGroupLimit
+	}
+	groups := make([]convports.ContextGroup, 0, limit)
+	current := make([]seqMsg, 0)
+	youngerRole := convdomain.Role("")
+	flush := func() {
+		if len(current) == 0 {
+			return
+		}
+		group := convports.ContextGroup{Seq: current[len(current)-1].seq, Messages: make([]convports.ContextMessage, 0, len(current))}
+		for i := len(current) - 1; i >= 0; i-- {
+			group.Messages = append(group.Messages, current[i].msg)
+		}
+		groups = append(groups, group)
+		current = current[:0]
+	}
+	hasMore := false
+	for _, item := range filtered {
+		if len(current) > 0 && item.msg.Role == convdomain.RoleAssistant && youngerRole == convdomain.RoleUser {
+			flush()
+			if len(groups) == limit {
+				hasMore = true
+				break
+			}
+		}
+		current = append(current, item)
+		youngerRole = item.msg.Role
+	}
+	if !hasMore && len(current) > 0 {
+		if len(groups) >= limit {
+			hasMore = true
+		} else {
+			flush()
+		}
+	}
+	return convports.ContextPage{Groups: groups, HasMore: hasMore}, nil
+}
+
+func (s *dialogueMemStore) ReadTail(_ context.Context, limit int) ([]convports.RecentMessage, error) {
+	msgs := s.snapshot()
+	out := make([]convports.RecentMessage, 0)
+	if limit <= 0 {
+		return out, nil
+	}
+	start := len(msgs) - limit
+	if start < 0 {
+		start = 0
+	}
+	for _, m := range msgs[start:] {
+		out = append(out, convports.RecentMessage{Role: m.message.Role(), Text: m.message.Text()})
+	}
+	return out, nil
+}
+
+func (s *dialogueMemStore) LatestAssistantStats(context.Context) (*convdomain.ReplyStats, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.latestStat, nil
 }
 
 type dialogueChatStream struct {
@@ -123,30 +311,33 @@ func (s *dialogueChatStream) Close() error { return nil }
 type dialogueChatModel struct {
 	mu           sync.Mutex
 	systemPrompt string
+	rounds       [][]convports.ChatChunk
 }
 
 func (m *dialogueChatModel) Stream(_ context.Context, req convports.ChatRequest) (convports.ChatStream, error) {
 	m.mu.Lock()
 	m.systemPrompt = req.SystemPrompt
-	m.mu.Unlock()
-	if n := len(req.Messages); n > 0 && req.Messages[n-1].Role == convdomain.RoleTool {
-		return &dialogueChatStream{chunks: []convports.ChatChunk{{TextDelta: "Hello.", FinishReason: convports.FinishStop}}}, nil
+	var chunks []convports.ChatChunk
+	if len(m.rounds) > 0 {
+		chunks = m.rounds[0]
+		m.rounds = m.rounds[1:]
+	} else {
+		chunks = []convports.ChatChunk{{TextDelta: "Hello.", FinishReason: convports.FinishStop}}
 	}
-	return &dialogueChatStream{chunks: []convports.ChatChunk{{
-		ToolCalls: []convports.ToolCallDelta{{
-			Index:          0,
-			ID:             "call_1",
-			Name:           "create_conversation",
-			ArgumentsDelta: `{"title":"Fresh topic"}`,
-		}},
-		FinishReason: convports.FinishToolCalls,
-	}}}, nil
+	m.mu.Unlock()
+	return &dialogueChatStream{chunks: append([]convports.ChatChunk(nil), chunks...)}, nil
 }
 
 func (m *dialogueChatModel) Close() error { return nil }
 
+func (m *dialogueChatModel) prompt() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.systemPrompt
+}
+
 type dialogueChatFactory struct {
-	model *dialogueChatModel
+	model convports.ChatModel
 }
 
 func (f *dialogueChatFactory) Build(context.Context, engines.ProfileID) (convports.ChatModel, error) {
@@ -157,26 +348,13 @@ type dialogueProfiles struct{}
 
 func (dialogueProfiles) ActiveModelProfile(context.Context) (convdomain.ModelProfile, error) {
 	return convdomain.ModelProfile{
-		LLMProfile:   "main",
+		LLMProfile:   "openai-main",
 		SystemPrompt: "You are Lily.",
 		Params:       convdomain.DefaultGenerationParams(),
 	}, nil
 }
 
-func newTestDialogueAdapter(t *testing.T) (*dialogueAdapter, *conversationapp.Service, *dialogueMemStore, *dialogueChatModel) {
-	t.Helper()
-	store := newDialogueMemStore()
-	model := &dialogueChatModel{}
-	svc := conversationapp.NewService(
-		store,
-		&dialogueChatFactory{model: model},
-		dialogueProfiles{},
-		newToolExecutor(nil),
-	)
-	settingsSvc := newTestSettingsService(t, &fakeSettingsStore{settings: settingsdomain.NewSettings(time.Now())})
-	lilySvc := newLilyTestService(t, svc, settingsSvc, newTestDecisionFactory())
-	return newDialogueAdapter(svc, lilySvc), svc, store, model
-}
+func (dialogueProfiles) PreserveThinking(context.Context) (bool, error) { return true, nil }
 
 func TestMapDialogueEventKind(t *testing.T) {
 	tests := []struct {
@@ -190,169 +368,74 @@ func TestMapDialogueEventKind(t *testing.T) {
 		{in: conversationapp.ReplyDone, want: voiceports.DialogueDone},
 		{in: conversationapp.ReplyFailed, want: voiceports.DialogueFailed},
 		{in: conversationapp.ReplyCancelled, want: voiceports.DialogueCancelled},
-		{in: conversationapp.ReplyConversationCreated, want: voiceports.DialogueConversationCreated},
 	}
 	for _, tc := range tests {
 		require.Equal(t, tc.want, mapDialogueEventKind(tc.in))
 	}
 }
 
-type dialogueReplyStream struct {
-	events []conversationapp.ReplyEvent
-	idx    int
-}
-
-func (s *dialogueReplyStream) Recv() (conversationapp.ReplyEvent, error) {
-	if s.idx >= len(s.events) {
-		return conversationapp.ReplyEvent{}, io.EOF
-	}
-	ev := s.events[s.idx]
-	s.idx++
-	return ev, nil
-}
-
-func (s *dialogueReplyStream) Close() error { return nil }
-
-func TestDialogueStreamForwardsReasoningAndToolEvents(t *testing.T) {
-	msgID, err := convdomain.NewMessageID()
-	require.NoError(t, err)
-	source := &dialogueReplyStream{events: []conversationapp.ReplyEvent{
-		{Kind: conversationapp.ReplyStarted, MessageID: msgID},
-		{Kind: conversationapp.ReplyReasoning, MessageID: msgID, Reasoning: "think"},
-		{
-			Kind:      conversationapp.ReplyToolCall,
-			MessageID: msgID,
-			ToolCall: &convdomain.ToolCallRecord{
-				ID:     "call_1",
-				Name:   "custom",
-				Status: convdomain.ToolCallRunning,
-			},
-		},
-		{
-			Kind:                 conversationapp.ReplyConversationCreated,
-			ConversationID:       "conv_dest",
-			MessageID:            msgID,
-			UserMessageIDs:       []convdomain.MessageID{"msg_user"},
-			Title:                "Topic",
-			OriginConversationID: "conv_origin",
-			OriginDeleted:        true,
-		},
-		{Kind: conversationapp.ReplyDelta, MessageID: msgID, Delta: "Hi"},
-		{Kind: conversationapp.ReplyDone, MessageID: msgID, Text: "Hi"},
-	}}
-	stream := &dialogueStream{stream: source}
-
-	var events []voiceports.DialogueEvent
-	for {
-		ev, recvErr := stream.Recv()
-		if errors.Is(recvErr, io.EOF) {
-			break
-		}
-		require.NoError(t, recvErr)
-		events = append(events, ev)
-	}
-	toolCall := &voiceports.DialogueToolCall{
-		ID:     "call_1",
-		Name:   "custom",
-		Status: string(convdomain.ToolCallRunning),
-	}
-	require.Equal(t, []voiceports.DialogueEvent{
-		{Kind: voiceports.DialogueStarted, MessageID: string(msgID)},
-		{Kind: voiceports.DialogueReasoning, MessageID: string(msgID), Reasoning: "think"},
-		{Kind: voiceports.DialogueToolCallEvent, MessageID: string(msgID), ToolCall: toolCall},
-		{
-			Kind:                 voiceports.DialogueConversationCreated,
-			MessageID:            string(msgID),
-			UserMessageIDs:       []string{"msg_user"},
-			ConversationID:       "conv_dest",
-			Title:                "Topic",
-			OriginConversationID: "conv_origin",
-			OriginDeleted:        true,
-		},
-		{Kind: voiceports.DialogueDelta, MessageID: string(msgID), Delta: "Hi"},
-		{Kind: voiceports.DialogueDone, MessageID: string(msgID), Text: "Hi"},
-	}, events)
-}
-
-func TestDialogueStreamMapsActivityAndSpeech(t *testing.T) {
+func TestMapDialogueEventForwardsReasoningToolActivityAndSpeech(t *testing.T) {
 	msgID, err := convdomain.NewMessageID()
 	require.NoError(t, err)
 	now := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
-	source := &dialogueReplyStream{events: []conversationapp.ReplyEvent{
-		{
-			Kind:      conversationapp.ReplyStarted,
-			MessageID: msgID,
-			Speech: &conversationapp.SpeechEvent{
-				Signal: conversationapp.SpeechFirstRound,
-				Round:  1,
-			},
-		},
-		{
-			Kind:      conversationapp.ReplyReasoning,
-			MessageID: msgID,
-			Reasoning: "think",
-			ActivityEntries: []convdomain.ActivityEntry{{
-				ID:        "seg_1",
-				Kind:      convdomain.ActivityKindReasoning,
-				Round:     1,
-				Placement: convdomain.ActivityPlacementRound,
-				Range:     &convdomain.ActivityRange{Source: convdomain.ActivitySourceReasoning, Start: 0, End: 5},
-				Timing: convdomain.ActivityTiming{
-					Start:    &now,
-					End:      &now,
-					Duration: func() *time.Duration { d := time.Second; return &d }(),
-				},
-			}},
-			ActivityRounds: []convdomain.ActivityRound{{Number: 1, Boundary: convdomain.ActivityBoundaryOpen}},
-		},
-		{
-			Kind:      conversationapp.ReplyDone,
-			MessageID: msgID,
-			Text:      "Hi.",
-			Speech: &conversationapp.SpeechEvent{
-				Signal:          conversationapp.SpeechFinal,
-				Round:           1,
-				FinalText:       "Hi.",
-				AlreadyStreamed: true,
-			},
-		},
-	}}
-	stream := &dialogueStream{stream: source}
-	started, err := stream.Recv()
-	require.NoError(t, err)
-	require.Equal(t, voiceports.DialogueStarted, started.Kind)
-	require.NotNil(t, started.Speech)
-	require.Equal(t, string(conversationapp.SpeechFirstRound), started.Speech.Signal)
-	require.Equal(t, 1, started.Speech.Round)
+	duration := time.Second
+	event := mapDialogueEvent(conversationapp.ReplyEvent{
+		Kind:      conversationapp.ReplyReasoning,
+		MessageID: msgID,
+		Reasoning: "think",
+		ActivityEntries: []convdomain.ActivityEntry{{
+			ID:        "seg_1",
+			Kind:      convdomain.ActivityKindReasoning,
+			Round:     1,
+			Placement: convdomain.ActivityPlacementRound,
+			Range:     &convdomain.ActivityRange{Source: convdomain.ActivitySourceReasoning, Start: 0, End: 5},
+			Timing:    convdomain.ActivityTiming{Start: &now, End: &now, Duration: &duration},
+		}},
+		ActivityRounds: []convdomain.ActivityRound{{Number: 1, Boundary: convdomain.ActivityBoundaryOpen}},
+		Speech:         &conversationapp.SpeechEvent{Signal: conversationapp.SpeechFirstRound, Round: 1},
+	})
+	require.Equal(t, voiceports.DialogueReasoning, event.Kind)
+	require.Equal(t, "think", event.Reasoning)
+	require.Len(t, event.ActivityEntries, 1)
+	require.Equal(t, "seg_1", event.ActivityEntries[0].ID)
+	require.NotNil(t, event.ActivityEntries[0].Range)
+	require.Equal(t, 5, event.ActivityEntries[0].Range.End)
+	require.NotNil(t, event.ActivityEntries[0].Timing)
+	require.Equal(t, int64(1000), *event.ActivityEntries[0].Timing.DurationMs)
+	require.Len(t, event.ActivityRounds, 1)
+	require.Equal(t, 1, event.ActivityRounds[0].Number)
+	require.NotNil(t, event.Speech)
+	require.Equal(t, "first_round", event.Speech.Signal)
 
-	reasoning, err := stream.Recv()
-	require.NoError(t, err)
-	require.Equal(t, voiceports.DialogueReasoning, reasoning.Kind)
-	require.Equal(t, "think", reasoning.Reasoning)
-	require.Len(t, reasoning.ActivityEntries, 1)
-	entry := reasoning.ActivityEntries[0]
-	require.Equal(t, "seg_1", entry.ID)
-	require.Equal(t, "reasoning", entry.Kind)
-	require.NotNil(t, entry.Range)
-	require.Equal(t, 0, entry.Range.Start)
-	require.Equal(t, 5, entry.Range.End)
-	require.NotNil(t, entry.Timing)
-	require.Equal(t, now, *entry.Timing.StartedAt)
-	require.NotNil(t, entry.Timing.DurationMs)
-	require.Equal(t, int64(1000), *entry.Timing.DurationMs)
-	require.Len(t, reasoning.ActivityRounds, 1)
-	require.Equal(t, 1, reasoning.ActivityRounds[0].Number)
-	require.Equal(t, "open", reasoning.ActivityRounds[0].Boundary)
+	toolEvent := mapDialogueEvent(conversationapp.ReplyEvent{
+		Kind:      conversationapp.ReplyToolCall,
+		MessageID: msgID,
+		ToolCall: &convdomain.ToolCallRecord{
+			ID:     "call_1",
+			Name:   "custom",
+			Status: convdomain.ToolCallRunning,
+		},
+	})
+	require.Equal(t, voiceports.DialogueToolCallEvent, toolEvent.Kind)
+	require.NotNil(t, toolEvent.ToolCall)
+	require.Equal(t, "call_1", toolEvent.ToolCall.ID)
 
-	done, err := stream.Recv()
-	require.NoError(t, err)
-	require.Equal(t, voiceports.DialogueDone, done.Kind)
-	require.Equal(t, "Hi.", done.Text)
-	require.NotNil(t, done.Speech)
-	require.Equal(t, string(conversationapp.SpeechFinal), done.Speech.Signal)
-	require.Equal(t, "Hi.", done.Speech.FinalText)
-	require.True(t, done.Speech.AlreadyStreamed)
-	require.Equal(t, 1, done.Speech.Round)
+	doneEvent := mapDialogueEvent(conversationapp.ReplyEvent{
+		Kind:      conversationapp.ReplyDone,
+		MessageID: msgID,
+		Text:      "Hi.",
+		Speech: &conversationapp.SpeechEvent{
+			Signal:          conversationapp.SpeechFinal,
+			Round:           1,
+			FinalText:       "Hi.",
+			AlreadyStreamed: true,
+		},
+	})
+	require.Equal(t, voiceports.DialogueDone, doneEvent.Kind)
+	require.Equal(t, "Hi.", doneEvent.Text)
+	require.NotNil(t, doneEvent.Speech)
+	require.Equal(t, "Hi.", doneEvent.Speech.FinalText)
+	require.True(t, doneEvent.Speech.AlreadyStreamed)
 }
 
 func TestSettingsProfileProviderPreserveThinking(t *testing.T) {
@@ -459,105 +542,146 @@ func TestSettingsProfileProviderPreserveThinkingDoesNotStallBehindSave(t *testin
 	require.False(t, got)
 }
 
-func TestDialogueAdapter(t *testing.T) {
-	ctx := context.Background()
-	adapter, svc, _, model := newTestDialogueAdapter(t)
-	conv, err := svc.CreateConversation(ctx, "Chat")
-	require.NoError(t, err)
-	convID := string(conv.ID())
+type testVoiceHandler struct {
+	mu      sync.Mutex
+	events  []voiceports.DialogueEvent
+	settled []string
+}
 
-	stream, err := adapter.SendMessages(ctx, convID, []string{"first", "second"}, "Be brief.")
+func (h *testVoiceHandler) HandleReplyEvent(ev voiceports.DialogueEvent) {
+	h.mu.Lock()
+	h.events = append(h.events, ev)
+	h.mu.Unlock()
+}
+func (h *testVoiceHandler) HandleReplySettled(replyID string, _ error) {
+	h.mu.Lock()
+	h.settled = append(h.settled, replyID)
+	h.mu.Unlock()
+}
+func (h *testVoiceHandler) snapshot() []voiceports.DialogueEvent {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]voiceports.DialogueEvent(nil), h.events...)
+}
+
+type testCoordinatorEnv struct {
+	coord   *turnCoordinator
+	svc     *conversationapp.Service
+	store   *dialogueMemStore
+	model   convports.ChatModel
+	lily    *lilyapp.Service[conversationapp.ReplyStream]
+	emitter *lilyTestEmitter
+	voice   *testVoiceHandler
+}
+
+func newTestCoordinatorEnv(
+	t *testing.T,
+	store *dialogueMemStore,
+	model convports.ChatModel,
+	settingsSvc *settingsapp.Service,
+) *testCoordinatorEnv {
+	t.Helper()
+	if store == nil {
+		store = newDialogueMemStore()
+	}
+	if model == nil {
+		model = &dialogueChatModel{}
+	}
+	if settingsSvc == nil {
+		stored, err := settingsdomain.RestoreSettings(
+			convdomain.ModelProfile{
+				LLMProfile:   "openai-main",
+				SystemPrompt: "You are Lily.",
+				Params:       convdomain.DefaultGenerationParams(),
+			},
+			"", "", "", "", "", 1, "", false, true, true, true, 15, 120, true, "", "", time.Now(),
+		)
+		require.NoError(t, err)
+		settingsSvc = newTestSettingsService(t, &fakeSettingsStore{settings: stored})
+		require.NoError(t, settingsSvc.Load(context.Background()))
+	}
+	svc := conversationapp.NewService(
+		store,
+		&dialogueChatFactory{model: model},
+		&settingsProfileProvider{settings: settingsSvc},
+		newToolExecutor(nil),
+		conversationapp.WithLogger(discardLogger()),
+	)
+	t.Cleanup(func() {
+		require.NoError(t, svc.Shutdown(context.Background()))
+	})
+	lilySvc := newLilyTestService(t, svc, settingsSvc, newTestDecisionFactory())
+	emitter := &lilyTestEmitter{}
+	coord := newTurnCoordinator(svc, lilySvc, ui.NewReplyEventSink(emitter, nil), discardLogger())
+	voice := &testVoiceHandler{}
+	coord.setVoice(voice)
+	return &testCoordinatorEnv{coord: coord, svc: svc, store: store, model: model, lily: lilySvc, emitter: emitter, voice: voice}
+}
+
+func TestTurnCoordinatorTextTurnThroughLilyAndDialogueHistory(t *testing.T) {
+	ctx := context.Background()
+	model := &dialogueChatModel{rounds: [][]convports.ChatChunk{
+		{{TextDelta: "Hello.", FinishReason: convports.FinishStop}},
+		{{TextDelta: "Again.", FinishReason: convports.FinishStop}},
+	}}
+	env := newTestCoordinatorEnv(t, nil, model, nil)
+
+	replyID, err := env.coord.SendText(ctx, "hi")
 	require.NoError(t, err)
-	var events []voiceports.DialogueEvent
+	require.NotEmpty(t, replyID)
+	env.emitter.waitFor(t, ui.EventReplyDone, 1)
+	require.Equal(t, 1, env.emitter.count(ui.EventReplyStarted))
+	require.Equal(t, "You are Lily.", model.prompt())
+
+	page, err := env.svc.GetHistory(ctx, convports.HistoryPageQuery{Direction: convports.PageOlder, Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, page.Messages, 2)
+	require.Equal(t, convdomain.RoleUser, page.Messages[0].Message.Role())
+	require.Equal(t, convdomain.RoleAssistant, page.Messages[1].Message.Role())
+	require.Equal(t, "Hello.", page.Messages[1].Message.Text())
+	require.Equal(t, replyID, page.Messages[1].Message.ID())
+
+	events := env.voice.snapshot()
+	require.NotEmpty(t, events)
+	require.Equal(t, voiceports.DialogueStarted, events[0].Kind)
+	require.Equal(t, string(replyID), events[0].MessageID)
+	require.Len(t, events[0].UserMessageIDs, 1)
+	require.Equal(t, voiceports.DialogueDone, events[len(events)-1].Kind)
+
+	_, err = env.coord.SendText(ctx, "second")
+	require.NoError(t, err)
+	env.emitter.waitFor(t, ui.EventReplyDone, 2)
+	page, err = env.svc.GetHistory(ctx, convports.HistoryPageQuery{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, page.Messages, 4)
+
+	// Rejected send while active and stale cancel are safe no-ops.
+	err = env.coord.CancelReply(ctx, convdomain.MessageID("msg_00000000-0000-0000-0000-000000000000"))
+	require.NoError(t, err)
+}
+
+func TestSettingsProfileProviderPreserveThinkingSnapshotAndRestore(t *testing.T) {
+	store := &fakeSettingsStore{settings: settingsdomain.NewSettings(time.Now())}
+	svc := newTestSettingsService(t, store)
+	provider := &settingsProfileProvider{settings: svc}
+	got, err := provider.PreserveThinking(context.Background())
+	require.NoError(t, err)
+	require.True(t, got)
+	require.NoError(t, svc.UpdatePreserveThinking(context.Background(), false))
+	got, err = provider.PreserveThinking(context.Background())
+	require.NoError(t, err)
+	require.False(t, got)
+}
+
+var _ = fmt.Sprintf
+
+func collectConversationEvents(stream conversationapp.ReplyStream) []conversationapp.ReplyEvent {
+	var events []conversationapp.ReplyEvent
 	for {
-		ev, recvErr := stream.Recv()
-		if errors.Is(recvErr, io.EOF) {
-			break
+		ev, err := stream.Recv()
+		if err != nil {
+			return events
 		}
-		require.NoError(t, recvErr)
 		events = append(events, ev)
 	}
-	require.Len(t, events, 6)
-	require.Equal(t, voiceports.DialogueStarted, events[0].Kind)
-	require.Equal(t, convID, events[0].ConversationID)
-	require.NotEmpty(t, events[0].UserMessageIDs)
-	require.NotNil(t, events[0].Speech)
-	require.Equal(t, voiceports.SpeechSignalFirstRound, events[0].Speech.Signal)
-	require.Equal(t, 1, events[0].Speech.Round)
-	require.Equal(t, voiceports.DialogueToolCallEvent, events[1].Kind)
-	require.NotNil(t, events[1].ToolCall)
-	require.Equal(t, "call_1", events[1].ToolCall.ID)
-	require.NotNil(t, events[1].Speech)
-	require.Equal(t, voiceports.SpeechSignalToolBoundary, events[1].Speech.Signal)
-	require.Equal(t, 1, events[1].Speech.Round)
-	require.False(t, events[1].Speech.FirstRoundHadText)
-	require.Equal(t, convID, events[1].ConversationID)
-	require.Equal(t, voiceports.DialogueConversationCreated, events[2].Kind)
-	move := events[2]
-	require.NotEmpty(t, move.ConversationID)
-	require.NotEqual(t, convID, move.ConversationID)
-	require.Equal(t, "Fresh topic", move.Title)
-	require.Equal(t, convID, move.OriginConversationID)
-	require.True(t, move.OriginDeleted)
-	require.Equal(t, events[0].MessageID, move.MessageID)
-	require.Equal(t, events[0].UserMessageIDs, move.UserMessageIDs)
-	require.Len(t, move.UserMessageIDs, 2)
-	require.Equal(t, voiceports.DialogueToolCallEvent, events[3].Kind)
-	require.NotNil(t, events[3].ToolCall)
-	require.Equal(t, string(convdomain.ToolCallCompleted), events[3].ToolCall.Status)
-	require.Equal(t, voiceports.DialogueDelta, events[4].Kind)
-	require.Equal(t, "Hello.", events[4].Delta)
-	require.Equal(t, move.ConversationID, events[4].ConversationID)
-	require.Equal(t, voiceports.DialogueDone, events[5].Kind)
-	require.Equal(t, "Hello.", events[5].Text)
-	require.NotEmpty(t, events[5].MessageID)
-	require.Equal(t, move.ConversationID, events[5].ConversationID)
-	require.Equal(t, events[0].MessageID, events[5].MessageID)
-	require.NotNil(t, events[5].Speech)
-	require.Equal(t, voiceports.SpeechSignalFinal, events[5].Speech.Signal)
-	require.Equal(t, 2, events[5].Speech.Round)
-	require.Equal(t, "Hello.", events[5].Speech.FinalText)
-	require.False(t, events[5].Speech.AlreadyStreamed)
-
-	model.mu.Lock()
-	require.Equal(t, "You are Lily.\n\nBe brief.", model.systemPrompt)
-	model.mu.Unlock()
-
-	// The single exchange moved out of the origin and deleted it.
-	_, err = adapter.Messages(ctx, convID, 2)
-	require.ErrorIs(t, err, voiceports.ErrDialogueNotFound)
-	require.ErrorIs(t, err, convports.ErrNotFound)
-	_, err = adapter.Messages(ctx, convID, 0)
-	require.ErrorIs(t, err, voiceports.ErrDialogueNotFound)
-
-	messages, err := adapter.Messages(ctx, move.ConversationID, 2)
-	require.NoError(t, err)
-	require.Equal(t, []voiceports.DialogueMessage{
-		{Role: string(convdomain.RoleUser), Text: "second"},
-		{Role: string(convdomain.RoleAssistant), Text: "Hello."},
-	}, messages)
-
-	messages, err = adapter.Messages(ctx, move.ConversationID, 3)
-	require.NoError(t, err)
-	require.Equal(t, []voiceports.DialogueMessage{
-		{Role: string(convdomain.RoleUser), Text: "first"},
-		{Role: string(convdomain.RoleUser), Text: "second"},
-		{Role: string(convdomain.RoleAssistant), Text: "Hello."},
-	}, messages)
-
-	messages, err = adapter.Messages(ctx, move.ConversationID, 0)
-	require.NoError(t, err)
-	require.Empty(t, messages)
-
-	unknown, err := convdomain.NewConversationID()
-	require.NoError(t, err)
-	_, err = adapter.Messages(ctx, string(unknown), 1)
-	require.ErrorIs(t, err, voiceports.ErrDialogueNotFound)
-	require.ErrorIs(t, err, convports.ErrNotFound)
-	_, err = adapter.Messages(ctx, "not-an-id", 1)
-	require.ErrorIs(t, err, voiceports.ErrDialogueNotFound)
-	_, err = adapter.SendMessages(ctx, string(unknown), []string{"hi"}, "")
-	require.ErrorIs(t, err, voiceports.ErrDialogueNotFound)
-	_, err = adapter.SendMessages(ctx, "not-an-id", []string{"hi"}, "")
-	require.ErrorIs(t, err, voiceports.ErrDialogueNotFound)
 }

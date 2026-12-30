@@ -4,153 +4,15 @@ import (
 	"context"
 	"errors"
 	"io"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
-	app "github.com/lynvael/Lily/internal/conversation/app"
+	"github.com/lynvael/Lily/internal/conversation/app"
 	"github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/conversation/ports"
 )
-
-var clockBase = time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
-
-type testClock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func newTestClock() *testClock {
-	return &testClock{now: clockBase}
-}
-
-func (c *testClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *testClock) Advance(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
-}
-
-type timedStep struct {
-	advance time.Duration
-	chunk   ports.ChatChunk
-	err     error
-	waitCtx bool
-}
-
-type timedStream struct {
-	mu     sync.Mutex
-	clock  *testClock
-	steps  []timedStep
-	idx    int
-	ctx    context.Context
-	closed bool
-}
-
-var _ contextAwareStream = (*timedStream)(nil)
-
-func (s *timedStream) setContext(ctx context.Context) {
-	s.mu.Lock()
-	s.ctx = ctx
-	s.mu.Unlock()
-}
-
-func (s *timedStream) Recv() (ports.ChatChunk, error) {
-	s.mu.Lock()
-	ctx := s.ctx
-	if s.idx >= len(s.steps) {
-		s.mu.Unlock()
-		if ctx != nil && ctx.Err() != nil {
-			return ports.ChatChunk{}, ctx.Err()
-		}
-		return ports.ChatChunk{}, io.EOF
-	}
-	step := s.steps[s.idx]
-	s.idx++
-	s.mu.Unlock()
-
-	if step.advance > 0 {
-		s.clock.Advance(step.advance)
-	}
-	if step.waitCtx {
-		if ctx == nil {
-			return ports.ChatChunk{}, errors.New("no context")
-		}
-		<-ctx.Done()
-		return ports.ChatChunk{}, ctx.Err()
-	}
-	if ctx != nil && ctx.Err() != nil {
-		return ports.ChatChunk{}, ctx.Err()
-	}
-	if step.err != nil {
-		return ports.ChatChunk{}, step.err
-	}
-	return step.chunk, nil
-}
-
-func (s *timedStream) Close() error {
-	s.mu.Lock()
-	s.closed = true
-	s.mu.Unlock()
-	return nil
-}
-
-type reportingModel struct {
-	*fakeChatModel
-	name   string
-	window int
-}
-
-func (m *reportingModel) ModelName() string        { return m.name }
-func (m *reportingModel) ContextWindowTokens() int { return m.window }
-
-type recordedUsageCall struct {
-	conversationID domain.ConversationID
-	messageID      domain.MessageID
-	entries        []ports.UsageEntry
-}
-
-type recordingUsageRecorder struct {
-	mu          sync.Mutex
-	calls       []recordedUsageCall
-	err         error
-	hasDeadline bool
-}
-
-func (r *recordingUsageRecorder) RecordUsage(
-	ctx context.Context,
-	conversationID domain.ConversationID,
-	messageID domain.MessageID,
-	entries []ports.UsageEntry,
-) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	_, ok := ctx.Deadline()
-	r.hasDeadline = ok
-	copied := make([]ports.UsageEntry, len(entries))
-	copy(copied, entries)
-	r.calls = append(r.calls, recordedUsageCall{
-		conversationID: conversationID,
-		messageID:      messageID,
-		entries:        copied,
-	})
-	return r.err
-}
-
-func (r *recordingUsageRecorder) snapshot() []recordedUsageCall {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := make([]recordedUsageCall, len(r.calls))
-	copy(out, r.calls)
-	return out
-}
 
 func terminalEvent(t *testing.T, events []app.ReplyEvent) app.ReplyEvent {
 	t.Helper()
@@ -164,7 +26,7 @@ func terminalEvent(t *testing.T, events []app.ReplyEvent) app.ReplyEvent {
 
 func TestSendMessageReplyStatsTimingAndUsage(t *testing.T) {
 	clock := newTestClock()
-	recorder := &recordingUsageRecorder{}
+	recorder := &recordingUsage{}
 	model := &reportingModel{
 		name:   "gpt-test-model",
 		window: 4096,
@@ -182,19 +44,17 @@ func TestSendMessageReplyStatsTimingAndUsage(t *testing.T) {
 			}}, nil
 		}},
 	}
-	svc, store, _ := setupWithOptions(t, model, app.WithClock(clock.Now), app.WithUsageRecorder(recorder))
-	convID := createConversation(t, svc)
-
-	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: convID, Text: "hi"})
+	svc, repo, _ := setupWithOptions(t, model, app.WithClock(clock.Now), app.WithUsageRecorder(recorder))
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 	require.NoError(t, err)
-	events := collect(t, stream)
+	events := collect(stream)
 	done := terminalEvent(t, events)
 	require.Equal(t, app.ReplyDone, done.Kind)
 	require.NotNil(t, done.Stats)
 
 	stats := done.Stats
 	require.Equal(t, "gpt-test-model", stats.Model)
-	require.Equal(t, "openai-main", stats.Profile)
+	require.Equal(t, "llm-1", stats.Profile)
 	require.Equal(t, 4096, stats.Window)
 	require.Len(t, stats.Steps, 1)
 	step := stats.Steps[0]
@@ -224,15 +84,12 @@ func TestSendMessageReplyStatsTimingAndUsage(t *testing.T) {
 	require.Equal(t, 10, prompt)
 	require.Equal(t, 5, completion)
 
-	conv, err := store.Get(context.Background(), convID)
-	require.NoError(t, err)
-	saved := conv.Messages()[1].Stats()
+	saved := repo.snapshotMessages()[1].message.Stats()
 	require.NotNil(t, saved)
 	require.Equal(t, stats, saved)
 
 	calls := recorder.snapshot()
 	require.Len(t, calls, 1)
-	require.Equal(t, convID, calls[0].conversationID)
 	require.Equal(t, done.MessageID, calls[0].messageID)
 	require.True(t, recorder.hasDeadline)
 	require.Equal(t, []ports.UsageEntry{{
@@ -247,7 +104,7 @@ func TestSendMessageReplyStatsTimingAndUsage(t *testing.T) {
 
 func TestSendMessageToolLoopStepsAndEntries(t *testing.T) {
 	clock := newTestClock()
-	recorder := &recordingUsageRecorder{}
+	recorder := &recordingUsage{}
 	round := 0
 	model := &reportingModel{
 		name:   "tool-model",
@@ -258,7 +115,7 @@ func TestSendMessageToolLoopStepsAndEntries(t *testing.T) {
 				return &timedStream{clock: clock, steps: []timedStep{
 					{advance: 100 * time.Millisecond, chunk: ports.ChatChunk{
 						ToolCalls: []ports.ToolCallDelta{{
-							Index: 0, ID: "call_1", Name: "create_conversation", ArgumentsDelta: `{}`,
+							Index: 0, ID: "call_1", Name: "custom", ArgumentsDelta: `{}`,
 						}},
 						FinishReason: ports.FinishToolCalls,
 						Usage:        &ports.TokenUsage{PromptTokens: 20, CompletionTokens: 2, TotalTokens: 22},
@@ -277,7 +134,7 @@ func TestSendMessageToolLoopStepsAndEntries(t *testing.T) {
 		}},
 	}
 	tool := &fakeTool{
-		definition: ports.ToolDefinition{Name: "create_conversation"},
+		definition: ports.ToolDefinition{Name: "custom"},
 		execute: func(context.Context, ports.ToolCall) (testToolResult, error) {
 			clock.Advance(40 * time.Millisecond)
 			return testToolResult{Content: `{"ok":true}`}, nil
@@ -290,10 +147,9 @@ func TestSendMessageToolLoopStepsAndEntries(t *testing.T) {
 		app.WithClock(clock.Now),
 		app.WithUsageRecorder(recorder),
 	)
-	convID := createConversation(t, svc)
-	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: convID, Text: "hi"})
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 	require.NoError(t, err)
-	done := terminalEvent(t, collect(t, stream))
+	done := terminalEvent(t, collect(stream))
 	require.Equal(t, app.ReplyDone, done.Kind)
 	require.NotNil(t, done.Stats)
 
@@ -303,7 +159,7 @@ func TestSendMessageToolLoopStepsAndEntries(t *testing.T) {
 	require.Equal(t, 120*time.Millisecond, stats.Steps[0].Duration)
 	require.Equal(t, 100*time.Millisecond, stats.Steps[0].FirstOutput)
 	require.Equal(t, domain.StepTool, stats.Steps[1].Kind)
-	require.Equal(t, "create_conversation", stats.Steps[1].Tool)
+	require.Equal(t, "custom", stats.Steps[1].Tool)
 	require.False(t, stats.Steps[1].Failed)
 	require.Equal(t, 40*time.Millisecond, stats.Steps[1].Duration)
 	require.Equal(t, domain.StepModel, stats.Steps[2].Kind)
@@ -320,7 +176,7 @@ func TestSendMessageToolLoopStepsAndEntries(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, domain.Usage{PromptTokens: 50, CompletionTokens: 5, TotalTokens: 55}, totals)
 	require.Equal(t, []domain.ToolCallSummary{{
-		Name: "create_conversation", Count: 1, Failed: 0, Total: 40 * time.Millisecond,
+		Name: "custom", Count: 1, Failed: 0, Total: 40 * time.Millisecond,
 	}}, stats.ToolCalls())
 
 	calls := recorder.snapshot()
@@ -329,7 +185,7 @@ func TestSendMessageToolLoopStepsAndEntries(t *testing.T) {
 	require.Equal(t, domain.UsageKindLLM, calls[0].entries[0].Kind)
 	require.Equal(t, domain.UsageOutcomeOK, calls[0].entries[0].Outcome)
 	require.Equal(t, domain.UsageKindTool, calls[0].entries[1].Kind)
-	require.Equal(t, "create_conversation", calls[0].entries[1].Tool)
+	require.Equal(t, "custom", calls[0].entries[1].Tool)
 	require.Equal(t, domain.UsageOutcomeOK, calls[0].entries[1].Outcome)
 	require.Equal(t, 40*time.Millisecond, calls[0].entries[1].Duration)
 	require.False(t, calls[0].entries[1].TokensKnown)
@@ -339,7 +195,7 @@ func TestSendMessageToolLoopStepsAndEntries(t *testing.T) {
 
 func TestSendMessageFailedStreamKeepsPartialStats(t *testing.T) {
 	clock := newTestClock()
-	recorder := &recordingUsageRecorder{}
+	recorder := &recordingUsage{}
 	model := &reportingModel{
 		name:   "failing-model",
 		window: 4096,
@@ -350,11 +206,10 @@ func TestSendMessageFailedStreamKeepsPartialStats(t *testing.T) {
 			}}, nil
 		}},
 	}
-	svc, store, _ := setupWithOptions(t, model, app.WithClock(clock.Now), app.WithUsageRecorder(recorder))
-	convID := createConversation(t, svc)
-	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: convID, Text: "hi"})
+	svc, repo, _ := setupWithOptions(t, model, app.WithClock(clock.Now), app.WithUsageRecorder(recorder))
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 	require.NoError(t, err)
-	failed := terminalEvent(t, collect(t, stream))
+	failed := terminalEvent(t, collect(stream))
 	require.Equal(t, app.ReplyFailed, failed.Kind)
 	require.ErrorContains(t, failed.Err, "provider boom")
 	require.NotNil(t, failed.Stats)
@@ -367,10 +222,9 @@ func TestSendMessageFailedStreamKeepsPartialStats(t *testing.T) {
 	_, ok := failed.Stats.Totals()
 	require.False(t, ok)
 
-	conv, err := store.Get(context.Background(), convID)
-	require.NoError(t, err)
-	require.Equal(t, domain.MessageFailed, conv.Messages()[1].Status())
-	require.Equal(t, failed.Stats, conv.Messages()[1].Stats())
+	msg := repo.snapshotMessages()[1].message
+	require.Equal(t, domain.MessageFailed, msg.Status())
+	require.Equal(t, failed.Stats, msg.Stats())
 
 	calls := recorder.snapshot()
 	require.Len(t, calls, 1)
@@ -382,7 +236,7 @@ func TestSendMessageFailedStreamKeepsPartialStats(t *testing.T) {
 
 func TestSendMessageModelStreamErrorRecordsStep(t *testing.T) {
 	clock := newTestClock()
-	recorder := &recordingUsageRecorder{}
+	recorder := &recordingUsage{}
 	boom := errors.New("build stream failed")
 	model := &reportingModel{
 		name:   "error-model",
@@ -393,10 +247,9 @@ func TestSendMessageModelStreamErrorRecordsStep(t *testing.T) {
 		}},
 	}
 	svc, _, _ := setupWithOptions(t, model, app.WithClock(clock.Now), app.WithUsageRecorder(recorder))
-	convID := createConversation(t, svc)
-	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: convID, Text: "hi"})
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 	require.NoError(t, err)
-	failed := terminalEvent(t, collect(t, stream))
+	failed := terminalEvent(t, collect(stream))
 	require.Equal(t, app.ReplyFailed, failed.Kind)
 	require.ErrorIs(t, failed.Err, boom)
 	require.NotNil(t, failed.Stats)
@@ -412,7 +265,7 @@ func TestSendMessageModelStreamErrorRecordsStep(t *testing.T) {
 
 func TestSendMessageCancelledMidStreamRecordsStats(t *testing.T) {
 	clock := newTestClock()
-	recorder := &recordingUsageRecorder{}
+	recorder := &recordingUsage{}
 	waiting := make(chan struct{})
 	model := &reportingModel{
 		name:   "cancel-model",
@@ -425,9 +278,8 @@ func TestSendMessageCancelledMidStreamRecordsStats(t *testing.T) {
 			}}, nil
 		}},
 	}
-	svc, store, _ := setupWithOptions(t, model, app.WithClock(clock.Now), app.WithUsageRecorder(recorder))
-	convID := createConversation(t, svc)
-	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: convID, Text: "hi"})
+	svc, repo, _ := setupWithOptions(t, model, app.WithClock(clock.Now), app.WithUsageRecorder(recorder))
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 	require.NoError(t, err)
 	ev, err := stream.Recv()
 	require.NoError(t, err)
@@ -436,7 +288,7 @@ func TestSendMessageCancelledMidStreamRecordsStats(t *testing.T) {
 	ev, err = stream.Recv()
 	require.NoError(t, err)
 	require.Equal(t, app.ReplyDelta, ev.Kind)
-	require.NoError(t, svc.CancelGeneration(context.Background(), convID))
+	require.NoError(t, svc.CancelReply(context.Background(), ev.MessageID))
 
 	var events []app.ReplyEvent
 	for {
@@ -457,10 +309,9 @@ func TestSendMessageCancelledMidStreamRecordsStats(t *testing.T) {
 	require.Equal(t, 100*time.Millisecond, step.FirstOutput)
 	require.False(t, step.UsageKnown)
 
-	conv, err := store.Get(context.Background(), convID)
-	require.NoError(t, err)
-	require.Equal(t, domain.MessageCancelled, conv.Messages()[1].Status())
-	require.Equal(t, cancelled.Stats, conv.Messages()[1].Stats())
+	msg := repo.snapshotMessages()[1].message
+	require.Equal(t, domain.MessageCancelled, msg.Status())
+	require.Equal(t, cancelled.Stats, msg.Stats())
 
 	calls := recorder.snapshot()
 	require.Len(t, calls, 1)
@@ -468,7 +319,7 @@ func TestSendMessageCancelledMidStreamRecordsStats(t *testing.T) {
 }
 
 func TestSendMessageBudgetFailureHasNoStatsOrEntries(t *testing.T) {
-	recorder := &recordingUsageRecorder{}
+	recorder := &recordingUsage{}
 	model := &reportingModel{
 		name:   "tiny-window",
 		window: 64,
@@ -478,10 +329,9 @@ func TestSendMessageBudgetFailureHasNoStatsOrEntries(t *testing.T) {
 		}},
 	}
 	svc, _, _ := setupWithOptions(t, model, app.WithUsageRecorder(recorder))
-	convID := createConversation(t, svc)
-	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: convID, Text: "hi"})
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 	require.NoError(t, err)
-	failed := terminalEvent(t, collect(t, stream))
+	failed := terminalEvent(t, collect(stream))
 	require.Equal(t, app.ReplyFailed, failed.Kind)
 	require.ErrorIs(t, failed.Err, domain.ErrContextBudgetExhausted)
 	require.Nil(t, failed.Stats)
@@ -490,7 +340,7 @@ func TestSendMessageBudgetFailureHasNoStatsOrEntries(t *testing.T) {
 
 func TestSendMessageUsageRecorderErrorStillCompletes(t *testing.T) {
 	clock := newTestClock()
-	recorder := &recordingUsageRecorder{err: errors.New("ledger down")}
+	recorder := &recordingUsage{err: errors.New("ledger down")}
 	model := &reportingModel{
 		name:   "recorder-error-model",
 		window: 4096,
@@ -501,23 +351,21 @@ func TestSendMessageUsageRecorderErrorStillCompletes(t *testing.T) {
 			}}, nil
 		}},
 	}
-	svc, store, _ := setupWithOptions(t, model, app.WithClock(clock.Now), app.WithUsageRecorder(recorder))
-	convID := createConversation(t, svc)
-	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: convID, Text: "hi"})
+	svc, repo, _ := setupWithOptions(t, model, app.WithClock(clock.Now), app.WithUsageRecorder(recorder))
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 	require.NoError(t, err)
-	done := terminalEvent(t, collect(t, stream))
+	done := terminalEvent(t, collect(stream))
 	require.Equal(t, app.ReplyDone, done.Kind)
 	require.NotNil(t, done.Stats)
-	conv, err := store.Get(context.Background(), convID)
-	require.NoError(t, err)
-	require.Equal(t, domain.MessageCompleted, conv.Messages()[1].Status())
-	require.Equal(t, done.Stats, conv.Messages()[1].Stats())
+	msg := repo.snapshotMessages()[1].message
+	require.Equal(t, domain.MessageCompleted, msg.Status())
+	require.Equal(t, done.Stats, msg.Stats())
 	require.Len(t, recorder.snapshot(), 1)
 }
 
 func TestSendMessageToolLoopLimitKeepsSteps(t *testing.T) {
 	clock := newTestClock()
-	recorder := &recordingUsageRecorder{}
+	recorder := &recordingUsage{}
 	model := &reportingModel{
 		name:   "loop-model",
 		window: 8192,
@@ -546,10 +394,9 @@ func TestSendMessageToolLoopLimitKeepsSteps(t *testing.T) {
 		app.WithClock(clock.Now),
 		app.WithUsageRecorder(recorder),
 	)
-	convID := createConversation(t, svc)
-	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: convID, Text: "hi"})
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 	require.NoError(t, err)
-	failed := terminalEvent(t, collect(t, stream))
+	failed := terminalEvent(t, collect(stream))
 	require.Equal(t, app.ReplyFailed, failed.Kind)
 	require.ErrorContains(t, failed.Err, "tool loop exceeded 4 rounds")
 	require.NotNil(t, failed.Stats)

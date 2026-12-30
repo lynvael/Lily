@@ -12,7 +12,7 @@ import (
 
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/engines"
-	lilyapp "github.com/lynvael/Lily/internal/lily/app"
+	"github.com/lynvael/Lily/internal/ui"
 	usagedomain "github.com/lynvael/Lily/internal/usage/domain"
 )
 
@@ -26,45 +26,42 @@ func TestChatIntegration(t *testing.T) {
 	usage := newIntegrationUsage(t, cfg, db, settingsSvc)
 	chatSvc, lilySvc, convRepo := newIntegrationConversation(t, cfg, registries, settingsSvc, deps, db, usage.adapter)
 
-	conversation, err := chatSvc.CreateConversation(context.Background(), "Integration chat")
-	if err != nil {
-		t.Fatalf("create integration conversation: %s", integrationSafeError(cfg, err))
-	}
-	conversationID := conversation.ID()
+	emitter := &integrationEmitter{}
+	coordinator := newTurnCoordinator(chatSvc, lilySvc, ui.NewReplyEventSink(emitter, nil), integrationLogger(t, cfg))
 	userText := "Say hello in one short sentence."
-	stream, err := lilySvc.SendMessages(context.Background(), lilyapp.SendMessagesCommand{
-		ConversationID: string(conversationID),
-		Texts:          []string{userText},
-	})
+	replyID, err := coordinator.SendText(context.Background(), userText)
 	if err != nil {
 		t.Fatalf("send integration message: %s", integrationSafeError(cfg, err))
 	}
-	t.Cleanup(func() { _ = stream.Close() })
+	t.Cleanup(func() { _ = coordinator.CancelReply(context.Background(), replyID) })
 
-	events := collectIntegrationReply(t, cfg, stream, func(cancelCtx context.Context) error {
-		return chatSvc.CancelGeneration(cancelCtx, conversationID)
-	})
-	replyText, replyID := requireCompletedReplyEvents(t, cfg, events)
-	if strings.TrimSpace(replyText) == "" {
+	emitter.waitFor(t, ui.EventReplyStarted, func(data any) bool {
+		payload, ok := data.(ui.ReplyStartedPayload)
+		return ok && payload.MessageID == string(replyID)
+	}, 5*time.Second)
+	var terminal ui.ReplyDonePayload
+	got := emitter.waitFor(t, ui.EventReplyDone, nil, integrationReplyTimeout)
+	terminal, ok := got.(ui.ReplyDonePayload)
+	if !ok {
+		t.Fatal("reply done payload has unexpected type")
+	}
+	if strings.TrimSpace(terminal.Text) == "" {
 		t.Fatal("chat: assistant reply text is empty")
 	}
 
-	stored, err := convRepo.Get(context.Background(), conversationID)
-	if err != nil {
-		t.Fatalf("load persisted conversation: %s", integrationSafeError(cfg, err))
-	}
-	userMessage := requireMessageByRole(t, *stored, convdomain.RoleUser)
+	messages := integrationHistoryMessages(t, convRepo)
+	userMessage := requireMessageByRole(t, messages, convdomain.RoleUser)
 	if userMessage.Text() != userText {
 		t.Fatal("chat: persisted user message text does not match the sent text")
 	}
-	assistantMessage := requireMessageByRole(t, *stored, convdomain.RoleAssistant)
+	assistantMessage := requireMessageByRole(t, messages, convdomain.RoleAssistant)
 	require.Equal(t, convdomain.MessageCompleted, assistantMessage.Status())
 	if strings.TrimSpace(assistantMessage.Text()) == "" {
 		t.Fatal("chat: persisted assistant reply is empty")
 	}
 	require.Equal(t, string(replyID), string(assistantMessage.ID()))
 
-	records := waitForIntegrationUsage(t, usage.repo, string(conversationID), 10*time.Second,
+	records := waitForIntegrationUsage(t, usage.repo, 10*time.Second,
 		func(records []usagedomain.Record) bool {
 			for _, record := range records {
 				if record.Kind == usagedomain.KindLLM && record.MessageID == string(assistantMessage.ID()) {
@@ -82,7 +79,6 @@ func TestChatIntegration(t *testing.T) {
 	}
 	require.NotNil(t, llmRecord, "llm usage record attributed to the assistant message")
 	require.Equal(t, usagedomain.OutcomeOK, llmRecord.Outcome)
-	require.Equal(t, string(conversationID), llmRecord.ConversationID)
 	requireIntegrationValueEqual(t, cfg, llmRecord.ProfileID, string(llmProfile.ID), "llm record profile id")
 	requireIntegrationValueEqual(t, cfg, llmRecord.Model, llmProfile.Model, "llm record model")
 	if llmRecord.TokensKnown && llmRecord.Tokens.TotalTokens <= 0 {

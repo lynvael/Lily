@@ -2,135 +2,68 @@ package bootstrap
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"time"
 
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
-	convports "github.com/lynvael/Lily/internal/conversation/ports"
-	lilyapp "github.com/lynvael/Lily/internal/lily/app"
 	voiceports "github.com/lynvael/Lily/internal/voice/ports"
 )
 
-// dialogueAdapter adapts voice/ports.Dialogue to the shared Lily entry for
-// sending and directly to conversation/app.Service for history.
+// dialogueAdapter adapts voice/ports.Dialogue to the shared turn coordinator.
 type dialogueAdapter struct {
-	conversations *conversationapp.Service
-	lily          *lilyapp.Service[conversationapp.ReplyStream]
+	coordinator *turnCoordinator
 }
 
 var _ voiceports.Dialogue = (*dialogueAdapter)(nil)
 
-func newDialogueAdapter(
-	conversations *conversationapp.Service,
-	lily *lilyapp.Service[conversationapp.ReplyStream],
-) *dialogueAdapter {
-	return &dialogueAdapter{conversations: conversations, lily: lily}
+func newDialogueAdapter(coordinator *turnCoordinator) *dialogueAdapter {
+	return &dialogueAdapter{coordinator: coordinator}
 }
 
 func (a *dialogueAdapter) SendMessages(
 	ctx context.Context,
-	conversationID string,
 	texts []string,
 	directive string,
-) (voiceports.DialogueStream, error) {
-	id, err := convdomain.ParseConversationID(conversationID)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", voiceports.ErrDialogueNotFound, err)
-	}
-	stream, err := a.lily.SendMessages(ctx, lilyapp.SendMessagesCommand{
-		ConversationID: string(id),
-		Texts:          texts,
-		Directive:      directive,
-	})
-	if err != nil {
-		return nil, mapDialogueError(err)
-	}
-	return &dialogueStream{stream: stream}, nil
+) (string, error) {
+	return a.coordinator.SendVoice(ctx, texts, directive)
 }
 
-func (a *dialogueAdapter) Messages(ctx context.Context, conversationID string, limit int) ([]voiceports.DialogueMessage, error) {
-	id, err := convdomain.ParseConversationID(conversationID)
+func (a *dialogueAdapter) CancelReply(ctx context.Context, replyID string) error {
+	id, err := convdomain.ParseMessageID(replyID)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", voiceports.ErrDialogueNotFound, err)
+		return err
 	}
-	conv, err := a.conversations.GetConversation(ctx, id)
-	if err != nil {
-		return nil, mapDialogueError(err)
-	}
-	if limit <= 0 {
-		return []voiceports.DialogueMessage{}, nil
-	}
-	messages := conv.Messages()
-	start := len(messages) - limit
-	if start < 0 {
-		start = 0
-	}
-	out := make([]voiceports.DialogueMessage, 0, len(messages)-start)
-	for _, m := range messages[start:] {
-		out = append(out, voiceports.DialogueMessage{
-			Role: string(m.Role()),
-			Text: m.Text(),
-		})
-	}
-	return out, nil
+	return a.coordinator.CancelReply(ctx, id)
 }
 
-func mapDialogueError(err error) error {
-	if errors.Is(err, convports.ErrNotFound) {
-		return fmt.Errorf("%w: %w", voiceports.ErrDialogueNotFound, err)
-	}
-	return err
+func mapDialogueEvent(ev conversationapp.ReplyEvent) voiceports.DialogueEvent {
+	return mapDialogueEventWithOrigin(ev, false, 0)
 }
 
-type dialogueStream struct {
-	stream conversationapp.ReplyStream
-}
-
-var _ voiceports.DialogueStream = (*dialogueStream)(nil)
-
-func (s *dialogueStream) Recv() (voiceports.DialogueEvent, error) {
-	for {
-		ev, err := s.stream.Recv()
-		if err != nil {
-			return voiceports.DialogueEvent{}, err
-		}
-		// ReplyConversationCreated's Exchange snapshot is text-UI-only: voice
-		// follows the move metadata and reads artifacts through live events or
-		// Messages. Reasoning/tool/activity events are bridged so the voice UI
-		// path can deliver them live without storing payloads in the voice spool.
-		mapped := voiceports.DialogueEvent{
-			Kind:                 mapDialogueEventKind(ev.Kind),
-			MessageID:            string(ev.MessageID),
-			UserMessageIDs:       userMessageIDs(ev.UserMessageIDs),
-			Delta:                ev.Delta,
-			Text:                 ev.Text,
-			Err:                  ev.Err,
-			ConversationID:       string(ev.ConversationID),
-			Title:                ev.Title,
-			OriginConversationID: string(ev.OriginConversationID),
-			OriginDeleted:        ev.OriginDeleted,
-			ActivityEntries:      dialogueActivityEntries(ev.ActivityEntries),
-			ActivityRounds:       dialogueActivityRounds(ev.ActivityRounds),
-			Speech:               dialogueSpeech(ev.Speech),
-		}
-		if ev.Kind == conversationapp.ReplyReasoning {
-			mapped.Reasoning = ev.Reasoning
-		}
-		if ev.Kind == conversationapp.ReplyToolCall {
-			if ev.ToolCall == nil {
-				if len(mapped.ActivityEntries) == 0 && len(mapped.ActivityRounds) == 0 &&
-					mapped.Speech == nil {
-					continue
-				}
-			} else {
-				call := dialogueToolCall(*ev.ToolCall)
-				mapped.ToolCall = &call
-			}
-		}
-		return mapped, nil
+func mapDialogueEventWithOrigin(
+	ev conversationapp.ReplyEvent,
+	fromVoice bool,
+	sequence uint64,
+) voiceports.DialogueEvent {
+	mapped := voiceports.DialogueEvent{
+		Kind:            mapDialogueEventKind(ev.Kind),
+		MessageID:       string(ev.MessageID),
+		UserMessageIDs:  userMessageIDStrings(ev.UserMessageIDs),
+		Delta:           ev.Delta,
+		Reasoning:       ev.Reasoning,
+		Text:            ev.Text,
+		Err:             ev.Err,
+		ActivityEntries: dialogueActivityEntries(ev.ActivityEntries),
+		ActivityRounds:  dialogueActivityRounds(ev.ActivityRounds),
+		Speech:          dialogueSpeech(ev.Speech),
+		FromVoice:       fromVoice,
+		AdmissionSeq:    sequence,
 	}
+	if ev.ToolCall != nil {
+		call := dialogueToolCall(*ev.ToolCall)
+		mapped.ToolCall = &call
+	}
+	return mapped
 }
 
 func dialogueToolCall(rec convdomain.ToolCallRecord) voiceports.DialogueToolCall {
@@ -230,7 +163,7 @@ func dialogueSpeech(speech *conversationapp.SpeechEvent) *voiceports.DialogueSpe
 	}
 }
 
-func userMessageIDs(ids []convdomain.MessageID) []string {
+func userMessageIDStrings(ids []convdomain.MessageID) []string {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -239,10 +172,6 @@ func userMessageIDs(ids []convdomain.MessageID) []string {
 		out[i] = string(id)
 	}
 	return out
-}
-
-func (s *dialogueStream) Close() error {
-	return s.stream.Close()
 }
 
 func mapDialogueEventKind(kind conversationapp.ReplyEventKind) voiceports.DialogueEventKind {
@@ -261,8 +190,6 @@ func mapDialogueEventKind(kind conversationapp.ReplyEventKind) voiceports.Dialog
 		return voiceports.DialogueFailed
 	case conversationapp.ReplyCancelled:
 		return voiceports.DialogueCancelled
-	case conversationapp.ReplyConversationCreated:
-		return voiceports.DialogueConversationCreated
 	default:
 		return voiceports.DialogueEventKind(kind)
 	}

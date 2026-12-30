@@ -4,6 +4,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,7 +23,15 @@ const (
 	configFileName = "config.json"
 	logFileName    = "lily.log"
 	appDirName     = "Lily"
+	// DefaultDBFileName is the separate single-dialogue database file. The
+	// legacy multi-conversation lily.db is never opened or migrated.
+	DefaultDBFileName = "lily-dialogue.db"
+	legacyDBFileName  = "lily.db"
 )
+
+// ErrLegacyDBPath reports an explicit database path that points at the legacy
+// multi-conversation database file.
+var ErrLegacyDBPath = errors.New("config: refusing legacy database path")
 
 // Log level sources reported by Load.
 const (
@@ -76,6 +85,16 @@ func LogFilePath() (string, error) {
 		return "", err
 	}
 	return filepath.Join(dir, logFileName), nil
+}
+
+// DefaultDBPath returns the default single-dialogue database path:
+// <configDir>/lily-dialogue.db.
+func DefaultDBPath() (string, error) {
+	dir, err := DefaultConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, DefaultDBFileName), nil
 }
 
 // EnvFilePath returns the .env file path: LILY_ENV_FILE override, then
@@ -166,18 +185,70 @@ func load(cfgPath, envFile string, environ []string) (*Config, error) {
 	}
 
 	cfg := &Config{
-		DBPath:         scalars.DBPath,
 		LogLevel:       normalizeLoadedLogLevel(rawLevel),
 		LogLevelSource: source,
 	}
-	if cfg.DBPath == "" {
-		dir, err := DefaultConfigDir()
-		if err != nil {
-			return nil, err
-		}
-		cfg.DBPath = filepath.Join(dir, "lily.db")
+	dir, err := DefaultConfigDir()
+	if err != nil {
+		return nil, err
 	}
+	dbPath, err := resolveDBPath(dir, scalars.DBPath, envValues, environ)
+	if err != nil {
+		return nil, err
+	}
+	cfg.DBPath = dbPath
 	return cfg, nil
+}
+
+// resolveDBPath applies the database-path policy: explicit process env beats
+// .env, which beats config.json; the legacy default config path is redirected
+// to the sibling single-dialogue file; explicit env paths naming lily.db fail
+// closed; custom config paths are preserved.
+func resolveDBPath(
+	configDir, configDBPath string,
+	envValues map[string]string,
+	environ []string,
+) (string, error) {
+	if path := processEnvValue(environ, "LILY_DB_PATH"); path != "" {
+		if isLegacyDBPath(path) {
+			return "", fmt.Errorf("%w: %s", ErrLegacyDBPath, path)
+		}
+		return path, nil
+	}
+	if path := strings.TrimSpace(envValues["LILY_DB_PATH"]); path != "" {
+		if isLegacyDBPath(path) {
+			return "", fmt.Errorf("%w: %s", ErrLegacyDBPath, path)
+		}
+		return path, nil
+	}
+	configPath := strings.TrimSpace(configDBPath)
+	if configPath == "" {
+		return filepath.Join(configDir, DefaultDBFileName), nil
+	}
+	if samePath(configPath, filepath.Join(configDir, legacyDBFileName)) {
+		return filepath.Join(filepath.Dir(configPath), DefaultDBFileName), nil
+	}
+	return configPath, nil
+}
+
+func processEnvValue(environ []string, name string) string {
+	for _, entry := range environ {
+		key, value, found := strings.Cut(entry, "=")
+		if found && key == name && strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func samePath(a, b string) bool {
+	cleanA := filepath.Clean(a)
+	cleanB := filepath.Clean(b)
+	return strings.EqualFold(cleanA, cleanB)
+}
+
+func isLegacyDBPath(path string) bool {
+	return strings.EqualFold(filepath.Base(filepath.Clean(path)), legacyDBFileName)
 }
 
 func envLogLevel(environ []string) string {
@@ -205,11 +276,9 @@ func normalizeLoadedLogLevel(level string) string {
 }
 
 // transformEnvKey maps supported LILY_* variables to koanf keys; unknown
-// variables are ignored.
+// variables are ignored. LILY_DB_PATH is read separately by envDBPath.
 func transformEnvKey(key, value string) (string, any) {
 	switch key {
-	case "LILY_DB_PATH":
-		return "dbPath", value
 	case "LILY_LOG_LEVEL":
 		return "logLevel", value
 	default:

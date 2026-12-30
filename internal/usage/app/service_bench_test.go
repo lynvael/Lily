@@ -10,10 +10,11 @@ import (
 
 	usageapp "github.com/lynvael/Lily/internal/usage/app"
 	"github.com/lynvael/Lily/internal/usage/domain"
+	usageports "github.com/lynvael/Lily/internal/usage/ports"
 )
 
 // Benchmarks for audit task 15: the application paths the stats panel uses
-// (MessageUsageDetails and DialogueSummary). Records are preloaded in memory
+// (MessageUsageDetails and GlobalSummary). Records are preloaded in memory
 // through a no-copy repository fake so the measurement isolates the service
 // aggregation itself; SQLite read + detail_json decode is measured in
 // adapters/persistence/sqlite/usage_repository_bench_test.go. N=500..5000 and
@@ -27,8 +28,20 @@ type benchRepo struct {
 
 func (r benchRepo) Append(context.Context, []domain.Record) error { return nil }
 
-func (r benchRepo) ListByConversation(context.Context, string) ([]domain.Record, error) {
+func (r benchRepo) Summary(context.Context) (domain.Summary, error) {
+	return domain.Summarize(r.records), nil
+}
+
+func (r benchRepo) ListPage(context.Context, usageports.PageQuery) (usageports.Page, error) {
+	return usageports.Page{Records: r.records}, nil
+}
+
+func (r benchRepo) ListByMessageIDs(context.Context, []string) ([]domain.Record, error) {
 	return r.records, nil
+}
+
+func (r benchRepo) ListUnattributed(context.Context) ([]domain.Record, error) {
+	return nil, nil
 }
 
 func benchRawResponse(size int) json.RawMessage {
@@ -70,9 +83,8 @@ func benchRecords(t *testing.B, count int, withDetail bool) []domain.Record {
 		turn := i / 6
 		msgID := fmt.Sprintf("msg_%06d", turn)
 		rec := domain.Record{
-			ID:             fmt.Sprintf("use_%09d", i+1),
-			ConversationID: "conv_bench",
-			OccurredAt:     fixedUsageTime().Add(timeStep(i)),
+			ID:         fmt.Sprintf("use_%09d", i+1),
+			OccurredAt: fixedUsageTime().Add(timeStep(i)),
 		}
 		switch i % 6 {
 		case 0:
@@ -93,7 +105,7 @@ func benchRecords(t *testing.B, count int, withDetail bool) []domain.Record {
 		case 1:
 			rec.MessageID = msgID
 			rec.Kind = domain.KindTool
-			rec.Tool = "create_conversation"
+			rec.Tool = "calculator"
 			rec.Outcome = domain.OutcomeOK
 			rec.DurationMs = 40
 		case 2:
@@ -167,7 +179,7 @@ func BenchmarkServiceMessageUsageDetails(b *testing.B) {
 	benchmarkUsageService(b, func(b *testing.B, svc *usageapp.Service, known []string) {
 		ctx := context.Background()
 		for i := 0; i < b.N; i++ {
-			details, err := svc.MessageUsageDetails(ctx, "conv_bench", known)
+			details, err := svc.MessageUsageDetails(ctx, known)
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -178,16 +190,31 @@ func BenchmarkServiceMessageUsageDetails(b *testing.B) {
 	})
 }
 
-func BenchmarkServiceDialogueSummary(b *testing.B) {
+func BenchmarkServiceGlobalSummary(b *testing.B) {
 	benchmarkUsageService(b, func(b *testing.B, svc *usageapp.Service, _ []string) {
 		ctx := context.Background()
 		for i := 0; i < b.N; i++ {
-			summary, err := svc.DialogueSummary(ctx, "conv_bench")
+			summary, err := svc.GlobalSummary(ctx)
 			if err != nil {
 				b.Fatal(err)
 			}
-			if summary.Overall.LLMCalls == 0 {
+			if summary.Summary.Overall.LLMCalls == 0 {
 				b.Fatal("empty summary")
+			}
+		}
+	})
+}
+
+func BenchmarkServiceMessageCosts(b *testing.B) {
+	benchmarkUsageService(b, func(b *testing.B, svc *usageapp.Service, known []string) {
+		ctx := context.Background()
+		for i := 0; i < b.N; i++ {
+			costs, err := svc.MessageCosts(ctx, known)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if len(costs) == 0 {
+				b.Fatal("empty costs")
 			}
 		}
 	})

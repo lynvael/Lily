@@ -17,10 +17,15 @@ var migrationsFS embed.FS
 var migrateMu sync.Mutex
 
 // Migrate applies pending embedded migrations; repeated calls are a no-op.
+// The schema is checked before goose runs so an incompatible database is never
+// modified.
 func (d *DB) Migrate(ctx context.Context) error {
 	migrateMu.Lock()
 	defer migrateMu.Unlock()
 
+	if err := validateSchema(ctx, d.sql); err != nil {
+		return fmt.Errorf("sqlite: migrate: %w", err)
+	}
 	sub, err := fs.Sub(migrationsFS, "migrations")
 	if err != nil {
 		return fmt.Errorf("sqlite: migrations fs: %w", err)

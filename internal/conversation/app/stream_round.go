@@ -23,8 +23,7 @@ type roundResult struct {
 
 func (s *Service) streamRound(
 	stream *replyStream,
-	conv *domain.Conversation,
-	replyID domain.MessageID,
+	reply *domain.Reply,
 	model ports.ChatModel,
 	req ports.ChatRequest,
 ) (roundResult, error) {
@@ -37,7 +36,7 @@ func (s *Service) streamRound(
 		}
 		return result
 	}
-	if err := conv.StartAssistantRound(replyID, start); err != nil {
+	if err := reply.StartRound(start); err != nil {
 		return finish(), err
 	}
 	chatStream, err := model.Stream(stream.ctx, req)
@@ -57,8 +56,6 @@ func (s *Service) streamRound(
 		return finish(), err
 	}
 	for {
-		// A cancelled generation must not consume or process more provider
-		// chunks, and EOF after cancellation is not a successful completion.
 		if cerr := stream.ctx.Err(); cerr != nil {
 			return abort(cerr)
 		}
@@ -93,22 +90,17 @@ func (s *Service) streamRound(
 			calls.add(delta)
 		}
 		if chunk.ReasoningDelta != "" {
-			// Reasoning is saved with the next text delta or the terminal
-			// save; per-chunk saves stay text-only as before. The live event
-			// carries only the fragment the aggregate accepted, while the
-			// provider replay keeps the full stream.
-			accepted, aerr := conv.AppendAssistantReasoning(replyID, chunk.ReasoningDelta, s.clock())
+			accepted, aerr := reply.AppendReasoning(chunk.ReasoningDelta, s.clock())
 			if aerr != nil {
 				return abort(aerr)
 			}
 			if accepted != "" {
 				event := ReplyEvent{
-					Kind:           ReplyReasoning,
-					ConversationID: conv.ID(),
-					MessageID:      replyID,
-					Reasoning:      accepted,
+					Kind:      ReplyReasoning,
+					MessageID: reply.ID(),
+					Reasoning: accepted,
 				}
-				attachActivityUpdates(conv, &event)
+				attachActivityUpdates(reply, &event)
 				stream.emit(event)
 			}
 			reasoning.WriteString(chunk.ReasoningDelta)
@@ -116,19 +108,18 @@ func (s *Service) streamRound(
 		if chunk.TextDelta == "" {
 			continue
 		}
-		if aerr := conv.AppendAssistantDelta(replyID, chunk.TextDelta, s.clock()); aerr != nil {
+		if aerr := reply.AppendDelta(chunk.TextDelta, s.clock()); aerr != nil {
 			return abort(aerr)
 		}
-		if serr := s.store.Save(stream.ctx, conv); serr != nil {
+		if serr := s.store.CheckpointReply(stream.ctx, *reply); serr != nil {
 			return abort(serr)
 		}
 		event := ReplyEvent{
-			Kind:           ReplyDelta,
-			ConversationID: conv.ID(),
-			MessageID:      replyID,
-			Delta:          chunk.TextDelta,
+			Kind:      ReplyDelta,
+			MessageID: reply.ID(),
+			Delta:     chunk.TextDelta,
 		}
-		attachActivityUpdates(conv, &event)
+		attachActivityUpdates(reply, &event)
 		stream.emit(event)
 		text.WriteString(chunk.TextDelta)
 	}

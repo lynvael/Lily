@@ -98,26 +98,25 @@ type DecisionDetail struct {
 // Record is one immutable metered call. CostMicros is USD micros estimated
 // from Pricing and the recorded quantities; nil means unpriced.
 type Record struct {
-	ID             string
-	ConversationID string
-	MessageID      string // llm / tool / decision / stt / tts
-	SessionID      string // stt / tts / decision
-	Kind           Kind
-	ProfileID      string
-	Model          string
-	Tool           string
-	Outcome        Outcome
-	OccurredAt     time.Time
-	DurationMs     int64
-	TTFTMs         *int64
-	Tokens         TokenUsage
-	TokensKnown    bool
-	AudioInMs      int64
-	CharsIn        int
-	AudioOutMs     int64
-	Pricing        *Pricing
-	CostMicros     *int64
-	Detail         *DecisionDetail // decision only
+	ID          string
+	MessageID   string // llm / tool / decision / stt / tts; "" = unattributed
+	SessionID   string // stt / tts / decision
+	Kind        Kind
+	ProfileID   string
+	Model       string
+	Tool        string
+	Outcome     Outcome
+	OccurredAt  time.Time
+	DurationMs  int64
+	TTFTMs      *int64
+	Tokens      TokenUsage
+	TokensKnown bool
+	AudioInMs   int64
+	CharsIn     int
+	AudioOutMs  int64
+	Pricing     *Pricing
+	CostMicros  *int64
+	Detail      *DecisionDetail // decision only
 }
 
 // NewRecord validates a record and computes its cost snapshot from pricing.
@@ -145,9 +144,6 @@ func NewRecord(rec Record) (Record, error) {
 func ValidateRecord(rec Record) error {
 	if rec.ID == "" {
 		return fmt.Errorf("%w: empty id", ErrInvalidRecord)
-	}
-	if rec.ConversationID == "" {
-		return fmt.Errorf("%w: empty conversation id", ErrInvalidRecord)
 	}
 	if err := rec.Kind.Validate(); err != nil {
 		return err
@@ -402,9 +398,9 @@ type ProfileTotals struct {
 	Cost                  CostSummary
 }
 
-// DialogueSummary is the precomputed Overall and per-profile view of a
-// dialogue's usage records.
-type DialogueSummary struct {
+// Summary is the precomputed Overall and per-profile view of the global
+// usage ledger.
+type Summary struct {
 	Overall  OverallTotals
 	Profiles []ProfileTotals
 }
@@ -533,11 +529,11 @@ func (a *profileAccum) totalTokens() TokenUsage {
 	return tokens
 }
 
-// Summarize computes the Overall and per-profile totals for one dialogue's
-// ledger records. Tool records contribute to Overall tools/time only and are
-// not treated as billable or as a profile.
-func Summarize(records []Record) DialogueSummary {
-	summary := DialogueSummary{
+// Summarize computes the global Overall and per-profile totals for ledger
+// records. Tool records contribute to Overall tools/time only and are not
+// treated as billable or as a profile.
+func Summarize(records []Record) Summary {
+	summary := Summary{
 		Overall: OverallTotals{
 			Models: []ModelRef{},
 			Cost:   CostSummary{},
@@ -729,11 +725,10 @@ type MessageUsage struct {
 	Groups    []MessageKindUsage
 }
 
-// MessageUsageReport is the per-message view of a dialogue's usage records.
-// Messages are ordered by message id; Unattributed aggregates records without
-// a message id. MessageUsages keeps records with any non-empty message id in
-// Messages; MessageUsagesForConversation moves ids unknown to the conversation
-// into Unattributed.
+// MessageUsageReport is the per-message view of usage records. Messages are
+// ordered by message id; Unattributed aggregates records without a message id.
+// MessageUsages keeps any non-empty message id in Messages;
+// MessageUsagesForKnown moves ids not in knownMessageIDs into Unattributed.
 type MessageUsageReport struct {
 	Messages     []MessageUsage
 	Unattributed []MessageKindUsage
@@ -833,12 +828,11 @@ func MessageUsages(records []Record) MessageUsageReport {
 	return messageUsages(records, nil)
 }
 
-// MessageUsagesForConversation aggregates records per message id, moving
-// records whose message id is empty or not in knownMessageIDs into the
-// unattributed bucket before grouping. Since grouping happens after filtering,
-// merged totals, averages and decisions keep the same Summarize math and
-// ordering.
-func MessageUsagesForConversation(records []Record, knownMessageIDs []string) MessageUsageReport {
+// MessageUsagesForKnown aggregates records per message id, moving records
+// whose message id is empty or not in knownMessageIDs into the unattributed
+// bucket before grouping. Since grouping happens after filtering, merged
+// totals, averages and decisions keep the same Summarize math and ordering.
+func MessageUsagesForKnown(records []Record, knownMessageIDs []string) MessageUsageReport {
 	known := make(map[string]struct{}, len(knownMessageIDs))
 	for _, id := range knownMessageIDs {
 		if id != "" {
@@ -846,6 +840,20 @@ func MessageUsagesForConversation(records []Record, knownMessageIDs []string) Me
 		}
 	}
 	return messageUsages(records, known)
+}
+
+// UnattributedMessageUsages groups every non-tool record into the
+// unattributed bucket regardless of message id; callers pass records selected
+// by the repository's unattributed query.
+func UnattributedMessageUsages(records []Record) []MessageKindUsage {
+	unattributed := map[groupKey]*messageGroupAccum{}
+	for _, rec := range records {
+		if rec.Kind == KindTool {
+			continue
+		}
+		addMessageGroup(unattributed, rec)
+	}
+	return messageGroups(unattributed)
 }
 
 func messageUsages(records []Record, known map[string]struct{}) MessageUsageReport {

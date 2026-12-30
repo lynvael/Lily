@@ -13,10 +13,10 @@ import (
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
-func useControlledReplyStream(env *testEnv, stream ports.DialogueStream) {
+func useControlledReplyStream(env *testEnv, stream dialogueStream) {
 	env.conversations = &hookDialogue{
 		base: env.dialogue,
-		sendFn: func(context.Context, string, []string, string) (ports.DialogueStream, error) {
+		sendFn: func(context.Context, string, []string, string) (dialogueStream, error) {
 			return stream, nil
 		},
 	}

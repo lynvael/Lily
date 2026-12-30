@@ -71,7 +71,7 @@ func TestMicrophonePermissionEnforcement(t *testing.T) {
 			env.start()
 			ctx := context.Background()
 
-			applied, err := env.svc.SetMicIntent(ctx, 1, string(env.convID))
+			applied, err := env.svc.SetMicIntent(ctx, 1, true)
 			require.False(t, applied)
 			require.ErrorIs(t, err, ErrMicrophoneDisabled)
 			require.ErrorContains(t, err, tc.want)
@@ -83,71 +83,12 @@ func TestMicrophonePermissionEnforcement(t *testing.T) {
 			require.ErrorContains(t, err, tc.want)
 			require.Zero(t, env.input.openCount())
 
-			applied, err = env.svc.SetMicIntent(ctx, 100, "")
+			applied, err = env.svc.SetMicIntent(ctx, 100, false)
 			require.True(t, applied)
 			require.NoError(t, err)
 			require.False(t, env.svc.GetVoiceStatus().MicEnabled)
 		})
 	}
-}
-
-type blockingMessagesDialogue struct {
-	ports.Dialogue
-	started chan struct{}
-	release <-chan struct{}
-}
-
-func (d *blockingMessagesDialogue) Messages(
-	ctx context.Context,
-	conversationID string,
-	limit int,
-) ([]ports.DialogueMessage, error) {
-	select {
-	case d.started <- struct{}{}:
-	default:
-	}
-	select {
-	case <-d.release:
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	return d.Dialogue.Messages(ctx, conversationID, limit)
-}
-
-func TestMicrophonePermissionFencesPendingValidation(t *testing.T) {
-	env := newTestEnv(t)
-	started := make(chan struct{}, 1)
-	release := newTestSignal()
-	defer release.Release()
-	env.conversations = &blockingMessagesDialogue{
-		Dialogue: env.dialogue,
-		started:  started,
-		release:  release.C(),
-	}
-	env.start()
-	result := make(chan micIntentClaim, 1)
-	go func() {
-		applied, err := env.svc.SetMicIntent(context.Background(), 1, string(env.convID))
-		result <- micIntentClaim{accepted: applied, err: err}
-	}()
-	select {
-	case <-started:
-	case <-time.After(3 * time.Second):
-		t.Fatal("mic intent validation did not start")
-	}
-	env.prefs.setMicrophoneEnabled(false, nil)
-	require.NoError(t, env.svc.ApplyVoicePreferences(context.Background()))
-	release.Release()
-
-	select {
-	case got := <-result:
-		require.False(t, got.accepted)
-		require.NoError(t, got.err)
-	case <-time.After(3 * time.Second):
-		t.Fatal("fenced mic intent did not return")
-	}
-	require.Zero(t, env.input.openCount())
-	require.False(t, env.svc.GetVoiceStatus().MicEnabled)
 }
 
 func TestEnableMicrophonePreferenceDoesNotStartCapture(t *testing.T) {
@@ -165,11 +106,10 @@ func TestEnableMicrophonePreferenceDoesNotStartCapture(t *testing.T) {
 func TestMicrophonePermissionDeniedOnActiveCaptureLeavesNoCapture(t *testing.T) {
 	env := newTestEnv(t).start()
 	env.enableMic()
-	second := env.dialogue.createConversation("Second")
 	stream := env.input.currentStream()
 
 	env.prefs.setMicrophoneEnabled(false, nil)
-	applied, err := env.svc.SetMicIntent(context.Background(), 1, second)
+	applied, err := env.svc.SetMicIntent(context.Background(), 1, true)
 	require.False(t, applied)
 	require.ErrorIs(t, err, ErrMicrophoneDisabled)
 
@@ -194,7 +134,7 @@ func TestMicrophonePermissionRevokedDuringPendingOpen(t *testing.T) {
 		})
 		env.start()
 		result := make(chan error, 1)
-		go func() { result <- env.svc.EnableMic(context.Background(), string(env.convID)) }()
+		go func() { result <- env.svc.EnableMic(context.Background()) }()
 		select {
 		case <-started:
 		case <-time.After(3 * time.Second):
@@ -228,7 +168,7 @@ func TestMicrophonePermissionRevokedDuringPendingOpen(t *testing.T) {
 		})
 		env.start()
 		result := make(chan error, 1)
-		go func() { result <- env.svc.EnableMic(context.Background(), string(env.convID)) }()
+		go func() { result <- env.svc.EnableMic(context.Background()) }()
 		select {
 		case <-started:
 		case <-time.After(3 * time.Second):
@@ -378,7 +318,7 @@ func TestEnablingLilyVoiceDoesNotResurrectSilentTurn(t *testing.T) {
 	stream.send(ports.DialogueEvent{Kind: ports.DialogueDelta, MessageID: msgID, Delta: "Hello."})
 	env.conversations = &hookDialogue{
 		base: env.dialogue,
-		sendFn: func(context.Context, string, []string, string) (ports.DialogueStream, error) {
+		sendFn: func(context.Context, string, []string, string) (dialogueStream, error) {
 			return stream, nil
 		},
 	}
@@ -624,7 +564,7 @@ func TestStopPlaybackBeforeStreamSettledWaitsForSettlement(t *testing.T) {
 	stream.send(ports.DialogueEvent{Kind: ports.DialogueDone, MessageID: msgID, Text: "First phrase."})
 	env.conversations = &hookDialogue{
 		base: env.dialogue,
-		sendFn: func(context.Context, string, []string, string) (ports.DialogueStream, error) {
+		sendFn: func(context.Context, string, []string, string) (dialogueStream, error) {
 			return stream, nil
 		},
 	}
@@ -673,7 +613,7 @@ func TestStopPlaybackThenGenerationFailureOrCancel(t *testing.T) {
 			stream.send(ports.DialogueEvent{Kind: ports.DialogueDelta, MessageID: msgID, Delta: "First phrase."})
 			env.conversations = &hookDialogue{
 				base: env.dialogue,
-				sendFn: func(context.Context, string, []string, string) (ports.DialogueStream, error) {
+				sendFn: func(context.Context, string, []string, string) (dialogueStream, error) {
 					return stream, nil
 				},
 			}
@@ -968,64 +908,6 @@ func TestStopPlaybackDuringBargeInYieldRetortKeepsCancellation(t *testing.T) {
 	}
 }
 
-func TestStopPlaybackIdSurvivesConversationMove(t *testing.T) {
-	env := newTestEnv(t)
-	env.sttFactory.setTranscribeFn(newTranscriptScript("hello").fn)
-	moveGate := make(chan struct{})
-	secondGate := make(chan struct{})
-	env.dialogue.addScript(func(ctx context.Context, _ *fakeDialogue, run *replyRun) {
-		run.start()
-		run.delta("First phrase.")
-		select {
-		case <-moveGate:
-		case <-ctx.Done():
-			run.cancelled()
-			return
-		}
-		run.emitConversationCreated("Fresh topic")
-		select {
-		case <-secondGate:
-		case <-ctx.Done():
-			run.cancelled()
-			return
-		}
-		run.delta("Second phrase.")
-		run.complete()
-	})
-	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
-	env.enableMic()
-	env.feedSegment(8)
-	msgID := originalMessageID(env)
-	env.waitState(domain.VoiceSpeaking)
-	env.waitPlaybackID(msgID)
-
-	close(moveGate)
-	var destID string
-	env.waitFor("conversation move with playback id", func() bool {
-		created := env.sink.createdConvsSnapshot()
-		if len(created) == 0 {
-			return false
-		}
-		destID = created[0].ConversationID
-		for _, ev := range env.sink.statesSnapshot() {
-			if ev.ConversationID == destID && ev.PlaybackMessageID == msgID {
-				return true
-			}
-		}
-		return false
-	})
-	require.NoError(t, env.svc.StopPlayback(context.Background(), msgID))
-	env.waitFor("thinking after move stop", func() bool {
-		ev, ok := env.sink.lastState()
-		return ok && ev.State == domain.VoiceThinking && ev.ConversationID == destID && ev.PlaybackMessageID == ""
-	})
-	close(secondGate)
-	env.waitReplyState(1, 0, 0)
-	env.waitListeningClean(1)
-	require.Empty(t, env.sink.replyCancelsSnapshot())
-	require.Len(t, env.sink.replyDonesSnapshot(), 1)
-}
-
 func TestPlaybackMessageIDClearedOnFailureAndCancel(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -1043,7 +925,7 @@ func TestPlaybackMessageIDClearedOnFailureAndCancel(t *testing.T) {
 			stream.send(ports.DialogueEvent{Kind: ports.DialogueDelta, MessageID: msgID, Delta: "First phrase."})
 			env.conversations = &hookDialogue{
 				base: env.dialogue,
-				sendFn: func(context.Context, string, []string, string) (ports.DialogueStream, error) {
+				sendFn: func(context.Context, string, []string, string) (dialogueStream, error) {
 					return stream, nil
 				},
 			}
@@ -1132,7 +1014,7 @@ func TestStopPlaybackClearsDeferredAckAndBlockedPhraseQueue(t *testing.T) {
 	stream.send(ports.DialogueEvent{Kind: ports.DialogueDone, MessageID: msgID, Text: "One. Two. Three."})
 	env.conversations = &hookDialogue{
 		base: env.dialogue,
-		sendFn: func(context.Context, string, []string, string) (ports.DialogueStream, error) {
+		sendFn: func(context.Context, string, []string, string) (dialogueStream, error) {
 			return stream, nil
 		},
 	}
@@ -1220,4 +1102,56 @@ func TestMicMonitorStopDuringCaptureDoesNotDisturbFeed(t *testing.T) {
 		return ev.Error == "" && ev.Level > 0.5
 	})
 	require.Equal(t, 1, env.input.openCount())
+}
+
+func TestCancelledSettledTurnRemovesTurnIndex(t *testing.T) {
+	env := newTestEnv(t)
+	env.prefs.setBargeIn(true)
+	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "next").fn)
+	synthGate := make(chan struct{})
+	var gateOnce sync.Once
+	releaseSynth := func() { gateOnce.Do(func() { close(synthGate) }) }
+	defer releaseSynth()
+	env.ttsFactory.setSynthFn(func(ctx context.Context, _ ports.SynthesizeRequest) (ports.AudioClip, error) {
+		select {
+		case <-synthGate:
+		case <-ctx.Done():
+			return ports.AudioClip{}, ctx.Err()
+		}
+		return ports.AudioClip{Samples: []float32{0.1, -0.1}, SampleRate: 24000, Channels: 1}, nil
+	})
+	env.dialogue.addReply("First phrase.")
+	env.dialogue.addReply("Second phrase.")
+	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
+	env.enableMic()
+	env.feedSegment(8)
+
+	var oldID string
+	env.waitFor("first turn settled and speaking", func() bool {
+		var ok bool
+		require.True(t, env.svc.postWait(context.Background(), func() {
+			ok = env.svc.turn != nil &&
+				env.svc.turn.terminalReceived &&
+				env.svc.turn.streamSettled &&
+				env.svc.session.State() == domain.VoiceSpeaking
+			if ok {
+				oldID = env.svc.turn.messageID
+			}
+		}))
+		return ok
+	})
+
+	env.feedSegment(8)
+	env.waitInterruptions(1)
+	env.waitFor("cancelled settled turn removed from index", func() bool {
+		var removed bool
+		require.True(t, env.svc.postWait(context.Background(), func() {
+			_, exists := env.svc.turns[oldID]
+			removed = !exists
+		}))
+		return removed
+	})
+	releaseSynth()
+	env.waitListeningClean(2)
+	require.Len(t, env.dialogue.requestSnapshot(), 2)
 }

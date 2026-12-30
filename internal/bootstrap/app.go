@@ -120,7 +120,7 @@ func Run(ctx context.Context) error {
 		return fmt.Errorf("bootstrap: migrate database: %w", err)
 	}
 
-	convRepo := sqliteadapter.NewConversationRepository(db)
+	convRepo := sqliteadapter.NewDialogueRepository(db)
 	usageRepo := sqliteadapter.NewUsageRepository(db)
 	usageSvc := usageapp.NewService(usageRepo)
 	voiceSpool := prepareVoiceEventSpool(ctx, db, logger)
@@ -204,7 +204,7 @@ func Run(ctx context.Context) error {
 		conversationapp.WithUsageRecorder(usageRecorder),
 		conversationapp.WithReplyPreferences(profileProvider),
 	)
-	if err := chatSvc.RecoverInterruptedGenerations(ctx); err != nil {
+	if err := chatSvc.RecoverInterrupted(ctx); err != nil {
 		return fmt.Errorf("bootstrap: recover interrupted replies: %w", err)
 	}
 	lilySvc, err := newLilyService(chatSvc, settingsSvc, decisionFactory, logger)
@@ -213,20 +213,23 @@ func Run(ctx context.Context) error {
 	}
 
 	emitter := &appEmitter{}
+	replySink := ui.NewReplyEventSink(emitter, usageSvc)
+	coordinator := newTurnCoordinator(chatSvc, lilySvc, replySink, logger)
 	voiceBackend, newCloser := newVoiceBackend(ctx, voiceDependencies{
 		logger:        logger,
 		transcribers:  transcriberFactory,
 		synthesizers:  synthesizerFactory,
 		settings:      settingsSvc,
-		conversations: newDialogueAdapter(chatSvc, lilySvc),
+		conversations: newDialogueAdapter(coordinator),
 		interruptions: newLilyInterruption(lilySvc),
 		emitter:       emitter,
 		spool:         voiceSpool,
 		usage:         usageRecorder,
 	})
+	attachCoordinatorVoice(coordinator, voiceBackend)
 	closeVoice = newCloser
 
-	chatService := ui.NewChatService(newChatBackend(chatSvc, lilySvc), emitter, ui.WithMessageCosts(usageSvc))
+	chatService := ui.NewChatService(newChatBackend(coordinator), emitter, ui.WithMessageCosts(usageSvc))
 	settingsService := ui.NewSettingsService(
 		wrapSettingsWithVoiceReconcile(settingsSvc, voiceBackend, logger),
 		ui.WithArbiterDefaultPrompt(lilydomain.DefaultDecisionSystemPrompt),
@@ -234,7 +237,7 @@ func Run(ctx context.Context) error {
 	)
 	profilesService := ui.NewProfilesService(settingsSvc)
 	voiceService := ui.NewVoiceService(voiceBackend)
-	usageService := ui.NewUsageService(usageSvc, ui.WithConversationReader(chatSvc))
+	usageService := ui.NewUsageService(usageSvc, ui.WithHistoryReader(coordinator))
 
 	var journalReader *logging.Reader
 	if logPathErr == nil {
@@ -309,13 +312,14 @@ func prepareVoiceEventSpool(
 }
 
 func registerEvents() {
+	application.RegisterEvent[ui.ReplyStartedPayload](ui.EventReplyStarted)
 	application.RegisterEvent[ui.ReplyDeltaPayload](ui.EventReplyDelta)
 	application.RegisterEvent[ui.ReplyReasoningPayload](ui.EventReplyReasoning)
 	application.RegisterEvent[ui.ReplyToolCallPayload](ui.EventReplyTool)
+	application.RegisterEvent[ui.ReplyActivityPayload](ui.EventReplyActivity)
 	application.RegisterEvent[ui.ReplyDonePayload](ui.EventReplyDone)
 	application.RegisterEvent[ui.ReplyFailedPayload](ui.EventReplyFailed)
 	application.RegisterEvent[ui.ReplyCancelledPayload](ui.EventReplyCancelled)
-	application.RegisterEvent[ui.ConversationCreatedPayload](ui.EventConversationCreated)
 	application.RegisterEvent[ui.VoiceStatePayload](ui.EventVoiceState)
 	application.RegisterEvent[ui.VoiceTranscriptPayload](ui.EventVoiceTranscript)
 	application.RegisterEvent[ui.VoiceInterruptionPayload](ui.EventVoiceInterruption)

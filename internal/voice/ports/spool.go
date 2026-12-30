@@ -2,8 +2,12 @@ package ports
 
 import "context"
 
-// EventRecord is one serialized voice event stored in the spool. Priority
-// records are protected from eviction while non-priority records remain.
+// EventRecord is one serialized voice presentation event stored in the spool.
+// Payload is a JSON envelope {"v":1,"kind","data"} covering the voice events
+// voice.state, voice.transcript and voice.interruption; reply.* events,
+// live reasoning/tool/activity payloads and microphone levels bypass the spool.
+// Priority records are protected from eviction while non-priority records
+// remain.
 type EventRecord struct {
 	Priority bool
 	Payload  []byte

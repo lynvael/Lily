@@ -27,7 +27,7 @@ func TestReplyStatsValidate(t *testing.T) {
 	}
 	validTool := domain.ReplyStep{
 		Kind:     domain.StepTool,
-		Tool:     "create_conversation",
+		Tool:     "lookup",
 		Duration: 5 * time.Millisecond,
 	}
 	tests := []struct {
@@ -92,12 +92,12 @@ func TestReplyStatsDerivedHelpers(t *testing.T) {
 		},
 		{
 			Kind:     domain.StepTool,
-			Tool:     "create_conversation",
+			Tool:     "lookup",
 			Duration: 20 * time.Millisecond,
 		},
 		{
 			Kind:     domain.StepTool,
-			Tool:     "lookup",
+			Tool:     "fetch",
 			Failed:   true,
 			Duration: 10 * time.Millisecond,
 		},
@@ -130,8 +130,8 @@ func TestReplyStatsDerivedHelpers(t *testing.T) {
 	require.Equal(t, 300*time.Millisecond, ttft)
 
 	require.Equal(t, []domain.ToolCallSummary{
-		{Name: "create_conversation", Count: 1, Failed: 0, Total: 20 * time.Millisecond},
-		{Name: "lookup", Count: 1, Failed: 1, Total: 10 * time.Millisecond},
+		{Name: "lookup", Count: 1, Failed: 0, Total: 20 * time.Millisecond},
+		{Name: "fetch", Count: 1, Failed: 1, Total: 10 * time.Millisecond},
 	}, stats.ToolCalls())
 
 	_, _, ok = stats.LastStepTokens()
@@ -181,57 +181,61 @@ func TestReplyStatsLastStepTokens(t *testing.T) {
 	require.Equal(t, 7, completion)
 }
 
-func TestMessageTerminalStats(t *testing.T) {
+func TestReplyTerminalStats(t *testing.T) {
 	tests := []struct {
 		name string
-		op   func(conv *domain.Conversation, id domain.MessageID, now time.Time, stats *domain.ReplyStats) error
+		op   func(reply *domain.Reply, now time.Time, stats *domain.ReplyStats) error
 	}{
 		{
 			name: "complete",
-			op: func(conv *domain.Conversation, id domain.MessageID, now time.Time, stats *domain.ReplyStats) error {
-				require.NoError(t, conv.StartAssistantStreaming(id, now))
-				return conv.CompleteAssistantReply(id, now, stats)
+			op: func(reply *domain.Reply, now time.Time, stats *domain.ReplyStats) error {
+				require.NoError(t, reply.StartStreaming(now))
+				require.NoError(t, reply.AppendDelta("x", now))
+				return reply.Complete(now, stats)
 			},
 		},
 		{
 			name: "fail streaming",
-			op: func(conv *domain.Conversation, id domain.MessageID, now time.Time, stats *domain.ReplyStats) error {
-				require.NoError(t, conv.StartAssistantStreaming(id, now))
-				return conv.FailAssistantReply(id, "boom", now, stats)
+			op: func(reply *domain.Reply, now time.Time, stats *domain.ReplyStats) error {
+				require.NoError(t, reply.StartStreaming(now))
+				return reply.Fail("boom", now, stats)
 			},
 		},
 		{
 			name: "fail pending",
-			op: func(conv *domain.Conversation, id domain.MessageID, now time.Time, stats *domain.ReplyStats) error {
-				return conv.FailAssistantReply(id, "boom", now, stats)
+			op: func(reply *domain.Reply, now time.Time, stats *domain.ReplyStats) error {
+				return reply.Fail("boom", now, stats)
 			},
 		},
 		{
 			name: "cancel streaming",
-			op: func(conv *domain.Conversation, id domain.MessageID, now time.Time, stats *domain.ReplyStats) error {
-				require.NoError(t, conv.StartAssistantStreaming(id, now))
-				return conv.CancelAssistantReply(id, now, stats)
+			op: func(reply *domain.Reply, now time.Time, stats *domain.ReplyStats) error {
+				require.NoError(t, reply.StartStreaming(now))
+				return reply.Cancel(now, stats)
+			},
+		},
+		{
+			name: "cancel pending",
+			op: func(reply *domain.Reply, now time.Time, stats *domain.ReplyStats) error {
+				return reply.Cancel(now, stats)
 			},
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			conv := newTestConversation(t)
 			id := mustMessageID(t)
-			_, err := conv.BeginAssistantReply(id, testNow)
+			reply, err := domain.NewPendingReply(id, testNow)
 			require.NoError(t, err)
 			stats := mustStats(t, 4096, domain.ReplyStep{
 				Kind: domain.StepModel, Duration: 100 * time.Millisecond, FirstOutput: 10 * time.Millisecond,
 				Usage: domain.Usage{PromptTokens: 3, CompletionTokens: 1}, UsageKnown: true,
 			})
-			require.NoError(t, tc.op(conv, id, testNow.Add(time.Second), stats))
-			msg, ok := conv.Message(id)
-			require.True(t, ok)
+			require.NoError(t, tc.op(reply, testNow.Add(time.Second), stats))
+			msg := reply.Message()
 			got := msg.Stats()
 			require.NotNil(t, got)
 			require.Equal(t, stats, got)
 
-			// Stats return a copy.
 			got.Steps[0].Duration = time.Hour
 			got.Model = "mutated"
 			again := msg.Stats()
@@ -241,30 +245,41 @@ func TestMessageTerminalStats(t *testing.T) {
 	}
 
 	t.Run("invalid stats leave state unchanged", func(t *testing.T) {
-		conv := newTestConversation(t)
 		id := mustMessageID(t)
-		_, err := conv.BeginAssistantReply(id, testNow)
+		reply, err := domain.NewPendingReply(id, testNow)
 		require.NoError(t, err)
-		require.NoError(t, conv.StartAssistantStreaming(id, testNow))
+		require.NoError(t, reply.StartStreaming(testNow))
 		invalid := &domain.ReplyStats{Steps: []domain.ReplyStep{{Kind: domain.StepModel}}}
-		err = conv.CompleteAssistantReply(id, testNow.Add(time.Second), invalid)
+		err = reply.Complete(testNow.Add(time.Second), invalid)
 		require.ErrorIs(t, err, domain.ErrInvalidReplyStats)
-		msg, ok := conv.Message(id)
-		require.True(t, ok)
-		require.Equal(t, domain.MessageStreaming, msg.Status())
-		require.Nil(t, msg.Stats())
+		require.Equal(t, domain.MessageStreaming, reply.Status())
+		require.Nil(t, reply.Stats())
+	})
+
+	t.Run("invalid stats leave failed and cancelled unchanged", func(t *testing.T) {
+		for _, op := range []func(*domain.Reply, time.Time, *domain.ReplyStats) error{
+			func(r *domain.Reply, now time.Time, s *domain.ReplyStats) error { return r.Fail("boom", now, s) },
+			func(r *domain.Reply, now time.Time, s *domain.ReplyStats) error { return r.Cancel(now, s) },
+		} {
+			id := mustMessageID(t)
+			reply, err := domain.NewPendingReply(id, testNow)
+			require.NoError(t, err)
+			require.NoError(t, reply.StartStreaming(testNow))
+			invalid := &domain.ReplyStats{Steps: []domain.ReplyStep{{Kind: domain.StepModel}}}
+			err = op(reply, testNow.Add(time.Second), invalid)
+			require.ErrorIs(t, err, domain.ErrInvalidReplyStats)
+			require.Equal(t, domain.MessageStreaming, reply.Status())
+			require.Nil(t, reply.Stats())
+		}
 	})
 
 	t.Run("nil stats legacy allowed", func(t *testing.T) {
-		conv := newTestConversation(t)
 		id := mustMessageID(t)
-		_, err := conv.BeginAssistantReply(id, testNow)
+		reply, err := domain.NewPendingReply(id, testNow)
 		require.NoError(t, err)
-		require.NoError(t, conv.StartAssistantStreaming(id, testNow))
-		require.NoError(t, conv.CompleteAssistantReply(id, testNow.Add(time.Second), nil))
-		msg, ok := conv.Message(id)
-		require.True(t, ok)
-		require.Nil(t, msg.Stats())
+		require.NoError(t, reply.StartStreaming(testNow))
+		require.NoError(t, reply.Complete(testNow.Add(time.Second), nil))
+		require.Nil(t, reply.Stats())
 	})
 }
 

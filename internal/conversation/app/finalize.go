@@ -2,7 +2,8 @@ package app
 
 import (
 	"context"
-	"fmt"
+	"errors"
+	"strings"
 	"time"
 
 	"github.com/lynvael/Lily/internal/conversation/domain"
@@ -14,14 +15,12 @@ type completionSpeech struct {
 	Round           int
 }
 
-// finalize claims the reply's single terminal outcome before mutating the
-// aggregate. A cancellation requested before the claim wins over the desired
-// outcome; a claim made first makes later cancellation requests no-ops. The
-// claimed decision drives both persistence and the terminal event.
+// finalize claims the reply's single terminal outcome before mutating it.
 func (s *Service) finalize(
 	stream *replyStream,
-	conv *domain.Conversation,
+	reply *domain.Reply,
 	replyID domain.MessageID,
+	startedAt time.Time,
 	desired terminalOutcome,
 	pendingFinals []int,
 	cause error,
@@ -38,312 +37,185 @@ func (s *Service) finalize(
 	}
 	switch outcome {
 	case terminalCancelled:
-		s.finishCancelled(stream, conv, replyID, pendingFinals, stats, entries)
+		s.finishCancelled(stream, reply, replyID, startedAt, pendingFinals, stats, entries)
 	case terminalFailed:
-		s.finishFailed(stream, conv, replyID, pendingFinals, cause, stats, entries)
+		s.finishFailed(stream, reply, replyID, startedAt, pendingFinals, cause, stats, entries)
 	default:
-		s.finishCompleted(stream, conv, replyID, stats, entries, speech)
+		s.finishCompleted(stream, reply, replyID, startedAt, stats, entries, speech)
 	}
 }
 
 func (s *Service) finishCompleted(
 	stream *replyStream,
-	conv *domain.Conversation,
+	reply *domain.Reply,
 	replyID domain.MessageID,
+	startedAt time.Time,
 	stats *domain.ReplyStats,
 	entries []ports.UsageEntry,
 	speech *completionSpeech,
 ) {
-	if err := conv.CompleteAssistantReply(replyID, s.clock(), stats); err != nil {
-		s.finishFailed(stream, conv, replyID, nil, err, nil, entries)
+	if strings.TrimSpace(reply.Text()) == "" && len(reply.ToolCalls()) == 0 {
+		s.finishFailed(stream, reply, replyID, startedAt, nil, errors.New("empty reply"), stats, entries)
 		return
 	}
-	if err := s.saveTerminal(stream, conv, "conversation: save completed reply"); err != nil {
-		s.finalizePersistedFailure(stream, conv, replyID, nil, err, nil, entries, nil)
+	candidate := reply.Clone()
+	if err := candidate.Complete(s.clock(), stats); err != nil {
+		s.finishFailed(stream, reply, replyID, startedAt, nil, err, nil, entries)
+		return
+	}
+	if err := s.store.FinalizeReply(context.WithoutCancel(stream.ctx), candidate); err != nil {
+		s.logger.Warn("conversation: save completed reply", "error", err)
+		s.finalizeFailedAfterSaveError(stream, reply, replyID, startedAt, err, entries)
 		return
 	}
 	done := ReplyEvent{
 		Kind:      ReplyDone,
 		MessageID: replyID,
-		Text:      messageText(conv, replyID),
+		Text:      candidate.Text(),
 		Stats:     stats,
+		CreatedAt: startedAt,
+		UpdatedAt: candidate.UpdatedAt(),
 	}
-	attachActivityUpdates(conv, &done)
+	attachActivityUpdates(&candidate, &done)
 	if speech != nil {
+		finalText := candidate.FinalText()
+		if candidate.Activity() == nil {
+			finalText = candidate.Text()
+		}
 		done.Speech = &SpeechEvent{
 			Signal:          SpeechFinal,
 			Round:           speech.Round,
-			FinalText:       messageFinalText(conv, replyID),
+			FinalText:       finalText,
 			AlreadyStreamed: speech.AlreadyStreamed,
 		}
 	}
-	s.emitTerminal(stream, conv.ID(), done, entries)
+	s.emitTerminal(stream, done, entries)
 }
 
 func (s *Service) finishFailed(
 	stream *replyStream,
-	conv *domain.Conversation,
+	reply *domain.Reply,
 	replyID domain.MessageID,
+	startedAt time.Time,
 	pendingFinals []int,
 	cause error,
 	stats *domain.ReplyStats,
 	entries []ports.UsageEntry,
 ) {
-	if err := conv.FailAssistantReply(replyID, cause.Error(), s.clock(), stats); err != nil {
-		s.logger.Warn("conversation: mark reply failed", "conversation", string(conv.ID()), "error", err)
-		s.finalizePersistedFailure(stream, conv, replyID, pendingFinals, cause, stats, entries, nil)
-		return
+	candidate := reply.Clone()
+	if err := candidate.Fail(cause.Error(), s.clock(), stats); err != nil {
+		s.logger.Warn("conversation: mark reply failed", "error", err)
 	}
-	localFinal := toolCallRecords(conv, replyID, pendingFinals)
-	if err := s.saveTerminal(stream, conv, "conversation: save failed reply"); err != nil {
-		s.finalizePersistedFailure(stream, conv, replyID, pendingFinals, cause, stats, entries, localFinal)
-		return
+	localFinal := toolCallRecords(&candidate, pendingFinals)
+	if err := s.store.FinalizeReply(context.WithoutCancel(stream.ctx), candidate); err != nil {
+		s.logger.Warn("conversation: save failed reply", "error", err)
+		// One detached retry with the same terminal snapshot.
+		_ = s.store.FinalizeReply(context.Background(), candidate)
 	}
-	emitFinalToolCalls(stream, conv.ID(), replyID, localFinal)
+	emitFinalToolCalls(stream, replyID, localFinal)
 	failed := ReplyEvent{
 		Kind:      ReplyFailed,
 		MessageID: replyID,
 		Err:       cause,
 		Stats:     stats,
+		CreatedAt: startedAt,
+		UpdatedAt: candidate.UpdatedAt(),
 	}
-	attachActivityUpdates(conv, &failed)
-	s.emitTerminal(stream, conv.ID(), failed, entries)
+	attachActivityUpdates(&candidate, &failed)
+	s.emitTerminal(stream, failed, entries)
 }
 
-// finalizePersistedFailure fails the still-active reply in the persisted
-// aggregate after the in-memory terminal state could not be saved. The caller
-// still owns the per-conversation lock, so the snapshot is reconciled without
-// racing other writers. localFinal carries the locally finalized tool-call
-// snapshots and is emitted when reconciliation cannot provide a saved state.
-func (s *Service) finalizePersistedFailure(
+// finalizeFailedAfterSaveError persists a failed terminal state after the
+// completion save failed, retrying once with fresh context.
+func (s *Service) finalizeFailedAfterSaveError(
 	stream *replyStream,
-	conv *domain.Conversation,
+	reply *domain.Reply,
 	replyID domain.MessageID,
-	pendingFinals []int,
-	cause error,
-	stats *domain.ReplyStats,
+	startedAt time.Time,
+	saveErr error,
 	entries []ports.UsageEntry,
-	localFinal []domain.ToolCallRecord,
 ) {
-	conversationID := conv.ID()
-	records, reconcileErr := s.reconciledFinalToolCalls(
-		stream,
-		conversationID,
-		replyID,
-		pendingFinals,
-		localFinal,
-		func(persisted *domain.Conversation) error {
-			return persisted.FailAssistantReply(replyID, cause.Error(), s.clock(), stats)
-		},
-	)
-	if reconcileErr != nil {
-		s.logger.Warn("conversation: reconcile failed reply", "conversation", string(conversationID), "error", reconcileErr)
+	candidate := reply.Clone()
+	if err := candidate.Fail(saveErr.Error(), s.clock(), nil); err != nil {
+		s.logger.Warn("conversation: mark reply failed after save error", "error", err)
 	}
-	emitFinalToolCalls(stream, conversationID, replyID, records)
+	if err := s.store.FinalizeReply(context.Background(), candidate); err != nil {
+		s.logger.Warn("conversation: retry failed reply save", "error", err)
+	}
 	failed := ReplyEvent{
 		Kind:      ReplyFailed,
 		MessageID: replyID,
-		Err:       cause,
-		Stats:     stats,
+		Err:       saveErr,
+		CreatedAt: startedAt,
+		UpdatedAt: candidate.UpdatedAt(),
 	}
-	attachActivityUpdates(conv, &failed)
-	s.emitTerminal(stream, conversationID, failed, entries)
+	attachActivityUpdates(&candidate, &failed)
+	s.emitTerminal(stream, failed, entries)
 }
 
 func (s *Service) finishCancelled(
 	stream *replyStream,
-	conv *domain.Conversation,
+	reply *domain.Reply,
 	replyID domain.MessageID,
+	startedAt time.Time,
 	pendingFinals []int,
 	stats *domain.ReplyStats,
 	entries []ports.UsageEntry,
 ) {
-	if err := conv.CancelAssistantReply(replyID, s.clock(), stats); err != nil {
-		s.finishFailed(stream, conv, replyID, pendingFinals, err, nil, entries)
+	candidate := reply.Clone()
+	if err := candidate.Cancel(s.clock(), stats); err != nil {
+		s.finishFailed(stream, reply, replyID, startedAt, pendingFinals, err, nil, entries)
 		return
 	}
-	localFinal := toolCallRecords(conv, replyID, pendingFinals)
-	if err := s.saveTerminal(stream, conv, "conversation: save cancelled reply"); err != nil {
-		records, reconcileErr := s.reconciledFinalToolCalls(
-			stream,
-			conv.ID(),
-			replyID,
-			pendingFinals,
-			localFinal,
-			func(persisted *domain.Conversation) error {
-				return persisted.CancelAssistantReply(replyID, s.clock(), stats)
-			},
-		)
-		if reconcileErr != nil {
-			s.logger.Warn(
-				"conversation: reconcile cancelled reply",
-				"conversation",
-				string(conv.ID()),
-				"error",
-				reconcileErr,
-			)
-			emitFinalToolCalls(stream, conv.ID(), replyID, records)
+	localFinal := toolCallRecords(&candidate, pendingFinals)
+	if err := s.store.FinalizeReply(context.WithoutCancel(stream.ctx), candidate); err != nil {
+		s.logger.Warn("conversation: save cancelled reply", "error", err)
+		if retryErr := s.store.FinalizeReply(context.Background(), candidate); retryErr != nil {
+			s.logger.Warn("conversation: retry cancelled reply save", "error", retryErr)
+			emitFinalToolCalls(stream, replyID, localFinal)
 			failed := ReplyEvent{
 				Kind:      ReplyFailed,
 				MessageID: replyID,
 				Err:       err,
 				Stats:     stats,
+				CreatedAt: startedAt,
+				UpdatedAt: candidate.UpdatedAt(),
 			}
-			attachActivityUpdates(conv, &failed)
-			s.emitTerminal(stream, conv.ID(), failed, entries)
+			attachActivityUpdates(&candidate, &failed)
+			s.emitTerminal(stream, failed, entries)
 			return
 		}
-		emitFinalToolCalls(stream, conv.ID(), replyID, records)
-	} else {
-		emitFinalToolCalls(stream, conv.ID(), replyID, localFinal)
 	}
+	emitFinalToolCalls(stream, replyID, localFinal)
 	cancelled := ReplyEvent{
 		Kind:      ReplyCancelled,
 		MessageID: replyID,
 		Stats:     stats,
+		CreatedAt: startedAt,
+		UpdatedAt: candidate.UpdatedAt(),
 	}
-	attachActivityUpdates(conv, &cancelled)
-	s.emitTerminal(stream, conv.ID(), cancelled, entries)
+	attachActivityUpdates(&candidate, &cancelled)
+	s.emitTerminal(stream, cancelled, entries)
 }
 
-// reconciledFinalToolCalls reconciles a terminal state against the persisted
-// aggregate and returns the final tool-call snapshots to emit, falling back
-// to the locally finalized records when reconciliation fails.
-func (s *Service) reconciledFinalToolCalls(
-	stream *replyStream,
-	conversationID domain.ConversationID,
-	replyID domain.MessageID,
-	pendingFinals []int,
-	localFinal []domain.ToolCallRecord,
-	transition func(*domain.Conversation) error,
-) ([]domain.ToolCallRecord, error) {
-	persisted, err := s.reconcilePersistedTerminal(stream, conversationID, transition)
-	if err != nil {
-		return localFinal, err
-	}
-	return toolCallRecords(persisted, replyID, pendingFinals), nil
-}
-
-// saveTerminal persists the local terminal state and drains its domain events;
-// a failure is logged and left to the caller to reconcile.
-func (s *Service) saveTerminal(stream *replyStream, conv *domain.Conversation, warnMsg string) error {
-	err := s.store.Save(context.WithoutCancel(stream.ctx), conv)
-	s.drainEvents(conv)
-	if err != nil {
-		s.logger.Warn(warnMsg, "conversation", string(conv.ID()), "error", err)
-	}
-	return err
-}
-
-// emitTerminal records usage and publishes the single terminal event.
 func (s *Service) emitTerminal(
 	stream *replyStream,
-	conversationID domain.ConversationID,
 	event ReplyEvent,
 	entries []ports.UsageEntry,
 ) {
-	event.ConversationID = conversationID
-	s.recordUsage(conversationID, event.MessageID, entries)
+	s.recordUsage(event.MessageID, entries)
 	stream.emitCritical(event)
-}
-
-// finishUnpersisted claims the terminal outcome and publishes the matching
-// terminal event without saving either conversation: an exchange commit could
-// not be reconciled, so writing the origin could overwrite the persisted owner.
-func (s *Service) finishUnpersisted(
-	stream *replyStream,
-	conv *domain.Conversation,
-	replyID domain.MessageID,
-	pendingFinals []int,
-	cause error,
-	stats *domain.ReplyStats,
-	entries []ports.UsageEntry,
-) {
-	if s.beforeTerminalClaim != nil {
-		s.beforeTerminalClaim()
-	}
-	outcome, claimed := stream.claim.claim(terminalFailed)
-	if !claimed {
-		return
-	}
-	localFinal := toolCallRecords(conv, replyID, pendingFinals)
-	switch outcome {
-	case terminalCancelled:
-		if err := conv.CancelAssistantReply(replyID, s.clock(), stats); err == nil {
-			localFinal = toolCallRecords(conv, replyID, pendingFinals)
-		}
-		emitFinalToolCalls(stream, conv.ID(), replyID, localFinal)
-		cancelled := ReplyEvent{
-			Kind:      ReplyCancelled,
-			MessageID: replyID,
-			Stats:     stats,
-		}
-		attachActivityUpdates(conv, &cancelled)
-		s.emitTerminal(stream, conv.ID(), cancelled, entries)
-	default:
-		if err := conv.FailAssistantReply(replyID, cause.Error(), s.clock(), stats); err == nil {
-			localFinal = toolCallRecords(conv, replyID, pendingFinals)
-		}
-		emitFinalToolCalls(stream, conv.ID(), replyID, localFinal)
-		failed := ReplyEvent{
-			Kind:      ReplyFailed,
-			MessageID: replyID,
-			Err:       cause,
-			Stats:     stats,
-		}
-		attachActivityUpdates(conv, &failed)
-		s.emitTerminal(stream, conv.ID(), failed, entries)
-	}
-}
-
-func (s *Service) reconcilePersistedTerminal(
-	stream *replyStream,
-	conversationID domain.ConversationID,
-	transition func(*domain.Conversation) error,
-) (*domain.Conversation, error) {
-	ctx := context.WithoutCancel(stream.ctx)
-	persisted, err := s.store.Get(ctx, conversationID)
-	if err != nil {
-		return nil, fmt.Errorf("load persisted conversation: %w", err)
-	}
-	if err := transition(persisted); err != nil {
-		return nil, fmt.Errorf("apply persisted terminal state: %w", err)
-	}
-	if err := s.store.Save(ctx, persisted); err != nil {
-		return nil, fmt.Errorf("save persisted terminal state: %w", err)
-	}
-	s.drainEvents(persisted)
-	return persisted, nil
-}
-
-func messageFinalText(conv *domain.Conversation, id domain.MessageID) string {
-	if msg, ok := conv.Message(id); ok {
-		if msg.Activity() == nil {
-			return msg.Text()
-		}
-		return msg.FinalText()
-	}
-	return ""
 }
 
 const usageRecordTimeout = 2 * time.Second
 
-func (s *Service) recordUsage(
-	conversationID domain.ConversationID,
-	messageID domain.MessageID,
-	entries []ports.UsageEntry,
-) {
+func (s *Service) recordUsage(messageID domain.MessageID, entries []ports.UsageEntry) {
 	if s.usage == nil || len(entries) == 0 {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), usageRecordTimeout)
 	defer cancel()
-	if err := s.usage.RecordUsage(ctx, conversationID, messageID, entries); err != nil {
-		s.logger.Warn(
-			"usage: record reply",
-			"conversation", string(conversationID),
-			"message", string(messageID),
-			"error", err,
-		)
+	if err := s.usage.RecordUsage(ctx, messageID, entries); err != nil {
+		s.logger.Warn("usage: record reply", "message", string(messageID), "error", err)
 	}
 }

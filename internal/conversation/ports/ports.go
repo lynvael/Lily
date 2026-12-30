@@ -1,7 +1,7 @@
 // Package ports declares the conversation context's outbound contracts:
-// the LLM chat port, the profile and preference providers and the conversation
-// repository. Adapters implement these interfaces; the context never imports
-// adapters.
+// the LLM chat port, the profile and preference providers and the single
+// dialogue repository. Adapters implement these interfaces; the context never
+// imports adapters.
 package ports
 
 import (
@@ -83,12 +83,10 @@ type TokenUsage struct {
 // ChatChunk is one streamed chunk. TextDelta, ReasoningDelta and ToolCalls may
 // be empty; FinishReason is filled only in the terminating chunk.
 type ChatChunk struct {
-	TextDelta    string
-	ToolCalls    []ToolCallDelta
-	FinishReason FinishReason
-	Usage        *TokenUsage
-	// ReasoningDelta carries a reasoning_content/reasoning fragment when the
-	// provider sends one.
+	TextDelta      string
+	ToolCalls      []ToolCallDelta
+	FinishReason   FinishReason
+	Usage          *TokenUsage
 	ReasoningDelta string
 }
 
@@ -132,12 +130,7 @@ type UsageEntry struct {
 // UsageRecorder appends a reply's engine/tool usage to the metering ledger.
 // A nil recorder is a no-op.
 type UsageRecorder interface {
-	RecordUsage(
-		ctx context.Context,
-		conversationID domain.ConversationID,
-		messageID domain.MessageID,
-		entries []UsageEntry,
-	) error
+	RecordUsage(ctx context.Context, messageID domain.MessageID, entries []UsageEntry) error
 }
 
 // ChatModelFactory builds an engine instance for an LLM profile. The caller
@@ -158,33 +151,140 @@ type ReplyPreferences interface {
 	PreserveThinking(ctx context.Context) (bool, error)
 }
 
-// ConversationSummary is a list projection of a conversation.
-type ConversationSummary struct {
-	ID        domain.ConversationID
-	Title     string
-	UpdatedAt time.Time
+// PageDirection selects the key set direction of a history page.
+type PageDirection string
+
+const (
+	PageOlder PageDirection = "older"
+	PageNewer PageDirection = "newer"
+
+	DefaultHistoryLimit = 50
+	MaxHistoryLimit     = 200
+)
+
+// HistoryPageQuery asks for one keyset page of dialogue messages. An empty
+// cursor returns the newest page. Cursor strings are opaque to callers.
+type HistoryPageQuery struct {
+	Cursor    string
+	Direction PageDirection
+	Limit     int
 }
 
-// ExchangeMover applies a validated exchange move atomically across the origin
-// and destination conversation headers and their message rows in one
-// transaction. It is composed into ConversationRepository and can also be
-// requested on its own by code that only moves exchanges.
-type ExchangeMover interface {
-	MoveExchange(ctx context.Context, move domain.ExchangeMove) error
+// NormalizeHistoryPageQuery validates direction and bounds limit. An empty
+// direction defaults to PageOlder; limit <= 0 uses DefaultHistoryLimit and
+// oversize limits clamp to MaxHistoryLimit.
+func NormalizeHistoryPageQuery(cursor string, direction PageDirection, limit int) (HistoryPageQuery, error) {
+	if direction == "" {
+		direction = PageOlder
+	}
+	if direction != PageOlder && direction != PageNewer {
+		return HistoryPageQuery{}, errors.New("invalid page direction")
+	}
+	if limit <= 0 {
+		limit = DefaultHistoryLimit
+	}
+	if limit > MaxHistoryLimit {
+		limit = MaxHistoryLimit
+	}
+	return HistoryPageQuery{Cursor: cursor, Direction: direction, Limit: limit}, nil
 }
 
-// ConversationRepository persists conversation aggregates and applies exchange
-// moves.
-type ConversationRepository interface {
-	ExchangeMover
-	Get(ctx context.Context, id domain.ConversationID) (*domain.Conversation, error)
-	Save(ctx context.Context, c *domain.Conversation) error
-	Delete(ctx context.Context, id domain.ConversationID) error
-	List(ctx context.Context) ([]ConversationSummary, error)
+// HistoryMessage pairs a stored message with its monotonic dialogue sequence
+// number (the key for UI page cursors).
+type HistoryMessage struct {
+	Seq     int64
+	Message domain.Message
 }
 
-var ErrNotFound = errors.New("not found")
+// HistoryPage is one page of dialogue messages in chronological order.
+// OlderCursor/NewerCursor are empty when no message exists in that direction.
+type HistoryPage struct {
+	Messages    []HistoryMessage
+	OlderCursor string
+	NewerCursor string
+}
 
-// ErrExchangeConflict marks a persisted state that does not match the
-// exchange move's expected ownership or an occupied destination id.
-var ErrExchangeConflict = errors.New("exchange conflict")
+// DefaultContextGroupLimit is the suggested number of whole groups per
+// lightweight context page.
+const DefaultContextGroupLimit = 16
+
+// ContextQuery controls one bounded backward page of the lightweight LLM
+// context projection. BeforeSeq == 0 starts at the newest group; otherwise the
+// reader returns groups strictly older than BeforeSeq. Limit bounds the number
+// of whole groups returned.
+type ContextQuery struct {
+	PreserveThinking bool
+	BeforeSeq        int64
+	Limit            int
+}
+
+// ContextMessage is the lightweight history shape sent to the LLM.
+type ContextMessage struct {
+	Role      domain.Role
+	Text      string
+	Reasoning string // empty unless PreserveThinking and assistant
+}
+
+// ContextGroup is one whole context unit: consecutive user messages and the
+// completed assistant messages that follow them; a leading assistant-only
+// group is its own unit. Seq is the oldest message sequence number in the
+// group and serves as the backward cursor. Messages are chronological.
+type ContextGroup struct {
+	Seq      int64
+	Messages []ContextMessage
+}
+
+// ContextPage is one bounded page of whole context groups ordered newest group
+// first. HasMore reports whether older groups exist.
+type ContextPage struct {
+	Groups  []ContextGroup
+	HasMore bool
+}
+
+// RecentMessage is one raw dialogue message returned by the SQL tail used by
+// the interruption arbiter.
+type RecentMessage struct {
+	Role domain.Role
+	Text string
+}
+
+// DialogueRepository persists the single dialogue and serves its read models.
+type DialogueRepository interface {
+	// BeginTurn atomically inserts the completed user message batch and the
+	// pending/streaming reply. It returns domain.ErrGenerationInProgress when
+	// any assistant reply is active (pending or streaming).
+	BeginTurn(ctx context.Context, turn domain.Turn) error
+	// CheckpointReply atomically persists the current reply's mutable state
+	// (content, reasoning, tool calls, activity) without touching history or
+	// stats. It applies only to the active reply and returns ErrStaleReply
+	// when the reply is missing or terminal.
+	CheckpointReply(ctx context.Context, reply domain.Reply) error
+	// FinalizeReply atomically persists the terminal reply state together with
+	// its stats snapshot. It applies only to the named reply and returns
+	// ErrStaleReply when it belongs to another active reply.
+	FinalizeReply(ctx context.Context, reply domain.Reply) error
+	// RecoverInterrupted marks every pending or streaming assistant reply as
+	// failed with updated_at = now and no stats.
+	RecoverInterrupted(ctx context.Context, now time.Time) error
+	// ReadHistory returns one keyset page by sequence; messages are
+	// chronological ascending inside the page.
+	ReadHistory(ctx context.Context, query HistoryPageQuery) (HistoryPage, error)
+	// ContextGroups returns one bounded backward page of the lightweight LLM
+	// context projection as whole groups, newest group first; only completed
+	// user/assistant messages without artifacts/stats are read.
+	ContextGroups(ctx context.Context, query ContextQuery) (ContextPage, error)
+	// ReadTail returns up to the last limit raw messages in chronological
+	// order using a single SQL tail query.
+	ReadTail(ctx context.Context, limit int) ([]RecentMessage, error)
+	// LatestAssistantStats returns the stats of the newest assistant message
+	// that has a stats snapshot, or nil when none exists.
+	LatestAssistantStats(ctx context.Context) (*domain.ReplyStats, error)
+}
+
+var (
+	// ErrStaleReply marks a checkpoint/finalize for a reply that is not the
+	// current active reply.
+	ErrStaleReply = errors.New("stale reply")
+	// ErrInvalidCursor marks a malformed or unusable page cursor.
+	ErrInvalidCursor = errors.New("invalid cursor")
+)

@@ -129,7 +129,6 @@ func TestResolveInterruptionOutcomes(t *testing.T) {
 			}, state)
 			historyCalls := fx.history.snapshot()
 			require.Len(t, historyCalls, 1)
-			require.Equal(t, "conv_1", historyCalls[0].conversationID)
 			require.Equal(t, 12, historyCalls[0].limit)
 		})
 	}
@@ -589,7 +588,7 @@ func TestResolveInterruptionSnapshotOnceAtPrepare(t *testing.T) {
 
 func TestResolveInterruptionDurationExcludesHistoryIncludesBuild(t *testing.T) {
 	fx := newFixture(t)
-	fx.history.fn = func(ctx context.Context, _ string, _ int) ([]ports.DialogueMessage, error) {
+	fx.history.fn = func(ctx context.Context, _ int) ([]ports.DialogueMessage, error) {
 		select {
 		case <-time.After(150 * time.Millisecond):
 			return nil, nil
@@ -616,7 +615,7 @@ func TestResolveInterruptionDurationExcludesHistoryIncludesBuild(t *testing.T) {
 
 func TestResolveInterruptionOuterTimeoutIncludesHistory(t *testing.T) {
 	fx := newFixture(t)
-	fx.history.fn = func(ctx context.Context, _ string, _ int) ([]ports.DialogueMessage, error) {
+	fx.history.fn = func(ctx context.Context, _ int) ([]ports.DialogueMessage, error) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
@@ -636,7 +635,7 @@ func TestResolveInterruptionOuterTimeoutIncludesHistory(t *testing.T) {
 func TestResolveInterruptionInnerTimeoutStartsAfterHistory(t *testing.T) {
 	fx := newFixture(t, arbiter.WithDecisionTimeout(40*time.Millisecond))
 	buildStarted := make(chan time.Time, 1)
-	fx.history.fn = func(ctx context.Context, _ string, _ int) ([]ports.DialogueMessage, error) {
+	fx.history.fn = func(ctx context.Context, _ int) ([]ports.DialogueMessage, error) {
 		select {
 		case <-time.After(80 * time.Millisecond):
 			return nil, nil
@@ -702,9 +701,8 @@ func TestResolveInterruptionBudgetExactSharesAndTruncationDirections(t *testing.
 		Text: strings.Repeat("\u043a", 5000) + "CONTEXT-END",
 	})
 	input := arbiter.InterruptionInput{
-		ConversationID: "conv_1",
-		CurrentReply:   "REPLY-START" + strings.Repeat("\u0440", 5000) + "REPLY-END",
-		UserPhrase:     "PHRASE-START" + strings.Repeat("\u0443", 5000) + "PHRASE-END",
+		CurrentReply: "REPLY-START" + strings.Repeat("\u0440", 5000) + "REPLY-END",
+		UserPhrase:   "PHRASE-START" + strings.Repeat("\u0443", 5000) + "PHRASE-END",
 	}
 
 	got := resolvePrepared(t, fx, context.Background(), input)
@@ -745,8 +743,7 @@ func TestResolveInterruptionStateOmitsEmptyFieldsAndUsesFullBudget(t *testing.T)
 	fx.settings.set(settings)
 	fx.history.setMessages()
 	input := arbiter.InterruptionInput{
-		ConversationID: "conv_1",
-		UserPhrase:     "  " + strings.Repeat("u", 5000) + "  ",
+		UserPhrase: "  " + strings.Repeat("u", 5000) + "  ",
 	}
 
 	got := resolvePrepared(t, fx, context.Background(), input)
@@ -830,9 +827,8 @@ func TestResolveInterruptionBudgetWaterFillPriority(t *testing.T) {
 			fx.settings.set(settings)
 			fx.history.setMessages(ports.DialogueMessage{Role: "user", Text: tc.contextText})
 			input := arbiter.InterruptionInput{
-				ConversationID: "conv_1",
-				CurrentReply:   tc.currentReply,
-				UserPhrase:     tc.userPhrase,
+				CurrentReply: tc.currentReply,
+				UserPhrase:   tc.userPhrase,
 			}
 			got := resolvePrepared(t, fx, context.Background(), input)
 			require.NoError(t, got.Err)
@@ -879,8 +875,7 @@ func TestResolveInterruptionInstructionsReduceBudget(t *testing.T) {
 			fx.settings.set(settings)
 			fx.history.setMessages()
 			got := resolvePrepared(t, fx, context.Background(), arbiter.InterruptionInput{
-				ConversationID: "conv_1",
-				UserPhrase:     strings.Repeat("u", 5000),
+				UserPhrase: strings.Repeat("u", 5000),
 			})
 			require.NoError(t, got.Err)
 			reqs, _ := fx.model.snapshot()
@@ -920,8 +915,7 @@ func TestResolveInterruptionDefaultContextWindowFallback(t *testing.T) {
 			fx.settings.set(settings)
 			fx.history.setMessages()
 			got := resolvePrepared(t, fx, context.Background(), arbiter.InterruptionInput{
-				ConversationID: "conv_1",
-				UserPhrase:     strings.Repeat("u", 40000),
+				UserPhrase: strings.Repeat("u", 40000),
 			})
 			require.NoError(t, got.Err)
 			reqs, _ := fx.model.snapshot()
@@ -955,8 +949,7 @@ func TestResolveInterruptionContextKeepsNewestLines(t *testing.T) {
 		Text: "oldest\n" + strings.Repeat("x", 1270) + "\nnewest",
 	})
 	got := resolvePrepared(t, fx, context.Background(), arbiter.InterruptionInput{
-		ConversationID: "conv_1",
-		UserPhrase:     "go",
+		UserPhrase: "go",
 	})
 	require.NoError(t, got.Err)
 	reqs, _ := fx.model.snapshot()

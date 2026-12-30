@@ -174,9 +174,8 @@ type InterruptionPreparation interface {
 
 // InterruptionInput carries voice observations for one interruption decision.
 type InterruptionInput struct {
-	ConversationID string
-	CurrentReply   string
-	UserPhrase     string
+	CurrentReply string
+	UserPhrase   string
 }
 
 // InterruptionResult is the effective outcome and usage payload returned by
@@ -226,18 +225,17 @@ const (
 // SpeechUsageEntry is one metered STT or TTS call. MessageID is the user
 // message for STT and the assistant reply for TTS; "" = unattributed.
 type SpeechUsageEntry struct {
-	Kind           UsageKind
-	ConversationID string
-	MessageID      string
-	SessionID      string
-	ProfileID      engines.ProfileID
-	Outcome        UsageOutcome
-	Duration       time.Duration // one-shot TTS / STT wall time
-	TTFT           time.Duration // streaming TTS first audio / one-shot TTS duration
-	TTFTKnown      bool
-	AudioIn        time.Duration // STT input audio duration
-	CharsIn        int           // TTS input runes
-	AudioOut       time.Duration // TTS produced audio duration
+	Kind      UsageKind
+	MessageID string
+	SessionID string
+	ProfileID engines.ProfileID
+	Outcome   UsageOutcome
+	Duration  time.Duration // one-shot TTS / STT wall time
+	TTFT      time.Duration // streaming TTS first audio / one-shot TTS duration
+	TTFTKnown bool
+	AudioIn   time.Duration // STT input audio duration
+	CharsIn   int           // TTS input runes
+	AudioOut  time.Duration // TTS produced audio duration
 }
 
 // DecisionDetail is the applied interruption decision with the provider answer
@@ -261,16 +259,15 @@ type DecisionDetail struct {
 // DecisionUsageEntry is one metered decision-model (arbiter) call. MessageID
 // is the interrupted assistant reply; "" = unattributed.
 type DecisionUsageEntry struct {
-	Kind           UsageKind
-	ConversationID string
-	MessageID      string
-	SessionID      string
-	ProfileID      engines.ProfileID
-	Outcome        UsageOutcome
-	Duration       time.Duration
-	Tokens         DecisionTokenUsage
-	TokensKnown    bool
-	Detail         *DecisionDetail
+	Kind        UsageKind
+	MessageID   string
+	SessionID   string
+	ProfileID   engines.ProfileID
+	Outcome     UsageOutcome
+	Duration    time.Duration
+	Tokens      DecisionTokenUsage
+	TokensKnown bool
+	Detail      *DecisionDetail
 }
 
 // UsageRecorder appends voice-path engine usage to the metering ledger.

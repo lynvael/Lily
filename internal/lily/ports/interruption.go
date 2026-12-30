@@ -27,15 +27,16 @@ type InterruptionSettingsProvider interface {
 	InterruptionSettings(ctx context.Context) (InterruptionSettings, error)
 }
 
-// DialogueMessage is one conversation history message read by Lily.
+// DialogueMessage is one raw dialogue message read by Lily.
 type DialogueMessage struct {
 	Role string
 	Text string
 }
 
-// History reads recent dialogue messages for interruption context.
+// History reads the last limit raw messages for interruption context using a
+// SQL tail query.
 type History interface {
-	Messages(ctx context.Context, conversationID string, limit int) ([]DialogueMessage, error)
+	Messages(ctx context.Context, limit int) ([]DialogueMessage, error)
 }
 
 // DecisionQuestion is one choice question sent to a decision model.

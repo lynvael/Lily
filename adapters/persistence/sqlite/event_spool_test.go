@@ -140,7 +140,7 @@ func TestEventSpoolClear(t *testing.T) {
 
 func TestEventSpoolPersistsAcrossReopen(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "lily.db")
+	path := filepath.Join(t.TempDir(), "lily-dialogue.db")
 
 	db, err := Open(ctx, path)
 	require.NoError(t, err)

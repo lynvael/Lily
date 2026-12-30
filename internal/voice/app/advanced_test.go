@@ -19,152 +19,6 @@ import (
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
-func TestSwitchConversationWhileReplyActive(t *testing.T) {
-	env := newTestEnv(t)
-	second := env.dialogue.createConversation("Second")
-	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "next").fn)
-	release := make(chan struct{})
-	env.start(WithSentenceSplitterConfig(SentenceSplitterConfig{SoftLimitRunes: 1}))
-	env.enableMic()
-
-	mark := env.stateMark()
-	env.dialogue.addBlockingReply(release, "First.")
-	env.feedSegment(8)
-	env.waitStateAfter(mark, domain.VoiceSpeaking, "")
-	env.waitFor("first chat stream", func() bool { return len(env.dialogue.requestSnapshot()) == 1 })
-	env.dialogue.addReply("Second.")
-	resets := env.vadFactory.resetCount()
-
-	markSwitch := env.stateMark()
-	require.NoError(t, env.svc.EnableMic(context.Background(), second))
-	switched := env.waitStateAfter(markSwitch, domain.VoiceSpeaking, "")
-	require.Equal(t, second, switched.ConversationID)
-	require.True(t, switched.MicEnabled)
-	require.Equal(t, 1, env.input.openCount())
-	require.Greater(t, env.vadFactory.resetCount(), resets)
-
-	close(release)
-	env.waitFor("first reply finishes in origin", func() bool {
-		messages := env.messages(env.convID)
-		if len(messages) != 2 {
-			return false
-		}
-		ev, ok := env.sink.lastState()
-		return ok && ev.State == domain.VoiceListening && ev.ConversationID == second
-	})
-	originMessages := env.messages(env.convID)
-	require.Equal(t, statusCompleted, originMessages[1].Status)
-
-	mark2 := env.stateMark()
-	env.feedSegment(8)
-	env.waitFor("second turn uses switched conversation", func() bool {
-		messages := env.messages(second)
-		if len(messages) != 2 {
-			return false
-		}
-		ev, ok := env.sink.lastState()
-		return ok && ev.State == domain.VoiceListening && ev.Error == "" && ev.ConversationID == second
-	})
-	require.Equal(t, []string{"user:next", "assistant:Second."}, messageRolesTexts(env.messages(second)))
-	require.NotNil(t, env.statesAfter(mark2))
-	transcripts := env.sink.transcriptsSnapshot()
-	require.Equal(t, []VoiceTranscriptEvent{
-		{ConversationID: string(env.convID), Text: "hello"},
-		{ConversationID: second, Text: "next"},
-	}, transcripts)
-}
-
-func TestConversationCreatedSwitchesTarget(t *testing.T) {
-	env := newTestEnv(t)
-	env.sttFactory.setTranscribeFn(newTranscriptScript("hello", "follow up").fn)
-	env.dialogue.addToolCallThenReply(`{"title":"Fresh topic"}`, "Tool done.")
-	env.dialogue.addReply("Next.")
-	env.start()
-	env.enableMic()
-
-	mark := env.stateMark()
-	env.feedSegment(8)
-	var newConvID string
-	env.waitFor("reply done and target switched", func() bool {
-		created := env.sink.createdConvsSnapshot()
-		if len(created) != 1 {
-			return false
-		}
-		newConvID = created[0].ConversationID
-		if newConvID == "" || newConvID == string(env.convID) {
-			return false
-		}
-		messages := env.messages(newConvID)
-		if len(messages) != 2 || messages[1].Status != statusCompleted {
-			return false
-		}
-		ev, ok := env.sink.lastState()
-		if !ok || ev.State != domain.VoiceListening || ev.Error != "" {
-			return false
-		}
-		return ev.ConversationID == newConvID
-	})
-	require.Equal(t, []string{"user:hello", "assistant:Tool done."}, messageRolesTexts(env.messages(newConvID)))
-	require.Empty(t, env.messages(env.convID))
-	_, err := env.dialogue.Messages(context.Background(), string(env.convID), 0)
-	require.ErrorIs(t, err, ports.ErrDialogueNotFound)
-
-	messages := env.messages(newConvID)
-	created := env.sink.createdConvsSnapshot()
-	require.Len(t, created, 1)
-	require.Equal(t, VoiceConversationCreatedEvent{
-		ConversationID:       newConvID,
-		Title:                "Fresh topic",
-		MessageID:            messages[1].ID,
-		UserMessageIDs:       []string{messages[0].ID},
-		OriginConversationID: string(env.convID),
-		OriginDeleted:        true,
-	}, created[0])
-
-	dones := env.sink.replyDonesSnapshot()
-	require.Len(t, dones, 1)
-	require.Equal(t, newConvID, dones[0].ConversationID)
-	require.Equal(t, messages[1].ID, dones[0].MessageID)
-	deltas := env.sink.replyDeltasSnapshot()
-	require.Len(t, deltas, 1)
-	require.Equal(t, newConvID, deltas[0].ConversationID)
-
-	foundSwitch := false
-	for _, ev := range env.statesAfter(mark) {
-		if ev.ConversationID == newConvID {
-			foundSwitch = true
-			break
-		}
-	}
-	require.True(t, foundSwitch, "voice.state must be emitted with the new conversationId")
-
-	title, ok := env.dialogue.conversationTitle(newConvID)
-	require.True(t, ok)
-	require.Equal(t, "Fresh topic", title)
-
-	mark2 := env.stateMark()
-	env.feedSegment(8)
-	env.waitFor("next turn goes to new conversation", func() bool {
-		messages := env.messages(newConvID)
-		if len(messages) != 4 {
-			return false
-		}
-		ev, ok := env.sink.lastState()
-		return ok && ev.State == domain.VoiceListening && ev.Error == "" && ev.ConversationID == newConvID
-	})
-	require.NotNil(t, env.statesAfter(mark2))
-	require.Equal(t, []string{
-		"user:hello",
-		"assistant:Tool done.",
-		"user:follow up",
-		"assistant:Next.",
-	}, messageRolesTexts(env.messages(newConvID)))
-	transcripts := env.sink.transcriptsSnapshot()
-	require.Len(t, transcripts, 2)
-	require.Equal(t, VoiceTranscriptEvent{ConversationID: string(env.convID), Text: "hello"}, transcripts[0])
-	require.Equal(t, VoiceTranscriptEvent{ConversationID: newConvID, Text: "follow up"}, transcripts[1])
-}
-
 type countingDialogueStream struct {
 	events chan ports.DialogueEvent
 	closed chan struct{}
@@ -241,7 +95,7 @@ func TestPhraseQueueBackpressure(t *testing.T) {
 	counted := newCountingDialogueStream(phrases)
 	env.conversations = &hookDialogue{
 		base: env.dialogue,
-		sendFn: func(context.Context, string, []string, string) (ports.DialogueStream, error) {
+		sendFn: func(context.Context, string, []string, string) (dialogueStream, error) {
 			return counted, nil
 		},
 	}
@@ -507,7 +361,7 @@ func TestStopTearsDownActiveTurn(t *testing.T) {
 	require.Equal(t, domain.VoiceIdle, last.State)
 	require.False(t, last.MicEnabled)
 
-	require.ErrorIs(t, env.svc.EnableMic(context.Background(), string(env.convID)), ErrStopped)
+	require.ErrorIs(t, env.svc.EnableMic(context.Background()), ErrStopped)
 	require.NoError(t, env.svc.DisableMic(context.Background()))
 	require.NoError(t, env.svc.Stop(context.Background()))
 }

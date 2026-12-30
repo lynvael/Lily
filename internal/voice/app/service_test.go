@@ -70,29 +70,22 @@ func TestUnavailableService(t *testing.T) {
 	device := env.svc.GetVoiceStatus()
 	require.False(t, device.Available)
 	require.Equal(t, domain.VoiceIdle, device.State)
-	require.ErrorIs(t, env.svc.EnableMic(context.Background(), string(env.convID)), ErrUnavailable)
+	require.ErrorIs(t, env.svc.EnableMic(context.Background()), ErrUnavailable)
 	require.NoError(t, env.svc.DisableMic(context.Background()))
 	env.svc.SetVolume(0.5)
 	require.Equal(t, 0.5, env.svc.GetVoiceStatus().Volume)
 }
 
-func TestEnableMicValidation(t *testing.T) {
+func TestEnableMicOpenError(t *testing.T) {
 	env := newTestEnv(t).start()
-	require.ErrorIs(t, env.svc.EnableMic(context.Background(), ""), ErrInvalidConversationID)
-	require.ErrorIs(t, env.svc.EnableMic(context.Background(), "   "), ErrInvalidConversationID)
-
-	unknown := "conv_missing"
-	err := env.svc.EnableMic(context.Background(), unknown)
-	require.ErrorIs(t, err, ports.ErrDialogueNotFound)
-	require.Equal(t, 0, env.input.openCount())
-	require.Equal(t, domain.VoiceIdle, env.svc.GetVoiceStatus().State)
-
 	env.input.openErr = errors.New("no device")
-	err = env.svc.EnableMic(context.Background(), string(env.convID))
+	err := env.svc.EnableMic(context.Background())
 	require.ErrorContains(t, err, "no device")
 	require.Equal(t, domain.VoiceIdle, env.svc.GetVoiceStatus().State)
 	require.False(t, env.svc.GetVoiceStatus().MicEnabled)
 	env.input.openErr = nil
+	require.NoError(t, env.svc.EnableMic(context.Background()))
+	env.disableMic()
 }
 
 func TestEnableDisableMicLifecycle(t *testing.T) {
@@ -110,12 +103,11 @@ func TestEnableDisableMicLifecycle(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, domain.VoiceListening, last.State)
 	require.True(t, last.MicEnabled)
-	require.Equal(t, string(env.convID), last.ConversationID)
 	require.NotEmpty(t, last.SessionID)
 
 	// Idempotent EnableMic with the same conversation is a no-op.
 	mark := env.stateMark()
-	require.NoError(t, env.svc.EnableMic(context.Background(), string(env.convID)))
+	require.NoError(t, env.svc.EnableMic(context.Background()))
 	time.Sleep(10 * time.Millisecond)
 	require.Equal(t, mark, env.stateMark())
 	require.Equal(t, 1, env.input.openCount())
@@ -136,25 +128,8 @@ func TestEnableDisableMicLifecycle(t *testing.T) {
 	require.Equal(t, mark, env.stateMark())
 }
 
-func TestEnableMicSwitchConversation(t *testing.T) {
-	env := newTestEnv(t).start()
-	second := env.dialogue.createConversation("Second")
-	env.enableMic()
-	resetsBefore := env.vadFactory.resetCount()
-	mark := env.stateMark()
-	require.NoError(t, env.svc.EnableMic(context.Background(), second))
-	ev := env.waitStateAfter(mark, domain.VoiceListening, "")
-	require.Equal(t, second, ev.ConversationID)
-	require.True(t, ev.MicEnabled)
-	require.Equal(t, 1, env.input.openCount())
-	require.Greater(t, env.vadFactory.resetCount(), resetsBefore)
-	require.Equal(t, domain.VoiceListening, env.svc.GetVoiceStatus().State)
-	require.True(t, env.svc.GetVoiceStatus().MicEnabled)
-}
-
 func TestEnableMicSupersededBySecondEnable(t *testing.T) {
 	env := newTestEnv(t)
-	second := env.dialogue.createConversation("Second")
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
 	env.input.setOpenHook(func(_ context.Context, call int) error {
@@ -168,7 +143,7 @@ func TestEnableMicSupersededBySecondEnable(t *testing.T) {
 
 	first := make(chan error, 1)
 	go func() {
-		first <- env.svc.EnableMic(context.Background(), string(env.convID))
+		first <- env.svc.EnableMic(context.Background())
 	}()
 	select {
 	case <-started:
@@ -176,7 +151,7 @@ func TestEnableMicSupersededBySecondEnable(t *testing.T) {
 		t.Fatal("first enable did not reach OpenCapture")
 	}
 
-	require.NoError(t, env.svc.EnableMic(context.Background(), second))
+	require.NoError(t, env.svc.EnableMic(context.Background()))
 	close(release)
 
 	select {
@@ -203,12 +178,11 @@ func TestHappyPathVoiceTurn(t *testing.T) {
 	mark := env.stateMark()
 	env.feedSegment(8)
 	last := env.waitLastStateAfter(mark, domain.VoiceListening, "")
-	require.Equal(t, string(env.convID), last.ConversationID)
 	require.True(t, last.MicEnabled)
 	require.Empty(t, last.Error)
 
 	transcripts := env.waitTranscripts(1)
-	require.Equal(t, []VoiceTranscriptEvent{{ConversationID: string(env.convID), Text: "hello there"}}, transcripts)
+	require.Equal(t, []VoiceTranscriptEvent{{Text: "hello there"}}, transcripts)
 
 	states := env.stateNamesAfter(mark)
 	require.True(t, containsState(states, domain.VoiceCapturing), states)
@@ -262,7 +236,6 @@ func TestHappyPathVoiceTurn(t *testing.T) {
 
 	reqs := env.dialogue.requestSnapshot()
 	require.Len(t, reqs, 1)
-	require.Equal(t, env.convID, reqs[0].ConversationID)
 	require.Equal(t, "hello there", reqs[0].Text)
 	require.Empty(t, reqs[0].Directive)
 }

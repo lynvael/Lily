@@ -2,7 +2,6 @@ package sqlite
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -10,25 +9,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/require"
 
 	usagedomain "github.com/lynvael/Lily/internal/usage/domain"
+	usageports "github.com/lynvael/Lily/internal/usage/ports"
 )
 
-// Benchmarks for audit task 15: cost of reading the usage ledger and decoding
-// detail_json on long dialogues. Synthetic scale; result reported per 1000
-// records (ms/op * 1000 / N). Not run without -bench.
+// Benchmarks for the SQLite usage ledger read and detail_json decode costs.
+// Synthetic scale: N=500..5000 records and up to 16 KiB raw decision responses
+// are stress sizes, not owner data. Measurements include Go-side row decode
+// only; Wails DTO serialization is outside this benchmark.
 //
-// Assumptions: N=500..5000 records, one decision per six records and 16 KiB
-// raw decision responses are synthetic stress sizes — the owner's longest
-// real dialogues and ledger rows were not measured. Go-side ledger read and
-// decode only; serializing the UI DTOs over Wails is outside this benchmark
-// and can only add time.
-//
-// Detail-free reads are DialogueSummary and MessageCosts only.
-// MessageUsageDetails (built via usagedomain.MessageUsagesForConversation)
-// carries DecisionCall.Detail and still needs detail_json.
+// The single-dialogue ledger is read in bounded keyset pages. The benchmark
+// walks all pages so each iteration still decodes N records, matching the old
+// whole-ledger read workload under the new paged API.
 
 func benchFloatPtr(v float64) *float64 { return &v }
 func benchInt64Ptr(v int64) *int64     { return &v }
@@ -37,21 +31,12 @@ var benchBaseTime = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
 func newBenchDB(b *testing.B) *DB {
 	b.Helper()
-	path := filepath.Join(b.TempDir(), "lily.db")
+	path := filepath.Join(b.TempDir(), "lily-dialogue.db")
 	db, err := Open(context.Background(), path)
 	require.NoError(b, err)
 	b.Cleanup(func() { require.NoError(b, db.Close()) })
 	require.NoError(b, db.Migrate(context.Background()))
 	return db
-}
-
-func seedBenchConversation(b *testing.B, db *DB, conversationID string) {
-	b.Helper()
-	_, err := db.sql.ExecContext(context.Background(),
-		`INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, 'Bench', 1, 1)`,
-		conversationID,
-	)
-	require.NoError(b, err)
 }
 
 // benchRawResponse builds a provider response JSON of approximately size bytes
@@ -106,9 +91,8 @@ func benchRecords(count int, detail *usagedomain.DecisionDetail) ([]usagedomain.
 		sessionID := "vs_bench"
 		occ := benchBaseTime.Add(time.Duration(i) * 250 * time.Millisecond)
 		rec := usagedomain.Record{
-			ID:             fmt.Sprintf("use_%09d", i+1),
-			ConversationID: "conv_bench",
-			OccurredAt:     occ,
+			ID:         fmt.Sprintf("use_%09d", i+1),
+			OccurredAt: occ,
 		}
 		switch i % 6 {
 		case 0:
@@ -131,7 +115,7 @@ func benchRecords(count int, detail *usagedomain.DecisionDetail) ([]usagedomain.
 		case 1:
 			rec.MessageID = msgID
 			rec.Kind = usagedomain.KindTool
-			rec.Tool = "create_conversation"
+			rec.Tool = "calculator"
 			rec.Outcome = usagedomain.OutcomeOK
 			rec.DurationMs = 40
 		case 2:
@@ -183,55 +167,12 @@ func benchRecords(count int, detail *usagedomain.DecisionDetail) ([]usagedomain.
 
 func seedBenchUsage(b *testing.B, repo *UsageRepository, records []usagedomain.Record) {
 	b.Helper()
-	const batch = 500
-	for start := 0; start < len(records); start += batch {
-		end := min(start+batch, len(records))
-		require.NoError(b, repo.Append(context.Background(), records[start:end]))
-	}
-}
-
-// benchLightProjectionProxyQuery shadows ListByConversation's column list with
-// NULL for detail_json. It is a benchmark-only proxy for a future lighter
-// projection that does not read or decode detail_json; production SQL is
-// unchanged.
-const benchLightProjectionProxyQuery = `SELECT id, conversation_id, message_id, session_id, kind, profile_id, model, tool,
-        outcome, occurred_at, duration_ms, ttft_ms, tokens_known,
-        prompt_tokens, completion_tokens, total_tokens,
-        cached_prompt_tokens, cache_write_tokens, reasoning_tokens,
-        audio_in_ms, chars_in, audio_out_ms, pricing_json, cost_micros, NULL AS detail_json
-   FROM usage_records
-  WHERE conversation_id = ?
-  ORDER BY occurred_at, id`
-
-func listLightProjectionProxy(ctx context.Context, db *DB, conversationID string) ([]usagedomain.Record, error) {
-	tx, err := db.sql.BeginTxx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var rows []usageRow
-	if err := sqlx.SelectContext(ctx, tx, &rows, benchLightProjectionProxyQuery, conversationID); err != nil {
-		return nil, err
-	}
-	records := make([]usagedomain.Record, 0, len(rows))
-	for _, row := range rows {
-		rec, err := fromUsageRow(row)
-		if err != nil {
-			return nil, err
-		}
-		records = append(records, rec)
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return records, nil
+	require.NoError(b, repo.Append(context.Background(), records))
 }
 
 type benchListScenario struct {
 	name    string
 	partial *benchDetailSpec
-	light   bool
 }
 
 type benchDetailSpec struct {
@@ -239,21 +180,19 @@ type benchDetailSpec struct {
 	rawSize  int
 }
 
-func BenchmarkUsageListByConversation(b *testing.B) {
+func BenchmarkUsageListPage(b *testing.B) {
 	sizes := []int{500, 2000, 5000}
 	scenarios := []benchListScenario{
 		{name: "no_detail", partial: &benchDetailSpec{noDetail: true}},
 		{name: "detail_fields_only", partial: &benchDetailSpec{rawSize: 0}},
 		{name: "detail_raw_4KiB", partial: &benchDetailSpec{rawSize: 4096}},
 		{name: "detail_raw_16KiB", partial: &benchDetailSpec{rawSize: 16384}},
-		{name: "light_projection_proxy_raw_16KiB", partial: &benchDetailSpec{rawSize: 16384}, light: true},
 	}
 	for _, scenario := range scenarios {
 		for _, n := range sizes {
 			b.Run(fmt.Sprintf("%s/N%d", scenario.name, n), func(b *testing.B) {
 				ctx := context.Background()
 				db := newBenchDB(b)
-				seedBenchConversation(b, db, "conv_bench")
 				var detail *usagedomain.DecisionDetail
 				if !scenario.partial.noDetail {
 					detail = benchDecisionDetail(scenario.partial.rawSize)
@@ -266,17 +205,24 @@ func BenchmarkUsageListByConversation(b *testing.B) {
 				b.ReportAllocs()
 				b.ResetTimer()
 				for i := 0; i < b.N; i++ {
-					var got []usagedomain.Record
-					if scenario.light {
-						got, err = listLightProjectionProxy(ctx, db, "conv_bench")
-					} else {
-						got, err = repo.ListByConversation(ctx, "conv_bench")
+					count := 0
+					cursor := ""
+					for {
+						page, err := repo.ListPage(ctx, usageports.PageQuery{
+							Cursor: cursor,
+							Limit:  usageports.MaxPageLimit,
+						})
+						if err != nil {
+							b.Fatal(err)
+						}
+						count += len(page.Records)
+						if page.NextCursor == "" {
+							break
+						}
+						cursor = page.NextCursor
 					}
-					if err != nil {
-						b.Fatal(err)
-					}
-					if len(got) != n {
-						b.Fatalf("got %d records, want %d", len(got), n)
+					if count != n {
+						b.Fatalf("got %d records, want %d", count, n)
 					}
 				}
 				b.StopTimer()

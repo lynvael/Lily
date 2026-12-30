@@ -50,7 +50,6 @@ func (m *replyMeter) recordToolStep(ctx context.Context, call ports.ToolCall, ex
 }
 
 func (s *Service) buildReplyStats(
-	conv *domain.Conversation,
 	modelName string,
 	profileID engines.ProfileID,
 	window int,
@@ -61,7 +60,7 @@ func (s *Service) buildReplyStats(
 	}
 	stats, err := domain.NewReplyStats(modelName, string(profileID), window, steps)
 	if err != nil {
-		s.logger.Warn("conversation: invalid reply stats", "conversation", string(conv.ID()), "error", err)
+		s.logger.Warn("conversation: invalid reply stats", "error", err)
 		return nil
 	}
 	return stats

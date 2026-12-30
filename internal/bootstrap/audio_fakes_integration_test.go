@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"sync"
 	"sync/atomic"
@@ -379,55 +378,36 @@ type intgDialogueRequest struct {
 	Directive string
 }
 
+type voiceReplyHandler interface {
+	HandleReplyEvent(voiceports.DialogueEvent)
+	HandleReplySettled(replyID string, err error)
+}
+
 type intgDialogue struct {
 	mu         sync.Mutex
-	convID     string
-	messages   []voiceports.DialogueMessage
 	replyTexts []string
 	requests   []intgDialogueRequest
-	streams    []*intgDialogueStream
 	messageIDs []string
+	voice      voiceReplyHandler
+	cancelled  []string
 }
 
-func newIntgDialogue(convID string, replyTexts ...string) *intgDialogue {
-	return &intgDialogue{
-		convID:     convID,
-		messages:   []voiceports.DialogueMessage{{Role: "user", Text: "hello"}},
-		replyTexts: append([]string(nil), replyTexts...),
-	}
+func newIntgDialogue(replyTexts ...string) *intgDialogue {
+	return &intgDialogue{replyTexts: append([]string(nil), replyTexts...)}
 }
 
-func (d *intgDialogue) Messages(
-	_ context.Context,
-	conversationID string,
-	limit int,
-) ([]voiceports.DialogueMessage, error) {
-	if conversationID != d.convID {
-		return nil, voiceports.ErrDialogueNotFound
-	}
+func (d *intgDialogue) setVoice(voice voiceReplyHandler) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if limit <= 0 {
-		return nil, nil
-	}
-	out := append([]voiceports.DialogueMessage(nil), d.messages...)
-	if len(out) > limit {
-		out = out[len(out)-limit:]
-	}
-	return out, nil
+	d.voice = voice
 }
 
 func (d *intgDialogue) SendMessages(
 	_ context.Context,
-	conversationID string,
 	texts []string,
 	directive string,
-) (voiceports.DialogueStream, error) {
-	if conversationID != d.convID {
-		return nil, voiceports.ErrDialogueNotFound
-	}
+) (string, error) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	index := len(d.requests) + 1
 	d.requests = append(d.requests, intgDialogueRequest{
 		Texts:     append([]string(nil), texts...),
@@ -444,13 +424,40 @@ func (d *intgDialogue) SendMessages(
 	for i := range texts {
 		userMessageIDs[i] = fmt.Sprintf("msg_user_%d_%d", index, i+1)
 	}
-	stream := &intgDialogueStream{events: []voiceports.DialogueEvent{
-		{Kind: voiceports.DialogueStarted, MessageID: messageID, UserMessageIDs: userMessageIDs},
-		{Kind: voiceports.DialogueDelta, MessageID: messageID, Delta: reply},
-		{Kind: voiceports.DialogueDone, MessageID: messageID, Text: reply},
-	}}
-	d.streams = append(d.streams, stream)
-	return stream, nil
+	voice := d.voice
+	d.mu.Unlock()
+	if voice != nil {
+		go func() {
+			voice.HandleReplyEvent(voiceports.DialogueEvent{
+				Kind: voiceports.DialogueStarted, MessageID: messageID,
+				UserMessageIDs: userMessageIDs,
+				Speech:         &voiceports.DialogueSpeech{Signal: voiceports.SpeechSignalFirstRound, Round: 1},
+			})
+			voice.HandleReplyEvent(voiceports.DialogueEvent{
+				Kind: voiceports.DialogueDelta, MessageID: messageID, Delta: reply,
+			})
+			voice.HandleReplyEvent(voiceports.DialogueEvent{
+				Kind: voiceports.DialogueDone, MessageID: messageID, Text: reply,
+				Speech: &voiceports.DialogueSpeech{Signal: voiceports.SpeechSignalFinal, FinalText: reply, AlreadyStreamed: true},
+			})
+			voice.HandleReplySettled(messageID, nil)
+		}()
+	}
+	return messageID, nil
+}
+
+func (d *intgDialogue) CancelReply(_ context.Context, replyID string) error {
+	d.mu.Lock()
+	d.cancelled = append(d.cancelled, replyID)
+	voice := d.voice
+	d.mu.Unlock()
+	if voice != nil {
+		go func() {
+			voice.HandleReplyEvent(voiceports.DialogueEvent{Kind: voiceports.DialogueCancelled, MessageID: replyID})
+			voice.HandleReplySettled(replyID, nil)
+		}()
+	}
+	return nil
 }
 
 func (d *intgDialogue) requestSnapshot() []intgDialogueRequest {
@@ -470,32 +477,6 @@ func (d *intgDialogue) messageIDSnapshot() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return append([]string(nil), d.messageIDs...)
-}
-
-type intgDialogueStream struct {
-	mu         sync.Mutex
-	events     []voiceports.DialogueEvent
-	closed     bool
-	closeCalls int
-}
-
-func (s *intgDialogueStream) Recv() (voiceports.DialogueEvent, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || len(s.events) == 0 {
-		return voiceports.DialogueEvent{}, io.EOF
-	}
-	event := s.events[0]
-	s.events = s.events[1:]
-	return event, nil
-}
-
-func (s *intgDialogueStream) Close() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.closed = true
-	s.closeCalls++
-	return nil
 }
 
 type intgPreferences struct {
@@ -560,14 +541,9 @@ func (p *intgPreferences) AudioOutputDevice(context.Context) (string, error) {
 type intgSinkEntryKind string
 
 const (
-	intgSinkState               intgSinkEntryKind = "state"
-	intgSinkTranscript          intgSinkEntryKind = "transcript"
-	intgSinkConversationCreated intgSinkEntryKind = "conversation_created"
-	intgSinkInterruption        intgSinkEntryKind = "interruption"
-	intgSinkReplyDelta          intgSinkEntryKind = "reply_delta"
-	intgSinkReplyDone           intgSinkEntryKind = "reply_done"
-	intgSinkReplyFailed         intgSinkEntryKind = "reply_failed"
-	intgSinkReplyCancelled      intgSinkEntryKind = "reply_cancelled"
+	intgSinkState        intgSinkEntryKind = "state"
+	intgSinkTranscript   intgSinkEntryKind = "transcript"
+	intgSinkInterruption intgSinkEntryKind = "interruption"
 )
 
 type intgSinkEntry struct {
@@ -575,9 +551,6 @@ type intgSinkEntry struct {
 	state        voiceapp.VoiceStateEvent
 	transcript   voiceapp.VoiceTranscriptEvent
 	interruption voiceapp.VoiceInterruptionEvent
-	done         voiceapp.VoiceReplyDoneEvent
-	failed       voiceapp.VoiceReplyFailedEvent
-	cancelled    voiceapp.VoiceReplyCancelledEvent
 }
 
 type intgSink struct {
@@ -599,28 +572,8 @@ func (s *intgSink) VoiceTranscript(event voiceapp.VoiceTranscriptEvent) {
 	s.append(intgSinkEntry{kind: intgSinkTranscript, transcript: event})
 }
 
-func (s *intgSink) VoiceConversationCreated(event voiceapp.VoiceConversationCreatedEvent) {
-	s.append(intgSinkEntry{kind: intgSinkConversationCreated})
-}
-
 func (s *intgSink) VoiceInterruption(event voiceapp.VoiceInterruptionEvent) {
 	s.append(intgSinkEntry{kind: intgSinkInterruption, interruption: event})
-}
-
-func (s *intgSink) VoiceReplyDelta(event voiceapp.VoiceReplyDeltaEvent) {
-	s.append(intgSinkEntry{kind: intgSinkReplyDelta})
-}
-
-func (s *intgSink) VoiceReplyDone(event voiceapp.VoiceReplyDoneEvent) {
-	s.append(intgSinkEntry{kind: intgSinkReplyDone, done: event})
-}
-
-func (s *intgSink) VoiceReplyFailed(event voiceapp.VoiceReplyFailedEvent) {
-	s.append(intgSinkEntry{kind: intgSinkReplyFailed, failed: event})
-}
-
-func (s *intgSink) VoiceReplyCancelled(event voiceapp.VoiceReplyCancelledEvent) {
-	s.append(intgSinkEntry{kind: intgSinkReplyCancelled, cancelled: event})
 }
 
 func (s *intgSink) entriesSnapshot() []intgSinkEntry {

@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lynvael/Lily/internal/audio"
-	"github.com/lynvael/Lily/internal/voice/domain"
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
@@ -321,23 +320,20 @@ func TestAECLifecycle(t *testing.T) {
 		require.Equal(t, 1, second.snapshot().closes)
 	})
 
-	t.Run("conversation switch keeps canceller", func(t *testing.T) {
+	t.Run("idempotent enable keeps canceller", func(t *testing.T) {
 		env := newTestEnv(t)
 		factory := newFakeEchoFactory()
 		env.echo = factory
 		env.start()
 		env.enableMic()
 		env.waitFor("canceller created", func() bool { return factory.cancellerCount() == 1 })
-		second := env.dialogue.createConversation("Second")
 		resetsBefore := env.vadFactory.resetCount()
-		mark := env.stateMark()
-		require.NoError(t, env.svc.EnableMic(context.Background(), second))
-		ev := env.waitStateAfter(mark, domain.VoiceListening, "")
-		require.Equal(t, second, ev.ConversationID)
-		require.Greater(t, env.vadFactory.resetCount(), resetsBefore)
+		require.NoError(t, env.svc.EnableMic(context.Background()))
+		require.Equal(t, resetsBefore, env.vadFactory.resetCount())
 
 		snap := factory.firstCanceller().snapshot()
 		require.Equal(t, 1, factory.cancellerCount())
+		require.Equal(t, 1, env.input.openCount())
 		require.Zero(t, snap.resets)
 		require.Zero(t, snap.closes)
 		require.Zero(t, snap.attempts)

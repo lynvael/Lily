@@ -19,7 +19,6 @@ var (
 	ErrMicrophoneDisabled         = errors.New("voice: microphone disabled")
 	ErrInvalidMicSequence         = errors.New("voice: invalid microphone intent sequence")
 	ErrMonitorSuperseded          = errors.New("voice: microphone monitor start superseded")
-	ErrInvalidConversationID      = errors.New("voice: invalid conversation id")
 	ErrInvalidSegmenterConfig     = errors.New("voice: invalid segmenter config")
 	ErrInvalidSentenceSplitConfig = errors.New("voice: invalid sentence splitter config")
 	ErrInvalidOption              = errors.New("voice: invalid option")

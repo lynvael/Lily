@@ -18,6 +18,7 @@ import (
 	"github.com/lynvael/Lily/adapters/vad/sileroonnx"
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/engines"
+	"github.com/lynvael/Lily/internal/ui"
 	usagedomain "github.com/lynvael/Lily/internal/usage/domain"
 	voiceapp "github.com/lynvael/Lily/internal/voice/app"
 	"github.com/lynvael/Lily/internal/voice/domain"
@@ -84,10 +85,13 @@ func TestVoicePipelineIntegration(t *testing.T) {
 	input := newIntgAudioInput(16000, 1)
 	output := newIntgAudioOutput(voiceports.PlaybackInfo{SampleRate: 48000, Channels: 2}, false)
 	sink := &intgSink{}
+	emitter := &integrationEmitter{}
 	logger := integrationLogger(t, cfg)
+	coordinator := newTurnCoordinator(chatSvc, lilySvc, ui.NewReplyEventSink(emitter, nil), logger)
+	dialogue := newDialogueAdapter(coordinator)
 
 	created, err := voiceapp.NewService(context.Background(), voiceapp.Dependencies{
-		Conversations: newDialogueAdapter(chatSvc, lilySvc),
+		Conversations: dialogue,
 		Profiles:      profiles,
 		Preferences:   profiles,
 		Interruptions: newLilyInterruption(lilySvc),
@@ -106,6 +110,7 @@ func TestVoicePipelineIntegration(t *testing.T) {
 		t.Fatalf("build voice service: %s", integrationSafeError(cfg, err))
 	}
 	svc = created
+	coordinator.setVoice(svc)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), integrationCleanupWindow)
 		defer cancel()
@@ -124,14 +129,9 @@ func TestVoicePipelineIntegration(t *testing.T) {
 		}
 	})
 
-	conversation, err := chatSvc.CreateConversation(context.Background(), "Integration voice")
-	if err != nil {
-		t.Fatalf("create integration conversation: %s", integrationSafeError(cfg, err))
-	}
-	conversationID := conversation.ID()
 	turnCtx, cancelTurn := context.WithTimeout(context.Background(), integrationVoiceTurnTimeout)
 	defer cancelTurn()
-	if err := svc.EnableMic(turnCtx, string(conversationID)); err != nil {
+	if err := svc.EnableMic(turnCtx); err != nil {
 		t.Fatalf("enable microphone: %s", integrationSafeError(cfg, err))
 	}
 	require.Eventually(t, func() bool {
@@ -202,13 +202,6 @@ func TestVoicePipelineIntegration(t *testing.T) {
 	for _, event := range transcripts {
 		if text := strings.TrimSpace(event.Text); text != "" {
 			transcript = text
-			requireIntegrationValueEqual(
-				t,
-				cfg,
-				event.ConversationID,
-				string(conversationID),
-				"transcript event conversation id",
-			)
 			break
 		}
 	}
@@ -216,15 +209,12 @@ func TestVoicePipelineIntegration(t *testing.T) {
 		t.Fatal("voice pipeline: transcript event text is empty")
 	}
 
-	stored, err := convRepo.Get(context.Background(), conversationID)
-	if err != nil {
-		t.Fatalf("load persisted conversation: %s", integrationSafeError(cfg, err))
-	}
-	userMessage := requireMessageByRole(t, *stored, convdomain.RoleUser)
+	history := integrationHistoryMessages(t, convRepo)
+	userMessage := requireMessageByRole(t, history, convdomain.RoleUser)
 	if strings.TrimSpace(userMessage.Text()) != transcript {
 		t.Fatal("voice pipeline: persisted user message does not match transcript event")
 	}
-	assistantMessage := requireMessageByRole(t, *stored, convdomain.RoleAssistant)
+	assistantMessage := requireMessageByRole(t, history, convdomain.RoleAssistant)
 	require.Equal(t, convdomain.MessageCompleted, assistantMessage.Status())
 	if strings.TrimSpace(assistantMessage.Text()) == "" {
 		t.Fatal("voice pipeline: persisted assistant reply is empty")
@@ -233,7 +223,7 @@ func TestVoicePipelineIntegration(t *testing.T) {
 		t.Fatal("voice pipeline: no audio was written to the fake output")
 	}
 
-	records := waitForIntegrationUsage(t, usage.repo, string(conversationID), 10*time.Second,
+	records := waitForIntegrationUsage(t, usage.repo, 10*time.Second,
 		func(records []usagedomain.Record) bool {
 			var stt, llm, tts int
 			for _, record := range records {
@@ -244,6 +234,7 @@ func TestVoicePipelineIntegration(t *testing.T) {
 					llm++
 				case usagedomain.KindTTS:
 					tts++
+				case usagedomain.KindTool, usagedomain.KindDecision:
 				}
 			}
 			return stt > 0 && llm > 0 && tts > 0
@@ -273,6 +264,7 @@ func TestVoicePipelineIntegration(t *testing.T) {
 					ttsRecord = record
 				}
 			}
+		case usagedomain.KindTool, usagedomain.KindDecision:
 		}
 	}
 	require.NotNil(t, sttRecord, "stt usage record attributed to the user message")

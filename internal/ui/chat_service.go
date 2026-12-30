@@ -2,9 +2,7 @@ package ui
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"time"
 
@@ -14,22 +12,20 @@ import (
 	usagedomain "github.com/lynvael/Lily/internal/usage/domain"
 )
 
-// ChatBackend is the conversation app API consumed by ChatService.
+// ChatBackend is the dialogue API consumed by ChatService. SendMessage goes
+// through Lily and returns the stable reply ID; reply events are delivered by
+// the shared reply reader through ReplyEventSink.
 type ChatBackend interface {
-	CreateConversation(ctx context.Context, title string) (domain.Conversation, error)
-	SendMessage(ctx context.Context, cmd conversationapp.SendMessageCommand) (conversationapp.ReplyStream, error)
-	GetConversation(ctx context.Context, id domain.ConversationID) (domain.Conversation, error)
-	ListConversations(ctx context.Context) ([]ports.ConversationSummary, error)
-	RenameConversation(ctx context.Context, id domain.ConversationID, title string) error
-	DeleteConversation(ctx context.Context, id domain.ConversationID) error
-	CancelGeneration(ctx context.Context, id domain.ConversationID) error
-	CancelReply(ctx context.Context, conversationID domain.ConversationID, expectedReplyID domain.MessageID) error
+	SendMessage(ctx context.Context, text string) (domain.MessageID, error)
+	GetHistory(ctx context.Context, query ports.HistoryPageQuery) (ports.HistoryPage, error)
+	CancelReply(ctx context.Context, replyID domain.MessageID) error
+	LatestAssistantStats(ctx context.Context) (*domain.ReplyStats, error)
 }
 
 // MessageCostsBackend resolves per-message estimated cost and its breakdown
-// (micro-USD) from the metering ledger.
+// (micro-USD) for the requested message ids without reading the full ledger.
 type MessageCostsBackend interface {
-	MessageCosts(ctx context.Context, conversationID string) (map[string]usagedomain.MessageCost, error)
+	MessageCosts(ctx context.Context, messageIDs []string) (map[string]usagedomain.MessageCost, error)
 }
 
 // ChatOption configures ChatService.
@@ -41,7 +37,7 @@ func WithMessageCosts(backend MessageCostsBackend) ChatOption {
 	return func(s *ChatService) { s.costs = backend }
 }
 
-// ChatService binds conversation use cases to the frontend.
+// ChatService binds dialogue use cases to the frontend history page.
 type ChatService struct {
 	chat    ChatBackend
 	emitter EventEmitter
@@ -58,242 +54,159 @@ func NewChatService(chat ChatBackend, emitter EventEmitter, opts ...ChatOption) 
 	return s
 }
 
-func (s *ChatService) ListConversations() ([]ConversationSummary, error) {
-	summaries, err := s.chat.ListConversations(context.Background())
-	if err != nil {
-		return nil, fmt.Errorf("ui: list conversations: %w", err)
-	}
-	out := make([]ConversationSummary, 0, len(summaries))
-	for _, summary := range summaries {
-		out = append(out, ConversationSummary{
-			ID:        string(summary.ID),
-			Title:     summary.Title,
-			UpdatedAt: summary.UpdatedAt,
-		})
-	}
-	return out, nil
-}
-
-func (s *ChatService) CreateConversation(title string) (Conversation, error) {
-	conv, err := s.chat.CreateConversation(context.Background(), title)
-	if err != nil {
-		return Conversation{}, fmt.Errorf("ui: create conversation: %w", err)
-	}
-	return toConversationDTO(conv, nil), nil
-}
-
-func (s *ChatService) GetConversation(id string) (Conversation, error) {
-	convID, err := domain.ParseConversationID(id)
-	if err != nil {
-		return Conversation{}, fmt.Errorf("ui: get conversation: %w", err)
-	}
-	conv, err := s.chat.GetConversation(context.Background(), convID)
-	if err != nil {
-		return Conversation{}, fmt.Errorf("ui: get conversation %s: %w", id, err)
-	}
-	return toConversationDTO(conv, s.messageCosts(convID)), nil
-}
-
-func (s *ChatService) RenameConversation(id string, title string) error {
-	convID, err := domain.ParseConversationID(id)
-	if err != nil {
-		return fmt.Errorf("ui: rename conversation: %w", err)
-	}
-	if err := s.chat.RenameConversation(context.Background(), convID, title); err != nil {
-		return fmt.Errorf("ui: rename conversation %s: %w", id, err)
-	}
-	return nil
-}
-
-func (s *ChatService) DeleteConversation(id string) error {
-	convID, err := domain.ParseConversationID(id)
-	if err != nil {
-		return fmt.Errorf("ui: delete conversation: %w", err)
-	}
-	if err := s.chat.DeleteConversation(context.Background(), convID); err != nil {
-		return fmt.Errorf("ui: delete conversation %s: %w", id, err)
-	}
-	return nil
-}
-
-// SendMessage sends the user text and returns the assistant message ID.
-// The reply stream is drained in the background; progress reaches the
-// frontend through reply.* events.
-func (s *ChatService) SendMessage(conversationID string, text string) (string, error) {
-	convID, err := domain.ParseConversationID(conversationID)
+// SendMessage sends one user text through Lily and returns the stable reply ID.
+// Reply progress reaches the frontend through reply.* events from the shared
+// reader.
+func (s *ChatService) SendMessage(text string) (string, error) {
+	replyID, err := s.chat.SendMessage(context.Background(), text)
 	if err != nil {
 		return "", fmt.Errorf("ui: send message: %w", err)
 	}
-	stream, err := s.chat.SendMessage(context.Background(), conversationapp.SendMessageCommand{
-		ConversationID: convID,
-		Text:           text,
-	})
-	if err != nil {
-		return "", fmt.Errorf("ui: send message: %w", err)
-	}
+	return string(replyID), nil
+}
 
-	started, err := stream.Recv()
+// GetHistory returns one keyset page of the dialogue with opaque cursors.
+// direction is "older" or "newer" (empty defaults to "older"); limit <= 0 uses
+// the default and is clamped to the maximum.
+func (s *ChatService) GetHistory(cursor string, direction string, limit int) (HistoryPage, error) {
+	query, err := ports.NormalizeHistoryPageQuery(cursor, ports.PageDirection(direction), limit)
 	if err != nil {
-		_ = stream.Close()
-		return "", fmt.Errorf("ui: send message: %w", err)
+		return HistoryPage{}, fmt.Errorf("ui: get history: %w", err)
 	}
-	if started.Kind == conversationapp.ReplyFailed {
-		_ = stream.Close()
-		if started.Err != nil {
-			return "", fmt.Errorf("ui: send message: %w", started.Err)
+	page, err := s.chat.GetHistory(context.Background(), query)
+	if err != nil {
+		return HistoryPage{}, fmt.Errorf("ui: get history: %w", err)
+	}
+	messages := make([]Message, 0, len(page.Messages))
+	ids := make([]string, 0, len(page.Messages))
+	for _, item := range page.Messages {
+		ids = append(ids, string(item.Message.ID()))
+	}
+	costs := loadMessageCosts(s.costs, ids)
+	for _, item := range page.Messages {
+		var statsDTO *MessageStats
+		if stats := item.Message.Stats(); stats != nil {
+			var cost *usagedomain.MessageCost
+			if costs != nil {
+				if found, ok := costs[string(item.Message.ID())]; ok {
+					cost = &found
+				}
+			}
+			statsDTO = toMessageStats(stats, item.Message.CreatedAt(), item.Message.UpdatedAt(), cost)
 		}
-		return "", fmt.Errorf("ui: send message: %w", errors.New("reply failed"))
+		messages = append(messages, toMessageDTO(item.Message, statsDTO))
 	}
-
-	go s.pump(stream, convID)
-	return string(started.MessageID), nil
+	latest, err := s.chat.LatestAssistantStats(context.Background())
+	if err != nil {
+		return HistoryPage{}, fmt.Errorf("ui: get history context: %w", err)
+	}
+	return HistoryPage{
+		Messages:    messages,
+		OlderCursor: page.OlderCursor,
+		NewerCursor: page.NewerCursor,
+		Context:     contextFromStats(latest),
+	}, nil
 }
 
-func (s *ChatService) CancelGeneration(conversationID string) error {
-	convID, err := domain.ParseConversationID(conversationID)
+// CancelReply requests cancellation of the active generation identified by the
+// stable reply ID; stale or already-finished ids are safe no-ops.
+func (s *ChatService) CancelReply(replyID string) error {
+	parsed, err := domain.ParseMessageID(replyID)
 	if err != nil {
-		return fmt.Errorf("ui: cancel generation: %w", err)
+		return fmt.Errorf("ui: cancel reply: %w", err)
 	}
-	if err := s.chat.CancelGeneration(context.Background(), convID); err != nil {
-		return fmt.Errorf("ui: cancel generation %s: %w", conversationID, err)
+	if err := s.chat.CancelReply(context.Background(), parsed); err != nil {
+		return fmt.Errorf("ui: cancel reply %s: %w", replyID, err)
 	}
 	return nil
 }
 
-// CancelReply stops the active reply generation for messageID. The reply id is
-// the stable identity of a generation across an exchange move, so a stop
-// issued while ownership changes still reaches the same generation;
-// conversationID must be its current or original owner.
-func (s *ChatService) CancelReply(conversationID string, messageID string) error {
-	convID, err := domain.ParseConversationID(conversationID)
-	if err != nil {
-		return fmt.Errorf("ui: cancel reply: %w", err)
-	}
-	replyID, err := domain.ParseMessageID(messageID)
-	if err != nil {
-		return fmt.Errorf("ui: cancel reply: %w", err)
-	}
-	if err := s.chat.CancelReply(context.Background(), convID, replyID); err != nil {
-		return fmt.Errorf("ui: cancel reply %s: %w", messageID, err)
-	}
-	return nil
+// ReplyEventSink translates shared reply reader events into Wails reply.*
+// events for both text and voice turns.
+type ReplyEventSink struct {
+	emitter EventEmitter
+	costs   MessageCostsBackend
 }
 
-func (s *ChatService) emit(name string, data any) {
+func NewReplyEventSink(emitter EventEmitter, costs MessageCostsBackend) *ReplyEventSink {
+	return &ReplyEventSink{emitter: emitter, costs: costs}
+}
+
+func (s *ReplyEventSink) emit(name string, data any) {
 	if s.emitter == nil {
 		return
 	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			slog.Error("ui: chat event emitter panic", "event", name, "panic", recovered)
+			slog.Error("ui: reply event emitter panic", "event", name, "panic", recovered)
 		}
 	}()
 	s.emitter.Emit(name, data)
 }
 
-func (s *ChatService) pump(stream conversationapp.ReplyStream, conversationID domain.ConversationID) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			slog.Error("ui: reply pump panic", "panic", recovered)
-		}
-	}()
-	defer func() { _ = stream.Close() }()
-	// owner follows the event ownership and only backs the transport-error
-	// payload, which has no event of its own.
-	owner := conversationID
-	for {
-		ev, err := stream.Recv()
-		if err != nil {
-			if !errors.Is(err, io.EOF) {
-				s.emit(EventReplyFailed, ReplyFailedPayload{
-					ConversationID: string(owner),
-					Error:          err.Error(),
-				})
-			}
+// EmitReplyEvent maps one conversation reply event to its Wails event. The
+// caller (shared reply reader) invokes it once per event for every turn.
+func (s *ReplyEventSink) EmitReplyEvent(ev conversationapp.ReplyEvent) {
+	switch ev.Kind {
+	case conversationapp.ReplyStarted:
+		s.emit(EventReplyStarted, ReplyStartedPayload{
+			MessageID: string(ev.MessageID),
+		})
+	case conversationapp.ReplyDelta:
+		s.emit(EventReplyDelta, ReplyDeltaPayload{
+			MessageID: string(ev.MessageID),
+			Delta:     ev.Delta,
+		})
+		s.emitActivity(ev)
+	case conversationapp.ReplyReasoning:
+		s.emit(EventReplyReasoning, ReplyReasoningPayload{
+			MessageID: string(ev.MessageID),
+			Delta:     ev.Reasoning,
+		})
+		s.emitActivity(ev)
+	case conversationapp.ReplyToolCall:
+		if ev.ToolCall == nil {
+			s.emitActivity(ev)
 			return
 		}
-		evOwner := ev.ConversationID
-		if evOwner == "" {
-			evOwner = owner
-		}
-		switch ev.Kind {
-		case conversationapp.ReplyDelta:
-			s.emit(EventReplyDelta, ReplyDeltaPayload{
-				ConversationID: string(evOwner),
-				MessageID:      string(ev.MessageID),
-				Delta:          ev.Delta,
-			})
-			s.emitActivity(evOwner, ev)
-		case conversationapp.ReplyReasoning:
-			s.emit(EventReplyReasoning, ReplyReasoningPayload{
-				ConversationID: string(evOwner),
-				MessageID:      string(ev.MessageID),
-				Delta:          ev.Reasoning,
-			})
-			s.emitActivity(evOwner, ev)
-		case conversationapp.ReplyToolCall:
-			if ev.ToolCall == nil {
-				s.emitActivity(evOwner, ev)
-				continue
-			}
-			s.emit(EventReplyTool, ReplyToolCallPayload{
-				ConversationID: string(evOwner),
-				MessageID:      string(ev.MessageID),
-				Call:           toMessageToolCall(*ev.ToolCall),
-			})
-			s.emitActivity(evOwner, ev)
-		case conversationapp.ReplyDone:
-			s.emitActivity(evOwner, ev)
-			s.emit(EventReplyDone, ReplyDonePayload{
-				ConversationID: string(evOwner),
-				MessageID:      string(ev.MessageID),
-				Text:           ev.Text,
-				Stats:          s.eventMessageStats(evOwner, ev.MessageID, ev.Stats),
-			})
-		case conversationapp.ReplyFailed:
-			s.emitActivity(evOwner, ev)
-			s.emit(EventReplyFailed, ReplyFailedPayload{
-				ConversationID: string(evOwner),
-				MessageID:      string(ev.MessageID),
-				Error:          errorText(ev.Err),
-				Stats:          s.eventMessageStats(evOwner, ev.MessageID, ev.Stats),
-			})
-		case conversationapp.ReplyCancelled:
-			s.emitActivity(evOwner, ev)
-			s.emit(EventReplyCancelled, ReplyCancelledPayload{
-				ConversationID: string(evOwner),
-				MessageID:      string(ev.MessageID),
-				Stats:          s.eventMessageStats(evOwner, ev.MessageID, ev.Stats),
-			})
-		case conversationapp.ReplyConversationCreated:
-			if ev.MessageID != "" && ev.ConversationID != "" {
-				owner = ev.ConversationID
-			}
-			s.emit(EventConversationCreated, ConversationCreatedPayload{
-				ConversationID:       string(evOwner),
-				Title:                ev.Title,
-				MessageID:            string(ev.MessageID),
-				UserMessageIDs:       messageIDStrings(ev.UserMessageIDs),
-				OriginConversationID: string(ev.OriginConversationID),
-				OriginDeleted:        ev.OriginDeleted,
-				Messages:             toMessageDTOs(ev.Exchange),
-			})
-			s.emitActivity(evOwner, ev)
-		default:
-			s.emitActivity(evOwner, ev)
-		}
+		s.emit(EventReplyTool, ReplyToolCallPayload{
+			MessageID: string(ev.MessageID),
+			Call:      toMessageToolCall(*ev.ToolCall),
+		})
+		s.emitActivity(ev)
+	case conversationapp.ReplyDone:
+		s.emitActivity(ev)
+		s.emit(EventReplyDone, ReplyDonePayload{
+			MessageID: string(ev.MessageID),
+			Text:      ev.Text,
+			Stats:     s.eventMessageStats(ev),
+		})
+	case conversationapp.ReplyFailed:
+		s.emitActivity(ev)
+		s.emit(EventReplyFailed, ReplyFailedPayload{
+			MessageID: string(ev.MessageID),
+			Error:     errorText(ev.Err),
+			Stats:     s.eventMessageStats(ev),
+		})
+	case conversationapp.ReplyCancelled:
+		s.emitActivity(ev)
+		s.emit(EventReplyCancelled, ReplyCancelledPayload{
+			MessageID: string(ev.MessageID),
+			Stats:     s.eventMessageStats(ev),
+		})
+	default:
+		s.emitActivity(ev)
 	}
 }
 
-func (s *ChatService) emitActivity(conversationID domain.ConversationID, ev conversationapp.ReplyEvent) {
+func (s *ReplyEventSink) emitActivity(ev conversationapp.ReplyEvent) {
 	if len(ev.ActivityEntries) == 0 && len(ev.ActivityRounds) == 0 {
 		return
 	}
 	s.emit(EventReplyActivity, ReplyActivityPayload{
-		ConversationID: string(conversationID),
-		MessageID:      string(ev.MessageID),
-		Entries:        toMessageActivityEntries(ev.ActivityEntries),
-		Rounds:         toMessageActivityRounds(ev.ActivityRounds),
+		MessageID: string(ev.MessageID),
+		Entries:   toMessageActivityEntries(ev.ActivityEntries),
+		Rounds:    toMessageActivityRounds(ev.ActivityRounds),
 	})
 }
 
@@ -302,39 +215,6 @@ func errorText(err error) string {
 		return "reply failed"
 	}
 	return err.Error()
-}
-
-func toConversationDTO(conv domain.Conversation, costs map[string]usagedomain.MessageCost) Conversation {
-	messages := conv.Messages()
-	out := Conversation{
-		ID:        string(conv.ID()),
-		Title:     conv.Title(),
-		CreatedAt: conv.CreatedAt(),
-		UpdatedAt: conv.UpdatedAt(),
-		Messages:  make([]Message, 0, len(messages)),
-	}
-	var context *ContextOccupancy
-	for _, m := range messages {
-		stats := m.Stats()
-		var (
-			statsDTO *MessageStats
-			cost     *usagedomain.MessageCost
-		)
-		if stats != nil {
-			if costs != nil {
-				if found, ok := costs[string(m.ID())]; ok {
-					cost = &found
-				}
-			}
-			statsDTO = toMessageStats(stats, m.CreatedAt(), m.UpdatedAt(), cost)
-			if m.Role() == domain.RoleAssistant {
-				context = contextFromStats(stats)
-			}
-		}
-		out.Messages = append(out.Messages, toMessageDTO(m, statsDTO))
-	}
-	out.Context = context
-	return out
 }
 
 func toMessageDTO(m domain.Message, stats *MessageStats) Message {
@@ -420,28 +300,6 @@ func toMessageActivityTiming(timing domain.ActivityTiming) *MessageActivityTimin
 	return dto
 }
 
-func toMessageDTOs(messages []domain.Message) []Message {
-	if len(messages) == 0 {
-		return nil
-	}
-	out := make([]Message, 0, len(messages))
-	for _, m := range messages {
-		out = append(out, toMessageDTO(m, nil))
-	}
-	return out
-}
-
-func messageIDStrings(ids []domain.MessageID) []string {
-	if len(ids) == 0 {
-		return nil
-	}
-	out := make([]string, len(ids))
-	for i, id := range ids {
-		out[i] = string(id)
-	}
-	return out
-}
-
 // toMessageToolCalls always returns a non-nil slice so JSON encodes [].
 func toMessageToolCalls(records []domain.ToolCallRecord) []MessageToolCall {
 	out := make([]MessageToolCall, 0, len(records))
@@ -464,55 +322,33 @@ func toMessageToolCall(rec domain.ToolCallRecord) MessageToolCall {
 	}
 }
 
-func (s *ChatService) messageCosts(conversationID domain.ConversationID) map[string]usagedomain.MessageCost {
-	return loadMessageCosts(s.costs, conversationID)
-}
-
 func loadMessageCosts(
 	backend MessageCostsBackend,
-	conversationID domain.ConversationID,
+	messageIDs []string,
 ) map[string]usagedomain.MessageCost {
-	if backend == nil {
+	if backend == nil || len(messageIDs) == 0 {
 		return nil
 	}
-	costs, err := backend.MessageCosts(context.Background(), string(conversationID))
+	costs, err := backend.MessageCosts(context.Background(), messageIDs)
 	if err != nil {
-		slog.Warn("ui: load message costs", "conversation", string(conversationID), "error", err)
+		slog.Warn("ui: load message costs", "messages", len(messageIDs), "error", err)
 		return nil
 	}
 	return costs
 }
 
-func (s *ChatService) eventMessageStats(
-	conversationID domain.ConversationID,
-	messageID domain.MessageID,
-	stats *domain.ReplyStats,
-) *MessageStats {
-	if stats == nil {
+func (s *ReplyEventSink) eventMessageStats(ev conversationapp.ReplyEvent) *MessageStats {
+	if ev.Stats == nil {
 		return nil
 	}
-	var (
-		createdAt time.Time
-		updatedAt time.Time
-	)
-	conv, err := s.chat.GetConversation(context.Background(), conversationID)
-	if err != nil {
-		slog.Warn(
-			"ui: load conversation for reply stats",
-			"conversation", string(conversationID),
-			"error", err,
-		)
-	} else if msg, ok := conv.Message(messageID); ok {
-		createdAt = msg.CreatedAt()
-		updatedAt = msg.UpdatedAt()
-	}
 	var cost *usagedomain.MessageCost
-	if costs := s.messageCosts(conversationID); costs != nil {
-		if found, ok := costs[string(messageID)]; ok {
+	ids := []string{string(ev.MessageID)}
+	if costs := loadMessageCosts(s.costs, ids); costs != nil {
+		if found, ok := costs[string(ev.MessageID)]; ok {
 			cost = &found
 		}
 	}
-	return toMessageStats(stats, createdAt, updatedAt, cost)
+	return toMessageStats(ev.Stats, ev.CreatedAt, ev.UpdatedAt, cost)
 }
 
 func toMessageStats(

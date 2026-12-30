@@ -20,9 +20,10 @@ var _ convports.ToolExecutor[conversationapp.ReplyEvent] = (*toolExecutorAdapter
 func newToolExecutor(
 	custom tools.Registry[conversationapp.ReplyEvent],
 ) convports.ToolExecutor[conversationapp.ReplyEvent] {
-	return &toolExecutorAdapter{
-		registry: tools.NewDefaultRegistry[conversationapp.ReplyEvent](custom),
+	if custom == nil {
+		custom = tools.NewRegistry[conversationapp.ReplyEvent]()
 	}
+	return &toolExecutorAdapter{registry: custom}
 }
 
 func (a *toolExecutorAdapter) Definitions() []convports.ToolDefinition {
@@ -51,7 +52,6 @@ func (a *toolExecutorAdapter) Definitions() []convports.ToolDefinition {
 func (a *toolExecutorAdapter) Execute(
 	ctx context.Context,
 	call convports.ToolCall,
-	create convports.ToolCreateConversationFunc,
 ) convports.ToolResult[conversationapp.ReplyEvent] {
 	result := tools.Execute(
 		ctx,
@@ -61,22 +61,10 @@ func (a *toolExecutorAdapter) Execute(
 			Name:      call.Name,
 			Arguments: call.Arguments,
 		},
-		translateCreateConversation(create),
 	)
 	return convports.ToolResult[conversationapp.ReplyEvent]{
 		Content: result.Content,
 		IsError: result.IsError,
 		Events:  result.Events,
-	}
-}
-
-func translateCreateConversation(
-	create convports.ToolCreateConversationFunc,
-) tools.CreateConversationFunc {
-	if create == nil {
-		return nil
-	}
-	return func(ctx context.Context, title string) (string, error) {
-		return create(ctx, title)
 	}
 }

@@ -26,15 +26,18 @@ func (a *lilyGenerationAdapter) SendUserMessages(
 	ctx context.Context,
 	cmd lilyports.SendUserMessagesCommand,
 ) (conversationapp.ReplyStream, error) {
-	id, err := convdomain.ParseConversationID(cmd.ConversationID)
-	if err != nil {
-		return nil, fmt.Errorf("bootstrap: lily send: %w", err)
-	}
 	return a.conversations.SendUserMessages(ctx, conversationapp.SendUserMessagesCommand{
-		ConversationID:      id,
 		Texts:               cmd.Texts,
 		ComposeSystemPrompt: cmd.ComposeSystemPrompt,
 	})
+}
+
+func (a *lilyGenerationAdapter) CancelReply(ctx context.Context, replyID string) error {
+	id, err := convdomain.ParseMessageID(replyID)
+	if err != nil {
+		return fmt.Errorf("bootstrap: lily cancel reply: %w", err)
+	}
+	return a.conversations.CancelReply(ctx, id)
 }
 
 // lilyInterruptionSettings adapts settings/app to Lily's settings snapshot
@@ -60,7 +63,8 @@ func (a *lilyInterruptionSettings) InterruptionSettings(
 	}, nil
 }
 
-// lilyHistory adapts conversation/app.Service history to Lily's history port.
+// lilyHistory adapts conversation/app.Service tail history to Lily's history
+// port.
 type lilyHistory struct {
 	conversations *conversationapp.Service
 }
@@ -69,33 +73,23 @@ var _ lilyports.History = (*lilyHistory)(nil)
 
 func (a *lilyHistory) Messages(
 	ctx context.Context,
-	conversationID string,
 	limit int,
 ) ([]lilyports.DialogueMessage, error) {
-	id, err := convdomain.ParseConversationID(conversationID)
-	if err != nil {
-		return nil, fmt.Errorf("bootstrap: lily history: %w", err)
-	}
 	if a.conversations == nil {
 		return nil, fmt.Errorf("bootstrap: lily history: no conversation service")
-	}
-	conv, err := a.conversations.GetConversation(ctx, id)
-	if err != nil {
-		return nil, err
 	}
 	if limit <= 0 {
 		return []lilyports.DialogueMessage{}, nil
 	}
-	messages := conv.Messages()
-	start := len(messages) - limit
-	if start < 0 {
-		start = 0
+	messages, err := a.conversations.RecentMessages(ctx, limit)
+	if err != nil {
+		return nil, err
 	}
-	out := make([]lilyports.DialogueMessage, 0, len(messages)-start)
-	for _, m := range messages[start:] {
+	out := make([]lilyports.DialogueMessage, 0, len(messages))
+	for _, m := range messages {
 		out = append(out, lilyports.DialogueMessage{
-			Role: string(m.Role()),
-			Text: m.Text(),
+			Role: string(m.Role),
+			Text: m.Text,
 		})
 	}
 	return out, nil
@@ -164,9 +158,8 @@ func (a *lilyInterruptionAdapter) Resolve(
 		}
 	}
 	result := a.service.ResolveInterruption(ctx, prepared.preparation, lilyapp.InterruptionInput{
-		ConversationID: input.ConversationID,
-		CurrentReply:   input.CurrentReply,
-		UserPhrase:     input.UserPhrase,
+		CurrentReply: input.CurrentReply,
+		UserPhrase:   input.UserPhrase,
 	})
 	return voiceports.InterruptionResult{
 		Decision:  voiceports.ArbiterDecision(result.Decision),

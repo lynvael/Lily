@@ -14,6 +14,7 @@ import (
 	"github.com/lynvael/Lily/adapters/vad/sileroonnx"
 	"github.com/lynvael/Lily/internal/ui"
 	voiceapp "github.com/lynvael/Lily/internal/voice/app"
+	voiceports "github.com/lynvael/Lily/internal/voice/ports"
 )
 
 // voiceEchoFactory returns the desktop echo canceller factory: progressive
@@ -23,10 +24,36 @@ func voiceEchoFactory() *aecspeexdsp.HybridFactory {
 	return aecspeexdsp.NewHybridFactory()
 }
 
-// newVoiceBackend builds the full voice pipeline. ONNX Runtime initialization
-// failures are reported and leave voice unavailable instead of breaking chat.
-// sileroonnx.Initialize resolves LILY_ONNXRUNTIME_PATH or onnxruntime.dll
-// next to the executable when given an empty path.
+func productionVoicePlatform() *voicePlatform {
+	return &voicePlatform{
+		setupVAD: setupSileroVAD,
+		newAudio: func() (voiceports.AudioInput, voiceports.AudioOutput, voiceports.AudioDeviceLister) {
+			audio := malgo.New()
+			return audio, audio, audio
+		},
+		newEcho: func() voiceports.EchoCancellerFactory { return voiceEchoFactory() },
+	}
+}
+
+func setupSileroVAD() (voiceports.VoiceActivityDetectorFactory, func() error, error) {
+	if err := sileroonnx.Initialize(""); err != nil {
+		_ = sileroonnx.CloseEnvironment()
+		return nil, nil, fmt.Errorf("onnxruntime init: %w", err)
+	}
+	factory, err := sileroonnx.NewFactory()
+	if err != nil {
+		_ = sileroonnx.CloseEnvironment()
+		return nil, nil, fmt.Errorf("silero vad factory: %w", err)
+	}
+	return factory, sileroonnx.CloseEnvironment, nil
+}
+
+// newVoiceBackend builds the voice pipeline. A VAD/ONNX failure leaves capture
+// unavailable while still allowing text replies to synthesize through TTS and
+// use playback controls when TTS and audio output are wired. Without required
+// output dependencies it falls back to the unavailable stub so text chat keeps
+// working. sileroonnx.Initialize resolves LILY_ONNXRUNTIME_PATH or
+// onnxruntime.dll next to the executable when given an empty path.
 func newVoiceBackend(ctx context.Context, deps voiceDependencies) (ui.VoiceBackend, voiceCloser) {
 	logger := deps.logger
 	if logger == nil {
@@ -37,18 +64,45 @@ func newVoiceBackend(ctx context.Context, deps voiceDependencies) (ui.VoiceBacke
 		return newUnavailableVoiceBackend(readPlaybackVolume(ctx, deps.settings, logger)), noopVoiceCloser
 	}
 
-	if err := sileroonnx.Initialize(""); err != nil {
-		_ = sileroonnx.CloseEnvironment()
-		return unavailable("onnxruntime init", err)
+	platform := deps.platform
+	if platform == nil {
+		platform = productionVoicePlatform()
 	}
-	vadFactory, err := sileroonnx.NewFactory()
-	if err != nil {
-		_ = sileroonnx.CloseEnvironment()
-		return unavailable("silero vad factory", err)
+	var (
+		vadFactory voiceports.VoiceActivityDetectorFactory
+		closeVAD   func() error
+	)
+	if platform.setupVAD != nil {
+		var err error
+		vadFactory, closeVAD, err = platform.setupVAD()
+		if err != nil {
+			logger.Warn("voice capture unavailable", "reason", "vad init", "error", err)
+			vadFactory = nil
+			closeVAD = nil
+		}
+	}
+
+	var (
+		audioInput   voiceports.AudioInput
+		audioOutput  voiceports.AudioOutput
+		audioDevices voiceports.AudioDeviceLister
+	)
+	if platform.newAudio != nil {
+		audioInput, audioOutput, audioDevices = platform.newAudio()
+	}
+	if deps.settings == nil || deps.conversations == nil || deps.interruptions == nil ||
+		deps.synthesizers == nil || audioOutput == nil {
+		if closeVAD != nil {
+			_ = closeVAD()
+		}
+		return unavailable("voice output unavailable", errors.New("tts or audio output unavailable"))
 	}
 
 	profiles := &settingsAudioProfiles{settings: deps.settings}
-	audio := malgo.New()
+	var echoFactory voiceports.EchoCancellerFactory
+	if platform.newEcho != nil {
+		echoFactory = platform.newEcho()
+	}
 	opts := []voiceapp.Option{
 		voiceapp.WithLogger(logger),
 		voiceapp.WithEventSink(ui.NewVoiceEventSink(deps.emitter)),
@@ -70,15 +124,17 @@ func newVoiceBackend(ctx context.Context, deps voiceDependencies) (ui.VoiceBacke
 		Transcribers:  deps.transcribers,
 		Synthesizers:  deps.synthesizers,
 		VAD:           vadFactory,
-		AudioInput:    audio,
-		AudioOutput:   audio,
-		AudioDevices:  audio,
-		Echo:          voiceEchoFactory(),
+		AudioInput:    audioInput,
+		AudioOutput:   audioOutput,
+		AudioDevices:  audioDevices,
+		Echo:          echoFactory,
 		Spool:         deps.spool,
 		Usage:         deps.usage,
 	}, opts...)
 	if err != nil {
-		_ = sileroonnx.CloseEnvironment()
+		if closeVAD != nil {
+			_ = closeVAD()
+		}
 		return unavailable("voice service", err)
 	}
 
@@ -94,12 +150,16 @@ func newVoiceBackend(ctx context.Context, deps voiceDependencies) (ui.VoiceBacke
 			var errs []error
 			if err := svc.Stop(closeCtx); err != nil {
 				errs = append(errs, fmt.Errorf("bootstrap: stop voice: %w", err))
-				logger.Warn(
-					"bootstrap: skip closing onnxruntime: voice stop did not complete",
-					"error", err,
-				)
-			} else if err := sileroonnx.CloseEnvironment(); err != nil {
-				errs = append(errs, fmt.Errorf("bootstrap: close onnxruntime: %w", err))
+				if closeVAD != nil {
+					logger.Warn(
+						"bootstrap: skip closing onnxruntime: voice stop did not complete",
+						"error", err,
+					)
+				}
+			} else if closeVAD != nil {
+				if err := closeVAD(); err != nil {
+					errs = append(errs, fmt.Errorf("bootstrap: close onnxruntime: %w", err))
+				}
 			}
 			closeErr = errors.Join(errs...)
 		})

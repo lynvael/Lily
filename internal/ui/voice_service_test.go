@@ -1,7 +1,6 @@
 package ui_test
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 
@@ -9,69 +8,9 @@ import (
 
 	"github.com/lynvael/Lily/internal/ui"
 	voiceapp "github.com/lynvael/Lily/internal/voice/app"
-	"github.com/lynvael/Lily/internal/voice/domain"
+	voicedomain "github.com/lynvael/Lily/internal/voice/domain"
 	voiceports "github.com/lynvael/Lily/internal/voice/ports"
 )
-
-type fakeVoiceBackend struct {
-	status           voiceapp.VoiceStatus
-	intentResult     bool
-	intentErr        error
-	intentCalls      int
-	lastSequence     int64
-	lastConversation string
-	volume           float64
-	volumeCalls      int
-	devices          voiceports.AudioDevices
-	devicesErr       error
-	devicesCalls     int
-	monitorID        string
-	startErr         error
-	startCalls       int
-	stopErr          error
-	stopCalls        int
-	playbackID       string
-	playbackErr      error
-	playbackCalls    int
-}
-
-func (f *fakeVoiceBackend) SetMicIntent(_ context.Context, sequence int64, conversationID string) (bool, error) {
-	f.intentCalls++
-	f.lastSequence = sequence
-	f.lastConversation = conversationID
-	return f.intentResult, f.intentErr
-}
-
-func (f *fakeVoiceBackend) GetVoiceStatus() voiceapp.VoiceStatus {
-	return f.status
-}
-
-func (f *fakeVoiceBackend) SetVolume(volume float64) {
-	f.volumeCalls++
-	f.volume = volume
-}
-
-func (f *fakeVoiceBackend) ListAudioDevices(context.Context) (voiceports.AudioDevices, error) {
-	f.devicesCalls++
-	return f.devices, f.devicesErr
-}
-
-func (f *fakeVoiceBackend) StartMicMonitor(_ context.Context, deviceID string) error {
-	f.startCalls++
-	f.monitorID = deviceID
-	return f.startErr
-}
-
-func (f *fakeVoiceBackend) StopMicMonitor(context.Context) error {
-	f.stopCalls++
-	return f.stopErr
-}
-
-func (f *fakeVoiceBackend) StopPlayback(_ context.Context, messageID string) error {
-	f.playbackCalls++
-	f.playbackID = messageID
-	return f.playbackErr
-}
 
 func TestVoiceServiceGetAudioDevices(t *testing.T) {
 	tests := []struct {
@@ -134,6 +73,7 @@ func TestVoiceServiceGetAudioDevices(t *testing.T) {
 				require.ErrorContains(t, err, tc.wantErr)
 				require.NotNil(t, got.Inputs)
 				require.NotNil(t, got.Outputs)
+				require.Equal(t, tc.want, got)
 				require.Equal(t, tc.wantCall, backend.devicesCalls)
 				return
 			}
@@ -201,32 +141,32 @@ func TestVoiceServiceSetMicIntent(t *testing.T) {
 	tests := []struct {
 		name        string
 		sequence    int64
-		id          string
+		enabled     bool
 		result      bool
 		err         error
 		wantApplied bool
 		wantErr     string
 	}{
-		{name: "enable applied", sequence: 1, id: "conv_1", result: true, wantApplied: true},
-		{name: "off applied", sequence: 2, id: "", result: true, wantApplied: true},
-		{name: "stale intent is not applied", sequence: 1, id: "conv_1", result: false},
+		{name: "enable applied", sequence: 1, enabled: true, result: true, wantApplied: true},
+		{name: "off applied", sequence: 2, enabled: false, result: true, wantApplied: true},
+		{name: "stale intent is not applied", sequence: 1, enabled: true, result: false},
 		{
 			name:        "backend error",
 			sequence:    3,
-			id:          "conv_1",
+			enabled:     true,
 			result:      true,
 			err:         voiceapp.ErrUnavailable,
 			wantApplied: false,
 			wantErr:     "ui: set mic intent: voice: audio pipeline unavailable",
 		},
 		{
-			name:        "invalid conversation",
-			sequence:    4,
-			id:          "conv_1",
-			result:      true,
-			err:         voiceapp.ErrInvalidConversationID,
+			name:        "invalid sequence",
+			sequence:    0,
+			enabled:     true,
+			result:      false,
+			err:         voiceapp.ErrInvalidMicSequence,
 			wantApplied: false,
-			wantErr:     "ui: set mic intent: voice: invalid conversation id",
+			wantErr:     "ui: set mic intent: voice: invalid microphone intent sequence",
 		},
 	}
 	for _, tc := range tests {
@@ -234,7 +174,7 @@ func TestVoiceServiceSetMicIntent(t *testing.T) {
 			backend := &fakeVoiceBackend{intentResult: tc.result, intentErr: tc.err}
 			svc := ui.NewVoiceService(backend)
 
-			applied, err := svc.SetMicIntent(tc.sequence, tc.id)
+			applied, err := svc.SetMicIntent(tc.sequence, tc.enabled)
 			if tc.wantErr != "" {
 				require.Error(t, err)
 				require.Contains(t, err.Error(), tc.wantErr)
@@ -244,7 +184,7 @@ func TestVoiceServiceSetMicIntent(t *testing.T) {
 			require.Equal(t, tc.wantApplied, applied)
 			require.Equal(t, 1, backend.intentCalls)
 			require.Equal(t, tc.sequence, backend.lastSequence)
-			require.Equal(t, tc.id, backend.lastConversation)
+			require.Equal(t, tc.enabled, backend.lastEnabled)
 		})
 	}
 }
@@ -257,22 +197,21 @@ func TestVoiceServiceGetVoiceStatus(t *testing.T) {
 	}{
 		{
 			name:   "idle unavailable",
-			status: voiceapp.VoiceStatus{State: domain.VoiceIdle, Available: false, MicEnabled: false, Volume: 0.5},
+			status: voiceapp.VoiceStatus{State: voicedomain.VoiceIdle, Available: false, MicEnabled: false, Volume: 0.5},
 			want:   ui.VoiceStatus{State: "idle", Available: false, MicEnabled: false, Volume: 0.5},
 		},
 		{
 			name:   "listening available",
-			status: voiceapp.VoiceStatus{State: domain.VoiceListening, Available: true, MicEnabled: true, Volume: 1},
+			status: voiceapp.VoiceStatus{State: voicedomain.VoiceListening, Available: true, MicEnabled: true, Volume: 1},
 			want:   ui.VoiceStatus{State: "listening", Available: true, MicEnabled: true, Volume: 1},
 		},
 		{
 			name: "speaking available",
 			status: voiceapp.VoiceStatus{
-				State:             domain.VoiceSpeaking,
+				State:             voicedomain.VoiceSpeaking,
 				Available:         true,
 				MicEnabled:        false,
 				Volume:            0.25,
-				ConversationID:    "conv_1",
 				PlaybackMessageID: "msg_9",
 			},
 			want: ui.VoiceStatus{
@@ -280,7 +219,6 @@ func TestVoiceServiceGetVoiceStatus(t *testing.T) {
 				Available:         true,
 				MicEnabled:        false,
 				Volume:            0.25,
-				ConversationID:    "conv_1",
 				PlaybackMessageID: "msg_9",
 			},
 		},
@@ -298,7 +236,6 @@ func TestVoiceServiceGetVoiceStatus(t *testing.T) {
 				"available": `+boolText(tc.want.Available)+`,
 				"micEnabled": `+boolText(tc.want.MicEnabled)+`,
 				"volume": `+floatText(tc.want.Volume)+`,
-				"conversationId": "`+tc.want.ConversationID+`",
 				"playbackMessageId": "`+tc.want.PlaybackMessageID+`"
 			}`, string(payload))
 		})
@@ -345,7 +282,7 @@ func TestVoiceServiceStopPlayback(t *testing.T) {
 				require.NoError(t, err)
 			}
 			require.Equal(t, 1, backend.playbackCalls)
-			require.Equal(t, tc.messageID, backend.playbackID)
+			require.Equal(t, tc.messageID, backend.stopped)
 		})
 	}
 }
@@ -382,9 +319,8 @@ func TestVoiceEventSinkEvents(t *testing.T) {
 			name: "voice state without error",
 			emit: func(sink *ui.VoiceEventSink) {
 				sink.VoiceState(voiceapp.VoiceStateEvent{
-					State:             domain.VoiceSpeaking,
+					State:             voicedomain.VoiceSpeaking,
 					SessionID:         "vs_1",
-					ConversationID:    "conv_1",
 					MicEnabled:        true,
 					PlaybackMessageID: "msg_1",
 				})
@@ -395,22 +331,20 @@ func TestVoiceEventSinkEvents(t *testing.T) {
 				require.True(t, ok)
 				require.Equal(t, "speaking", payload.State)
 				require.Equal(t, "vs_1", payload.SessionID)
-				require.Equal(t, "conv_1", payload.ConversationID)
 				require.True(t, payload.MicEnabled)
 				require.Equal(t, "msg_1", payload.PlaybackMessageID)
 				require.Empty(t, payload.Error)
 			},
-			json: `{"state":"speaking","sessionId":"vs_1","conversationId":"conv_1","micEnabled":true,"playbackMessageId":"msg_1"}`,
+			json: `{"state":"speaking","sessionId":"vs_1","micEnabled":true,"playbackMessageId":"msg_1"}`,
 		},
 		{
 			name: "voice state with error",
 			emit: func(sink *ui.VoiceEventSink) {
 				sink.VoiceState(voiceapp.VoiceStateEvent{
-					State:          domain.VoiceIdle,
-					SessionID:      "vs_2",
-					ConversationID: "conv_2",
-					MicEnabled:     false,
-					Error:          "no active profile",
+					State:      voicedomain.VoiceIdle,
+					SessionID:  "vs_2",
+					MicEnabled: false,
+					Error:      "no active profile",
 				})
 			},
 			event: ui.EventVoiceState,
@@ -420,78 +354,49 @@ func TestVoiceEventSinkEvents(t *testing.T) {
 				require.Equal(t, "idle", payload.State)
 				require.Equal(t, "no active profile", payload.Error)
 			},
-			json: `{"state":"idle","sessionId":"vs_2","conversationId":"conv_2","micEnabled":false,"playbackMessageId":"","error":"no active profile"}`,
+			json: `{"state":"idle","sessionId":"vs_2","micEnabled":false,"playbackMessageId":"","error":"no active profile"}`,
 		},
 		{
 			name: "voice transcript",
 			emit: func(sink *ui.VoiceEventSink) {
 				sink.VoiceTranscript(voiceapp.VoiceTranscriptEvent{
-					ConversationID: "conv_1",
-					Text:           "hello",
+					Text: "hello",
 				})
 			},
 			event: ui.EventVoiceTranscript,
 			check: func(t *testing.T, data any) {
 				payload, ok := data.(ui.VoiceTranscriptPayload)
 				require.True(t, ok)
-				require.Equal(t, "conv_1", payload.ConversationID)
 				require.Equal(t, "hello", payload.Text)
 			},
-			json: `{"conversationId":"conv_1","text":"hello"}`,
-		},
-		{
-			name: "voice conversation created",
-			emit: func(sink *ui.VoiceEventSink) {
-				sink.VoiceConversationCreated(voiceapp.VoiceConversationCreatedEvent{
-					ConversationID:       "conv_2",
-					Title:                "Fresh topic",
-					MessageID:            "msg_1",
-					UserMessageIDs:       []string{"msg_u1"},
-					OriginConversationID: "conv_1",
-					OriginDeleted:        true,
-				})
-			},
-			event: ui.EventConversationCreated,
-			check: func(t *testing.T, data any) {
-				payload, ok := data.(ui.ConversationCreatedPayload)
-				require.True(t, ok)
-				require.Equal(t, "conv_2", payload.ConversationID)
-				require.Equal(t, "Fresh topic", payload.Title)
-				require.Equal(t, "msg_1", payload.MessageID)
-				require.Equal(t, []string{"msg_u1"}, payload.UserMessageIDs)
-				require.Equal(t, "conv_1", payload.OriginConversationID)
-				require.True(t, payload.OriginDeleted)
-				require.Empty(t, payload.Messages)
-			},
-			json: `{"conversationId":"conv_2","title":"Fresh topic","messageId":"msg_1","userMessageIds":["msg_u1"],"originConversationId":"conv_1","originDeleted":true}`,
+			json: `{"text":"hello"}`,
 		},
 		{
 			name: "voice interruption yield",
 			emit: func(sink *ui.VoiceEventSink) {
 				sink.VoiceInterruption(voiceapp.VoiceInterruptionEvent{
-					SessionID:      "vs_1",
-					ConversationID: "conv_1",
-					Decision:       domain.InterruptionYield,
-					Transcript:     "stop",
+					SessionID:  "vs_1",
+					Decision:   voicedomain.InterruptionYield,
+					Transcript: "stop",
 				})
 			},
 			event: ui.EventVoiceInterruption,
 			check: func(t *testing.T, data any) {
 				payload, ok := data.(ui.VoiceInterruptionPayload)
 				require.True(t, ok)
+				require.Equal(t, "vs_1", payload.SessionID)
 				require.Equal(t, "yield", payload.Decision)
 				require.Equal(t, "stop", payload.Transcript)
 			},
-			json: `{"sessionId":"vs_1","conversationId":"conv_1","decision":"yield","transcript":"stop"}`,
+			json: `{"sessionId":"vs_1","decision":"yield","transcript":"stop"}`,
 		},
 		{
 			name: "voice interruption retort",
 			emit: func(sink *ui.VoiceEventSink) {
 				sink.VoiceInterruption(voiceapp.VoiceInterruptionEvent{
-					SessionID:      "vs_1",
-					ConversationID: "conv_1",
-					Decision:       domain.InterruptionRetort,
-					Transcript:     "tease",
+					SessionID:  "vs_1",
+					Decision:   voicedomain.InterruptionRetort,
+					Transcript: "tease",
 				})
 			},
 			event: ui.EventVoiceInterruption,
@@ -501,81 +406,7 @@ func TestVoiceEventSinkEvents(t *testing.T) {
 				require.Equal(t, "retort", payload.Decision)
 				require.Equal(t, "tease", payload.Transcript)
 			},
-			json: `{"sessionId":"vs_1","conversationId":"conv_1","decision":"retort","transcript":"tease"}`,
-		},
-		{
-			name: "voice reply delta",
-			emit: func(sink *ui.VoiceEventSink) {
-				sink.VoiceReplyDelta(voiceapp.VoiceReplyDeltaEvent{
-					ConversationID: "conv_1",
-					MessageID:      "msg_1",
-					Delta:          "Hi",
-				})
-			},
-			event: ui.EventReplyDelta,
-			check: func(t *testing.T, data any) {
-				payload, ok := data.(ui.ReplyDeltaPayload)
-				require.True(t, ok)
-				require.Equal(t, "conv_1", payload.ConversationID)
-				require.Equal(t, "msg_1", payload.MessageID)
-				require.Equal(t, "Hi", payload.Delta)
-			},
-			json: `{"conversationId":"conv_1","messageId":"msg_1","delta":"Hi"}`,
-		},
-		{
-			name: "voice reply done",
-			emit: func(sink *ui.VoiceEventSink) {
-				sink.VoiceReplyDone(voiceapp.VoiceReplyDoneEvent{
-					ConversationID: "conv_1",
-					MessageID:      "msg_1",
-					Text:           "Hello there.",
-				})
-			},
-			event: ui.EventReplyDone,
-			check: func(t *testing.T, data any) {
-				payload, ok := data.(ui.ReplyDonePayload)
-				require.True(t, ok)
-				require.Equal(t, "conv_1", payload.ConversationID)
-				require.Equal(t, "msg_1", payload.MessageID)
-				require.Equal(t, "Hello there.", payload.Text)
-			},
-			json: `{"conversationId":"conv_1","messageId":"msg_1","text":"Hello there."}`,
-		},
-		{
-			name: "voice reply failed",
-			emit: func(sink *ui.VoiceEventSink) {
-				sink.VoiceReplyFailed(voiceapp.VoiceReplyFailedEvent{
-					ConversationID: "conv_1",
-					MessageID:      "msg_1",
-					Error:          "provider down",
-				})
-			},
-			event: ui.EventReplyFailed,
-			check: func(t *testing.T, data any) {
-				payload, ok := data.(ui.ReplyFailedPayload)
-				require.True(t, ok)
-				require.Equal(t, "conv_1", payload.ConversationID)
-				require.Equal(t, "msg_1", payload.MessageID)
-				require.Equal(t, "provider down", payload.Error)
-			},
-			json: `{"conversationId":"conv_1","messageId":"msg_1","error":"provider down"}`,
-		},
-		{
-			name: "voice reply cancelled",
-			emit: func(sink *ui.VoiceEventSink) {
-				sink.VoiceReplyCancelled(voiceapp.VoiceReplyCancelledEvent{
-					ConversationID: "conv_1",
-					MessageID:      "msg_1",
-				})
-			},
-			event: ui.EventReplyCancelled,
-			check: func(t *testing.T, data any) {
-				payload, ok := data.(ui.ReplyCancelledPayload)
-				require.True(t, ok)
-				require.Equal(t, "conv_1", payload.ConversationID)
-				require.Equal(t, "msg_1", payload.MessageID)
-			},
-			json: `{"conversationId":"conv_1","messageId":"msg_1"}`,
+			json: `{"sessionId":"vs_1","decision":"retort","transcript":"tease"}`,
 		},
 		{
 			name: "voice mic level",
@@ -608,16 +439,16 @@ func TestVoiceEventSinkEvents(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			emitter := &fakeEmitter{}
+			emitter := &emitter{}
 			sink := ui.NewVoiceEventSink(emitter)
 			tc.emit(sink)
 
 			events := emitter.snapshot()
 			require.Len(t, events, 1)
-			require.Equal(t, tc.event, events[0].Name)
-			tc.check(t, events[0].Data)
+			require.Equal(t, tc.event, events[0].name)
+			tc.check(t, events[0].data)
 
-			payload, err := json.Marshal(events[0].Data)
+			payload, err := json.Marshal(events[0].data)
 			require.NoError(t, err)
 			require.JSONEq(t, tc.json, string(payload))
 		})
@@ -627,17 +458,9 @@ func TestVoiceEventSinkEvents(t *testing.T) {
 func TestVoiceEventSinkNilEmitter(t *testing.T) {
 	sink := ui.NewVoiceEventSink(nil)
 	require.NotPanics(t, func() {
-		sink.VoiceState(voiceapp.VoiceStateEvent{State: domain.VoiceIdle})
+		sink.VoiceState(voiceapp.VoiceStateEvent{State: voicedomain.VoiceIdle})
 		sink.VoiceTranscript(voiceapp.VoiceTranscriptEvent{Text: "hi"})
-		sink.VoiceConversationCreated(voiceapp.VoiceConversationCreatedEvent{ConversationID: "conv_1"})
-		sink.VoiceInterruption(voiceapp.VoiceInterruptionEvent{Decision: domain.InterruptionYield})
-		sink.VoiceReplyDelta(voiceapp.VoiceReplyDeltaEvent{ConversationID: "conv_1"})
-		sink.VoiceReplyDone(voiceapp.VoiceReplyDoneEvent{ConversationID: "conv_1"})
-		sink.VoiceReplyFailed(voiceapp.VoiceReplyFailedEvent{ConversationID: "conv_1"})
-		sink.VoiceReplyCancelled(voiceapp.VoiceReplyCancelledEvent{ConversationID: "conv_1"})
-		sink.VoiceReplyReasoning(voiceapp.VoiceReplyReasoningEvent{ConversationID: "conv_1"})
-		sink.VoiceReplyToolCall(voiceapp.VoiceReplyToolCallEvent{ConversationID: "conv_1"})
-		sink.VoiceReplyActivity(voiceapp.VoiceReplyActivityEvent{ConversationID: "conv_1"})
+		sink.VoiceInterruption(voiceapp.VoiceInterruptionEvent{Decision: voicedomain.InterruptionYield})
 		sink.VoiceMicLevel(voiceapp.VoiceMicLevelEvent{Level: 0.1})
 	})
 }

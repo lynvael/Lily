@@ -1,18 +1,14 @@
 package app
 
-import (
-	"github.com/lynvael/Lily/internal/conversation/domain"
-)
+import "github.com/lynvael/Lily/internal/conversation/domain"
 
-// attachActivityUpdates appends the conversation's pending activity changes to
-// event, merging repeated upserts in the same event to their latest form; each
-// change carries only changed entries/rounds, never payload copies or full
-// history.
-func attachActivityUpdates(conv *domain.Conversation, event *ReplyEvent) {
-	if conv == nil || event == nil {
+// attachActivityUpdates appends the reply's pending activity changes to event,
+// merging repeated upserts in the same event to their latest form.
+func attachActivityUpdates(reply *domain.Reply, event *ReplyEvent) {
+	if reply == nil || event == nil {
 		return
 	}
-	updates := conv.PullActivityUpdates()
+	updates := reply.PullActivityUpdates()
 	if len(updates) == 0 {
 		return
 	}

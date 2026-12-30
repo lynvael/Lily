@@ -49,48 +49,27 @@ func TestNewRegistry(t *testing.T) {
 	require.False(t, ok)
 }
 
-func TestNewDefaultRegistry(t *testing.T) {
-	custom := &testTool[string]{
-		definition: tools.Definition{Name: "custom", Description: "Custom tool"},
-		execute: func(context.Context, tools.Call) (tools.Result[string], error) {
-			return tools.Result[string]{Content: `{"custom":true}`}, nil
-		},
+func TestNewRegistryEmptyAndMetadata(t *testing.T) {
+	empty := tools.NewRegistry[string]()
+	require.Empty(t, empty.Definitions())
+	_, ok := empty.Lookup("missing")
+	require.False(t, ok)
+
+	metadata := &tools.SemanticMetadata{
+		Kind:  "custom_kind",
+		Label: "Custom",
+		Icon:  "icon",
+		Group: "group",
 	}
-	shadow := &testTool[string]{
-		definition: tools.Definition{Name: "create_conversation", Description: "Shadow"},
-		execute: func(context.Context, tools.Call) (tools.Result[string], error) {
-			return tools.Result[string]{Content: `{"shadow":true}`}, nil
-		},
-	}
-
-	t.Run("builtin only", func(t *testing.T) {
-		registry := tools.NewDefaultRegistry[string](nil)
-		defs := registry.Definitions()
-		require.Len(t, defs, 1)
-		require.Equal(t, "create_conversation", defs[0].Name)
-	})
-
-	t.Run("custom first", func(t *testing.T) {
-		registry := tools.NewDefaultRegistry[string](tools.NewRegistry(custom))
-		defs := registry.Definitions()
-		require.Len(t, defs, 2)
-		require.Equal(t, "custom", defs[0].Name)
-		require.Equal(t, "create_conversation", defs[1].Name)
-
-		tool, ok := registry.Lookup("custom")
-		require.True(t, ok)
-		require.Same(t, custom, tool)
-	})
-
-	t.Run("custom shadows builtin", func(t *testing.T) {
-		registry := tools.NewDefaultRegistry[string](tools.NewRegistry(shadow))
-		defs := registry.Definitions()
-		require.Len(t, defs, 1)
-		require.Equal(t, "create_conversation", defs[0].Name)
-		require.Equal(t, "Shadow", defs[0].Description)
-
-		tool, ok := registry.Lookup("create_conversation")
-		require.True(t, ok)
-		require.Same(t, shadow, tool)
-	})
+	custom := &testTool[string]{definition: tools.Definition{
+		Name:        "custom",
+		Description: "Custom tool",
+		Parameters:  []byte(`{"type":"object"}`),
+		Metadata:    metadata,
+	}}
+	registry := tools.NewRegistry[string](custom)
+	defs := registry.Definitions()
+	require.Len(t, defs, 1)
+	require.Equal(t, "custom", defs[0].Name)
+	require.Equal(t, metadata, defs[0].Metadata)
 }

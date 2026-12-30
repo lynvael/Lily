@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"sync"
 	"testing"
 	"time"
@@ -53,18 +52,6 @@ func (e *lilyTestEmitter) count(name string) int {
 	return count
 }
 
-func (e *lilyTestEmitter) eventsNamed(name string) []any {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	var out []any
-	for _, ev := range e.events {
-		if ev.name == name {
-			out = append(out, ev.data)
-		}
-	}
-	return out
-}
-
 func (e *lilyTestEmitter) waitFor(t *testing.T, name string, count int) {
 	t.Helper()
 	require.Eventually(t, func() bool {
@@ -103,27 +90,6 @@ func (m *lilyPromptModel) waitPrompts(t *testing.T, count int) []string {
 		return len(m.recordedPrompts()) >= count
 	}, 2*time.Second, 5*time.Millisecond, "recorded %d prompts", count)
 	return m.recordedPrompts()
-}
-
-type lilyPromptFactory struct {
-	model convports.ChatModel
-}
-
-func (f lilyPromptFactory) Build(context.Context, engines.ProfileID) (convports.ChatModel, error) {
-	return f.model, nil
-}
-
-func collectDialogueReply(t *testing.T, stream voiceports.DialogueStream) []voiceports.DialogueEvent {
-	t.Helper()
-	var events []voiceports.DialogueEvent
-	for {
-		ev, err := stream.Recv()
-		if errors.Is(err, io.EOF) {
-			return events
-		}
-		require.NoError(t, err)
-		events = append(events, ev)
-	}
 }
 
 func newLilySettings(t *testing.T, prompt string) *settingsapp.Service {
@@ -282,9 +248,8 @@ func TestLilyInterruptionBridgePrepareResolve(t *testing.T) {
 	require.NoError(t, settingsSvc.UpdateArbiterSystemPrompt(ctx, "New instructions."))
 	require.NoError(t, settingsSvc.UpdateArbiterRetortPrompt(ctx, "New retort."))
 	got := adapter.Resolve(ctx, preparation, voiceports.InterruptionInput{
-		ConversationID: "conv_1",
-		CurrentReply:   "partial reply",
-		UserPhrase:     "wait",
+		CurrentReply: "partial reply",
+		UserPhrase:   "wait",
 	})
 	require.NoError(t, got.Err)
 	require.True(t, got.Attempted)
@@ -329,8 +294,7 @@ func TestLilyInterruptionBridgePrepareResolve(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, nextPreparation.Configured())
 	gotNext := adapter.Resolve(ctx, nextPreparation, voiceports.InterruptionInput{
-		ConversationID: "conv_1",
-		UserPhrase:     "again",
+		UserPhrase: "again",
 	})
 	require.NoError(t, gotNext.Err)
 	require.Equal(t, "New retort.", gotNext.Directive)
@@ -366,8 +330,7 @@ func TestLilyInterruptionBridgeFallbackDetail(t *testing.T) {
 	prep, err := adapter.Prepare(ctx)
 	require.NoError(t, err)
 	got := adapter.Resolve(ctx, prep, voiceports.InterruptionInput{
-		ConversationID: "conv_1",
-		UserPhrase:     "wait",
+		UserPhrase: "wait",
 	})
 	require.ErrorIs(t, got.Err, lilyports.ErrDecisionLowConfidence)
 	require.True(t, got.Attempted)
@@ -425,8 +388,7 @@ func TestLilyDefaultRetortPromptSharedWithUIAndExecution(t *testing.T) {
 	prep, err := adapter.Prepare(ctx)
 	require.NoError(t, err)
 	got := adapter.Resolve(ctx, prep, voiceports.InterruptionInput{
-		ConversationID: "conv_1",
-		UserPhrase:     "wait",
+		UserPhrase: "wait",
 	})
 	require.NoError(t, got.Err)
 	require.Equal(t, dto.ArbiterRetortDefaultPrompt, got.Directive)
@@ -435,106 +397,61 @@ func TestLilyDefaultRetortPromptSharedWithUIAndExecution(t *testing.T) {
 func TestLilyHistoryAdapterReturnsLastTwelveRawMessages(t *testing.T) {
 	ctx := context.Background()
 	settingsSvc := newLilySettings(t, "You are Lily.")
-	store := newDialogueMemStore()
-	conversationSvc := conversationapp.NewService(
-		store,
-		lilyPromptFactory{model: &lilyPromptModel{}},
-		&settingsProfileProvider{settings: settingsSvc},
-		newToolExecutor(nil),
-		conversationapp.WithLogger(discardLogger()),
-	)
-	t.Cleanup(func() {
-		require.NoError(t, conversationSvc.Shutdown(context.Background()))
-	})
-	conv, err := conversationSvc.CreateConversation(ctx, "History")
-	require.NoError(t, err)
-	stored, err := store.Get(ctx, conv.ID())
-	require.NoError(t, err)
-	for i := range 15 {
-		id, idErr := convdomain.NewMessageID()
-		require.NoError(t, idErr)
-		_, appendErr := stored.AppendUserMessage(id, fmt.Sprintf("m%d", i), time.Now())
-		require.NoError(t, appendErr)
+	model := &lilyPromptModel{}
+	env := newTestCoordinatorEnv(t, newDialogueMemStore(), model, settingsSvc)
+	for i := 0; i < 7; i++ {
+		_, err := env.coord.SendText(ctx, fmt.Sprintf("m%d", i))
+		require.NoError(t, err)
+		env.emitter.waitFor(t, ui.EventReplyDone, i+1)
 	}
-	require.NoError(t, store.Save(ctx, stored))
 
-	history := &lilyHistory{conversations: conversationSvc}
-	messages, err := history.Messages(ctx, string(conv.ID()), 12)
+	history := &lilyHistory{conversations: env.svc}
+	messages, err := history.Messages(ctx, 12)
 	require.NoError(t, err)
 	require.Len(t, messages, 12)
-	require.Equal(t, "m3", messages[0].Text)
-	require.Equal(t, "m14", messages[11].Text)
+	require.Equal(t, "m1", messages[0].Text)
+	require.Equal(t, "ok", messages[len(messages)-1].Text)
 
-	empty, err := history.Messages(ctx, string(conv.ID()), 0)
+	empty, err := history.Messages(ctx, 0)
 	require.NoError(t, err)
 	require.Empty(t, empty)
-
-	unknown, err := convdomain.NewConversationID()
-	require.NoError(t, err)
-	_, err = history.Messages(ctx, string(unknown), 12)
-	require.ErrorIs(t, err, convports.ErrNotFound)
 }
 
-func TestLilySharedServiceRoutesUIAndVoiceWithPromptIsolation(t *testing.T) {
+func TestLilySharedServiceRoutesTextAndVoiceWithPromptIsolation(t *testing.T) {
 	ctx := context.Background()
 	settingsSvc := newLilySettings(t, "You are Lily.")
-	provider := &settingsProfileProvider{settings: settingsSvc}
 	model := &lilyPromptModel{}
-	conversationSvc := conversationapp.NewService(
-		newDialogueMemStore(),
-		lilyPromptFactory{model: model},
-		provider,
-		newToolExecutor(nil),
-		conversationapp.WithLogger(discardLogger()),
-	)
-	t.Cleanup(func() {
-		require.NoError(t, conversationSvc.Shutdown(context.Background()))
-	})
-	lilySvc := newLilyTestService(t, conversationSvc, settingsSvc, newTestDecisionFactory())
+	env := newTestCoordinatorEnv(t, newDialogueMemStore(), model, settingsSvc)
+	chatService := ui.NewChatService(newChatBackend(env.coord), env.emitter)
+	adapter := newDialogueAdapter(env.coord)
 
-	emitter := &lilyTestEmitter{}
-	chatService := ui.NewChatService(newChatBackend(conversationSvc, lilySvc), emitter)
-	uiConv, err := chatService.CreateConversation("UI chat")
+	replyID, err := chatService.SendMessage("hello")
 	require.NoError(t, err)
-	voiceConv, err := conversationSvc.CreateConversation(ctx, "Voice chat")
+	env.emitter.waitFor(t, ui.EventReplyDone, 1)
+	prompts := model.waitPrompts(t, 1)
+	require.Equal(t, []string{"You are Lily."}, prompts)
+	page, err := env.svc.GetHistory(ctx, convports.HistoryPageQuery{Limit: 10})
 	require.NoError(t, err)
+	require.Len(t, page.Messages, 2)
+	require.Equal(t, convdomain.RoleUser, page.Messages[0].Message.Role())
+	require.Equal(t, "hello", page.Messages[0].Message.Text())
+	require.Equal(t, replyID, string(page.Messages[1].Message.ID()))
 
-	replyID, err := chatService.SendMessage(uiConv.ID, "hello")
+	voiceReplyID, err := adapter.SendMessages(ctx, []string{"first", "second"}, "  Be brief.  ")
 	require.NoError(t, err)
-	parsedReplyID, err := convdomain.ParseMessageID(replyID)
-	require.NoError(t, err)
-	emitter.waitFor(t, ui.EventReplyDone, 1)
-	require.Equal(t, []string{"You are Lily."}, model.waitPrompts(t, 1))
-	uiConvState, err := conversationSvc.GetConversation(ctx, convdomain.ConversationID(uiConv.ID))
-	require.NoError(t, err)
-	messages := uiConvState.Messages()
-	require.Len(t, messages, 2)
-	require.Equal(t, convdomain.RoleUser, messages[0].Role())
-	require.Equal(t, "hello", messages[0].Text())
-	require.Equal(t, parsedReplyID, messages[1].ID())
-
-	adapter := newDialogueAdapter(conversationSvc, lilySvc)
-	stream, err := adapter.SendMessages(
-		ctx,
-		string(voiceConv.ID()),
-		[]string{"first", "second"},
-		"  Be brief.  ",
-	)
-	require.NoError(t, err)
-	events := collectDialogueReply(t, stream)
-	require.Equal(t, voiceports.DialogueStarted, events[0].Kind)
-	require.Equal(t, voiceports.DialogueDone, events[len(events)-1].Kind)
-	prompts := model.waitPrompts(t, 2)
+	require.NotEmpty(t, voiceReplyID)
+	env.emitter.waitFor(t, ui.EventReplyDone, 2)
+	prompts = model.waitPrompts(t, 2)
 	require.Equal(t, "You are Lily.\n\nBe brief.", prompts[1])
-	voiceState, err := conversationSvc.GetConversation(ctx, voiceConv.ID())
+	page, err = env.svc.GetHistory(ctx, convports.HistoryPageQuery{Limit: 10})
 	require.NoError(t, err)
-	require.Len(t, voiceState.Messages(), 3)
-	require.Equal(t, "first", voiceState.Messages()[0].Text())
-	require.Equal(t, "second", voiceState.Messages()[1].Text())
+	require.Len(t, page.Messages, 5)
+	require.Equal(t, "first", page.Messages[2].Message.Text())
+	require.Equal(t, "second", page.Messages[3].Message.Text())
 
-	_, err = chatService.SendMessage(uiConv.ID, "again")
+	_, err = chatService.SendMessage("again")
 	require.NoError(t, err)
-	emitter.waitFor(t, ui.EventReplyDone, 2)
+	env.emitter.waitFor(t, ui.EventReplyDone, 3)
 	prompts = model.waitPrompts(t, 3)
 	require.Equal(t, "You are Lily.", prompts[2])
 
@@ -542,15 +459,15 @@ func TestLilySharedServiceRoutesUIAndVoiceWithPromptIsolation(t *testing.T) {
 		LLMProfile:   "openai-main",
 		SystemPrompt: "You are Nova.",
 	}))
-	stream, err = adapter.SendMessages(ctx, string(voiceConv.ID()), []string{"third"}, "")
+	_, err = adapter.SendMessages(ctx, []string{"third"}, "")
 	require.NoError(t, err)
-	_ = collectDialogueReply(t, stream)
+	env.emitter.waitFor(t, ui.EventReplyDone, 4)
 	prompts = model.waitPrompts(t, 4)
 	require.Equal(t, "You are Nova.", prompts[3])
 
-	_, err = chatService.SendMessage(uiConv.ID, "fourth")
+	_, err = chatService.SendMessage("fourth")
 	require.NoError(t, err)
-	emitter.waitFor(t, ui.EventReplyDone, 3)
+	env.emitter.waitFor(t, ui.EventReplyDone, 5)
 	prompts = model.waitPrompts(t, 5)
 	require.Equal(t, "You are Nova.", prompts[4])
 }
@@ -586,116 +503,43 @@ func TestUIChatBridgeCancellation(t *testing.T) {
 	ctx := context.Background()
 	settingsSvc := newLilySettings(t, "You are Lily.")
 	model := newBlockingReplyModel()
-	conversationSvc := conversationapp.NewService(
-		newDialogueMemStore(),
-		lilyPromptFactory{model: model},
-		&settingsProfileProvider{settings: settingsSvc},
-		newToolExecutor(nil),
-		conversationapp.WithLogger(discardLogger()),
-	)
-	t.Cleanup(func() {
-		require.NoError(t, conversationSvc.Shutdown(context.Background()))
-	})
-	lilySvc := newLilyTestService(t, conversationSvc, settingsSvc, newTestDecisionFactory())
-	emitter := &lilyTestEmitter{}
-	chatService := ui.NewChatService(newChatBackend(conversationSvc, lilySvc), emitter)
-	conv, err := chatService.CreateConversation("Cancel chat")
-	require.NoError(t, err)
+	env := newTestCoordinatorEnv(t, newDialogueMemStore(), model, settingsSvc)
+	chatService := ui.NewChatService(newChatBackend(env.coord), env.emitter)
 
-	replyID, err := chatService.SendMessage(conv.ID, "hello")
+	replyID, err := chatService.SendMessage("hello")
 	require.NoError(t, err)
 	select {
 	case <-model.started:
 	case <-time.After(2 * time.Second):
 		t.Fatal("model stream did not start")
 	}
-	require.NoError(t, chatService.CancelReply(conv.ID, replyID))
-	emitter.waitFor(t, ui.EventReplyCancelled, 1)
+	require.NoError(t, chatService.CancelReply(replyID))
+	env.emitter.waitFor(t, ui.EventReplyCancelled, 1)
 
-	state, err := conversationSvc.GetConversation(ctx, convdomain.ConversationID(conv.ID))
+	page, err := env.svc.GetHistory(ctx, convports.HistoryPageQuery{Limit: 10})
 	require.NoError(t, err)
-	messages := state.Messages()
-	require.Len(t, messages, 2)
-	require.Equal(t, convdomain.MessageCancelled, messages[1].Status())
-}
-
-func TestUIChatBridgeMove(t *testing.T) {
-	ctx := context.Background()
-	settingsSvc := newLilySettings(t, "You are Lily.")
-	store := newDialogueMemStore()
-	model := &dialogueChatModel{}
-	conversationSvc := conversationapp.NewService(
-		store,
-		&dialogueChatFactory{model: model},
-		&settingsProfileProvider{settings: settingsSvc},
-		newToolExecutor(nil),
-		conversationapp.WithLogger(discardLogger()),
-	)
-	t.Cleanup(func() {
-		require.NoError(t, conversationSvc.Shutdown(context.Background()))
-	})
-	lilySvc := newLilyTestService(t, conversationSvc, settingsSvc, newTestDecisionFactory())
-	emitter := &lilyTestEmitter{}
-	chatService := ui.NewChatService(newChatBackend(conversationSvc, lilySvc), emitter)
-	conv, err := chatService.CreateConversation("Origin")
-	require.NoError(t, err)
-
-	_, err = chatService.SendMessage(conv.ID, "start a new topic")
-	require.NoError(t, err)
-	emitter.waitFor(t, ui.EventConversationCreated, 1)
-	emitter.waitFor(t, ui.EventReplyDone, 1)
-
-	created, ok := emitter.eventsNamed(ui.EventConversationCreated)[0].(ui.ConversationCreatedPayload)
-	require.True(t, ok)
-	require.NotEmpty(t, created.ConversationID)
-	require.NotEqual(t, conv.ID, created.ConversationID)
-	require.Equal(t, "Fresh topic", created.Title)
-	require.Equal(t, conv.ID, created.OriginConversationID)
-	require.True(t, created.OriginDeleted)
-	_, err = conversationSvc.GetConversation(ctx, convdomain.ConversationID(conv.ID))
-	require.ErrorIs(t, err, convports.ErrNotFound)
+	require.Len(t, page.Messages, 2)
+	require.Equal(t, convdomain.MessageCancelled, page.Messages[1].Message.Status())
 }
 
 func TestDialogueAdapterCancellation(t *testing.T) {
 	ctx := context.Background()
 	settingsSvc := newLilySettings(t, "You are Lily.")
 	model := newBlockingReplyModel()
-	conversationSvc := conversationapp.NewService(
-		newDialogueMemStore(),
-		lilyPromptFactory{model: model},
-		&settingsProfileProvider{settings: settingsSvc},
-		newToolExecutor(nil),
-		conversationapp.WithLogger(discardLogger()),
-	)
-	t.Cleanup(func() {
-		require.NoError(t, conversationSvc.Shutdown(context.Background()))
-	})
-	lilySvc := newLilyTestService(t, conversationSvc, settingsSvc, newTestDecisionFactory())
-	adapter := newDialogueAdapter(conversationSvc, lilySvc)
-	conv, err := conversationSvc.CreateConversation(ctx, "Cancel voice")
-	require.NoError(t, err)
+	env := newTestCoordinatorEnv(t, newDialogueMemStore(), model, settingsSvc)
+	adapter := newDialogueAdapter(env.coord)
 
-	stream, err := adapter.SendMessages(ctx, string(conv.ID()), []string{"hello"}, "")
+	replyID, err := adapter.SendMessages(ctx, []string{"hello"}, "")
 	require.NoError(t, err)
-	started, err := stream.Recv()
-	require.NoError(t, err)
-	require.Equal(t, voiceports.DialogueStarted, started.Kind)
 	select {
 	case <-model.started:
 	case <-time.After(2 * time.Second):
 		t.Fatal("model stream did not start")
 	}
-	require.NoError(t, stream.Close())
-	var terminal voiceports.DialogueEventKind
-	for {
-		ev, recvErr := stream.Recv()
-		if errors.Is(recvErr, io.EOF) {
-			break
-		}
-		require.NoError(t, recvErr)
-		if ev.Kind == voiceports.DialogueCancelled || ev.Kind == voiceports.DialogueFailed {
-			terminal = ev.Kind
-		}
-	}
-	require.Equal(t, voiceports.DialogueCancelled, terminal)
+	require.NoError(t, adapter.CancelReply(ctx, replyID))
+	env.emitter.waitFor(t, ui.EventReplyCancelled, 1)
+	require.Eventually(t, func() bool {
+		events := env.voice.snapshot()
+		return len(events) > 0 && events[len(events)-1].Kind == voiceports.DialogueCancelled
+	}, 2*time.Second, 5*time.Millisecond, "voice cancellation event")
 }

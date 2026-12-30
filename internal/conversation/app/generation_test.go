@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	app "github.com/lynvael/Lily/internal/conversation/app"
+	"github.com/lynvael/Lily/internal/conversation/app"
 	"github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/conversation/ports"
 )
@@ -51,34 +51,27 @@ func TestTerminalCancellationBeforeFailedClaimWins(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			recorder := &recordingUsageRecorder{}
+			recorder := &recordingUsage{}
 			model := &fakeChatModel{streamFn: func(context.Context, ports.ChatRequest) (ports.ChatStream, error) {
 				return &scriptedStream{chunks: tc.chunks, err: tc.streamErr}, nil
 			}}
-			svc, store, _ := setupWithOptions(
+			svc, repo, _ := setupWithOptions(
 				t,
 				model,
 				app.WithClock(steppingClock(time.Millisecond)),
 				app.WithUsageRecorder(recorder),
 			)
-			id := createConversation(t, svc)
-
 			claimReached := make(chan struct{})
 			release := make(chan struct{})
 			var releaseOnce sync.Once
-			unblock := func() {
-				releaseOnce.Do(func() { close(release) })
-			}
+			unblock := func() { releaseOnce.Do(func() { close(release) }) }
 			t.Cleanup(unblock)
 			app.SetBeforeTerminalClaimHookForTest(svc, func() {
 				close(claimReached)
 				<-release
 			})
 
-			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-				ConversationID: id,
-				Text:           "hi",
-			})
+			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 			require.NoError(t, err)
 			select {
 			case <-claimReached:
@@ -88,7 +81,7 @@ func TestTerminalCancellationBeforeFailedClaimWins(t *testing.T) {
 			require.NoError(t, stream.Close())
 			unblock()
 
-			events := collect(t, stream)
+			events := collect(stream)
 			require.Equal(t, tc.wantKinds, kinds(events))
 			terminal := events[len(events)-1]
 			require.Equal(t, app.ReplyCancelled, terminal.Kind)
@@ -96,12 +89,10 @@ func TestTerminalCancellationBeforeFailedClaimWins(t *testing.T) {
 			require.Len(t, terminal.Stats.Steps, 1)
 			require.Equal(t, tc.wantStepFailed, terminal.Stats.Steps[0].Failed)
 
-			stored, err := store.Get(context.Background(), id)
-			require.NoError(t, err)
-			messages := stored.Messages()
-			require.Len(t, messages, 2)
-			require.Equal(t, domain.MessageCancelled, messages[1].Status())
-			require.Equal(t, terminal.Stats, messages[1].Stats())
+			msgs := repo.snapshotMessages()
+			require.Len(t, msgs, 2)
+			require.Equal(t, domain.MessageCancelled, msgs[1].message.Status())
+			require.Equal(t, terminal.Stats, msgs[1].message.Stats())
 
 			calls := recorder.snapshot()
 			require.Len(t, calls, 1)
@@ -130,25 +121,23 @@ func TestCancelSaveAndReconcileFailureEmitsLocalFinalToolSnapshot(t *testing.T) 
 	model := &fakeChatModel{streamFn: func(_ context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {
 		return roundStream, nil
 	}}
-	recorder := &recordingUsageRecorder{}
-	svc, store, _ := setupWithTools(
+	recorder := &recordingUsage{}
+	svc, repo, _ := setupWithTools(
 		t,
 		model,
 		newTestToolRegistry(tool),
 		app.WithClock(steppingClock(time.Millisecond)),
 		app.WithUsageRecorder(recorder),
 	)
-	id := createConversation(t, svc)
-
 	saveErr := errors.New("store unavailable")
-	store.setSaveHook(func(c *domain.Conversation) error {
-		if hasAssistantStatus(c, domain.MessageCancelled) {
+	repo.setFinalizeHook(func(reply domain.Reply) error {
+		if reply.Status() == domain.MessageCancelled {
 			return saveErr
 		}
 		return nil
 	})
 
-	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 	require.NoError(t, err)
 	started, err := stream.Recv()
 	require.NoError(t, err)
@@ -160,7 +149,7 @@ func TestCancelSaveAndReconcileFailureEmitsLocalFinalToolSnapshot(t *testing.T) 
 	}
 	require.NoError(t, stream.Close())
 
-	events := collect(t, stream)
+	events := collect(stream)
 	require.Equal(t, []app.ReplyEventKind{
 		app.ReplyToolCall,
 		app.ReplyToolCall,
@@ -181,12 +170,9 @@ func TestCancelSaveAndReconcileFailureEmitsLocalFinalToolSnapshot(t *testing.T) 
 	require.Equal(t, domain.UsageOutcomeOK, calls[0].entries[0].Outcome)
 	require.Equal(t, domain.UsageOutcomeCancelled, calls[0].entries[1].Outcome)
 
-	stored, err := store.Get(context.Background(), id)
-	require.NoError(t, err)
-	messages := stored.Messages()
-	require.Len(t, messages, 2)
-	require.Equal(t, domain.MessageStreaming, messages[1].Status())
-	records := messages[1].ToolCalls()
+	msg := repo.snapshotMessages()[1].message
+	require.Equal(t, domain.MessageStreaming, msg.Status())
+	records := msg.ToolCalls()
 	require.Len(t, records, 1)
 	require.Equal(t, domain.ToolCallRunning, records[0].Status)
 }

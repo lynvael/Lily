@@ -3,7 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
-	"errors"
+	"encoding/json"
 	"log/slog"
 	"strings"
 	"testing"
@@ -14,37 +14,36 @@ import (
 	"github.com/lynvael/Lily/internal/conversation/ports"
 )
 
-type budgetTestModel struct {
-	window int
-}
-
-func (budgetTestModel) Stream(context.Context, ports.ChatRequest) (ports.ChatStream, error) {
-	return nil, errors.New("unused")
-}
-
-func (budgetTestModel) Close() error { return nil }
-
-func (m budgetTestModel) ContextWindowTokens() int { return m.window }
-
-type plainBudgetModel struct{}
-
-func (plainBudgetModel) Stream(context.Context, ports.ChatRequest) (ports.ChatStream, error) {
-	return nil, errors.New("unused")
-}
-
-func (plainBudgetModel) Close() error { return nil }
-
-func budgetUser(content string) ports.ChatMessage {
-	return ports.ChatMessage{Role: domain.RoleUser, Content: content}
-}
-
-func budgetAssistant(content string) ports.ChatMessage {
-	return ports.ChatMessage{Role: domain.RoleAssistant, Content: content}
-}
-
 func budgetLogger() (*slog.Logger, *bytes.Buffer) {
 	var buf bytes.Buffer
 	return slog.New(slog.NewTextHandler(&buf, nil)), &buf
+}
+
+func repoWithGroups(groups ...ports.ContextGroup) *contextRepo {
+	return &contextRepo{pages: map[int64]ports.ContextPage{
+		0: {Groups: groups},
+	}}
+}
+
+func userGroup(seq int64, texts ...string) ports.ContextGroup {
+	msgs := make([]ports.ContextMessage, 0, len(texts))
+	for _, text := range texts {
+		msgs = append(msgs, ports.ContextMessage{Role: domain.RoleUser, Text: text})
+	}
+	return ports.ContextGroup{Seq: seq, Messages: msgs}
+}
+
+func assistantGroup(seq int64, text, reasoning string) ports.ContextGroup {
+	return ports.ContextGroup{Seq: seq, Messages: []ports.ContextMessage{{
+		Role: domain.RoleAssistant, Text: text, Reasoning: reasoning,
+	}}}
+}
+
+func pairGroup(seq int64, user, assistant, reasoning string) ports.ContextGroup {
+	return ports.ContextGroup{Seq: seq, Messages: []ports.ContextMessage{
+		{Role: domain.RoleUser, Text: user},
+		{Role: domain.RoleAssistant, Text: assistant, Reasoning: reasoning},
+	}}
 }
 
 func TestEstimateTokens(t *testing.T) {
@@ -70,7 +69,7 @@ func TestEstimateTokens(t *testing.T) {
 	}
 }
 
-func TestMessageTokensCountReasoning(t *testing.T) {
+func TestMessageTokensCountReasoningAndToolCalls(t *testing.T) {
 	tests := []struct {
 		name string
 		msg  ports.ChatMessage
@@ -78,7 +77,7 @@ func TestMessageTokensCountReasoning(t *testing.T) {
 	}{
 		{
 			name: "text only",
-			msg:  budgetAssistant("abcd"),
+			msg:  ports.ChatMessage{Role: domain.RoleAssistant, Content: "abcd"},
 			want: 2 + messageOverheadTokens,
 		},
 		{
@@ -93,8 +92,16 @@ func TestMessageTokensCountReasoning(t *testing.T) {
 		},
 		{
 			name: "empty message",
-			msg:  budgetAssistant(""),
+			msg:  ports.ChatMessage{Role: domain.RoleAssistant},
 			want: messageOverheadTokens,
+		},
+		{
+			name: "tool calls add name and arguments",
+			msg: ports.ChatMessage{
+				Role:      domain.RoleAssistant,
+				ToolCalls: []ports.ToolCall{{ID: "call_1", Name: "abcd", Arguments: "efgh"}},
+			},
+			want: 4 + messageOverheadTokens,
 		},
 	}
 	for _, tc := range tests {
@@ -132,52 +139,56 @@ func TestPlanRequestBudgetWithoutWindowLeavesRequestUnchanged(t *testing.T) {
 		name  string
 		model ports.ChatModel
 	}{
-		{name: "model without reporter", model: plainBudgetModel{}},
-		{name: "model reports zero window", model: budgetTestModel{window: 0}},
-		{name: "model reports negative window", model: budgetTestModel{window: -1}},
+		{name: "model without reporter", model: noWindowModel{}},
+		{name: "model reports zero window", model: &windowModel{window: 0}},
+		{name: "model reports negative window", model: &windowModel{window: -1}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			params := domain.DefaultGenerationParams()
 			params.MaxTokens = 4096
 			params.Temperature = 0.3
-			history := []ports.ChatMessage{
-				budgetUser(strings.Repeat("u", 5000)),
-				budgetAssistant("ok"),
-				budgetUser("hi"),
+			history := []ports.ContextMessage{
+				{Role: domain.RoleUser, Text: strings.Repeat("u", 5000)},
+				{Role: domain.RoleAssistant, Text: "ok"},
+				{Role: domain.RoleUser, Text: "hi"},
 			}
+			groups := []ports.ContextGroup{
+				{Seq: 3, Messages: history[2:]},
+				{Seq: 1, Messages: history[:2]},
+			}
+			repo := &contextRepo{pages: map[int64]ports.ContextPage{0: {Groups: groups}}}
 			tools := []ports.ToolDefinition{{
 				Name:        "tool",
 				Description: strings.Repeat("d", 5000),
 				Parameters:  []byte(`{"type":"object"}`),
 			}}
 			logger, buf := budgetLogger()
-
-			budget, err := planRequestBudget(
-				tc.model,
-				params,
-				strings.Repeat("s", 5000),
-				history,
-				tools,
-				logger,
+			budget, err := planRequestBudgetWithRepo(
+				context.Background(), repo, tc.model, params,
+				strings.Repeat("s", 5000), true, tools, logger,
 			)
 			require.NoError(t, err)
-			require.Equal(t, history, budget.messages)
+			require.Equal(t, []ports.ChatMessage{
+				{Role: domain.RoleUser, Content: strings.Repeat("u", 5000)},
+				{Role: domain.RoleAssistant, Content: "ok"},
+				{Role: domain.RoleUser, Content: "hi"},
+			}, budget.messages)
 			require.Equal(t, params, budget.params)
 			require.Equal(t, tools, budget.tools)
 			require.Zero(t, budget.window)
-			require.NoError(t, budget.checkTransient([]ports.ChatMessage{budgetAssistant("tail")}))
+			require.NoError(t, budget.checkTransient([]ports.ChatMessage{{Role: domain.RoleAssistant, Content: "tail"}}))
 			require.Empty(t, buf.String())
 		})
 	}
 }
 
-func TestTrimHistoryToBudget(t *testing.T) {
+func TestLoadBudgetedContextWholeGroups(t *testing.T) {
 	const window = 4096
 	tenRunes := strings.Repeat("a", 10)
 	tests := []struct {
 		name        string
-		history     []ports.ChatMessage
+		groups      []ports.ContextGroup
 		avail       int
 		want        []ports.ChatMessage
 		wantErr     bool
@@ -185,82 +196,88 @@ func TestTrimHistoryToBudget(t *testing.T) {
 	}{
 		{
 			name: "all units fit leaves history unchanged",
-			history: []ports.ChatMessage{
-				budgetUser("aaaaaaaaaa"),
-				budgetAssistant("bbbbbbbbbb"),
-				budgetUser("cccccccccc"),
-				budgetAssistant("dddddddddd"),
-				budgetUser("eeeeeeeeee"),
+			groups: []ports.ContextGroup{
+				userGroup(5, "eeeeeeeeee"),
+				{Seq: 3, Messages: []ports.ContextMessage{
+					{Role: domain.RoleUser, Text: "cccccccccc"},
+					{Role: domain.RoleAssistant, Text: "dddddddddd"},
+				}},
+				{Seq: 1, Messages: []ports.ContextMessage{
+					{Role: domain.RoleUser, Text: "aaaaaaaaaa"},
+					{Role: domain.RoleAssistant, Text: "bbbbbbbbbb"},
+				}},
 			},
 			avail: 100,
 			want: []ports.ChatMessage{
-				budgetUser("aaaaaaaaaa"),
-				budgetAssistant("bbbbbbbbbb"),
-				budgetUser("cccccccccc"),
-				budgetAssistant("dddddddddd"),
-				budgetUser("eeeeeeeeee"),
+				{Role: domain.RoleUser, Content: "aaaaaaaaaa"},
+				{Role: domain.RoleAssistant, Content: "bbbbbbbbbb"},
+				{Role: domain.RoleUser, Content: "cccccccccc"},
+				{Role: domain.RoleAssistant, Content: "dddddddddd"},
+				{Role: domain.RoleUser, Content: "eeeeeeeeee"},
 			},
 		},
 		{
 			name: "keeps newest whole units",
-			history: []ports.ChatMessage{
-				budgetUser("aaaaaaaaaa"),
-				budgetAssistant("bbbbbbbbbb"),
-				budgetUser("cccccccccc"),
-				budgetAssistant("dddddddddd"),
-				budgetUser("eeeeeeeeee"),
+			groups: []ports.ContextGroup{
+				userGroup(5, "eeeeeeeeee"),
+				{Seq: 3, Messages: []ports.ContextMessage{
+					{Role: domain.RoleUser, Text: "cccccccccc"},
+					{Role: domain.RoleAssistant, Text: "dddddddddd"},
+				}},
+				{Seq: 1, Messages: []ports.ContextMessage{
+					{Role: domain.RoleUser, Text: "aaaaaaaaaa"},
+					{Role: domain.RoleAssistant, Text: "bbbbbbbbbb"},
+				}},
 			},
 			avail: 27,
 			want: []ports.ChatMessage{
-				budgetUser("cccccccccc"),
-				budgetAssistant("dddddddddd"),
-				budgetUser("eeeeeeeeee"),
+				{Role: domain.RoleUser, Content: "cccccccccc"},
+				{Role: domain.RoleAssistant, Content: "dddddddddd"},
+				{Role: domain.RoleUser, Content: "eeeeeeeeee"},
 			},
 		},
 		{
 			name: "stops at first non-fitting older unit",
-			history: []ports.ChatMessage{
-				budgetUser("a"),
-				budgetAssistant("b"),
-				budgetUser(strings.Repeat("x", 80)),
-				budgetAssistant(strings.Repeat("y", 80)),
-				budgetUser("c"),
+			groups: []ports.ContextGroup{
+				userGroup(5, "c"),
+				{Seq: 3, Messages: []ports.ContextMessage{
+					{Role: domain.RoleUser, Text: strings.Repeat("x", 80)},
+					{Role: domain.RoleAssistant, Text: strings.Repeat("y", 80)},
+				}},
+				{Seq: 1, Messages: []ports.ContextMessage{
+					{Role: domain.RoleUser, Text: "a"},
+					{Role: domain.RoleAssistant, Text: "b"},
+				}},
 			},
 			avail: 60,
-			want:  []ports.ChatMessage{budgetUser("c")},
+			want:  []ports.ChatMessage{{Role: domain.RoleUser, Content: "c"}},
 		},
 		{
 			name: "consecutive user messages form one newest unit",
-			history: []ports.ChatMessage{
-				budgetUser("oldq"),
-				budgetAssistant("olda"),
-				budgetUser("p"),
-				budgetUser("q"),
-				budgetUser("r"),
+			groups: []ports.ContextGroup{
+				userGroup(5, "p", "q", "r"),
+				pairGroup(1, "oldq", "olda", ""),
 			},
 			avail: 20,
 			want: []ports.ChatMessage{
-				budgetUser("p"),
-				budgetUser("q"),
-				budgetUser("r"),
+				{Role: domain.RoleUser, Content: "p"},
+				{Role: domain.RoleUser, Content: "q"},
+				{Role: domain.RoleUser, Content: "r"},
 			},
 		},
 		{
 			name: "batch newest unit is never split",
-			history: []ports.ChatMessage{
-				budgetUser("oldq"),
-				budgetAssistant("olda"),
-				budgetUser("p"),
-				budgetUser("q"),
-				budgetUser("r"),
+			groups: []ports.ContextGroup{
+				userGroup(5, "p", "q", "r"),
+				pairGroup(1, "oldq", "olda", ""),
 			},
 			avail:   14,
 			wantErr: true,
 		},
 		{
 			name: "newest message does not fit",
-			history: []ports.ChatMessage{
-				budgetUser("hello"),
+			groups: []ports.ContextGroup{
+				userGroup(1, "hello"),
 			},
 			avail:       6,
 			wantErr:     true,
@@ -268,59 +285,67 @@ func TestTrimHistoryToBudget(t *testing.T) {
 		},
 		{
 			name: "leading assistant message is its own unit",
-			history: []ports.ChatMessage{
-				budgetAssistant("a0"),
-				budgetUser("u1"),
-				budgetAssistant("a1"),
+			groups: []ports.ContextGroup{
+				{Seq: 2, Messages: []ports.ContextMessage{
+					{Role: domain.RoleUser, Text: "u1"},
+					{Role: domain.RoleAssistant, Text: "a1"},
+				}},
+				assistantGroup(1, "a0", ""),
 			},
 			avail: 12,
 			want: []ports.ChatMessage{
-				budgetUser("u1"),
-				budgetAssistant("a1"),
+				{Role: domain.RoleUser, Content: "u1"},
+				{Role: domain.RoleAssistant, Content: "a1"},
 			},
 		},
 		{
 			name:    "empty history",
-			history: nil,
+			groups:  nil,
 			avail:   10,
-			want:    nil,
+			want:    []ports.ChatMessage{},
+			wantErr: false,
 		},
 		{
 			name: "utf8 content counted by runes fits",
-			history: []ports.ChatMessage{
-				budgetUser("привет"),
-				budgetAssistant("мир"),
-				budgetUser("你好"),
+			groups: []ports.ContextGroup{
+				userGroup(3, "你好"),
+				{Seq: 1, Messages: []ports.ContextMessage{
+					{Role: domain.RoleUser, Text: "привет"},
+					{Role: domain.RoleAssistant, Text: "мир"},
+				}},
 			},
 			avail: 18,
 			want: []ports.ChatMessage{
-				budgetUser("привет"),
-				budgetAssistant("мир"),
-				budgetUser("你好"),
+				{Role: domain.RoleUser, Content: "привет"},
+				{Role: domain.RoleAssistant, Content: "мир"},
+				{Role: domain.RoleUser, Content: "你好"},
 			},
 		},
 		{
 			name: "utf8 older unit dropped",
-			history: []ports.ChatMessage{
-				budgetUser("привет"),
-				budgetAssistant("мир"),
-				budgetUser("你好"),
+			groups: []ports.ContextGroup{
+				userGroup(3, "你好"),
+				{Seq: 1, Messages: []ports.ContextMessage{
+					{Role: domain.RoleUser, Text: "привет"},
+					{Role: domain.RoleAssistant, Text: "мир"},
+				}},
 			},
 			avail: 17,
-			want:  []ports.ChatMessage{budgetUser("你好")},
+			want:  []ports.ChatMessage{{Role: domain.RoleUser, Content: "你好"}},
 		},
 		{
-			name: "single message uses fixed example",
-			history: []ports.ChatMessage{
-				budgetUser(tenRunes),
-			},
-			avail: 9,
-			want:  []ports.ChatMessage{budgetUser(tenRunes)},
+			name:   "single message uses fixed example",
+			groups: []ports.ContextGroup{userGroup(1, tenRunes)},
+			avail:  9,
+			want:   []ports.ChatMessage{{Role: domain.RoleUser, Content: tenRunes}},
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := trimHistoryToBudget(tc.history, tc.avail, window)
+			repo := &contextRepo{pages: map[int64]ports.ContextPage{
+				0: {Groups: tc.groups},
+			}}
+			got, _, err := loadBudgetedContext(context.Background(), repo, false, tc.avail, window)
 			if tc.wantErr {
 				require.ErrorIs(t, err, domain.ErrContextBudgetExhausted)
 				if tc.wantContain != "" {
@@ -342,30 +367,10 @@ func TestPlanRequestBudgetClampsMaxTokens(t *testing.T) {
 		maxTokens     int
 		wantMaxTokens int
 	}{
-		{
-			name:          "window quarter smaller than max tokens",
-			window:        4096,
-			maxTokens:     2048,
-			wantMaxTokens: 1024,
-		},
-		{
-			name:          "max tokens smaller than window quarter",
-			window:        16384,
-			maxTokens:     2048,
-			wantMaxTokens: 2048,
-		},
-		{
-			name:          "minimum schema window",
-			window:        1024,
-			maxTokens:     2048,
-			wantMaxTokens: 256,
-		},
-		{
-			name:          "max tokens equal to window quarter",
-			window:        4096,
-			maxTokens:     1024,
-			wantMaxTokens: 1024,
-		},
+		{name: "window quarter smaller than max tokens", window: 4096, maxTokens: 2048, wantMaxTokens: 1024},
+		{name: "max tokens smaller than window quarter", window: 16384, maxTokens: 2048, wantMaxTokens: 2048},
+		{name: "minimum schema window", window: 1024, maxTokens: 2048, wantMaxTokens: 256},
+		{name: "max tokens equal to window quarter", window: 4096, maxTokens: 1024, wantMaxTokens: 1024},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -373,21 +378,17 @@ func TestPlanRequestBudgetClampsMaxTokens(t *testing.T) {
 			params.MaxTokens = tc.maxTokens
 			params.Temperature = 0.3
 			params.TopP = 0.8
-
-			budget, err := planRequestBudget(
-				budgetTestModel{window: tc.window},
-				params,
-				"",
-				[]ports.ChatMessage{budgetUser("hi")},
-				nil,
-				nil,
+			repo := repoWithGroups(userGroup(1, "hi"))
+			budget, err := planRequestBudgetWithRepo(
+				context.Background(), repo, &windowModel{window: tc.window}, params,
+				"", false, nil, nil,
 			)
 			require.NoError(t, err)
 			require.Equal(t, tc.wantMaxTokens, budget.params.MaxTokens)
 			require.Equal(t, params.Temperature, budget.params.Temperature)
 			require.Equal(t, params.TopP, budget.params.TopP)
 			require.Equal(t, tc.window, budget.window)
-			require.Equal(t, []ports.ChatMessage{budgetUser("hi")}, budget.messages)
+			require.Equal(t, []ports.ChatMessage{{Role: domain.RoleUser, Content: "hi"}}, budget.messages)
 		})
 	}
 }
@@ -400,14 +401,10 @@ func TestPlanRequestBudgetToolsFitting(t *testing.T) {
 		Parameters:  []byte(`{}`),
 	}}
 	logger, buf := budgetLogger()
-
-	budget, err := planRequestBudget(
-		budgetTestModel{window: 4096},
-		params,
-		"",
-		[]ports.ChatMessage{budgetUser("hi")},
-		tools,
-		logger,
+	repo := repoWithGroups(userGroup(1, "hi"))
+	budget, err := planRequestBudgetWithRepo(
+		context.Background(), repo, &windowModel{window: 4096}, params,
+		"", true, tools, logger,
 	)
 	require.NoError(t, err)
 	require.Equal(t, tools, budget.tools)
@@ -423,18 +420,14 @@ func TestPlanRequestBudgetDropsToolsWhenTheyDoNotFit(t *testing.T) {
 		Parameters:  []byte(`{}`),
 	}}
 	logger, buf := budgetLogger()
-
-	budget, err := planRequestBudget(
-		budgetTestModel{window: 1024},
-		params,
-		"",
-		[]ports.ChatMessage{budgetUser("hi")},
-		tools,
-		logger,
+	repo := repoWithGroups(userGroup(1, "hi"))
+	budget, err := planRequestBudgetWithRepo(
+		context.Background(), repo, &windowModel{window: 1024}, params,
+		"", true, tools, logger,
 	)
 	require.NoError(t, err)
 	require.Empty(t, budget.tools)
-	require.Equal(t, []ports.ChatMessage{budgetUser("hi")}, budget.messages)
+	require.Equal(t, []ports.ChatMessage{{Role: domain.RoleUser, Content: "hi"}}, budget.messages)
 	require.Equal(t, 1024-128-256, budget.messageBudget)
 	logs := buf.String()
 	require.Contains(t, logs, "level=WARN")
@@ -467,13 +460,10 @@ func TestPlanRequestBudgetErrorsWhenSystemPromptDoesNotFit(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			logger, buf := budgetLogger()
-			_, err := planRequestBudget(
-				budgetTestModel{window: 1024},
-				domain.DefaultGenerationParams(),
-				tc.systemPrompt,
-				[]ports.ChatMessage{budgetUser("hi")},
-				tc.tools,
-				logger,
+			repo := repoWithGroups(userGroup(1, "hi"))
+			_, err := planRequestBudgetWithRepo(
+				context.Background(), repo, &windowModel{window: 1024},
+				domain.DefaultGenerationParams(), tc.systemPrompt, true, tc.tools, logger,
 			)
 			require.ErrorIs(t, err, domain.ErrContextBudgetExhausted)
 			require.ErrorContains(t, err, "context window 1024 tokens")
@@ -493,10 +483,7 @@ func TestPlanRequestBudgetSystemPromptEstimated(t *testing.T) {
 		systemPrompt string
 		wantErr      bool
 	}{
-		{
-			name:         "short system prompt leaves room",
-			systemPrompt: "You are Lily.",
-		},
+		{name: "short system prompt leaves room", systemPrompt: "You are Lily."},
 		{
 			name:         "long system prompt leaves no room for the message",
 			systemPrompt: strings.Repeat("s", 1200),
@@ -505,13 +492,10 @@ func TestPlanRequestBudgetSystemPromptEstimated(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := planRequestBudget(
-				budgetTestModel{window: 1024},
-				domain.DefaultGenerationParams(),
-				tc.systemPrompt,
-				[]ports.ChatMessage{budgetUser(strings.Repeat("u", 160))},
-				nil,
-				nil,
+			repo := repoWithGroups(userGroup(1, strings.Repeat("u", 160)))
+			_, err := planRequestBudgetWithRepo(
+				context.Background(), repo, &windowModel{window: 1024},
+				domain.DefaultGenerationParams(), tc.systemPrompt, true, nil, nil,
 			)
 			if tc.wantErr {
 				require.ErrorIs(t, err, domain.ErrContextBudgetExhausted)
@@ -524,13 +508,10 @@ func TestPlanRequestBudgetSystemPromptEstimated(t *testing.T) {
 }
 
 func TestPlanRequestBudgetNewestUnitTooLarge(t *testing.T) {
-	_, err := planRequestBudget(
-		budgetTestModel{window: 1024},
-		domain.DefaultGenerationParams(),
-		"",
-		[]ports.ChatMessage{budgetUser(strings.Repeat("x", 1400))},
-		nil,
-		nil,
+	repo := repoWithGroups(userGroup(1, strings.Repeat("x", 1400)))
+	_, err := planRequestBudgetWithRepo(
+		context.Background(), repo, &windowModel{window: 1024},
+		domain.DefaultGenerationParams(), "", true, nil, nil,
 	)
 	require.ErrorIs(t, err, domain.ErrContextBudgetExhausted)
 	require.ErrorContains(t, err, "context window 1024 tokens")
@@ -538,74 +519,65 @@ func TestPlanRequestBudgetNewestUnitTooLarge(t *testing.T) {
 }
 
 func TestPlanRequestBudgetCountsToolsAgainstHistory(t *testing.T) {
-	// With window 1024 and maxTokens 2048 the message budget is 640 without
-	// tools; the 4-token tool definition leaves 636. The old unit (634) plus
-	// the newest message (5) totals 639: kept without tools, dropped with them.
-	oldUnit := []ports.ChatMessage{
-		budgetUser(strings.Repeat("u", 1250)),
-		budgetAssistant("a"),
-	}
-	newest := budgetUser("hi")
-	history := append(append([]ports.ChatMessage{}, oldUnit...), newest)
+	oldUnit := ports.ContextGroup{Seq: 1, Messages: []ports.ContextMessage{
+		{Role: domain.RoleUser, Text: strings.Repeat("u", 1250)},
+		{Role: domain.RoleAssistant, Text: "a"},
+	}}
+	newest := userGroup(2, "hi")
+	repo := repoWithGroups(newest, oldUnit)
 	tools := []ports.ToolDefinition{{
 		Name:        "t",
 		Description: "tool",
 		Parameters:  []byte(`{}`),
 	}}
-
-	withTools, err := planRequestBudget(
-		budgetTestModel{window: 1024},
-		domain.DefaultGenerationParams(),
-		"",
-		history,
-		tools,
-		nil,
+	withTools, err := planRequestBudgetWithRepo(
+		context.Background(), repo, &windowModel{window: 1024},
+		domain.DefaultGenerationParams(), "", true, tools, nil,
 	)
 	require.NoError(t, err)
 	require.Equal(t, 636, withTools.messageBudget)
-	require.Equal(t, []ports.ChatMessage{newest}, withTools.messages)
+	require.Equal(t, []ports.ChatMessage{{Role: domain.RoleUser, Content: "hi"}}, withTools.messages)
 
-	withoutTools, err := planRequestBudget(
-		budgetTestModel{window: 1024},
-		domain.DefaultGenerationParams(),
-		"",
-		history,
-		nil,
-		nil,
+	withoutTools, err := planRequestBudgetWithRepo(
+		context.Background(), repo, &windowModel{window: 1024},
+		domain.DefaultGenerationParams(), "", true, nil, nil,
 	)
 	require.NoError(t, err)
 	require.Equal(t, 640, withoutTools.messageBudget)
-	require.Equal(t, history, withoutTools.messages)
+	require.Equal(t, []ports.ChatMessage{
+		{Role: domain.RoleUser, Content: strings.Repeat("u", 1250)},
+		{Role: domain.RoleAssistant, Content: "a"},
+		{Role: domain.RoleUser, Content: "hi"},
+	}, withoutTools.messages)
 }
 
 func TestRequestBudgetCheckTransient(t *testing.T) {
 	params := domain.DefaultGenerationParams()
-	history := []ports.ChatMessage{budgetUser("hi")}
-
-	unfitted, err := planRequestBudget(plainBudgetModel{}, params, "", history, nil, nil)
+	repo := repoWithGroups(userGroup(1, "hi"))
+	unfitted, err := planRequestBudgetWithRepo(
+		context.Background(), repo, noWindowModel{}, params, "", false, nil, nil,
+	)
 	require.NoError(t, err)
 	require.NoError(t, unfitted.checkTransient([]ports.ChatMessage{
-		budgetUser(strings.Repeat("x", 10000)),
+		{Role: domain.RoleUser, Content: strings.Repeat("x", 10000)},
 	}))
 
-	budget, err := planRequestBudget(budgetTestModel{window: 1024}, params, "", history, nil, nil)
+	budget, err := planRequestBudgetWithRepo(
+		context.Background(), repo, &windowModel{window: 1024}, params, "", false, nil, nil,
+	)
 	require.NoError(t, err)
 	require.Equal(t, 5, budget.historyCost)
 	require.Equal(t, 640, budget.messageBudget)
 
-	// history 5 + result 604 = 609 fits the 640 budget.
 	require.NoError(t, budget.checkTransient([]ports.ChatMessage{
-		budgetAssistant(strings.Repeat("x", 1200)),
+		{Role: domain.RoleAssistant, Content: strings.Repeat("x", 1200)},
 	}))
-
-	// history 5 + result 654 = 659 overflows.
 	err = budget.checkTransient([]ports.ChatMessage{
-		budgetAssistant(strings.Repeat("x", 1300)),
+		{Role: domain.RoleAssistant, Content: strings.Repeat("x", 1300)},
 	})
 	require.ErrorIs(t, err, domain.ErrContextBudgetExhausted)
 	require.ErrorContains(t, err, "context window 1024 tokens")
 
-	// Tool call names and arguments count toward the transient tail.
 	callTail := []ports.ChatMessage{{
 		Role: domain.RoleAssistant,
 		ToolCalls: []ports.ToolCall{{
@@ -617,3 +589,5 @@ func TestRequestBudgetCheckTransient(t *testing.T) {
 	err = budget.checkTransient(callTail)
 	require.ErrorIs(t, err, domain.ErrContextBudgetExhausted)
 }
+
+var _ = json.Valid

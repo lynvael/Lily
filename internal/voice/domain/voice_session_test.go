@@ -399,6 +399,17 @@ func TestVoiceSessionTransitionMatrix(t *testing.T) {
 			},
 		},
 		{
+			name: "AbortPendingSpeech",
+			run:  func(v *domain.VoiceSession) error { return v.AbortPendingSpeech(testNow) },
+			allowed: map[string]outcome{
+				fxCapturing:           {state: domain.VoiceListening, mic: true, events: []string{"SpeechDiscarded"}},
+				fxBargeInCapturing:    {state: domain.VoiceListening, mic: true, events: []string{"SpeechDiscarded"}},
+				fxTranscribing:        {state: domain.VoiceListening, mic: true, events: []string{"SpeechDiscarded"}},
+				fxBargeInTranscribing: {state: domain.VoiceListening, mic: true, events: []string{"SpeechDiscarded"}},
+				fxArbitrating:         {state: domain.VoiceListening, mic: true, events: []string{"SpeechDiscarded"}},
+			},
+		},
+		{
 			name: "TranscriptReady without arbiter",
 			run: func(v *domain.VoiceSession) error {
 				tr, err := domain.NewTranscript("hello", "en")

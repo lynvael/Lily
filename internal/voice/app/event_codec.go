@@ -9,14 +9,9 @@ import (
 const (
 	eventEnvelopeVersion = 1
 
-	eventKindVoiceState          = "voice.state"
-	eventKindVoiceTranscript     = "voice.transcript"
-	eventKindConversationCreated = "conversation.created"
-	eventKindVoiceInterruption   = "voice.interruption"
-	eventKindReplyDelta          = "reply.delta"
-	eventKindReplyDone           = "reply.done"
-	eventKindReplyFailed         = "reply.failed"
-	eventKindReplyCancelled      = "reply.cancelled"
+	eventKindVoiceState        = "voice.state"
+	eventKindVoiceTranscript   = "voice.transcript"
+	eventKindVoiceInterruption = "voice.interruption"
 )
 
 type voiceEventEnvelope struct {
@@ -25,11 +20,10 @@ type voiceEventEnvelope struct {
 	Data    json.RawMessage `json:"data"`
 }
 
-// isPriorityEvent marks events that must not be dropped on queue overflow:
-// voice state, committed move notifications and terminal reply events.
+// isPriorityEvent marks events that must not be dropped on queue overflow.
 func isPriorityEvent(event any) bool {
 	switch event.(type) {
-	case VoiceStateEvent, VoiceConversationCreatedEvent, VoiceReplyDoneEvent, VoiceReplyFailedEvent, VoiceReplyCancelledEvent:
+	case VoiceStateEvent:
 		return true
 	default:
 		return false
@@ -62,18 +56,8 @@ func voiceEventKind(event any) (string, error) {
 		return eventKindVoiceState, nil
 	case VoiceTranscriptEvent:
 		return eventKindVoiceTranscript, nil
-	case VoiceConversationCreatedEvent:
-		return eventKindConversationCreated, nil
 	case VoiceInterruptionEvent:
 		return eventKindVoiceInterruption, nil
-	case VoiceReplyDeltaEvent:
-		return eventKindReplyDelta, nil
-	case VoiceReplyDoneEvent:
-		return eventKindReplyDone, nil
-	case VoiceReplyFailedEvent:
-		return eventKindReplyFailed, nil
-	case VoiceReplyCancelledEvent:
-		return eventKindReplyCancelled, nil
 	default:
 		return "", fmt.Errorf("voice: encode event: unsupported type %T", event)
 	}
@@ -96,18 +80,8 @@ func decodeVoiceEvent(payload []byte) (any, error) {
 		return decodeEventData[VoiceStateEvent](envelope)
 	case eventKindVoiceTranscript:
 		return decodeEventData[VoiceTranscriptEvent](envelope)
-	case eventKindConversationCreated:
-		return decodeEventData[VoiceConversationCreatedEvent](envelope)
 	case eventKindVoiceInterruption:
 		return decodeEventData[VoiceInterruptionEvent](envelope)
-	case eventKindReplyDelta:
-		return decodeEventData[VoiceReplyDeltaEvent](envelope)
-	case eventKindReplyDone:
-		return decodeEventData[VoiceReplyDoneEvent](envelope)
-	case eventKindReplyFailed:
-		return decodeEventData[VoiceReplyFailedEvent](envelope)
-	case eventKindReplyCancelled:
-		return decodeEventData[VoiceReplyCancelledEvent](envelope)
 	default:
 		return nil, fmt.Errorf("voice: decode event: unknown kind %q", envelope.Kind)
 	}

@@ -49,7 +49,6 @@ func newUsageAdapter(
 // RecordUsage records the LLM and tool steps of one reply.
 func (a *usageAdapter) RecordUsage(
 	ctx context.Context,
-	conversationID convdomain.ConversationID,
 	messageID convdomain.MessageID,
 	entries []convports.UsageEntry,
 ) error {
@@ -69,12 +68,11 @@ func (a *usageAdapter) RecordUsage(
 			return err
 		}
 		rec := usagedomain.Record{
-			ConversationID: string(conversationID),
-			MessageID:      string(messageID),
-			Kind:           kind,
-			Outcome:        outcome,
-			OccurredAt:     now,
-			DurationMs:     entry.Duration.Milliseconds(),
+			MessageID:  string(messageID),
+			Kind:       kind,
+			Outcome:    outcome,
+			OccurredAt: now,
+			DurationMs: entry.Duration.Milliseconds(),
 		}
 		if kind == usagedomain.KindTool {
 			rec.Tool = entry.Tool
@@ -123,19 +121,18 @@ func (a *usageAdapter) RecordSpeechUsage(ctx context.Context, entry voiceports.S
 	}
 	model, pricing := a.resolveProfile(ctx, engineType, entry.ProfileID)
 	rec := usagedomain.Record{
-		ConversationID: entry.ConversationID,
-		MessageID:      entry.MessageID,
-		SessionID:      entry.SessionID,
-		Kind:           kind,
-		ProfileID:      string(entry.ProfileID),
-		Model:          model,
-		Outcome:        outcome,
-		OccurredAt:     a.now().UTC(),
-		DurationMs:     entry.Duration.Milliseconds(),
-		AudioInMs:      entry.AudioIn.Milliseconds(),
-		CharsIn:        entry.CharsIn,
-		AudioOutMs:     entry.AudioOut.Milliseconds(),
-		Pricing:        clonePricing(pricing),
+		MessageID:  entry.MessageID,
+		SessionID:  entry.SessionID,
+		Kind:       kind,
+		ProfileID:  string(entry.ProfileID),
+		Model:      model,
+		Outcome:    outcome,
+		OccurredAt: a.now().UTC(),
+		DurationMs: entry.Duration.Milliseconds(),
+		AudioInMs:  entry.AudioIn.Milliseconds(),
+		CharsIn:    entry.CharsIn,
+		AudioOutMs: entry.AudioOut.Milliseconds(),
+		Pricing:    clonePricing(pricing),
 	}
 	if entry.TTFTKnown {
 		ttftMs := entry.TTFT.Milliseconds()
@@ -155,16 +152,15 @@ func (a *usageAdapter) RecordDecisionUsage(ctx context.Context, entry voiceports
 	}
 	model, pricing := a.resolveProfile(ctx, engines.EngineDecision, entry.ProfileID)
 	rec := usagedomain.Record{
-		ConversationID: entry.ConversationID,
-		MessageID:      entry.MessageID,
-		SessionID:      entry.SessionID,
-		Kind:           usagedomain.KindDecision,
-		ProfileID:      string(entry.ProfileID),
-		Model:          model,
-		Outcome:        outcome,
-		OccurredAt:     a.now().UTC(),
-		DurationMs:     entry.Duration.Milliseconds(),
-		TokensKnown:    entry.TokensKnown,
+		MessageID:   entry.MessageID,
+		SessionID:   entry.SessionID,
+		Kind:        usagedomain.KindDecision,
+		ProfileID:   string(entry.ProfileID),
+		Model:       model,
+		Outcome:     outcome,
+		OccurredAt:  a.now().UTC(),
+		DurationMs:  entry.Duration.Milliseconds(),
+		TokensKnown: entry.TokensKnown,
 		Tokens: usagedomain.TokenUsage{
 			PromptTokens:       entry.Tokens.PromptTokens,
 			CompletionTokens:   entry.Tokens.CompletionTokens,

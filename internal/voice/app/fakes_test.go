@@ -27,20 +27,36 @@ func fixedClock() time.Time { return testNow }
 
 // ---- recording sink ----
 
+type testReplyDelta struct {
+	MessageID string
+	Delta     string
+}
+
+type testReplyDone struct {
+	MessageID string
+	Text      string
+}
+
+type testReplyFailure struct {
+	MessageID string
+	Error     string
+}
+
+type testReplyCancel struct {
+	MessageID string
+}
+
 type recordingSink struct {
 	mu            sync.Mutex
 	states        []VoiceStateEvent
 	transcripts   []VoiceTranscriptEvent
-	createdConvs  []VoiceConversationCreatedEvent
 	interruptions []VoiceInterruptionEvent
-	replyDeltas   []VoiceReplyDeltaEvent
-	replyDones    []VoiceReplyDoneEvent
-	replyFailures []VoiceReplyFailedEvent
-	replyCancels  []VoiceReplyCancelledEvent
+	replyDeltas   []testReplyDelta
+	replyDones    []testReplyDone
+	replyFailures []testReplyFailure
+	replyCancels  []testReplyCancel
 	micLevels     []VoiceMicLevelEvent
-	liveReasoning []VoiceReplyReasoningEvent
-	liveTools     []VoiceReplyToolCallEvent
-	liveActivity  []VoiceReplyActivityEvent
+	reasoning     []ports.DialogueEvent
 }
 
 func (s *recordingSink) VoiceState(event VoiceStateEvent) {
@@ -55,40 +71,10 @@ func (s *recordingSink) VoiceTranscript(event VoiceTranscriptEvent) {
 	s.transcripts = append(s.transcripts, event)
 }
 
-func (s *recordingSink) VoiceConversationCreated(event VoiceConversationCreatedEvent) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.createdConvs = append(s.createdConvs, event)
-}
-
 func (s *recordingSink) VoiceInterruption(event VoiceInterruptionEvent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.interruptions = append(s.interruptions, event)
-}
-
-func (s *recordingSink) VoiceReplyDelta(event VoiceReplyDeltaEvent) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.replyDeltas = append(s.replyDeltas, event)
-}
-
-func (s *recordingSink) VoiceReplyDone(event VoiceReplyDoneEvent) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.replyDones = append(s.replyDones, event)
-}
-
-func (s *recordingSink) VoiceReplyFailed(event VoiceReplyFailedEvent) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.replyFailures = append(s.replyFailures, event)
-}
-
-func (s *recordingSink) VoiceReplyCancelled(event VoiceReplyCancelledEvent) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.replyCancels = append(s.replyCancels, event)
 }
 
 func (s *recordingSink) VoiceMicLevel(event VoiceMicLevelEvent) {
@@ -97,40 +83,40 @@ func (s *recordingSink) VoiceMicLevel(event VoiceMicLevelEvent) {
 	s.micLevels = append(s.micLevels, event)
 }
 
-func (s *recordingSink) VoiceReplyReasoning(event VoiceReplyReasoningEvent) {
+func (s *recordingSink) recordReplyDelta(event ports.DialogueEvent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.liveReasoning = append(s.liveReasoning, event)
+	s.replyDeltas = append(s.replyDeltas, testReplyDelta{MessageID: event.MessageID, Delta: event.Delta})
 }
 
-func (s *recordingSink) VoiceReplyToolCall(event VoiceReplyToolCallEvent) {
+func (s *recordingSink) recordReplyDone(event ports.DialogueEvent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.liveTools = append(s.liveTools, event)
+	s.replyDones = append(s.replyDones, testReplyDone{MessageID: event.MessageID, Text: event.Text})
 }
 
-func (s *recordingSink) VoiceReplyActivity(event VoiceReplyActivityEvent) {
+func (s *recordingSink) recordReplyFailure(messageID, errMsg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.liveActivity = append(s.liveActivity, event)
+	s.replyFailures = append(s.replyFailures, testReplyFailure{MessageID: messageID, Error: errMsg})
 }
 
-func (s *recordingSink) liveReasoningSnapshot() []VoiceReplyReasoningEvent {
+func (s *recordingSink) recordReplyCancel(messageID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]VoiceReplyReasoningEvent(nil), s.liveReasoning...)
+	s.replyCancels = append(s.replyCancels, testReplyCancel{MessageID: messageID})
 }
 
-func (s *recordingSink) liveToolsSnapshot() []VoiceReplyToolCallEvent {
+func (s *recordingSink) recordReasoning(event ports.DialogueEvent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]VoiceReplyToolCallEvent(nil), s.liveTools...)
+	s.reasoning = append(s.reasoning, event)
 }
 
-func (s *recordingSink) liveActivitySnapshot() []VoiceReplyActivityEvent {
+func (s *recordingSink) liveReasoningSnapshot() []ports.DialogueEvent {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]VoiceReplyActivityEvent(nil), s.liveActivity...)
+	return append([]ports.DialogueEvent(nil), s.reasoning...)
 }
 
 func (s *recordingSink) micLevelsSnapshot() []VoiceMicLevelEvent {
@@ -141,34 +127,34 @@ func (s *recordingSink) micLevelsSnapshot() []VoiceMicLevelEvent {
 	return out
 }
 
-func (s *recordingSink) replyDeltasSnapshot() []VoiceReplyDeltaEvent {
+func (s *recordingSink) replyDeltasSnapshot() []testReplyDelta {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]VoiceReplyDeltaEvent, len(s.replyDeltas))
+	out := make([]testReplyDelta, len(s.replyDeltas))
 	copy(out, s.replyDeltas)
 	return out
 }
 
-func (s *recordingSink) replyDonesSnapshot() []VoiceReplyDoneEvent {
+func (s *recordingSink) replyDonesSnapshot() []testReplyDone {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]VoiceReplyDoneEvent, len(s.replyDones))
+	out := make([]testReplyDone, len(s.replyDones))
 	copy(out, s.replyDones)
 	return out
 }
 
-func (s *recordingSink) replyFailuresSnapshot() []VoiceReplyFailedEvent {
+func (s *recordingSink) replyFailuresSnapshot() []testReplyFailure {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]VoiceReplyFailedEvent, len(s.replyFailures))
+	out := make([]testReplyFailure, len(s.replyFailures))
 	copy(out, s.replyFailures)
 	return out
 }
 
-func (s *recordingSink) replyCancelsSnapshot() []VoiceReplyCancelledEvent {
+func (s *recordingSink) replyCancelsSnapshot() []testReplyCancel {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]VoiceReplyCancelledEvent, len(s.replyCancels))
+	out := make([]testReplyCancel, len(s.replyCancels))
 	copy(out, s.replyCancels)
 	return out
 }
@@ -186,14 +172,6 @@ func (s *recordingSink) transcriptsSnapshot() []VoiceTranscriptEvent {
 	defer s.mu.Unlock()
 	out := make([]VoiceTranscriptEvent, len(s.transcripts))
 	copy(out, s.transcripts)
-	return out
-}
-
-func (s *recordingSink) createdConvsSnapshot() []VoiceConversationCreatedEvent {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]VoiceConversationCreatedEvent, len(s.createdConvs))
-	copy(out, s.createdConvs)
 	return out
 }
 
@@ -256,21 +234,26 @@ type replyScript func(ctx context.Context, d *fakeDialogue, run *replyRun)
 
 // fakeDialogue is a scripted in-memory ports.Dialogue for voice tests.
 type fakeDialogue struct {
-	mu       sync.Mutex
-	convs    map[string]*fakeConversation
-	scripts  []replyScript
-	requests []dialogueRequest
-	active   map[string]*replyRun
-	nextConv int
-	nextMsg  int
-	sendErr  error
+	mu          sync.Mutex
+	convs       map[string]*fakeConversation
+	defaultConv string
+	scripts     []replyScript
+	requests    []dialogueRequest
+	active      map[string]*replyRun
+	nextConv    int
+	nextMsg     int
+	sendErr     error
+	driver      *replyDriver
 }
 
 func newFakeDialogue() *fakeDialogue {
-	return &fakeDialogue{
+	d := &fakeDialogue{
 		convs:  map[string]*fakeConversation{},
 		active: map[string]*replyRun{},
 	}
+	id := d.createConversation("Test conversation")
+	d.defaultConv = id
+	return d
 }
 
 func (d *fakeDialogue) createConversation(title string) string {
@@ -282,14 +265,10 @@ func (d *fakeDialogue) createConversation(title string) string {
 	return id
 }
 
-func (d *fakeDialogue) conversationTitle(id string) (string, bool) {
+func (d *fakeDialogue) bind(svc *Service, sink *recordingSink) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	conv, ok := d.convs[id]
-	if !ok {
-		return "", false
-	}
-	return conv.Title, true
+	d.driver = &replyDriver{svc: svc, sink: sink}
+	d.mu.Unlock()
 }
 
 func (d *fakeDialogue) appendMessageLocked(convID, role, text, status string) (*fakeMessage, error) {
@@ -309,103 +288,105 @@ func (d *fakeDialogue) appendMessageLocked(convID, role, text, status string) (*
 }
 
 func (d *fakeDialogue) SendMessages(
-	_ context.Context,
-	conversationID string,
+	ctx context.Context,
 	texts []string,
 	directive string,
-) (ports.DialogueStream, error) {
+) (string, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+	}
 	d.mu.Lock()
 	if d.sendErr != nil {
 		err := d.sendErr
 		d.mu.Unlock()
-		return nil, err
+		return "", err
 	}
-	if _, ok := d.convs[conversationID]; !ok {
+	convID := d.defaultConv
+	if _, ok := d.convs[convID]; !ok {
 		d.mu.Unlock()
-		return nil, ports.ErrDialogueNotFound
+		return "", ports.ErrDialogueNotFound
 	}
 	if len(d.scripts) == 0 {
 		d.mu.Unlock()
-		return nil, errors.New("test: no dialogue script left")
+		return "", errors.New("test: no dialogue script left")
 	}
 	script := d.scripts[0]
 	d.scripts = d.scripts[1:]
 	d.requests = append(d.requests, dialogueRequest{
-		ConversationID: conversationID,
+		ConversationID: convID,
 		Text:           strings.Join(texts, " "),
 		Texts:          append([]string(nil), texts...),
 		Directive:      directive,
 	})
 	userMessageIDs := make([]string, 0, len(texts))
 	for _, text := range texts {
-		userMsg, err := d.appendMessageLocked(conversationID, roleUser, strings.TrimSpace(text), statusCompleted)
+		userMsg, err := d.appendMessageLocked(convID, roleUser, strings.TrimSpace(text), statusCompleted)
 		if err != nil {
 			d.mu.Unlock()
-			return nil, err
+			return "", err
 		}
 		userMessageIDs = append(userMessageIDs, userMsg.ID)
 	}
-	msg, err := d.appendMessageLocked(conversationID, roleAssistant, "", statusPending)
+	msg, err := d.appendMessageLocked(convID, roleAssistant, "", statusPending)
 	if err != nil {
 		d.mu.Unlock()
-		return nil, err
+		return "", err
 	}
 	genCtx, cancel := context.WithCancel(context.Background())
 	run := &replyRun{
 		dialogue:       d,
-		conversationID: conversationID,
+		conversationID: convID,
 		message:        msg,
 		userMessageIDs: userMessageIDs,
 		cancel:         cancel,
+		driver:         d.driver,
 	}
 	run.stream = newFakeReplyStream(cancel)
-	d.active[conversationID] = run
+	d.active[msg.ID] = run
 	d.mu.Unlock()
 
 	go func() {
 		defer func() {
 			d.mu.Lock()
-			if d.active[run.conversationID] == run {
-				delete(d.active, run.conversationID)
+			if d.active[run.messageID()] == run {
+				delete(d.active, run.messageID())
 			}
 			d.mu.Unlock()
 			cancel()
 		}()
 		script(genCtx, d, run)
 	}()
-	return run.stream, nil
+	go run.pump()
+	return msg.ID, nil
+}
+
+func (d *fakeDialogue) CancelReply(_ context.Context, replyID string) error {
+	d.mu.Lock()
+	run := d.active[replyID]
+	d.mu.Unlock()
+	if run != nil {
+		run.cancel()
+	}
+	return nil
 }
 
 func (d *fakeDialogue) cancelGeneration(conversationID string) error {
 	d.mu.Lock()
-	run := d.active[conversationID]
+	var run *replyRun
+	for _, candidate := range d.active {
+		if candidate.conversationID == conversationID {
+			run = candidate
+			break
+		}
+	}
 	d.mu.Unlock()
 	if run == nil {
 		return ports.ErrDialogueNotFound
 	}
 	run.cancel()
 	return nil
-}
-
-func (d *fakeDialogue) Messages(_ context.Context, conversationID string, limit int) ([]ports.DialogueMessage, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	conv, ok := d.convs[conversationID]
-	if !ok {
-		return nil, ports.ErrDialogueNotFound
-	}
-	if limit <= 0 {
-		return []ports.DialogueMessage{}, nil
-	}
-	start := len(conv.Messages) - limit
-	if start < 0 {
-		start = 0
-	}
-	out := make([]ports.DialogueMessage, 0, len(conv.Messages)-start)
-	for _, m := range conv.Messages[start:] {
-		out = append(out, ports.DialogueMessage{Role: m.Role, Text: m.Text})
-	}
-	return out, nil
 }
 
 func (d *fakeDialogue) messages(conversationID string) []fakeMessage {
@@ -492,22 +473,6 @@ func (d *fakeDialogue) addDeltaThenError(delta string, err error) {
 	})
 }
 
-func (d *fakeDialogue) addToolCallThenReply(arguments, reply string) {
-	d.addScript(func(_ context.Context, d *fakeDialogue, run *replyRun) {
-		run.start()
-		var payload struct {
-			Title string `json:"title"`
-		}
-		if err := json.Unmarshal([]byte(arguments), &payload); err != nil {
-			run.fail(fmt.Errorf("create_conversation: parse arguments: %w", err))
-			return
-		}
-		run.emitConversationCreated(payload.Title)
-		run.delta(reply)
-		run.complete()
-	})
-}
-
 func (d *fakeDialogue) addControlledReply() *controlledDialogueReply {
 	control := &controlledDialogueReply{}
 	d.addScript(func(ctx context.Context, _ *fakeDialogue, run *replyRun) {
@@ -561,7 +526,128 @@ func (c *controlledDialogueReply) fail(err error) {
 	c.pending = append(c.pending, func(r *replyRun) { r.fail(err) })
 }
 
+type replyDriver struct {
+	svc  *Service
+	sink *recordingSink
+}
+
+func (d *replyDriver) deliverEventOnly(replyID string, ev ports.DialogueEvent) {
+	if ev.MessageID == "" {
+		ev.MessageID = replyID
+	}
+	if d.svc == nil {
+		return
+	}
+	d.svc.HandleReplyEvent(ev)
+}
+
+func (d *replyDriver) deliver(replyID string, ev ports.DialogueEvent) {
+	if ev.MessageID == "" {
+		ev.MessageID = replyID
+	}
+	if d.svc == nil {
+		return
+	}
+	d.svc.HandleReplyEvent(ev)
+	switch ev.Kind {
+	case ports.DialogueDelta:
+		d.sink.recordReplyDelta(ev)
+	case ports.DialogueReasoning:
+		d.sink.recordReasoning(ev)
+	case ports.DialogueDone, ports.DialogueFailed, ports.DialogueCancelled:
+		d.svc.postWait(context.Background(), func() {})
+		switch ev.Kind {
+		case ports.DialogueDone:
+			d.sink.recordReplyDone(ev)
+		case ports.DialogueFailed:
+			msg := "reply failed"
+			if ev.Err != nil {
+				msg = ev.Err.Error()
+			}
+			d.sink.recordReplyFailure(ev.MessageID, msg)
+		case ports.DialogueCancelled:
+			d.sink.recordReplyCancel(ev.MessageID)
+		case ports.DialogueStarted, ports.DialogueDelta, ports.DialogueReasoning, ports.DialogueToolCallEvent:
+		}
+	case ports.DialogueStarted, ports.DialogueToolCallEvent:
+	}
+}
+
+func (d *replyDriver) recordEmptyFailure(replyID string) {
+	if d.svc != nil {
+		d.svc.postWait(context.Background(), func() {})
+	}
+	d.sink.recordReplyFailure(replyID, "empty reply")
+}
+
+func (d *replyDriver) settle(replyID string, err error) {
+	if d.svc == nil {
+		return
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		msg := err.Error()
+		d.svc.HandleReplySettled(replyID, err)
+		d.svc.postWait(context.Background(), func() {})
+		d.sink.recordReplyFailure(replyID, msg)
+		return
+	}
+	d.svc.HandleReplySettled(replyID, nil)
+}
+
 // replyRun drives one fake assistant reply and its message state.
+type dialogueStream interface {
+	Recv() (ports.DialogueEvent, error)
+	Close() error
+}
+
+func pumpReplyStream(driver *replyDriver, replyID string, stream dialogueStream, first *ports.DialogueEvent, firstErr error) {
+	if driver == nil {
+		return
+	}
+	var (
+		accumulated strings.Builder
+		sawAction   bool
+	)
+	handle := func(ev ports.DialogueEvent) {
+		if ev.MessageID == "" {
+			ev.MessageID = replyID
+		}
+		if !ev.FromVoice {
+			ev.FromVoice = true
+		}
+		if eventHasAction(ev) {
+			sawAction = true
+		}
+		if ev.Kind == ports.DialogueDelta {
+			accumulated.WriteString(ev.Delta)
+		}
+		if ev.Kind == ports.DialogueDone && ev.Text != "" {
+			accumulated.WriteString(ev.Text)
+		}
+		if ev.Kind == ports.DialogueDone && strings.TrimSpace(accumulated.String()) == "" && !sawAction {
+			driver.deliverEventOnly(replyID, ev)
+			driver.recordEmptyFailure(replyID)
+			return
+		}
+		driver.deliver(replyID, ev)
+	}
+	if first != nil {
+		handle(*first)
+	}
+	if firstErr != nil {
+		driver.settle(replyID, firstErr)
+		return
+	}
+	for {
+		ev, err := stream.Recv()
+		if err != nil {
+			driver.settle(replyID, err)
+			return
+		}
+		handle(ev)
+	}
+}
+
 type replyRun struct {
 	dialogue       *fakeDialogue
 	conversationID string
@@ -569,95 +655,22 @@ type replyRun struct {
 	stream         *fakeReplyStream
 	cancel         context.CancelFunc
 	userMessageIDs []string
+	driver         *replyDriver
 
 	mu       sync.Mutex
 	started  bool
 	terminal bool
 }
 
-// movedExchange is the committed result of moving a reply's current exchange
-// into a fresh conversation.
-type movedExchange struct {
-	ConversationID       string
-	OriginConversationID string
-	OriginDeleted        bool
-	Title                string
-	MessageID            string
-	UserMessageIDs       []string
+func (r *replyRun) messageID() string {
+	if r.message == nil {
+		return ""
+	}
+	return r.message.ID
 }
 
-// moveExchange mirrors the committed exchange move: the ordered user messages
-// of this run and its assistant reply move together to a fresh conversation,
-// and an origin left empty is deleted.
-func (r *replyRun) moveExchange(title string) movedExchange {
-	d := r.dialogue
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	originID := r.conversationID
-	move := movedExchange{
-		OriginConversationID: originID,
-		Title:                title,
-		UserMessageIDs:       append([]string(nil), r.userMessageIDs...),
-	}
-	if r.message != nil {
-		move.MessageID = r.message.ID
-	}
-	origin := d.convs[originID]
-	if origin != nil {
-		start := len(origin.Messages)
-		if len(r.userMessageIDs) > 0 {
-			for i, m := range origin.Messages {
-				if m.ID == r.userMessageIDs[0] {
-					start = i
-					break
-				}
-			}
-		}
-		if start == len(origin.Messages) && r.message != nil {
-			for i, m := range origin.Messages {
-				if m == r.message {
-					start = i
-					break
-				}
-			}
-		}
-		d.nextConv++
-		destID := fmt.Sprintf("conv_%d", d.nextConv)
-		dest := &fakeConversation{ID: destID, Title: title}
-		if start < len(origin.Messages) {
-			dest.Messages = append(dest.Messages, origin.Messages[start:]...)
-			origin.Messages = append([]*fakeMessage(nil), origin.Messages[:start]...)
-		}
-		move.OriginDeleted = len(origin.Messages) == 0
-		if move.OriginDeleted {
-			delete(d.convs, originID)
-		}
-		d.convs[destID] = dest
-		if d.active[originID] == r {
-			delete(d.active, originID)
-			d.active[destID] = r
-		}
-		r.conversationID = destID
-		move.ConversationID = destID
-		return move
-	}
-	move.ConversationID = originID
-	move.OriginDeleted = true
-	return move
-}
-
-func (r *replyRun) emitConversationCreated(title string) movedExchange {
-	move := r.moveExchange(title)
-	r.stream.emit(ports.DialogueEvent{
-		Kind:                 ports.DialogueConversationCreated,
-		ConversationID:       move.ConversationID,
-		MessageID:            move.MessageID,
-		UserMessageIDs:       append([]string(nil), move.UserMessageIDs...),
-		Title:                move.Title,
-		OriginConversationID: move.OriginConversationID,
-		OriginDeleted:        move.OriginDeleted,
-	})
-	return move
+func (r *replyRun) pump() {
+	pumpReplyStream(r.driver, r.messageID(), r.stream, nil, nil)
 }
 
 func (r *replyRun) start() {
@@ -717,8 +730,8 @@ func (r *replyRun) terminate(status string, kind ports.DialogueEventKind, cause 
 	if r.terminal {
 		return
 	}
-	r.startLocked()
 	r.terminal = true
+	r.startLocked()
 	r.dialogue.mu.Lock()
 	r.message.Status = status
 	id := r.message.ID
@@ -1635,9 +1648,8 @@ type testArbiterConfig struct {
 }
 
 type testArbiterInput struct {
-	ConversationID string
-	CurrentReply   string
-	UserPhrase     string
+	CurrentReply string
+	UserPhrase   string
 }
 
 type testDecisionAnswer struct {
@@ -1913,9 +1925,8 @@ func (a *fakeArbiter) Resolve(
 		return ports.InterruptionResult{Decision: ports.ArbiterYield}
 	}
 	input := testArbiterInput{
-		ConversationID: in.ConversationID,
-		CurrentReply:   in.CurrentReply,
-		UserPhrase:     in.UserPhrase,
+		CurrentReply: in.CurrentReply,
+		UserPhrase:   in.UserPhrase,
 	}
 	a.mu.Lock()
 	a.configs = append(a.configs, prep.config)
@@ -2054,7 +2065,7 @@ type testEnv struct {
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 	dialogue := newFakeDialogue()
-	convID := dialogue.createConversation("Test conversation")
+	convID := dialogue.defaultConv
 	prefs := newFakePreferences()
 	return &testEnv{
 		t:          t,
@@ -2119,6 +2130,11 @@ func (e *testEnv) start(opts ...Option) *testEnv {
 	svc, err := NewService(context.Background(), deps, all...)
 	require.NoError(e.t, err)
 	e.svc = svc
+	if binder, ok := conversations.(interface {
+		bind(*Service, *recordingSink)
+	}); ok {
+		binder.bind(svc, e.sink)
+	}
 	e.t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -2290,7 +2306,7 @@ func contains(s, sub string) bool {
 
 func (e *testEnv) enableMic() {
 	e.t.Helper()
-	require.NoError(e.t, e.svc.EnableMic(context.Background(), string(e.convID)))
+	require.NoError(e.t, e.svc.EnableMic(context.Background()))
 	e.waitState(domain.VoiceListening)
 }
 

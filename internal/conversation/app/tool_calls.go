@@ -12,23 +12,13 @@ import (
 
 type roundToolCall struct {
 	recordID string
-	call     ports.ToolCall // wire call sent back to the provider
+	call     ports.ToolCall
 }
 
-// normalizeRoundToolCalls assigns record IDs unique across the whole reply and
-// keeps wire IDs intact when the provider supplied them: a missing wire ID is
-// synthesized to match its record ID, while a colliding provider ID stays
-// unchanged on the wire and only the record gets a deduplicated ID. Provider
-// IDs in the round are reserved before synthesizing so a synthesized wire ID
-// never collides with a supplied one.
-func normalizeRoundToolCalls(
-	conv *domain.Conversation,
-	replyID domain.MessageID,
-	calls []ports.ToolCall,
-) []roundToolCall {
+func normalizeRoundToolCalls(reply *domain.Reply, calls []ports.ToolCall) []roundToolCall {
 	used := make([]string, 0, len(calls))
-	if msg, ok := conv.Message(replyID); ok {
-		for _, rec := range msg.ToolCalls() {
+	if reply != nil {
+		for _, rec := range reply.ToolCalls() {
 			used = append(used, rec.ID)
 		}
 	}
@@ -67,20 +57,11 @@ func normalizeRoundToolCalls(
 	return normalized
 }
 
-// toolCallRecords returns copies of the tool-call records at the given indices.
-func toolCallRecords(
-	conv *domain.Conversation,
-	replyID domain.MessageID,
-	indices []int,
-) []domain.ToolCallRecord {
-	if len(indices) == 0 {
+func toolCallRecords(reply *domain.Reply, indices []int) []domain.ToolCallRecord {
+	if reply == nil || len(indices) == 0 {
 		return nil
 	}
-	msg, ok := conv.Message(replyID)
-	if !ok {
-		return nil
-	}
-	calls := msg.ToolCalls()
+	calls := reply.ToolCalls()
 	records := make([]domain.ToolCallRecord, 0, len(indices))
 	for _, index := range indices {
 		if index < 0 || index >= len(calls) {
@@ -91,52 +72,42 @@ func toolCallRecords(
 	return records
 }
 
-// emitFinalToolCalls publishes final tool-call snapshots; critical emission
-// keeps them from being dropped by cancellation backpressure.
 func emitFinalToolCalls(
 	stream *replyStream,
-	conversationID domain.ConversationID,
 	replyID domain.MessageID,
 	records []domain.ToolCallRecord,
 ) {
 	for i := range records {
 		rec := records[i]
 		stream.emitCritical(ReplyEvent{
-			Kind:           ReplyToolCall,
-			ConversationID: conversationID,
-			MessageID:      replyID,
-			ToolCall:       &rec,
+			Kind:      ReplyToolCall,
+			MessageID: replyID,
+			ToolCall:  &rec,
 		})
 	}
 }
 
-// emitToolCall streams the current aggregate snapshot of one recorded tool
-// call: running before execution and final after it. Final snapshots are
-// critical so cancellation cannot drop the last live state.
 func emitToolCall(
 	stream *replyStream,
-	conv *domain.Conversation,
-	replyID domain.MessageID,
+	reply *domain.Reply,
 	index int,
 	speech *SpeechEvent,
 ) {
-	msg, ok := conv.Message(replyID)
-	if !ok {
+	if reply == nil {
 		return
 	}
-	calls := msg.ToolCalls()
+	calls := reply.ToolCalls()
 	if index < 0 || index >= len(calls) {
 		return
 	}
 	rec := calls[index]
 	ev := ReplyEvent{
-		Kind:           ReplyToolCall,
-		ConversationID: conv.ID(),
-		MessageID:      replyID,
-		ToolCall:       &rec,
-		Speech:         speech,
+		Kind:      ReplyToolCall,
+		MessageID: reply.ID(),
+		ToolCall:  &rec,
+		Speech:    speech,
 	}
-	attachActivityUpdates(conv, &ev)
+	attachActivityUpdates(reply, &ev)
 	if rec.Status == domain.ToolCallRunning {
 		stream.emit(ev)
 		return
@@ -153,29 +124,14 @@ func (s *Service) executeTool(
 	ctx context.Context,
 	tools ports.ToolExecutor[ReplyEvent],
 	call ports.ToolCall,
-	create ports.ToolCreateConversationFunc,
 ) (ports.ToolResult[ReplyEvent], toolExec) {
 	start := s.clock()
-	result := tools.Execute(ctx, call, create)
+	result := tools.Execute(ctx, call)
 	duration := s.clock().Sub(start)
 	if duration < 0 {
 		duration = 0
 	}
 	return result, toolExec{duration: duration, failed: result.IsError}
-}
-
-// sanitizeToolEvent strips exchange move metadata from tool-result events:
-// only the generation's committed move event may carry transfer metadata, so a
-// tool can emit at most the legacy conversation id and title.
-func sanitizeToolEvent(event ReplyEvent) ReplyEvent {
-	if event.Kind != ReplyConversationCreated {
-		return event
-	}
-	return ReplyEvent{
-		Kind:           ReplyConversationCreated,
-		ConversationID: event.ConversationID,
-		Title:          event.Title,
-	}
 }
 
 type toolCallAccumulator struct {

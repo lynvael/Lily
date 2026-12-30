@@ -225,20 +225,24 @@ func (m Message) Activity() *ActivityIndex {
 // ActivityText projects entries of one kind back onto canonical message data.
 // Legacy messages without an index project nothing.
 func (m Message) ActivityText(kind ActivityKind) string {
-	if m.activity == nil {
+	return activityText(m.activity, m.content, m.reasoning, kind)
+}
+
+func activityText(index *ActivityIndex, content, reasoning string, kind ActivityKind) string {
+	if index == nil {
 		return ""
 	}
 	var out strings.Builder
-	for _, entry := range m.activity.Entries {
+	for _, entry := range index.Entries {
 		if entry.Kind != kind || entry.Range == nil {
 			continue
 		}
 		var source string
 		switch entry.Range.Source {
 		case ActivitySourceText:
-			source = m.content
+			source = content
 		case ActivitySourceReasoning:
-			source = m.reasoning
+			source = reasoning
 		default:
 			continue
 		}
@@ -261,67 +265,7 @@ func (m Message) CommentaryText() string {
 	return m.ActivityText(ActivityKindCommentary)
 }
 
-// StartAssistantRound opens the next technical LLM round, recording its round
-// number and start time even when the round produces no activity.
-func (c *Conversation) StartAssistantRound(id MessageID, now time.Time) error {
-	msg, err := c.message(id)
-	if err != nil {
-		return err
-	}
-	if msg.status != MessageStreaming {
-		return fmt.Errorf("%w: message %s in state %q, expected streaming", ErrInvalidMessageState, id, msg.status)
-	}
-	index := msg.ensureActivity()
-	if len(index.Rounds) > 0 && index.Rounds[len(index.Rounds)-1].Boundary == ActivityBoundaryOpen {
-		return fmt.Errorf("%w: message %s already has an open activity round", ErrInvalidMessageState, id)
-	}
-	start := now
-	index.Rounds = append(index.Rounds, ActivityRound{
-		Number:   len(index.Rounds) + 1,
-		Boundary: ActivityBoundaryOpen,
-		Timing:   ActivityTiming{Start: &start},
-	})
-	update := ActivityUpdate{MessageID: id}
-	recordActivityRoundUpdate(&update, &index.Rounds[len(index.Rounds)-1])
-	c.recordActivityUpdate(update)
-	msg.updatedAt = now
-	c.touch(now)
-	return nil
-}
-
-// EndAssistantRound closes the open technical round with boundary.
-func (c *Conversation) EndAssistantRound(id MessageID, boundary ActivityBoundary, now time.Time) error {
-	msg, err := c.message(id)
-	if err != nil {
-		return err
-	}
-	if msg.status != MessageStreaming {
-		return fmt.Errorf("%w: message %s in state %q, expected streaming", ErrInvalidMessageState, id, msg.status)
-	}
-	switch boundary {
-	case ActivityBoundaryToolCalls,
-		ActivityBoundaryCompleted,
-		ActivityBoundaryFailed,
-		ActivityBoundaryCancelled:
-	default:
-		return fmt.Errorf("%w: invalid round boundary %q", ErrInvalidReplyActivity, boundary)
-	}
-	if msg.activity == nil || len(msg.activity.Rounds) == 0 ||
-		msg.activity.Rounds[len(msg.activity.Rounds)-1].Boundary != ActivityBoundaryOpen {
-		return fmt.Errorf("%w: message %s has no open activity round", ErrInvalidMessageState, id)
-	}
-	round := &msg.activity.Rounds[len(msg.activity.Rounds)-1]
-	closeActivityTiming(&round.Timing, now)
-	round.Boundary = boundary
-	update := ActivityUpdate{MessageID: id}
-	recordActivityRoundUpdate(&update, round)
-	c.recordActivityUpdate(update)
-	msg.updatedAt = now
-	c.touch(now)
-	return nil
-}
-
-func (m *Message) ensureActivity() *ActivityIndex {
+func (m *Reply) ensureActivity() *ActivityIndex {
 	if m.activity == nil {
 		m.activity = &ActivityIndex{
 			Version: ActivityIndexVersion,
@@ -332,7 +276,7 @@ func (m *Message) ensureActivity() *ActivityIndex {
 	return m.activity
 }
 
-func (m *Message) ensureOpenActivityRound(now time.Time, update *ActivityUpdate) (*ActivityRound, error) {
+func (m *Reply) ensureOpenActivityRound(now time.Time, update *ActivityUpdate) (*ActivityRound, error) {
 	index := m.ensureActivity()
 	if len(index.Rounds) == 0 {
 		start := now
@@ -352,7 +296,7 @@ func (m *Message) ensureOpenActivityRound(now time.Time, update *ActivityUpdate)
 	return nil, fmt.Errorf("%w: message %s has no open activity round", ErrInvalidMessageState, m.id)
 }
 
-func (m *Message) ensureToolActivityRound(now time.Time, update *ActivityUpdate) int {
+func (m *Reply) ensureToolActivityRound(now time.Time, update *ActivityUpdate) int {
 	index := m.ensureActivity()
 	if len(index.Rounds) == 0 {
 		start := now
@@ -366,7 +310,7 @@ func (m *Message) ensureToolActivityRound(now time.Time, update *ActivityUpdate)
 	return index.Rounds[len(index.Rounds)-1].Number
 }
 
-func (m *Message) recordActivitySegment(
+func (m *Reply) recordActivitySegment(
 	kind ActivityKind,
 	source ActivitySource,
 	start, end int,
@@ -405,7 +349,7 @@ func (m *Message) recordActivitySegment(
 	recordActivityEntryUpdate(update, &index.Entries[len(index.Entries)-1])
 }
 
-func (m *Message) recordActivityAction(
+func (m *Reply) recordActivityAction(
 	recID string,
 	round int,
 	metadata *ActivityMetadata,
@@ -425,7 +369,7 @@ func (m *Message) recordActivityAction(
 	recordActivityEntryUpdate(update, &index.Entries[len(index.Entries)-1])
 }
 
-func (m *Message) finishActivityAction(
+func (m *Reply) finishActivityAction(
 	recID string,
 	now time.Time,
 	duration time.Duration,
@@ -454,7 +398,7 @@ func (m *Message) finishActivityAction(
 	}
 }
 
-func (m *Message) closeOpenActivityRound(
+func (m *Reply) closeOpenActivityRound(
 	boundary ActivityBoundary,
 	now time.Time,
 	update *ActivityUpdate,
@@ -474,7 +418,7 @@ func (m *Message) closeOpenActivityRound(
 	return round
 }
 
-func (m *Message) promoteFinalActivity(round int, update *ActivityUpdate) {
+func (m *Reply) promoteFinalActivity(round int, update *ActivityUpdate) {
 	if m.activity == nil {
 		return
 	}

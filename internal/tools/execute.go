@@ -13,7 +13,6 @@ func Execute[Event any](
 	ctx context.Context,
 	registry Registry[Event],
 	call Call,
-	create CreateConversationFunc,
 ) Result[Event] {
 	tool, ok := registry.Lookup(call.Name)
 	if !ok {
@@ -25,15 +24,7 @@ func Execute[Event any](
 			call.Name,
 		))
 	}
-	var (
-		result Result[Event]
-		err    error
-	)
-	if builtin, ok := tool.(*createConversationTool[Event]); ok {
-		result, err = builtin.call(ctx, call, create)
-	} else {
-		result, err = tool.Execute(ctx, call)
-	}
+	result, err := tool.Execute(ctx, call)
 	if err != nil {
 		return errorResult[Event](fmt.Sprintf("tool %q failed: %v", call.Name, err))
 	}
@@ -62,8 +53,7 @@ func encodeToolError(message string) string {
 
 // isJSONObject validates tool arguments before execution. An empty string is
 // rejected too: arguments must be a complete JSON object ("{}" for no-arg
-// tools), so a create_conversation call with empty arguments becomes an error
-// tool result instead of silently creating a conversation.
+// tools).
 func isJSONObject(raw string) bool {
 	trimmed := strings.TrimSpace(raw)
 	if !strings.HasPrefix(trimmed, "{") {

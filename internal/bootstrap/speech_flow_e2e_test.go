@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	sqliteadapter "github.com/lynvael/Lily/adapters/persistence/sqlite"
 	"github.com/lynvael/Lily/internal/audio"
 	conversationapp "github.com/lynvael/Lily/internal/conversation/app"
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
@@ -56,7 +57,7 @@ func (m *speechFlowChatModel) Stream(context.Context, convports.ChatRequest) (co
 				ToolCalls: []convports.ToolCallDelta{{
 					Index:          0,
 					ID:             "call_1",
-					Name:           "create_conversation",
+					Name:           "custom",
 					ArgumentsDelta: `{"title":"Moved topic"}`,
 				}},
 				FinishReason: convports.FinishToolCalls,
@@ -202,6 +203,15 @@ func (speechFlowTranscriber) Close() error { return nil }
 type speechFlowTTSFactory struct {
 	mu       sync.Mutex
 	requests []string
+	synthFn  func(ctx context.Context, req voiceports.SynthesizeRequest) (voiceports.AudioClip, error)
+}
+
+func (f *speechFlowTTSFactory) setSynthFn(
+	fn func(ctx context.Context, req voiceports.SynthesizeRequest) (voiceports.AudioClip, error),
+) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.synthFn = fn
 }
 
 func (f *speechFlowTTSFactory) Build(context.Context, engines.ProfileID) (voiceports.Synthesizer, error) {
@@ -227,7 +237,11 @@ func (s *speechFlowSynthesizer) Synthesize(
 	}
 	s.factory.mu.Lock()
 	s.factory.requests = append(s.factory.requests, req.Text)
+	fn := s.factory.synthFn
 	s.factory.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, req)
+	}
 	return voiceports.AudioClip{
 		Samples:    []float32{0.1, -0.1},
 		SampleRate: 24000,
@@ -330,7 +344,8 @@ func (e *speechFlowEmitter) has(name string, pred func(any) bool) bool {
 
 func TestVoiceSpeechPolicyEndToEndConversationBridgeWails(t *testing.T) {
 	ctx := context.Background()
-	store := newDialogueMemStore()
+	db := openTempDialogueDB(t)
+	store := sqliteadapter.NewDialogueRepository(db)
 	model := &speechFlowChatModel{}
 	var steps atomic.Int64
 	clock := func() time.Time {
@@ -343,16 +358,16 @@ func TestVoiceSpeechPolicyEndToEndConversationBridgeWails(t *testing.T) {
 		newToolExecutor(nil),
 		conversationapp.WithClock(clock),
 	)
+	t.Cleanup(func() {
+		require.NoError(t, convSvc.Shutdown(context.Background()))
+	})
 	settingsSvc := newTestSettingsService(t, &fakeSettingsStore{settings: settingsdomain.NewSettings(time.Now())})
 	lilySvc := newLilyTestService(t, convSvc, settingsSvc, newTestDecisionFactory())
-	dialogue := newDialogueAdapter(convSvc, lilySvc)
-
-	conv, err := convSvc.CreateConversation(ctx, "Voice flow")
-	require.NoError(t, err)
-	originID := string(conv.ID())
 
 	emitter := &speechFlowEmitter{}
-	sink := ui.NewVoiceEventSink(emitter)
+	replySink := ui.NewReplyEventSink(emitter, nil)
+	coordinator := newTurnCoordinator(convSvc, lilySvc, replySink, discardLogger())
+	dialogue := newDialogueAdapter(coordinator)
 	input := newSpeechFlowInput(10, 6)
 	vad := &speechFlowVADFactory{speechFrames: 10}
 	tts := &speechFlowTTSFactory{}
@@ -366,15 +381,16 @@ func TestVoiceSpeechPolicyEndToEndConversationBridgeWails(t *testing.T) {
 		VAD:           vad,
 		AudioInput:    input,
 		AudioOutput:   speechFlowAudioOutput{},
-	}, voiceapp.WithEventSink(sink), voiceapp.WithLogger(discardLogger()))
+	}, voiceapp.WithEventSink(ui.NewVoiceEventSink(emitter)), voiceapp.WithLogger(discardLogger()), voiceapp.WithCaptureBufferCapacity(64))
 	require.NoError(t, err)
+	coordinator.setVoice(voiceSvc)
 	t.Cleanup(func() {
 		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		require.NoError(t, voiceSvc.Stop(stopCtx))
 	})
 
-	require.NoError(t, voiceSvc.EnableMic(ctx, originID))
+	require.NoError(t, voiceSvc.EnableMic(ctx))
 
 	require.Eventually(t, func() bool {
 		return emitter.has(ui.EventReplyDone, func(data any) bool {
@@ -386,47 +402,27 @@ func TestVoiceSpeechPolicyEndToEndConversationBridgeWails(t *testing.T) {
 	require.Eventually(t, func() bool {
 		status := voiceSvc.GetVoiceStatus()
 		return status.State == domain.VoiceListening &&
-			status.ConversationID != "" &&
-			status.ConversationID != originID &&
 			status.PlaybackMessageID == ""
-	}, 5*time.Second, 5*time.Millisecond, "voice returns to listening on the moved conversation")
+	}, 5*time.Second, 5*time.Millisecond, "voice returns to listening")
 
 	require.Equal(t, []string{"Let me check.", "Final answer."}, tts.texts())
 	require.Equal(t, []string{"Let me check. ", "Final answer."}, speechFlowReplyDeltas(emitter))
 	require.False(t, emitter.has(ui.EventReplyFailed, func(any) bool { return true }))
 	require.False(t, emitter.has(ui.EventReplyCancelled, func(any) bool { return true }))
-
-	var destinationID string
-	for _, ev := range emitter.snapshot() {
-		if ev.name != ui.EventConversationCreated {
-			continue
-		}
-		payload, ok := ev.data.(ui.ConversationCreatedPayload)
-		if !ok {
-			continue
-		}
-		destinationID = payload.ConversationID
-		require.Equal(t, "Moved topic", payload.Title)
-		require.Equal(t, originID, payload.OriginConversationID)
-		require.True(t, payload.OriginDeleted)
-	}
-	require.NotEmpty(t, destinationID)
-	require.Equal(t, destinationID, voiceSvc.GetVoiceStatus().ConversationID)
-	for _, name := range []string{ui.EventReplyDelta, ui.EventReplyTool, ui.EventReplyActivity, ui.EventReplyDone} {
+	for _, name := range []string{ui.EventReplyStarted, ui.EventReplyDelta, ui.EventReplyTool, ui.EventReplyActivity, ui.EventReplyDone} {
 		require.True(t, emitter.has(name, func(any) bool { return true }), "missing Wails event %s", name)
 	}
 
-	moved, err := convSvc.GetConversation(ctx, convdomain.ConversationID(destinationID))
+	page, err := convSvc.GetHistory(ctx, convports.HistoryPageQuery{Limit: 10})
 	require.NoError(t, err)
-	messages := moved.Messages()
-	require.Len(t, messages, 2)
-	assistant := messages[1]
+	require.Len(t, page.Messages, 2)
+	assistant := page.Messages[1].Message
 	require.Equal(t, convdomain.MessageCompleted, assistant.Status())
 	require.Equal(t, "Let me check. Final answer.", assistant.Text())
 	require.Equal(t, "Final answer.", assistant.FinalText())
 	require.Equal(t, "Let me check. ", assistant.CommentaryText())
-	_, err = convSvc.GetConversation(ctx, conv.ID())
-	require.Error(t, err)
+	require.Equal(t, convdomain.RoleUser, page.Messages[0].Message.Role())
+	require.Equal(t, "hello", page.Messages[0].Message.Text())
 }
 
 func speechFlowReplyDeltas(emitter *speechFlowEmitter) []string {

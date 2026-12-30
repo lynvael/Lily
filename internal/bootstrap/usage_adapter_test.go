@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	usageports "github.com/lynvael/Lily/internal/usage/ports"
+
 	"github.com/stretchr/testify/require"
 
 	convdomain "github.com/lynvael/Lily/internal/conversation/domain"
@@ -32,10 +34,32 @@ func (r *recordingUsageRepo) Append(_ context.Context, records []usagedomain.Rec
 	return nil
 }
 
-func (r *recordingUsageRepo) ListByConversation(_ context.Context, conversationID string) ([]usagedomain.Record, error) {
+func (r *recordingUsageRepo) Summary(context.Context) (usagedomain.Summary, error) {
+	return usagedomain.Summarize(r.records), nil
+}
+
+func (r *recordingUsageRepo) ListPage(_ context.Context, query usageports.PageQuery) (usageports.Page, error) {
+	return usageports.Page{Records: append([]usagedomain.Record(nil), r.records...)}, nil
+}
+
+func (r *recordingUsageRepo) ListByMessageIDs(_ context.Context, messageIDs []string) ([]usagedomain.Record, error) {
+	want := make(map[string]struct{}, len(messageIDs))
+	for _, id := range messageIDs {
+		want[id] = struct{}{}
+	}
 	out := make([]usagedomain.Record, 0)
 	for _, rec := range r.records {
-		if rec.ConversationID == conversationID {
+		if _, ok := want[rec.MessageID]; ok {
+			out = append(out, rec)
+		}
+	}
+	return out, nil
+}
+
+func (r *recordingUsageRepo) ListUnattributed(_ context.Context) ([]usagedomain.Record, error) {
+	out := make([]usagedomain.Record, 0)
+	for _, rec := range r.records {
+		if rec.MessageID == "" {
 			out = append(out, rec)
 		}
 	}
@@ -110,7 +134,6 @@ func TestUsageAdapterRecordUsageMapsPricingAndTool(t *testing.T) {
 	repo := &recordingUsageRepo{}
 	adapter, settingsSvc := newUsageAdapterFixture(t, repo)
 
-	conversationID := convdomain.ConversationID("conv_test")
 	messageID := convdomain.MessageID("msg_test")
 	entries := []convports.UsageEntry{
 		{
@@ -129,12 +152,11 @@ func TestUsageAdapterRecordUsageMapsPricingAndTool(t *testing.T) {
 			Outcome: convdomain.UsageOutcomeFailed, Duration: 40 * time.Millisecond,
 		},
 	}
-	require.NoError(t, adapter.RecordUsage(ctx, conversationID, messageID, entries))
+	require.NoError(t, adapter.RecordUsage(ctx, messageID, entries))
 	require.Len(t, repo.records, 2)
 
 	llm := repo.records[0]
 	require.Regexp(t, `^use_`, llm.ID)
-	require.Equal(t, "conv_test", llm.ConversationID)
 	require.Equal(t, "msg_test", llm.MessageID)
 	require.Equal(t, usagedomain.KindLLM, llm.Kind)
 	require.Equal(t, "llm-1", llm.ProfileID)
@@ -173,7 +195,7 @@ func TestUsageAdapterRecordUsageMapsPricingAndTool(t *testing.T) {
 	}
 	_, err := settingsSvc.UpdateProfile(ctx, updated)
 	require.NoError(t, err)
-	require.NoError(t, adapter.RecordUsage(ctx, conversationID, messageID, entries[:1]))
+	require.NoError(t, adapter.RecordUsage(ctx, messageID, entries[:1]))
 	require.Len(t, repo.records, 3)
 	second := repo.records[2]
 	require.NotNil(t, second.Pricing)
@@ -188,40 +210,36 @@ func TestUsageAdapterSpeechAndDecision(t *testing.T) {
 	adapter, _ := newUsageAdapterFixture(t, repo)
 
 	require.NoError(t, adapter.RecordSpeechUsage(ctx, voiceports.SpeechUsageEntry{
-		Kind:           voiceports.UsageKindSTT,
-		ConversationID: "conv_1",
-		SessionID:      "vs_1",
-		ProfileID:      "stt-1",
-		Outcome:        voiceports.UsageOutcomeOK,
-		Duration:       400 * time.Millisecond,
-		AudioIn:        60 * time.Second,
+		Kind:      voiceports.UsageKindSTT,
+		SessionID: "vs_1",
+		ProfileID: "stt-1",
+		Outcome:   voiceports.UsageOutcomeOK,
+		Duration:  400 * time.Millisecond,
+		AudioIn:   60 * time.Second,
 	}))
 	require.NoError(t, adapter.RecordSpeechUsage(ctx, voiceports.SpeechUsageEntry{
-		Kind:           voiceports.UsageKindTTS,
-		ConversationID: "conv_1",
-		SessionID:      "vs_1",
-		ProfileID:      "tts-1",
-		Outcome:        voiceports.UsageOutcomeCancelled,
-		TTFT:           250 * time.Millisecond,
-		TTFTKnown:      true,
-		CharsIn:        100,
-		AudioOut:       500 * time.Millisecond,
+		Kind:      voiceports.UsageKindTTS,
+		SessionID: "vs_1",
+		ProfileID: "tts-1",
+		Outcome:   voiceports.UsageOutcomeCancelled,
+		TTFT:      250 * time.Millisecond,
+		TTFTKnown: true,
+		CharsIn:   100,
+		AudioOut:  500 * time.Millisecond,
 	}))
 	require.NoError(t, adapter.RecordSpeechUsage(ctx, voiceports.SpeechUsageEntry{
-		Kind:           voiceports.UsageKindTTS,
-		ConversationID: "conv_1",
-		SessionID:      "vs_1",
-		ProfileID:      "tts-missing",
-		Outcome:        voiceports.UsageOutcomeFailed,
-		CharsIn:        10,
+		Kind:      voiceports.UsageKindTTS,
+		SessionID: "vs_1",
+		ProfileID: "tts-missing",
+		Outcome:   voiceports.UsageOutcomeFailed,
+		CharsIn:   10,
 	}))
 	require.NoError(t, adapter.RecordDecisionUsage(ctx, voiceports.DecisionUsageEntry{
-		Kind:           voiceports.UsageKindDecision,
-		ConversationID: "conv_1",
-		SessionID:      "vs_1",
-		ProfileID:      "dec-1",
-		Outcome:        voiceports.UsageOutcomeOK,
-		Duration:       700 * time.Millisecond,
+		Kind:      voiceports.UsageKindDecision,
+		SessionID: "vs_1",
+		ProfileID: "dec-1",
+		Outcome:   voiceports.UsageOutcomeOK,
+		Duration:  700 * time.Millisecond,
 		Tokens: voiceports.DecisionTokenUsage{
 			PromptTokens: 100, CompletionTokens: 20, TotalTokens: 120,
 			CachedPromptTokens: 10, ReasoningTokens: 5,
@@ -229,12 +247,11 @@ func TestUsageAdapterSpeechAndDecision(t *testing.T) {
 		TokensKnown: true,
 	}))
 	require.NoError(t, adapter.RecordDecisionUsage(ctx, voiceports.DecisionUsageEntry{
-		Kind:           voiceports.UsageKindDecision,
-		ConversationID: "conv_1",
-		SessionID:      "vs_1",
-		ProfileID:      "dec-1",
-		Outcome:        voiceports.UsageOutcomeFailed,
-		TokensKnown:    false,
+		Kind:        voiceports.UsageKindDecision,
+		SessionID:   "vs_1",
+		ProfileID:   "dec-1",
+		Outcome:     voiceports.UsageOutcomeFailed,
+		TokensKnown: false,
 	}))
 	require.Len(t, repo.records, 5)
 
@@ -285,26 +302,24 @@ func TestUsageAdapterVoiceAttributionAndDecisionDetail(t *testing.T) {
 	adapter, _ := newUsageAdapterFixture(t, repo)
 
 	require.NoError(t, adapter.RecordSpeechUsage(ctx, voiceports.SpeechUsageEntry{
-		Kind:           voiceports.UsageKindSTT,
-		ConversationID: "conv_1",
-		MessageID:      "msg_user_1",
-		SessionID:      "vs_1",
-		ProfileID:      "stt-1",
-		Outcome:        voiceports.UsageOutcomeOK,
-		Duration:       400 * time.Millisecond,
-		AudioIn:        60 * time.Second,
+		Kind:      voiceports.UsageKindSTT,
+		MessageID: "msg_user_1",
+		SessionID: "vs_1",
+		ProfileID: "stt-1",
+		Outcome:   voiceports.UsageOutcomeOK,
+		Duration:  400 * time.Millisecond,
+		AudioIn:   60 * time.Second,
 	}))
 	require.NoError(t, adapter.RecordSpeechUsage(ctx, voiceports.SpeechUsageEntry{
-		Kind:           voiceports.UsageKindTTS,
-		ConversationID: "conv_1",
-		MessageID:      "msg_reply_1",
-		SessionID:      "vs_1",
-		ProfileID:      "tts-1",
-		Outcome:        voiceports.UsageOutcomeOK,
-		TTFT:           100 * time.Millisecond,
-		TTFTKnown:      true,
-		CharsIn:        10,
-		AudioOut:       500 * time.Millisecond,
+		Kind:      voiceports.UsageKindTTS,
+		MessageID: "msg_reply_1",
+		SessionID: "vs_1",
+		ProfileID: "tts-1",
+		Outcome:   voiceports.UsageOutcomeOK,
+		TTFT:      100 * time.Millisecond,
+		TTFTKnown: true,
+		CharsIn:   10,
+		AudioOut:  500 * time.Millisecond,
 	}))
 
 	confidence := 0.82
@@ -324,23 +339,21 @@ func TestUsageAdapterVoiceAttributionAndDecisionDetail(t *testing.T) {
 		Response:      rawResponse,
 	}
 	require.NoError(t, adapter.RecordDecisionUsage(ctx, voiceports.DecisionUsageEntry{
-		Kind:           voiceports.UsageKindDecision,
-		ConversationID: "conv_1",
-		MessageID:      "msg_reply_1",
-		SessionID:      "vs_1",
-		ProfileID:      "dec-1",
-		Outcome:        voiceports.UsageOutcomeOK,
-		Duration:       700 * time.Millisecond,
-		Tokens:         voiceports.DecisionTokenUsage{PromptTokens: 10, CompletionTokens: 2},
-		TokensKnown:    true,
-		Detail:         detail,
+		Kind:        voiceports.UsageKindDecision,
+		MessageID:   "msg_reply_1",
+		SessionID:   "vs_1",
+		ProfileID:   "dec-1",
+		Outcome:     voiceports.UsageOutcomeOK,
+		Duration:    700 * time.Millisecond,
+		Tokens:      voiceports.DecisionTokenUsage{PromptTokens: 10, CompletionTokens: 2},
+		TokensKnown: true,
+		Detail:      detail,
 	}))
 	require.NoError(t, adapter.RecordDecisionUsage(ctx, voiceports.DecisionUsageEntry{
-		Kind:           voiceports.UsageKindDecision,
-		ConversationID: "conv_1",
-		SessionID:      "vs_1",
-		ProfileID:      "dec-1",
-		Outcome:        voiceports.UsageOutcomeFailed,
+		Kind:      voiceports.UsageKindDecision,
+		SessionID: "vs_1",
+		ProfileID: "dec-1",
+		Outcome:   voiceports.UsageOutcomeFailed,
 		Detail: &voiceports.DecisionDetail{
 			QuestionKey: "interruption_decision",
 			Effective:   "yield",
@@ -401,18 +414,18 @@ func TestUsageAdapterMappingErrorsAndRepoFailure(t *testing.T) {
 	repo := &recordingUsageRepo{}
 	adapter, _ := newUsageAdapterFixture(t, repo)
 
-	require.Error(t, adapter.RecordUsage(ctx, "conv_1", "msg_1", []convports.UsageEntry{{Kind: "bogus", Outcome: convdomain.UsageOutcomeOK}}))
-	require.Error(t, adapter.RecordUsage(ctx, "conv_1", "msg_1", []convports.UsageEntry{{Kind: convdomain.UsageKindLLM, Outcome: "bogus"}}))
+	require.Error(t, adapter.RecordUsage(ctx, "msg_1", []convports.UsageEntry{{Kind: "bogus", Outcome: convdomain.UsageOutcomeOK}}))
+	require.Error(t, adapter.RecordUsage(ctx, "msg_1", []convports.UsageEntry{{Kind: convdomain.UsageKindLLM, Outcome: "bogus"}}))
 	require.Error(t, adapter.RecordSpeechUsage(ctx, voiceports.SpeechUsageEntry{Kind: "bogus"}))
-	require.Error(t, adapter.RecordSpeechUsage(ctx, voiceports.SpeechUsageEntry{Kind: voiceports.UsageKindSTT, ConversationID: "conv_1", Outcome: "bogus"}))
-	require.Error(t, adapter.RecordDecisionUsage(ctx, voiceports.DecisionUsageEntry{Kind: voiceports.UsageKindTTS, ConversationID: "conv_1", Outcome: voiceports.UsageOutcomeOK}))
-	require.Error(t, adapter.RecordDecisionUsage(ctx, voiceports.DecisionUsageEntry{ConversationID: "conv_1", Outcome: "bogus"}))
+	require.Error(t, adapter.RecordSpeechUsage(ctx, voiceports.SpeechUsageEntry{Kind: voiceports.UsageKindSTT, Outcome: "bogus"}))
+	require.Error(t, adapter.RecordDecisionUsage(ctx, voiceports.DecisionUsageEntry{Kind: voiceports.UsageKindTTS, Outcome: voiceports.UsageOutcomeOK}))
+	require.Error(t, adapter.RecordDecisionUsage(ctx, voiceports.DecisionUsageEntry{Outcome: "bogus"}))
 
-	require.NoError(t, adapter.RecordUsage(ctx, "conv_1", "msg_1", nil))
+	require.NoError(t, adapter.RecordUsage(ctx, "msg_1", nil))
 
 	repo.appendErr = errors.New("disk full")
 	err := adapter.RecordSpeechUsage(ctx, voiceports.SpeechUsageEntry{
-		Kind: voiceports.UsageKindSTT, ConversationID: "conv_1", SessionID: "vs_1",
+		Kind: voiceports.UsageKindSTT, SessionID: "vs_1",
 		ProfileID: "stt-1", Outcome: voiceports.UsageOutcomeOK,
 	})
 	require.ErrorIs(t, err, repo.appendErr)

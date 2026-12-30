@@ -1,5 +1,6 @@
 // Package app implements usage ledger use cases: recording metered calls,
-// computing per-message costs and summarizing a dialogue.
+// reading per-message costs and paginated message usage details, and computing
+// the global all-time summary.
 package app
 
 import (
@@ -70,53 +71,99 @@ func (s *Service) Record(ctx context.Context, records []domain.Record) error {
 	return nil
 }
 
-// DialogueSummary aggregates all records of one dialogue.
-func (s *Service) DialogueSummary(ctx context.Context, conversationID string) (domain.DialogueSummary, error) {
-	records, err := s.repo.ListByConversation(ctx, conversationID)
-	if err != nil {
-		return domain.DialogueSummary{}, fmt.Errorf("usage: summary %s: %w", conversationID, err)
-	}
-	return domain.Summarize(records), nil
+// GlobalSummary is the all-time summary plus the detail of unattributed
+// records (empty or unknown message ids).
+type GlobalSummary struct {
+	Summary      domain.Summary
+	Unattributed []domain.MessageKindUsage
 }
 
-// MessageCosts returns priced LLM cost estimates and breakdowns by message id.
-func (s *Service) MessageCosts(ctx context.Context, conversationID string) (map[string]domain.MessageCost, error) {
-	records, err := s.repo.ListByConversation(ctx, conversationID)
+// GlobalSummary reads the all-time aggregated summary and unattributed groups.
+func (s *Service) GlobalSummary(ctx context.Context) (GlobalSummary, error) {
+	summary, err := s.repo.Summary(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("usage: message costs %s: %w", conversationID, err)
+		return GlobalSummary{}, fmt.Errorf("usage: summary: %w", err)
+	}
+	unattributedRecords, err := s.repo.ListUnattributed(ctx)
+	if err != nil {
+		return GlobalSummary{}, fmt.Errorf("usage: unattributed: %w", err)
+	}
+	return GlobalSummary{
+		Summary:      summary,
+		Unattributed: domain.UnattributedMessageUsages(unattributedRecords),
+	}, nil
+}
+
+// RecordsPage is one bounded keyset page of ledger records ordered by
+// (occurred_at, id); NextCursor is empty when no later record exists.
+type RecordsPage struct {
+	Records    []domain.Record
+	NextCursor string
+}
+
+// RecordsPage returns one bounded keyset page of ledger records ordered by
+// (occurred_at, id). limit <= 0 uses the default and is clamped to the max.
+func (s *Service) RecordsPage(ctx context.Context, cursor string, limit int) (RecordsPage, error) {
+	if limit <= 0 {
+		limit = ports.DefaultPageLimit
+	}
+	if limit > ports.MaxPageLimit {
+		limit = ports.MaxPageLimit
+	}
+	page, err := s.repo.ListPage(ctx, ports.PageQuery{Cursor: cursor, Limit: limit})
+	if err != nil {
+		return RecordsPage{}, fmt.Errorf("usage: records page: %w", err)
+	}
+	if page.Records == nil {
+		page.Records = []domain.Record{}
+	}
+	return RecordsPage{Records: page.Records, NextCursor: page.NextCursor}, nil
+}
+
+// MessageCosts returns priced LLM cost estimates and breakdowns for the
+// requested message ids without reading the full ledger.
+func (s *Service) MessageCosts(
+	ctx context.Context,
+	messageIDs []string,
+) (map[string]domain.MessageCost, error) {
+	if len(messageIDs) == 0 {
+		return map[string]domain.MessageCost{}, nil
+	}
+	records, err := s.repo.ListByMessageIDs(ctx, messageIDs)
+	if err != nil {
+		return nil, fmt.Errorf("usage: message costs: %w", err)
 	}
 	return domain.MessageCosts(records), nil
 }
 
-// MessageUsageDetails is the per-message report and cost breakdown of one
-// dialogue taken from the same ledger read.
+// MessageUsageDetails is the per-message report and cost breakdown for the
+// requested message ids taken from one ledger read.
 type MessageUsageDetails struct {
 	Report domain.MessageUsageReport
 	Costs  map[string]domain.MessageCost
 }
 
-// MessageUsageDetails returns the per-message report (records whose message id
-// is not among knownMessageIDs are folded into Unattributed) and the cost
-// breakdown computed from one ledger read.
+// MessageUsageDetails returns the per-message report and costs for exactly the
+// requested message ids; it never reads the full ledger.
 func (s *Service) MessageUsageDetails(
 	ctx context.Context,
-	conversationID string,
-	knownMessageIDs []string,
+	messageIDs []string,
 ) (MessageUsageDetails, error) {
-	records, err := s.messageUsageRecords(ctx, conversationID)
+	if len(messageIDs) == 0 {
+		return MessageUsageDetails{
+			Report: domain.MessageUsageReport{
+				Messages:     []domain.MessageUsage{},
+				Unattributed: []domain.MessageKindUsage{},
+			},
+			Costs: map[string]domain.MessageCost{},
+		}, nil
+	}
+	records, err := s.repo.ListByMessageIDs(ctx, messageIDs)
 	if err != nil {
-		return MessageUsageDetails{}, err
+		return MessageUsageDetails{}, fmt.Errorf("usage: message usages: %w", err)
 	}
 	return MessageUsageDetails{
-		Report: domain.MessageUsagesForConversation(records, knownMessageIDs),
+		Report: domain.MessageUsagesForKnown(records, messageIDs),
 		Costs:  domain.MessageCosts(records),
 	}, nil
-}
-
-func (s *Service) messageUsageRecords(ctx context.Context, conversationID string) ([]domain.Record, error) {
-	records, err := s.repo.ListByConversation(ctx, conversationID)
-	if err != nil {
-		return nil, fmt.Errorf("usage: message usages %s: %w", conversationID, err)
-	}
-	return records, nil
 }

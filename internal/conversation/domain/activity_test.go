@@ -14,31 +14,35 @@ func timePtr(t time.Time) *time.Time { return &t }
 
 func durationPtr(d time.Duration) *time.Duration { return &d }
 
-func TestActivityIndexRecordsGeneration(t *testing.T) {
-	conv := newTestConversation(t)
+func streamingReply(t *testing.T) (*domain.Reply, domain.MessageID) {
+	t.Helper()
 	replyID := mustMessageID(t)
-	_, err := conv.BeginAssistantReply(replyID, testNow)
+	reply, err := domain.NewPendingReply(replyID, testNow)
 	require.NoError(t, err)
-	require.NoError(t, conv.StartAssistantStreaming(replyID, testNow))
+	require.NoError(t, reply.StartStreaming(testNow))
+	return reply, replyID
+}
+
+func TestActivityIndexRecordsGeneration(t *testing.T) {
+	reply, replyID := streamingReply(t)
 
 	t0 := testNow.Add(time.Second)
-	require.NoError(t, conv.StartAssistantRound(replyID, t0))
-	_, err = conv.AppendAssistantReasoning(replyID, "Дум", t0.Add(time.Second))
+	require.NoError(t, reply.StartRound(t0))
+	_, err := reply.AppendReasoning("Дум", t0.Add(time.Second))
 	require.NoError(t, err)
-	_, err = conv.AppendAssistantReasoning(replyID, "аю", t0.Add(2*time.Second))
+	_, err = reply.AppendReasoning("аю", t0.Add(2*time.Second))
 	require.NoError(t, err)
-	require.NoError(t, conv.AppendAssistantDelta(replyID, "Привет, ", t0.Add(3*time.Second)))
-	require.NoError(t, conv.AppendAssistantDelta(replyID, "мир", t0.Add(4*time.Second)))
-	require.NoError(t, conv.EndAssistantRound(replyID, domain.ActivityBoundaryToolCalls, t0.Add(5*time.Second)))
+	require.NoError(t, reply.AppendDelta("Привет, ", t0.Add(3*time.Second)))
+	require.NoError(t, reply.AppendDelta("мир", t0.Add(4*time.Second)))
+	require.NoError(t, reply.EndRound(domain.ActivityBoundaryToolCalls, t0.Add(5*time.Second)))
 
-	index, err := conv.StartToolCall(replyID, domain.ToolCallRecord{
+	index, err := reply.StartToolCall(domain.ToolCallRecord{
 		ID:        "call_1",
 		Name:      "custom",
 		Arguments: `{"secret":"UNIQUE_ARG"}`,
 	}, t0.Add(6*time.Second))
 	require.NoError(t, err)
-	require.NoError(t, conv.FinishToolCall(
-		replyID,
+	require.NoError(t, reply.FinishToolCall(
 		index,
 		"UNIQUE_RESULT",
 		domain.ToolCallCompleted,
@@ -48,14 +52,12 @@ func TestActivityIndexRecordsGeneration(t *testing.T) {
 		t0.Add(7*time.Second),
 	))
 
-	require.NoError(t, conv.StartAssistantRound(replyID, t0.Add(8*time.Second)))
-	require.NoError(t, conv.AppendAssistantDelta(replyID, "Ответ", t0.Add(9*time.Second)))
-	require.NoError(t, conv.AppendAssistantDelta(replyID, "!", t0.Add(10*time.Second)))
-	require.NoError(t, conv.CompleteAssistantReply(replyID, t0.Add(11*time.Second), nil))
+	require.NoError(t, reply.StartRound(t0.Add(8*time.Second)))
+	require.NoError(t, reply.AppendDelta("Ответ", t0.Add(9*time.Second)))
+	require.NoError(t, reply.AppendDelta("!", t0.Add(10*time.Second)))
+	require.NoError(t, reply.Complete(t0.Add(11*time.Second), nil))
 
-	messages := conv.Messages()
-	require.Len(t, messages, 1)
-	msg := messages[0]
+	msg := reply.Message()
 	require.Equal(t, "Привет, мирОтвет!", msg.Text())
 	require.Equal(t, "Думаю", msg.Reasoning())
 
@@ -190,31 +192,21 @@ func TestActivityIndexRecordsGeneration(t *testing.T) {
 	snapshot.Entries[0].Range.End = 0
 	snapshot.Entries[0].Timing.Start = nil
 	snapshot.Rounds[0].Boundary = domain.ActivityBoundaryFailed
-	again := conv.Messages()[0].Activity()
+	again := msg.Activity()
 	require.Equal(t, activity, again)
-
-	fetched, ok := conv.Message(replyID)
-	require.True(t, ok)
-	fetched.Activity().Entries[1].Kind = domain.ActivityKindFinal
-	fromMessages := conv.Messages()[0].Activity()
-	require.Equal(t, domain.ActivityKindCommentary, fromMessages.Entries[1].Kind)
 }
 
 func TestActivityIndexTextRangeInterleaving(t *testing.T) {
-	conv := newTestConversation(t)
-	replyID := mustMessageID(t)
-	_, err := conv.BeginAssistantReply(replyID, testNow)
-	require.NoError(t, err)
-	require.NoError(t, conv.StartAssistantStreaming(replyID, testNow))
-	require.NoError(t, conv.StartAssistantRound(replyID, testNow))
+	reply, _ := streamingReply(t)
+	require.NoError(t, reply.StartRound(testNow))
 
-	require.NoError(t, conv.AppendAssistantDelta(replyID, "one ", testNow.Add(time.Millisecond)))
-	_, err = conv.AppendAssistantReasoning(replyID, "think", testNow.Add(2*time.Millisecond))
+	require.NoError(t, reply.AppendDelta("one ", testNow.Add(time.Millisecond)))
+	_, err := reply.AppendReasoning("think", testNow.Add(2*time.Millisecond))
 	require.NoError(t, err)
-	require.NoError(t, conv.AppendAssistantDelta(replyID, "two", testNow.Add(3*time.Millisecond)))
-	require.NoError(t, conv.CompleteAssistantReply(replyID, testNow.Add(4*time.Millisecond), nil))
+	require.NoError(t, reply.AppendDelta("two", testNow.Add(3*time.Millisecond)))
+	require.NoError(t, reply.Complete(testNow.Add(4*time.Millisecond), nil))
 
-	msg := conv.Messages()[0]
+	msg := reply.Message()
 	activity := msg.Activity()
 	require.Len(t, activity.Entries, 3)
 	require.Equal(t, domain.ActivityKindFinal, activity.Entries[0].Kind)
@@ -235,7 +227,7 @@ func TestActivityIndexTextRangeInterleaving(t *testing.T) {
 func TestActivityIndexRoundClassification(t *testing.T) {
 	tests := []struct {
 		name               string
-		build              func(t *testing.T, conv *domain.Conversation, replyID domain.MessageID)
+		build              func(t *testing.T, reply *domain.Reply)
 		wantText           string
 		wantStatus         domain.MessageStatus
 		wantBoundaries     []domain.ActivityBoundary
@@ -247,11 +239,11 @@ func TestActivityIndexRoundClassification(t *testing.T) {
 	}{
 		{
 			name: "single round final",
-			build: func(t *testing.T, conv *domain.Conversation, replyID domain.MessageID) {
+			build: func(t *testing.T, reply *domain.Reply) {
 				t.Helper()
-				require.NoError(t, conv.StartAssistantRound(replyID, testNow))
-				require.NoError(t, conv.AppendAssistantDelta(replyID, "final", testNow.Add(time.Millisecond)))
-				require.NoError(t, conv.CompleteAssistantReply(replyID, testNow.Add(2*time.Millisecond), nil))
+				require.NoError(t, reply.StartRound(testNow))
+				require.NoError(t, reply.AppendDelta("final", testNow.Add(time.Millisecond)))
+				require.NoError(t, reply.Complete(testNow.Add(2*time.Millisecond), nil))
 			},
 			wantText:        "final",
 			wantStatus:      domain.MessageCompleted,
@@ -262,17 +254,17 @@ func TestActivityIndexRoundClassification(t *testing.T) {
 		},
 		{
 			name: "tool-bound commentary then final",
-			build: func(t *testing.T, conv *domain.Conversation, replyID domain.MessageID) {
+			build: func(t *testing.T, reply *domain.Reply) {
 				t.Helper()
-				require.NoError(t, conv.StartAssistantRound(replyID, testNow))
-				require.NoError(t, conv.AppendAssistantDelta(replyID, "plan", testNow.Add(time.Millisecond)))
-				require.NoError(t, conv.EndAssistantRound(replyID, domain.ActivityBoundaryToolCalls, testNow.Add(2*time.Millisecond)))
-				index, err := conv.StartToolCall(replyID, domain.ToolCallRecord{ID: "call_1", Name: "custom"}, testNow.Add(3*time.Millisecond))
+				require.NoError(t, reply.StartRound(testNow))
+				require.NoError(t, reply.AppendDelta("plan", testNow.Add(time.Millisecond)))
+				require.NoError(t, reply.EndRound(domain.ActivityBoundaryToolCalls, testNow.Add(2*time.Millisecond)))
+				index, err := reply.StartToolCall(domain.ToolCallRecord{ID: "call_1", Name: "custom"}, testNow.Add(3*time.Millisecond))
 				require.NoError(t, err)
-				require.NoError(t, conv.FinishToolCall(replyID, index, "ok", domain.ToolCallCompleted, false, time.Millisecond, false, testNow.Add(4*time.Millisecond)))
-				require.NoError(t, conv.StartAssistantRound(replyID, testNow.Add(5*time.Millisecond)))
-				require.NoError(t, conv.AppendAssistantDelta(replyID, "answer", testNow.Add(6*time.Millisecond)))
-				require.NoError(t, conv.CompleteAssistantReply(replyID, testNow.Add(7*time.Millisecond), nil))
+				require.NoError(t, reply.FinishToolCall(index, "ok", domain.ToolCallCompleted, false, time.Millisecond, false, testNow.Add(4*time.Millisecond)))
+				require.NoError(t, reply.StartRound(testNow.Add(5*time.Millisecond)))
+				require.NoError(t, reply.AppendDelta("answer", testNow.Add(6*time.Millisecond)))
+				require.NoError(t, reply.Complete(testNow.Add(7*time.Millisecond), nil))
 			},
 			wantText:           "plananswer",
 			wantStatus:         domain.MessageCompleted,
@@ -285,11 +277,11 @@ func TestActivityIndexRoundClassification(t *testing.T) {
 		},
 		{
 			name: "failed keeps commentary without final",
-			build: func(t *testing.T, conv *domain.Conversation, replyID domain.MessageID) {
+			build: func(t *testing.T, reply *domain.Reply) {
 				t.Helper()
-				require.NoError(t, conv.StartAssistantRound(replyID, testNow))
-				require.NoError(t, conv.AppendAssistantDelta(replyID, "plan", testNow.Add(time.Millisecond)))
-				require.NoError(t, conv.FailAssistantReply(replyID, "boom", testNow.Add(2*time.Millisecond), nil))
+				require.NoError(t, reply.StartRound(testNow))
+				require.NoError(t, reply.AppendDelta("plan", testNow.Add(time.Millisecond)))
+				require.NoError(t, reply.Fail("boom", testNow.Add(2*time.Millisecond), nil))
 			},
 			wantText:        "plan",
 			wantStatus:      domain.MessageFailed,
@@ -300,11 +292,11 @@ func TestActivityIndexRoundClassification(t *testing.T) {
 		},
 		{
 			name: "cancelled keeps commentary without final",
-			build: func(t *testing.T, conv *domain.Conversation, replyID domain.MessageID) {
+			build: func(t *testing.T, reply *domain.Reply) {
 				t.Helper()
-				require.NoError(t, conv.StartAssistantRound(replyID, testNow))
-				require.NoError(t, conv.AppendAssistantDelta(replyID, "plan", testNow.Add(time.Millisecond)))
-				require.NoError(t, conv.CancelAssistantReply(replyID, testNow.Add(2*time.Millisecond), nil))
+				require.NoError(t, reply.StartRound(testNow))
+				require.NoError(t, reply.AppendDelta("plan", testNow.Add(time.Millisecond)))
+				require.NoError(t, reply.Cancel(testNow.Add(2*time.Millisecond), nil))
 			},
 			wantText:        "plan",
 			wantStatus:      domain.MessageCancelled,
@@ -315,17 +307,17 @@ func TestActivityIndexRoundClassification(t *testing.T) {
 		},
 		{
 			name: "failed second round after tool boundary",
-			build: func(t *testing.T, conv *domain.Conversation, replyID domain.MessageID) {
+			build: func(t *testing.T, reply *domain.Reply) {
 				t.Helper()
-				require.NoError(t, conv.StartAssistantRound(replyID, testNow))
-				require.NoError(t, conv.AppendAssistantDelta(replyID, "plan", testNow.Add(time.Millisecond)))
-				require.NoError(t, conv.EndAssistantRound(replyID, domain.ActivityBoundaryToolCalls, testNow.Add(2*time.Millisecond)))
-				index, err := conv.StartToolCall(replyID, domain.ToolCallRecord{ID: "call_1", Name: "custom"}, testNow.Add(3*time.Millisecond))
+				require.NoError(t, reply.StartRound(testNow))
+				require.NoError(t, reply.AppendDelta("plan", testNow.Add(time.Millisecond)))
+				require.NoError(t, reply.EndRound(domain.ActivityBoundaryToolCalls, testNow.Add(2*time.Millisecond)))
+				index, err := reply.StartToolCall(domain.ToolCallRecord{ID: "call_1", Name: "custom"}, testNow.Add(3*time.Millisecond))
 				require.NoError(t, err)
-				require.NoError(t, conv.FinishToolCall(replyID, index, "ok", domain.ToolCallCompleted, false, time.Millisecond, false, testNow.Add(4*time.Millisecond)))
-				require.NoError(t, conv.StartAssistantRound(replyID, testNow.Add(5*time.Millisecond)))
-				require.NoError(t, conv.AppendAssistantDelta(replyID, "later", testNow.Add(6*time.Millisecond)))
-				require.NoError(t, conv.FailAssistantReply(replyID, "boom", testNow.Add(7*time.Millisecond), nil))
+				require.NoError(t, reply.FinishToolCall(index, "ok", domain.ToolCallCompleted, false, time.Millisecond, false, testNow.Add(4*time.Millisecond)))
+				require.NoError(t, reply.StartRound(testNow.Add(5*time.Millisecond)))
+				require.NoError(t, reply.AppendDelta("later", testNow.Add(6*time.Millisecond)))
+				require.NoError(t, reply.Fail("boom", testNow.Add(7*time.Millisecond), nil))
 			},
 			wantText:           "planlater",
 			wantStatus:         domain.MessageFailed,
@@ -337,14 +329,14 @@ func TestActivityIndexRoundClassification(t *testing.T) {
 		},
 		{
 			name: "failed after tool boundary without new round",
-			build: func(t *testing.T, conv *domain.Conversation, replyID domain.MessageID) {
+			build: func(t *testing.T, reply *domain.Reply) {
 				t.Helper()
-				require.NoError(t, conv.StartAssistantRound(replyID, testNow))
-				require.NoError(t, conv.EndAssistantRound(replyID, domain.ActivityBoundaryToolCalls, testNow.Add(time.Millisecond)))
-				index, err := conv.StartToolCall(replyID, domain.ToolCallRecord{ID: "call_1", Name: "custom"}, testNow.Add(2*time.Millisecond))
+				require.NoError(t, reply.StartRound(testNow))
+				require.NoError(t, reply.EndRound(domain.ActivityBoundaryToolCalls, testNow.Add(time.Millisecond)))
+				index, err := reply.StartToolCall(domain.ToolCallRecord{ID: "call_1", Name: "custom"}, testNow.Add(2*time.Millisecond))
 				require.NoError(t, err)
-				require.NoError(t, conv.FailAssistantReply(replyID, "boom", testNow.Add(3*time.Millisecond), nil))
-				require.Equal(t, domain.ToolCallFailed, conv.Messages()[0].ToolCalls()[index].Status)
+				require.NoError(t, reply.Fail("boom", testNow.Add(3*time.Millisecond), nil))
+				require.Equal(t, domain.ToolCallFailed, reply.ToolCalls()[index].Status)
 			},
 			wantStatus:         domain.MessageFailed,
 			wantBoundaries:     []domain.ActivityBoundary{domain.ActivityBoundaryToolCalls},
@@ -354,15 +346,15 @@ func TestActivityIndexRoundClassification(t *testing.T) {
 		},
 		{
 			name: "action-only success",
-			build: func(t *testing.T, conv *domain.Conversation, replyID domain.MessageID) {
+			build: func(t *testing.T, reply *domain.Reply) {
 				t.Helper()
-				require.NoError(t, conv.StartAssistantRound(replyID, testNow))
-				require.NoError(t, conv.EndAssistantRound(replyID, domain.ActivityBoundaryToolCalls, testNow.Add(time.Millisecond)))
-				index, err := conv.StartToolCall(replyID, domain.ToolCallRecord{ID: "call_1", Name: "custom"}, testNow.Add(2*time.Millisecond))
+				require.NoError(t, reply.StartRound(testNow))
+				require.NoError(t, reply.EndRound(domain.ActivityBoundaryToolCalls, testNow.Add(time.Millisecond)))
+				index, err := reply.StartToolCall(domain.ToolCallRecord{ID: "call_1", Name: "custom"}, testNow.Add(2*time.Millisecond))
 				require.NoError(t, err)
-				require.NoError(t, conv.FinishToolCall(replyID, index, "ok", domain.ToolCallCompleted, false, time.Millisecond, false, testNow.Add(3*time.Millisecond)))
-				require.NoError(t, conv.StartAssistantRound(replyID, testNow.Add(4*time.Millisecond)))
-				require.NoError(t, conv.CompleteAssistantReply(replyID, testNow.Add(5*time.Millisecond), nil))
+				require.NoError(t, reply.FinishToolCall(index, "ok", domain.ToolCallCompleted, false, time.Millisecond, false, testNow.Add(3*time.Millisecond)))
+				require.NoError(t, reply.StartRound(testNow.Add(4*time.Millisecond)))
+				require.NoError(t, reply.Complete(testNow.Add(5*time.Millisecond), nil))
 			},
 			wantStatus:         domain.MessageCompleted,
 			wantBoundaries:     []domain.ActivityBoundary{domain.ActivityBoundaryToolCalls, domain.ActivityBoundaryCompleted},
@@ -372,16 +364,16 @@ func TestActivityIndexRoundClassification(t *testing.T) {
 		},
 		{
 			name: "silent first round boundary preserved",
-			build: func(t *testing.T, conv *domain.Conversation, replyID domain.MessageID) {
+			build: func(t *testing.T, reply *domain.Reply) {
 				t.Helper()
-				require.NoError(t, conv.StartAssistantRound(replyID, testNow))
-				require.NoError(t, conv.EndAssistantRound(replyID, domain.ActivityBoundaryToolCalls, testNow.Add(time.Millisecond)))
-				index, err := conv.StartToolCall(replyID, domain.ToolCallRecord{ID: "call_1", Name: "custom"}, testNow.Add(2*time.Millisecond))
+				require.NoError(t, reply.StartRound(testNow))
+				require.NoError(t, reply.EndRound(domain.ActivityBoundaryToolCalls, testNow.Add(time.Millisecond)))
+				index, err := reply.StartToolCall(domain.ToolCallRecord{ID: "call_1", Name: "custom"}, testNow.Add(2*time.Millisecond))
 				require.NoError(t, err)
-				require.NoError(t, conv.FinishToolCall(replyID, index, "ok", domain.ToolCallCompleted, false, time.Millisecond, false, testNow.Add(3*time.Millisecond)))
-				require.NoError(t, conv.StartAssistantRound(replyID, testNow.Add(4*time.Millisecond)))
-				require.NoError(t, conv.AppendAssistantDelta(replyID, "done", testNow.Add(5*time.Millisecond)))
-				require.NoError(t, conv.CompleteAssistantReply(replyID, testNow.Add(6*time.Millisecond), nil))
+				require.NoError(t, reply.FinishToolCall(index, "ok", domain.ToolCallCompleted, false, time.Millisecond, false, testNow.Add(3*time.Millisecond)))
+				require.NoError(t, reply.StartRound(testNow.Add(4*time.Millisecond)))
+				require.NoError(t, reply.AppendDelta("done", testNow.Add(5*time.Millisecond)))
+				require.NoError(t, reply.Complete(testNow.Add(6*time.Millisecond), nil))
 			},
 			wantText:           "done",
 			wantStatus:         domain.MessageCompleted,
@@ -394,14 +386,10 @@ func TestActivityIndexRoundClassification(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			conv := newTestConversation(t)
-			replyID := mustMessageID(t)
-			_, err := conv.BeginAssistantReply(replyID, testNow)
-			require.NoError(t, err)
-			require.NoError(t, conv.StartAssistantStreaming(replyID, testNow))
-			tc.build(t, conv, replyID)
+			reply, _ := streamingReply(t)
+			tc.build(t, reply)
 
-			msg := conv.Messages()[0]
+			msg := reply.Message()
 			require.Equal(t, tc.wantStatus, msg.Status())
 			require.Equal(t, tc.wantText, msg.Text())
 			require.Equal(t, tc.wantFinal, msg.FinalText())
@@ -429,9 +417,9 @@ func TestActivityIndexRoundClassification(t *testing.T) {
 			require.Equal(t, tc.wantEntryRounds, rounds)
 			require.Equal(t, tc.wantActionEntryIDs, actionIDs)
 
-			_, err = domain.RestoreMessage(
-				replyID,
-				domain.RoleAssistant,
+			_, err := domain.RestoreMessage(
+				msg.ID(),
+				msg.Role(),
 				msg.Text(),
 				msg.Status(),
 				msg.CreatedAt(),
@@ -449,25 +437,21 @@ func TestActivityIndexRoundClassification(t *testing.T) {
 }
 
 func TestActivityReasoningClipUnicodeAlignment(t *testing.T) {
-	conv := newTestConversation(t)
-	replyID := mustMessageID(t)
-	_, err := conv.BeginAssistantReply(replyID, testNow)
-	require.NoError(t, err)
-	require.NoError(t, conv.StartAssistantStreaming(replyID, testNow))
-	require.NoError(t, conv.StartAssistantRound(replyID, testNow))
+	reply, replyID := streamingReply(t)
+	require.NoError(t, reply.StartRound(testNow))
 
 	prefix := strings.Repeat("a", domain.MaxReasoningBytes-2)
-	accepted, err := conv.AppendAssistantReasoning(replyID, prefix, testNow.Add(time.Millisecond))
+	accepted, err := reply.AppendReasoning(prefix, testNow.Add(time.Millisecond))
 	require.NoError(t, err)
 	require.Equal(t, prefix, accepted)
-	accepted, err = conv.AppendAssistantReasoning(replyID, "éx", testNow.Add(2*time.Millisecond))
+	accepted, err = reply.AppendReasoning("éx", testNow.Add(2*time.Millisecond))
 	require.NoError(t, err)
 	require.Equal(t, "é", accepted)
-	accepted, err = conv.AppendAssistantReasoning(replyID, "later", testNow.Add(3*time.Millisecond))
+	accepted, err = reply.AppendReasoning("later", testNow.Add(3*time.Millisecond))
 	require.NoError(t, err)
 	require.Empty(t, accepted)
 
-	msg := conv.Messages()[0]
+	msg := reply.Message()
 	require.Equal(t, prefix+"é", msg.Reasoning())
 	require.Len(t, msg.Reasoning(), domain.MaxReasoningBytes)
 	activity := msg.Activity()
@@ -479,8 +463,8 @@ func TestActivityReasoningClipUnicodeAlignment(t *testing.T) {
 	require.Equal(t, domain.MaxReasoningBytes, rangeRef.End)
 	require.Equal(t, msg.Reasoning(), msg.ActivityText(domain.ActivityKindReasoning))
 
-	require.NoError(t, conv.FailAssistantReply(replyID, "stopped", testNow.Add(4*time.Millisecond), nil))
-	msg = conv.Messages()[0]
+	require.NoError(t, reply.Fail("stopped", testNow.Add(4*time.Millisecond), nil))
+	msg = reply.Message()
 	activity = msg.Activity()
 	_, err = domain.RestoreMessage(
 		replyID,
@@ -499,17 +483,13 @@ func TestActivityReasoningClipUnicodeAlignment(t *testing.T) {
 }
 
 func TestActivityTextUnicodeRanges(t *testing.T) {
-	conv := newTestConversation(t)
-	replyID := mustMessageID(t)
-	_, err := conv.BeginAssistantReply(replyID, testNow)
-	require.NoError(t, err)
-	require.NoError(t, conv.StartAssistantStreaming(replyID, testNow))
-	require.NoError(t, conv.StartAssistantRound(replyID, testNow))
-	require.NoError(t, conv.AppendAssistantDelta(replyID, "При", testNow.Add(time.Millisecond)))
-	require.NoError(t, conv.AppendAssistantDelta(replyID, "вет", testNow.Add(2*time.Millisecond)))
-	require.NoError(t, conv.CompleteAssistantReply(replyID, testNow.Add(3*time.Millisecond), nil))
+	reply, replyID := streamingReply(t)
+	require.NoError(t, reply.StartRound(testNow))
+	require.NoError(t, reply.AppendDelta("При", testNow.Add(time.Millisecond)))
+	require.NoError(t, reply.AppendDelta("вет", testNow.Add(2*time.Millisecond)))
+	require.NoError(t, reply.Complete(testNow.Add(3*time.Millisecond), nil))
 
-	msg := conv.Messages()[0]
+	msg := reply.Message()
 	activity := msg.Activity()
 	require.Len(t, activity.Entries, 1)
 	require.Equal(t, &domain.ActivityRange{
@@ -519,7 +499,7 @@ func TestActivityTextUnicodeRanges(t *testing.T) {
 	}, activity.Entries[0].Range)
 	require.Equal(t, "Привет", msg.FinalText())
 
-	_, err = domain.RestoreMessage(
+	_, err := domain.RestoreMessage(
 		replyID,
 		domain.RoleAssistant,
 		msg.Text(),
@@ -871,28 +851,24 @@ func TestRestoreMessageActivityValidation(t *testing.T) {
 }
 
 func TestActivityToolRecordIDs(t *testing.T) {
-	conv := newTestConversation(t)
-	replyID := mustMessageID(t)
-	_, err := conv.BeginAssistantReply(replyID, testNow)
-	require.NoError(t, err)
-	require.NoError(t, conv.StartAssistantStreaming(replyID, testNow))
-	require.NoError(t, conv.StartAssistantRound(replyID, testNow))
-	require.NoError(t, conv.AppendAssistantDelta(replyID, "text", testNow.Add(time.Millisecond)))
-	require.NoError(t, conv.EndAssistantRound(replyID, domain.ActivityBoundaryToolCalls, testNow.Add(2*time.Millisecond)))
+	reply, replyID := streamingReply(t)
+	require.NoError(t, reply.StartRound(testNow))
+	require.NoError(t, reply.AppendDelta("text", testNow.Add(time.Millisecond)))
+	require.NoError(t, reply.EndRound(domain.ActivityBoundaryToolCalls, testNow.Add(2*time.Millisecond)))
 
-	first, err := conv.StartToolCall(replyID, domain.ToolCallRecord{
+	first, err := reply.StartToolCall(domain.ToolCallRecord{
 		ID:   "seg_1",
 		Name: "custom",
 	}, testNow.Add(3*time.Millisecond))
 	require.NoError(t, err)
-	require.NoError(t, conv.FinishToolCall(replyID, first, "ok", domain.ToolCallCompleted, false, time.Millisecond, false, testNow.Add(4*time.Millisecond)))
-	second, err := conv.StartToolCall(replyID, domain.ToolCallRecord{
+	require.NoError(t, reply.FinishToolCall(first, "ok", domain.ToolCallCompleted, false, time.Millisecond, false, testNow.Add(4*time.Millisecond)))
+	second, err := reply.StartToolCall(domain.ToolCallRecord{
 		Name: "custom",
 	}, testNow.Add(5*time.Millisecond))
 	require.NoError(t, err)
-	require.NoError(t, conv.FinishToolCall(replyID, second, "ok", domain.ToolCallCompleted, false, time.Millisecond, false, testNow.Add(6*time.Millisecond)))
+	require.NoError(t, reply.FinishToolCall(second, "ok", domain.ToolCallCompleted, false, time.Millisecond, false, testNow.Add(6*time.Millisecond)))
 
-	msg := conv.Messages()[0]
+	msg := reply.Message()
 	calls := msg.ToolCalls()
 	require.Len(t, calls, 2)
 	require.Equal(t, "seg_1_2", calls[0].ID)
@@ -924,14 +900,12 @@ func TestActivityToolRecordIDs(t *testing.T) {
 }
 
 func TestActivityRestoredStreamingRecoveryDoesNotSynthesizeTiming(t *testing.T) {
-	convID := mustConversationID(t)
 	replyID := mustMessageID(t)
 	start := testNow.Add(time.Second)
-	restoredReply, err := domain.RestoreMessage(
+	restored, err := domain.RestoreReply(
 		replyID,
-		domain.RoleAssistant,
-		"part",
 		domain.MessageStreaming,
+		"part",
 		testNow,
 		testNow,
 		domain.RestoredArtifacts{
@@ -968,16 +942,9 @@ func TestActivityRestoredStreamingRecoveryDoesNotSynthesizeTiming(t *testing.T) 
 		nil,
 	)
 	require.NoError(t, err)
-	conv, err := domain.RestoreConversation(convID, "Chat", testNow, testNow, []domain.Message{restoredReply})
-	require.NoError(t, err)
 
-	require.NoError(t, conv.FailAssistantReply(
-		replyID,
-		"interrupted by restart",
-		start.Add(time.Hour),
-		nil,
-	))
-	msg := conv.Messages()[0]
+	require.NoError(t, restored.Fail("interrupted by restart", start.Add(time.Hour), nil))
+	msg := restored.Message()
 	activity := msg.Activity()
 	require.NotNil(t, activity)
 	require.Equal(t, domain.ActivityBoundaryFailed, activity.Rounds[0].Boundary)
@@ -1005,102 +972,72 @@ func TestActivityRestoredStreamingRecoveryDoesNotSynthesizeTiming(t *testing.T) 
 	require.NoError(t, err)
 }
 
-func TestActivityMoveDeepCopyAndPreservation(t *testing.T) {
-	conv := newTestConversation(t)
-	oldUserID := mustMessageID(t)
-	_, err := conv.AppendUserMessage(oldUserID, "old question", testNow)
+func TestActivityReplySnapshotDeepCopyAndPreservation(t *testing.T) {
+	reply, replyID := streamingReply(t)
+	require.NoError(t, reply.StartRound(testNow))
+	_, err := reply.AppendReasoning("plan", testNow.Add(time.Millisecond))
 	require.NoError(t, err)
-	oldReplyID := mustMessageID(t)
-	_, err = conv.BeginAssistantReply(oldReplyID, testNow)
-	require.NoError(t, err)
-	require.NoError(t, conv.StartAssistantStreaming(oldReplyID, testNow))
-	require.NoError(t, conv.StartAssistantRound(oldReplyID, testNow))
-	require.NoError(t, conv.AppendAssistantDelta(oldReplyID, "old", testNow.Add(time.Millisecond)))
-	require.NoError(t, conv.CompleteAssistantReply(oldReplyID, testNow.Add(2*time.Millisecond), nil))
-
-	userID := mustMessageID(t)
-	_, err = conv.AppendUserMessage(userID, "question", testNow.Add(3*time.Millisecond))
-	require.NoError(t, err)
-	replyID := mustMessageID(t)
-	_, err = conv.BeginAssistantReply(replyID, testNow.Add(4*time.Millisecond))
-	require.NoError(t, err)
-	require.NoError(t, conv.StartAssistantStreaming(replyID, testNow.Add(4*time.Millisecond)))
-	require.NoError(t, conv.StartAssistantRound(replyID, testNow.Add(5*time.Millisecond)))
-	_, err = conv.AppendAssistantReasoning(replyID, "plan", testNow.Add(6*time.Millisecond))
-	require.NoError(t, err)
-	require.NoError(t, conv.AppendAssistantDelta(replyID, "before", testNow.Add(7*time.Millisecond)))
-	require.NoError(t, conv.EndAssistantRound(replyID, domain.ActivityBoundaryToolCalls, testNow.Add(8*time.Millisecond)))
-	index, err := conv.StartToolCall(replyID, domain.ToolCallRecord{
+	require.NoError(t, reply.AppendDelta("before", testNow.Add(2*time.Millisecond)))
+	require.NoError(t, reply.EndRound(domain.ActivityBoundaryToolCalls, testNow.Add(3*time.Millisecond)))
+	index, err := reply.StartToolCall(domain.ToolCallRecord{
 		ID:        "call_1",
 		Name:      "custom",
 		Arguments: "{}",
-	}, testNow.Add(9*time.Millisecond))
+	}, testNow.Add(4*time.Millisecond))
 	require.NoError(t, err)
 
-	beforeMove, ok := conv.Message(replyID)
-	require.True(t, ok)
-	beforeActivity := beforeMove.Activity()
+	beforeActivity := reply.Activity()
+	beforeMessage := reply.Message()
+	clone := reply.Clone()
 
-	destinationID := mustConversationID(t)
-	destination, err := domain.NewConversation(destinationID, "Moved", testNow.Add(10*time.Millisecond))
-	require.NoError(t, err)
-	move, err := conv.PlanExchangeMove(destination, []domain.MessageID{userID}, replyID, testNow.Add(10*time.Millisecond))
-	require.NoError(t, err)
+	mutated := reply.Activity()
+	mutated.Entries[0].Range.End = 0
+	mutated.Rounds[0].Boundary = domain.ActivityBoundaryFailed
+	require.Equal(t, beforeActivity, reply.Activity())
 
-	staleDestination := move.Destination()
-	staleReply := staleDestination.Messages()[len(staleDestination.Messages())-1]
-	require.Equal(t, beforeActivity, staleReply.Activity())
-	staleActivity := staleReply.Activity()
-	staleActivity.Entries[0].Range.End = 0
-	staleActivity.Rounds[0].Boundary = domain.ActivityBoundaryFailed
-
-	require.NoError(t, move.FinishToolCall(
-		replyID,
+	require.NoError(t, reply.FinishToolCall(
 		index,
 		"ok",
 		domain.ToolCallCompleted,
 		false,
 		7*time.Millisecond,
 		false,
-		testNow.Add(11*time.Millisecond),
+		testNow.Add(5*time.Millisecond),
 	))
 
-	origin := move.Origin()
-	require.Len(t, origin.Messages(), 2)
-	require.Equal(t, oldUserID, origin.Messages()[0].ID())
-	require.Equal(t, oldReplyID, origin.Messages()[1].ID())
-	require.Equal(t, "old", origin.Messages()[1].FinalText())
-	require.Len(t, origin.Messages()[1].Activity().Entries, 1)
+	require.Equal(t, beforeActivity, beforeMessage.Activity(), "message snapshot observes later mutation")
+	require.Equal(t, beforeActivity, clone.Activity(), "reply clone observes later mutation")
 
-	destinationAfter := move.Destination()
-	require.Len(t, destinationAfter.Messages(), 2)
-	movedReply := destinationAfter.Messages()[1]
-	require.Equal(t, replyID, movedReply.ID())
-	afterActivity := movedReply.Activity()
-	require.Len(t, afterActivity.Rounds, 1)
-	require.Equal(t, domain.ActivityBoundaryToolCalls, afterActivity.Rounds[0].Boundary)
-	require.Equal(t, beforeActivity.Rounds[0].Timing, afterActivity.Rounds[0].Timing)
-	require.Len(t, afterActivity.Entries, 3)
-	require.Equal(t, beforeActivity.Entries[0].ID, afterActivity.Entries[0].ID)
-	require.Equal(t, beforeActivity.Entries[0].Range, afterActivity.Entries[0].Range)
-	require.Equal(t, beforeActivity.Entries[0].Timing, afterActivity.Entries[0].Timing)
-	require.Equal(t, beforeActivity.Entries[1].ID, afterActivity.Entries[1].ID)
-	require.Equal(t, beforeActivity.Entries[1].Range, afterActivity.Entries[1].Range)
-	require.Equal(t, beforeActivity.Entries[2].ID, afterActivity.Entries[2].ID)
-	require.Equal(t, beforeActivity.Entries[2].Kind, afterActivity.Entries[2].Kind)
-	require.Equal(t, beforeActivity.Entries[2].Round, afterActivity.Entries[2].Round)
-	require.Equal(t, beforeActivity.Entries[2].Placement, afterActivity.Entries[2].Placement)
-	require.Equal(t, beforeActivity.Entries[2].Timing.Start, afterActivity.Entries[2].Timing.Start)
-	require.Equal(t, "call_1", afterActivity.Entries[2].ID)
-	require.NotNil(t, afterActivity.Entries[2].Timing.End)
-	require.Equal(t, testNow.Add(11*time.Millisecond), *afterActivity.Entries[2].Timing.End)
-	require.NotNil(t, afterActivity.Entries[2].Timing.Duration)
-	require.Equal(t, 7*time.Millisecond, *afterActivity.Entries[2].Timing.Duration)
+	after := reply.Activity()
+	require.Len(t, after.Rounds, 1)
+	require.Equal(t, domain.ActivityBoundaryToolCalls, after.Rounds[0].Boundary)
+	require.Equal(t, beforeActivity.Rounds[0].Timing, after.Rounds[0].Timing)
+	require.Len(t, after.Entries, 3)
+	require.Equal(t, beforeActivity.Entries[0], after.Entries[0])
+	require.Equal(t, beforeActivity.Entries[1], after.Entries[1])
+	require.Equal(t, "call_1", after.Entries[2].ID)
+	require.Equal(t, domain.ActivityKindAction, after.Entries[2].Kind)
+	require.NotNil(t, after.Entries[2].Timing.End)
+	require.Equal(t, testNow.Add(5*time.Millisecond), *after.Entries[2].Timing.End)
+	require.NotNil(t, after.Entries[2].Timing.Duration)
+	require.Equal(t, 7*time.Millisecond, *after.Entries[2].Timing.Duration)
 
-	again := move.Destination()
-	require.Equal(t, afterActivity, again.Messages()[1].Activity())
-
-	sourceReply, ok := conv.Message(replyID)
-	require.True(t, ok)
-	require.Equal(t, beforeActivity, sourceReply.Activity())
+	require.NoError(t, reply.Complete(testNow.Add(6*time.Millisecond), nil))
+	require.NotEqual(t, beforeActivity, reply.Activity())
+	msg := reply.Message()
+	_, err = domain.RestoreMessage(
+		replyID,
+		domain.RoleAssistant,
+		msg.Text(),
+		msg.Status(),
+		msg.CreatedAt(),
+		msg.UpdatedAt(),
+		domain.RestoredArtifacts{
+			Reasoning: msg.Reasoning(),
+			ToolCalls: msg.ToolCalls(),
+			Activity:  msg.Activity(),
+		},
+		msg.Stats(),
+	)
+	require.NoError(t, err)
 }

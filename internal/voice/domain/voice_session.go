@@ -231,6 +231,24 @@ func (v *VoiceSession) NoSpeechDetected(now time.Time) error {
 	return nil
 }
 
+// AbortPendingSpeech abandons an in-flight capture, transcription or
+// arbitration and returns to the microphone target (listening with the mic
+// on, idle with it off). A new accepted reply takes over, so even a barge-in
+// attempt does not return to speaking.
+func (v *VoiceSession) AbortPendingSpeech(now time.Time) error {
+	switch v.state {
+	case VoiceCapturing, VoiceTranscribing, VoiceArbitrating:
+		v.state = v.micTarget()
+		v.interrupting = false
+		v.segment = nil
+		v.transcript = ""
+		v.events = append(v.events, SpeechDiscarded{SessionID: v.id, OccurredAt: now})
+		return nil
+	default:
+		return v.invalidTransition("abort pending speech", v.micTarget())
+	}
+}
+
 // Interrupted starts a barge-in capture from speaking. The domain requires
 // only an enabled mic; voice/app checks the bargeIn setting.
 func (v *VoiceSession) Interrupted(now time.Time) error {
@@ -278,6 +296,25 @@ func (v *VoiceSession) SpeakingStarted(now time.Time) error {
 	v.state = VoiceSpeaking
 	v.events = append(v.events, SpeakingStarted{SessionID: v.id, OccurredAt: now})
 	return nil
+}
+
+// BeginSpeech starts playback for a reply that did not pass through voice
+// thinking/listening, such as a typed text turn spoken by TTS. It is allowed
+// from idle or listening and also from thinking (equivalent to
+// SpeakingStarted).
+func (v *VoiceSession) BeginSpeech(now time.Time) error {
+	switch v.state {
+	case VoiceThinking:
+		return v.SpeakingStarted(now)
+	case VoiceIdle, VoiceListening:
+		v.state = VoiceSpeaking
+		v.segment = nil
+		v.interrupting = false
+		v.events = append(v.events, SpeakingStarted{SessionID: v.id, OccurredAt: now})
+		return nil
+	default:
+		return v.invalidTransition("begin speech", VoiceSpeaking)
+	}
 }
 
 // SpeakingFinished ends playback normally: the session goes to listening if

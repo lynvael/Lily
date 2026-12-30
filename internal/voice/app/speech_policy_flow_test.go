@@ -92,11 +92,11 @@ func TestSpeechPolicyDecisionCurrentReplyOnlySpeechEligible(t *testing.T) {
 		var sends atomic.Int32
 		env.conversations = &hookDialogue{
 			base: env.dialogue,
-			sendFn: func(ctx context.Context, convID string, texts []string, directive string) (ports.DialogueStream, error) {
+			sendFn: func(ctx context.Context, convID string, texts []string, directive string) (dialogueStream, error) {
 				if sends.Add(1) == 1 {
 					return stream, nil
 				}
-				return env.dialogue.SendMessages(ctx, convID, texts, directive)
+				return nil, nil
 			},
 		}
 		env.dialogue.addReply("Second reply.")
@@ -166,11 +166,11 @@ func TestSpeechPolicyDecisionCurrentReplyOnlySpeechEligible(t *testing.T) {
 		var sends atomic.Int32
 		env.conversations = &hookDialogue{
 			base: env.dialogue,
-			sendFn: func(ctx context.Context, convID string, texts []string, directive string) (ports.DialogueStream, error) {
+			sendFn: func(ctx context.Context, convID string, texts []string, directive string) (dialogueStream, error) {
 				if sends.Add(1) == 1 {
 					return stream, nil
 				}
-				return env.dialogue.SendMessages(ctx, convID, texts, directive)
+				return nil, nil
 			},
 		}
 		env.dialogue.addReply("Second reply.")

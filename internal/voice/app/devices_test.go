@@ -138,7 +138,7 @@ func TestCaptureDeviceSelection(t *testing.T) {
 			env.input.openErr = tc.openErr
 			env.start()
 
-			err := env.svc.EnableMic(context.Background(), string(env.convID))
+			err := env.svc.EnableMic(context.Background())
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, "voice: open capture")
 				require.ErrorIs(t, err, tc.wantErrIs)

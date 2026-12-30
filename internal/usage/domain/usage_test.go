@@ -19,11 +19,10 @@ func int64Ptr(v int64) *int64     { return &v }
 
 func baseRecord(kind domain.Kind) domain.Record {
 	return domain.Record{
-		ID:             "use_00000000-0000-7000-8000-000000000001",
-		ConversationID: "conv_1",
-		Kind:           kind,
-		Outcome:        domain.OutcomeOK,
-		OccurredAt:     testTime,
+		ID:         "use_00000000-0000-7000-8000-000000000001",
+		Kind:       kind,
+		Outcome:    domain.OutcomeOK,
+		OccurredAt: testTime,
 	}
 }
 
@@ -307,7 +306,6 @@ func TestNewRecordValidation(t *testing.T) {
 	}{
 		{name: "valid", mutate: func(*domain.Record) {}},
 		{name: "empty id", mutate: func(r *domain.Record) { r.ID = "" }, wantErr: true},
-		{name: "empty conversation", mutate: func(r *domain.Record) { r.ConversationID = "" }, wantErr: true},
 		{name: "unknown kind", mutate: func(r *domain.Record) { r.Kind = "image" }, wantErr: true},
 		{name: "unknown outcome", mutate: func(r *domain.Record) { r.Outcome = "maybe" }, wantErr: true},
 		{name: "zero occurred at", mutate: func(r *domain.Record) { r.OccurredAt = time.Time{} }, wantErr: true},
@@ -360,9 +358,6 @@ func TestSummarize(t *testing.T) {
 		t.Helper()
 		if rec.ID == "" {
 			rec.ID = "use_placeholder"
-		}
-		if rec.ConversationID == "" {
-			rec.ConversationID = "conv_1"
 		}
 		if rec.OccurredAt.IsZero() {
 			rec.OccurredAt = testTime
@@ -512,9 +507,6 @@ func TestMessageCosts(t *testing.T) {
 		if rec.OccurredAt.IsZero() {
 			rec.OccurredAt = testTime
 		}
-		if rec.ConversationID == "" {
-			rec.ConversationID = "conv_1"
-		}
 		got, err := domain.NewRecord(rec)
 		require.NoError(t, err)
 		return got
@@ -581,7 +573,7 @@ func TestMessageCostsRoundingKeepsComponentsSummingToTotal(t *testing.T) {
 	// Four fractional components whose individually rounded sum differs from
 	// the rounded total.
 	rec := domain.Record{
-		ID: "use_1", ConversationID: "conv_1", MessageID: "msg_1",
+		ID: "use_1", MessageID: "msg_1",
 		Kind: domain.KindLLM, Outcome: domain.OutcomeOK, OccurredAt: testTime,
 		TokensKnown: true,
 		Tokens: domain.TokenUsage{
@@ -601,7 +593,7 @@ func TestMessageCostsRoundingKeepsComponentsSummingToTotal(t *testing.T) {
 	// use 4 x 0.4 = 1.6 -> total 2, rounds 0+0+0+0 = 0 so residual handling
 	// must still sum to the stored total.
 	rec2 := domain.Record{
-		ID: "use_2", ConversationID: "conv_1", MessageID: "msg_2",
+		ID: "use_2", MessageID: "msg_2",
 		Kind: domain.KindLLM, Outcome: domain.OutcomeOK, OccurredAt: testTime,
 		TokensKnown: true,
 		Tokens: domain.TokenUsage{
@@ -617,7 +609,7 @@ func TestMessageCostsRoundingKeepsComponentsSummingToTotal(t *testing.T) {
 	}
 	// raw components: 0.1 + 0.4 + 0.4 + 0.4 = 1.3 -> total 1 micro.
 	rec3 := domain.Record{
-		ID: "use_3", ConversationID: "conv_1", MessageID: "msg_3",
+		ID: "use_3", MessageID: "msg_3",
 		Kind: domain.KindLLM, Outcome: domain.OutcomeOK, OccurredAt: testTime,
 		TokensKnown: true,
 		Tokens: domain.TokenUsage{
@@ -867,9 +859,6 @@ func messageUsageFixture(t *testing.T) ([]domain.Record, *domain.DecisionDetail,
 		if rec.ID == "" {
 			rec.ID = "use_placeholder"
 		}
-		if rec.ConversationID == "" {
-			rec.ConversationID = "conv_1"
-		}
 		if rec.OccurredAt.IsZero() {
 			rec.OccurredAt = testTime
 		}
@@ -1113,14 +1102,14 @@ func TestMessageUsagesEmpty(t *testing.T) {
 	require.Empty(t, report.Unattributed)
 }
 
-func TestMessageUsagesForConversation(t *testing.T) {
+func TestMessageUsagesForKnown(t *testing.T) {
 	records, _, _, _ := messageUsageFixture(t)
 	raw := domain.MessageUsages(records)
 
-	allKnown := domain.MessageUsagesForConversation(records, []string{"msg_a", "msg_b"})
+	allKnown := domain.MessageUsagesForKnown(records, []string{"msg_a", "msg_b"})
 	require.Equal(t, raw, allKnown)
 
-	filtered := domain.MessageUsagesForConversation(records, []string{"msg_a"})
+	filtered := domain.MessageUsagesForKnown(records, []string{"msg_a"})
 	require.Len(t, filtered.Messages, 1)
 	require.Equal(t, "msg_a", filtered.Messages[0].MessageID)
 	require.Equal(t, raw.Messages[0].Groups, filtered.Messages[0].Groups)
@@ -1139,7 +1128,7 @@ func TestMessageUsagesForConversation(t *testing.T) {
 
 	// Nothing known: all non-tool records fold into the unattributed bucket
 	// and groups with the same (kind, profileId, model) merge.
-	merged := domain.MessageUsagesForConversation(records, nil)
+	merged := domain.MessageUsagesForKnown(records, nil)
 	require.NotNil(t, merged.Messages)
 	require.Empty(t, merged.Messages)
 	require.Len(t, merged.Unattributed, 4)
@@ -1189,6 +1178,38 @@ func TestMessageUsagesForConversation(t *testing.T) {
 	require.Equal(t, domain.CostSummary{
 		CostMicros: int64Ptr(15000 + 1500), PricedCalls: 2, UnpricedCalls: 1,
 	}, tts.Cost)
+}
+
+func TestUnattributedMessageUsages(t *testing.T) {
+	records, _, _, _ := messageUsageFixture(t)
+	report := domain.UnattributedMessageUsages(records)
+	require.Equal(t, domain.MessageUsagesForKnown(records, nil).Unattributed, report)
+	require.Len(t, report, 4)
+	require.Equal(t, domain.KindDecision, report[0].Kind)
+	require.Equal(t, 3, report[0].Calls)
+	require.Equal(t, 1, report[0].FailedCalls)
+	require.Equal(t, 1, report[0].CancelledCalls)
+	require.Len(t, report[0].Decisions, 3)
+	require.Equal(t, domain.KindLLM, report[1].Kind)
+	require.Equal(t, 3, report[1].Calls)
+	require.Equal(t, int64(1166), *report[1].Cost.CostMicros)
+	require.Equal(t, domain.KindSTT, report[2].Kind)
+	require.Equal(t, int64(9000), *report[2].Cost.CostMicros)
+	require.Equal(t, domain.KindTTS, report[3].Kind)
+	require.Equal(t, 3, report[3].Calls)
+
+	empty := domain.UnattributedMessageUsages(nil)
+	require.NotNil(t, empty)
+	require.Empty(t, empty)
+
+	toolsOnly := domain.UnattributedMessageUsages([]domain.Record{
+		{
+			ID: "use_tool", MessageID: "msg_orphan", Kind: domain.KindTool,
+			Tool: "calculator", Outcome: domain.OutcomeOK, OccurredAt: testTime,
+		},
+	})
+	require.NotNil(t, toolsOnly)
+	require.Empty(t, toolsOnly)
 }
 
 func TestMessageUsagesMatchesSummarizeProfiles(t *testing.T) {

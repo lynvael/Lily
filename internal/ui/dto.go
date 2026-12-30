@@ -5,20 +5,26 @@ package ui
 
 import "time"
 
-// Wails event names for reply streaming, app tool side effects and voice.
+// Wails event names for reply streaming and voice.
 const (
-	EventReplyDelta          = "reply.delta"
-	EventReplyReasoning      = "reply.reasoning"
-	EventReplyTool           = "reply.tool"
-	EventReplyActivity       = "reply.activity"
-	EventReplyDone           = "reply.done"
-	EventReplyFailed         = "reply.failed"
-	EventReplyCancelled      = "reply.cancelled"
-	EventConversationCreated = "conversation.created"
-	EventVoiceState          = "voice.state"
-	EventVoiceTranscript     = "voice.transcript"
-	EventVoiceInterruption   = "voice.interruption"
-	EventVoiceMicLevel       = "voice.micLevel"
+	EventReplyStarted      = "reply.started"
+	EventReplyDelta        = "reply.delta"
+	EventReplyReasoning    = "reply.reasoning"
+	EventReplyTool         = "reply.tool"
+	EventReplyActivity     = "reply.activity"
+	EventReplyDone         = "reply.done"
+	EventReplyFailed       = "reply.failed"
+	EventReplyCancelled    = "reply.cancelled"
+	EventVoiceState        = "voice.state"
+	EventVoiceTranscript   = "voice.transcript"
+	EventVoiceInterruption = "voice.interruption"
+	EventVoiceMicLevel     = "voice.micLevel"
+)
+
+// History page directions accepted by ChatService.GetHistory.
+const (
+	HistoryDirectionOlder = "older"
+	HistoryDirectionNewer = "newer"
 )
 
 // EventEmitter publishes UI events; in production it is backed by
@@ -104,14 +110,14 @@ type MessageToolCall struct {
 	Truncated  bool   `json:"truncated,omitempty"`
 }
 
-// Conversation DTO.
-type Conversation struct {
-	ID        string            `json:"id"`
-	Title     string            `json:"title"`
-	CreatedAt time.Time         `json:"createdAt"`
-	UpdatedAt time.Time         `json:"updatedAt"`
-	Messages  []Message         `json:"messages"`
-	Context   *ContextOccupancy `json:"context"`
+// HistoryPage is one keyset page of the single dialogue, chronological within
+// the page. OlderCursor/NewerCursor are opaque strings passed back unchanged
+// to GetHistory; empty means no page exists in that direction.
+type HistoryPage struct {
+	Messages    []Message         `json:"messages"`
+	OlderCursor string            `json:"olderCursor"`
+	NewerCursor string            `json:"newerCursor"`
+	Context     *ContextOccupancy `json:"context"`
 }
 
 // ContextOccupancy is the compact context-window occupancy of the latest
@@ -178,13 +184,6 @@ type MessageStats struct {
 	ContextTokens         *int64           `json:"contextTokens,omitempty"`
 	Steps                 []ReplyStepStats `json:"steps"`
 	ToolCalls             []ToolCallStats  `json:"toolCalls"`
-}
-
-// ConversationSummary DTO.
-type ConversationSummary struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 // GenerationParams DTO mirrors conversation/domain.GenerationParams.
@@ -336,73 +335,57 @@ type UpdateDefaultModelArgs struct {
 	Params       UpdateParams `json:"params"`
 }
 
+// ReplyStartedPayload is the reply.started event payload, emitted after the
+// turn is committed for both text and STT origins.
+type ReplyStartedPayload struct {
+	MessageID string `json:"messageId"`
+}
+
 // ReplyDeltaPayload is the reply.delta event payload.
 type ReplyDeltaPayload struct {
-	ConversationID string `json:"conversationId"`
-	MessageID      string `json:"messageId"`
-	Delta          string `json:"delta"`
+	MessageID string `json:"messageId"`
+	Delta     string `json:"delta"`
 }
 
 // ReplyReasoningPayload is the reply.reasoning event payload.
 type ReplyReasoningPayload struct {
-	ConversationID string `json:"conversationId"`
-	MessageID      string `json:"messageId"`
-	Delta          string `json:"delta"`
+	MessageID string `json:"messageId"`
+	Delta     string `json:"delta"`
 }
 
 // ReplyToolCallPayload is the reply.tool event payload: one running or final
 // snapshot of a recorded tool call.
 type ReplyToolCallPayload struct {
-	ConversationID string          `json:"conversationId"`
-	MessageID      string          `json:"messageId"`
-	Call           MessageToolCall `json:"call"`
+	MessageID string          `json:"messageId"`
+	Call      MessageToolCall `json:"call"`
 }
 
 // ReplyActivityPayload is the reply.activity event payload: only changed
 // entries/rounds of one message, upserted by stable ID/number.
 type ReplyActivityPayload struct {
-	ConversationID string                 `json:"conversationId"`
-	MessageID      string                 `json:"messageId"`
-	Entries        []MessageActivityEntry `json:"entries,omitempty"`
-	Rounds         []MessageActivityRound `json:"rounds,omitempty"`
+	MessageID string                 `json:"messageId"`
+	Entries   []MessageActivityEntry `json:"entries,omitempty"`
+	Rounds    []MessageActivityRound `json:"rounds,omitempty"`
 }
 
 // ReplyDonePayload is the reply.done event payload.
 type ReplyDonePayload struct {
-	ConversationID string        `json:"conversationId"`
-	MessageID      string        `json:"messageId"`
-	Text           string        `json:"text"`
-	Stats          *MessageStats `json:"stats,omitempty"`
+	MessageID string        `json:"messageId"`
+	Text      string        `json:"text"`
+	Stats     *MessageStats `json:"stats,omitempty"`
 }
 
 // ReplyFailedPayload is the reply.failed event payload.
 type ReplyFailedPayload struct {
-	ConversationID string        `json:"conversationId"`
-	MessageID      string        `json:"messageId"`
-	Error          string        `json:"error"`
-	Stats          *MessageStats `json:"stats,omitempty"`
+	MessageID string        `json:"messageId"`
+	Error     string        `json:"error"`
+	Stats     *MessageStats `json:"stats,omitempty"`
 }
 
 // ReplyCancelledPayload is the reply.cancelled event payload.
 type ReplyCancelledPayload struct {
-	ConversationID string        `json:"conversationId"`
-	MessageID      string        `json:"messageId"`
-	Stats          *MessageStats `json:"stats,omitempty"`
-}
-
-// ConversationCreatedPayload is the conversation.created event payload. For
-// the text path it is the exchange move notification: ConversationID is the
-// destination that now owns the exchange, OriginConversationID the previous
-// owner, Messages the exchange snapshot committed at the transfer boundary,
-// and MessageID/UserMessageIDs the stable reply and exchange identifiers.
-type ConversationCreatedPayload struct {
-	ConversationID       string    `json:"conversationId"`
-	Title                string    `json:"title"`
-	MessageID            string    `json:"messageId,omitempty"`
-	UserMessageIDs       []string  `json:"userMessageIds,omitempty"`
-	OriginConversationID string    `json:"originConversationId,omitempty"`
-	OriginDeleted        bool      `json:"originDeleted,omitempty"`
-	Messages             []Message `json:"messages,omitempty"`
+	MessageID string        `json:"messageId"`
+	Stats     *MessageStats `json:"stats,omitempty"`
 }
 
 // VoiceStatus DTO returned by GetVoiceStatus.
@@ -411,7 +394,6 @@ type VoiceStatus struct {
 	Available         bool    `json:"available"`
 	MicEnabled        bool    `json:"micEnabled"`
 	Volume            float64 `json:"volume"`
-	ConversationID    string  `json:"conversationId"`
 	PlaybackMessageID string  `json:"playbackMessageId"`
 }
 
@@ -419,7 +401,6 @@ type VoiceStatus struct {
 type VoiceStatePayload struct {
 	State             string `json:"state"`
 	SessionID         string `json:"sessionId"`
-	ConversationID    string `json:"conversationId"`
 	MicEnabled        bool   `json:"micEnabled"`
 	PlaybackMessageID string `json:"playbackMessageId"`
 	Error             string `json:"error,omitempty"`
@@ -427,16 +408,14 @@ type VoiceStatePayload struct {
 
 // VoiceTranscriptPayload is the voice.transcript event payload.
 type VoiceTranscriptPayload struct {
-	ConversationID string `json:"conversationId"`
-	Text           string `json:"text"`
+	Text string `json:"text"`
 }
 
 // VoiceInterruptionPayload is the voice.interruption event payload.
 type VoiceInterruptionPayload struct {
-	SessionID      string `json:"sessionId"`
-	ConversationID string `json:"conversationId"`
-	Decision       string `json:"decision"`
-	Transcript     string `json:"transcript"`
+	SessionID  string `json:"sessionId"`
+	Decision   string `json:"decision"`
+	Transcript string `json:"transcript"`
 }
 
 // AudioDevice DTO is one local audio endpoint. ID is opaque; empty selects the
@@ -541,11 +520,12 @@ type ModelRef struct {
 	Model     string `json:"model"`
 }
 
-// DialogueUsage is returned by GetDialogueUsage: Overall plus one entry per
-// metered (kind, profileId, model) snapshot present in the dialogue.
-type DialogueUsage struct {
-	Overall  OverallUsage   `json:"overall"`
-	Profiles []ProfileUsage `json:"profiles"`
+// UsageSummary is returned by GetUsageSummary: all-time Overall, one entry per
+// metered (kind, profileId, model) snapshot and the unattributed detail bucket.
+type UsageSummary struct {
+	Overall      OverallUsage       `json:"overall"`
+	Profiles     []ProfileUsage     `json:"profiles"`
+	Unattributed []MessageKindUsage `json:"unattributed"`
 }
 
 // OverallUsage aggregates all records of a dialogue. Tokens, audio and
@@ -599,17 +579,17 @@ type ProfileUsage struct {
 	Cost                  CostSummary `json:"cost"`
 }
 
-// DialogueMessages is returned by GetDialogueMessages: metered usage grouped
-// per conversation message plus the unattributed bucket. Both slices are
-// always non-nil.
-type DialogueMessages struct {
-	Messages     []DialogueMessage  `json:"messages"`
-	Unattributed []MessageKindUsage `json:"unattributed"`
+// UsageMessagesPage is returned by GetUsageMessages: metered usage grouped per
+// dialogue message page, chronological within the page. Cursors are opaque.
+type UsageMessagesPage struct {
+	Messages    []UsageMessage `json:"messages"`
+	OlderCursor string         `json:"olderCursor"`
+	NewerCursor string         `json:"newerCursor"`
 }
 
-// DialogueMessage is one conversation message with its metered usage groups
-// and, for replies with stats, the reply statistics snapshot.
-type DialogueMessage struct {
+// UsageMessage is one dialogue message with its metered usage groups and, for
+// replies with stats, the reply statistics snapshot.
+type UsageMessage struct {
 	MessageID string             `json:"messageId"`
 	Role      string             `json:"role"`
 	Status    string             `json:"status"`

@@ -99,7 +99,6 @@ func TestSTTUsageRecording(t *testing.T) {
 			entries := speechEntriesOfKind(rec.speechSnapshot(), ports.UsageKindSTT)
 			require.Len(t, entries, 1)
 			entry := entries[0]
-			require.Equal(t, env.convID, entry.ConversationID)
 			require.NotEmpty(t, entry.SessionID)
 			require.Equal(t, engines.ProfileID("stt-profile"), entry.ProfileID)
 			require.Equal(t, tc.wantOutcome, entry.Outcome)
@@ -116,34 +115,6 @@ func TestSTTUsageRecording(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestSTTRecordsConversationCapturedAtCallStart(t *testing.T) {
-	env := newTestEnv(t)
-	env.dialogue.addReply("ok.")
-	started := make(chan struct{})
-	release := make(chan struct{})
-	env.sttFactory.setTranscribeFn(func(context.Context, ports.TranscribeRequest) (ports.Transcript, error) {
-		close(started)
-		<-release
-		return ports.Transcript{Text: "hello"}, nil
-	})
-	rec := &recordingVoiceUsage{}
-	env.start(WithUsageRecorder(rec))
-	env.enableMic()
-	env.feedSegment(8)
-	<-started
-
-	otherID := env.dialogue.createConversation("Other")
-	require.NoError(t, env.svc.EnableMic(context.Background(), otherID))
-	close(release)
-
-	env.waitFor("stt usage entry", func() bool {
-		return len(speechEntriesOfKind(rec.speechSnapshot(), ports.UsageKindSTT)) >= 1
-	})
-	entry := speechEntriesOfKind(rec.speechSnapshot(), ports.UsageKindSTT)[0]
-	require.Equal(t, env.convID, entry.ConversationID)
-	require.NotEqual(t, otherID, entry.ConversationID)
 }
 
 func TestTTSOneShotUsage(t *testing.T) {
@@ -172,7 +143,6 @@ func TestTTSOneShotUsage(t *testing.T) {
 	messages := env.messages(env.convID)
 	require.Len(t, messages, 2)
 	require.Equal(t, messages[1].ID, entry.MessageID)
-	require.Equal(t, env.convID, entry.ConversationID)
 	require.NotEmpty(t, entry.SessionID)
 	require.Equal(t, engines.ProfileID("tts-profile"), entry.ProfileID)
 	require.Equal(t, ports.UsageOutcomeOK, entry.Outcome)
@@ -258,7 +228,6 @@ func TestTTSStreamingUsage(t *testing.T) {
 			messages := env.messages(env.convID)
 			require.Len(t, messages, 2)
 			require.Equal(t, messages[1].ID, entry.MessageID)
-			require.Equal(t, env.convID, entry.ConversationID)
 			require.Equal(t, engines.ProfileID("tts-profile"), entry.ProfileID)
 			require.Equal(t, tc.wantOutcome, entry.Outcome)
 			require.True(t, entry.TTFTKnown)
@@ -271,25 +240,22 @@ func TestTTSStreamingUsage(t *testing.T) {
 
 func TestNewTTSUsageEntry(t *testing.T) {
 	tests := []struct {
-		name           string
-		conversationID string
-		messageID      string
-		sessionID      string
-		profileID      engines.ProfileID
-		expected       ports.SpeechUsageEntry
+		name      string
+		messageID string
+		sessionID string
+		profileID engines.ProfileID
+		expected  ports.SpeechUsageEntry
 	}{
 		{
-			name:           "attributed base record",
-			conversationID: "conv_1",
-			messageID:      "msg_1",
-			sessionID:      "sess_1",
-			profileID:      "tts-profile",
+			name:      "attributed base record",
+			messageID: "msg_1",
+			sessionID: "sess_1",
+			profileID: "tts-profile",
 			expected: ports.SpeechUsageEntry{
-				Kind:           ports.UsageKindTTS,
-				ConversationID: "conv_1",
-				MessageID:      "msg_1",
-				SessionID:      "sess_1",
-				ProfileID:      "tts-profile",
+				Kind:      ports.UsageKindTTS,
+				MessageID: "msg_1",
+				SessionID: "sess_1",
+				ProfileID: "tts-profile",
 			},
 		},
 		{
@@ -299,22 +265,19 @@ func TestNewTTSUsageEntry(t *testing.T) {
 			},
 		},
 		{
-			name:           "attributed profile with empty message id",
-			conversationID: "conv_1",
-			sessionID:      "sess_1",
-			profileID:      "tts-profile",
+			name:      "attributed profile with empty message id",
+			sessionID: "sess_1",
+			profileID: "tts-profile",
 			expected: ports.SpeechUsageEntry{
-				Kind:           ports.UsageKindTTS,
-				ConversationID: "conv_1",
-				SessionID:      "sess_1",
-				ProfileID:      "tts-profile",
+				Kind:      ports.UsageKindTTS,
+				SessionID: "sess_1",
+				ProfileID: "tts-profile",
 			},
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			entry := newTTSUsageEntry(
-				tc.conversationID,
 				tc.messageID,
 				tc.sessionID,
 				tc.profileID,
@@ -374,7 +337,6 @@ func TestArbiterDecisionUsage(t *testing.T) {
 
 			entry := rec.decisionSnapshot()[0]
 			require.Equal(t, ports.UsageKindDecision, entry.Kind)
-			require.Equal(t, env.convID, entry.ConversationID)
 			require.NotEmpty(t, entry.SessionID)
 			require.Equal(t, engines.ProfileID("decision-1"), entry.ProfileID)
 			require.Equal(t, tc.wantOutcome, entry.Outcome)
@@ -568,7 +530,6 @@ func TestInterruptionUsageRecordedBeforeStaleRejection(t *testing.T) {
 	})
 	env.waitFor("decision usage recorded", func() bool { return len(rec.decisionSnapshot()) >= 1 })
 	entry := rec.decisionSnapshot()[0]
-	require.Equal(t, env.convID, entry.ConversationID)
 	require.Equal(t, ports.UsageOutcomeFailed, entry.Outcome)
 	require.NotNil(t, entry.Detail)
 	require.Equal(t, "cancelled", entry.Detail.Fallback)
@@ -657,7 +618,6 @@ func TestStopFlushesPendingUsageRecords(t *testing.T) {
 	rec.mu.Unlock()
 	require.Len(t, entries, 1)
 	require.Equal(t, ports.UsageKindSTT, entries[0].Kind)
-	require.Equal(t, env.convID, entries[0].ConversationID)
 	require.Empty(t, entries[0].MessageID, "unsent transcript usage is unattributed")
 }
 
@@ -873,7 +833,6 @@ func TestArbiterDecisionUsageDetailAndAttribution(t *testing.T) {
 			env.waitFor("decision usage", func() bool { return len(rec.decisionSnapshot()) >= 1 })
 			entry := rec.decisionSnapshot()[0]
 			require.Equal(t, ports.UsageKindDecision, entry.Kind)
-			require.Equal(t, env.convID, entry.ConversationID)
 			require.Equal(t, firstReplyID, entry.MessageID)
 			require.Equal(t, engines.ProfileID("decision-1"), entry.ProfileID)
 			require.Equal(t, tc.wantOutcome, entry.Outcome)
@@ -1011,7 +970,7 @@ func TestSTTUsageFlushedUnattributedWhenTurnCanceledBeforeStarted(t *testing.T) 
 	env.sttFactory.setTranscribeFn(newTranscriptScript("hello").fn)
 	env.dialogue.addScript(func(ctx context.Context, _ *fakeDialogue, run *replyRun) {
 		<-ctx.Done()
-		run.cancelled()
+		run.stream.finish()
 	})
 	rec := &recordingVoiceUsage{}
 	env.start(WithUsageRecorder(rec))
@@ -1021,7 +980,9 @@ func TestSTTUsageFlushedUnattributedWhenTurnCanceledBeforeStarted(t *testing.T) 
 	env.waitFor("turn pending without started event", func() bool {
 		var pending bool
 		ok := env.svc.postWait(context.Background(), func() {
-			pending = env.svc.turn != nil && env.svc.turn.messageID == ""
+			pending = env.svc.turn != nil &&
+				len(env.svc.turn.heldUsage) == 1 &&
+				len(env.svc.turn.userMessageIDs) == 0
 		})
 		return ok && pending
 	})
@@ -1083,6 +1044,12 @@ func TestDeferredSendAbortedOnStopRecordsPendingSTTOnce(t *testing.T) {
 
 	stopDone := make(chan error, 1)
 	go func() { stopDone <- env.svc.Stop(context.Background()) }()
+	select {
+	case err := <-stopDone:
+		require.NoError(t, err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("Stop blocked on the external reply stream")
+	}
 	env.waitFor("deferred send recorded unattributed on stop", func() bool {
 		entries := speechEntriesOfKind(rec.speechSnapshot(), ports.UsageKindSTT)
 		if len(entries) != 2 {
@@ -1095,19 +1062,7 @@ func TestDeferredSendAbortedOnStopRecordsPendingSTTOnce(t *testing.T) {
 		}
 		return false
 	})
-	select {
-	case err := <-stopDone:
-		t.Fatalf("Stop returned before the blocking reply stream was released: %v", err)
-	default:
-	}
-
 	close(release)
-	select {
-	case err := <-stopDone:
-		require.NoError(t, err)
-	case <-time.After(3 * time.Second):
-		t.Fatal("Stop did not return after the stale stream was released")
-	}
 
 	entries := speechEntriesOfKind(rec.speechSnapshot(), ports.UsageKindSTT)
 	require.Len(t, entries, 2)

@@ -12,41 +12,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	app "github.com/lynvael/Lily/internal/conversation/app"
+	"github.com/lynvael/Lily/internal/conversation/app"
 	"github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/conversation/ports"
 )
-
-type fakeReplyPreferences struct {
-	mu       sync.Mutex
-	preserve bool
-	err      error
-	calls    atomic.Int32
-}
-
-func (f *fakeReplyPreferences) PreserveThinking(context.Context) (bool, error) {
-	f.calls.Add(1)
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.err != nil {
-		return false, f.err
-	}
-	return f.preserve, nil
-}
-
-func (f *fakeReplyPreferences) setPreserve(v bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.preserve = v
-}
-
-func steppingClock(step time.Duration) func() time.Time {
-	now := fixedTestTime()
-	return func() time.Time {
-		now = now.Add(step)
-		return now
-	}
-}
 
 func TestSendMessageReasoningStreamsAndPersists(t *testing.T) {
 	tests := []struct {
@@ -55,7 +24,9 @@ func TestSendMessageReasoningStreamsAndPersists(t *testing.T) {
 		wantKinds     []app.ReplyEventKind
 		wantReasoning string
 		wantText      string
-		wantSaves     int
+		wantStatus    domain.MessageStatus
+		wantChecks    int
+		wantFinalize  int
 	}{
 		{
 			name: "reasoning then text",
@@ -70,22 +41,24 @@ func TestSendMessageReasoningStreamsAndPersists(t *testing.T) {
 			},
 			wantReasoning: "Let me think.",
 			wantText:      "Hi",
-			// create + send + one text delta + completion.
-			wantSaves: 4,
+			wantStatus:    domain.MessageCompleted,
+			wantChecks:    1,
+			wantFinalize:  1,
 		},
 		{
-			name: "reasoning only",
+			name: "reasoning only is an empty reply failure",
 			chunks: []ports.ChatChunk{
 				{ReasoningDelta: "Private "},
 				{ReasoningDelta: "plan."},
 				{FinishReason: ports.FinishStop},
 			},
 			wantKinds: []app.ReplyEventKind{
-				app.ReplyStarted, app.ReplyReasoning, app.ReplyReasoning, app.ReplyDone,
+				app.ReplyStarted, app.ReplyReasoning, app.ReplyReasoning, app.ReplyFailed,
 			},
 			wantReasoning: "Private plan.",
-			// Reasoning adds no per-chunk save: create + send + completion.
-			wantSaves: 3,
+			wantStatus:    domain.MessageFailed,
+			wantChecks:    0,
+			wantFinalize:  1,
 		},
 		{
 			name: "provider without reasoning",
@@ -96,8 +69,10 @@ func TestSendMessageReasoningStreamsAndPersists(t *testing.T) {
 			wantKinds: []app.ReplyEventKind{
 				app.ReplyStarted, app.ReplyDelta, app.ReplyDone,
 			},
-			wantText:  "plain",
-			wantSaves: 4,
+			wantText:     "plain",
+			wantStatus:   domain.MessageCompleted,
+			wantChecks:   1,
+			wantFinalize: 1,
 		},
 	}
 	for _, tc := range tests {
@@ -105,18 +80,14 @@ func TestSendMessageReasoningStreamsAndPersists(t *testing.T) {
 			model := &fakeChatModel{streamFn: func(_ context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {
 				return &scriptedStream{chunks: tc.chunks}, nil
 			}}
-			svc, store, _ := setup(t, model)
-			id := createConversation(t, svc)
-
-			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-				ConversationID: id,
-				Text:           "hi",
-			})
+			svc, repo, _ := setup(t, model)
+			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 			require.NoError(t, err)
-			events := collect(t, stream)
+			events := collect(stream)
 
 			require.Equal(t, tc.wantKinds, kinds(events))
-			require.Equal(t, tc.wantSaves, store.saveCount())
+			require.Equal(t, tc.wantChecks, repo.cpCalls)
+			require.Equal(t, tc.wantFinalize, repo.finCalls)
 			replyID := events[0].MessageID
 			var reasoning strings.Builder
 			for _, ev := range events {
@@ -127,16 +98,11 @@ func TestSendMessageReasoningStreamsAndPersists(t *testing.T) {
 			}
 			require.Equal(t, tc.wantReasoning, reasoning.String())
 
-			conv, err := svc.GetConversation(context.Background(), id)
-			require.NoError(t, err)
-			messages := conv.Messages()
-			require.Len(t, messages, 2)
-			require.Equal(t, tc.wantReasoning, messages[1].Reasoning())
-			require.Equal(t, tc.wantText, messages[1].Text())
-
-			stored, err := store.Get(context.Background(), id)
-			require.NoError(t, err)
-			require.Equal(t, tc.wantReasoning, stored.Messages()[1].Reasoning())
+			msgs := repo.snapshotMessages()
+			require.Len(t, msgs, 2)
+			require.Equal(t, tc.wantReasoning, msgs[1].message.Reasoning())
+			require.Equal(t, tc.wantText, msgs[1].message.Text())
+			require.Equal(t, tc.wantStatus, msgs[1].message.Status())
 		})
 	}
 }
@@ -231,15 +197,10 @@ func TestSendMessageToolCallRecords(t *testing.T) {
 				},
 				[]ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}},
 			)
-			svc, _, _ := setupWithTools(t, model, newTestToolRegistry(tool))
-			id := createConversation(t, svc)
-
-			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-				ConversationID: id,
-				Text:           "hi",
-			})
+			svc, repo, _ := setupWithTools(t, model, newTestToolRegistry(tool))
+			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 			require.NoError(t, err)
-			events := collect(t, stream)
+			events := collect(stream)
 
 			require.Equal(t, []app.ReplyEventKind{
 				app.ReplyStarted, app.ReplyToolCall, app.ReplyToolCall, app.ReplyDelta, app.ReplyDone,
@@ -268,11 +229,9 @@ func TestSendMessageToolCallRecords(t *testing.T) {
 				require.Contains(t, final.Result, tc.wantResultContains)
 			}
 
-			conv, err := svc.GetConversation(context.Background(), id)
-			require.NoError(t, err)
-			messages := conv.Messages()
-			require.Len(t, messages, 2)
-			records := messages[1].ToolCalls()
+			msgs := repo.snapshotMessages()
+			require.Len(t, msgs, 2)
+			records := msgs[1].message.ToolCalls()
 			require.Len(t, records, 1)
 			require.Equal(t, *final, records[0])
 		})
@@ -289,21 +248,17 @@ func TestSendMessageToolCallDurationRecorded(t *testing.T) {
 		[]ports.ChatChunk{scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls)},
 		[]ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}},
 	)
-	svc, _, _ := setupWithTools(
+	svc, repo, _ := setupWithTools(
 		t,
 		model,
 		newTestToolRegistry(tool),
 		app.WithClock(steppingClock(step)),
 	)
-	id := createConversation(t, svc)
-
-	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 	require.NoError(t, err)
-	_ = collect(t, stream)
-
-	conv, err := svc.GetConversation(context.Background(), id)
-	require.NoError(t, err)
-	records := conv.Messages()[1].ToolCalls()
+	_ = collect(stream)
+	msgs := repo.snapshotMessages()
+	records := msgs[1].message.ToolCalls()
 	require.Len(t, records, 1)
 	require.Equal(t, step, records[0].Duration)
 }
@@ -330,12 +285,10 @@ func TestSendMessageMultipleToolCallRecordsKeepOrder(t *testing.T) {
 		},
 		[]ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}},
 	)
-	svc, _, _ := setupWithTools(t, model, newTestToolRegistry(tool))
-	id := createConversation(t, svc)
-
-	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+	svc, repo, _ := setupWithTools(t, model, newTestToolRegistry(tool))
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 	require.NoError(t, err)
-	events := collect(t, stream)
+	events := collect(stream)
 
 	var recorded []struct {
 		id     string
@@ -360,9 +313,8 @@ func TestSendMessageMultipleToolCallRecordsKeepOrder(t *testing.T) {
 		{id: "call_b", status: domain.ToolCallCompleted},
 	}, recorded)
 
-	conv, err := svc.GetConversation(context.Background(), id)
-	require.NoError(t, err)
-	records := conv.Messages()[1].ToolCalls()
+	msgs := repo.snapshotMessages()
+	records := msgs[1].message.ToolCalls()
 	require.Len(t, records, 2)
 	require.Equal(t, "call_a", records[0].ID)
 	require.Equal(t, `{"v":"one"}`, records[0].Result)
@@ -379,13 +331,11 @@ func TestSendMessageToolStartSaveFailureFinalizesRunningCall(t *testing.T) {
 		[]ports.ChatChunk{scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls)},
 		[]ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}},
 	)
-	svc, store, _ := setupWithTools(t, model, newTestToolRegistry(tool))
-	id := createConversation(t, svc)
-
+	svc, repo, _ := setupWithTools(t, model, newTestToolRegistry(tool))
 	saveErr := errors.New("disk full")
 	var failed atomic.Bool
-	store.setSaveHook(func(c *domain.Conversation) error {
-		if !hasAssistantToolCalls(c) || failed.Load() {
+	repo.setCheckpointHook(func(reply domain.Reply) error {
+		if len(reply.ToolCalls()) == 0 || failed.Load() {
 			return nil
 		}
 		if failed.CompareAndSwap(false, true) {
@@ -394,47 +344,22 @@ func TestSendMessageToolStartSaveFailureFinalizesRunningCall(t *testing.T) {
 		return nil
 	})
 
-	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 	require.NoError(t, err)
-	events := collect(t, stream)
+	events := collect(stream)
 	require.Equal(t, []app.ReplyEventKind{app.ReplyStarted, app.ReplyToolCall, app.ReplyFailed}, kinds(events))
 	require.ErrorIs(t, events[2].Err, saveErr)
 	require.NotNil(t, events[1].ToolCall)
 	require.Equal(t, domain.ToolCallFailed, events[1].ToolCall.Status)
 	require.True(t, events[1].ToolCall.IsError)
 
-	stored, err := store.Get(context.Background(), id)
-	require.NoError(t, err)
-	messages := stored.Messages()
-	require.Len(t, messages, 2)
-	require.Equal(t, domain.MessageFailed, messages[1].Status())
-	records := messages[1].ToolCalls()
+	msgs := repo.snapshotMessages()
+	require.Len(t, msgs, 2)
+	require.Equal(t, domain.MessageFailed, msgs[1].message.Status())
+	records := msgs[1].message.ToolCalls()
 	require.Len(t, records, 1)
 	require.Equal(t, domain.ToolCallFailed, records[0].Status)
 	require.True(t, records[0].IsError)
-}
-
-func hasAssistantToolCalls(conv *domain.Conversation) bool {
-	for _, m := range conv.Messages() {
-		if m.Role() == domain.RoleAssistant && len(m.ToolCalls()) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-func hasRunningToolCall(conv *domain.Conversation) bool {
-	for _, m := range conv.Messages() {
-		if m.Role() != domain.RoleAssistant {
-			continue
-		}
-		for _, rec := range m.ToolCalls() {
-			if rec.Status == domain.ToolCallRunning {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func TestSendMessageHistoryReasoningReplay(t *testing.T) {
@@ -477,26 +402,17 @@ func TestSendMessageHistoryReasoningReplay(t *testing.T) {
 					{FinishReason: ports.FinishStop},
 				}}, nil
 			}}
-			opts := []app.Option{}
+			opts := []app.Option{app.WithClock(steppingClock(time.Millisecond))}
 			if tc.prefs != nil {
 				opts = append(opts, app.WithReplyPreferences(tc.prefs))
 			}
 			svc, _, _ := setupWithOptions(t, model, opts...)
-			id := createConversation(t, svc)
-
-			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-				ConversationID: id,
-				Text:           "one",
-			})
+			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "one"})
 			require.NoError(t, err)
-			_ = collect(t, stream)
-
-			stream, err = svc.SendMessage(context.Background(), app.SendMessageCommand{
-				ConversationID: id,
-				Text:           "two",
-			})
+			_ = collect(stream)
+			stream, err = svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "two"})
 			require.NoError(t, err)
-			_ = collect(t, stream)
+			_ = collect(stream)
 
 			mu.Lock()
 			require.Len(t, requests, 2)
@@ -539,18 +455,12 @@ func TestSendMessagePreserveThinkingChangeAppliesFromNextReply(t *testing.T) {
 			{FinishReason: ports.FinishStop},
 		}}, nil
 	}}
-	svc, _, _ := setupWithOptions(t, model, app.WithReplyPreferences(prefs))
-	id := createConversation(t, svc)
-
+	svc, _, _ := setupWithOptions(t, model, app.WithReplyPreferences(prefs), app.WithClock(steppingClock(time.Millisecond)))
 	send := func(text string) {
-		stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-			ConversationID: id,
-			Text:           text,
-		})
+		stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: text})
 		require.NoError(t, err)
-		_ = collect(t, stream)
+		_ = collect(stream)
 	}
-
 	send("one")
 	send("two")
 	prefs.setPreserve(false)
@@ -595,20 +505,16 @@ func TestSendMessageToolLoopReplaysRoundReasoning(t *testing.T) {
 				},
 				[]ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}},
 			)
-			svc, _, _ := setupWithTools(
+			svc, repo, _ := setupWithTools(
 				t,
 				model,
 				newTestToolRegistry(tool),
 				app.WithReplyPreferences(tc.prefs),
+				app.WithClock(steppingClock(time.Millisecond)),
 			)
-			id := createConversation(t, svc)
-
-			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-				ConversationID: id,
-				Text:           "hi",
-			})
+			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 			require.NoError(t, err)
-			events := collect(t, stream)
+			events := collect(stream)
 			require.Equal(t, []app.ReplyEventKind{
 				app.ReplyStarted,
 				app.ReplyReasoning,
@@ -626,10 +532,8 @@ func TestSendMessageToolLoopReplaysRoundReasoning(t *testing.T) {
 			require.Equal(t, domain.RoleAssistant, assistant.Role)
 			require.Equal(t, "need tool", assistant.ReasoningContent)
 			require.Len(t, assistant.ToolCalls, 1)
-
-			conv, err := svc.GetConversation(context.Background(), id)
-			require.NoError(t, err)
-			require.Equal(t, "need tool", conv.Messages()[1].Reasoning())
+			msgs := repo.snapshotMessages()
+			require.Equal(t, "need tool", msgs[1].message.Reasoning())
 		})
 	}
 }
@@ -653,132 +557,37 @@ func TestSendMessageCancelReconcileEmitsFinalToolSnapshot(t *testing.T) {
 	model := &fakeChatModel{streamFn: func(_ context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {
 		return roundStream, nil
 	}}
-	svc, store, _ := setupWithTools(t, model, newTestToolRegistry(tool))
-	id := createConversation(t, svc)
-
+	svc, repo, _ := setupWithTools(t, model, newTestToolRegistry(tool))
 	var reconcileFailed atomic.Bool
-	store.setSaveHook(func(c *domain.Conversation) error {
-		if hasAssistantStatus(c, domain.MessageCancelled) && reconcileFailed.CompareAndSwap(false, true) {
+	repo.setFinalizeHook(func(reply domain.Reply) error {
+		if reply.Status() == domain.MessageCancelled && reconcileFailed.CompareAndSwap(false, true) {
 			return errors.New("transient terminal save failure")
 		}
 		return nil
 	})
 
-	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 	require.NoError(t, err)
 	started, err := stream.Recv()
 	require.NoError(t, err)
 	require.Equal(t, app.ReplyStarted, started.Kind)
-
 	select {
 	case <-toolStarted:
 	case <-time.After(5 * time.Second):
 		t.Fatal("tool did not start")
 	}
 	require.NoError(t, stream.Close())
-
-	events := collect(t, stream)
+	events := collect(stream)
 	require.True(t, reconcileFailed.Load())
 	require.Equal(t, []app.ReplyEventKind{app.ReplyToolCall, app.ReplyToolCall, app.ReplyCancelled}, kinds(events))
 	require.Equal(t, domain.ToolCallRunning, events[0].ToolCall.Status)
 	require.Equal(t, domain.ToolCallCancelled, events[1].ToolCall.Status)
 	require.False(t, events[1].ToolCall.IsError)
 
-	stored, err := store.Get(context.Background(), id)
-	require.NoError(t, err)
-	records := stored.Messages()[1].ToolCalls()
+	msgs := repo.snapshotMessages()
+	records := msgs[1].message.ToolCalls()
 	require.Len(t, records, 1)
 	require.Equal(t, domain.ToolCallCancelled, records[0].Status)
-}
-
-func TestSendMessageCancelWhileToolSnapshotBlocked(t *testing.T) {
-	sideEvents := make([]app.ReplyEvent, 0, 5)
-	for range 5 {
-		sideEvents = append(sideEvents, app.ReplyEvent{
-			Kind:           app.ReplyConversationCreated,
-			ConversationID: "conv_side",
-			Title:          "Side",
-		})
-	}
-	var executed atomic.Int32
-	tool := &fakeTool{
-		definition: ports.ToolDefinition{
-			Name:       "custom",
-			Parameters: json.RawMessage(`{"type":"object"}`),
-		},
-		execute: func(_ context.Context, call ports.ToolCall) (testToolResult, error) {
-			executed.Add(1)
-			if call.ID == "call_1" {
-				return testToolResult{Content: `{"ok":true}`, Events: sideEvents}, nil
-			}
-			return testToolResult{Content: `{"late":true}`}, nil
-		},
-	}
-	roundStream := &scriptedStream{chunks: []ports.ChatChunk{{
-		ToolCalls: []ports.ToolCallDelta{
-			{Index: 0, ID: "call_1", Name: "custom", ArgumentsDelta: `{}`},
-			{Index: 1, ID: "call_2", Name: "custom", ArgumentsDelta: `{}`},
-		},
-		FinishReason: ports.FinishToolCalls,
-	}}}
-	streamCalls := 0
-	model := &fakeChatModel{streamFn: func(_ context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {
-		streamCalls++
-		return roundStream, nil
-	}}
-	svc, store, _ := setupWithTools(t, model, newTestToolRegistry(tool))
-	id := createConversation(t, svc)
-
-	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
-	require.NoError(t, err)
-
-	// The stream queue fills after call_1; call_2 starts and its running
-	// snapshot blocks on the full queue.
-	require.Eventually(t, func() bool {
-		conv, getErr := store.Get(context.Background(), id)
-		if getErr != nil || len(conv.Messages()) != 2 {
-			return false
-		}
-		calls := conv.Messages()[1].ToolCalls()
-		return len(calls) == 2 &&
-			calls[0].Status == domain.ToolCallCompleted &&
-			calls[1].Status == domain.ToolCallRunning
-	}, 2*time.Second, time.Millisecond)
-
-	require.NoError(t, stream.Close())
-	// Wait for the cancelled generation to settle before draining so the
-	// queue stays full while the terminal snapshots are emitted.
-	require.Eventually(t, func() bool {
-		conv, getErr := store.Get(context.Background(), id)
-		if getErr != nil || len(conv.Messages()) != 2 {
-			return false
-		}
-		msg := conv.Messages()[1]
-		calls := msg.ToolCalls()
-		return msg.Status() == domain.MessageCancelled &&
-			len(calls) == 2 &&
-			calls[1].Status == domain.ToolCallCancelled
-	}, 2*time.Second, time.Millisecond)
-
-	events := collect(t, stream)
-
-	require.Equal(t, int32(1), executed.Load())
-	require.Equal(t, 1, streamCalls)
-	require.NotEmpty(t, events)
-	// The ordinary buffer plus the critical final snapshot and terminal event.
-	require.LessOrEqual(t, len(events), streamBuffer+2)
-	require.Equal(t, app.ReplyCancelled, events[len(events)-1].Kind)
-
-	var final *domain.ToolCallRecord
-	for i := range events {
-		rec := events[i].ToolCall
-		if events[i].Kind == app.ReplyToolCall && rec != nil &&
-			rec.ID == "call_2" && rec.Status == domain.ToolCallCancelled {
-			cp := *rec
-			final = &cp
-		}
-	}
-	require.NotNil(t, final, "final cancelled tool snapshot dropped by backpressure")
 }
 
 func TestSendMessageToolCallIDNormalization(t *testing.T) {
@@ -826,19 +635,12 @@ func TestSendMessageToolCallIDNormalization(t *testing.T) {
 				})
 			}
 			model, requests := newRequestsRecorder(rounds...)
-			svc, _, _ := setupWithTools(t, model, newTestToolRegistry(tool))
-			id := createConversation(t, svc)
-
-			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-				ConversationID: id,
-				Text:           "hi",
-			})
+			svc, repo, _ := setupWithTools(t, model, newTestToolRegistry(tool))
+			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 			require.NoError(t, err)
-			_ = collect(t, stream)
+			_ = collect(stream)
 
-			conv, err := svc.GetConversation(context.Background(), id)
-			require.NoError(t, err)
-			records := conv.Messages()[1].ToolCalls()
+			records := repo.snapshotMessages()[1].message.ToolCalls()
 			recordIDs := make([]string, 0, len(records))
 			for _, rec := range records {
 				recordIDs = append(recordIDs, rec.ID)
@@ -876,19 +678,12 @@ func TestSendMessageSameRoundToolCallIDsAreUnique(t *testing.T) {
 		}},
 		[]ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}},
 	)
-	svc, _, _ := setupWithTools(t, model, newTestToolRegistry(tool))
-	id := createConversation(t, svc)
-
-	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-		ConversationID: id,
-		Text:           "hi",
-	})
+	svc, repo, _ := setupWithTools(t, model, newTestToolRegistry(tool))
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 	require.NoError(t, err)
-	_ = collect(t, stream)
+	_ = collect(stream)
 
-	conv, err := svc.GetConversation(context.Background(), id)
-	require.NoError(t, err)
-	records := conv.Messages()[1].ToolCalls()
+	records := repo.snapshotMessages()[1].message.ToolCalls()
 	require.Len(t, records, 2)
 	require.Equal(t, "tc_2", records[0].ID, "synthesized id must skip the round's reserved provider id")
 	require.Equal(t, "tc_1", records[1].ID)
@@ -925,25 +720,28 @@ func TestSendMessageFailureSaveAndReconcileFailureEmitsLocalFinalToolSnapshot(t 
 		[]ports.ChatChunk{scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls)},
 		[]ports.ChatChunk{{TextDelta: "unreachable", FinishReason: ports.FinishStop}},
 	)
-	svc, store, _ := setupWithTools(t, model, newTestToolRegistry(tool))
-	id := createConversation(t, svc)
-
-	// Fail every save after the tool call started, so the finish save, the
-	// failed-reply save and the reconciliation save all fail.
+	svc, repo, _ := setupWithTools(t, model, newTestToolRegistry(tool))
 	saveErr := errors.New("store unavailable")
-	store.setSaveHook(func(c *domain.Conversation) error {
-		if hasAssistantToolCalls(c) && !hasRunningToolCall(c) {
-			return saveErr
+	failing := func(reply domain.Reply) error {
+		calls := reply.ToolCalls()
+		if len(calls) == 0 {
+			return nil
 		}
-		return nil
-	})
+		for _, c := range calls {
+			if c.Status == domain.ToolCallRunning {
+				return nil
+			}
+		}
+		return saveErr
+	}
+	repo.setCheckpointHook(failing)
+	repo.setFinalizeHook(failing)
 
-	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 	require.NoError(t, err)
 	started, err := stream.Recv()
 	require.NoError(t, err)
 	require.Equal(t, app.ReplyStarted, started.Kind)
-
 	select {
 	case <-toolStarted:
 	case <-time.After(5 * time.Second):
@@ -956,7 +754,7 @@ func TestSendMessageFailureSaveAndReconcileFailureEmitsLocalFinalToolSnapshot(t 
 	require.Equal(t, domain.ToolCallRunning, running.ToolCall.Status)
 	close(releaseTool)
 
-	events := collect(t, stream)
+	events := collect(stream)
 	require.Equal(t, []app.ReplyEventKind{app.ReplyToolCall, app.ReplyFailed}, kinds(events))
 	final := events[0].ToolCall
 	require.NotNil(t, final)
@@ -965,9 +763,9 @@ func TestSendMessageFailureSaveAndReconcileFailureEmitsLocalFinalToolSnapshot(t 
 	require.Equal(t, `{"ok":true}`, final.Result)
 	require.ErrorIs(t, events[1].Err, saveErr)
 
-	stored, err := store.Get(context.Background(), id)
-	require.NoError(t, err)
-	require.Equal(t, domain.MessageStreaming, stored.Messages()[1].Status())
+	stored := repo.snapshotMessages()[1].message
+	require.Equal(t, domain.MessageStreaming, stored.Status())
+	require.Equal(t, domain.ToolCallRunning, stored.ToolCalls()[0].Status)
 }
 
 func TestSendMessageReasoningLiveDeltaMatchesLatchedStorage(t *testing.T) {
@@ -980,12 +778,10 @@ func TestSendMessageReasoningLiveDeltaMatchesLatchedStorage(t *testing.T) {
 			{TextDelta: "ok", FinishReason: ports.FinishStop},
 		}}, nil
 	}}
-	svc, _, _ := setup(t, model)
-	id := createConversation(t, svc)
-
-	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{ConversationID: id, Text: "hi"})
+	svc, repo, _ := setup(t, model)
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 	require.NoError(t, err)
-	events := collect(t, stream)
+	events := collect(stream)
 
 	require.Equal(t, []app.ReplyEventKind{
 		app.ReplyStarted, app.ReplyReasoning, app.ReplyReasoning, app.ReplyDelta, app.ReplyDone,
@@ -1000,10 +796,7 @@ func TestSendMessageReasoningLiveDeltaMatchesLatchedStorage(t *testing.T) {
 		}
 	}
 	require.Equal(t, prefix+"é", live.String())
-
-	conv, err := svc.GetConversation(context.Background(), id)
-	require.NoError(t, err)
-	require.Equal(t, live.String(), conv.Messages()[1].Reasoning())
+	require.Equal(t, live.String(), repo.snapshotMessages()[1].message.Reasoning())
 }
 
 func TestSendMessageReasoningReplayKeepsProviderStreamWhenClipped(t *testing.T) {
@@ -1022,14 +815,9 @@ func TestSendMessageReasoningReplayKeepsProviderStreamWhenClipped(t *testing.T) 
 		[]ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}},
 	)
 	svc, _, _ := setupWithTools(t, model, newTestToolRegistry(tool))
-	id := createConversation(t, svc)
-
-	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{
-		ConversationID: id,
-		Text:           "hi",
-	})
+	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 	require.NoError(t, err)
-	_ = collect(t, stream)
+	_ = collect(stream)
 
 	require.Len(t, *requests, 2)
 	history := (*requests)[1].Messages

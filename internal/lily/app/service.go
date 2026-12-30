@@ -17,9 +17,8 @@ const DefaultDecisionTimeout = lilyarbiter.DefaultDecisionTimeout
 // SendMessagesCommand carries one batch of user messages and an optional
 // transient directive for one turn.
 type SendMessagesCommand struct {
-	ConversationID string
-	Texts          []string
-	Directive      string
+	Texts     []string
+	Directive string
 }
 
 // Option configures a Service.
@@ -79,8 +78,13 @@ func (s *Service[Stream]) SendMessages(ctx context.Context, cmd SendMessagesComm
 		return s.lily.EffectiveSystemPrompt(basePrompt, directive)
 	}
 	return s.generation.SendUserMessages(ctx, ports.SendUserMessagesCommand{
-		ConversationID:      cmd.ConversationID,
 		Texts:               cmd.Texts,
 		ComposeSystemPrompt: compose,
 	})
+}
+
+// CancelReply requests cancellation of the active reply with the expected
+// stable reply ID; stale IDs are safe no-ops.
+func (s *Service[Stream]) CancelReply(ctx context.Context, replyID string) error {
+	return s.generation.CancelReply(ctx, replyID)
 }

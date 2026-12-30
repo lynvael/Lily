@@ -29,7 +29,6 @@ func TestArbiterIntegration(t *testing.T) {
 		Arbiter: decisionProfile.ID,
 	})
 	db := openIntegrationDB(t)
-	conversationID := string(seedIntegrationConversation(t, db, "Integration arbiter"))
 	usage := newIntegrationUsage(t, cfg, db, settingsSvc)
 	logger := integrationLogger(t, cfg)
 
@@ -45,7 +44,7 @@ func TestArbiterIntegration(t *testing.T) {
 	)
 
 	const bargePhrase = "stop"
-	dialogue := newIntgDialogue(conversationID, "Sure thing. This is a long answer that keeps speaking.")
+	dialogue := newIntgDialogue("Sure thing. This is a long answer that keeps speaking.")
 	sttFactory := newIntgSTTFactory("hello", bargePhrase)
 	ttsFactory := &intgTTSFactory{}
 	vadFactory := newIntgVADFactory(0.02)
@@ -85,8 +84,9 @@ func TestArbiterIntegration(t *testing.T) {
 		}
 	})
 
+	dialogue.setVoice(svc)
 	ctx := context.Background()
-	requireIntegrationNoError(t, cfg, svc.EnableMic(ctx, conversationID), "enable microphone")
+	requireIntegrationNoError(t, cfg, svc.EnableMic(ctx), "enable microphone")
 	require.Eventually(t, func() bool {
 		return svc.GetVoiceStatus().State == domain.VoiceListening
 	}, 5*time.Second, 10*time.Millisecond, "voice listening after enable")
@@ -142,7 +142,7 @@ func TestArbiterIntegration(t *testing.T) {
 		)
 	}
 
-	records := waitForIntegrationUsage(t, usage.repo, conversationID, 5*time.Second,
+	records := waitForIntegrationUsage(t, usage.repo, 5*time.Second,
 		func(records []usagedomain.Record) bool {
 			for _, record := range records {
 				if record.Kind == usagedomain.KindDecision && record.MessageID == replyMessageID {
@@ -159,7 +159,6 @@ func TestArbiterIntegration(t *testing.T) {
 		}
 	}
 	require.NotNil(t, decisionRecord, "decision usage record for the interrupted reply")
-	require.Equal(t, conversationID, decisionRecord.ConversationID)
 	requireIntegrationValueEqual(t, cfg, decisionRecord.ProfileID, string(decisionProfile.ID), "decision record profile id")
 	if decisionRecord.TokensKnown && decisionRecord.Tokens.TotalTokens <= 0 {
 		t.Fatal("arbiter: reported decision token usage total must be positive")

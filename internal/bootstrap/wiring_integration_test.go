@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,6 +31,7 @@ import (
 	settingsdomain "github.com/lynvael/Lily/internal/settings/domain"
 	usageapp "github.com/lynvael/Lily/internal/usage/app"
 	usagedomain "github.com/lynvael/Lily/internal/usage/domain"
+	usageports "github.com/lynvael/Lily/internal/usage/ports"
 	voiceports "github.com/lynvael/Lily/internal/voice/ports"
 )
 
@@ -487,7 +489,7 @@ func newIntegrationSettings(
 
 func openIntegrationDB(t *testing.T) *sqliteadapter.DB {
 	t.Helper()
-	db, err := sqliteadapter.Open(context.Background(), filepath.Join(t.TempDir(), "lily.db"))
+	db, err := sqliteadapter.Open(context.Background(), filepath.Join(t.TempDir(), "lily-dialogue.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		if err := db.Close(); err != nil {
@@ -498,19 +500,46 @@ func openIntegrationDB(t *testing.T) *sqliteadapter.DB {
 	return db
 }
 
-func seedIntegrationConversation(
+type integrationEvent struct {
+	name string
+	data any
+}
+
+type integrationEmitter struct {
+	mu     sync.Mutex
+	events []integrationEvent
+}
+
+func (e *integrationEmitter) Emit(name string, data any) {
+	e.mu.Lock()
+	e.events = append(e.events, integrationEvent{name: name, data: data})
+	e.mu.Unlock()
+}
+
+func (e *integrationEmitter) snapshot() []integrationEvent {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]integrationEvent(nil), e.events...)
+}
+
+func (e *integrationEmitter) waitFor(
 	t *testing.T,
-	db *sqliteadapter.DB,
-	title string,
-) convdomain.ConversationID {
+	name string,
+	pred func(data any) bool,
+	timeout time.Duration,
+) any {
 	t.Helper()
-	id, err := convdomain.NewConversationID()
-	require.NoError(t, err)
-	conv, err := convdomain.NewConversation(id, title, time.Now())
-	require.NoError(t, err)
-	repo := sqliteadapter.NewConversationRepository(db)
-	require.NoError(t, repo.Save(context.Background(), conv))
-	return id
+	var got any
+	require.Eventually(t, func() bool {
+		for _, ev := range e.snapshot() {
+			if ev.name == name && (pred == nil || pred(ev.data)) {
+				got = ev.data
+				return true
+			}
+		}
+		return false
+	}, timeout, 20*time.Millisecond, "integration event %s", name)
+	return got
 }
 
 type integrationUsage struct {
@@ -543,11 +572,11 @@ func newIntegrationConversation(
 ) (
 	*conversationapp.Service,
 	*lilyapp.Service[conversationapp.ReplyStream],
-	*sqliteadapter.ConversationRepository,
+	*sqliteadapter.DialogueRepository,
 ) {
 	t.Helper()
 	logger := integrationLogger(t, cfg)
-	repo := sqliteadapter.NewConversationRepository(db)
+	repo := sqliteadapter.NewDialogueRepository(db)
 	provider := &settingsProfileProvider{settings: settingsSvc}
 	chatFactory := &registryFactory[convports.ChatModel]{
 		registry: registries.llm,
@@ -587,132 +616,73 @@ func newIntegrationConversation(
 	return svc, lilySvc, repo
 }
 
-type integrationReplyResult struct {
-	events []conversationapp.ReplyEvent
-	err    error
-}
-
-func collectIntegrationReply(
-	t *testing.T,
-	cfg *integrationConfig,
-	stream conversationapp.ReplyStream,
-	cancelGeneration func(context.Context) error,
-) []conversationapp.ReplyEvent {
+func listIntegrationUsage(t *testing.T, repo *sqliteadapter.UsageRepository) []usagedomain.Record {
 	t.Helper()
-	resultCh := make(chan integrationReplyResult, 1)
-	go func() {
-		var events []conversationapp.ReplyEvent
-		for {
-			ev, err := stream.Recv()
-			if err != nil {
-				resultCh <- integrationReplyResult{events: events, err: err}
-				return
-			}
-			events = append(events, ev)
+	var out []usagedomain.Record
+	cursor := ""
+	for {
+		page, err := repo.ListPage(context.Background(), usageports.PageQuery{Cursor: cursor, Limit: 200})
+		if err != nil {
+			t.Fatalf("list integration usage: %v", err)
 		}
-	}()
-	timer := time.NewTimer(integrationReplyTimeout)
-	defer timer.Stop()
-	select {
-	case result := <-resultCh:
-		if errors.Is(result.err, io.EOF) {
-			result.err = nil
+		out = append(out, page.Records...)
+		if page.NextCursor == "" {
+			return out
 		}
-		if result.err != nil {
-			t.Fatal(integrationSafeFailure(cfg, "reply stream Recv failed", result.err))
-		}
-		return result.events
-	case <-timer.C:
-		if cancelGeneration != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), integrationCleanupWindow)
-			_ = cancelGeneration(ctx)
-			cancel()
-		}
-		_ = stream.Close()
-		t.Fatalf("reply stream timed out after %s", integrationReplyTimeout)
-		return nil
+		cursor = page.NextCursor
 	}
-}
-
-func requireCompletedReplyEvents(
-	t *testing.T,
-	cfg *integrationConfig,
-	events []conversationapp.ReplyEvent,
-) (text string, messageID convdomain.MessageID) {
-	t.Helper()
-	var (
-		sawStarted bool
-		delta      strings.Builder
-		done       *conversationapp.ReplyEvent
-	)
-	for i := range events {
-		ev := events[i]
-		switch ev.Kind {
-		case conversationapp.ReplyStarted:
-			sawStarted = true
-			if ev.MessageID != "" {
-				messageID = ev.MessageID
-			}
-		case conversationapp.ReplyDelta:
-			delta.WriteString(ev.Delta)
-			if ev.MessageID != "" {
-				messageID = ev.MessageID
-			}
-		case conversationapp.ReplyDone:
-			done = &events[i]
-			if ev.MessageID != "" {
-				messageID = ev.MessageID
-			}
-		case conversationapp.ReplyFailed:
-			t.Fatal(integrationSafeFailure(cfg, "reply failed", ev.Err))
-		case conversationapp.ReplyCancelled:
-			t.Fatalf("reply cancelled unexpectedly")
-		}
-	}
-	require.True(t, sawStarted, "reply started event")
-	require.NotNil(t, done, "reply done event")
-	text = strings.TrimSpace(done.Text)
-	if text == "" {
-		text = strings.TrimSpace(delta.String())
-	}
-	if text == "" {
-		t.Fatal("reply stream: completed assistant reply text is empty")
-	}
-	require.NotEmpty(t, messageID, "reply message id")
-	return text, messageID
 }
 
 func waitForIntegrationUsage(
 	t *testing.T,
 	repo *sqliteadapter.UsageRepository,
-	conversationID string,
 	timeout time.Duration,
 	ready func(records []usagedomain.Record) bool,
 ) []usagedomain.Record {
 	t.Helper()
 	var records []usagedomain.Record
 	require.Eventually(t, func() bool {
-		got, err := repo.ListByConversation(context.Background(), conversationID)
-		if err != nil {
-			return false
-		}
+		got := listIntegrationUsage(t, repo)
 		records = got
 		return ready(got)
-	}, timeout, 20*time.Millisecond, "usage ledger records for conversation %s", conversationID)
+	}, timeout, 20*time.Millisecond, "usage ledger records")
 	return records
+}
+
+func integrationHistoryMessages(t *testing.T, repo *sqliteadapter.DialogueRepository) []convdomain.Message {
+	t.Helper()
+	var out []convdomain.Message
+	cursor := ""
+	for {
+		page, err := repo.ReadHistory(context.Background(), convports.HistoryPageQuery{
+			Cursor: cursor, Direction: convports.PageOlder, Limit: convports.MaxHistoryLimit,
+		})
+		if err != nil {
+			t.Fatalf("read integration history: %v", err)
+		}
+		chunk := make([]convdomain.Message, 0, len(page.Messages))
+		for _, m := range page.Messages {
+			chunk = append(chunk, m.Message)
+		}
+		out = append(chunk, out...)
+		if page.OlderCursor == "" {
+			return out
+		}
+		cursor = page.OlderCursor
+	}
 }
 
 func requireMessageByRole(
 	t *testing.T,
-	conv convdomain.Conversation,
+	messages []convdomain.Message,
 	role convdomain.Role,
 ) convdomain.Message {
 	t.Helper()
-	for _, msg := range conv.Messages() {
+	for _, msg := range messages {
 		if msg.Role() == role {
 			return msg
 		}
 	}
-	require.FailNowf(t, "missing message", "conversation has no %s message", role)
+	require.FailNowf(t, "missing message", "dialogue has no %s message", role)
 	return convdomain.Message{}
 }

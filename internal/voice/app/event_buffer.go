@@ -311,18 +311,8 @@ func (b *eventBuffer) deliver(event any) {
 		b.sink.VoiceState(ev)
 	case VoiceTranscriptEvent:
 		b.sink.VoiceTranscript(ev)
-	case VoiceConversationCreatedEvent:
-		b.sink.VoiceConversationCreated(ev)
 	case VoiceInterruptionEvent:
 		b.sink.VoiceInterruption(ev)
-	case VoiceReplyDeltaEvent:
-		b.sink.VoiceReplyDelta(ev)
-	case VoiceReplyDoneEvent:
-		b.sink.VoiceReplyDone(ev)
-	case VoiceReplyFailedEvent:
-		b.sink.VoiceReplyFailed(ev)
-	case VoiceReplyCancelledEvent:
-		b.sink.VoiceReplyCancelled(ev)
 	}
 }
 

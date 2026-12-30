@@ -106,10 +106,11 @@ func TestReplyFailures(t *testing.T) {
 		env.feedSegment(8)
 		env.waitStateAfter(mark, domain.VoiceSpeaking, "")
 		require.NoError(t, env.dialogue.cancelGeneration(env.convID))
-		ev := env.waitLastStateError(domain.VoiceListening)
-		require.Equal(t, "reply cancelled", ev.Error)
+		ev := env.waitLastStateAfter(mark, domain.VoiceListening, "")
+		require.Empty(t, ev.Error)
 		states := env.stateNamesAfter(mark)
 		require.True(t, containsState(states, domain.VoiceSpeaking), states)
+		require.Len(t, env.sink.replyCancelsSnapshot(), 1)
 	})
 }
 
