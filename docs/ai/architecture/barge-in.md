@@ -13,7 +13,8 @@ Decisions: [ADR-0007](../decisions/0007-barge-in-arbiter.md),
 [ADR-0010](../decisions/0010-decision-model-arbiter.md),
 [ADR-0012](../decisions/0012-decision-context-budget.md),
 [ADR-0024](../decisions/0024-one-lily-entity.md),
-[ADR-0034](../decisions/0034-silence-barge-in-outcome.md).
+[ADR-0034](../decisions/0034-silence-barge-in-outcome.md),
+[ADR-0038](../decisions/0038-manual-microphone-sensitivity.md).
 
 ## Trigger and flow
 
@@ -24,7 +25,9 @@ shared mode; toggling `bargeIn` while the mic is on resets VAD/segmenter (not AE
 barge-in relies on the always-on progressive Sparse→Speex AEC
 ([echo-cancellation.md](echo-cancellation.md)).
 
-1. During `speaking`, VAD detects user speech → `speaking → capturing`, event `BargeInDetected`,
+1. During `speaking`, a speech start through the segmenter gate (Silero indicates speech and the
+   frame RMS reaches speech-start sensitivity; [audio-pipeline.md](audio-pipeline.md#speech-segmentation))
+   → `speaking → capturing`, event `BargeInDetected`,
    `interrupting=true`. Barge-in is entered only when an active turn with an open playback run
    exists; speech during `speaking` without one (e.g. between a retort decision and its playback)
    is ignored and logged as `voice: barge-in speech ignored`. Playback and TTS keep running

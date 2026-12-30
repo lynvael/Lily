@@ -78,7 +78,7 @@ adapter in the composition root tree):
 
 | Method | Contract and read timing |
 |---|---|
-| `BargeInEnabled` | default `true` fresh/legacy-missing, explicit saved `false` honored; read before deciding whether `speaking` frames are processed (barge-in) or dropped (half-duplex); change applies next frame/speech decision and resets VAD/segmenter when mic on (not AEC) |
+| `CapturePreferences` | barge-in (default `true` fresh/legacy-missing, saved `false` honored; off drops `speaking` frames; change applies next decision and resets VAD/segmenter, not AEC) and sensitivity dBFS (default `-50`, next start only); per frame; read error keeps last known |
 | `MicrophoneEnabled` | microphone capability, default `true`; read when claiming/starting a mic intent, completing an async capture open and starting the monitor; off/unreadable fails closed (`ErrMicrophoneDisabled`); read again during reconcile |
 | `LilyVoiceEnabled` | spoken-reply capability, default `true`; read once at reply start (off/unreadable makes the turn silent) and again during reconcile; enabling never resurrects a silent turn; independent of mic state and reply origin |
 | `PlaybackVolume` | startup volume `[0,1]` read at construction; status volume initializes from it; live volume wins |
@@ -87,15 +87,18 @@ adapter in the composition root tree):
 | `NoiseSuppression` | toggle + 0..40 dB ceiling; read timing, live apply and error fallback: [echo-cancellation.md](echo-cancellation.md#noise-suppression) |
 | `AudioInputDevice` / `AudioOutputDevice` | opaque ID, `""` = system default; read per mic open and per playback stream/reply; read error warns and uses `""` |
 
-Preference contract: capability reads use the committed lock-free capability snapshot (never
-blocking behind a save) and return an error wrapping the settings not-loaded error before the
-first load; read errors are logged and fail closed; preference reads are bounded by a 2 s
-context. `ApplyVoicePreferences` reconciles committed capabilities at runtime: microphone
+Preference contract: capability and capture preference reads use the committed lock-free
+snapshot (never blocking behind a save) and return an error wrapping the settings not-loaded
+error before the first load. Capability read errors are logged and fail closed; capture
+preference read errors are logged and keep the last known values (first read: barge-in off,
+sensitivity `-50`). Reads are bounded by a 2 s context where a settings read can block.
+`ApplyVoicePreferences` reconciles committed capabilities at runtime: microphone
 off/unreadable fences pending validation/open, stops a tap monitor before disabling capture (so
 it does not reopen) and closes active capture; Lily-voice off/unreadable suppresses the current
 turn's playback. It reads both preferences and joins their errors while still applying both.
-Settings publishes microphone, Lily-voice and preserve-thinking together in the snapshot on load
-and commit. The UI settings backend is decorated so only the two voice capability writes
+Settings publishes microphone, Lily-voice, barge-in, speech-start sensitivity and
+preserve-thinking together in the snapshot on load and commit. The UI settings backend is
+decorated so only the two voice capability writes
 delegate to the standard-library `internal/voiceprefs` coordinator; other settings writes go
 directly to settings. After a successful capability write with the settings lock released, the
 coordinator synchronously calls voice reconcile; an unavailable voice backend is a no-op and
@@ -162,11 +165,12 @@ programmer errors, not recovered. `OnReferenceDiscontinuity` reports a reference
 (called after the frame with the gap) or a playback generation change (called before the first
 frame under the new generation); implementations drop reference-history state that assumed
 continuity without changing alignment, suppression or resetting the adaptive filter (the
-SpeexDSP canceller is a no-op; the hybrid clears Sparse history without resetting Speex or the
-handoff timeline). One owner goroutine calls process, reset, OnReferenceDiscontinuity, stats and
-close; the type is not safe for concurrent use. Reset clears the filter and calibration history,
-keeping the current alignment as starting point and preserving the latest noise suppression
-configuration. Setting noise suppression applies live (no-op without a preprocessor) and later
+SpeexDSP canceller is a no-op; the hybrid clears Sparse history and any fast-recovery candidate
+without resetting Speex or the handoff timeline). One owner goroutine calls process, reset,
+OnReferenceDiscontinuity, stats and close; the type is not safe for concurrent use. Reset clears
+the filter, calibration history and fast-recovery state, keeping the current alignment as
+starting point and preserving the latest noise suppression configuration. Setting noise
+suppression applies live (no-op without a preprocessor) and later
 resets keep it. Close releases native resources, is idempotent, and processing panics after
 close. The factory creates one canceller per voice session with its own adaptive filter and
 alignment state.
@@ -216,9 +220,12 @@ state shape, context budget, prompts, outcome semantics, fallback classification
 Types: an audio device has an opaque adapter-defined ID (`""` = system default), a name and a
 default flag; device listing returns inputs and outputs; sentinels are `ErrInvalidDevice`
 (malformed/unknown adapter ID) and `ErrDeviceUnavailable` (enumeration/open failed for an
-explicit device). The microphone level event is an ephemeral normalized level in `[0,1]` plus an
-optional error; it is never buffered or spooled. The level sink receives samples out of band at
-the monitor tick rate, may be called concurrently, and must not call back into the service
+explicit device). The microphone level event is ephemeral: the normalized pre-cancellation
+level in `[0,1]`, the highest final-input frame RMS in dBFS since the previous tick
+(`inputDbfs`, clamped `-80..0`, absent when no frame arrived), its signal source (`processed`:
+true when AEC processed the frame, false for raw input or standalone monitor) and an optional
+error; it is never buffered or spooled. The level sink receives samples out of band at the
+monitor tick rate, may be called concurrently, and must not call back into the service
 synchronously.
 
 Semantics: the device lister is optional; `nil` makes listing fail with `ErrDeviceUnavailable`;
@@ -229,33 +236,41 @@ cleans up, and wraps init/list errors as `ErrDeviceUnavailable`; explicit IDs pa
 with the device ID.
 
 Monitor: confirmed capture owns one automatic level publisher and ticker — `voice.micLevel` is
-emitted during capture without `StartMicMonitor`. The level is read from each downmixed capture
-frame **before AEC**, resets on capture change, and the capture pipeline stops/joins its
-publisher on close. Monitor start returns once ready; a superseded start returns
+emitted during capture without `StartMicMonitor`. The normalized level is read from each
+downmixed capture frame **before AEC** and resets on capture change; the final-input fields come
+from the 16 kHz mono frames reaching Silero: `inputDbfs` is the highest frame RMS since the
+previous tick (floor `-80`, clamped `[-80, 0]`, absent when no frame arrived) and `processed`
+is true when AEC processed the frame, false when AEC is bypassed/absent (standalone monitoring
+is a raw input preview). The capture pipeline stops/joins its publisher on close. Monitor start
+returns once ready; a superseded start returns
 `ErrMonitorSuperseded`; monitor stop is idempotent. When the mic is enabled the monitor only
 records its selected device and tap intent — it creates no second ticker and opens no second
 stream while capture is active. Outside capture it opens its own 16 kHz mono capture stream on
-the device (`""` = system default) and publishes from its own ticker. A previous publisher is
-stopped and joined before a new one starts; the sampled level resets between captures. Applying
+the device (`""` = system default) and publishes from its own ticker with raw input
+(`processed=false`). A previous publisher is stopped and joined before a new one starts; the
+sampled level and per-tick input maximum reset between captures. Applying
 a microphone-on intent hands an own-stream monitor over to tapping; turning the mic off reopens
 the monitor's own stream on its stored device unless the microphone capability is off/unreadable.
 Stale read errors are ignored via a run-identity check. Monitor start fails with
-`ErrMicrophoneDisabled` when the capability is off/unreadable. Level mapping: RMS (floor `1e-7`)
-→ dBFS clamped `[-60, 0]` → `[0, 1]` (`(db + 60) / 60`) → smoothed per tick (attack `0.6` on
-rise, release `0.15` on fall). Ticker interval defaults to `100 ms` (option must be positive or
+`ErrMicrophoneDisabled` when the capability is off/unreadable. Normalized level mapping: RMS
+(floor `1e-7`) → dBFS clamped `[-60, 0]` → `[0, 1]` (`(db + 60) / 60`) → smoothed per tick
+(attack `0.6` on rise, release `0.15` on fall); `inputDbfs` is unsmoothed per-tick maximum
+clamped `[-80, 0]`. Ticker interval defaults to `100 ms` (option must be positive or
 service creation returns `ErrInvalidOption`). Events go to the optional level sink available
 from the event sink (`nil` drops them), bypassing the event buffer, spool and replay queue; the
-Wails event is `voice.micLevel {level, error?}`.
+Wails event is `voice.micLevel {level, inputDbfs?, processed, error?}`.
 
 Final-zero rule (amends [ADR-0015](../decisions/0015-audio-devices-and-mic-monitor.md)): the final
-`voice.micLevel {level: 0}` is emitted only when the last level source ends, determined by
+`voice.micLevel {level: 0}` (no `inputDbfs`, `processed: false`) is emitted only when the last
+level source ends, determined by
 whether any source exists — a capture publisher, a pending monitor open, or an own-stream monitor
 publisher/stream; a bare tap marker is not a source. Thus monitor stop during active capture
 neither zeroes nor disturbs the capture feed, and capture close with a pending own-stream reopen
 keeps the feed alive without a zero until the monitor settles. An own-stream read error warns,
-ends the monitor and emits `voice.micLevel {level: 0, error: "microphone is unavailable:
-<cause>"}`; capture read errors stay in `voice.state` (mic off with the error, no `voice.micLevel`
-error); context cancellation is quiet. Under `!cgo` the backend returns empty lists and
+ends the monitor and emits `voice.micLevel {level: 0, processed: false, error: "microphone is
+unavailable: <cause>"}`; capture read errors stay in `voice.state` (mic off with the error, no
+`voice.micLevel` error); context cancellation is quiet. Under `!cgo` the backend returns empty
+lists and
 `available=false`, rejects monitor start with `ErrUnavailable` and accepts monitor stop as a
 no-op ([ADR-0015](../decisions/0015-audio-devices-and-mic-monitor.md),
 [ADR-0026](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)).
@@ -391,13 +406,15 @@ lists, no error); stop playback wraps errors as `ui: stop playback: %w`; monitor
 `ErrMonitorSuperseded` as success and wraps other errors as `ui: start mic monitor: %w`; monitor
 stop wraps errors as `ui: stop mic monitor: %w`. The unavailable backend's stop playback is a
 no-op and status returns empty playback message ID. The UI voice event sink implements the event
-and mic-level sinks, mapping the level event to Wails `voice.micLevel` (`{level, error?}`). Reply
+and mic-level sinks, mapping the level event to Wails `voice.micLevel`
+(`{level, inputDbfs?, processed, error?}`). Reply
 events are mapped once by the shared reply sink for both text and voice turns; there is no
 separate live voice reply sink and the voice app has no voice reply presentation callbacks.
 
 Wails events (camelCase payloads from the UI): `voice.state {state, sessionId, micEnabled,
 playbackMessageId, error?}`; `voice.transcript {text}`; `voice.interruption {sessionId, decision,
-transcript}`; `voice.micLevel {level, error?}` (ephemeral, never buffered or spooled). No payload
+transcript}`; `voice.micLevel {level, inputDbfs?, processed, error?}` (ephemeral, never buffered
+or spooled). No payload
 has a conversation ID. Reply events (`reply.started/delta/reasoning/tool/activity/done/failed/
 cancelled`) are emitted once by the shared reader for both origins with the payloads in
 [conversation-contracts.md](conversation-contracts.md#chat-ui-contract). `voice.state` is emitted
@@ -501,7 +518,9 @@ STT release rules, ledger mapping, pricing and report semantics:
   files missing them load `true`, explicit `false` is preserved, and the file DTO always
   serializes both pointer fields. Capability read errors fail closed (microphone off, Lily's
   voice off). `voice.micLevel` is emitted automatically during capture; the final zero follows
-  the source rules above.
+  the source rules above. The event adds optional `inputDbfs` and a `processed` source flag; the
+  normalized `level` remains the pre-cancellation level for existing consumers, and payloads
+  missing the new fields leave the input reading absent and source unknown.
 - UI contract: chat-header voice indicator and old composer mic button are replaced by the main
   window's voice panel, rendered inline in the chat composer control row and as the settings
   bottom panel; UI rules live in [design/voice.md](../design/voice.md).
@@ -514,8 +533,9 @@ STT release rules, ledger mapping, pricing and report semantics:
 
 Automated checks cover voice timing and hardware strategy
 ([testing-voice.md](../standards/testing-voice.md)), adapter contracts
-([testing.md](../standards/testing.md)), event payload/spool contract, speech eligibility and
-single-dialogue sharing; the real-provider suite is manual only
+([testing.md](../standards/testing.md)), event payload/spool contract, capture preferences and
+speech-start sensitivity, speech eligibility and single-dialogue sharing; the real-provider
+suite is manual only
 ([ADR-0021](../decisions/0021-real-provider-integration-tests.md)).
 
 **Pending hardware gate**: P3/P6 owner-hardware verification of the combined Sparse→Speex hybrid
@@ -546,7 +566,8 @@ remain unverified for the voice contracts.
   [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
   [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
   [ADR-0031 strict composition root](../decisions/0031-hybrid-composition-boundaries.md),
-  [ADR-0034 silence as a barge-in outcome](../decisions/0034-silence-barge-in-outcome.md)
+  [ADR-0034 silence as a barge-in outcome](../decisions/0034-silence-barge-in-outcome.md),
+  [ADR-0038 manual microphone sensitivity](../decisions/0038-manual-microphone-sensitivity.md)
 - [audio-pipeline.md](audio-pipeline.md), [echo-cancellation.md](echo-cancellation.md),
   [barge-in.md](barge-in.md), [engines.md](engines.md), [providers.md](providers.md),
   [statistics.md](statistics.md), [ports.md](ports.md)

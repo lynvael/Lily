@@ -145,16 +145,19 @@ of gates are owned by the linked topics; this register indexes them.
   [ADR-0009 profiles and secrets](decisions/0009-profiles-and-secrets.md).
 - **23 — AEC always on: hands-free barge-in with vendored SpeexDSP 1.2.1.** Implemented; AEC runs
   whenever the microphone is enabled, independent of `bargeIn` and turn state; item 24 adds the
-  only user DSP controls. `bargeIn` defaults on per item 64 (explicit saved `false` honored); the
+  AEC preprocessor controls (noise suppression toggle and dB level). `bargeIn` defaults on per
+  item 64 (explicit saved `false` honored); the
   progressive Sparse→Speex hybrid runs in normal Lily with no flag. The echo-dominance gate and
   its diagnostics were removed by item 68
   ([ADR-0019](decisions/0019-echo-dominance-gate.md) is historical); P3/P6 owner-hardware
   verification is pending before hardware acceptance.
   [echo-cancellation](architecture/echo-cancellation.md),
   [ADR-0013 echo cancellation](decisions/0013-echo-cancellation.md).
-- **24 — Noise suppression: toggle and dB level, the only user DSP controls.** Implemented:
+- **24 — Noise suppression: toggle and dB level.** Implemented:
   `noiseSuppression` defaults `true`; `noiseSuppressionDb` ranges 0..40 dB with default 15 and
-  step 1, and an out-of-range value fails with `ErrInvalidNoiseSuppressionDb`; no tuning knobs.
+  step 1, and an out-of-range value fails with `ErrInvalidNoiseSuppressionDb`; originally the
+  only user DSP controls. Speech-start sensitivity is a separate level gate, not an AEC or
+  preprocessor control ([ADR-0038 manual microphone sensitivity](decisions/0038-manual-microphone-sensitivity.md)).
   Off bypasses preprocessor suppression while AEC keeps running. Under the progressive hybrid,
   suppression affects the Speex path only, not Sparse before handoff (potentially indefinitely;
   item 64). Legacy files load `true` and 15.

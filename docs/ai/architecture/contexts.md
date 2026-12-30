@@ -126,7 +126,7 @@ Terms are used in code and documents without synonyms; details in the linked own
 | Decision model | Optional choice-question port owned by Lily ([providers.md](providers.md#decisions-typesafe-jev-protocol)) |
 | Context window budget | Trims to the model window: interruption budget (default 16384) and chat-history budget (unset means no trim; whole groups newest to oldest through the context reader) ([ADR-0012](../decisions/0012-decision-context-budget.md), [ADR-0014](../decisions/0014-llm-context-budget.md)) |
 | Audio device | Opaque device id (empty is the system default); capture never falls back, playback retries once on the default ([ADR-0015](../decisions/0015-audio-devices-and-mic-monitor.md)) |
-| Microphone level monitor | Ephemeral level events; never buffered or spooled |
+| Microphone level monitor | Ephemeral level events with optional final-input dBFS and processed/raw source; never buffered or spooled |
 | TTS phrase limit | Rune-based phrase limit 20 to 1000, default 120, read once per reply; sentence-boundary split, remainder flushed at reply end; read error falls back to 120 ([ADR-0018](../decisions/0018-tts-phrase-limit.md)) |
 | Reasoning replay | When preserved (default on, configurable): stored reasoning is replayed to the model; the current round's reasoning always goes back ([conversation-contracts.md](conversation-contracts.md#assistant-artifacts-and-reasoning-replay)) |
 | Message artifacts | Assistant-only reasoning and tool-call records with size caps and truncation flags; running, completed, failed or cancelled; reply activity uses reply events, never the voice spool |

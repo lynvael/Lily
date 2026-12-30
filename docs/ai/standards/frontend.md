@@ -100,8 +100,9 @@ decision ([product-decisions.md](../product-decisions.md)).
   - mirrors the profile catalog (descriptors, schemas, full capabilities including LLM context
     window and sound tags, derived secret refs with collision checks, keyring/secret statuses,
     decision profiles and arbiter prompts, preserve-reasoning, capabilities defaulting true),
-    settings validation, fake audio devices, automatic capture levels from one emitter (no
-    duplicate ticker), stop playback, seeded one-dialogue artifacts/activity/statistics with
+    settings validation including microphone sensitivity, fake audio devices, automatic capture
+    levels from one emitter (no duplicate ticker) with input dBFS and raw/processed source, stop
+    playback, seeded one-dialogue artifacts/activity/statistics with
     paging past one history page (running tools only during a mock stream), and capability
     updates stopping mock capture or playback;
   - mirrors MCP snapshots (safe descriptions with key names and sanitized URLs, trust states,
@@ -191,7 +192,9 @@ fields are camelCase from the Go DTO JSON tags.
   activity (`version, entries, rounds`) is absent on legacy messages, version-≥1 indexes drop
   malformed entries/rounds, and unknown future versions pass through to the view fallback.
 - Voice events: `voice.state` (including `playbackMessageId`), `voice.transcript`,
-  `voice.interruption`, `voice.micLevel` (normalized `[0,1]`, ephemeral); no conversation id.
+  `voice.interruption`, `voice.micLevel` (ephemeral: normalized pre-cancellation `level` `[0,1]`,
+  optional highest final-input `inputDbfs` in dBFS `-80..0` absent when no frame arrived, and
+  `processed` true after AEC or false for raw/preview input); no conversation id.
   `emotion`/`style`/`retort` are removed from the Go event and DTO; a Go contract test pins event
   kinds and payload fields against the DTOs and the spool codec allowlist (voice
   state/transcript/interruption only). Subscription lifetime and meter-only `voice.micLevel`
@@ -201,7 +204,8 @@ fields are camelCase from the Go DTO JSON tags.
   are no-ops. Microphone off (`SetMicIntent(sequence, false)`) is not cancellation; the voice
   session has no user-facing Stop ([voice-contracts.md](../architecture/voice-contracts.md)).
 - Settings normalization fills missing fields from older bindings (`bargeIn` missing or
-  non-boolean → `true`; `noiseSuppression`/`noiseSuppressionDb` `true`/15, `ttsPhraseLimitRunes`
+  non-boolean → `true`; `noiseSuppression`/`noiseSuppressionDb` `true`/15, `micSensitivityDb`
+  missing/non-finite → `-50`, `ttsPhraseLimitRunes`
   120, `preserveThinking` true, `microphoneEnabled`/`lilyVoiceEnabled` true, audio device IDs
   `""`). Capability writes flush immediately and patch committed values on success. Profile
   options and schemas come from the profiles service (no profile lists in the settings DTO).
@@ -350,4 +354,5 @@ toolchain check.
   [0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
   [0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
   [0032 pages-first strict FSD](../decisions/0032-frontend-fsd-pages-first.md),
-  [0033 Zod validation](../decisions/0033-frontend-zod-validation.md)
+  [0033 Zod validation](../decisions/0033-frontend-zod-validation.md),
+  [0038 manual microphone sensitivity](../decisions/0038-manual-microphone-sensitivity.md)

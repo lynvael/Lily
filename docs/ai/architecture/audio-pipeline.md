@@ -137,6 +137,14 @@ durations, `speechPad >= 0`, `maxSegmentDuration >= minSpeechDuration`, at least
 
 - Ring buffer of the last 30 ms plus the accumulated segment; states `silence → speech →
   trailingSilence`.
+- **Speech-start sensitivity gate** ([ADR-0038](../decisions/0038-manual-microphone-sensitivity.md)):
+  a frame starts speech only when Silero probability reaches `threshold` **and** the frame RMS
+  meets or exceeds `micSensitivityDb` (`10^(dB/20)` linear RMS). The measured frame is the
+  actual Silero input: after AEC when echo cancellation processed it, or the raw frame when AEC
+  is bypassed or absent. Silero is fed continuously; the gate applies only to speech starts
+  (listening and barge-in), never to continuation, exit detection, pre-roll or tails. The
+  threshold is read per captured frame from committed capture preferences; a change applies to
+  the next start decision without restarting capture or resetting VAD/segmenter.
 - The exit-trigger frame is always included **in full**; tail = `max(SpeechPad, exitFrameSamples)`
   capped by available trailing samples and room to `maxSegmentDuration` (at least one exit frame,
   32 ms, or `SpeechPad` when larger).
@@ -167,8 +175,8 @@ durations, `speechPad >= 0`, `maxSegmentDuration >= minSpeechDuration`, at least
   speech from a previous terminal reply before the new turn's synthesis/playback begins.
 - **Profiles**: active audio profiles yield active profile IDs; factories build per turn;
   settings changes apply next turn; none selected → `ErrNoActiveProfile` (turn error →
-  `listening`/`idle`). `bargeIn`, microphone and Lily-voice capabilities, noise suppression,
-  devices and phrase limit come from audio preferences
+  `listening`/`idle`). `bargeIn`, speech-start sensitivity, microphone and Lily-voice
+  capabilities, noise suppression, devices and phrase limit come from audio preferences
   ([voice-contracts.md](voice-contracts.md#active-profiles-and-audio-preferences)).
 - **STT**: request carries audio, language and prompt; the pipeline sends an empty language and
   prompt. Empty or whitespace transcript is **no speech**, not failure: `NoSpeechDetected` →
@@ -428,8 +436,9 @@ remains ([barge-in.md](barge-in.md)). Related: [name-trigger.md](../features/nam
 
 ## Verification and pending gates
 
-Automated checks cover the voice pipeline, devices, monitor, speech eligibility, shared reply
-ownership and capability behavior per [testing-voice.md](../standards/testing-voice.md) and
+Automated checks cover the voice pipeline, devices, monitor, speech-start sensitivity, speech
+eligibility, shared reply ownership and capability behavior per
+[testing-voice.md](../standards/testing-voice.md) and
 [testing.md](../standards/testing.md); the real-provider suite is manual only
 ([ADR-0021](../decisions/0021-real-provider-integration-tests.md)). Real providers (distinct
 reasoning/commentary/final channels, no channels, multi-round tools), audio hardware, the native
@@ -475,7 +484,8 @@ failure are owned by
   [ADR-0026 independent voice capabilities, playback suppression and conversational
   metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
   [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
-  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md)
+  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
+  [ADR-0038 manual microphone sensitivity](../decisions/0038-manual-microphone-sensitivity.md)
 - [voice-contracts.md](voice-contracts.md), [echo-cancellation.md](echo-cancellation.md),
   [barge-in.md](barge-in.md), [journal.md](journal.md), [ports.md](ports.md),
   [conversation-contracts.md](conversation-contracts.md), [engines.md](engines.md),

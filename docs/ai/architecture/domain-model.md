@@ -187,16 +187,18 @@ service has no profile list, exposes read-only built-in prompts and applies upda
 **Invariants**
 
 - Defaults: empty selection and prompts, playback volume 1.0, TTS voice `""`, barge-in on,
-  microphone and Lily voice capabilities on, noise suppression on at 15 dB, TTS phrase limit 120
-  runes, preserve thinking on, device IDs `""`, default generation parameters, neutral tool
-  access enabled on with empty MCP server/tool/trust maps, and empty ordered instructions; a
-  missing server or tool switch means enabled.
+  microphone and Lily voice capabilities on, noise suppression on at 15 dB, microphone
+  speech-start sensitivity `-50` dBFS, TTS phrase limit 120 runes, preserve thinking on, device
+  IDs `""`, default generation parameters, neutral tool access enabled on with empty MCP
+  server/tool/trust maps, and empty ordered instructions; a missing server or tool switch means
+  enabled.
 - Restore materializes default generation parameters for an empty profile with zero params;
   non-zero params or a non-empty profile validate. Out-of-range values fail load without clamping:
-  noise dB 0..40 (`ErrInvalidNoiseSuppressionDb`), phrase limit 20..1000
-  (`ErrInvalidTTSPhraseLimitRunes`), arbiter prompt ≤ 8000 runes (`ErrInvalidArbiterPrompt`),
-  playback volume finite in `[0,1]` (`ErrInvalidPlaybackVolume`), TTS voice trimmed ≤ 100 runes
-  (`ErrInvalidTTSVoice`), audio device trimmed opaque ID ≤ 256 runes (`ErrInvalidAudioDevice`).
+  noise dB 0..40 (`ErrInvalidNoiseSuppressionDb`), microphone sensitivity `-80..0` dBFS
+  (`ErrInvalidMicSensitivityDb`), phrase limit 20..1000 (`ErrInvalidTTSPhraseLimitRunes`), arbiter
+  prompt ≤ 8000 runes (`ErrInvalidArbiterPrompt`), playback volume finite in `[0,1]`
+  (`ErrInvalidPlaybackVolume`), TTS voice trimmed ≤ 100 runes (`ErrInvalidTTSVoice`), audio
+  device trimmed opaque ID ≤ 256 runes (`ErrInvalidAudioDevice`).
 - Agent settings validate through copy-returning getters: neutral tool access is a committed
   switch with a process-local generation; MCP preference maps ≤ 256 entries with
   trimmed UTF-8 identifiers ≤ 128 bytes (`ErrInvalidMCPPreference`); instructions are ≤ 64 unique
@@ -207,7 +209,8 @@ service has no profile list, exposes read-only built-in prompts and applies upda
 - Profile selection allows empty IDs; the application checks existence and type match (`decision`
   for the arbiter); an empty arbiter disables arbitration (immediate yield). Custom arbiter
   prompts replace defaults and never enter history.
-- The user controls are noise suppression and its dB (owner decision 24; the only DSP controls),
+- The user controls are noise suppression and its dB (owner decision 24), microphone
+  speech-start sensitivity ([ADR-0038](../decisions/0038-manual-microphone-sensitivity.md)),
   playback volume, TTS voice, barge-in, TTS phrase limit, preserve thinking, audio devices,
   agent MCP switches/trust and ordered instructions, and the independent microphone and Lily
   voice capabilities. Barge-in defaults on (saved off is honored as half-duplex); AEC has no off

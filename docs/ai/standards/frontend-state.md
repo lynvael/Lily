@@ -21,7 +21,7 @@ the testable state math.
 | Area | Owns |
 |---|---|
 | Chat | Thread window and opaque older/newer cursors, active streaming message, sending/cancelling flags, context, single session-only draft, error banner, session-only per-message diagnostics, history loading/fetching/paging/error states, settled reply IDs |
-| Voice | Actual vs desired mic state, pending intent direction, playback message id/error, status error separate from runtime error (only status retryable), devices, mic level, monitor error |
+| Voice | Actual vs desired mic state, pending intent direction, playback message id/error, status error separate from runtime error (only status retryable), devices, mic level, measured input dBFS and processed/raw source, monitor error |
 | Settings | Settings DTO, draft, save queue, diagnostic error, optimistic composer profile switch, in-flight batch and unrefreshed successful default-model overlay |
 | Profiles | Profiles snapshot, cached secret statuses, reload after mutations, list error |
 | Tools | Committed neutral global switch, fail-closed loading/error, pending/save error, serialized load/save queue |
@@ -44,9 +44,9 @@ Storage is limited to the keys in
 - Reply and voice subscriptions are app-level (voice events `voice.state`/`voice.transcript`/
   `voice.interruption`) through the Wails runtime event API; they run once at app level so a
   reply survives screen switches and are removed on unmount. `voice.micLevel` is subscribed only
-  in the small meters through a shared ref-counted hook (Chat dashed, Settings panel, Audio
-  tab), never at app level; the first mount resets level/monitor error and subscribes, the last
-  unmount unsubscribes.
+  in the meters through a shared ref-counted hook (Chat dashed, Settings panel, Audio tab
+  level and sensitivity controls), never at app level; the first mount resets level, input
+  dBFS, source and monitor error and subscribes, the last unmount unsubscribes.
 - Reply events carry no conversation id; there is no `conversation.created`, exchange move or
   target handoff. The chat reducer updates the single thread for any event message id;
   `reply.activity` with no message ID or empty entries/rounds is ignored before state changes.
@@ -69,8 +69,10 @@ Storage is limited to the keys in
   no silence reconcile runs.
 - `voice.state` drives actual state, `playbackMessageId` and errors; `micEnabled=false` clears
   desired on (auto-off) even with an empty error unless a newer pending enable is in flight; a
-  newer state event or capture failure wins over an older mic ack. `voice.micLevel` is an
-  ephemeral normalized `[0,1]` sample, never spooled.
+  newer state event or capture failure wins over an older mic ack. `voice.micLevel` is ephemeral
+  and never spooled; its patch clamps the normalized `[0,1]` level and the optional measured
+  `inputDbfs` to `-80..0`, stores the `processed` source when reported, and clears measured input
+  and source on a level error or absent fields.
 - No voice payload carries a conversation id; the voice store has no conversation targets or
   guard acks.
 
@@ -164,7 +166,9 @@ Visible save states, footer priority and copy:
   selector flush immediately through the same serialized queue (the selector queues the default
   model with immediate flush), never a direct backend write; profile create/update/delete and
   secret set/clear are immediate. After a batch with a successful capability write, committed
-  capability values are patched even if the following settings refresh fails. Immediate off
+  capability values are patched even if the following settings refresh fails. `micSensitivityDb`
+  (integer `-80..0` dBFS, default `-50`) saves through the debounced batch; Go validates the
+  range. Immediate off
   gestures disable capture (when voice is available and capture is active/desired/pending) or
   stop playback (when Lily's voice is off during playback) in the Voice settings without waiting
   for the save; a failed save stays visible and retryable in the footer.
@@ -378,4 +382,5 @@ rules:
   [ADR-0026 voice capabilities, playback suppression and conversational metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
   [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
   [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
-  [ADR-0032 pages-first strict FSD](../decisions/0032-frontend-fsd-pages-first.md)
+  [ADR-0032 pages-first strict FSD](../decisions/0032-frontend-fsd-pages-first.md),
+  [ADR-0038 manual microphone sensitivity](../decisions/0038-manual-microphone-sensitivity.md)

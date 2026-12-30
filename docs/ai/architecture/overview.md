@@ -95,8 +95,10 @@ Vision is future scope ([features/vision.md](../features/vision.md)).
   configured input device and never silently falls back to another microphone. When voice is
   unavailable, capture, device listing and monitoring are unavailable, while text replies can
   still speak if TTS and audio output are wired.
-- Pipeline: always-on progressive echo cancellation (no feature flag; noise suppression and its
-  level are the only user DSP controls) → local activity detection → STT → dialogue → shared
+- Pipeline: always-on progressive echo cancellation (no feature flag; the noise suppression
+  toggle and level are the only AEC preprocessor controls; speech-start sensitivity gates starts
+  by frame RMS without altering the audio path,
+  [ADR-0038](../decisions/0038-manual-microphone-sensitivity.md)) → local activity detection → STT → dialogue → shared
   reply stream → speech eligibility (the first technical round streams and flushes at a tool
   boundary; later rounds speak only confirmed final text;
   [ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)) → phrase split
@@ -207,4 +209,5 @@ placement by [project-structure.md](project-structure.md).
   [ADR-0002 modular monolith](../decisions/0002-modular-monolith-ddd.md),
   [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
   [ADR-0029 MCP tools and system instructions](../decisions/0029-mcp-tools-and-system-instructions.md),
-  [ADR-0035 native desktop tools](../decisions/0035-native-desktop-tools.md)
+  [ADR-0035 native desktop tools](../decisions/0035-native-desktop-tools.md),
+  [ADR-0038 manual microphone sensitivity](../decisions/0038-manual-microphone-sensitivity.md)

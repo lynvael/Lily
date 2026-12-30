@@ -163,7 +163,9 @@ The voice surface is owned by the main window, not by the Chat or Settings scree
   switch); mechanics, tuning and echo limits: [barge-in.md](../architecture/barge-in.md),
   [echo-cancellation.md](../architecture/echo-cancellation.md)
   ([ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md)). Noise suppression
-  controls: [settings.md](settings.md#voice-tab).
+  controls: [settings.md](settings.md#voice-tab). Speech starts, including barge-in, also pass
+  the microphone sensitivity threshold set in Settings → Audio
+  ([settings.md](settings.md#audio-tab), [ADR-0038](../decisions/0038-manual-microphone-sensitivity.md)).
 - **What you see**: a phrase spoken during playback either stops Lily and is answered, lets the
   current reply finish and answers afterwards, receives an in-character retort, or stops Lily
   and is kept without a new reply (yield / continue / retort / silence). The built-in decision
@@ -182,10 +184,11 @@ The voice surface is owned by the main window, not by the Chat or Settings scree
 - **Chat recording indicator**: destructive dot and dashed meter in the composer control row
   (`aria-hidden`, non-clickable, static gradients, no pulse, not announced), shown only during
   confirmed capture with the Microphone capability on. Settings keeps the calm solid-bar
-  mini-meter in the expanded panel under the same condition. Both follow `voice.micLevel`
-  (normalized 0..1, ~10 Hz) and are not replayed after reconnect. Backend capture publishes the
-  level automatically without starting the Audio-tab monitor. `voice.micLevel` is subscribed only
-  by the small meter components, not at app level or by the whole panel.
+  mini-meter in the expanded panel under the same condition. Both follow the normalized
+  `voice.micLevel` level (0..1, ~10 Hz) and are not replayed after reconnect. Backend capture
+  publishes the level automatically without starting the Audio-tab monitor. The Audio-tab
+  sensitivity input meter instead uses the final-input dBFS and labels raw input; meters
+  subscribe through the shared ref-counted hook, not at app level or by the whole panel.
 - **Audio tab gating**: committed `microphoneEnabled` off suppresses the Audio-tab monitor and
   disables the microphone input select and meter with reason `Microphone is off in Settings →
   Voice.` (also the meter hint), while speaker/output selection and output volume stay usable. A
@@ -193,7 +196,8 @@ The voice surface is owned by the main window, not by the Chat or Settings scree
 
 ## Devices, monitor and playback
 
-- Settings → Audio holds microphone/speaker selects, microphone level meter and output volume
+- Settings → Audio holds microphone/speaker selects, microphone level meter, microphone
+  sensitivity input meter and slider, and output volume
   ([settings.md](settings.md#audio-tab)). Device IDs are opaque OS strings and may change on
   re-enumeration; a saved ID for an unplugged device stays selected as "Unavailable device — select
   another".
@@ -201,12 +205,14 @@ The voice surface is owned by the main window, not by the Chat or Settings scree
   with the system default device when the selected output is invalid/unavailable. The selected
   input applies from the next time the mic is turned on; the selected output from the next voice
   reply (a playing reply is not interrupted). Output volume applies immediately.
-- The Audio-tab microphone level test follows `voice.micLevel` while the tab is open and the
-  microphone capability is on. During active capture the backend feeds the meter from that
-  capture stream (the monitor only records device/tap intent; no second stream or ticker).
-  Outside capture the monitor opens its own capture stream on the selected input for the duration
-  of the tab, so an OS microphone-in-use indicator may appear; the meter is best-effort and not
-  replayed after reconnect.
+- The Audio-tab microphone level test and sensitivity input meter follow `voice.micLevel` while
+  the tab is open and the microphone capability is on. During active capture the backend feeds
+  them from that capture stream (the monitor only records device/tap intent; no second stream or
+  ticker); the sensitivity input shows processed post-AEC input or a raw preview when AEC is
+  bypassed or absent. Outside capture the monitor opens its own capture stream on the selected
+  input for the duration of the tab and labels its input as a raw preview, so an OS
+  microphone-in-use indicator may appear; meters are best-effort and not replayed after
+  reconnect.
 - Audio errors stay local to the Audio card: device-list failure `audio.devices` (Retry reloads
   devices only); monitor start / `voice.micLevel` error `audio.monitor` (Retry only while audio
   is usable); live volume failure `audio.volume` (Retry repeats the live call with the current
@@ -315,7 +321,8 @@ The voice surface is owned by the main window, not by the Chat or Settings scree
   metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
   [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
   [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
-  [ADR-0034 silence as a barge-in outcome](../decisions/0034-silence-barge-in-outcome.md)
+  [ADR-0034 silence as a barge-in outcome](../decisions/0034-silence-barge-in-outcome.md),
+  [ADR-0038 manual microphone sensitivity](../decisions/0038-manual-microphone-sensitivity.md)
 - [audio-pipeline.md](../architecture/audio-pipeline.md) — voice lifecycle and playback;
   [barge-in.md](../architecture/barge-in.md);
   [echo-cancellation.md](../architecture/echo-cancellation.md) —

@@ -40,17 +40,20 @@ clears missing profile references with warnings while preserving both voice capa
 
 - A missing settings file loads defaults, which materialize default generation parameters.
   Validation covers custom generation parameters and prompts, playback volume, TTS voice, noise
-  suppression level `0..40`, TTS phrase limit `20..1000` runes and opaque audio device IDs
-  (trimmed, at most 256 runes; longer fails with `ErrInvalidAudioDevice`). There is no
-  settings-not-found sentinel.
+  suppression level `0..40`, microphone speech-start sensitivity `-80..0` dBFS (integer; both
+  endpoints literal, `0` full scale, `-80` floor), TTS phrase limit `20..1000` runes and opaque
+  audio device IDs (trimmed, at most 256 runes; longer fails with `ErrInvalidAudioDevice`). There
+  is no settings-not-found sentinel.
 - Legacy settings defaults: missing `noiseSuppression` and `noiseSuppressionDb` load as `true` and
-  `15`; missing `ttsPhraseLimitRunes` loads as `120`; missing `preserveThinking` loads as `true`;
-  missing `bargeIn` loads as `true` (fresh settings also default true); missing
-  `microphoneEnabled` and `lilyVoiceEnabled` load as `true`; missing audio device IDs load as
-  empty strings; missing `toolsEnabled` (or legacy `mcpEnabled`) loads as `true`; missing MCP
-  server/tool switches load as enabled; missing MCP trust loads empty; missing instructions load
-  empty. Explicit `false` and `0` are preserved. Out-of-range noise suppression and phrase limit fail load with their domain
-  sentinels; there is no silent clamp. Both capability booleans are always written on save.
+  `15`; missing `micSensitivityDb` loads as `-50` (fresh settings also default `-50`); missing
+  `ttsPhraseLimitRunes` loads as `120`; missing `preserveThinking` loads as `true`; missing
+  `bargeIn` loads as `true` (fresh settings also default true); missing `microphoneEnabled` and
+  `lilyVoiceEnabled` load as `true`; missing audio device IDs load as empty strings; missing
+  `toolsEnabled` (or legacy `mcpEnabled`) loads as `true`; missing MCP server/tool switches load
+  as enabled; missing MCP trust loads empty; missing instructions load empty. Explicit `false` and
+  `0` are preserved. Out-of-range noise suppression, microphone sensitivity and phrase limit fail
+  load with their domain sentinels; there is no silent clamp. Both capability booleans are always
+  written on save.
 - Backend update methods are immediate, with no server-side debounce. The frontend debounces
   settings edits by 300 ms before calling the settings service, except the two voice capability
   switches and the chat composer global LLM profile selector, which flush immediately through the
@@ -58,7 +61,9 @@ clears missing profile references with warnings while preserving both voice capa
   presentation of the same default-model update; there is no backend, API or schema change
   ([frontend.md](../standards/frontend.md)). Playback volume applies to playback immediately while
   being persisted through the debounced update. Noise suppression applies live through the echo
-  capture-reader poll (about 100 ms). Profiles save immediately, without debounce.
+  capture-reader poll (about 100 ms). Speech-start sensitivity applies live to the next
+  speech-start decision from committed capture preferences without restarting capture or
+  resetting VAD/segmenter. Profiles save immediately, without debounce.
 - A reply or voice turn reads the active default model profile at turn start. There is no
   profile-switch coordination API, so an already-running capture may produce a turn that reads the
   previous profile; this is an accepted frontend race.
@@ -170,11 +175,14 @@ trimming and prompt composition belong to
 [conversation-contracts.md](conversation-contracts.md#sendmessages-use-case). Changes apply
 from the next reply and are never stored in dialogue.
 
-Voice capabilities read the same committed lock-free snapshot: microphone and Lily voice
-switches are published on load and every successful commit together with preserve-thinking and
-never take the writer lock. The directed `audioprefs` adapter reads them; before the first load it
-reports a not-loaded error, and voice treats read errors and not-loaded as disabled (fail closed)
-and bounds reads with a 2 s context. The two voice capability writes from the UI settings backend
+Voice capabilities and capture preferences read the same committed lock-free snapshot: microphone
+and Lily voice switches, barge-in and speech-start sensitivity are published on load and every
+successful commit together with preserve-thinking and never take the writer lock. The directed
+`audioprefs` adapter reads them; before the first load it reports a not-loaded error, and voice
+treats capability read errors and not-loaded as disabled (fail closed). Capture preference read
+errors keep the last known barge-in and sensitivity; before the first successful read voice uses
+barge-in off and sensitivity `-50`. Reads are bounded by a 2 s context where a settings read can
+block. The two voice capability writes from the UI settings backend
 are delegated through a UI decorator to the standard-library `internal/voiceprefs` coordinator;
 all other settings writes go to settings directly. After a successful microphone or Lily voice
 switch commit, with the writer lock already released, the coordinator synchronously asks the
@@ -283,9 +291,9 @@ aggregate. No operation returns secret or agent-file content beyond the ordered 
 
 ## Failure and cancellation
 
-- Validation failures wrap the domain sentinels (invalid noise suppression, invalid phrase limit,
-  invalid audio device, profile in use, profile validation through the engine catalog); callers
-  check with `errors.Is`.
+- Validation failures wrap the domain sentinels (invalid noise suppression, invalid microphone
+  sensitivity, invalid phrase limit, invalid audio device, profile in use, profile validation
+  through the engine catalog); callers check with `errors.Is`.
 - Secret operations never include the value in errors, statuses or logs; set and delete errors map
   to unavailable store, empty secret and secret too large.
 - Derived-keyring cleanup on profile delete is best-effort and never blocks or fails the request.
@@ -305,11 +313,11 @@ aggregate. No operation returns secret or agent-file content beyond the ordered 
 
 ## Compatibility
 
-- Legacy settings files: missing noise suppression and level load as true and 15; missing TTS
-  phrase limit as 120; missing preserve-thinking as true; missing voice capability switches as
-  true; missing audio device IDs as empty strings. Explicit false and zero are preserved; explicit
-  out-of-range values fail load with no silent clamp. Both capability booleans are always written
-  on save.
+- Legacy settings files: missing noise suppression and level load as true and 15; missing
+  microphone sensitivity as `-50`; missing TTS phrase limit as 120; missing preserve-thinking as
+  true; missing voice capability switches as true; missing audio device IDs as empty strings.
+  Explicit false and zero are preserved; explicit out-of-range values fail load with no silent
+  clamp. Both capability booleans are always written on save.
 - `profiles.json` remains version 1; legacy `secret_ref` is ignored on load and omitted on save;
   save sorts profiles by type then id.
 - `config.json` holds `dbPath`, `logLevel` and optional `mcpServers`; legacy engine-profile
@@ -324,8 +332,9 @@ aggregate. No operation returns secret or agent-file content beyond the ordered 
 ## Verification and pending gates
 
 - Automated coverage exercises settings and profile validation through the engine catalog and
-  registry, atomic storage, defaults, legacy restore, explicit false, pointer serialization,
-  lock-free snapshots, update methods, neutral tool access generation commit semantics, keyring
+  registry, atomic storage, defaults, legacy restore, explicit false and zero, pointer
+  serialization, lock-free snapshots including capture preferences, update methods, neutral tool
+  access generation commit semantics, keyring
   cleanup, not-loaded fail-closed reads, post-write voice reconcile, tool-preferences save
   serialization and reconcile-failure isolation, tool pool access gate, opaque source bindings
   and dispatch revocation, MCP read-only access/runtime reconcile, and frontend-only profile
@@ -356,7 +365,8 @@ aggregate. No operation returns secret or agent-file content beyond the ordered 
   [ADR-0031 strict composition boundaries](../decisions/0031-hybrid-composition-boundaries.md),
   [ADR-0035 native desktop tools](../decisions/0035-native-desktop-tools.md),
   [ADR-0036 neutral global tool access](../decisions/0036-neutral-global-tool-access.md),
-  [ADR-0037 tool pool package](../decisions/0037-toolpool-package.md)
+  [ADR-0037 tool pool package](../decisions/0037-toolpool-package.md),
+  [ADR-0038 manual microphone sensitivity](../decisions/0038-manual-microphone-sensitivity.md)
 - [domain-model.md](domain-model.md), [engines.md](engines.md),
   [persistence.md](persistence.md), [conversation-contracts.md](conversation-contracts.md),
   [voice-contracts.md](voice-contracts.md), [ports.md](ports.md)

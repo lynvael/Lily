@@ -12,9 +12,9 @@ General test rules and commands: [testing.md](testing.md); real-provider voice r
 
 Fake ports only: fake VAD (probability sequence), fake input/output (WAV/buffers), deterministic
 clock; real microphones and speakers are never used. Fake detector factories are per-session
-(reset isolated); fake audio preferences expose noise suppression (fallback `{true, 15}`), phrase
-limit and device IDs; fake echo cancellers record calls, resets, closes, suppression, failures
-and reference discontinuities.
+(reset isolated); fake audio preferences expose capture preferences (barge-in, sensitivity
+default `-50`), noise suppression (fallback `{true, 15}`), phrase limit and device IDs; fake echo
+cancellers record calls, resets, closes, suppression, failures and reference discontinuities.
 
 Audio units verify: resampler chunked streaming matches single-pass bit-exactly (plus flush);
 WAV rate errors (`ErrInvalidWAV`, `ErrUnsupportedWAV`, `ErrInvalidSampleRate` for 8000..384000);
@@ -47,18 +47,23 @@ multipath tails). cgo tests run with `CGO_ENABLED=1`; `!cgo` validates configura
   guard and do not require ring absorption.
 - **Hybrid contract**: Sparse starts with 40 ms prior history, its available range grows by
   10 ms frames up to 300 ms, and lag is refined at sample resolution (not quantized to 10 ms);
+  Sparse tap gains are signed so inverted-polarity paths cancel while near speech survives;
   parallel raw Speex runs at 60/10; output hands off to Speex 2 s after calibration/realignment
   with an 80 ms fade; reset restarts the cycle; a reference discontinuity clears Sparse history
-  but not the handoff or Speex state; noise suppression affects Speex only and not Sparse until
-  handoff (potentially indefinitely); stats report Speex only. Sparse-only trials do not verify
-  the combined hybrid.
+  and any fast-recovery candidate but not the handoff or Speex state; noise suppression affects
+  Speex only and not Sparse until handoff (potentially indefinitely); stats report Speex only.
+  Sparse-only trials do not verify the combined hybrid.
 - **Alignment and continuity units**: coverage includes suppression mapping and clamping, lag
   estimation correlation/refinement, recenter/deadband, hysteresis, failed-calibration retry,
-  reset keeping alignment while clearing pacing/history, request validation (negative hint,
-  canceled context) and allocation-free calibration. Processing is allocation-free; the
-  SpeexDSP canceller's `OnReferenceDiscontinuity` is a no-op preserving stats; the hybrid clears
-  Sparse history without resetting Speex or the handoff timeline; bindings cover control
-  round-trip, live suppression update and no-preprocessor no panic.
+  reset keeping alignment while clearing pacing/history and fast-recovery state, request
+  validation (negative hint, canceled context) and allocation-free calibration. Processing is
+  allocation-free; the SpeexDSP canceller's `OnReferenceDiscontinuity` is a no-op preserving
+  stats; the hybrid clears Sparse history and any fast-recovery candidate without resetting
+  Speex or the handoff timeline. Synthetic fast-recovery fixtures cover the earlier-than-shift
+  Sparse primary lag after full handoff, three 40 ms blocks plus a 160 ms window,
+  margins/deadband, pause/discontinuity and fresh-window scheduling; they are not hardware
+  acceptance. Bindings cover control round-trip, live suppression update and no-preprocessor no
+  panic.
 
 ## AEC wiring and continuity
 
@@ -92,7 +97,11 @@ Verification covers the workflow rules in their owning documents; representative
 thresholds:
 
 - **Segmentation and phrase limit**: invalid segmenter configuration rejected and exit-frame tail
-  preserved; empty/whitespace transcript is no speech, not failure. Phrase limit defaults to 120
+  preserved; sensitivity gate requires both Silero probability and frame RMS at/above the
+  threshold at speech start only, preserves continuation/pre-roll/end detection, applies a
+  committed change to the next start without restarting capture, and on a preference read error
+  keeps the previous threshold (default `-50` before first knowledge); empty/whitespace transcript
+  is no speech, not failure. Phrase limit defaults to 120
   runes (20..1000), resolves per reply and applies from the next reply; read error or
   non-positive falls back with a warning; static splitter configuration skips preference reads;
   splitting emits at sentence boundaries only, keeps crossing sentences whole and never emits
@@ -125,7 +134,9 @@ thresholds:
   of stale capture/STT/arbiter and shared admission/retirement.
   Device-ID validation (trim, 256-rune cap), playback fallback retry once, capture read-error
   mic disable, monitor transitions and level delivery bypassing the event buffer/spool, level
-  mapping, numeric/boolean-only voice debug logs and UI error wrapping are covered.
+  mapping, per-tick highest input dBFS with `-80..0` clamp and processed/raw source (raw preview
+  for standalone monitoring or AEC bypass), numeric/boolean-only voice debug logs and UI error
+  wrapping are covered.
 
 ## Timing and deadlines
 
@@ -172,3 +183,4 @@ Pending P3/P6 acceptance criteria on the combined hybrid:
 - [ADR-0013 acoustic echo cancellation](../decisions/0013-echo-cancellation.md)
 - [ADR-0019 echo-dominance gate (historical, withdrawn)](../decisions/0019-echo-dominance-gate.md)
 - [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md)
+- [ADR-0038 manual microphone sensitivity](../decisions/0038-manual-microphone-sensitivity.md)

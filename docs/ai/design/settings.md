@@ -95,8 +95,8 @@ Generation parameters moved to Advanced (item 45) and save in the same grouped p
 
 ## Audio tab
 
-Single card "Audio devices" for microphone/speaker selection, input level test and output
-volume. When voice is loaded and unusable (`available=false` or device probe unavailable): muted
+Single card "Audio devices" for microphone/speaker selection, input level test, microphone
+sensitivity and output volume. When voice is loaded and unusable (`available=false` or device probe unavailable): muted
 unavailable line, selectors and meter disabled, meter hint "Microphone test is unavailable.".
 When Microphone is off, the microphone select and meter are disabled with reason `Microphone is
 off in Settings → Voice.` (also the meter hint) and the monitor is suppressed; speaker
@@ -114,6 +114,17 @@ unavailable copy.
   3%, else asks the user to speak to test it (or the unavailable stub). A monitor/start error
   replaces the hint with `audio.monitor` `ErrorNotice` (optional `Details`); Retry restarts the
   monitor only while audio is usable; the meter dims while the error shows.
+- **Microphone sensitivity** ([ADR-0038](../decisions/0038-manual-microphone-sensitivity.md)):
+  slider `micSensitivityDb` ("Microphone sensitivity", −80..0 dBFS, step 1, default −50 dBFS)
+  with a `<n> dBFS` readout and aria-hidden endpoint labels; the hint says it only affects when
+  speech starts, lower values pick up quieter voices and 0 dBFS is full scale. It auto-saves
+  with the 300 ms debounce and applies live to the next speech start without restarting
+  capture. On the same scale an input meter shows the live final-input dBFS (highest frame
+  since the last tick, rounded; "No input data" when absent) and a threshold marker at the
+  slider value; a raw input (standalone monitor outside capture, AEC bypass or no AEC) is
+  labelled "Raw input preview". Like the level test it dims and hides the input reading when audio is
+  unavailable, Microphone is off or a monitor error shows (the error notice sits with the
+  level test); the sensitivity control adds no stream and does not enable voice capture.
 - **Output volume**: label + numeric `N%`; slider 0–100% mapped to `playbackVolume` 0..1, step 1;
   applies live through `SetVoiceVolume` and persists via debounced save; hint notes immediate
   playback and automatic save (or that live playback is unavailable in this build while the
@@ -413,9 +424,10 @@ profiles and keys apply to the next message or voice turn; header "Add profile".
   triggers carry sr-only "(has validation errors)"; the footer is a `role="status"`
   `aria-live="polite"` region containing a `role="none"` failure notice; params/`ttsVoice` use
   `aria-invalid`/`aria-describedby` and replace their hint; Model cue uses `aria-describedby`;
-  device selects use associated labels; the meter is `role="meter"` with label and minimum,
-  maximum and current value; sliders forward `aria-describedby`; voice switches have associated
-  labels + `aria-describedby`; mini-meters are `aria-hidden`.
+  device selects use associated labels; meters are `role="meter"` with label and minimum,
+  maximum and current value (the sensitivity input meter uses −80..0 dBFS and rounded dBFS
+  value text); sliders forward `aria-describedby`; voice switches have associated labels +
+  `aria-describedby`; mini-meters are `aria-hidden`.
 - Prompt disclosure uses a collapsible button (hidden chevron); a closed invalid disclosure is
   described by its note, and "Review prompts" opens it and focuses the offending textarea. Native
   controls in focus order; the edit dialog traps focus and restores it to Edit (or Add profile);
@@ -428,8 +440,11 @@ profiles and keys apply to the next message or voice turn; header "Add profile".
 - Changes apply to the next message or voice turn (arbiter config to the next barge-in attempt);
   exceptions: voice capabilities immediately (reconciled after committed write; off gestures stop
   capture/playback immediately), volume immediately, `bargeIn` to the next frame/speech decision,
-  input device to the next microphone-on intent, output device to the next playback stream, phrase
-  limit from the next reply.
+  microphone sensitivity to the next speech start live, input device to the next microphone-on
+  intent, output device to the next playback stream, phrase limit from the next reply.
+- Microphone sensitivity distinguishes levels, not speakers: quiet starts may be missed and loud
+  echo can still start speech; the initial threshold is a tuning starting point, not a hardware
+  acceptance result.
 - Context window: the profile form prefills schema default `16384` only for a new profile, keeps
   an absent stored value empty when editing, and omits empty numeric fields on save. A window
   too small for the effective system prompt (base prompt, enabled instructions, transient
@@ -503,6 +518,7 @@ profiles and keys apply to the next message or voice turn; header "Add profile".
   [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md),
   [ADR-0035 native desktop tools](../decisions/0035-native-desktop-tools.md),
   [ADR-0036 neutral global tool access](../decisions/0036-neutral-global-tool-access.md),
-  [ADR-0037 tool pool package](../decisions/0037-toolpool-package.md)
+  [ADR-0037 tool pool package](../decisions/0037-toolpool-package.md),
+  [ADR-0038 manual microphone sensitivity](../decisions/0038-manual-microphone-sensitivity.md)
 - [ui-ux.md](ui-ux.md), [voice.md](voice.md), [chat.md](chat.md);
   [product-decisions.md](../product-decisions.md) — items 37, 45–48, 53–56, 58, 60–64, 67, 69

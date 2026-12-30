@@ -16,7 +16,9 @@ decisions in [ADR-0013](../decisions/0013-echo-cancellation.md) and
 
 AEC removes Lily's own playback from the microphone so barge-in works with speakers. The
 progressive Sparse→Speex hybrid is always on with the mic in cgo builds; no feature flag, off
-switch, filter/guard tuning or other user DSP control beyond noise suppression.
+switch or filter/guard tuning. The only AEC preprocessor controls are the noise suppression
+toggle and dB level; speech-start sensitivity is a separate level gate outside AEC
+([ADR-0038](../decisions/0038-manual-microphone-sensitivity.md)).
 
 - **Engine**: the Speex side is vendored upstream **SpeexDSP 1.2.1** (Xiph, BSD-3-Clause;
   tarball SHA-256 `8c777343e4a6399569c72abc38a95b24db56882c83dbdb6c6424a5f4aeb54d3d`) compiled
@@ -41,12 +43,14 @@ control.
 
 - **Parallel operation**: Sparse and Speex process the capture path in parallel. Sparse starts
   with 40 ms of prior history; its available range grows by 10 ms frames up to 300 ms, and its
-  lag is refined at sample resolution (not quantized to 10 ms). Speex runs raw with the default
+  lag is refined at sample resolution (not quantized to 10 ms). Sparse tap gains are signed
+  within magnitude bounds, so inverted-polarity echo paths and mixed reflections cancel while
+  near speech is preserved. Speex runs raw with the default
   60 ms filter / 10 ms guard tuning.
 - **Progressive handoff**: output starts on Sparse and hands off to Speex 2 s after calibration
   or realignment, completed with an 80 ms fade. Reset restarts the progressive cycle. A
-  reference discontinuity clears Sparse history but does not clear the handoff state or the
-  Speex state.
+  reference discontinuity clears Sparse history and any fast-recovery candidate but does not
+  clear the handoff state or the Speex state.
 - **Noise suppression scope**: noise suppression affects the Speex path only. The Sparse output
   has no noise suppression until handoff, potentially indefinitely when handoff does not occur.
 - **Stats and limits**: stats report Speex stats only. The echo-dominance gate and its
@@ -125,6 +129,19 @@ searching lags 0..300 ms and accepting correlation ≥0.2.
   least 0.1 better than the anchored lag's correlation; only then are filter and preprocessor
   reset and realignments incremented. Guard 0 is safe (covered offset 0, upper bound
   `filterSamples − 1`).
+- **Fast recovery after handoff**: once full handoff is reached (Speex weight ≥1 and
+  calibrated) and the Sparse primary tap lag is available, an earlier-than-shift lag
+  (`shift − lag ≥ 2 ms`, lag 0..300 ms) can realign without a full lag search. Starting and
+  applying require the candidate shift to differ from the current shift by the ≥10 ms deadband;
+  the hint must stay within 1 ms. Three non-overlapping 40 ms active blocks accumulate, then
+  one fresh 160 ms window; each check requires active reference (RMS ≥ 1e-4) and NCC ≥ 0.5 at
+  the candidate, at least 0.1 better than the anchored lag. Success updates lag, correlation,
+  shift, refLag and refCorr, increments realignments, resets the adaptive filter/preprocessor
+  and restarts the 2 s handoff cycle. Weak/inactive reference, missing/changing hint,
+  discontinuity or reset clears the candidate; reset also drops the fresh-window wait. This
+  path leaves the regular calibrated 10 s active-far-end check timer unchanged; after a
+  successful fast realignment the deferred scheduled full check waits for a fresh 1 s capture
+  window first.
 - **Timing**: calibration starts after ~1.0–1.4 s of far-end activity (≥1 s active far-end,
   1.3 s capture history; measured ~1.29 s).
 - **Stats**: lag and correlation are the latest accepted measurement (lag may vary on re-checks);
@@ -133,11 +150,14 @@ searching lags 0..300 ms and accepting correlation ≥0.2.
 
 ## Noise suppression
 
-The only user DSP controls are Settings → Voice "Noise suppression" (`noiseSuppression`, default
-`true`) and "Noise suppression level" (`noiseSuppressionDb`, 0–40 dB, step 1, default 15,
+The noise-suppression controls are Settings → Voice "Noise suppression" (`noiseSuppression`,
+default `true`) and "Noise suppression level" (`noiseSuppressionDb`, 0–40 dB, step 1, default 15,
 disabled while off), auto-saved with the 300 ms debounce; fields and validation in
 [settings-contracts.md](settings-contracts.md), labels and hints in
-[design/settings.md](../design/settings.md) and [design/voice.md](../design/voice.md). Under the
+[design/settings.md](../design/settings.md) and [design/voice.md](../design/voice.md). Settings
+→ Audio adds a speech-start sensitivity threshold that gates speech starts on the post-AEC
+frame level and does not change the AEC or preprocessor audio path
+([ADR-0038](../decisions/0038-manual-microphone-sensitivity.md)). Under the
 progressive hybrid, noise suppression affects the Speex path only; the Sparse output before
 handoff is not noise-suppressed, potentially indefinitely if handoff does not occur.
 
@@ -164,7 +184,8 @@ A reference continuity gap (partial underrun or producer overwrite) is reported 
 is processed and a playback-format generation change before the first frame under the new
 generation. The stage calls `EchoCanceller.OnReferenceDiscontinuity()`; it does not reset the
 adaptive filter or alignment. The SpeexDSP canceller's implementation is a no-op; the hybrid
-canceller clears Sparse history without resetting Speex or restarting the handoff timeline.
+canceller clears Sparse history and any fast-recovery candidate without resetting Speex or
+restarting the handoff timeline.
 
 ## Diagnostics and logging
 
@@ -202,6 +223,10 @@ applied delay.
 - 0.1 correlation hysteresis ignores in-span side lobes: a genuine echo-path change inside the
   covered offset window does not move the anchored shift; larger changes need a clear ≥0.1
   correlation margin.
+- Fast recovery is narrow by design: it handles only an earlier-than-shift Sparse primary lag
+  after full handoff; later delay drift, double-talk, weak reference, near-equal side peaks and
+  covered-window changes do not realign it, and the regular 10 s full check remains the
+  fallback.
 - The manual hardware smoke pass (P3/P6) remains pending before hardware acceptance with 60/10
   Speex defaults unchanged; the hybrid's Sparse path has no noise suppression before handoff;
   Sparse-only trials do not verify the combined hybrid. Echo-only windows still reach VAD/STT as
@@ -227,10 +252,16 @@ applied delay.
 - **Consequence of failure**: no hardware acceptance; only owner evidence changes the gate. The
   `bargeIn` default on for single-user preproduction is product decision 64 and does not depend
   on P6. The echo-dominance gate and its diagnostics were removed (product decision 68;
-  ADR-0019 is historical).
+  ADR-0019 is historical). Speech-start sensitivity gates starts on the post-AEC frame RMS but
+  does not replace hardware acceptance: its initial threshold is a tuning starting point, not
+  a hardware acceptance result, and the P3/P6 gate and echo-only criterion are unchanged
+  ([ADR-0038](../decisions/0038-manual-microphone-sensitivity.md)).
 - **Automated checks**: adapter fixtures, alignment/NCC, reference continuity, stage
-  continuity/reset-retry checks and bootstrap cgo end-to-end checks are specified in
-  [testing-voice.md](../standards/testing-voice.md).
+  continuity/reset-retry checks, synthetic fast-recovery fixtures (three 40 ms blocks plus a
+  160 ms window, margins/deadband, pause/discontinuity and fresh-window scheduling) and
+  bootstrap cgo end-to-end checks are specified in
+  [testing-voice.md](../standards/testing-voice.md). Synthetic fast-recovery evidence is not
+  hardware acceptance: P3/P6 remain pending and unverified.
 
 ## Compatibility
 
@@ -247,7 +278,8 @@ Noise suppression is two-state plus a dB ceiling; legacy settings missing the fi
   [ADR-0007 barge-in arbiter](../decisions/0007-barge-in-arbiter.md),
   [ADR-0013 acoustic echo cancellation](../decisions/0013-echo-cancellation.md),
   [ADR-0015 audio devices and mic monitor](../decisions/0015-audio-devices-and-mic-monitor.md),
-  [ADR-0019 echo-dominance gate (historical, withdrawn)](../decisions/0019-echo-dominance-gate.md)
+  [ADR-0019 echo-dominance gate (historical, withdrawn)](../decisions/0019-echo-dominance-gate.md),
+  [ADR-0038 manual microphone sensitivity](../decisions/0038-manual-microphone-sensitivity.md)
 - [voice-contracts.md](voice-contracts.md#echo-cancellation),
   [audio-pipeline.md](audio-pipeline.md), [barge-in.md](barge-in.md),
   [settings-contracts.md](settings-contracts.md), [journal.md](journal.md),

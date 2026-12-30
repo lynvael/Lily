@@ -123,6 +123,7 @@ Status: Planned or deferred unless noted; no listed ordinary-turn feature is imp
 | [0035](decisions/0035-native-desktop-tools.md) | Native desktop tools under the global tool switch | Accepted (2026-12-30) |
 | [0036](decisions/0036-neutral-global-tool-access.md) | Neutral global tool access and peer tool sources | Accepted (2026-12-30); composition, access gating, peer sources and binding placement moved to ADR-0037, and MCP UI global-switch compatibility entry point plus MCP snapshot global flag removed by ADR-0037 |
 | [0037](decisions/0037-toolpool-package.md) | Tool pool package and removal of the MCP global switch surface | Accepted (2026-12-30); partially supersedes ADR-0036 |
+| [0038](decisions/0038-manual-microphone-sensitivity.md) | Manual microphone sensitivity for speech start | Accepted (2026-12-30) |
 
 Echo cancellation and interruption policy: the echo-dominance gate and its diagnostics were
 removed (item 68; ADR-0019 is historical); P3/P6 owner-hardware verification of the combined
