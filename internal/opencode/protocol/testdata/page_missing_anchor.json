@@ -1,0 +1,26 @@
+{
+  "data": [
+    {
+      "id": "msg_other_user",
+      "type": "user",
+      "time": {"created": 1},
+      "text": "OTHER_PROMPT"
+    },
+    {
+      "id": "msg_reply",
+      "type": "assistant",
+      "time": {"created": 2},
+      "agent": "agent",
+      "model": {"id": "model", "providerID": "provider"},
+      "content": [{"type": "text", "text": "OTHER_REPLY"}],
+      "finish": "stop"
+    },
+    {
+      "id": "msg_idle",
+      "type": "idle",
+      "time": {"created": 3},
+      "outcome": "succeeded"
+    }
+  ],
+  "cursor": {"previous": null, "next": null}
+}

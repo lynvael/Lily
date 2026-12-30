@@ -1,0 +1,32 @@
+{
+  "data": [
+    {
+      "id": "msg_prompt",
+      "type": "user",
+      "time": {"created": 1},
+      "text": "FIXED_PROMPT"
+    },
+    {
+      "id": "msg_reply",
+      "type": "assistant",
+      "time": {"created": 2},
+      "agent": "agent",
+      "model": {"id": "model", "providerID": "provider"},
+      "content": [{"type": "text", "text": "BEFORE_INTERLEAVE"}],
+      "finish": "stop"
+    },
+    {
+      "id": "msg_interleaved",
+      "type": "user",
+      "time": {"created": 3},
+      "text": "INTERLEAVED_PROMPT"
+    },
+    {
+      "id": "msg_idle",
+      "type": "idle",
+      "time": {"created": 4},
+      "outcome": "succeeded"
+    }
+  ],
+  "cursor": {"previous": null, "next": null}
+}

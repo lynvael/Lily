@@ -1,0 +1,29 @@
+{
+  "data": [
+    {
+      "id": "msg_prompt",
+      "type": "user",
+      "time": {"created": 1},
+      "text": "FIXED_PROMPT"
+    },
+    {
+      "id": "msg_reply",
+      "type": "assistant",
+      "time": {"created": 2},
+      "agent": "agent",
+      "model": {"id": "model", "providerID": "provider"},
+      "content": [
+        {"type": "reasoning", "text": "REASONING_DECOY"},
+        {"type": "text", "text": "PARTIAL_TEXT"}
+      ],
+      "finish": "error"
+    },
+    {
+      "id": "msg_idle",
+      "type": "idle",
+      "time": {"created": 3},
+      "outcome": "interrupted"
+    }
+  ],
+  "cursor": {"previous": null, "next": null}
+}

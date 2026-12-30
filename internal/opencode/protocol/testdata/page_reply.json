@@ -1,0 +1,34 @@
+{
+  "data": [
+    {
+      "id": "msg_reply",
+      "type": "assistant",
+      "time": {"created": 5},
+      "agent": "agent",
+      "model": {"id": "model", "providerID": "provider"},
+      "content": [
+        {"type": "reasoning", "text": "REASONING_DECOY"},
+        {
+          "type": "tool",
+          "id": "tool_1",
+          "name": "read",
+          "state": {
+            "status": "completed",
+            "input": {},
+            "content": [{"type": "text", "text": "TOOL_DECOY"}]
+          },
+          "time": {"created": 1}
+        },
+        {"type": "text", "text": "FIXED_REPLY"}
+      ],
+      "finish": "stop"
+    },
+    {
+      "id": "msg_idle",
+      "type": "idle",
+      "time": {"created": 6},
+      "outcome": "succeeded"
+    }
+  ],
+  "cursor": {"previous": "cursor-1", "next": null}
+}

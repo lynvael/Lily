@@ -1,0 +1,20 @@
+{
+  "data": [
+    {
+      "id": "msg_reply",
+      "type": "assistant",
+      "time": {"created": 5},
+      "agent": "agent",
+      "model": {"id": "model", "providerID": "provider"},
+      "content": [{"type": "text", "text": "FIXED_REPLY"}],
+      "finish": "stop"
+    },
+    {
+      "id": "msg_idle",
+      "type": "idle",
+      "time": {"created": 6},
+      "outcome": "succeeded"
+    }
+  ],
+  "cursor": {"previous": "cursor-1", "next": "cursor-2"}
+}

@@ -1,0 +1,53 @@
+{
+  "data": [
+    {
+      "id": "msg_old_user",
+      "type": "user",
+      "time": {"created": 1},
+      "text": "OLD_PROMPT"
+    },
+    {
+      "id": "msg_old_idle",
+      "type": "idle",
+      "time": {"created": 2},
+      "outcome": "succeeded"
+    },
+    {
+      "id": "msg_p2",
+      "type": "user",
+      "time": {"created": 3},
+      "text": "QUEUE_FIRST_PROMPT"
+    },
+    {
+      "id": "msg_reply_p2",
+      "type": "assistant",
+      "time": {"created": 4},
+      "agent": "agent",
+      "model": {"id": "model", "providerID": "provider"},
+      "content": [{"type": "text", "text": "P2_REPLY"}],
+      "finish": "stop"
+    },
+    {
+      "id": "msg_p3",
+      "type": "user",
+      "time": {"created": 5},
+      "text": "QUEUE_SECOND_PROMPT"
+    },
+    {
+      "id": "msg_reply_p3",
+      "type": "assistant",
+      "time": {"created": 6},
+      "agent": "agent",
+      "model": {"id": "model", "providerID": "provider"},
+      "content": [{"type": "text", "text": "P3_REPLY"}],
+      "finish": "stop"
+    },
+    {
+      "id": "msg_idle_shared",
+      "type": "idle",
+      "time": {"created": 7},
+      "outcome": "succeeded"
+    }
+  ],
+  "cursor": {"previous": null, "next": null}
+}

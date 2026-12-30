@@ -64,7 +64,8 @@ func TestMigrateFreshAndIdempotent(t *testing.T) {
 	tables := []string{
 		"messages", "message_tool_calls", "message_activity_rounds",
 		"message_activity_entries", "message_stats", "usage_records",
-		"voice_event_spool", "goose_db_version",
+		"voice_event_spool", "background_receipts", "background_report_links",
+		"goose_db_version",
 	}
 	for _, table := range tables {
 		require.Equal(t, 1, tableCount(t, db, table), "table %s", table)
@@ -72,24 +73,27 @@ func TestMigrateFreshAndIdempotent(t *testing.T) {
 	for _, legacy := range []string{"conversations", "channel_bindings"} {
 		require.Equal(t, 0, tableCount(t, db, legacy), "legacy table %s", legacy)
 	}
-	for _, index := range expectedIndexes {
+	for _, index := range append(append([]string{}, expectedIndexes...), expectedReceiptIndexes...) {
 		require.Equal(t, 1, indexCount(t, db, index), "index %s", index)
 	}
-	require.Equal(t, int64(1), appliedVersion(t, db))
+	require.Equal(t, int64(2), appliedVersion(t, db))
 	require.Equal(t, 1, appliedRows(t, db, 1))
+	require.Equal(t, 1, appliedRows(t, db, 2))
 	require.False(t, hasColumn(t, db, "messages", "conversation_id"))
 	require.False(t, hasColumn(t, db, "messages", "position"))
 	require.False(t, hasColumn(t, db, "usage_records", "conversation_id"))
 	for _, table := range []string{
 		"messages", "message_tool_calls", "message_activity_rounds",
 		"message_activity_entries", "message_stats", "usage_records", "voice_event_spool",
+		"background_receipts", "background_report_links",
 	} {
 		require.True(t, isStrictTable(t, db, table), "table %s must be STRICT", table)
 	}
 
 	require.NoError(t, db.Migrate(ctx))
 	require.Equal(t, 1, appliedRows(t, db, 1))
-	require.Equal(t, int64(1), appliedVersion(t, db))
+	require.Equal(t, 1, appliedRows(t, db, 2))
+	require.Equal(t, int64(2), appliedVersion(t, db))
 }
 
 func TestMigrateDownAndUpAgain(t *testing.T) {
@@ -102,10 +106,11 @@ func TestMigrateDownAndUpAgain(t *testing.T) {
 	for _, table := range []string{
 		"messages", "message_tool_calls", "message_activity_rounds",
 		"message_activity_entries", "message_stats", "usage_records", "voice_event_spool",
+		"background_receipts", "background_report_links",
 	} {
 		require.Equal(t, 0, tableCount(t, db, table), "table %s", table)
 	}
-	for _, index := range expectedIndexes {
+	for _, index := range append(append([]string{}, expectedIndexes...), expectedReceiptIndexes...) {
 		require.Equal(t, 0, indexCount(t, db, index), "index %s", index)
 	}
 	require.Equal(t, int64(0), appliedVersion(t, db))
@@ -114,10 +119,13 @@ func TestMigrateDownAndUpAgain(t *testing.T) {
 	for _, table := range []string{
 		"messages", "message_tool_calls", "message_activity_rounds",
 		"message_activity_entries", "message_stats", "usage_records", "voice_event_spool",
+		"background_receipts", "background_report_links",
 	} {
 		require.Equal(t, 1, tableCount(t, db, table), "table %s", table)
 	}
-	require.Equal(t, int64(1), appliedVersion(t, db))
+	require.Equal(t, int64(2), appliedVersion(t, db))
+	require.Equal(t, 1, appliedRows(t, db, 1))
+	require.Equal(t, 1, appliedRows(t, db, 2))
 }
 
 func TestSchemaConstraints(t *testing.T) {
@@ -399,6 +407,7 @@ func TestOpenRejectsUnknownSchemaAndAcceptsNewSchemaReopen(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, reopened.Close()) })
 		require.NoError(t, reopened.Migrate(ctx))
 		require.Equal(t, 1, rowCount(t, reopened, "messages"))
+		require.Equal(t, int64(2), appliedVersion(t, reopened))
 	})
 
 	t.Run("empty zero byte file accepted", func(t *testing.T) {
@@ -408,7 +417,7 @@ func TestOpenRejectsUnknownSchemaAndAcceptsNewSchemaReopen(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, db.Close()) })
 		require.NoError(t, db.Migrate(ctx))
-		require.Equal(t, int64(1), appliedVersion(t, db))
+		require.Equal(t, int64(2), appliedVersion(t, db))
 	})
 }
 

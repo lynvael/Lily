@@ -1,0 +1,25 @@
+{
+  "data": [
+    {
+      "id": "msg_prompt",
+      "type": "user",
+      "time": {"created": 1},
+      "text": "FIXED_PROMPT"
+    },
+    {
+      "id": "msg_reply",
+      "type": "assistant",
+      "time": {"created": 2},
+      "agent": "agent",
+      "model": {"id": "model", "providerID": "provider"},
+      "content": [{"type": "text", "text": "FIXED_REPLY"}]
+    },
+    {
+      "id": "msg_idle",
+      "type": "idle",
+      "time": {"created": 3},
+      "outcome": "succeeded"
+    }
+  ],
+  "cursor": {"previous": null, "next": null}
+}

@@ -152,6 +152,15 @@ var expectedTables = map[string][]string{
 	"voice_event_spool": {"seq", "priority", "payload"},
 }
 
+var expectedReceiptTables = map[string][]string{
+	"background_receipts": {
+		"id", "instance", "project", "location", "session_id", "prompt_id",
+		"server_msg_id", "state", "outcome", "queue_seq",
+		"created_at", "submitted_at", "completed_at", "closed_at",
+	},
+	"background_report_links": {"receipt_id", "reply_id", "created_at"},
+}
+
 var legacyForbiddenColumns = map[string][]string{
 	"messages":      {"conversation_id", "position"},
 	"usage_records": {"conversation_id"},
@@ -167,8 +176,21 @@ var expectedIndexes = []string{
 	"idx_usage_records_message_id",
 }
 
+var expectedReceiptIndexes = []string{
+	"idx_background_receipts_outstanding",
+	"idx_background_receipts_identity_prompt",
+	"idx_background_receipts_queue",
+}
+
+const (
+	schemaVersionV1 = 1
+	schemaVersionV2 = 2
+)
+
 // validateSchema accepts only an empty database, a goose database with no applied
-// migration, or the exact single-dialogue schema. Legacy and unknown schemas fail closed.
+// migration, or one exact known schema version: the v1 single-dialogue schema
+// (upgrade path) or the current v2 schema with background receipts. Legacy,
+// partial, mixed and unknown schemas fail closed.
 func validateSchema(ctx context.Context, q sqlx.QueryerContext) error {
 	tableNames, err := queryNames(ctx, q,
 		`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`,
@@ -181,17 +203,22 @@ func validateSchema(ctx context.Context, q sqlx.QueryerContext) error {
 	}
 	tables := make(map[string]struct{}, len(tableNames))
 	domainTables := 0
+	receiptTables := 0
 	for _, name := range tableNames {
 		tables[name] = struct{}{}
 		if _, ok := expectedTables[name]; ok {
 			domainTables++
 			continue
 		}
+		if _, ok := expectedReceiptTables[name]; ok {
+			receiptTables++
+			continue
+		}
 		if name != "goose_db_version" {
 			return fmt.Errorf("%w: unexpected table %q", ErrIncompatibleSchema, name)
 		}
 	}
-	if domainTables == 0 {
+	if domainTables == 0 && receiptTables == 0 {
 		if _, ok := tables["goose_db_version"]; !ok {
 			return fmt.Errorf("%w: no known tables", ErrIncompatibleSchema)
 		}
@@ -209,13 +236,62 @@ func validateSchema(ctx context.Context, q sqlx.QueryerContext) error {
 		}
 		return nil
 	}
-	if domainTables != len(expectedTables) {
+	var schemaVersion int64
+	switch {
+	case domainTables == len(expectedTables) && receiptTables == 0:
+		schemaVersion = schemaVersionV1
+	case domainTables == len(expectedTables) && receiptTables == len(expectedReceiptTables):
+		schemaVersion = schemaVersionV2
+	default:
 		return fmt.Errorf("%w: partial dialogue schema", ErrIncompatibleSchema)
 	}
 	if _, ok := tables["goose_db_version"]; !ok {
 		return fmt.Errorf("%w: missing goose_db_version table", ErrIncompatibleSchema)
 	}
-	for table, required := range expectedTables {
+	if err := validateTableColumns(ctx, q, expectedTables); err != nil {
+		return err
+	}
+	if schemaVersion == schemaVersionV2 {
+		if err := validateTableColumns(ctx, q, expectedReceiptTables); err != nil {
+			return err
+		}
+	}
+	if err := validateGooseTable(ctx, q); err != nil {
+		return err
+	}
+	var version int64
+	if err := sqlx.GetContext(ctx, q, &version,
+		`SELECT COALESCE(MAX(version_id), 0) FROM goose_db_version WHERE is_applied = 1`,
+	); err != nil {
+		return fmt.Errorf("inspect goose version: %w", err)
+	}
+	if version != schemaVersion {
+		return fmt.Errorf("%w: unsupported migration version %d", ErrIncompatibleSchema, version)
+	}
+	indexNames, err := queryNames(ctx, q,
+		`SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'`,
+	)
+	if err != nil {
+		return fmt.Errorf("inspect indexes: %w", err)
+	}
+	indexes := make(map[string]struct{}, len(indexNames))
+	for _, name := range indexNames {
+		indexes[name] = struct{}{}
+	}
+	requiredIndexes := expectedIndexes
+	if schemaVersion == schemaVersionV2 {
+		requiredIndexes = append(append([]string{}, expectedIndexes...), expectedReceiptIndexes...)
+	}
+	for _, name := range requiredIndexes {
+		if _, ok := indexes[name]; !ok {
+			return fmt.Errorf("%w: missing index %q", ErrIncompatibleSchema, name)
+		}
+	}
+	return nil
+}
+
+func validateTableColumns(ctx context.Context, q sqlx.QueryerContext, expected map[string][]string) error {
+	for table, required := range expected {
 		columns, err := queryNames(ctx, q, fmt.Sprintf(`SELECT name FROM pragma_table_info('%s')`, table))
 		if err != nil {
 			return fmt.Errorf("inspect table %s: %w", table, err)
@@ -233,33 +309,6 @@ func validateSchema(ctx context.Context, q sqlx.QueryerContext) error {
 			if _, ok := set[column]; !ok {
 				return fmt.Errorf("%w: missing column %s.%s", ErrIncompatibleSchema, table, column)
 			}
-		}
-	}
-	if err := validateGooseTable(ctx, q); err != nil {
-		return err
-	}
-	var version int64
-	if err := sqlx.GetContext(ctx, q, &version,
-		`SELECT COALESCE(MAX(version_id), 0) FROM goose_db_version WHERE is_applied = 1`,
-	); err != nil {
-		return fmt.Errorf("inspect goose version: %w", err)
-	}
-	if version != 1 {
-		return fmt.Errorf("%w: unsupported migration version %d", ErrIncompatibleSchema, version)
-	}
-	indexNames, err := queryNames(ctx, q,
-		`SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'`,
-	)
-	if err != nil {
-		return fmt.Errorf("inspect indexes: %w", err)
-	}
-	indexes := make(map[string]struct{}, len(indexNames))
-	for _, name := range indexNames {
-		indexes[name] = struct{}{}
-	}
-	for _, name := range expectedIndexes {
-		if _, ok := indexes[name]; !ok {
-			return fmt.Errorf("%w: missing index %q", ErrIncompatibleSchema, name)
 		}
 	}
 	return nil

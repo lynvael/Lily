@@ -1,0 +1,35 @@
+{
+  "data": [
+    {
+      "id": "msg_old_reply",
+      "type": "assistant",
+      "time": {"created": 1},
+      "agent": "agent",
+      "model": {"id": "model", "providerID": "provider"},
+      "content": [{"type": "text", "text": "OLD_REPLY"}],
+      "finish": "stop"
+    },
+    {
+      "id": "msg_prompt",
+      "type": "user",
+      "time": {"created": 2},
+      "text": "FIXED_PROMPT"
+    },
+    {
+      "id": "msg_reply",
+      "type": "assistant",
+      "time": {"created": 3},
+      "agent": "agent",
+      "model": {"id": "model", "providerID": "provider"},
+      "content": [{"type": "text", "text": "FIXED_REPLY"}],
+      "finish": "stop"
+    },
+    {
+      "id": "msg_idle",
+      "type": "idle",
+      "time": {"created": 4},
+      "outcome": "succeeded"
+    }
+  ],
+  "cursor": {"previous": null, "next": null}
+}

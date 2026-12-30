@@ -1,0 +1,23 @@
+{
+  "data": [
+    {
+      "id": "msg_prompt",
+      "type": "user",
+      "time": {"created": 1},
+      "text": "FIXED_PROMPT"
+    },
+    {
+      "id": "msg_prompt",
+      "type": "user",
+      "time": {"created": 2},
+      "text": "FIXED_PROMPT"
+    },
+    {
+      "id": "msg_idle",
+      "type": "idle",
+      "time": {"created": 3},
+      "outcome": "succeeded"
+    }
+  ],
+  "cursor": {"previous": null, "next": null}
+}
