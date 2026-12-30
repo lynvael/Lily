@@ -13,16 +13,16 @@ require (
 	github.com/knadh/koanf/v2 v2.4.1
 	github.com/pressly/goose/v3 v3.30.2
 	github.com/stretchr/testify v1.12.1
-	github.com/wailsapp/wails/v3 v3.1.0
-	github.com/yalue/onnxruntime_go v1.38.0
-	golang.org/x/sys v0.50.0
+	github.com/wailsapp/wails/v3 v3.2.0
+	github.com/yalue/onnxruntime_go v1.38.1
+	golang.org/x/sys v0.51.0
 	modernc.org/sqlite v1.64.0
 )
 
 require (
 	github.com/coder/websocket v1.8.15 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
-	github.com/ebitengine/purego v0.11.1 // indirect
+	github.com/ebitengine/purego v0.11.3 // indirect
 	github.com/fsnotify/fsnotify v1.9.0 // indirect
 	github.com/go-ole/go-ole v1.3.0 // indirect
 	github.com/go-viper/mapstructure/v2 v2.4.0 // indirect
