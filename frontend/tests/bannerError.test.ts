@@ -12,7 +12,6 @@ test("tracks an owner only while its failure is the current banner", () => {
 
   tracking = trackBanner(tracking, true, "history");
   assert.equal(isBannerOwnedBy(tracking, "history"), true);
-  assert.equal(isBannerOwnedBy(tracking, "conversation-list"), false);
 
   tracking = trackBanner(tracking, false, "history");
   assert.equal(isBannerOwnedBy(tracking, "history"), false);
@@ -24,9 +23,8 @@ test("a newer unrelated banner is never owned by the previous failure source", (
   assert.equal(isBannerOwnedBy(tracking, "history"), false);
 
   let history = trackBanner(createBannerTracking(), true, "history");
-  history = trackBanner(history, true, "conversation-list");
+  history = trackBanner(history, true);
   assert.equal(isBannerOwnedBy(history, "history"), false);
-  assert.equal(isBannerOwnedBy(history, "conversation-list"), true);
 });
 
 test("each banner write advances the sequence", () => {

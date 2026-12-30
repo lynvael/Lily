@@ -1,6 +1,5 @@
 import { useId, useState } from "react";
 import { AppWindow, MessageSquareText, ScrollText, Settings } from "lucide-react";
-import { ConversationList } from "../features/chat";
 import { openJournalWindow } from "../features/journal/openJournalWindow";
 import { useUiStore, type Screen } from "../stores/uiStore";
 import { useChatStore } from "../stores/chatStore";
@@ -17,8 +16,9 @@ const NAV_ITEMS: { screen: Screen; label: string; icon: typeof MessageSquareText
 export function AppSidebar() {
   const screen = useUiStore((state) => state.screen);
   const setScreen = useUiStore((state) => state.setScreen);
-  const anyGenerating = useChatStore((state) => state.generatingConversationIds.length > 0);
-  const generationAnnouncement = useChatStore((state) => state.generationAnnouncement);
+  const replyActive = useChatStore(
+    (state) => state.sending || state.streamingMessageId !== null,
+  );
   const chatMarkerId = `${useId()}-generating`;
   const [journalError, setJournalError] = useState<string | null>(null);
 
@@ -41,8 +41,7 @@ export function AppSidebar() {
 
       <nav aria-label="Main navigation" className="flex flex-col gap-1 px-3 py-2">
         {NAV_ITEMS.map(({ screen: target, label, icon: Icon }) => {
-          const showChatMarker =
-            target === "chat" && screen === "settings" && anyGenerating;
+          const showChatMarker = target === "chat" && screen === "settings" && replyActive;
           return (
             <button
               key={target}
@@ -70,11 +69,6 @@ export function AppSidebar() {
           );
         })}
       </nav>
-      <span role="status" aria-live="polite" className="sr-only">
-        {generationAnnouncement !== null && (
-          <span key={generationAnnouncement.seq}>{generationAnnouncement.text}</span>
-        )}
-      </span>
 
       <div className="px-3 pb-2">
         <div className="mx-3 mb-2 h-px bg-border" aria-hidden />
@@ -100,7 +94,8 @@ export function AppSidebar() {
         ) : null}
       </div>
 
-      {screen === "chat" && <ConversationList />}
+      {/* Reserved sidebar shell for future tasks; no placeholder entries or controls. */}
+      <div className="min-h-0 flex-1 border-t" />
     </aside>
   );
 }

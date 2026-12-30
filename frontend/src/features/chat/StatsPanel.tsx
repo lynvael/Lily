@@ -10,7 +10,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../../components/ui/select";
-import { getBackend, type DialogueMessages, type DialogueUsage } from "../../lib/backend";
+import { getBackend, type UsageSummary } from "../../lib/backend";
 import { useChatStore } from "../../stores/chatStore";
 import {
   STATS_OVERALL_SELECTION,
@@ -22,14 +22,13 @@ import { ProfileView } from "./StatsProfileView";
 import { StatsResizeHandle } from "./StatsResizeHandle";
 import { formatModelRef, hasDialogueUsage, profileKey } from "./statsFormat";
 import type { StatsPanelLayout } from "./useStatsPanelLayout";
+import type { UsageMessagesBlockState } from "./StatsMessagesBlock";
 import { useStatsResource } from "./useStatsResource";
+import { useUsageMessages } from "./useUsageMessages";
 
 const REFRESH_DEBOUNCE_MS = 500;
 
-const fetchDialogueUsage = (conversationId: string) =>
-  getBackend().getDialogueUsage(conversationId);
-const fetchDialogueMessages = (conversationId: string) =>
-  getBackend().getDialogueMessages(conversationId);
+const fetchUsageSummary = () => getBackend().getUsageSummary();
 
 export function StatsPanel({
   layout,
@@ -38,7 +37,6 @@ export function StatsPanel({
   layout: StatsPanelLayout;
   overlayTop?: number;
 }) {
-  const activeConversationId = useChatStore((state) => state.activeConversationId);
   const context = useChatStore((state) => state.context);
   const selection = useUiStore((state) => state.statsPanelSelection);
   const setSelection = useUiStore((state) => state.setStatsPanelSelection);
@@ -51,14 +49,23 @@ export function StatsPanel({
     error,
     load: loadUsage,
     invalidate: invalidateUsage,
-  } = useStatsResource<DialogueUsage>(activeConversationId !== null, fetchDialogueUsage);
+  } = useStatsResource<UsageSummary>(true, fetchUsageSummary);
   const {
-    data: messages,
+    messages,
+    loaded: messagesLoaded,
+    olderCursor,
+    newerCursor,
     loading: messagesLoading,
+    loadingOlder,
+    loadingNewer,
     error: messagesError,
-    load: loadMessages,
+    olderError,
+    newerError,
+    loadNewest: loadNewestMessages,
+    loadOlder: loadOlderMessages,
+    loadNewer: loadNewerMessages,
     invalidate: invalidateMessages,
-  } = useStatsResource<DialogueMessages>(activeConversationId !== null, fetchDialogueMessages);
+  } = useUsageMessages();
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scopeTriggerRef = useRef<HTMLButtonElement>(null);
   const [autoFocusProfileBack, setAutoFocusProfileBack] = useState(false);
@@ -70,24 +77,23 @@ export function StatsPanel({
     if (error !== null) {
       setRetryingSummary(error);
     }
-    void loadUsage(activeConversationId).finally(() => {
+    void loadUsage().finally(() => {
       setRetryingSummary(null);
     });
   };
 
-  // Load on open and whenever the active conversation changes (the panel is
-  // remounted per conversation by ChatScreen, so local state starts empty).
+  // Load on open: the summary and the newest usage detail page are independent.
   useEffect(() => {
     const timer = setTimeout(() => {
-      void loadUsage(activeConversationId);
-      void loadMessages(activeConversationId);
+      void loadUsage();
+      void loadNewestMessages();
     }, 0);
     return () => {
       clearTimeout(timer);
       invalidateUsage();
       invalidateMessages();
     };
-  }, [activeConversationId, loadUsage, loadMessages, invalidateUsage, invalidateMessages]);
+  }, [loadUsage, loadNewestMessages, invalidateUsage, invalidateMessages]);
 
   // Refresh (debounced) while open on terminal reply events and when voice
   // calls finish (voice.state transitions to listening/idle).
@@ -95,23 +101,17 @@ export function StatsPanel({
     const backend = getBackend();
 
     const scheduleRefresh = (): void => {
-      if (!activeConversationId) {
-        return;
-      }
       if (debounceRef.current !== null) {
         clearTimeout(debounceRef.current);
       }
       debounceRef.current = setTimeout(() => {
         debounceRef.current = null;
-        void loadUsage(activeConversationId);
-        void loadMessages(activeConversationId);
+        void loadUsage();
+        void loadNewestMessages();
       }, REFRESH_DEBOUNCE_MS);
     };
 
     const offReply = backend.onReplyEvent((event) => {
-      if (event.conversationId !== activeConversationId) {
-        return;
-      }
       if (event.kind === "done" || event.kind === "failed" || event.kind === "cancelled") {
         scheduleRefresh();
       }
@@ -127,13 +127,6 @@ export function StatsPanel({
       if (previous === null || previous === event.state) {
         return;
       }
-      if (
-        event.conversationId &&
-        activeConversationId &&
-        event.conversationId !== activeConversationId
-      ) {
-        return;
-      }
       scheduleRefresh();
     });
 
@@ -145,7 +138,7 @@ export function StatsPanel({
         debounceRef.current = null;
       }
     };
-  }, [activeConversationId, loadUsage, loadMessages]);
+  }, [loadUsage, loadNewestMessages]);
 
   // Only user-initiated scope changes move focus; resolving a persisted profile
   // selection after async load must not steal focus on panel open.
@@ -181,6 +174,22 @@ export function StatsPanel({
     }
   }, [effectiveSelection]);
 
+  const messagesBlock: UsageMessagesBlockState = {
+    messages: messagesLoaded ? messages : null,
+    unattributed: usage?.unattributed ?? [],
+    loading: messagesLoading,
+    error: messagesError,
+    olderCursor,
+    newerCursor,
+    loadingOlder,
+    loadingNewer,
+    olderError,
+    newerError,
+    onRetry: loadNewestMessages,
+    onLoadOlder: loadOlderMessages,
+    onLoadNewer: loadNewerMessages,
+  };
+
   let body: ReactNode;
   if (summaryDiagnostic !== null) {
     body = (
@@ -198,22 +207,15 @@ export function StatsPanel({
         Loading statistics…
       </p>
     );
-  } else if (!activeConversationId) {
-    body = <p className="text-sm text-muted-foreground">No conversation selected.</p>;
   } else if (!usage || !hasDialogueUsage(usage)) {
-    body = (
-      <p className="text-sm text-muted-foreground">No usage recorded for this dialogue yet.</p>
-    );
+    body = <p className="text-sm text-muted-foreground">No usage recorded yet.</p>;
   } else if (selectedProfile) {
     body = (
       <ProfileView
         profile={selectedProfile}
         onBack={handleProfileBack}
         autoFocusBack={autoFocusProfileBack}
-        messages={messages}
-        messagesLoading={messagesLoading}
-        messagesError={messagesError}
-        onMessagesRetry={() => loadMessages(activeConversationId)}
+        messagesBlock={messagesBlock}
       />
     );
   } else {
@@ -223,10 +225,7 @@ export function StatsPanel({
         context={context}
         selectedProfileKey={effectiveSelection}
         onSelectProfile={handleSelectProfile}
-        messages={messages}
-        messagesLoading={messagesLoading}
-        messagesError={messagesError}
-        onMessagesRetry={() => loadMessages(activeConversationId)}
+        messagesBlock={messagesBlock}
       />
     );
   }
@@ -268,27 +267,29 @@ export function StatsPanel({
               <X className="size-4" aria-hidden />
             </Button>
           </div>
-          <Select value={effectiveSelection} onValueChange={handleScopeChange}>
-            <SelectTrigger
-              ref={scopeTriggerRef}
-              className="w-full"
-              size="sm"
-              aria-label="Statistics scope"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={STATS_OVERALL_SELECTION}>Overall</SelectItem>
-              {usage?.profiles.map((profile) => {
-                const key = profileKey(profile);
-                return (
-                  <SelectItem key={key} value={key}>
-                    {formatModelRef(profile.kind, profile.profileId, profile.model)}
-                  </SelectItem>
-                );
-              })}
-            </SelectContent>
-          </Select>
+          {usage && (
+            <Select value={effectiveSelection} onValueChange={handleScopeChange}>
+              <SelectTrigger
+                ref={scopeTriggerRef}
+                className="w-full"
+                size="sm"
+                aria-label="Statistics scope"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={STATS_OVERALL_SELECTION}>Overall</SelectItem>
+                {usage.profiles.map((profile) => {
+                  const key = profileKey(profile);
+                  return (
+                    <SelectItem key={key} value={key}>
+                      {formatModelRef(profile.kind, profile.profileId, profile.model)}
+                    </SelectItem>
+                  );
+                })}
+              </SelectContent>
+            </Select>
+          )}
         </header>
 
         <div className="flex min-w-0 flex-col gap-3 px-3.5 py-3.5 motion-safe:animate-panel-in">{body}</div>

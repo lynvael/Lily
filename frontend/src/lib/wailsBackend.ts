@@ -19,19 +19,14 @@ import type {
   AudioDevices,
   Backend,
   ContextOccupancy,
-  Conversation,
-  ConversationSummary,
-  ConversationCreatedEvent,
   CostBreakdown,
   CostSummary,
   DecisionCall,
   DecisionDetail,
-  DialogueMessage,
-  DialogueMessages,
-  DialogueUsage,
   EngineCapabilities,
   EngineDescriptor,
   EngineProfile,
+  HistoryPage,
   InterruptionDecision,
   JournalBatch,
   JournalInfo,
@@ -51,6 +46,7 @@ import type {
   MessageToolCall,
   ModelRef,
   OverallUsage,
+  PageDirection,
   ParamSpec,
   ProfileInput,
   ProfileUsage,
@@ -64,6 +60,9 @@ import type {
   ToolCallStats,
   ToolCallStatus,
   UpdateDefaultModelArgs,
+  UsageMessage,
+  UsageMessagesPage,
+  UsageSummary,
   VoiceInterruptionEvent,
   VoiceMicLevelEvent,
   VoiceState,
@@ -82,14 +81,9 @@ import {
 } from "./defaults";
 
 interface ChatServiceModule {
-  ListConversations(): Promise<ConversationSummary[]>;
-  CreateConversation(title: string): Promise<Conversation>;
-  GetConversation(id: string): Promise<Conversation>;
-  RenameConversation(id: string, title: string): Promise<void>;
-  DeleteConversation(id: string): Promise<void>;
-  SendMessage(conversationID: string, text: string): Promise<string>;
-  CancelGeneration(conversationID: string): Promise<void>;
-  CancelReply(conversationID: string, messageID: string): Promise<void>;
+  SendMessage(text: string): Promise<string>;
+  GetHistory(cursor: string, direction: string, limit: number): Promise<unknown>;
+  CancelReply(replyID: string): Promise<void>;
 }
 
 interface SettingsServiceModule {
@@ -123,7 +117,7 @@ interface ProfilesServiceModule {
 }
 
 interface VoiceServiceModule {
-  SetMicIntent(sequence: number, conversationID: string): Promise<boolean>;
+  SetMicIntent(sequence: number, enabled: boolean): Promise<boolean>;
   GetVoiceStatus(): Promise<VoiceStatus>;
   SetVolume(volume: number): Promise<void>;
   StopPlayback(messageID: string): Promise<void>;
@@ -133,8 +127,8 @@ interface VoiceServiceModule {
 }
 
 interface UsageServiceModule {
-  GetDialogueUsage(conversationID: string): Promise<unknown>;
-  GetDialogueMessages(conversationID: string): Promise<unknown>;
+  GetUsageSummary(): Promise<unknown>;
+  GetUsageMessages(cursor: string, direction: string, limit: number): Promise<unknown>;
 }
 
 interface JournalServiceModule {
@@ -355,7 +349,6 @@ const UNAVAILABLE_VOICE_STATUS: VoiceStatus = {
   state: "idle",
   available: false,
   micEnabled: false,
-  conversationId: "",
   playbackMessageId: "",
   volume: 1,
 };
@@ -521,68 +514,52 @@ function normalizeProfilesSnapshot(raw: ProfilesSnapshot): ProfilesSnapshot {
 
 // Event payloads (ReplyDeltaPayload etc. from models.js);
 // field names are JSON tags from internal/ui/dto.go.
+interface ReplyStartedPayload {
+  messageId: string;
+}
 interface ReplyDeltaPayload {
-  conversationId: string;
   messageId: string;
   delta: string;
 }
 interface ReplyReasoningPayload {
-  conversationId: string;
   messageId: string;
   delta: string;
 }
 interface ReplyToolCallPayload {
-  conversationId: string;
   messageId: string;
   call: unknown;
 }
 interface ReplyActivityPayload {
-  conversationId: string;
   messageId: string;
   entries?: unknown;
   rounds?: unknown;
 }
 interface ReplyDonePayload {
-  conversationId: string;
   messageId: string;
   text: string;
   stats?: unknown;
 }
 interface ReplyFailedPayload {
-  conversationId: string;
   messageId: string;
   error: string;
   stats?: unknown;
 }
 interface ReplyCancelledPayload {
-  conversationId: string;
   messageId: string;
   stats?: unknown;
-}
-interface ConversationCreatedPayload {
-  conversationId: string;
-  title: string;
-  messageId?: string;
-  userMessageIds?: string[];
-  originConversationId?: string;
-  originDeleted?: boolean;
-  messages?: Message[];
 }
 interface VoiceStatePayload {
   state: VoiceState;
   sessionId: string;
-  conversationId: string;
   micEnabled: boolean;
   playbackMessageId?: string;
   error?: string;
 }
 interface VoiceTranscriptPayload {
-  conversationId: string;
   text: string;
 }
 interface VoiceInterruptionPayload {
   sessionId: string;
-  conversationId: string;
   decision: InterruptionDecision;
   transcript: string;
 }
@@ -955,15 +932,6 @@ function normalizeMessage(raw: Message): Message {
   return normalized;
 }
 
-function normalizeConversation(raw: Conversation): Conversation {
-  const partial = raw as Conversation & { context?: unknown };
-  return {
-    ...raw,
-    messages: (Array.isArray(raw.messages) ? raw.messages : []).map(normalizeMessage),
-    context: normalizeContext(partial.context),
-  };
-}
-
 function normalizeCostSummary(raw: unknown): CostSummary {
   const object = isRecord(raw) ? raw : {};
   const cost: CostSummary = {
@@ -1086,13 +1054,14 @@ function normalizeProfileUsage(raw: Loose): ProfileUsage {
   return profile;
 }
 
-function normalizeDialogueUsage(raw: unknown): DialogueUsage {
+function normalizeUsageSummary(raw: unknown): UsageSummary {
   if (!isRecord(raw)) {
-    return { overall: emptyOverallUsage(), profiles: [] };
+    return { overall: emptyOverallUsage(), profiles: [], unattributed: [] };
   }
   return {
     overall: normalizeOverallUsage(raw.overall),
     profiles: recordsOf(raw.profiles).map(normalizeProfileUsage),
+    unattributed: recordsOf(raw.unattributed).map(normalizeMessageKindUsage),
   };
 }
 
@@ -1208,9 +1177,9 @@ function normalizeMessageKindUsage(raw: Loose): MessageKindUsage {
   return usage;
 }
 
-function normalizeDialogueMessage(raw: Loose): DialogueMessage {
+function normalizeUsageMessage(raw: Loose): UsageMessage {
   const reply = normalizeMessageStats(raw.reply);
-  const message: DialogueMessage = {
+  const message: UsageMessage = {
     messageId: stringOr(raw.messageId),
     role: stringOr(raw.role),
     status: stringOr(raw.status),
@@ -1224,55 +1193,56 @@ function normalizeDialogueMessage(raw: Loose): DialogueMessage {
   return message;
 }
 
-function normalizeDialogueMessages(raw: unknown): DialogueMessages {
+function normalizeUsageMessagesPage(raw: unknown): UsageMessagesPage {
   if (!isRecord(raw)) {
-    return { messages: [], unattributed: [] };
+    return { messages: [], olderCursor: "", newerCursor: "" };
   }
   return {
-    messages: recordsOf(raw.messages).map(normalizeDialogueMessage),
-    unattributed: recordsOf(raw.unattributed).map(normalizeMessageKindUsage),
+    messages: recordsOf(raw.messages).map(normalizeUsageMessage),
+    olderCursor: stringOr(raw.olderCursor),
+    newerCursor: stringOr(raw.newerCursor),
+  };
+}
+
+function normalizeHistoryPage(raw: unknown): HistoryPage {
+  if (!isRecord(raw)) {
+    return { messages: [], olderCursor: "", newerCursor: "", context: null };
+  }
+  return {
+    messages: recordsOf(raw.messages).map((item) =>
+      normalizeMessage(item as unknown as Message),
+    ),
+    olderCursor: stringOr(raw.olderCursor),
+    newerCursor: stringOr(raw.newerCursor),
+    context: normalizeContext(raw.context),
   };
 }
 
 export function createWailsBackend(): Backend {
   return {
-    async listConversations() {
-      return (await loadChatService()).ListConversations();
+    async sendMessage(text) {
+      return (await loadChatService()).SendMessage(text);
     },
 
-    async createConversation(title) {
-      return normalizeConversation(await (await loadChatService()).CreateConversation(title));
-    },
-
-    async getConversation(id) {
-      return normalizeConversation(await (await loadChatService()).GetConversation(id));
-    },
-
-    async renameConversation(id, title) {
+    async getHistory(cursor, direction, limit) {
       const service = await loadChatService();
-      const fn = (service as unknown as Record<string, unknown>).RenameConversation;
+      const fn = (service as unknown as Record<string, unknown>).GetHistory;
       if (typeof fn !== "function") {
         throw new Error(
-          "ChatService.RenameConversation is missing from generated bindings: run `wails3 generate bindings`",
+          "ChatService.GetHistory is missing from generated bindings: run `wails3 generate bindings`",
         );
       }
-      await (fn as (id: string, title: string) => Promise<void>).call(service, id, title);
+      const raw = await (fn as (c: string, d: string, l: number) => Promise<unknown>).call(
+        service,
+        cursor,
+        direction,
+        limit,
+      );
+      return normalizeHistoryPage(raw);
     },
 
-    async deleteConversation(id) {
-      await (await loadChatService()).DeleteConversation(id);
-    },
-
-    async sendMessage(conversationID, text) {
-      return (await loadChatService()).SendMessage(conversationID, text);
-    },
-
-    async cancelGeneration(conversationID) {
-      await (await loadChatService()).CancelGeneration(conversationID);
-    },
-
-    async cancelReply(conversationID, messageID) {
-      await (await loadChatService()).CancelReply(conversationID, messageID);
+    async cancelReply(replyID) {
+      await (await loadChatService()).CancelReply(replyID);
     },
 
     async getSettings() {
@@ -1372,7 +1342,7 @@ export function createWailsBackend(): Backend {
       return normalizeSecretStatus(await profilesCall<SecretStatus>("ClearSecret", ref));
     },
 
-    async setMicIntent(sequence, conversationID) {
+    async setMicIntent(sequence, enabled) {
       if (!voiceBindingsAvailable()) {
         return false;
       }
@@ -1383,10 +1353,10 @@ export function createWailsBackend(): Backend {
           "VoiceService.SetMicIntent is missing from generated bindings: run `wails3 generate bindings`",
         );
       }
-      const applied = await (fn as (seq: number, id: string) => Promise<boolean>).call(
+      const applied = await (fn as (seq: number, enabled: boolean) => Promise<boolean>).call(
         service,
         sequence,
-        conversationID,
+        enabled,
       );
       return applied === true;
     },
@@ -1400,7 +1370,6 @@ export function createWailsBackend(): Backend {
         state: status.state,
         available: status.available,
         micEnabled: status.micEnabled,
-        conversationId: status.conversationId ?? "",
         playbackMessageId: status.playbackMessageId ?? "",
         volume: status.volume,
       };
@@ -1456,28 +1425,30 @@ export function createWailsBackend(): Backend {
       await (fn as () => Promise<void>).call(service);
     },
 
-    async getDialogueUsage(conversationId) {
+    async getUsageSummary() {
       const service = await loadUsageService();
-      const fn = (service as unknown as Record<string, unknown>).GetDialogueUsage;
+      const fn = (service as unknown as Record<string, unknown>).GetUsageSummary;
       if (typeof fn !== "function") {
         throw new Error(
-          "UsageService.GetDialogueUsage is missing from generated bindings: run `wails3 generate bindings`",
+          "UsageService.GetUsageSummary is missing from generated bindings: run `wails3 generate bindings`",
         );
       }
-      const raw = await (fn as (id: string) => Promise<unknown>).call(service, conversationId);
-      return normalizeDialogueUsage(raw);
+      const raw = await (fn as () => Promise<unknown>).call(service);
+      return normalizeUsageSummary(raw);
     },
 
-    async getDialogueMessages(conversationId) {
+    async getUsageMessages(cursor, direction, limit) {
       const service = await loadUsageService();
-      const fn = (service as unknown as Record<string, unknown>).GetDialogueMessages;
+      const fn = (service as unknown as Record<string, unknown>).GetUsageMessages;
       if (typeof fn !== "function") {
         throw new Error(
-          "UsageService.GetDialogueMessages is missing from generated bindings: run `wails3 generate bindings`",
+          "UsageService.GetUsageMessages is missing from generated bindings: run `wails3 generate bindings`",
         );
       }
-      const raw = await (fn as (id: string) => Promise<unknown>).call(service, conversationId);
-      return normalizeDialogueMessages(raw);
+      const raw = await (
+        fn as (c: string, d: PageDirection, l: number) => Promise<unknown>
+      ).call(service, cursor, direction, limit);
+      return normalizeUsageMessagesPage(raw);
     },
 
     async openJournal(bounds) {
@@ -1508,29 +1479,22 @@ export function createWailsBackend(): Backend {
     },
 
     onReplyEvent(handler) {
+      const offStarted = Events.On("reply.started", (ev) => {
+        const data = ev.data as ReplyStartedPayload;
+        handler({ kind: "started", messageId: data.messageId });
+      });
       const offDelta = Events.On("reply.delta", (ev) => {
         const data = ev.data as ReplyDeltaPayload;
-        handler({
-          kind: "delta",
-          conversationId: data.conversationId,
-          messageId: data.messageId,
-          delta: data.delta,
-        });
+        handler({ kind: "delta", messageId: data.messageId, delta: data.delta });
       });
       const offReasoning = Events.On("reply.reasoning", (ev) => {
         const data = ev.data as ReplyReasoningPayload;
-        handler({
-          kind: "reasoning",
-          conversationId: data.conversationId,
-          messageId: data.messageId,
-          delta: data.delta,
-        });
+        handler({ kind: "reasoning", messageId: data.messageId, delta: data.delta });
       });
       const offTool = Events.On("reply.tool", (ev) => {
         const data = ev.data as ReplyToolCallPayload;
         handler({
           kind: "tool",
-          conversationId: data.conversationId,
           messageId: data.messageId,
           call: normalizeMessageToolCall(data.call),
         });
@@ -1542,20 +1506,13 @@ export function createWailsBackend(): Backend {
         if (entries.length === 0 && rounds.length === 0) {
           return;
         }
-        handler({
-          kind: "activity",
-          conversationId: data.conversationId,
-          messageId: data.messageId,
-          entries,
-          rounds,
-        });
+        handler({ kind: "activity", messageId: data.messageId, entries, rounds });
       });
       const offDone = Events.On("reply.done", (ev) => {
         const data = ev.data as ReplyDonePayload;
         const stats = normalizeMessageStats(data.stats);
         handler({
           kind: "done",
-          conversationId: data.conversationId,
           messageId: data.messageId,
           text: data.text,
           ...(stats ? { stats } : {}),
@@ -1566,7 +1523,6 @@ export function createWailsBackend(): Backend {
         const stats = normalizeMessageStats(data.stats);
         handler({
           kind: "failed",
-          conversationId: data.conversationId,
           messageId: data.messageId,
           error: data.error,
           ...(stats ? { stats } : {}),
@@ -1577,13 +1533,13 @@ export function createWailsBackend(): Backend {
         const stats = normalizeMessageStats(data.stats);
         handler({
           kind: "cancelled",
-          conversationId: data.conversationId,
           messageId: data.messageId,
           ...(stats ? { stats } : {}),
         });
       });
 
       return () => {
+        offStarted();
         offDelta();
         offReasoning();
         offTool();
@@ -1594,34 +1550,12 @@ export function createWailsBackend(): Backend {
       };
     },
 
-    onConversationCreated(handler) {
-      return Events.On("conversation.created", (ev) => {
-        const data = ev.data as ConversationCreatedPayload;
-        const userMessageIds = stringArrayOf(data.userMessageIds);
-        const event: ConversationCreatedEvent = {
-          conversationId: data.conversationId,
-          title: data.title,
-          ...(data.messageId ? { messageId: data.messageId } : {}),
-          ...(userMessageIds.length > 0 ? { userMessageIds } : {}),
-          ...(data.originConversationId
-            ? { originConversationId: data.originConversationId }
-            : {}),
-          ...(data.originDeleted ? { originDeleted: true } : {}),
-          ...(Array.isArray(data.messages)
-            ? { messages: data.messages.map((message) => normalizeMessage(message)) }
-            : {}),
-        };
-        handler(event);
-      });
-    },
-
     onVoiceState(handler) {
       return Events.On("voice.state", (ev) => {
         const data = ev.data as VoiceStatePayload;
         const event: VoiceStateEvent = {
           state: data.state,
           sessionId: data.sessionId,
-          conversationId: data.conversationId,
           micEnabled: data.micEnabled,
           playbackMessageId: data.playbackMessageId ?? "",
           ...(data.error ? { error: data.error } : {}),
@@ -1633,10 +1567,7 @@ export function createWailsBackend(): Backend {
     onVoiceTranscript(handler) {
       return Events.On("voice.transcript", (ev) => {
         const data = ev.data as VoiceTranscriptPayload;
-        const event: VoiceTranscriptEvent = {
-          conversationId: data.conversationId,
-          text: data.text,
-        };
+        const event: VoiceTranscriptEvent = { text: data.text };
         handler(event);
       });
     },
@@ -1646,7 +1577,6 @@ export function createWailsBackend(): Backend {
         const data = ev.data as VoiceInterruptionPayload;
         const event: VoiceInterruptionEvent = {
           sessionId: data.sessionId,
-          conversationId: data.conversationId,
           decision: data.decision,
           transcript: data.transcript,
         };

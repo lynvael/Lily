@@ -55,8 +55,6 @@ export interface VoicePanelModeInput {
   error: string | null;
   playbackError: string | null;
   interruption: VoiceInterruptionEvent | null;
-  activeConversationId: string | null;
-  activeLocked: boolean;
   profileSwitching: boolean;
 }
 
@@ -128,8 +126,6 @@ export function deriveVoicePanelMode(input: VoicePanelModeInput): VoicePanelMode
   const canEnable =
     input.microphoneEnabled &&
     input.available &&
-    input.activeConversationId !== null &&
-    !input.activeLocked &&
     !(input.screen === "chat" && input.profileSwitching);
 
   const showMicControl =
@@ -165,14 +161,10 @@ export function deriveVoicePanelMode(input: VoicePanelModeInput): VoicePanelMode
   ) {
     if (!input.available) {
       micReason = !input.statusLoaded
-        ? "Loading voice status…"
+        ? "Loading microphone status…"
         : input.statusError !== null
-          ? "Voice is unavailable"
-          : "Voice is unavailable in this build";
-    } else if (input.activeConversationId === null) {
-      micReason = "Select or create a conversation first";
-    } else if (input.activeLocked) {
-      micReason = "This conversation is being deleted";
+          ? "Microphone status is unavailable"
+          : "Microphone capture is unavailable";
     } else if (input.profileSwitching) {
       micReason = VOICE_PROFILE_SWITCHING_REASON;
     }

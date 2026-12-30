@@ -1,5 +1,5 @@
 // Mirrors Go domain defaults and limits (internal/settings/domain/settings.go,
-// internal/conversation/domain/params.go); keep both sides in sync.
+// backend generation defaults); keep both sides in sync.
 
 export const DEFAULT_NOISE_SUPPRESSION = true;
 export const DEFAULT_NOISE_SUPPRESSION_DB = 15;

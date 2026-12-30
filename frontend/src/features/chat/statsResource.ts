@@ -8,7 +8,7 @@ export type StatsResourceUpdate<T> = (previous: StatsResourceState<T>) => StatsR
 export type StatsResourceDispatch<T> = (update: StatsResourceUpdate<T>) => void;
 
 export interface StatsResourceController {
-  load(conversationId: string | null): Promise<void>;
+  load(): Promise<void>;
   invalidate(): void;
 }
 
@@ -17,21 +17,17 @@ export interface StatsResourceController {
  * request sequence, so stale responses and invalidation never cross resources.
  */
 export function createStatsResource<T>(
-  fetchForConversation: (conversationId: string) => Promise<T>,
+  fetch: () => Promise<T>,
   dispatch: StatsResourceDispatch<T>,
   formatError: (caught: unknown) => string,
 ): StatsResourceController {
   let requestSeq = 0;
 
-  const load = async (conversationId: string | null): Promise<void> => {
+  const load = async (): Promise<void> => {
     const seq = ++requestSeq;
-    if (!conversationId) {
-      dispatch(() => ({ data: null, loading: false, error: null }));
-      return;
-    }
     dispatch((previous) => ({ ...previous, loading: true, error: null }));
     try {
-      const result = await fetchForConversation(conversationId);
+      const result = await fetch();
       if (requestSeq !== seq) {
         return;
       }

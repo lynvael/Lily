@@ -1,4 +1,4 @@
-export type BannerOwner = "history" | "conversation-list";
+export type BannerOwner = "history";
 
 export interface BannerIdentity {
   owner: BannerOwner;

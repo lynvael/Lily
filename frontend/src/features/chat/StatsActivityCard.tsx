@@ -5,7 +5,7 @@ import { Bar, BarChart, Cell, XAxis, YAxis, type BarShapeProps } from "recharts"
 import { cn } from "cn";
 import type { ProfileUsage } from "../../lib/backend";
 import { ChartContainer, ChartTooltip, type ChartConfig } from "../../components/ui/chart";
-import { SectionCard } from "./StatsCommon";
+import { Footnote, SectionCard } from "./StatsCommon";
 import { ContextSparkline, type SparkPoint } from "./StatsCharts";
 import {
   UNKNOWN,
@@ -233,9 +233,9 @@ export function ActivityCard({
 
   const countText =
     series.length > visible.length
-      ? `Last ${visible.length} of ${series.length} replies with stats`
-      : `${series.length} ${series.length === 1 ? "reply" : "replies"} with stats`;
-  const chartAriaLabel = `Per-reply ${metric} bar chart, ${countText}: peak ${peakText}, last ${lastText}.${
+      ? `Last ${visible.length} of ${series.length} loaded replies with stats`
+      : `${series.length} loaded ${series.length === 1 ? "reply" : "replies"} with stats`;
+  const chartAriaLabel = `Per-reply ${metric} bar chart from the loaded usage messages page (not all-time), ${countText}: peak ${peakText}, last ${lastText}.${
     hasUnknown ? ` ${data.filter((datum) => datum.unknown).length} reply value(s) not reported.` : ""
   } Details are listed in the message statistics and peak/last summary.`;
 
@@ -274,7 +274,7 @@ export function ActivityCard({
       <div className="flex min-w-0 flex-col gap-2">
         <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
           <span>
-            Per-reply {metric} · {countText}
+            Loaded usage page · per-reply {metric} · {countText}
           </span>
           <span className="tabular-nums">
             Peak {peakText} · Last {lastText}
@@ -336,7 +336,7 @@ export function ActivityCard({
           <div className="flex min-w-0 flex-col gap-1 border-t border-border/60 pt-2">
             <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
               <span>
-                Context across replies
+                Context across loaded replies
                 {series.length > visible.length ? ` (last ${visible.length})` : ""}
               </span>
               <span className="tabular-nums">
@@ -357,6 +357,10 @@ export function ActivityCard({
           </div>
         )}
       </div>
+      <Footnote>
+        Based on the loaded usage messages page — not all-time totals. Global all-time totals
+        are shown in the summary cards above.
+      </Footnote>
     </SectionCard>
   );
 }

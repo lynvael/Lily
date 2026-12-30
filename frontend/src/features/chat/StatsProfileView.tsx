@@ -10,9 +10,12 @@ import {
   Type,
 } from "lucide-react";
 import { cn } from "cn";
-import type { DialogueMessages, ProfileUsage } from "../../lib/backend";
+import type { ProfileUsage } from "../../lib/backend";
 import { KpiGrid, KindGlyph, SectionCard, Footnote, type KpiTileProps } from "./StatsCommon";
-import { StatsMessagesBlock } from "./StatsMessagesBlock";
+import {
+  StatsMessagesBlock,
+  type UsageMessagesBlockState,
+} from "./StatsMessagesBlock";
 import { TokenComposition } from "./StatsBreakdownCards";
 import {
   UNKNOWN,
@@ -145,18 +148,12 @@ export function ProfileView({
   profile,
   onBack,
   autoFocusBack = false,
-  messages,
-  messagesLoading,
-  messagesError,
-  onMessagesRetry,
+  messagesBlock,
 }: {
   profile: ProfileUsage;
   onBack: () => void;
   autoFocusBack?: boolean;
-  messages: DialogueMessages | null;
-  messagesLoading: boolean;
-  messagesError: string | null;
-  onMessagesRetry: () => void;
+  messagesBlock: UsageMessagesBlockState;
 }) {
   const kind = profile.kind;
   const tone = kindTone(kind);
@@ -241,10 +238,7 @@ export function ProfileView({
 
       <StatsMessagesBlock
         key={`${profile.kind}:${profile.profileId}:${profile.model}`}
-        messages={messages}
-        loading={messagesLoading}
-        error={messagesError}
-        onRetry={onMessagesRetry}
+        {...messagesBlock}
         profileKind={profile.kind}
         profileId={profile.profileId}
         profileModel={profile.model}

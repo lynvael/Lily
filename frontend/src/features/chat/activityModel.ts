@@ -403,7 +403,6 @@ export function buildReplyActivityModel(input: ReplyActivityInput): ReplyActivit
   let reasoningDurationMs = 0;
   let hasMeasuredReasoningDuration = false;
   let hasRunningReasoning = false;
-  let createdConversations = 0;
   let genericCalls = 0;
 
   for (const { kind, member } of active) {
@@ -417,19 +416,10 @@ export function buildReplyActivityModel(input: ReplyActivityInput): ReplyActivit
       case "commentary":
         counts.commentary++;
         break;
-      case "action": {
+      case "action":
         counts.actions++;
-        const conversationAction =
-          member.semanticKind === "conversation" || member.group === "conversation";
-        if (conversationAction) {
-          if (member.status === "completed" && !member.hasError) {
-            createdConversations++;
-          }
-        } else {
-          genericCalls++;
-        }
+        genericCalls++;
         break;
-      }
       default:
         counts.generic++;
         break;
@@ -459,18 +449,6 @@ export function buildReplyActivityModel(input: ReplyActivityInput): ReplyActivit
       key: "reasoning",
       text,
       runs: [{ text, tone: "muted" }],
-    });
-  }
-  if (createdConversations > 0) {
-    const label = createdConversations === 1 ? "conversation" : "conversations";
-    summary.push({
-      key: "conversations-created",
-      text: `Created ${createdConversations} ${label}`,
-      runs: [
-        { text: "Created ", tone: "muted" },
-        { text: String(createdConversations), tone: "value" },
-        { text: ` ${label}`, tone: "muted" },
-      ],
     });
   }
   if (genericCalls > 0) {

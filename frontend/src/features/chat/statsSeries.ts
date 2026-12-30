@@ -9,7 +9,7 @@ function isFiniteNumber(value: number | null | undefined): value is number {
 /** Per-reply point derived from an assistant message that carries stats. */
 export interface ReplySeriesPoint {
   id: string;
-  /** 1-based index among all assistant replies of the conversation. */
+  /** 1-based index among assistant replies of the dialogue. */
   ordinal: number;
   profileId: string;
   model: string;

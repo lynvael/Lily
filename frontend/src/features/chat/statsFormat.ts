@@ -6,7 +6,7 @@ import type {
   CostBreakdown,
   CostSummary,
   DecisionCall,
-  DialogueUsage,
+  UsageSummary,
   MessageStats,
   OverallUsage,
   ProfileUsage,
@@ -275,7 +275,7 @@ export function formatDecisionCallMeta(call: DecisionCall): string {
 }
 
 /** True when the dialogue summary has any recorded usage at all. */
-export function hasDialogueUsage(usage: DialogueUsage): boolean {
+export function hasDialogueUsage(usage: UsageSummary): boolean {
   const overall = usage.overall;
   return (
     usage.profiles.length > 0 ||

@@ -12,8 +12,7 @@ import {
   applyReplyEventToMessage,
   applyReplyEventToMessages,
 } from "../src/stores/replyEvent.ts";
-import { mergeLiveMessage, mergeSnapshotMessages } from "../src/stores/chatMove.ts";
-import { applyReplyEventToGenerating } from "../src/stores/backgroundGeneration.ts";
+import { mergeLiveMessage, mergeSnapshotMessages } from "../src/stores/chatHistory.ts";
 import { buildMessageActivityView } from "../src/features/chat/activityView.ts";
 
 const CREATED = "2026-12-30T10:00:00.000Z";
@@ -41,7 +40,6 @@ function activityEvent(
 ): ReplyEventDTO {
   return {
     kind: "activity",
-    conversationId: "conv-1",
     messageId: "assistant-1",
     entries,
     rounds,
@@ -152,7 +150,7 @@ test("terminal events preserve activity and an activity event with no data is a 
   });
   const done = applyReplyEventToMessage(
     withActivity,
-    { kind: "done", conversationId: "conv-1", messageId: "assistant-1", text: "final" },
+    { kind: "done", messageId: "assistant-1", text: "final" },
     UPDATED,
   );
   assert.equal(done.content, "final");
@@ -182,8 +180,7 @@ test("voice-style activity before delta resolves to the final bubble once text a
     current,
     {
       kind: "delta",
-      conversationId: "conv-1",
-      messageId: "voice-1",
+        messageId: "voice-1",
       delta: "Hi.",
     },
     UPDATED,
@@ -202,8 +199,7 @@ test("voice-style activity before delta resolves to the final bubble once text a
     current,
     {
       kind: "done",
-      conversationId: "conv-1",
-      messageId: "voice-1",
+        messageId: "voice-1",
       text: "Hi.",
     },
     UPDATED,
@@ -294,30 +290,10 @@ test("live-only snapshot messages survive reconcile with activity intact", () =>
   assert.equal(result[1].activity?.entries[0].id, "seg_1");
 });
 
-test("background generation treats activity as non-terminal and matches message ids", () => {
-  const ids = ["conv-1"];
-  assert.deepEqual(applyReplyEventToGenerating([], activityEvent([entry("a", "commentary")])), [
-    "conv-1",
-  ]);
-  assert.deepEqual(
-    applyReplyEventToGenerating(ids, activityEvent([], [], { messageId: "" })),
-    ids,
-  );
-  assert.deepEqual(
-    applyReplyEventToGenerating(ids, {
-      kind: "done",
-      conversationId: "conv-1",
-      messageId: "assistant-1",
-      text: "",
-    }),
-    [],
-  );
-});
-
 test("tool snapshots and activity entries update action status and timing together", () => {
   const call: MessageToolCall = {
     id: "call_1",
-    name: "create_conversation",
+    name: "search_notes",
     arguments: '{"title":"Notes"}',
     status: "running",
     durationMs: 0,
@@ -331,7 +307,7 @@ test("tool snapshots and activity entries update action status and timing togeth
           kind: "action",
           round: 1,
           placement: "tool_boundary",
-          metadata: { label: "Create conversation", group: "conversation" },
+          metadata: { label: "Search notes", group: "tools" },
         },
       ],
       [{ number: 1, boundary: "tool_calls" }],
@@ -340,24 +316,23 @@ test("tool snapshots and activity entries update action status and timing togeth
   );
   current = applyReplyEventToMessage(
     current,
-    { kind: "tool", conversationId: "conv-1", messageId: "assistant-1", call },
+    { kind: "tool", messageId: "assistant-1", call },
     UPDATED,
   );
   let view = buildMessageActivityView(current);
-  assert.equal(view.model.rows[0].label, "create_conversation");
+  assert.equal(view.model.rows[0].label, "search_notes");
   assert.equal(view.model.rows[0].statusLabel, "Running");
-  assert.equal(view.model.summary[0].text, "Running create_conversation");
+  assert.equal(view.model.summary[0].text, "Running search_notes");
 
   current = applyReplyEventToMessage(
     current,
     {
       kind: "tool",
-      conversationId: "conv-1",
-      messageId: "assistant-1",
+        messageId: "assistant-1",
       call: {
         ...call,
         status: "completed",
-        result: '{"conversationId":"conv_2"}',
+        result: '{"notes":"ok"}',
         durationMs: 42,
       },
     },
@@ -373,7 +348,7 @@ test("tool snapshots and activity entries update action status and timing togeth
           round: 1,
           placement: "tool_boundary",
           timing: { startedAt: CREATED, endedAt: UPDATED, durationMs: 42 },
-          metadata: { label: "Create conversation", group: "conversation" },
+          metadata: { label: "Search notes", group: "tools" },
         },
       ],
       [
@@ -386,8 +361,8 @@ test("tool snapshots and activity entries update action status and timing togeth
   view = buildMessageActivityView(current);
   assert.equal(view.model.rows[0].statusLabel, "Completed");
   assert.equal(view.model.rows[0].durationText, "42 ms");
-  assert.equal(view.model.rows[0].members[0].result, '{"conversationId":"conv_2"}');
-  assert.equal(view.model.summaryText, "Created 1 conversation");
+  assert.equal(view.model.rows[0].members[0].result, '{"notes":"ok"}');
+  assert.equal(view.model.summaryText, "1 call");
 });
 
 test("activity message shapes with unsupported versions are preserved through merge", () => {

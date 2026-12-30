@@ -4,27 +4,20 @@ import { useChatStore } from "../../stores/chatStore";
 export function ErrorBanner() {
   const error = useChatStore((state) => state.error);
   const dismissError = useChatStore((state) => state.dismissError);
-  const loadingList = useChatStore((state) => state.loadingList);
   const historyFetching = useChatStore((state) => state.historyFetching);
-  const loadConversations = useChatStore((state) => state.loadConversations);
-  const retryLoadMessages = useChatStore((state) => state.retryLoadMessages);
+  const retryLoadHistory = useChatStore((state) => state.retryLoadHistory);
 
   if (!error) {
     return null;
   }
 
-  let retry: { onRetry: () => void; retrying: boolean } | undefined;
-  if (error.operation === "conversation.list") {
-    retry = {
-      onRetry: () => void loadConversations(),
-      retrying: loadingList,
-    };
-  } else if (error.operation === "history.load") {
-    retry = {
-      onRetry: () => void retryLoadMessages(),
-      retrying: historyFetching,
-    };
-  }
+  const retry =
+    error.operation === "history.load"
+      ? {
+          onRetry: () => void retryLoadHistory(),
+          retrying: historyFetching,
+        }
+      : undefined;
 
   return (
     <ErrorNotice

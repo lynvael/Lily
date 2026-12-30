@@ -57,7 +57,7 @@ test("separates reasoning, commentary and actions and never duplicates final tex
       entry({
         id: "a1",
         kind: "action",
-        name: "create_conversation",
+        name: "search_notes",
         status: "completed",
       }),
       entry({ id: "f1", kind: "final", text: "final answer" }),
@@ -82,7 +82,7 @@ test("separates reasoning, commentary and actions and never duplicates final tex
     [
       { label: "Thought", mono: false, kind: "reasoning" },
       { label: "Commentary", mono: false, kind: "commentary" },
-      { label: "create_conversation", mono: true, kind: "action" },
+      { label: "search_notes", mono: true, kind: "action" },
     ],
   );
   assert.equal(model.rows[0].preview, null);
@@ -201,7 +201,7 @@ test("adjacent equivalent actions group while every member stays individually re
       entry({
         id: "a1",
         kind: "action",
-        name: "create_conversation",
+        name: "search_notes",
         status: "completed",
         durationMs: 100,
         arguments: '{"title":"one"}',
@@ -210,14 +210,14 @@ test("adjacent equivalent actions group while every member stays individually re
       entry({
         id: "a2",
         kind: "action",
-        name: "create_conversation",
+        name: "search_notes",
         status: "completed",
         durationMs: 200,
         arguments: '{"title":"two"}',
       }),
-      entry({ id: "a3", kind: "action", name: "create_conversation", status: "failed" }),
+      entry({ id: "a3", kind: "action", name: "search_notes", status: "failed" }),
       entry({ id: "a4", kind: "action", name: "other_tool", status: "completed" }),
-      entry({ id: "a5", kind: "action", name: "create_conversation", status: "completed" }),
+      entry({ id: "a5", kind: "action", name: "search_notes", status: "completed" }),
     ]),
   );
 
@@ -345,106 +345,4 @@ test("status counters accumulate over semantic entries", () => {
   assert.equal(model.counts.failed, 1);
   assert.equal(model.counts.cancelled, 1);
   assert.equal(model.counts.errors, 1);
-});
-
-test("semantic counters describe successful conversations separately from generic calls", () => {
-  const model = buildReplyActivityModel(
-    input([
-      entry({ id: "r1", kind: "reasoning", durationMs: 300 }),
-      entry({
-        id: "c1",
-        kind: "action",
-        name: "create_conversation",
-        label: "Create conversation",
-        group: "conversation",
-        semanticKind: "conversation",
-        status: "completed",
-      }),
-      entry({
-        id: "c2",
-        kind: "action",
-        name: "create_conversation",
-        label: "Create conversation",
-        group: "conversation",
-        semanticKind: "conversation",
-        status: "completed",
-      }),
-      entry({
-        id: "c3",
-        kind: "action",
-        name: "create_conversation",
-        label: "Create conversation",
-        group: "conversation",
-        semanticKind: "conversation",
-        status: "failed",
-        isError: true,
-      }),
-      entry({
-        id: "g1",
-        kind: "action",
-        name: "list_conversations",
-        status: "completed",
-      }),
-      entry({
-        id: "g2",
-        kind: "action",
-        name: "search_web",
-        status: "completed",
-      }),
-    ]),
-  );
-  assert.equal(
-    model.summaryText,
-    "Thought for 300 ms · Created 2 conversations · 2 calls · 1 error",
-  );
-  assert.deepEqual(
-    model.summary.map((item) => item.key),
-    ["reasoning", "conversations-created", "calls", "errors"],
-  );
-  assert.deepEqual(model.summary[1].runs, [
-    { text: "Created ", tone: "muted" },
-    { text: "2", tone: "value" },
-    { text: " conversations", tone: "muted" },
-  ]);
-  assert.deepEqual(
-    model.rows.map((row) => row.label),
-    [
-      "Thought",
-      "create_conversation",
-      "create_conversation",
-      "list_conversations",
-      "search_web",
-    ],
-  );
-
-  const one = buildReplyActivityModel(
-    input([
-      entry({
-        id: "c1",
-        kind: "action",
-        name: "create_conversation",
-        label: "Create conversation",
-        group: "conversation",
-        semanticKind: "conversation",
-        status: "completed",
-      }),
-    ]),
-  );
-  assert.equal(one.summaryText, "Created 1 conversation");
-
-  const failedOnly = buildReplyActivityModel(
-    input([
-      entry({
-        id: "c3",
-        kind: "action",
-        name: "create_conversation",
-        label: "Create conversation",
-        group: "conversation",
-        semanticKind: "conversation",
-        status: "failed",
-        isError: true,
-      }),
-    ]),
-  );
-  assert.equal(failedOnly.summaryText, "1 error");
 });

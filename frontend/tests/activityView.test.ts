@@ -17,9 +17,9 @@ const CREATED = "2026-12-30T10:00:00.000Z";
 function call(overrides: Partial<MessageToolCall> = {}): MessageToolCall {
   return {
     id: "call_1",
-    name: "create_conversation",
+    name: "search_notes",
     arguments: '{"title":"Notes"}',
-    result: '{"conversationId":"conv_1"}',
+    result: '{"notes":"ok"}',
     status: "completed",
     durationMs: 250,
     ...overrides,
@@ -107,10 +107,10 @@ test("multi-round commentary and actions stay out of the bubble and Copy target"
             placement: "tool_boundary",
             timing: { startedAt: CREATED, endedAt: CREATED, durationMs: 250 },
             metadata: {
-              kind: "conversation",
-              label: "Create conversation",
+              kind: "search",
+              label: "Search notes",
               icon: "message-square-plus",
-              group: "conversation",
+              group: "tools",
             },
           },
           rangeEntry({
@@ -133,10 +133,10 @@ test("multi-round commentary and actions stay out of the bubble and Copy target"
   assert.equal(view.model.counts.reasoning, 1);
   assert.equal(view.model.counts.commentary, 1);
   assert.equal(view.model.counts.actions, 1);
-  assert.equal(view.model.summaryText, "Thought for 120 ms · Created 1 conversation");
+  assert.equal(view.model.summaryText, "Thought for 120 ms · 1 call");
   assert.deepEqual(
     view.model.rows.map((row) => row.label),
-    ["Thought", "Commentary", "create_conversation"],
+    ["Thought", "Commentary", "search_notes"],
   );
   assert.equal(view.model.rows[0].preview, null);
   assert.equal(view.model.rows[0].members[0].text, "why");
@@ -147,7 +147,7 @@ test("multi-round commentary and actions stay out of the bubble and Copy target"
   assert.equal(action.statusLabel, "Completed");
   const member = action.members[0];
   assert.equal(member.arguments, '{"title":"Notes"}');
-  assert.equal(member.result, '{"conversationId":"conv_1"}');
+  assert.equal(member.result, '{"notes":"ok"}');
   assert.equal(member.truncated, false);
   assert.equal(
     view.model.rows.some((row) => row.preview === "answer"),
@@ -201,7 +201,7 @@ test("live provisional open-round text shows in the bubble until classified at a
           round: 1,
           placement: "tool_boundary",
           timing: { startedAt: CREATED },
-          metadata: { label: "Create conversation", group: "conversation" },
+          metadata: { label: "Search notes", group: "tools" },
         },
       ],
       [
@@ -212,10 +212,10 @@ test("live provisional open-round text shows in the bubble until classified at a
   });
   assert.equal(boundary.displayText, "");
   assert.equal(boundary.activityVisible, true);
-  assert.equal(boundary.model.summary[0].text, "Running create_conversation");
+  assert.equal(boundary.model.summary[0].text, "Running search_notes");
   assert.deepEqual(
     boundary.model.rows.map((row) => row.label),
-    ["Commentary", "create_conversation"],
+    ["Commentary", "search_notes"],
   );
   assert.equal(boundary.model.rows[0].statusLabel, "Completed");
   assert.equal(boundary.model.rows[1].preview, null);
@@ -257,7 +257,7 @@ test("live provisional open-round text shows in the bubble until classified at a
   assert.equal(nextRound.model.summary[0].text, "Writing…");
   assert.deepEqual(
     nextRound.model.rows.map((row) => row.label),
-    ["Commentary", "create_conversation"],
+    ["Commentary", "search_notes"],
   );
 });
 
@@ -449,8 +449,8 @@ test("metadata groups actions and unknown metadata falls back to tool name", () 
       status: "completed",
       content: "",
       toolCalls: [
-        call({ id: "a1", name: "create_conversation" }),
-        call({ id: "a2", name: "create_conversation" }),
+        call({ id: "a1", name: "search_notes" }),
+        call({ id: "a2", name: "search_notes" }),
         call({ id: "a3", name: "other_tool" }),
         call({ id: "a4", name: "other_tool" }),
       ],
@@ -461,14 +461,14 @@ test("metadata groups actions and unknown metadata falls back to tool name", () 
             kind: "action",
             round: 1,
             placement: "tool_boundary",
-            metadata: { label: "Create conversation", group: "conversation" },
+            metadata: { label: "Search notes", group: "tools" },
           },
           {
             id: "a2",
             kind: "action",
             round: 1,
             placement: "tool_boundary",
-            metadata: { label: "Create conversation", group: "conversation" },
+            metadata: { label: "Search notes", group: "tools" },
           },
           {
             id: "a3",
@@ -495,12 +495,12 @@ test("metadata groups actions and unknown metadata falls back to tool name", () 
   assert.deepEqual(
     view.model.rows.map((row) => ({ label: row.label, grouped: row.grouped, count: row.count })),
     [
-      { label: "create_conversation", grouped: true, count: 2 },
+      { label: "search_notes", grouped: true, count: 2 },
       { label: "other_tool", grouped: false, count: 1 },
       { label: "other_tool", grouped: false, count: 1 },
     ],
   );
-  assert.equal(view.model.summaryText, "Created 2 conversations · 2 calls");
+  assert.equal(view.model.summaryText, "4 calls");
 });
 
 test("missing action records and unobserved durations stay absent, never zero", () => {
@@ -515,7 +515,7 @@ test("missing action records and unobserved durations stay absent, never zero", 
             kind: "action",
             round: 1,
             placement: "tool_boundary",
-            metadata: { label: "Create conversation", group: "conversation" },
+            metadata: { label: "Search notes", group: "tools" },
           },
           {
             id: "missing_call",
@@ -532,7 +532,7 @@ test("missing action records and unobserved durations stay absent, never zero", 
       ),
     }),
   );
-  const known = view.model.rows.find((row) => row.label === "create_conversation");
+  const known = view.model.rows.find((row) => row.label === "search_notes");
   assert.equal(known?.durationText, null);
   assert.equal(known?.members[0].arguments, '{"title":"Notes"}');
   const missing = view.model.rows.find((row) => row.label === "Search");

@@ -43,7 +43,7 @@ export default function App() {
 
   useEffect(() => {
     void Promise.all([
-      useChatStore.getState().loadConversations(),
+      useChatStore.getState().loadHistory(),
       useSettingsStore.getState().load(),
       useVoiceStore.getState().loadStatus(),
       useProfilesStore.getState().load(),

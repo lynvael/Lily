@@ -10,8 +10,8 @@ import {
 import { ChartColumn } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "../../components/ui/button";
-import { useChatStore, selectActiveConversationLocked } from "../../stores/chatStore";
-import { STATS_OVERALL_SELECTION, useUiStore } from "../../stores/uiStore";
+import { useChatStore } from "../../stores/chatStore";
+import { useUiStore } from "../../stores/uiStore";
 import { Composer } from "./Composer";
 import { ErrorBanner } from "./ErrorBanner";
 import { MessageList } from "./MessageList";
@@ -25,8 +25,7 @@ const StatsPanel = lazy(() =>
 
 function StreamingIndicator() {
   const cancelling = useChatStore((state) => state.cancelling);
-  const activeLocked = useChatStore(selectActiveConversationLocked);
-  const cancelGeneration = useChatStore((state) => state.cancelGeneration);
+  const cancelReply = useChatStore((state) => state.cancelReply);
 
   return (
     <div className="flex items-center gap-3" role="status" aria-live="polite">
@@ -45,8 +44,8 @@ function StreamingIndicator() {
       <Button
         variant="outline"
         size="sm"
-        onClick={() => void cancelGeneration()}
-        disabled={cancelling || activeLocked}
+        onClick={() => void cancelReply()}
+        disabled={cancelling}
       >
         {cancelling ? "Stopping…" : "Stop"}
       </Button>
@@ -55,16 +54,9 @@ function StreamingIndicator() {
 }
 
 export function ChatScreen({ voiceControl }: { voiceControl: ReactNode }) {
-  const activeTitle = useChatStore((state) =>
-    state.conversations.find((conversation) => conversation.id === state.activeConversationId)
-      ?.title,
-  );
   const streaming = useChatStore((state) => state.streamingMessageId !== null);
-  const activeConversationId = useChatStore((state) => state.activeConversationId);
   const statsPanelOpen = useUiStore((state) => state.statsPanelOpen);
   const toggleStatsPanel = useUiStore((state) => state.toggleStatsPanel);
-  const setStatsPanelSelection = useUiStore((state) => state.setStatsPanelSelection);
-  const previousConversationRef = useRef<string | null | undefined>(undefined);
   const toggleButtonRef = useRef<HTMLButtonElement>(null);
   const statsPanelWasOpenRef = useRef(statsPanelOpen);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -89,15 +81,6 @@ export function ChatScreen({ voiceControl }: { voiceControl: ReactNode }) {
     observer.observe(header);
     return () => observer.disconnect();
   }, []);
-
-  // Switching the dialogue resets the statistics scope selector to Overall.
-  useEffect(() => {
-    const previous = previousConversationRef.current;
-    previousConversationRef.current = activeConversationId;
-    if (previous !== undefined && previous !== activeConversationId) {
-      setStatsPanelSelection(STATS_OVERALL_SELECTION);
-    }
-  }, [activeConversationId, setStatsPanelSelection]);
 
   // Closing the panel returns focus to the header toggle only when the close
   // removed the focused control; controls that stay mounted keep their focus.
@@ -142,9 +125,7 @@ export function ChatScreen({ voiceControl }: { voiceControl: ReactNode }) {
             overlay && "relative z-40 bg-background",
           )}
         >
-          <h1 className="min-w-0 truncate text-base font-semibold">
-            {activeTitle ?? "Chat"}
-          </h1>
+          <h1 className="min-w-0 truncate text-base font-semibold">Chat</h1>
           <div className="flex shrink-0 items-center gap-4">
             {streaming && <StreamingIndicator />}
             <Button
@@ -177,11 +158,7 @@ export function ChatScreen({ voiceControl }: { voiceControl: ReactNode }) {
         <Suspense
           fallback={<StatsPanelFallback layout={layout} overlayTop={headerHeight} />}
         >
-          <StatsPanel
-            key={activeConversationId ?? "none"}
-            layout={layout}
-            overlayTop={headerHeight}
-          />
+          <StatsPanel layout={layout} overlayTop={headerHeight} />
         </Suspense>
       )}
     </div>

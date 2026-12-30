@@ -16,7 +16,7 @@ function deferred<T>() {
 }
 
 function makeResource<T>(
-  fetcher: (conversationId: string) => Promise<T>,
+  fetcher: () => Promise<T>,
   initial: StatsResourceState<T> = { data: null, loading: true, error: null },
 ) {
   let state = initial;
@@ -31,18 +31,18 @@ function makeResource<T>(
 }
 
 test("load sets loading, then data on success", async () => {
-  const calls: string[] = [];
-  const resource = makeResource(async (id) => {
-    calls.push(id);
-    return `usage:${id}`;
+  let calls = 0;
+  const resource = makeResource(async () => {
+    calls += 1;
+    return "usage";
   });
 
-  const pending = resource.controller.load("c1");
+  const pending = resource.controller.load();
   assert.deepEqual(resource.state(), { data: null, loading: true, error: null });
   await pending;
 
-  assert.deepEqual(calls, ["c1"]);
-  assert.deepEqual(resource.state(), { data: "usage:c1", loading: false, error: null });
+  assert.equal(calls, 1);
+  assert.deepEqual(resource.state(), { data: "usage", loading: false, error: null });
 });
 
 test("stale response from an earlier load is ignored", async () => {
@@ -51,8 +51,8 @@ test("stale response from an earlier load is ignored", async () => {
   const pending = [first.promise, second.promise];
   const resource = makeResource(() => pending.shift()!);
 
-  const firstLoad = resource.controller.load("c1");
-  const secondLoad = resource.controller.load("c1");
+  const firstLoad = resource.controller.load();
+  const secondLoad = resource.controller.load();
   second.resolve("fresh");
   await secondLoad;
   assert.deepEqual(resource.state(), { data: "fresh", loading: false, error: null });
@@ -68,8 +68,8 @@ test("stale failure from an earlier load does not overwrite a newer result", asy
   const pending = [first.promise, second.promise];
   const resource = makeResource(() => pending.shift()!);
 
-  const firstLoad = resource.controller.load("c1");
-  const secondLoad = resource.controller.load("c1");
+  const firstLoad = resource.controller.load();
+  const secondLoad = resource.controller.load();
   second.resolve("fresh");
   await secondLoad;
 
@@ -83,7 +83,7 @@ test("failure records its error and keeps previous data until retry succeeds", a
   const fetcher = () => first.promise;
   const resource = makeResource(fetcher, { data: "old", loading: false, error: null });
 
-  const failedLoad = resource.controller.load("c1");
+  const failedLoad = resource.controller.load();
   assert.deepEqual(resource.state(), { data: "old", loading: true, error: null });
   first.reject(new Error("ledger failed"));
   await failedLoad;
@@ -94,7 +94,7 @@ test("failure records its error and keeps previous data until retry succeeds", a
   });
 
   const retry = makeResource(async () => "retried");
-  await retry.controller.load("c1");
+  await retry.controller.load();
   assert.deepEqual(retry.state(), { data: "retried", loading: false, error: null });
 });
 
@@ -106,87 +106,23 @@ test("retry clears the previous error while loading", async () => {
     return attempt === 1 ? Promise.reject(new Error("boom")) : result.promise;
   });
 
-  await resource.controller.load("c1");
+  await resource.controller.load();
   assert.deepEqual(resource.state(), { data: null, loading: false, error: "boom" });
 
-  const retryLoad = resource.controller.load("c1");
+  const retryLoad = resource.controller.load();
   assert.deepEqual(resource.state(), { data: null, loading: true, error: null });
   result.resolve("ok");
   await retryLoad;
   assert.deepEqual(resource.state(), { data: "ok", loading: false, error: null });
 });
 
-test("null conversation clears state without fetching", async () => {
-  let fetched = false;
-  const resource = makeResource(
-    async () => {
-      fetched = true;
-      return "value";
-    },
-    { data: "previous", loading: true, error: "old error" },
-  );
-
-  await resource.controller.load(null);
-
-  assert.equal(fetched, false);
-  assert.deepEqual(resource.state(), { data: null, loading: false, error: null });
-});
-
 test("invalidate makes the in-flight response ignored", async () => {
   const request = deferred<string>();
   const resource = makeResource(() => request.promise);
 
-  const load = resource.controller.load("c1");
+  const load = resource.controller.load();
   resource.controller.invalidate();
   request.resolve("late");
   await load;
-
   assert.deepEqual(resource.state(), { data: null, loading: true, error: null });
-});
-
-test("two instances keep independent state, sequences and errors", async () => {
-  const usage = deferred<string>();
-  const messages = deferred<string>();
-  const usageResource = makeResource(() => usage.promise);
-  const messagesResource = makeResource(() => messages.promise);
-
-  const usageLoad = usageResource.controller.load("c1");
-  const messagesLoad = messagesResource.controller.load("c1");
-  usage.resolve("overall");
-  await usageLoad;
-  messages.reject(new Error("ledger failed"));
-  await messagesLoad;
-
-  assert.deepEqual(usageResource.state(), {
-    data: "overall",
-    loading: false,
-    error: null,
-  });
-  assert.deepEqual(messagesResource.state(), {
-    data: null,
-    loading: false,
-    error: "ledger failed",
-  });
-
-  const nextUsage = deferred<string>();
-  const nextMessages = deferred<string>();
-  const usageQueue = [nextUsage.promise];
-  const messagesQueue = [nextMessages.promise];
-  const independentUsage = makeResource(() => usageQueue.shift()!);
-  const independentMessages = makeResource(() => messagesQueue.shift()!);
-
-  const usageLoad2 = independentUsage.controller.load("c2");
-  const messagesLoad2 = independentMessages.controller.load("c2");
-  independentUsage.controller.invalidate();
-  nextUsage.resolve("late overall");
-  await usageLoad2;
-  nextMessages.resolve("messages ok");
-  await messagesLoad2;
-
-  assert.deepEqual(independentUsage.state(), { data: null, loading: true, error: null });
-  assert.deepEqual(independentMessages.state(), {
-    data: "messages ok",
-    loading: false,
-    error: null,
-  });
 });

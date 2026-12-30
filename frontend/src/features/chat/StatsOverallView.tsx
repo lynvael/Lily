@@ -1,19 +1,22 @@
 import { useMemo } from "react";
 import { Coins, Cpu, Gauge, Hash, Timer, Zap } from "lucide-react";
-import { useShallow } from "zustand/react/shallow";
 import type {
   ContextOccupancy,
-  DialogueMessages,
-  DialogueUsage,
+  Message,
+  MessageStatus,
   OverallUsage,
+  UsageMessage,
+  UsageSummary,
 } from "../../lib/backend";
-import { useChatStore } from "../../stores/chatStore";
 import { ContextRing, StackedShareBar } from "./StatsCharts";
 import { KpiGrid, type KpiTileProps } from "./StatsCommon";
 import { CostCard, OutcomesCard, TimeCard, TokensCard } from "./StatsBreakdownCards";
 import { ActivityCard } from "./StatsActivityCard";
 import { DecisionCard, ProfilesCard, ToolsCard, VoiceCards } from "./StatsListCards";
-import { StatsMessagesBlock } from "./StatsMessagesBlock";
+import {
+  StatsMessagesBlock,
+  type UsageMessagesBlockState,
+} from "./StatsMessagesBlock";
 import {
   UNKNOWN,
   cacheHitRatio,
@@ -25,20 +28,27 @@ import {
   formatTokens,
   formatUnpricedNote,
 } from "./statsFormat";
-import { aggregateToolUsage, replySeries, type ReplySeriesPoint } from "./statsSeries";
+import { aggregateToolUsage, replySeries } from "./statsSeries";
 
-function resolveContext(
-  context: ContextOccupancy | null,
-  series: ReplySeriesPoint[],
-): ContextOccupancy | null {
+function toStatsMessages(messages: UsageMessage[] | null): Message[] {
+  return (messages ?? [])
+    .filter((message) => message.role === "assistant" && message.reply != null)
+    .map((message) => ({
+      id: message.messageId,
+      role: "assistant",
+      content: message.text,
+      reasoning: "",
+      toolCalls: [],
+      status: message.status as MessageStatus,
+      createdAt: message.createdAt,
+      updatedAt: message.createdAt,
+      stats: message.reply ?? null,
+    }));
+}
+
+function resolveContext(context: ContextOccupancy | null): ContextOccupancy | null {
   if (context && Number.isFinite(context.usedTokens) && context.usedTokens >= 0) {
     return context;
-  }
-  for (let index = series.length - 1; index >= 0; index -= 1) {
-    const point = series[index];
-    if (point.contextTokens != null) {
-      return { usedTokens: point.contextTokens, windowTokens: point.contextWindow };
-    }
   }
   return null;
 }
@@ -46,13 +56,11 @@ function resolveContext(
 function ContextHero({
   overall,
   context,
-  series,
 }: {
   overall: OverallUsage;
   context: ContextOccupancy | null;
-  series: ReplySeriesPoint[];
 }) {
-  const occupancy = resolveContext(context, series);
+  const occupancy = resolveContext(context);
   if (!occupancy) {
     return null;
   }
@@ -202,49 +210,30 @@ export function OverallView({
   context,
   selectedProfileKey,
   onSelectProfile,
-  messages,
-  messagesLoading,
-  messagesError,
-  onMessagesRetry,
+  messagesBlock,
 }: {
-  usage: DialogueUsage;
+  usage: UsageSummary;
   context: ContextOccupancy | null;
   selectedProfileKey: string;
   onSelectProfile: (key: string) => void;
-  messages: DialogueMessages | null;
-  messagesLoading: boolean;
-  messagesError: string | null;
-  onMessagesRetry: () => void;
+  messagesBlock: UsageMessagesBlockState;
 }) {
   const { overall, profiles } = usage;
-  // Only stats-bearing assistant messages matter; useShallow keeps the
-  // snapshot stable while streaming deltas update a stats-less message.
-  const statsMessages = useChatStore(
-    useShallow((state) =>
-      state.messages.filter((message) => message.role === "assistant" && message.stats != null),
-    ),
+  const statsMessages = useMemo(
+    () => toStatsMessages(messagesBlock.messages),
+    [messagesBlock.messages],
   );
-  // Assistant ids (stats-less included) give the true reply index; ids stay
-  // stable across streaming deltas.
-  const assistantIds = useChatStore(
-    useShallow((state) =>
-      state.messages.filter((message) => message.role === "assistant").map((message) => message.id),
-    ),
-  );
-  const ordinals = useMemo(() => {
-    const map = new Map<string, number>();
-    assistantIds.forEach((id, index) => {
-      map.set(id, index + 1);
-    });
-    return map;
-  }, [assistantIds]);
-  const series = useMemo(() => replySeries(statsMessages, ordinals), [statsMessages, ordinals]);
+  const series = useMemo(() => replySeries(statsMessages), [statsMessages]);
   const toolRows = useMemo(() => aggregateToolUsage(statsMessages), [statsMessages]);
   const kpis = buildKpis(overall);
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <ContextHero overall={overall} context={context} series={series} />
+      <p className="text-[11px] text-muted-foreground">
+        All-time totals for the whole dialogue. Activity, tool breakdown and message details
+        below use the loaded usage page.
+      </p>
+      <ContextHero overall={overall} context={context} />
       <KpiGrid tiles={kpis} />
       <CostCard overall={overall} profiles={profiles} />
       <TokensCard overall={overall} />
@@ -261,13 +250,7 @@ export function OverallView({
       <ToolsCard overall={overall} rows={toolRows} />
       <VoiceCards overall={overall} />
       <DecisionCard overall={overall} />
-      <StatsMessagesBlock
-        key="overall"
-        messages={messages}
-        loading={messagesLoading}
-        error={messagesError}
-        onRetry={onMessagesRetry}
-      />
+      <StatsMessagesBlock key="overall" {...messagesBlock} />
     </div>
   );
 }

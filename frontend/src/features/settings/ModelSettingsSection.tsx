@@ -109,7 +109,7 @@ export function ModelSettingsSection({
           <div className="flex flex-col gap-1">
             <Label>Context window</Label>
             <p className="text-xs text-muted-foreground">
-              Set on the LLM profile (context_window); conversation history is
+              Set on the LLM profile (context_window); dialogue history is
               trimmed to fit.
             </p>
           </div>
@@ -117,7 +117,7 @@ export function ModelSettingsSection({
             <span className="text-sm font-medium tabular-nums">
               {contextWindow > 0
                 ? `${contextWindow} tokens`
-                : "Not set — conversation history is not trimmed"}
+                : "Not set — dialogue history is not trimmed"}
             </span>
             <Button
               type="button"
@@ -152,7 +152,7 @@ export function ModelSettingsSection({
           <div className="flex flex-col gap-1">
             <Label htmlFor="preserve-thinking">Preserve reasoning</Label>
             <p id="preserve-thinking-hint" className="text-xs text-muted-foreground">
-              Send saved reasoning back to the model in the conversation history.
+              Send saved reasoning back to the model in the dialogue history.
               Applies from the next reply.
             </p>
           </div>

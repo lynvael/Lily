@@ -43,7 +43,7 @@ export const MessageBubble = memo(function MessageBubble({
   const profilesSnapshot = useProfilesStore((state) => state.snapshot);
   const soundTags = useMemo(() => collectSoundTags(profilesSnapshot), [profilesSnapshot]);
   const replyFailureDiagnostic = useChatStore(
-    (state) => state.replyFailures[message.id]?.diagnostic,
+    (state) => state.replyFailures[message.id],
   );
 
   const activityView = useMemo(

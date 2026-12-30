@@ -474,7 +474,7 @@ export function AdvancedSettingsSection({
                   >
                     Used only for retort replies; yield replies use no instruction and
                     continue replies are queued. The prompt is transient and is not
-                    stored in the conversation.
+                    stored in the dialogue.
                   </p>
                 )}
               </div>

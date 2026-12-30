@@ -82,6 +82,8 @@ export function applyReplyEventToMessage(
     return message;
   }
   switch (event.kind) {
+    case "started":
+      return message;
     case "delta":
       return {
         ...message,

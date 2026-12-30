@@ -207,7 +207,11 @@ export function ToolsCard({
       return null;
     }
     return (
-      <SectionCard title="Tools" icon={Wrench}>
+      <SectionCard
+        title="Tools"
+        icon={Wrench}
+        footer={<Footnote>All-time totals for the whole dialogue.</Footnote>}
+      >
         <div className="flex min-w-0 flex-col gap-1">
           <StatRow label="Calls" value={String(overall.toolCalls)} />
           <StatRow label="Failed" value={String(overall.toolFailed)} />
@@ -224,10 +228,19 @@ export function ToolsCard({
       icon={Wrench}
       action={
         <span className="text-[11px] tabular-nums text-muted-foreground">
-          {overall.toolCalls} calls · {formatDurationMs(overall.toolMs)}
+          All-time: {overall.toolCalls} {overall.toolCalls === 1 ? "call" : "calls"} · {formatDurationMs(overall.toolMs)}
         </span>
       }
+      footer={
+        <Footnote>
+          Tool breakdown is based on the loaded usage messages page — not all-time totals.
+          Shares are within loaded tool calls; all-time totals are shown above.
+        </Footnote>
+      }
     >
+      <p className="text-[10px] text-muted-foreground">
+        Loaded usage messages page breakdown
+      </p>
       <ul className="flex min-w-0 flex-col gap-2">
         {rows.map((row) => {
           const share = totalCount > 0 ? Math.max(0, row.count) / totalCount : 0;

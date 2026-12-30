@@ -2,11 +2,7 @@ export const FAILURE_OPERATIONS = [
   "history.load",
   "reply.generate",
   "reply.cancel",
-  "conversation.list",
-  "conversation.create",
-  "conversation.rename",
-  "conversation.delete",
-  "conversation.send",
+  "message.send",
   "settings.load",
   "settings.refresh",
   "settings.save",
@@ -49,7 +45,7 @@ export const UNKNOWN_FAILURE_COPY: FailureCopy = {
 
 const FAILURE_COPY: Record<FailureOperation, FailureCopy> = {
   "history.load": {
-    explanation: "Could not load the conversation history.",
+    explanation: "Could not load the dialogue history.",
     action: "Try again. If it still fails, check the Journal for details.",
   },
   "reply.generate": {
@@ -60,23 +56,7 @@ const FAILURE_COPY: Record<FailureOperation, FailureCopy> = {
     explanation: "Could not stop the reply.",
     action: "Press Stop again.",
   },
-  "conversation.list": {
-    explanation: "Could not load the conversation list.",
-    action: "Try again.",
-  },
-  "conversation.create": {
-    explanation: "Could not create a new conversation.",
-    action: "Try again.",
-  },
-  "conversation.rename": {
-    explanation: "Could not rename the conversation.",
-    action: "Try again.",
-  },
-  "conversation.delete": {
-    explanation: "Could not delete the conversation.",
-    action: "Try again.",
-  },
-  "conversation.send": {
+  "message.send": {
     explanation: "Could not send the message.",
     action: "Try sending it again.",
   },

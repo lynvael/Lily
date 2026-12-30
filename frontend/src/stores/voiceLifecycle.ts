@@ -9,21 +9,16 @@ export function intentDirection(desired: boolean): MicIntentDirection {
 export interface MicLifecyclePatch {
   micEnabled?: boolean;
   micDesired?: boolean;
-  conversationId?: string | null;
-  desiredConversationId?: string | null;
 }
 
 export interface AppliedMicAckInput {
   sequence: number;
   currentSequence: number;
   desired: boolean;
-  target: string;
   issuedEventVersion: number;
   eventVersion: number;
   micEnabled: boolean;
-  conversationId: string | null;
   micDesired: boolean;
-  desiredConversationId: string | null;
 }
 
 export interface AppliedMicAckResolution {
@@ -41,38 +36,16 @@ export function resolveAppliedMicAck(
 
   if (input.desired) {
     if (input.eventVersion === input.issuedEventVersion) {
-      return {
-        stale: false,
-        applied: true,
-        patch: { micEnabled: true, conversationId: input.target },
-      };
+      return { stale: false, applied: true, patch: { micEnabled: true } };
     }
     if (!input.micEnabled) {
       return {
         stale: false,
         applied: false,
-        patch: { micDesired: false, desiredConversationId: null },
+        patch: { micDesired: false },
       };
     }
-    if (
-      input.conversationId !== null &&
-      input.conversationId !== "" &&
-      input.conversationId !== input.target
-    ) {
-      return {
-        stale: false,
-        applied: false,
-        patch: {
-          micDesired: true,
-          desiredConversationId: input.conversationId,
-        },
-      };
-    }
-    return {
-      stale: false,
-      applied: true,
-      patch: input.conversationId ? {} : { conversationId: input.target },
-    };
+    return { stale: false, applied: true, patch: {} };
   }
 
   const patch: MicLifecyclePatch = {};
@@ -82,35 +55,23 @@ export function resolveAppliedMicAck(
   if (input.micDesired) {
     patch.micDesired = false;
   }
-  if (input.desiredConversationId !== null) {
-    patch.desiredConversationId = null;
-  }
   return { stale: false, applied: true, patch };
 }
 
 export interface ReconcileActualInput {
   micEnabled: boolean;
-  conversationId: string | null;
 }
 
 export function reconcileDesiredToActual(input: ReconcileActualInput): {
   micDesired: boolean;
-  desiredConversationId: string | null;
 } {
-  if (input.micEnabled && input.conversationId) {
-    return {
-      micDesired: true,
-      desiredConversationId: input.conversationId,
-    };
-  }
-  return { micDesired: false, desiredConversationId: null };
+  return { micDesired: input.micEnabled };
 }
 
 export interface RejectedMicAckInput {
   sequence: number;
   currentSequence: number;
   micEnabled: boolean;
-  conversationId: string | null;
 }
 
 export function resolveRejectedMicAck(input: RejectedMicAckInput): {
@@ -122,10 +83,7 @@ export function resolveRejectedMicAck(input: RejectedMicAckInput): {
   }
   return {
     stale: false,
-    patch: reconcileDesiredToActual({
-      micEnabled: input.micEnabled,
-      conversationId: input.conversationId,
-    }),
+    patch: reconcileDesiredToActual({ micEnabled: input.micEnabled }),
   };
 }
 
@@ -183,8 +141,6 @@ export interface VoiceStatusSuccessPatch {
   available: boolean;
   micEnabled: boolean;
   micDesired: boolean;
-  conversationId: string | null;
-  desiredConversationId: string | null;
   playbackMessageId: string | null;
   loading: false;
   statusLoaded: true;
@@ -193,14 +149,11 @@ export interface VoiceStatusSuccessPatch {
 }
 
 export function statusSuccessPatch(status: VoiceStatus): VoiceStatusSuccessPatch {
-  const conversationId = status.conversationId || null;
   return {
     state: status.state,
     available: status.available,
     micEnabled: status.micEnabled,
     micDesired: status.micEnabled,
-    conversationId,
-    desiredConversationId: status.micEnabled ? conversationId : null,
     playbackMessageId: status.playbackMessageId || null,
     loading: false,
     statusLoaded: true,

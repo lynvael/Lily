@@ -2,13 +2,13 @@ import { useId, useMemo, useState, type ReactNode } from "react";
 import { ChevronDown, Loader2, MessageSquare } from "lucide-react";
 import { cn } from "cn";
 import { ErrorNotice } from "../../components/common/ErrorNotice";
+import { Button } from "../../components/ui/button";
 import type {
   DecisionCall,
   DecisionDetail,
-  DialogueMessage,
-  DialogueMessages,
   MessageKindUsage,
   MessageStats as MessageStatsData,
+  UsageMessage,
 } from "../../lib/backend";
 import { useProfilesStore } from "../../stores/profilesStore";
 import { MessageStatsDetail } from "./MessageStats";
@@ -51,7 +51,7 @@ function matchesScope(group: MessageKindUsage, scope: ProfileScope): boolean {
   );
 }
 
-function buildSections(message: DialogueMessage, scope: ProfileScope | null): SectionModel[] {
+function buildSections(message: UsageMessage, scope: ProfileScope | null): SectionModel[] {
   const groups = scope
     ? message.groups.filter((group) => matchesScope(group, scope))
     : message.groups;
@@ -95,8 +95,8 @@ function buildSections(message: DialogueMessage, scope: ProfileScope | null): Se
   return sections;
 }
 
-function buildMessageRows(messages: DialogueMessage[], scope: ProfileScope | null) {
-  const rows: { message: DialogueMessage; sections: SectionModel[] }[] = [];
+function buildMessageRows(messages: UsageMessage[], scope: ProfileScope | null) {
+  const rows: { message: UsageMessage; sections: SectionModel[] }[] = [];
   for (const message of messages) {
     const sections = buildSections(message, scope);
     if (sections.length > 0) {
@@ -106,7 +106,7 @@ function buildMessageRows(messages: DialogueMessage[], scope: ProfileScope | nul
   return rows;
 }
 
-function messageDisplayText(message: DialogueMessage, soundTags: string[]): string {
+function messageDisplayText(message: UsageMessage, soundTags: string[]): string {
   if (message.role !== "assistant" || message.text === "") {
     return message.text;
   }
@@ -378,19 +378,40 @@ function KindUsageBody({
   }
 }
 
+export interface UsageMessagesBlockState {
+  messages: UsageMessage[] | null;
+  unattributed: MessageKindUsage[];
+  loading: boolean;
+  error: string | null;
+  olderCursor: string;
+  newerCursor: string;
+  loadingOlder: boolean;
+  loadingNewer: boolean;
+  olderError: string | null;
+  newerError: string | null;
+  onRetry: () => void | Promise<void>;
+  onLoadOlder: () => void | Promise<void>;
+  onLoadNewer: () => void | Promise<void>;
+}
+
 export function StatsMessagesBlock({
   messages,
+  unattributed: unattributedSource,
   loading,
   error,
+  olderCursor,
+  newerCursor,
+  loadingOlder,
+  loadingNewer,
+  olderError,
+  newerError,
   onRetry,
+  onLoadOlder,
+  onLoadNewer,
   profileKind,
   profileId,
   profileModel,
-}: {
-  messages: DialogueMessages | null;
-  loading: boolean;
-  error: string | null;
-  onRetry: () => void | Promise<void>;
+}: UsageMessagesBlockState & {
   profileKind?: string;
   profileId?: string;
   profileModel?: string;
@@ -407,17 +428,15 @@ export function StatsMessagesBlock({
     [profileKind, profileId, profileModel],
   );
   const rows = useMemo(
-    () => (messages ? buildMessageRows(messages.messages, scope) : []),
+    () => (messages ? buildMessageRows(messages, scope) : []),
     [messages, scope],
   );
   const unattributed = useMemo(
     () =>
-      messages
-        ? scope
-          ? messages.unattributed.filter((group) => matchesScope(group, scope))
-          : messages.unattributed
-        : [],
-    [messages, scope],
+      scope
+        ? unattributedSource.filter((group) => matchesScope(group, scope))
+        : unattributedSource,
+    [unattributedSource, scope],
   );
   const unattributedCallCount = unattributed.reduce((sum, group) => sum + group.calls, 0);
 
@@ -465,11 +484,69 @@ export function StatsMessagesBlock({
         Loading messages…
       </p>
     );
-  } else if (rows.length === 0 && unattributed.length === 0) {
+  } else if (
+    (messages === null || messages.length === 0) &&
+    unattributed.length === 0 &&
+    olderCursor === "" &&
+    newerCursor === ""
+  ) {
     body = emptyState;
   } else {
+    const pagingControls = (
+      <>
+        {(olderCursor !== "" || loadingOlder || olderError !== null) && (
+          <div className="flex flex-col gap-1">
+            {olderError !== null ? (
+              <ErrorNotice
+                operation="statistics.messages"
+                diagnostic={olderError}
+                onRetry={() => void onLoadOlder()}
+                retrying={loadingOlder}
+              />
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="w-fit"
+                onClick={() => void onLoadOlder()}
+                disabled={loadingOlder}
+                aria-busy={loadingOlder || undefined}
+              >
+                {loadingOlder ? "Loading older messages…" : "Load older messages"}
+              </Button>
+            )}
+          </div>
+        )}
+        {(newerCursor !== "" || loadingNewer || newerError !== null) && (
+          <div className="flex flex-col gap-1">
+            {newerError !== null ? (
+              <ErrorNotice
+                operation="statistics.messages"
+                diagnostic={newerError}
+                onRetry={() => void onLoadNewer()}
+                retrying={loadingNewer}
+              />
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="w-fit"
+                onClick={() => void onLoadNewer()}
+                disabled={loadingNewer}
+                aria-busy={loadingNewer || undefined}
+              >
+                {loadingNewer ? "Loading newer messages…" : "Load newer messages"}
+              </Button>
+            )}
+          </div>
+        )}
+      </>
+    );
     body = (
       <div className="flex min-w-0 flex-col gap-2">
+        {pagingControls}
         {rows.length === 0 ? (
           emptyState
         ) : (
@@ -542,7 +619,7 @@ export function StatsMessagesBlock({
         {unattributed.length > 0 && (
           <div className="flex min-w-0 flex-col gap-1.5">
             <h4 className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
-              Unattributed calls ({unattributedCallCount})
+              All-time unattributed calls ({unattributedCallCount})
             </h4>
             <ul className="flex min-w-0 flex-col gap-1.5">
               {unattributed.map((group) => {
@@ -594,7 +671,7 @@ export function StatsMessagesBlock({
       action={
         messages !== null ? (
           <span className="text-[11px] tabular-nums text-muted-foreground">
-            {rows.length} {rows.length === 1 ? "message" : "messages"}
+            Loaded page · {rows.length} {rows.length === 1 ? "message" : "messages"}
           </span>
         ) : undefined
       }

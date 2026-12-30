@@ -24,8 +24,6 @@ function panelInput(overrides: Partial<VoicePanelModeInput> = {}): VoicePanelMod
     error: null,
     playbackError: null,
     interruption: null,
-    activeConversationId: "conv-1",
-    activeLocked: false,
     profileSwitching: false,
     ...overrides,
   };
@@ -33,7 +31,6 @@ function panelInput(overrides: Partial<VoicePanelModeInput> = {}): VoicePanelMod
 
 const interruption: VoiceInterruptionEvent = {
   sessionId: "vs-1",
-  conversationId: "conv-1",
   decision: "retort",
   transcript: "hey",
 };
@@ -107,7 +104,7 @@ test("unavailable voice keeps a disabled factual mic control when permitted", ()
   assert.equal(unavailable.showMicControl, true);
   assert.equal(unavailable.micAction, "none");
   assert.equal(unavailable.micDisabled, true);
-  assert.equal(unavailable.micReason, "Voice is unavailable in this build");
+  assert.equal(unavailable.micReason, "Microphone capture is unavailable");
   assert.equal(unavailable.micLabel, "Dictate");
   assert.equal(unavailable.micAriaLabel, "Dictate — turn microphone on");
   assert.equal(unavailable.chatMicKind, "dictate");
@@ -121,7 +118,7 @@ test("unavailable voice keeps a disabled factual mic control when permitted", ()
   );
   assert.equal(statusError.layout, "expanded");
   assert.equal(statusError.showStatusError, true);
-  assert.equal(statusError.micReason, "Voice is unavailable");
+  assert.equal(statusError.micReason, "Microphone status is unavailable");
   assert.equal(statusError.micAction, "none");
 
   const loadingStatus = deriveVoicePanelMode(
@@ -129,21 +126,48 @@ test("unavailable voice keeps a disabled factual mic control when permitted", ()
   );
   assert.equal(loadingStatus.visible, true);
   assert.equal(loadingStatus.layout, "collapsed");
-  assert.equal(loadingStatus.micReason, "Loading voice status…");
+  assert.equal(loadingStatus.micReason, "Loading microphone status…");
 });
 
-test("chat enable requires an active unlocked conversation", () => {
-  const noConversation = deriveVoicePanelMode(
-    panelInput({ activeConversationId: null }),
+test("unavailable capture keeps playback identity and Stop playback available", () => {
+  const playing = deriveVoicePanelMode(
+    panelInput({
+      available: false,
+      statusLoaded: true,
+      state: "speaking",
+      playbackMessageId: "msg-1",
+      statusError: "voice pipeline unavailable",
+    }),
   );
-  assert.equal(noConversation.micAction, "none");
-  assert.equal(noConversation.micDisabled, true);
-  assert.equal(noConversation.micReason, "Select or create a conversation first");
+  assert.equal(playing.visible, true);
+  assert.equal(playing.layout, "expanded");
+  assert.equal(playing.showStopPlayback, true);
+  assert.equal(playing.showStatusError, true);
+  assert.equal(playing.showMicControl, true);
+  assert.equal(playing.micAction, "none");
+  assert.equal(playing.micDisabled, true);
+  assert.equal(playing.micReason, "Microphone status is unavailable");
+  assert.equal(/TTS|text to speech|speech/i.test(playing.micReason ?? ""), false);
 
-  const locked = deriveVoicePanelMode(panelInput({ activeLocked: true }));
-  assert.equal(locked.micAction, "none");
-  assert.equal(locked.micDisabled, true);
-  assert.equal(locked.micReason, "This conversation is being deleted");
+  const settingsPlaying = deriveVoicePanelMode(
+    panelInput({
+      screen: "settings",
+      available: false,
+      statusLoaded: true,
+      state: "speaking",
+      playbackMessageId: "msg-1",
+    }),
+  );
+  assert.equal(settingsPlaying.visible, true);
+  assert.equal(settingsPlaying.layout, "expanded");
+  assert.equal(settingsPlaying.showStopPlayback, true);
+  assert.equal(settingsPlaying.micReason, null);
+
+  const idleUnavailable = deriveVoicePanelMode(
+    panelInput({ available: false, statusLoaded: true }),
+  );
+  assert.equal(idleUnavailable.micReason, "Microphone capture is unavailable");
+  assert.equal(/TTS|text to speech|speech/i.test(idleUnavailable.micReason ?? ""), false);
 });
 
 test("connecting expands the chat panel and stays cancellable", () => {

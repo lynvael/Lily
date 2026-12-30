@@ -1,6 +1,6 @@
 import { LoaderCircle } from "lucide-react";
 import { cn } from "cn";
-import { GENERATING_REPLY_LABEL } from "../../stores/backgroundGeneration";
+export const GENERATING_REPLY_LABEL = "Generating reply";
 
 export function GeneratingMarker({
   className,

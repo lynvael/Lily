@@ -65,7 +65,7 @@ function makeStats(overrides: Partial<MessageStats> = {}): MessageStats {
 function makeCall(overrides: Partial<MessageToolCall> = {}): MessageToolCall {
   return {
     id: "call-1",
-    name: "create_conversation",
+    name: "search_notes",
     arguments: "{}",
     status: "running",
     durationMs: 0,
@@ -78,7 +78,6 @@ test("delta creates the assistant message and appends the chunk", () => {
   const messages = [user];
   const event: ReplyEventDTO = {
     kind: "delta",
-    conversationId: "conv-1",
     messageId: "assistant-1",
     delta: "Hel",
   };
@@ -114,7 +113,6 @@ test("delta appends existing content and preserves artifacts", () => {
   });
   const event: ReplyEventDTO = {
     kind: "delta",
-    conversationId: "conv-1",
     messageId: "assistant-1",
     delta: "lo",
   };
@@ -141,7 +139,6 @@ test("reasoning appends to reasoning only and streams", () => {
   });
   const event: ReplyEventDTO = {
     kind: "reasoning",
-    conversationId: "conv-1",
     messageId: "assistant-1",
     delta: " and step 2",
   };
@@ -161,7 +158,6 @@ test("tool appends a new call and replaces a known call by id", () => {
   const runningCall = makeCall({ status: "completed", result: "{}", durationMs: 12 });
   const appendEvent: ReplyEventDTO = {
     kind: "tool",
-    conversationId: "conv-1",
     messageId: "assistant-1",
     call: runningCall,
   };
@@ -178,7 +174,6 @@ test("tool appends a new call and replaces a known call by id", () => {
   const finalCall = makeCall({ status: "completed", result: "done", durationMs: 40 });
   const replaceEvent: ReplyEventDTO = {
     kind: "tool",
-    conversationId: "conv-1",
     messageId: "assistant-1",
     call: finalCall,
   };
@@ -203,7 +198,6 @@ test("done sets final text, completes and keeps updatedAt", () => {
   });
   const event: ReplyEventDTO = {
     kind: "done",
-    conversationId: "conv-1",
     messageId: "assistant-1",
     text: "final",
     stats: newStats,
@@ -222,9 +216,9 @@ test("done sets final text, completes and keeps updatedAt", () => {
 test("terminal events keep existing stats when the event carries none", () => {
   const oldStats = makeStats();
   const events: ReplyEventDTO[] = [
-    { kind: "done", conversationId: "conv-1", messageId: "assistant-1", text: "x" },
-    { kind: "failed", conversationId: "conv-1", messageId: "assistant-1", error: "boom" },
-    { kind: "cancelled", conversationId: "conv-1", messageId: "assistant-1" },
+    { kind: "done", messageId: "assistant-1", text: "x" },
+    { kind: "failed", messageId: "assistant-1", error: "boom" },
+    { kind: "cancelled", messageId: "assistant-1" },
   ];
 
   for (const event of events) {
@@ -244,7 +238,6 @@ test("done creates a completed assistant message when missing", () => {
   const stats = makeStats();
   const event: ReplyEventDTO = {
     kind: "done",
-    conversationId: "conv-1",
     messageId: "assistant-1",
     text: "final",
     stats,
@@ -277,7 +270,6 @@ test("failed settles running tool calls and flags errors", () => {
   });
   const event: ReplyEventDTO = {
     kind: "failed",
-    conversationId: "conv-1",
     messageId: "assistant-1",
     error: "provider error",
   };
@@ -307,7 +299,6 @@ test("cancelled settles running tool calls without isError", () => {
   });
   const event: ReplyEventDTO = {
     kind: "cancelled",
-    conversationId: "conv-1",
     messageId: "assistant-1",
   };
 
@@ -335,7 +326,6 @@ test("applyReplyEventToMessage ignores messages with a different id", () => {
   const message = makeMessage({ id: "other" });
   const event: ReplyEventDTO = {
     kind: "delta",
-    conversationId: "conv-1",
     messageId: "assistant-1",
     delta: "chunk",
   };
@@ -347,7 +337,6 @@ test("empty messageId leaves the thread untouched", () => {
   const messages = [makeUserMessage()];
   const event: ReplyEventDTO = {
     kind: "failed",
-    conversationId: "conv-1",
     messageId: "",
     error: "stream failed",
   };

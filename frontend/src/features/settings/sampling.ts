@@ -33,7 +33,7 @@ interface FieldSpec {
   integer?: boolean;
 }
 
-// Ranges mirror internal/conversation/domain/params.go (Validate()).
+// Ranges mirror the backend generation param validation.
 export const PARAM_FIELDS: FieldSpec[] = [
   { key: "temperature", label: "Temperature", hint: "0 — precise, 2 — creative", min: 0, max: 2 },
   { key: "topP", label: "Top P", hint: "Probability mass of tokens", exclusiveMin: 0, max: 1 },

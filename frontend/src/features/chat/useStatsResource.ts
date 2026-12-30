@@ -14,7 +14,7 @@ export interface StatsResource<T> extends StatsResourceState<T> {
 /** React binding for `createStatsResource`; call once per independent resource. */
 export function useStatsResource<T>(
   initiallyLoading: boolean,
-  fetchForConversation: (conversationId: string) => Promise<T>,
+  fetch: () => Promise<T>,
 ): StatsResource<T> {
   const [state, setState] = useState<StatsResourceState<T>>(() => ({
     data: null,
@@ -22,7 +22,7 @@ export function useStatsResource<T>(
     error: null,
   }));
   const [controller] = useState(() =>
-    createStatsResource(fetchForConversation, setState, errorMessage),
+    createStatsResource(fetch, setState, errorMessage),
   );
 
   return { ...state, load: controller.load, invalidate: controller.invalidate };

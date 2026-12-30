@@ -7,9 +7,8 @@
 // (see wailsBackend.ts): the project compiles without generated bindings.
 //
 // Events (emitted by Go):
-//   reply.delta, reply.reasoning, reply.tool, reply.activity, reply.done,
-//   reply.failed, reply.cancelled;
-//   conversation.created;
+//   reply.started, reply.delta, reply.reasoning, reply.tool, reply.activity,
+//   reply.done, reply.failed, reply.cancelled;
 //   voice.state, voice.transcript, voice.interruption, voice.micLevel.
 
 import { createWailsBackend, wailsBindingsAvailable } from "./wailsBackend";
@@ -80,6 +79,18 @@ export interface MessageStats {
 export interface ContextOccupancy {
   usedTokens: number;
   windowTokens: number;
+}
+
+/** Page direction accepted by GetHistory/GetUsageMessages. */
+export type PageDirection = "older" | "newer";
+
+/** One keyset page of the single dialogue, chronological within the page. */
+export interface HistoryPage {
+  messages: Message[];
+  /** Opaque cursor for the next page in that direction; empty means none. */
+  olderCursor: string;
+  newerCursor: string;
+  context: ContextOccupancy | null;
 }
 
 /** Lifecycle state of one recorded tool call. */
@@ -160,22 +171,6 @@ export interface Message {
   activity?: MessageActivity;
 }
 
-export interface ConversationSummary {
-  id: string;
-  title: string;
-  updatedAt: string;
-}
-
-export interface Conversation {
-  id: string;
-  title: string;
-  createdAt: string;
-  updatedAt: string;
-  messages: Message[];
-  /** Occupancy of the last assistant reply with stats; null when none. */
-  context: ContextOccupancy | null;
-}
-
 /**
  * Generation params in the GetSettings response: materialized values
  * (backend defaults arrive as numbers, 0 is a real value).
@@ -239,7 +234,7 @@ export interface Settings {
   noiseSuppressionDb: number;
   /** TTS phrase soft limit in runes (integer 20–1000, default 120). */
   ttsPhraseLimitRunes: number;
-  /** Send saved reasoning back to the model in the conversation history; default true. */
+  /** Send saved reasoning back to the model in the dialogue history; default true. */
   preserveThinking: boolean;
   /** Microphone capture switch; default true. */
   microphoneEnabled: boolean;
@@ -344,52 +339,33 @@ export interface UpdateDefaultModelArgs {
 }
 
 export type ReplyEventDTO =
-  | { kind: "delta"; conversationId: string; messageId: string; delta: string }
-  | { kind: "reasoning"; conversationId: string; messageId: string; delta: string }
-  | { kind: "tool"; conversationId: string; messageId: string; call: MessageToolCall }
+  | { kind: "started"; messageId: string }
+  | { kind: "delta"; messageId: string; delta: string }
+  | { kind: "reasoning"; messageId: string; delta: string }
+  | { kind: "tool"; messageId: string; call: MessageToolCall }
   | {
       kind: "activity";
-      conversationId: string;
       messageId: string;
       entries?: MessageActivityEntry[];
       rounds?: MessageActivityRound[];
     }
   | {
       kind: "done";
-      conversationId: string;
       messageId: string;
       text: string;
       stats?: MessageStats;
     }
   | {
       kind: "failed";
-      conversationId: string;
       messageId: string;
       error: string;
       stats?: MessageStats;
     }
   | {
       kind: "cancelled";
-      conversationId: string;
       messageId: string;
       stats?: MessageStats;
     };
-
-/** Event emitted by the create_conversation app tool (or a voice create). */
-export interface ConversationCreatedEvent {
-  conversationId: string;
-  title: string;
-  /** Stable assistant reply ID; present on an exchange move (not legacy create). */
-  messageId?: string;
-  /** Ordered user message IDs of the moved exchange. */
-  userMessageIds?: string[];
-  /** Previous owner of the moved exchange. */
-  originConversationId?: string;
-  /** True when the empty origin was deleted in the transfer transaction. */
-  originDeleted?: boolean;
-  /** Immutable exchange snapshot committed at the transfer boundary. */
-  messages?: Message[];
-}
 
 export type VoiceState =
   | "idle"
@@ -407,8 +383,6 @@ export interface VoiceStatus {
   /** False without cgo/audio adapters (server/headless); controls are disabled. */
   available: boolean;
   micEnabled: boolean;
-  /** Conversation the voice session currently targets; empty when none. */
-  conversationId: string;
   /** Assistant message whose speech is currently playing; empty when none. */
   playbackMessageId: string;
   /** Live playback volume in [0, 1]. */
@@ -418,7 +392,6 @@ export interface VoiceStatus {
 export interface VoiceStateEvent {
   state: VoiceState;
   sessionId: string;
-  conversationId: string;
   micEnabled: boolean;
   /** Assistant message whose speech is currently playing; empty when none. */
   playbackMessageId: string;
@@ -426,13 +399,11 @@ export interface VoiceStateEvent {
 }
 
 export interface VoiceTranscriptEvent {
-  conversationId: string;
   text: string;
 }
 
 export interface VoiceInterruptionEvent {
   sessionId: string;
-  conversationId: string;
   decision: InterruptionDecision;
   transcript: string;
 }
@@ -468,7 +439,7 @@ export interface CostSummary {
   unpricedCalls: number;
 }
 
-/** Dialogue-wide aggregates across all metered calls of the conversation. */
+/** Dialogue-wide aggregates across all metered calls. */
 export interface OverallUsage {
   models: ModelRef[];
   llmTokens: TokenStats;
@@ -516,11 +487,6 @@ export interface ProfileUsage {
   charsIn: number;
   audioOutMs: number;
   cost: CostSummary;
-}
-
-export interface DialogueUsage {
-  overall: OverallUsage;
-  profiles: ProfileUsage[];
 }
 
 /** One metered kind of a dialogue message (tool excluded). */
@@ -572,7 +538,16 @@ export interface DecisionCall {
   detail?: DecisionDetail | null;
 }
 
-export interface DialogueMessage {
+/** All-time global usage summary returned by GetUsageSummary. */
+export interface UsageSummary {
+  overall: OverallUsage;
+  profiles: ProfileUsage[];
+  /** Records not attributed to a message (tool records excluded). */
+  unattributed: MessageKindUsage[];
+}
+
+/** One dialogue message with its metered usage groups and reply stats. */
+export interface UsageMessage {
   messageId: string;
   role: string;
   status: string;
@@ -582,9 +557,11 @@ export interface DialogueMessage {
   groups: MessageKindUsage[];
 }
 
-export interface DialogueMessages {
-  messages: DialogueMessage[];
-  unattributed: MessageKindUsage[];
+/** One keyset page of usage detail messages, chronological within the page. */
+export interface UsageMessagesPage {
+  messages: UsageMessage[];
+  olderCursor: string;
+  newerCursor: string;
 }
 
 export type JournalSource = "current" | "previous";
@@ -652,17 +629,12 @@ export interface RecordingLevelResult {
 }
 
 export interface Backend {
-  listConversations(): Promise<ConversationSummary[]>;
-  createConversation(title: string): Promise<Conversation>;
-  getConversation(id: string): Promise<Conversation>;
-  /** Renames a conversation; the title is trimmed and must be 1..200 runes. */
-  renameConversation(id: string, title: string): Promise<void>;
-  deleteConversation(id: string): Promise<void>;
-  /** Starts generation; returns the assistant message ID, deltas arrive via onReplyEvent. */
-  sendMessage(conversationID: string, text: string): Promise<string>;
-  cancelGeneration(conversationID: string): Promise<void>;
-  /** Cancels the active reply by stable reply ID across an exchange move. */
-  cancelReply(conversationID: string, messageID: string): Promise<void>;
+  /** Starts generation; returns the assistant reply ID, events arrive via onReplyEvent. */
+  sendMessage(text: string): Promise<string>;
+  /** Returns one keyset page of the single dialogue; empty cursor returns the newest page. */
+  getHistory(cursor: string, direction: PageDirection, limit: number): Promise<HistoryPage>;
+  /** Cancels the active reply by stable reply ID; stale or finished IDs are safe no-ops. */
+  cancelReply(replyID: string): Promise<void>;
   getSettings(): Promise<Settings>;
   updateDefaultModel(args: UpdateDefaultModelArgs): Promise<void>;
   selectSTTProfile(id: string): Promise<void>;
@@ -693,11 +665,10 @@ export interface Backend {
   setSecret(ref: string, value: string): Promise<SecretStatus>;
   clearSecret(ref: string): Promise<SecretStatus>;
   /**
-   * Applies an ordered microphone intent: empty conversationID = Off, otherwise
-   * target that conversation. Returns true only when applied; false (without
-   * error) when stale/superseded. Real failures reject.
+   * Applies an ordered target-free microphone intent. Returns true only when
+   * applied; false (without error) when stale/superseded. Real failures reject.
    */
-  setMicIntent(sequence: number, conversationID: string): Promise<boolean>;
+  setMicIntent(sequence: number, enabled: boolean): Promise<boolean>;
   getVoiceStatus(): Promise<VoiceStatus>;
   /** Live playback volume [0, 1] (applied immediately). */
   setVoiceVolume(volume: number): Promise<void>;
@@ -708,10 +679,14 @@ export interface Backend {
   /** Starts tapping the given input device (empty string = system default) for mic level events. */
   startMicMonitor(deviceId: string): Promise<void>;
   stopMicMonitor(): Promise<void>;
-  /** Dialogue-wide usage summary (Overall + per-profile aggregates) for one conversation. */
-  getDialogueUsage(conversationId: string): Promise<DialogueUsage>;
-  /** Per-message statistics plus usage records not attributed to any message. */
-  getDialogueMessages(conversationId: string): Promise<DialogueMessages>;
+  /** Global all-time usage summary (Overall, profiles and unattributed detail). */
+  getUsageSummary(): Promise<UsageSummary>;
+  /** Paginated per-message usage detail for the single dialogue. */
+  getUsageMessages(
+    cursor: string,
+    direction: PageDirection,
+    limit: number,
+  ): Promise<UsageMessagesPage>;
   /** Opens the separate Journal (log viewer) window, optionally at the given bounds. */
   openJournal(bounds?: JournalBounds): Promise<void>;
   getJournalInfo(): Promise<JournalInfo>;
@@ -721,7 +696,6 @@ export interface Backend {
   openJournalLocation(source: JournalSource): Promise<void>;
   /** Subscribes to stream events; returns an unsubscribe function. */
   onReplyEvent(handler: (event: ReplyEventDTO) => void): () => void;
-  onConversationCreated(handler: (event: ConversationCreatedEvent) => void): () => void;
   onVoiceState(handler: (event: VoiceStateEvent) => void): () => void;
   onVoiceTranscript(handler: (event: VoiceTranscriptEvent) => void): () => void;
   onVoiceInterruption(handler: (event: VoiceInterruptionEvent) => void): () => void;

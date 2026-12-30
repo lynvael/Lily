@@ -21,7 +21,6 @@ import {
   DEFAULT_LILY_VOICE_ENABLED,
   DEFAULT_MICROPHONE_ENABLED,
 } from "../../lib/defaults";
-import { selectActiveConversationLocked, useChatStore } from "../../stores/chatStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useVoiceStore } from "../../stores/voiceStore";
 import { VoiceDashedLevelMeter } from "./VoiceDashedLevelMeter";
@@ -63,9 +62,6 @@ export function VoicePanel({ screen }: { screen: VoicePanelScreen }) {
   const dismissError = useVoiceStore((store) => store.dismissError);
   const dismissPlaybackError = useVoiceStore((store) => store.dismissPlaybackError);
 
-  const activeConversationId = useChatStore((store) => store.activeConversationId);
-  const activeLocked = useChatStore(selectActiveConversationLocked);
-
   const microphoneEnabled = useSettingsStore(
     (store) => store.settings?.microphoneEnabled ?? DEFAULT_MICROPHONE_ENABLED,
   );
@@ -96,8 +92,6 @@ export function VoicePanel({ screen }: { screen: VoicePanelScreen }) {
     error,
     playbackError,
     interruption,
-    activeConversationId,
-    activeLocked,
     profileSwitching,
   });
 
@@ -138,8 +132,8 @@ export function VoicePanel({ screen }: { screen: VoicePanelScreen }) {
     }
     if (mode.micAction === "disable") {
       void disableMic();
-    } else if (mode.micAction === "enable" && activeConversationId !== null) {
-      void enableMic(activeConversationId);
+    } else if (mode.micAction === "enable") {
+      void enableMic();
     }
   };
 

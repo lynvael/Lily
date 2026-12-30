@@ -42,10 +42,10 @@ test("every failure operation has complete explanation and action wording", () =
 
 test("mapping covers representative operation boundaries", () => {
   assert.deepEqual(failureCopy("history.load"), {
-    explanation: "Could not load the conversation history.",
+    explanation: "Could not load the dialogue history.",
     action: "Try again. If it still fails, check the Journal for details.",
   });
-  assert.deepEqual(failureCopy("conversation.send"), {
+  assert.deepEqual(failureCopy("message.send"), {
     explanation: "Could not send the message.",
     action: "Try sending it again.",
   });
@@ -198,12 +198,12 @@ test("uiFailureFrom keeps only the operation and bounded diagnostic", () => {
     operation: "reply.generate",
     diagnostic: "provider said no",
   });
-  assert.deepEqual(uiFailureFrom("conversation.list", "plain failure"), {
-    operation: "conversation.list",
+  assert.deepEqual(uiFailureFrom("history.load", "plain failure"), {
+    operation: "history.load",
     diagnostic: "plain failure",
   });
-  assert.deepEqual(uiFailureFrom("conversation.send", new Error("")), {
-    operation: "conversation.send",
+  assert.deepEqual(uiFailureFrom("message.send", new Error("")), {
+    operation: "message.send",
   });
   assert.deepEqual(uiFailureFrom("voice.status", "Unknown error"), {
     operation: "voice.status",
