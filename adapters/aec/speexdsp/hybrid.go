@@ -518,7 +518,7 @@ func jointTapGains(micWin, refWin []float32, maxLag int, lags *[sparseMaxTaps]in
 	}
 	for i := 0; i < nTaps; i++ {
 		g := aug[i][nTaps]
-		if math.IsNaN(g) || math.IsInf(g, 0) || g < sparseMinTapGain || g > sparseMaxGain {
+		if math.IsNaN(g) || math.IsInf(g, 0) || math.Abs(g) < sparseMinTapGain || math.Abs(g) > sparseMaxGain {
 			return false
 		}
 		gains[i] = g
