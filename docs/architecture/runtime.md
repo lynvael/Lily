@@ -15,15 +15,22 @@ Lookup: `internal/platform/config`, `internal/platform/secrets`, `internal/boots
 |---|---|---|
 | `LILY_CONFIG` | JSON config path | `<configDir>/config.json` (`%APPDATA%\Lily`) |
 | `LILY_ENV_FILE` | `.env` path | `<configDir>/.env` if present, else `./.env`; missing OK |
-| `LILY_DB_PATH` | SQLite path | `<configDir>/lily.db` |
+| `LILY_DB_PATH` | SQLite path; process env > `.env` > `config.json` `dbPath`; an explicit env/`.env` path whose basename is legacy `lily.db` is rejected (`config.ErrLegacyDBPath`) | `<configDir>/lily-dialogue.db` |
 | `LILY_LOG_LEVEL` | shared level `debug`/`info`/`warn`/`error` (`warning`→`warn`; unknown→`info`); `.env`/env overrides config and locks Journal (`LogLevelSource`) | `debug` fresh install |
 | `LILY_ONNXRUNTIME_PATH` | ONNX Runtime DLL **file** | next to executable (working dir not searched); provisioned in `third_party/onnxruntime/win-x64/` |
 | `LILY_VAD_MODEL_PATH` | Silero VAD model file | `assets/models/silero_vad.onnx`; absent → embedded copy materialized to disk cache |
 | `LILY_INTEGRATION_CONFIG` | tests only: manual real-provider suite ([ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md)) | walks upward to `local/integration.json`; tests skip if absent |
 
 - Precedence JSON < `.env` < process env. `config.Load()` inserts `.env` between JSON and env and
-  maps `LILY_DB_PATH`/`LILY_LOG_LEVEL`; other `.env` values stay secrets. `LILY_ONNXRUNTIME_PATH`,
+  reads `LILY_DB_PATH` separately (`process env` > `.env` > `config.json`), maps `LILY_LOG_LEVEL`;
+  other `.env` values stay secrets. `LILY_ONNXRUNTIME_PATH`,
   `LILY_VAD_MODEL_PATH`, `LILY_CONFIG`, `LILY_ENV_FILE` are process-env only.
+- Database path policy (`config.resolveDBPath`): default `<configDir>/lily-dialogue.db`; an
+  explicit `config.json` `dbPath` equal to the legacy default `<configDir>/lily.db` is redirected
+  to the sibling `lily-dialogue.db`; other custom `config.json` paths are preserved; an explicit
+  process-env or `.env` `LILY_DB_PATH` naming `lily.db` anywhere fails closed with
+  `config.ErrLegacyDBPath`. The legacy file is never opened, migrated or modified
+  ([persistence.md](persistence.md#database-path-and-legacy-guard)).
 - Secrets: `process env > OS keyring > .env` (empty absent); engine profiles use derived refs
   `LILY_<TYPE>_<ID>` (`LLM`/`STT`/`TTS`/`DECISION`, id uppercased, `-` → `_`), store no `secret_ref`.
   Missing secret (`ErrNotFound`) → `engines.ErrSecretNotFound` → empty secret (no `Authorization`;
@@ -35,7 +42,8 @@ Lookup: `internal/platform/config`, `internal/platform/secrets`, `internal/boots
   fine; unknown keys (`engines.*`, `arbiterProfileId`) are ignored without migration. Only in-app
   writer: `platform/config.WriteLogLevel` (Journal; key-preserving, atomic, `ErrLogLevelLocked`).
 - Files in `%APPDATA%\Lily`: `config.json`, `settings.json`, `profiles.json` v1, `lily.log`/
-  `lily.log.1` (JSON Lines, 25 MiB, one `.1` backup; fixed path, no env var/key), `lily.db`.
+  `lily.log.1` (JSON Lines, 25 MiB, one `.1` backup; fixed path, no env var/key),
+  `lily-dialogue.db` (new default; legacy `lily.db` is left untouched and never opened).
   `.env.example` shows derived names and planned integration names;
   `integration.example.json` is the placeholder for untracked `local/integration.json`.
 
@@ -52,50 +60,57 @@ Lookup: `internal/platform/config`, `internal/platform/secrets`, `internal/boots
    `bootstrap: resolve log file path`; open error → warning `bootstrap: open log file, using stderr
    only` (stderr-only); on success `slog.SetDefault(fileLogger)`. The deferred close runs after the
    shutdown defer (LIFO); close errors warn and restore stderr.
-3. **Storage and settings.** `sqlite.Open(ctx, cfg.DBPath)` then `db.Migrate(ctx)` before registries;
-   idempotent `shutdown` (`sync.Once`) deferred right after `Open` (error paths and `OnShutdown`
-   share one order). Then repositories, `usageapp.NewService`, event-spool `Clear` once (2 s timeout,
-   failure warning) before any voice service. `settings/app.New` over file stores, `engineCatalog`,
-   `secretStoreAdapter`; `settingsSvc.Load(ctx)` after DB open, before services (clears missing
-   profile refs with warnings, best-effort saves).
+3. **Storage and settings.** `sqlite.Open(ctx, cfg.DBPath)` validates an existing non-empty file
+   read-only (legacy/incompatible schema fails before any write or journal change) then opens;
+   `db.Migrate(ctx)` validates the schema before goose applies the single `000001_init.sql` before
+   registries; idempotent `shutdown` (`sync.Once`) deferred right after `Open` (error paths and
+   `OnShutdown` share one order). Then `DialogueRepository`, `UsageRepository`,
+   `usageapp.NewService`, event-spool `Clear` once (2 s timeout, failure warning) before any voice
+   service. `settings/app.New` over file stores, `engineCatalog`, `secretStoreAdapter`;
+   `settingsSvc.Load(ctx)` after DB open, before services (clears missing profile refs with
+   warnings, best-effort saves).
 4. **Registries and services.** Four registries (LLM/STT/TTS/Decision: `openai`, `openai`,
    `openai`/`omnivoice`, `decisions`) are built in `Run` in every compilation, registered explicitly (no `init()`); profiles resolve on every `Build`
    ([engines.md](engines.md)). `newUsageAdapter` implements both recorder ports (profile → model +
    `engines.Pricing` snapshot; missing profile/parse error → unpriced with log;
-   [statistics.md](statistics.md)). `conversation/app.NewService` (repository, model factory,
-   `settingsProfileProvider`, `newToolExecutor(nil)` executor, logger,
+   [statistics.md](statistics.md)). `conversation/app.NewService` (dialogue repository, model
+   factory, `settingsProfileProvider`, `newToolExecutor(nil)` executor, logger,
    usage/reply-preference options) receives the `conversation/ports.ToolExecutor[ReplyEvent]`
    bridge built once per service in `internal/bootstrap/tools.go`; `toolExecutorAdapter` wraps
-   the standalone `internal/tools` default registry (built-in `create_conversation` + custom
-   overlay; not per turn) ([ADR-0006 app tools](../decisions/0006-app-tools.md),
-   [ADR-0025 standalone tools](../decisions/0025-standalone-tools.md)). Immediately
-   after, before voice/UI,
-   `chatSvc.RecoverInterruptedGenerations(ctx)` runs: list failure aborts startup; corrupt or
-   unsaveable conversations are skipped with a log. Then `newLilyService` creates the single
-   `lily/app.Service[ReplyStream]` over one Lily entity for the application lifetime (the app
-   service constructs the `lily/arbiter` interruption scenario over the same entity and delegates
-   to it) with bridges: `lilyGenerationAdapter` (`conversation/app.SendUserMessages`),
-   `lilyInterruptionSettings` (`settings/app.Get` snapshot), `lilyHistory`
-   (`conversation/app.GetConversation`, last 12 messages) and the decision factory
-   (`registryFactory[lily/ports.DecisionModel]`). Lily errors abort startup (`bootstrap: lily`).
-   `newChatBackend` routes UI chat `SendMessage` through Lily; `newDialogueAdapter` routes voice
-   `SendMessages` through Lily and `Messages` directly to conversation; `newLilyInterruption`
-   implements `voice/ports.Interruption` over Lily `PrepareInterruption`/`ResolveInterruption`.
-   UI settings defaults come from `lily/domain.DefaultDecisionSystemPrompt` and `DefaultRetortPrompt`
+   the standalone `internal/tools` custom registry (empty by default; no built-in tool; not per
+   turn) ([ADR-0025 standalone tools](../decisions/0025-standalone-tools.md)). Immediately after,
+   before voice/UI, `chatSvc.RecoverInterrupted(ctx)` runs: an error aborts startup, marking any
+   unfinished pending/streaming assistant reply failed with its accepted batch kept. Then
+   `newLilyService` creates the single `lily/app.Service[ReplyStream]` over one Lily entity for
+   the application lifetime (the app service constructs the `lily/arbiter` interruption scenario
+   over the same entity and delegates to it) with bridges: `lilyGenerationAdapter`
+   (`conversation/app.SendUserMessages`), `lilyInterruptionSettings` (`settings/app.Get`
+   snapshot), `lilyHistory` (`conversation/app.RecentMessages`, last 12 raw messages) and the
+   decision factory (`registryFactory[lily/ports.DecisionModel]`). Lily errors abort startup
+   (`bootstrap: lily`). `newTurnCoordinator` becomes the single reply reader for text and voice;
+   the voice backend receives `newDialogueAdapter(coordinator)` and `newLilyInterruption(lilySvc)`;
+   `attachCoordinatorVoice` connects the shared reader to the voice service;
+   `newChatBackend(coordinator)` routes UI chat sends through Lily; `ui.NewUsageService(usageSvc,
+   ui.WithHistoryReader(coordinator))` reads paged history; `ui.NewChatService` receives
+   `ui.WithMessageCosts(usageSvc)`. UI settings defaults come from
+   `lily/domain.DefaultDecisionSystemPrompt` and `DefaultRetortPrompt`
    ([ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md)).
 5. **Voice wiring (`newVoiceBackend`).** cgo: `sileroonnx.Initialize("")` resolves ONNX Runtime
    (explicit → `LILY_ONNXRUNTIME_PATH` → next to executable) and initializes it once; VAD, `malgo`
    audio/devices and shared STT/TTS factories are created; the decision registry/factory is owned
-   by Lily service wiring; `Echo: aecspeexdsp.NewFactory()` enables AEC in cgo builds;
-   `AudioDevices: malgo`; voice receives `Conversations: newDialogueAdapter(chatSvc, lilySvc)` and
-   `Interruptions: newLilyInterruption(lilySvc)`. Any init failure
-   (missing ONNX Runtime, factory/service error) is logged and falls back to
-   `unavailableVoiceBackend` (`available=false`; non-empty `SetMicIntent` → `ErrUnavailable`; empty
-   Off accepted). `CloseEnvironment` runs on construction failure. Idempotent
-   `voiceCloser` stops voice and closes ONNX Runtime only after a successful `Stop` (failed `Stop`
-   warns, skips close). Each `VoiceSession` gets a fresh detector
-   ([ADR-0005 cgo audio build](../decisions/0005-cgo-audio-build.md)); the `!cgo` stub returns the same unavailable
-   stub.
+   by Lily service wiring; `Echo: aecspeexdsp.NewFactory()` enables the integrated hybrid AEC;
+   `AudioDevices: malgo`; voice receives `Conversations: newDialogueAdapter(coordinator)` and
+   `Interruptions: newLilyInterruption(lilySvc)`. A VAD/ONNX init failure logs
+   `voice capture unavailable` and still constructs the voice service without VAD: status
+   `available=false`, mic capture/device listing/monitor unavailable, while text replies can still
+   synthesize/play through TTS and audio output if wired and Lily's voice is enabled. If required
+   output dependencies (settings, conversations, interruptions, synthesizers or audio output) are
+   missing or service construction fails, it falls back to `unavailableVoiceBackend`
+   (`available=false`; non-empty `SetMicIntent` → `ErrUnavailable`; empty Off accepted).
+   `CloseEnvironment` runs on construction failure. Idempotent `voiceCloser` stops voice and
+   closes ONNX Runtime only after a successful `Stop` (failed `Stop` warns, skips close). Each
+   `VoiceSession` gets a fresh detector ([ADR-0005 cgo audio build](../decisions/0005-cgo-audio-build.md));
+   the `!cgo` stub returns the same unavailable backend.
 6. **Desktop mode.** After the pre-start cancellation check (`ctx.Err() != nil` logs
    `bootstrap: shutdown requested before application start`, returns `nil`), Wails starts via
    `application.New` with services, `Assets: lily.Assets`, `Logger: slog.New(slog.DiscardHandler)`,
@@ -184,9 +199,14 @@ CGO-only contract ([ADR-0005 cgo audio build](../decisions/0005-cgo-audio-build.
 the `assets_test.go` checksum test. Manual real-provider suite awaits local config
 ([testing-integration.md](../standards/testing-integration.md)); Windows keyring smoke is manual;
 hardware gates: [echo-cancellation.md](echo-cancellation.md), [barge-in.md](barge-in.md).
+Single-dialogue automated build/test/race/lint and temporary-database/fake-provider checks passed
+on 2026-12-30; native desktop, real providers, audio hardware and a user database remain
+unverified ([conversation-contracts.md](conversation-contracts.md#verification-and-pending-gates),
+[persistence.md](persistence.md#verification-and-pending-gates)).
 
 ## References
 
 - [ADR-0001 wails v3](../decisions/0001-wails-v3.md), [ADR-0005 cgo audio build](../decisions/0005-cgo-audio-build.md),
   [ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md),
-  [ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md);
+  [ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md),
+  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md);

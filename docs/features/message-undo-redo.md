@@ -13,48 +13,53 @@ implemented, Retry and Edit are planned.
 
 ## Current state
 
-- `conversation` stores messages without any edit, delete, rollback or undo operation: none exists
-  in the domain, app service or Wails bindings.
+- The single dialogue stores turns/messages linearly without any edit, delete, rollback or undo
+  operation: none exists in the domain, app service or Wails bindings; there is no conversation
+  delete either ([domain-model.md](../architecture/domain-model.md),
+  [conversation-contracts.md](../architecture/conversation-contracts.md)).
 - The chat UI has per-message Copy only; no retry, edit or undo controls
   ([chat.md](../design/chat.md#message-thread)).
-- A failed send can be resent from the retained draft
+- A failed send restores its text into the single composer draft
   ([chat.md](../design/chat.md#sending-failures-and-retention)); a failed reply stays a failed
   message with its own failure notice under the bubble (explanation + session-only `Details`, no
   `Retry` until message retry ships with item 43).
+- Send while a reply is active is rejected/unavailable until a future single-dialogue queue is
+  implemented (deferred, no timeline; old per-conversation queue is obsolete).
 
 ## Target behavior (rough)
 
 - Message-level undo and redo: an edit to a user message or a rollback of the thread can be undone
   and redone step by step.
-- Only the message layer is in scope: conversation deletion, settings and profile changes are not.
+- Only the message layer is in scope: settings and profile changes are not.
 
 ## Open questions (owner)
 
 - What counts as an undoable step: editing a user message, rolling back the thread to an earlier
   message, retrying a reply, or all of them?
-- Is the undo history persisted per conversation across restarts, or session-only?
-- How does undo interact with retried or streaming replies and with the exchange move on
-  `create_conversation`
-  ([ADR-0023](../decisions/0023-move-exchange-on-create-conversation.md))?
+- Is the undo history persisted across restarts, or session-only?
+- How does undo interact with retried or streaming replies under the one-active-reply rule?
 - Linear undo/redo stack or a branching edit history?
-- What happens to append-only usage records and message statistics for undone messages?
+- What happens to append-only global usage records and message statistics for undone messages?
 - UI affordance and placement: a per-message action, a composer shortcut, or both?
 - Are voice turns undoable the same way as text turns?
+- Does a rollback create a new turn/messages or mutate stored rows, and how are retained-message
+  invariants preserved?
 
 ## Architecture review
 
 Implementation and architecture are decided later; an architecture review is pending.
 Message undo/redo changes chat and `conversation/app` contracts (message mutation or a new
-undo/rollback model, history, persistence). Message queueing (42,
-[message-queue.md](message-queue.md)) and Russian localization (47,
-[localization.md](localization.md)) are in the same position
+undo/rollback model, history, persistence). Russian localization (47,
+[localization.md](localization.md)) is in the same position; message queueing for the single
+dialogue remains deferred without a timeline (old per-conversation items 42/59 are obsolete)
 ([product-decisions.md](../product-decisions.md)).
 
 ## References
 
-- [product-decisions.md](../product-decisions.md) — item 43
+- [product-decisions.md](../product-decisions.md) — items 43, 66
 - [chat.md](../design/chat.md#message-thread);
   [conversation-contracts.md](../architecture/conversation-contracts.md);
   [domain-model.md](../architecture/domain-model.md);
   [persistence.md](../architecture/persistence.md);
-  [statistics.md](../architecture/statistics.md)
+  [statistics.md](../architecture/statistics.md);
+  [ADR-0028](../decisions/0028-one-lily-one-history.md)

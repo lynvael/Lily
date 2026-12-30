@@ -15,8 +15,8 @@ only in the desktop app (server/headless mode dropped 2026-12-24). VLLM decision
 [overview.md](../architecture/overview.md).
 
 In scope (future): one-off snapshot of a monitor or webcam by explicit action; periodic mode with
-a visible indicator; frame compression; OpenAI-compatible vision endpoint; description in
-`conversation/app`; device, limit and consent settings.
+a visible indicator; frame compression; OpenAI-compatible vision endpoint; description in the
+conversation dialogue turn; device, limit and consent settings.
 
 Out of scope: video/frame stream, recording, hidden capture, frame storage, biometrics, window
 masking (future), wake-word/voice triggers (future), native multimodality of the primary model,
@@ -40,7 +40,8 @@ transfer to the dialogue.
 Supporting context `vision` (`internal/vision`: `domain`, `app`, `ports`) — not core, never in
 `conversation/domain` or `voice`; imports only `engines` (ID/types) and the standard library, not
 `conversation` or `settings`. Ports are consumer-declared in `internal/vision/ports`; adapters in
-`adapters/vision/*` ([contexts.md](../architecture/contexts.md)).
+`adapters/vision/*` ([contexts.md](../architecture/contexts.md)). Vision is a separate later
+decision after ADR-0028; the single dialogue stays the only conversation context.
 
 Single-shot ports (no streaming): `ScreenSource`/`WebcamSource.Snapshot(ctx, SnapshotRequest)` →
 `ImageFrame` (`DeviceID == ""` = default; zero `MaxWidth`/`MaxHeight` from settings);
@@ -61,17 +62,17 @@ composition root. Adapter `adapters/vision/openai` (`EngineID("openai")`, type `
 `endpoint` (local VLLM or OpenAI-compatible), `model`, `params` (prompt, limits, timeout); secret
 via derived `LILY_<TYPE>_<ID>` ref, not stored. Request: `POST {endpoint}/chat/completions` with
 `{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,..."}}`. `ChatModel` is not
-overloaded (text, streaming, tied to `conversation`); vision stays single-shot; a vision-capable
-primary model does not use the adapter (future setting "off/native"). See
+overloaded (text, streaming, tied to the dialogue context); vision stays single-shot; a
+vision-capable primary model does not use the adapter (future setting "off/native"). See
 [engines.md](../architecture/engines.md), [providers.md](../architecture/providers.md).
 
 **Transfer to the primary LLM.** The UI-bound service calls `vision/app.CaptureAndDescribe`, then
-`conversation/app.SendMessage` with an ephemeral context (future extension):
-`ContextNote{Source, Text}` (`Source` `"vision:screen"`/`"vision:webcam"`) in
-`SendMessageCommand.Context []ContextNote`. `conversation/app` adds `Context` to the current turn's
-`ChatRequest` as a system block next to the system prompt; notes are not stored in `Conversation`
-or history; a future voice trigger uses the same chain via the app API. See
-[conversation-contracts.md](../architecture/conversation-contracts.md).
+the single-dialogue send use case (`conversation/app.SendMessage`) with an ephemeral context
+(future extension): `ContextNote{Source, Text}` (`Source` `"vision:screen"`/`"vision:webcam"`) in
+`SendMessageCommand.Context []ContextNote` (or the equivalent field on the turn's send command).
+Conversation adds `Context` to the current turn's `ChatRequest` as a system block next to the
+system prompt; notes are not stored in history; a future voice trigger uses the same chain via
+the app API. See [conversation-contracts.md](../architecture/conversation-contracts.md).
 
 ## Data flow
 

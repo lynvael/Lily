@@ -1,35 +1,43 @@
 # Chat
 
 Status: Current
-Scope: chat screen — layout, thread, per-message copy, assistant Markdown, hidden sound tags,
-reply activity, composer and control row (inline voice control, global LLM profile selector,
-profile-switch gating), conversation list, send-failure retention, per-reply statistics,
-context-occupancy ring, mock scenarios. Shared UX: [ui-ux.md](ui-ux.md); voice:
-[voice.md](voice.md); panel: [statistics.md](statistics.md); event and state rules:
-[frontend-state.md](../standards/frontend-state.md).
+Scope: chat screen — layout, one dialogue thread with bounded history paging, per-message copy,
+assistant Markdown, hidden sound tags, reply activity, composer and control row (inline voice
+control, global LLM profile selector, profile-switch gating), sidebar shell, send-failure
+retention, per-reply statistics, context-occupancy ring, mock scenarios. Shared UX:
+[ui-ux.md](ui-ux.md); voice: [voice.md](voice.md); panel: [statistics.md](statistics.md); event
+and state rules: [frontend-state.md](../standards/frontend-state.md). Single-dialogue decisions:
+[ADR-0028](../decisions/0028-one-lily-one-history.md).
 
 ## Layout and header
 
-- Chat column: header / `ErrorBanner` / message list / composer, plus the right statistics panel when
-  open (lazy chunk, spinner + sr-only `Loading statistics…`; [statistics.md](statistics.md)). The one
-  `VoicePanel` renders inline in the composer control row; no separate panel above the composer
-  ([voice.md](voice.md#voice-panel)).
-- Header `h1`: active conversation title or "Chat"; right: streaming indicator and statistics toggle
-  (`aria-label`/`title` "Toggle dialogue statistics", `aria-expanded`, `aria-controls="stats-panel"`).
-  No voice elements.
+- Chat column: header / `ErrorBanner` / message list / composer, plus the right statistics panel
+  when open (lazy chunk, spinner + sr-only `Loading statistics…`; [statistics.md](statistics.md)).
+  The one `VoicePanel` renders inline in the composer control row; no separate panel above the
+  composer ([voice.md](voice.md#voice-panel)).
+- Header `h1`: fixed "Chat" (there is no conversation title). Right: streaming indicator and
+  statistics toggle (`aria-label`/`title` "Toggle dialogue statistics", `aria-expanded`,
+  `aria-controls="stats-panel"`). No voice elements.
 - `StreamingIndicator`: three dots "Lily is typing…", `role="status" aria-live="polite"`, "Stop" →
   "Stopping…" disabled while cancel is in flight; terminal awaited via `reply.cancelled`.
 - `ErrorBanner`: shared `ErrorNotice` (`role="alert"`) below the header: explanation + action,
   `Details` only for a real bounded diagnostic, close `X` (`aria-label`/`title` "Dismiss error").
-  `Retry` only for repeatable reads `conversation.list` and `history.load` (disabled/`Retrying…`
-  while loading); mutations, send, cancel and message-less `reply.generate` have none; a successful
-  owned reload clears only its own banner
+  `Retry` only for the repeatable read `history.load` (disabled/`Retrying…` while loading); there
+  is no conversation-list load; mutations, send, cancel and message-less `reply.generate` have
+  none; a successful owned reload clears only its own banner
   ([frontend-state.md](../standards/frontend-state.md#errors-and-diagnostics)).
 
 ## Message thread
 
-- Auto-scrolls to bottom on message change only within 120 px of the bottom; wrapper `role="log"`
-  `aria-label="Conversation messages"`; `system` messages filtered out.
+- Auto-scrolls to bottom on message change only within 120 px of the bottom; when older pages are
+  prepended the reading anchor is preserved; wrapper `role="log"` `aria-label="Dialogue
+  messages"`; `system` messages filtered out. The scroll container is labelled "Dialogue".
+- Bounded paging: initial history loads the newest page (limit 50) through `GetHistory("", "older",
+  50)`; a `Load older messages` button appears while `olderCursor` exists and a `Load newer
+  messages` button while `newerCursor` exists (errors render an inline `history.load` notice with
+  Retry). Each direction has its own in-flight/error state; a successful newest reconcile resets
+  the loaded window. The frontend keeps at most four loaded page windows (`pageWindow.ts`,
+  `MAX_PAGE_WINDOW_PAGES = 4`), trimming the far end while keeping the visible anchor.
 - Bubble: caption "You"/"Lily"; user right-aligned plain text in `primary`; assistant left-aligned
   `muted` Markdown, preceded by the activity summary line when it has reasoning, commentary or
   actions; no timestamps or avatars. Answers stay chat bubbles (item 52; free-form document styling
@@ -52,13 +60,14 @@ context-occupancy ring, mock scenarios. Shared UX: [ui-ux.md](ui-ux.md); voice:
   log) directly under the bubble, no duplicate banner. Copy: "Lily could not finish the reply. Check
   the selected model profile in Settings, then send your message again."; `Details` only when the
   session recorded a real diagnostic for that message id; a historical failed message shows the
-  generic explanation with no `Details`. A `reply.failed` with a `messageId` stores its bounded
-  session-only diagnostic (survives snapshot reconcile and exchange moves, removed on delete); one
+  generic explanation with no `Details` (fresh single-dialogue database has no historical legacy
+  rows migrated from `lily.db`). A `reply.failed` with a `messageId` stores its bounded
+  session-only diagnostic (survives snapshot reconcile; removed with the message); one
   without a message id falls back to the chat banner (`reply.generate`, no `Retry`). No `Retry` until
-  item 43; retrying a failed reply never resumes a paused queue without user consent.
+  item 43.
 - `cancelled` → muted "Generation stopped." (status, not error); `completed` → plain bubble. Errors not
   tied to a message stay in the banner. New bubbles animate in only when appended after history
-  settles; history load and switch never animate.
+  settles; history load/older-page prepend never animates.
 
 ## Markdown replies
 
@@ -101,12 +110,11 @@ The index is presentation metadata; replay and token accounting are unchanged
   Expanding reveals the ordered entries (one inline level). It shows the current operation while
   pending/streaming (`Running <tool>`, `Thinking…`, `Writing…`, fallback `Working…`) plus cumulative
   counts and errors separated by `·`: `Thought for <duration>` only when a duration was measured else
-  `Thought`, `Created N conversation(s)` for completed non-error conversation-metadata actions,
-  `N call(s)` for other actions, `N activity/activities` for generic entries, and `N error(s)` in
-  destructive text kept visible without expanding. A running reasoning entry suppresses the settled
-  `Thought` item until it finishes; counts collapse to `Activity` only when no other item exists.
-  Trigger: `aria-expanded`/`aria-controls`, `aria-label`/`title` with the joined summary, chevron;
-  container `aria-live="off"`.
+  `Thought`, `N call(s)` for actions, `N activity/activities` for generic entries, and `N error(s)`
+  in destructive text kept visible without expanding. A running reasoning entry suppresses the
+  settled `Thought` item until it finishes; counts collapse to `Activity` only when no other item
+  exists. Trigger: `aria-expanded`/`aria-controls`, `aria-label`/`title` with the joined summary,
+  chevron; container `aria-live="off"`.
 - **Final text only in the bubble and message Copy**: an open technical round's streamed text appears
   provisionally in the bubble until classification. At a tool boundary the round's text becomes a
   `commentary` entry (out of the bubble) and the bubble stays empty until the confirmed final text
@@ -136,8 +144,8 @@ The index is presentation metadata; replay and token accounting are unchanged
 - **Expansion persistence**: summary, group and entry-detail expansion are stored in `localStorage`
   key `lily.chat.activityExpansion` by stable message and entry/group IDs, IDs and state only (no
   payloads or text). Stale IDs are ignored; invalid JSON collapses; failed storage access leaves
-  in-memory expansion; toggles preserve other messages. Expansion survives restart, conversation
-  switch and exchange move; new replies start collapsed.
+  in-memory expansion; toggles preserve other messages. Expansion survives restart and history
+  reload; new replies start collapsed.
 - **Legacy and unknown fallback**: messages without an activity index render reasoning then tool
   calls in legacy order, with no rounds, boundaries or inferred timing; their content stays the
   bubble and Copy text. Unknown entry kinds or future index versions fall back to a generic entry or
@@ -145,9 +153,10 @@ The index is presentation metadata; replay and token accounting are unchanged
   as text, with content fallback where available.
 - Updates arrive via `reply.reasoning`/`reply.tool` and `reply.activity` (changed entries and rounds
   only, upserted by stable ID/number); snapshots carry the same IDs and order. Voice turns deliver
-  the same events live (no terminal-only delay) and reconcile from the stored message; reducer rules:
+  the same events live through the shared reader (no terminal-only delay) and reconcile from the
+  stored message; reducer rules:
   [frontend-state.md](../standards/frontend-state.md#reply-event-reducer). Skills and metadata
-  producers beyond built-in tools are out of scope.
+  producers beyond registered custom tools are out of scope.
 
 ## Composer
 
@@ -181,100 +190,62 @@ The index is presentation metadata; replay and token accounting are unchanged
   actions and running turns stay usable; an ongoing capture can still read the old backend profile at
   turn start (accepted race). Already-running replies are unaffected; the inline voice control stays
   usable while streaming.
-- Planned (items 42, 59, not implemented): a compact queue strip above the composer, outside the
-  message scroll area (feed with streaming reply → queue → composer). Each row: one-line preview and
-  a keyboard-accessible `Remove from queue` button; shared heading/label `Queued (N)`; bounded
-  height with scrolling on overflow. FIFO, one message per reply; a message enters history only when
-  actually sent; removal only (no edit or reorder in v1). A successful reply automatically sends the
-  next queued message; `Stop`, cancellation or an error pauses the queue, keeps texts and shows
-  `Resume queue`; retrying a failed reply never resumes it without consent. Switching chats or
-  Settings does not affect the queue; confirmed conversation deletion deletes it; session-only (no
-  auto-send after restart). Count changes and pause are announced with `aria-live="polite"`
-  ([message-queue](../features/message-queue.md)).
-- Disabled: no active conversation; history not loaded; sending/streaming; pending deletion or
-  tombstoned (header Stop also disabled); pending profile switch blocks submit. Refused submit
-  restores the draft.
-- Placeholders: no conversation "Select or create a conversation first"; locked "This conversation is
-  being deleted"; history loading/refreshing "Loading conversation…"; history load failure
-  "Conversation history failed to load — retry to send"; streaming "Lily is typing — wait for the
-  reply or stop generation"; idle "Write a message… (Enter to send, Shift+Enter for a new line)".
-- Thread: no conversation "Select a conversation on the left or create a new one — then start chatting
-  with Lily."; loading "Loading messages…"; history failure `role="alert"` with the error (or "Could
-  not load this conversation.") + "Retry" ("Loading history…" while refreshing); empty "This
-  conversation is empty — write the first message.".
+- **No send queue currently; future queue deferred** (item 66, owner clarification): while a reply
+  is active the composer is disabled and a new typed send is rejected/unavailable; there is no
+  queued-message strip, queue count or `Resume queue`. A future queue for the single dialogue is
+  deferred without a timeline (the old per-conversation design, items 42/59, is obsolete). While
+  `sending`/streaming the placeholder reads "Lily is typing — wait for the reply or stop
+  generation".
+- Disabled: history not loaded; sending/streaming; pending profile switch blocks submit. Refused
+  submit restores the draft.
+- Placeholders: history loading/refreshing "Loading dialogue…"; history load failure "Dialogue
+  history failed to load — retry to send"; streaming "Lily is typing — wait for the reply or stop
+  generation"; idle "Write a message… (Enter to send, Shift+Enter for a new line)".
+- Thread states: loading "Loading messages…"; history failure `history.load` `ErrorNotice` with
+  `Retry` ("Loading history…" while fetching); empty "No messages yet — write to Lily to start the
+  dialogue."; paging buttons as above.
 
-## Conversation list
+## Sidebar shell
 
-- Sidebar list, chat only: header "Conversations" + ghost "New" ("Create conversation"). Full-width
-  truncated buttons; active has `aria-current`; a guarded switch waiting for the voice intent ack
-  shows a spinner + sr-only "Switching…" (`aria-busy`) on the target row; hover/focus-within row
-  actions: rename (`aria-label` "Rename conversation \"…\"", title "Rename conversation") and delete
-  (`aria-label` "Delete conversation \"…\"", `aria-haspopup="dialog"`). Loading "Loading…"; empty
-  "No conversations yet — create the first one.".
-- New conversations get the fixed title "New conversation" and are selected. Deleting the active
-  conversation turns the mic off, clears the thread and selects the next one if any; deleting a
-  pending switch target cancels that selection and restores the guard. List errors surface in the
-  chat `ErrorBanner`.
-- Delete confirmation (item 41, Radix `AlertDialog`): title `Delete conversation?`, description
-  `Delete "<title>"? This cannot be undone.`, `Cancel` focused on open and destructive `Delete`;
-  `Cancel` or Esc dismisses and returns focus to the row's delete button (outside clicks do not
-  dismiss). Confirming closes the dialog and keeps the row's in-flight state (disabled delete with
-  spinner, `aria-busy`, tooltip "Deleting conversation", sr-only "Deleting…"). Afterwards focus moves
-  to the nearest remaining row at the same position (or `New` when empty) unless it moved elsewhere;
-  a failed delete returns focus to the delete button. Rows stay until delete settles.
-- Rename (item 56): the pencil swaps the row for an inline form with a prefilled, selected input
-  (`aria-label="Conversation title"`). Enter saves; Esc or blur cancels (not while saving). Local
-  validation (trimmed 1..200 runes): "Title cannot be empty." / "Title must be 200 characters or
-  fewer." in an inline `role="alert"` with `aria-invalid`/`aria-describedby`; unchanged titles just
-  close. While saving the input is read-only with `aria-busy`; success closes and returns focus to
-  the row, failure keeps focus in the form and puts backend rejects in the chat `ErrorBanner`.
-  Success updates the summary optimistically (title, `updatedAt`, re-sort newest first);
-  reconciliation: [frontend-state.md](../standards/frontend-state.md#conversation-rename).
-- Auto-titles await the small-model setting whose selector and title policy are decided (items 51,
-  62, [small-model](../features/small-model.md)).
-- Background generation marker (item 60): a non-active, non-busy row shows a static incomplete-ring
-  icon in the accent colour left of the row actions, with tooltip `Generating reply` and an
-  accessible description; no pulse, token counter, completion badge or unread marker; not the
-  `Switching…` spinner and absent on the active conversation. In Settings the same indicator appears
-  on the `Chat` nav item while any reply is generating. State changes are announced once through a
-  single polite sidebar `role="status"` region (`Generating reply in "<title>"` / `Reply finished in
-  "<title>"`; title-less variants; plural counts for several conversations); no per-token or
-  repeated-on-navigation announcements
-  ([frontend-state.md](../standards/frontend-state.md#background-generation-tracking)).
+- Sidebar: logo + "Lily", theme toggle, nav (`aria-label="Main navigation"`) with "Chat" and
+  "Settings" (`aria-current="page"`), divider + `Journal` button, then a full-height reserved shell
+  area for future tasks with **no** placeholder entries, fake counts, dead controls or hidden
+  conversation modes ([ADR-0028](../decisions/0028-one-lily-one-history.md)).
+- There is no conversation list, "New" button, conversation row, rename editor, delete
+  confirmation, archive or auto-title. Background generation marker (item 60, revised by item 66):
+  while any reply is generating and the Settings screen is active, a static incomplete-ring icon in
+  the accent colour appears on the `Chat` nav item (tooltip `Generating reply`, accessible
+  description, polite status); no pulse, token counter, completion badge or unread marker.
 
 ## Sending, failures and retention
 
-- Optimistic send shows the user message immediately; drafts are session-only and isolated per
-  conversation, surviving conversation switches and Settings. A `SendMessage` reject for the active
-  conversation removes the optimistic message, sets the banner and restores the trimmed text into
-  that conversation's draft only when no newer draft exists.
-- A reject for a conversation the user already left shows no banner: trimmed text and error are
-  retained per conversation. On return the text restores only into an empty draft and the error shows
-  in an inline `ErrorNotice` (`conversation.send`, `role="alert"`) above the composer card: "Could
-  not send the message. Try sending it again." with `Details` when a bounded diagnostic exists and
-  dismiss `X` (`aria-label`/`title` "Dismiss error"); no `Retry` (resending is the action). The
-  notice is hidden while locked. Dismiss/resubmit clears the record. Deleted/tombstoned
-  conversations never restore drafts or errors; delete success clears retention and draft, a delete
-  in flight keeps them. Success reloads conversations
-  ([frontend-state.md](../standards/frontend-state.md#failed-send-retention)).
+- Optimistic send appends one user message immediately; draft is a single session-only composer
+  string (survives Settings switches; not persisted). The `SendMessage` reject path removes the
+  optimistic message, sets the banner (`message.send`), restores the trimmed text into the draft
+  only when no newer draft exists, and never adds a conversation-specific error. There is no
+  per-conversation retention, tombstone or deleted-conversation flow. Sends are refused while
+  history is not loaded or a reply is active.
+- Voice transcripts do not add optimistic chat messages: `voice.transcript` is shown in the voice
+  status only; canonical user/assistant messages appear through history reconciliation triggered by
+  `reply.started` and terminal events (a late transcript never adds a message).
+- Successful send resolves with the assistant reply ID; events update the active assistant message;
+  history reconciliation after terminal events replaces optimistic placeholders with stored rows.
 
-## Streaming, voice turns and app tools
+## Streaming, voice turns and history reconciliation
 
-- Reply and voice subscriptions are app-level: opening settings never interrupts a reply. Generation
-  tracking, event filtering, stale-response handling and snapshot merging belong to
+- Reply and voice subscriptions are app-level: opening settings never interrupts a reply.
+  Generation tracking, event filtering, stale-response handling and snapshot merging belong to
   [frontend-state.md](../standards/frontend-state.md#wails-event-synchronization); visibly, a
-  background reply keeps generating elsewhere and returning mid-stream picks it up on the next delta.
-- Voice turns: `voice.transcript` for the active conversation appends an optimistic user message,
-  replaced by the stored message on terminal `reply.done`/`reply.failed`/`reply.cancelled` (voice
-  artifacts arrive there); snapshots never overwrite optimistic or live messages.
-- `conversation.created` from `create_conversation` moves the current exchange: on the origin
-  conversation the new conversation is selected in one transition with its title and moved messages
-  while the same reply keeps streaming there; earlier messages stay, and an origin left empty
-  disappears from the sidebar (without delete confirmation or turning the mic off). Background
-  generation never steals focus; Stop targets the reply across the move; duplicate move notifications
-  and stale origin reply events are ignored. Selecting a conversation whose reply streams recovers
-  the streaming state from its pending/streaming assistant message. `voice.micLevel` is subscribed
-  only by the small meters ([voice.md](voice.md#level-meter-and-settings-capabilities)).
+  reply keeps generating while Settings is shown and returning mid-stream picks it up on the next
+  delta.
+- On `reply.started`, the chat store reconciles the newest history page in the background (never
+  waiting for terminal), replacing optimistic user placeholders with canonical stored rows while
+  preserving live-touched messages; terminal events request another reconcile. A stale/slow
+  reconcile response is ignored and cannot clobber a newer send.
+- `voice.transcript` only updates voice status/transcripts; chat messages come from canonical
+  history. There is no `conversation.created`, exchange move or conversation target; reply events
+  carry no conversation id. `voice.micLevel` is subscribed only by the small meters
+  ([voice.md](voice.md#level-meter-and-settings-capabilities)).
 
 ## Per-reply statistics
 
@@ -297,7 +268,7 @@ The index is presentation metadata; replay and token accounting are unchanged
 ## Context-occupancy ring
 
 - Value = last model step of the last assistant reply with stats (`prompt + completion` provider
-  tokens vs stored `context_window` captured at request time), from `Conversation.context`, merged
+  tokens vs stored `context_window` captured at request time), from `HistoryPage.context`, merged
   live on terminal `reply.*`.
 - 14 px SVG ring (`aria-hidden`, arc `used/window`, neutral, `text-destructive` at ≥ 90%) + token count
   in thousands (`20k`, `3.4k`, below 1k `840`, ≥ 1M `1.2M`). Ghost button toggles the statistics
@@ -318,74 +289,73 @@ The index is presentation metadata; replay and token accounting are unchanged
   `aria-expanded`/`aria-controls` are specified above. Cross-cutting: thread `role="log"`; failed
   notices `role="none"` inside it; activity container `aria-live="off"` with visible-word statuses
   and labelled `role="region"` details; copy feedback in sr-only `role="status"`; profile-switch
-  hint referenced via `aria-describedby` on the textarea and Send plus Send `title`.
+  hint referenced via `aria-describedby` on the textarea and Send plus Send `title`; paging buttons
+  carry `aria-busy` while loading.
 - Overflowing code `<pre>` is focusable with a label; code/message/entry Copy buttons carry
   `aria-label`/`title` + sr-only status; ring button has `aria-label` + `title`, `aria-hidden` SVG,
   `aria-expanded` and `aria-controls="stats-panel"`; message Copy reveals on hover/focus and always
-  on touch; rename input has `aria-invalid`/`aria-describedby`; delete confirmation is a Radix
-  `alertdialog` with focused `Cancel`, Esc dismiss and focus restored to the delete button; light
-  `--hljs-*` values ≥ 4.5:1. Background marker announces once through the sidebar status region;
-  planned queue count/pause announcements use `aria-live="polite"`.
-- Gaps: typing dots not announced as status; conversation rows use `aria-current="true"`; delete
-  dialog has no outside-click dismissal.
+  on touch; light `--hljs-*` values ≥ 4.5:1. Background marker has an accessible description and
+  polite status on the Chat nav item.
+- Gaps: typing dots not announced as status; no conversation rows remain; no delete dialog remains.
 
 ## Browser mock mode
 
 - `VITE_BACKEND=mock` (dev server without bindings; absent from production): lazily imported in-memory
-  mock, no demo indicator, not persisted.
-- Composer triggers: `/fail` (reasoning + failed tool call), `/slow` (reasoning + running call; cancel
-  marks it cancelled and keeps reasoning; no navigation), `/new [title]` (moves the exchange into a
-  new conversation), `/tags` (sound tags incl. a split tag), `/think` (reasoning deltas then
-  answer), `/tool [title]` (`create_conversation` running → exchange move with
-  `conversation.created` → completed, then answer in the new conversation); `/think`, `/fail`,
-  `/slow` are navigation-free.
+  mock, no demo indicator, not persisted. It seeds one ongoing dialogue with more than one history
+  page (55 earlier pairs) so older/newer paging can be smoke-tested, and mirrors target-free voice,
+  global usage summary paging, and page cursors (`mock:<n>` opaque cursor validation).
+- Composer triggers: `/fail` (reasoning + failed tool call, then error), `/slow` (reasoning +
+  running call; cancel marks it cancelled and keeps reasoning), `/tags` (sound tags incl. a split
+  tag), `/think` (reasoning deltas then answer), `/tool` (reasoning, running → completed custom
+  tool call with arguments/result/duration, then answer). `/new` and `create_conversation` no longer
+  exist; no trigger moves or creates a conversation.
 - Failure flags (localStorage): `lily.chat.mockSendError=1` (`SendMessage` rejects; exercises
-  active/inactive failed-send retention), `lily.chat.mockListError=1` (`ListConversations` rejects),
-  `lily.chat.mockHistoryError=1` (`GetConversation` rejects), `lily.chat.mockFailPartial=1` (`/fail`
-  streams partial text before failing); `lily.startup.mockInitError=1` simulates the startup error
-  (value `long` for an oversized diagnostic). Other flags:
+  failed-send draft restore), `lily.chat.mockHistoryError=1` (`GetHistory` rejects),
+  `lily.chat.mockFailPartial=1` (`/fail` streams partial text before failing);
+  `lily.startup.mockInitError=1` simulates the startup error (value `long` for an oversized
+  diagnostic). Other flags:
   [frontend.md](../standards/frontend.md#backend-selection-and-mock-parity).
-- Mock rename mirrors trim and 1..200-rune validation, fails for an unknown conversation and updates
-  `updatedAt`; delete and reply events feed the same background-generation state. The snapshot has
-  `openai-main` (`gpt-4o-mini`, default) and `openai-fast` (`gpt-4.1-mini`, 16384-token context
-  window) for smoke-testing the profile selector; `lily.settings.mockSaveError=1` /
-  `lily.settings.mockRefreshError=1` exercise its failure and refresh paths; the Chat dashed meter
-  reacts to the mock's automatic capture levels.
+- The snapshot has `openai-main` (`gpt-4o-mini`, default) and `openai-fast` (`gpt-4.1-mini`,
+  16384-token context window) for smoke-testing the profile selector;
+  `lily.settings.mockSaveError=1` / `lily.settings.mockRefreshError=1` exercise its failure and
+  refresh paths; the Chat dashed meter reacts to the mock's automatic capture levels.
 - Seed data and live triggers emit the activity index and `reply.activity` updates: reasoning and
   text deltas build/coalesce entries and rounds, the first tool boundary closes the round, actions
-  carry durations/status and `create_conversation` metadata, completion promotes the last round to
-  final, `/fail` closes it as failed and `/slow` cancellation closes the running action and open round
-  as cancelled. The seeded artifacts message has a two-round index with reasoning, grouped
-  conversation actions, a failed call, a truncated call and final text.
+  carry durations/status, completion promotes the last round to final, `/fail` closes it as failed
+  and `/slow` cancellation closes the running action and open round as cancelled. The seeded
+  artifacts message has a two-round index with reasoning, grouped actions, a failed call, a
+  truncated call and final text.
 - Seeded history holds persisted reasoning/tool artifacts (completed, failed, truncated, plus a
   running call only during a mock stream) and the activity index; the mock also fakes audio devices,
   automatic capture levels and monitor, voice capability enforcement, stop playback
   (`lily.voice.mockStopPlaybackError=1`), per-reply stats, usage records and `preserveThinking`.
-  Missing `usageservice` bindings make `getDialogueUsage` throw the `wails3 generate bindings` hint.
+  Missing `usageservice` bindings make `getUsageSummary`/`getUsageMessages` throw the
+  `wails3 generate bindings` hint.
 
 ## Verification and pending gates
 
 - Rules come from `frontend/src/features/chat/**` and chat stores; shared limits in
   [ui-ux.md](ui-ux.md). `node:test` covers the pure chat modules listed in
-  [frontend-state.md](../standards/frontend-state.md#state-ownership); formatting and component
-  behaviour (copy feedback, delete confirmation, rename editor, marker, failed notice,
-  selector/composer DOM, activity focus/ARIA wiring) are untested (Vitest planned).
+  [frontend-state.md](../standards/frontend-state.md#state-ownership); 211 frontend tests,
+  build/lint and mock smoke (Lynae) passed on 2026-12-30. Component behaviour (copy feedback,
+  failed notice, selector/composer DOM, activity focus/ARIA wiring, paging buttons) is verified by
+  review/mock checks; Vitest/component tests are planned.
 - Live reasoning/tool/activity streaming and stats parity are mock-only until the manual
   real-provider suite is run ([testing-integration.md](../standards/testing-integration.md),
   [testing.md](../standards/testing.md)); real providers (distinct-channel, channel-less and
-  multi-round tool callers), audio hardware, the native desktop shell and a live database remain
-  unverified. No automated browser e2e suite exists.
+  multi-round tool callers), audio hardware, the native desktop shell and a live/user database
+  remain unverified. No automated browser e2e suite exists.
 
 ## References
 
-- [conversation-contracts.md](../architecture/conversation-contracts.md) — reply lifecycle and artifacts
+- [conversation-contracts.md](../architecture/conversation-contracts.md) — reply lifecycle, history/context
 - [frontend.md](../standards/frontend.md), [frontend-state.md](../standards/frontend-state.md),
   [ports.md](../architecture/ports.md), [ui-ux.md](ui-ux.md), [voice.md](voice.md),
   [statistics.md](statistics.md); [product-decisions.md](../product-decisions.md) — items 40–44,
-  51–52, 56–63; [message-queue](../features/message-queue.md)
+  51–52, 56–63, 66; [message-queue](../features/message-queue.md)
 - [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
   [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
-  [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),
   [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
+  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
   [ADR-0006 app tools](../decisions/0006-app-tools.md),
   [ADR-0014 LLM context budget](../decisions/0014-llm-context-budget.md)

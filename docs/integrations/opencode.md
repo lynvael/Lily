@@ -13,17 +13,19 @@ channel.
 OpenCode is a future **app tool/subagent** Lily's main model can invoke for tasks, implemented as
 a `tools.Tool[Event]` (standalone tools package, bridged by bootstrap through
 `conversation/ports.ToolExecutor`) rather than a channel or external turn driver. It keeps its
-own session and shows its own dialogue in a **separate window** (like claudian for Obsidian).
-Lily does not build an agent harness or drive OpenCode as an external turn: the former
+own session, shows its own dialogue in a **separate window** (like claudian for Obsidian), and
+owns its project selection: Lily has no project/workspace model (ADR-0028). Lily does not build
+an agent harness or drive OpenCode as an external turn: the former
 `BeginExternalTurn`/`ExternalTurn` API was removed from `conversation/app`; no external-turn flow
 exists. OpenCode is not a Lily LLM engine (own sessions, models, tools, permissions), so it is not
 a `ChatModel` ([engines.md](../architecture/engines.md),
 [providers.md](../architecture/providers.md)). It does not import `internal/integrations`; the
 channel contract there is only `ChannelKind`, `ChannelRef{Kind, ExternalRef}` and
-`ChannelResponder.SendText` outbound text. Owner decision:
-[product-decisions.md](../product-decisions.md) item 14; extension point:
+`ChannelResponder.SendText` outbound text. Owner decisions:
+[product-decisions.md](../product-decisions.md) items 14 and 66; extension point:
 [ADR-0006 app tools](../decisions/0006-app-tools.md),
-[ADR-0025 standalone tools package](../decisions/0025-standalone-tools.md).
+[ADR-0025 standalone tools package](../decisions/0025-standalone-tools.md),
+[ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md).
 
 ## Verified OpenCode 2.x HttpApi observations
 
@@ -122,8 +124,8 @@ paths/fields only.
 
 ## Mapping into Lily (planned)
 
-Not mapped to Lily dialogues through an external-turn API: OpenCode owns its session and window.
-It is planned as a model-invoked `tools.Tool[Event]` (extension point of
+Not mapped to Lily turns through an external-turn API: OpenCode owns its session, project
+selection and window. It is planned as a model-invoked `tools.Tool[Event]` (extension point of
 [ADR-0006 app tools](../decisions/0006-app-tools.md) and
 [ADR-0025 standalone tools](../decisions/0025-standalone-tools.md)), not a `ChatModel` and not a
 channel or turn driver. No persistent dialogue link or binding contract is designed yet:
@@ -157,10 +159,11 @@ prompt/events to OpenCode and/or opens its separate window → result returns as
   in domain/app). It would be constructed once in bootstrap via `newToolExecutor`; session
   selection/creation, prompt retry only on network error before ACK (same-`id` retry safe),
   idempotency key and mapping to the tool result stay in that tool/adapter, not in `conversation`.
-- `Conversation`/`Voice` know nothing about OpenCode; the main model calls the future
+- The one dialogue and `Voice` know nothing about OpenCode; the main model calls the future
   `tools.Tool` through conversation's injected `ToolExecutor` port
   ([conversation-contracts.md](../architecture/conversation-contracts.md),
-  [ADR-0025](../decisions/0025-standalone-tools.md)).
+  [ADR-0025](../decisions/0025-standalone-tools.md),
+  [ADR-0028](../decisions/0028-one-lily-one-history.md)).
 
 ## Risks and revalidation before implementation
 
@@ -201,9 +204,10 @@ payloads must be verified on a live server before implementation.
 
 ## References
 
-- [product-decisions.md](../product-decisions.md) item 14,
+- [product-decisions.md](../product-decisions.md) items 14 and 66,
   [ADR-0006 app tools](../decisions/0006-app-tools.md),
   [ADR-0025 standalone tools package](../decisions/0025-standalone-tools.md),
+  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
   [engines.md](../architecture/engines.md), [providers.md](../architecture/providers.md)
 - [contexts.md](../architecture/contexts.md), [ports.md](../architecture/ports.md),
   [conversation-contracts.md](../architecture/conversation-contracts.md),

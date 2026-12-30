@@ -4,10 +4,11 @@ Lily — an AI chat application: text and voice conversation with pluggable LLM,
 
 ## Status
 
-Desktop MVP implemented (architecture agreed 2026-12-23). OpenCode and Discord integrations are
-planned; server/headless mode is out of scope (dropped 2026-12-24). The build and CI contract is
-CGO-only (`CGO_ENABLED=1`). Document catalog, per-document statuses and reading order:
-[docs/README.md](docs/README.md).
+Desktop MVP implemented (architecture agreed 2026-12-23). Lily keeps one ongoing dialogue in
+`%APPDATA%\Lily\lily-dialogue.db` (legacy `lily.db` is left untouched; no migration). OpenCode and
+Discord integrations are planned; server/headless mode is out of scope (dropped 2026-12-24). The
+build and CI contract is CGO-only (`CGO_ENABLED=1`). Document catalog, per-document statuses and
+reading order: [docs/README.md](docs/README.md).
 
 ## Repository
 

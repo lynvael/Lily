@@ -7,18 +7,25 @@ failure recovery, the audio-spool note and voice diagnostics. Interfaces, buffer
 service API and the event spool are in [voice-contracts.md](voice-contracts.md); echo cancellation
 and its gate are in [echo-cancellation.md](echo-cancellation.md); interruption arbitration is in
 [barge-in.md](barge-in.md); logging pipeline and privacy are in [journal.md](journal.md); UX is in
-[design/voice.md](../design/voice.md).
+[design/voice.md](../design/voice.md). Single-dialogue text/voice sharing:
+[ADR-0028](../decisions/0028-one-lily-one-history.md).
 
 ## Lifecycle overview
 
 Capture → AEC (cgo builds register `EchoCancellerFactory`; 48 kHz mono capture, reference tap from
 playback, [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md)) → 16 kHz resample → Silero VAD
 (ONNX) → segment → STT → LLM via `voice/ports.Dialogue` (bootstrap adapter routes
-`SendMessages` through Lily's shared turn entry, which composes the turn prompt and calls
-`conversation/app`) → TTS (one-shot `Synthesize`, or `SynthesizeStream` with `StreamingSynthesizer`;
-`omnivoice` streams PCM by default,
-[ADR-0011 streaming TTS](../decisions/0011-streaming-tts.md)) → playback (format from
+`SendMessages` through the shared `turnCoordinator` and Lily's shared turn entry, which composes
+the turn prompt and calls `conversation/app`) → shared reply stream → phrase split → TTS (one-shot
+`Synthesize`, or `SynthesizeStream` with `StreamingSynthesizer`; `omnivoice` streams PCM by
+default, [ADR-0011 streaming TTS](../decisions/0011-streaming-tts.md)) → playback (format from
 `PlaybackStream.Info()`; streamed chunks via `audio.PlaybackConverter`).
+
+When `lilyVoiceEnabled` is on, TTS/playback speaks both text-originated and STT-originated replies
+regardless of microphone state; off/unreadable is fail-closed (no TTS provider, playback or TTS
+usage). Capture and playback availability are independent: when VAD/capture initialization fails,
+`available=false` disables microphone/device controls, while text-reply TTS/playback can still run
+when synthesizers and audio output are wired.
 
 With the mic on and `bargeIn` enabled (default on for fresh and legacy-missing settings; an explicit
 saved `false` is honored), capture/VAD stay active during `speaking` and the progressive
@@ -38,13 +45,15 @@ OpenCapture (AEC: {48000, 1, DeviceID}; bypass: zero rates + DeviceID → 16 kHz
     ReferenceReader → EchoCanceller.Process → 16 kHz → 512-sample frames]
   → VAD (Silero ONNX, per-session) → Segmenter → SpeechSegment (capture publisher emits pre-AEC
     voice.micLevel automatically)
-  → single event loop → Transcriber → Dialogue.SendMessages → SentenceSplitter → Synthesize /
-    SynthesizeStream → AudioOutput.OpenPlayback (Write / SetVolume / Drain)
-  → presentation events → internal/ui → Wails (voice.state incl. playbackMessageId,
-    voice.transcript, conversation.created, voice.interruption, reply.delta/reasoning/tool/activity/
-    done/failed/cancelled; live reasoning/tool/activity bypass the event buffer and spool)
+  → command loop → Transcriber → Dialogue.SendMessages (shared turn coordinator)
+  → reply events → SentenceSplitter → Synthesize / SynthesizeStream → AudioOutput.OpenPlayback
+  → presentation events → internal/ui → Wails:
+    reply.started/delta/reasoning/tool/activity/done/failed/cancelled (once, from shared reader),
+    voice.state (incl. playbackMessageId), voice.transcript, voice.interruption
+    (voice.state/transcript/interruption are the only spoolable voice events)
 Barge-in: speaking → VAD → capturing → transcribing → [arbitrating] → yield|continue|retort
 Stop playback / Lily's voice off: detach speech, keep generation → thinking → ReplyFinished
+Accepted new typed turn while residual speech remains: retire previous speech, then new starts
 ```
 
 ## Silero VAD via ONNX Runtime
@@ -166,24 +175,26 @@ frame (`MaxSegmentSamples >= FrameSize`, 32 ms) — else `ErrInvalidSegmenterCon
 
 ## STT and dialogue
 
-- **Isolation**: conversation access only through `voice/ports.Dialogue`; no
+- **Isolation**: dialogue access only through `voice/ports.Dialogue` (`SendMessages(ctx, texts,
+  directive)`, `CancelReply(ctx, replyID)`) and shared reader callbacks; no
   `internal/conversation/**` imports under `internal/voice/**`; bootstrap
-  `internal/bootstrap/dialogue.go` adapts `conversation/app.Service` (ID parsing, error mapping,
-  `ErrDialogueNotFound`) — [conversation-contracts.md](conversation-contracts.md#dialogue-port).
-- **Mic intents**: `SetMicIntent(ctx, sequence, conversationID)` (positive sequence; empty =
-  Off); highest accepted sequence wins, stale intents return `(false, nil)`; validation and
-  conversation-switch semantics are in
-  [voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery). New
-  conversations come from the `create_conversation` app tool
-  ([ADR-0006 app tools](../decisions/0006-app-tools.md)) or the UI, never implicitly from a first segment.
-- **Committed exchange move**: stream event `DialogueConversationCreated` (from
-  `ReplyConversationCreated`, [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md))
-  → `VoiceConversationCreated` / `conversation.created` and `voice.state`; the turn owner always
-  moves to the destination, the session target follows when it still targets the origin (newer
-  explicit user navigation is preserved), and the same reply continues in the destination. The
-  move is processed even while a cancelled or draining turn ignores ordinary events, so a deferred
-  barge-in send never targets an auto-deleted origin; voice reads stored artifacts from the
-  destination. Contract: [voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery).
+  `internal/bootstrap/dialogue.go` and `turn_coordinator.go` are the adapters
+  ([conversation-contracts.md](conversation-contracts.md#dialogue-port)).
+- **Mic intents**: `SetMicIntent(ctx, sequence, enabled)` (positive sequence; `enabled=false` =
+  Off, target-free; there is no conversation ID). Highest accepted sequence wins, stale intents
+  return `(false, nil)`; validation and availability/capability semantics are in
+  [voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery). Enabling while
+  already enabled is an idempotent no-op; there is no conversation switch, target validation or
+  move. A mic-on intent when `available=false` returns `ErrUnavailable`; when microphone
+  capability is off/unreadable returns `ErrMicrophoneDisabled`.
+- **No queue currently.** Typed and STT turns share one admission path. A voice send is attempted only when
+  no reply is active; if another turn becomes active first, the conversation service rejects it
+  and the voice send fails its turn without creating a message. This prohibition stays until a
+  future single-dialogue queue is implemented (deferred, no timeline). An accepted typed send cancels
+  pending unaccepted voice STT sends/attempts so stale speech never becomes a message; a late STT
+  completion for an aborted attempt is inert (records its STT usage unattributed, emits no
+  transcript/message). An accepted typed turn also retires residual speech from a previous
+  terminal reply before the new turn's synthesis/playback begins.
 - **Profiles**: `ActiveAudioProfiles` yields the active `ProfileID`s; factories build per turn;
   settings changes apply next turn; none selected → `ErrNoActiveProfile` (turn error →
   `listening`/`idle`). `bargeIn`, the microphone/Lily-voice capabilities, noise suppression,
@@ -196,16 +207,15 @@ frame (`MaxSegmentSamples >= FrameSize`, 32 ms) — else `ErrInvalidSegmenterCon
   `TranscriptionFailed`, same transitions, `voice.state` error `"transcription failed"`. Adapter
   parameters: [voice-contracts.md](voice-contracts.md#speech-ports),
   [providers.md](providers.md).
-- **Dialogue**: `SendMessages(conversationID, texts, directive)` (bootstrap adapter → Lily
-  `SendMessages` → `conversation/app.Service.SendUserMessages` with a per-turn prompt composer)
-  appends `texts` in order as separate user messages
-  (one phrase normally; pending + current for `yield`/`retort`; all pending on a natural
-  `continue` flush) and generates one streamed reply; `directive` is empty except `retort`, where
-  voice passes Lily's `InterruptionResult.Directive`.
-  `TranscriptReady(t, arbiterAvailable, now)` → `thinking` (or `arbitrating`);
-  `arbiterAvailable` comes from Lily's `Interruption.Prepare` snapshot at speech onset. Voice
-  turns are ordinary messages; UI stays on chat and consumes `reply.*`
-  ([voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery),
+- **Dialogue**: `SendMessages(texts, directive)` (bootstrap adapter → shared coordinator → Lily
+  `SendMessages` → `conversation/app.SendUserMessages` with a per-turn prompt composer) appends
+  `texts` in order as separate user messages (one phrase normally; pending + current for
+  `yield`/`retort`; all pending on a natural `continue` flush) and generates one streamed reply;
+  `directive` is empty except `retort`, where voice passes Lily's
+  `InterruptionResult.Directive`. `TranscriptReady(t, arbiterAvailable, now)` → `thinking` (or
+  `arbitrating`); `arbiterAvailable` comes from Lily's `Interruption.Prepare` snapshot at speech
+  onset. Voice turns are ordinary messages; reply events reach the UI once through the shared
+  reader and `voice/app` for speech/state ([voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery),
   [ADR-0024](../decisions/0024-one-lily-entity.md)).
 - **Phrase split**: deltas accumulate; `SentenceSplitter` splits under one limit —
   `ttsPhraseLimitRunes` (integer 20..1000, default 120; slider step 10) or static
@@ -258,23 +268,21 @@ and splitter rules above still apply to every spoken phrase.
   previous accumulated-delta feed and `currentReply` remain the fallback. The context budget and
   tail trimming still apply; barge-in triggers, fallback precedence, TTS failure handling,
   stop-playback and Lily-voice suppression are unchanged.
-- **Live voice activity**: `voice/app` consumes `DialogueReasoning`, `DialogueToolCallEvent` and
-  activity updates from every reply event and delivers them to the UI through the separate
-  out-of-band `LiveReplySink` (`VoiceReplyReasoningEvent`, `VoiceReplyToolCallEvent`,
-  `VoiceReplyActivityEvent`), bypassing the presentation event buffer and SQLite spool, so
-  reasoning and tool arguments/results never enter `voice_event_spool`. Sink calls are panic-
-  recovered and logged; sinks must be concurrency-safe and must not call back into the service
-  synchronously. Wails events are the same `reply.reasoning`/`reply.tool`/`reply.activity`
-  payloads as text turns, with stable entry IDs and order; stored artifacts remain readable from
-  `Messages` for terminal reconciliation. The event spool codec still carries only the existing 8
-  events.
+- **Live voice activity**: reasoning, tool-call snapshots and activity are delivered once through
+  the shared reply reader's Wails `reply.reasoning`/`reply.tool`/`reply.activity` payloads for
+  both text and STT turns; `voice/app` consumes them for speech/state but does not own a separate
+  UI sink. Reply events and their reasoning/tool/activity payloads bypass the voice event buffer
+  and SQLite spool, so they never enter `voice_event_spool`
 
 ## TTS and playback
 
-- **Silent turn**: when `LilyVoiceEnabled` is off or unreadable at reply start, the turn is
-  created with `speechSuppressed`: no splitter, TTS provider, phrase queue, playback stream or TTS
-  usage is created, while reply deltas, `reply.done`, persistence and empty-reply detection (from
-  the actual reply text) still run. Enabling Lily's voice never resurrects a silent in-flight turn.
+- **Silent turn**: when `LilyVoiceEnabled` is off or unreadable at reply start (or synthesizers /
+  audio output are unavailable), the turn is created with `speechSuppressed`: no splitter, TTS
+  provider, phrase queue, playback stream or TTS usage is created, while reply events,
+  persistence and empty-reply detection (from the actual reply text) still run. `StopPlayback`,
+  barge-in `continue` and stale retirement detach/suppress speech without cancelling generation.
+  Enabling Lily's voice never resurrects a silent in-flight turn. Microphone state is irrelevant
+  to TTS: text replies speak while the mic is off, and a mic-off gesture never cancels playback.
 - **Synthesis**: `Synthesize` sequentially per phrase; with a `StreamingSynthesizer`
   (`omnivoice`) the worker calls `SynthesizeStream` to `io.EOF`. Phrase queue capacity 4 default
   (`WithPhraseQueueCapacity`); a full queue pauses reply reading — natural backpressure. One
@@ -304,8 +312,8 @@ and splitter rules above still apply to every spoken phrase.
   [voice-contracts.md](voice-contracts.md#speech-ports).
 - **Retort / pending**: `retort` has no special TTS/record path (ordinary assistant message). A
   natural reply end flushes pending phrases via `StartPendingTurn` as one batch → one ordinary
-  reply; the pending queue (max 4; further phrases dropped with a warning) belongs to
-  [barge-in.md](barge-in.md).
+  reply; the pending barge-in phrase queue (max 4; further phrases dropped with a warning) belongs
+  to [barge-in.md](barge-in.md).
 - **Latency**: one-shot starts after the first phrase; streaming on the first chunk. Short-reply
   latency = STT + first LLM token + first TTS (full phrase / first chunk). TTS pipelining
   overlaps LLM reading; playback order is strictly sequential.
@@ -324,11 +332,10 @@ and splitter rules above still apply to every spoken phrase.
   `reply.done` reports only via `voice.state`.
 - **Playback identity and stop**: the assistant message id is published as `playbackMessageId` in
   `voice.state`/`VoiceStatus` after the playback worker is installed (including the pre-playback
-  turn before audio starts) and cleared on every detach, including interruption; the original
-  assistant id survives an exchange move. `StopPlayback(ctx, messageID)` and Lily-voice
-  suppression use one detach primitive that cancels/closes the playback worker and stream, clears
-  deferred phrases and closes the deferred ack, without cancelling generation or the mic and
-  without emitting `reply.cancelled`.
+  turn before audio starts) and cleared on every detach, including interruption.
+  `StopPlayback(ctx, messageID)` and Lily-voice suppression use one detach primitive that
+  cancels/closes the playback worker and stream, clears deferred phrases and closes the deferred
+  ack, without cancelling generation or the mic and without emitting `reply.cancelled`.
   - State: `PlaybackStopped` moves `speaking → thinking`; `ReplyFinished` moves `thinking →
     listening` (mic on) or `idle`. Stop while `speaking` → `thinking`, then once the reply terminal
     and stream settlement are observed → `ReplyFinished`. Stop while `thinking` (before playback)
@@ -341,46 +348,48 @@ and splitter rules above still apply to every spoken phrase.
   - TTS usage: already-recorded phrases stay; an in-flight synthesis cancelled by the stop is
     recorded `cancelled`; suppressed unstarted phrases record no TTS usage. Empty, mismatched,
     stale or already-stopped ids are no-ops without state events.
+- **Residual speech and a new turn**: when an accepted typed turn follows a terminal reply whose
+  playback is still playing/draining, the coordinator calls `RetireReplySpeech(previousID)` before
+  the new turn barrier and starts the new reply only after the previous stream is retired; the
+  old reply stays terminal and its stored result is unchanged. Rejected or stale sends do not
+  retire playback. Voice-originated new turns follow the same admission/retirement rules through
+  `admissionSeq`.
 
 ## Cancellation, errors, backpressure
 
-- **Cancel scopes**: `genCtx` (LLM generation: `ReplyStream.Close`/`CancelGeneration` →
-  `ChatStream.Close`) and `playbackCtx` (TTS worker, phrase queue, `PlaybackStream.Close`).
-  `continue` cancels neither; `yield`/`retort` cancel both; any Lily interruption failure/timeout/
-  low confidence/refusal resolves to `yield`; `DisableMic` cancels neither; `StopPlayback` and
-  Lily-voice suppression cancel only playback/TTS, never generation; hard
-  `Stop`/shutdown/`ctx` cancels both — [barge-in.md](barge-in.md#outcomes).
+- **Cancel scopes**: `genCtx` (LLM generation: `ReplyStream.Close`/`CancelReply` → `ChatStream.Close`)
+  and `playbackCtx` (TTS worker, phrase queue, `PlaybackStream.Close`). `continue` cancels
+  neither; `yield`/`retort` cancel both; any Lily interruption failure/timeout/low confidence/
+  refusal resolves to `yield`; `DisableMic` cancels neither; `StopPlayback` and Lily-voice
+  suppression cancel only playback/TTS, never generation; hard `Stop`/shutdown/`ctx` cancels both
+  — [barge-in.md](barge-in.md#outcomes).
 - **Old stream settlement**: closing the old reply stream and its terminal claim are owned by
   [conversation-contracts.md](conversation-contracts.md#stream-emission-and-terminal-claim);
   `voice/app` still drains `Recv()` to terminal/`io.EOF` on `yield`/`retort` to observe settlement
-  and order terminal events before `SendMessages`. The dialogue bridge maps reasoning, tool-call
-  and activity events and `voice/app` delivers them live through the out-of-band
-  `LiveReplySink`, never through the event buffer or spool
+  and the shared coordinator delivers the previous terminal before the next `started` barrier.
+  Reasoning, tool-call and activity events use the shared UI event path, never the voice spool
   ([ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
-  [ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)); a committed move
-  notification is still handled during this draining/cancelled turn so a deferred barge-in send
-  never targets an auto-deleted origin.
+  [ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md),
+  [ADR-0028](../decisions/0028-one-lily-one-history.md)).
 - **Event loop and errors**: capture is not blocked on downstream (dropping frame channel,
-  capacity 8). One event-loop goroutine owns mutable session/turn state; helper goroutines
-  (capture reader, VAD processor, STT, reply reader, playback worker, interruption decision,
-  conversation calls) post results back. Adapter errors never crash the session: logged without user
-  text/secrets, mapped to UI events/state, session returns to `listening` (or `idle` if mic off)
-  except `Stop`. Mapping: STT failure → `TranscriptionFailed`; empty transcript →
+  capacity 8). One command-loop goroutine owns mutable session/turn state; helper goroutines
+  (capture reader, VAD processor, STT, reply reader callbacks, playback worker, interruption
+  decision, dialogue sends) post results back. Adapter errors never crash the session: logged
+  without user text/secrets, mapped to UI events/state, session returns to `listening` (or `idle`
+  if mic off) except `Stop`. Mapping: STT failure → `TranscriptionFailed`; empty transcript →
   `NoSpeechDetected` (no error); empty LLM reply/`ReplyFailed` → `ReplyFailed` from `thinking`;
   TTS/playback failure → `SpeakingFailed` from `speaking`; interruption failure → effective
-  `yield`; capture
-  read error → mic off with `microphone is unavailable: <cause>`.
+  `yield`; capture read error → mic off with `microphone is unavailable: <cause>`.
 - **Presentation events**: the event buffer and SQLite spool policy (256 memory + 768 spill, cap
   1024, priority eviction, 2 s spool timeout, throttled warnings, `voice.micLevel` exclusion) is
-  in
-  [voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery)
+  in [voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery)
   ([ADR-0008 voice playback and event spool](../decisions/0008-voice-playback-and-event-spool.md)).
-  Live reasoning/tool/activity events also bypass the buffer and spool (`LiveReplySink`). A
-  panicking sink is
-  recovered and logged; sinks must not call back into the service synchronously. One-shot stop
-  drains accepted commands in order before exit; the final drain includes spilled records. The
-  spool is cleared at startup before the voice service is created (failure warns). Shutdown
-  order: voice `Stop` with final drain → `conversation/app.Shutdown` → `db.Close`.
+  Reply events (`reply.*`, including reasoning/tool/activity) are emitted once by the shared
+  reader's UI sink and never enter the voice buffer/spool. A panicking sink is recovered and
+  logged; sinks must not call back into the service synchronously. One-shot stop drains accepted
+  commands in order before exit; the final drain includes spilled records. The spool is cleared
+  at startup before the voice service is created (failure warns). Shutdown order: voice `Stop`
+  with final drain → `conversation/app.Shutdown` → `db.Close`.
 - **Goroutines**: owned by `voice/app.Service`, finish on `Stop`/`ctx`; leaks not allowed
   (fake-port tests). `Stop` is idempotent, cancels the current turn/playback and pending mic
   enable, closes capture, closes the event queue after a final `voice.state` when active.
@@ -394,6 +403,11 @@ unavailable stub — is in
 [voice-contracts.md](voice-contracts.md#audio-devices-and-microphone-monitor); UX is in
 [design/voice.md](../design/voice.md#devices-monitor-and-playback). Pipeline-facing rules:
 
+- **Availability boundary**: when the voice service reports `available=false`, capture, device
+  listing (UI returns `available=false`, empty lists) and monitor start are unavailable; device
+  selection cannot be probed. This is independent of text TTS/playback when synthesizers and
+  audio output are wired (VAD failure keeps text speech working) and from the separate user
+  capability toggles.
 - **Apply timing**: the input device is read per `EnableMic` (`openCapture`); the output device
   per playback stream (`openPlaybackStream`, once per reply). A playing reply is not interrupted;
   volume applies immediately. A preference read error warns and uses the default.
@@ -457,7 +471,7 @@ fresh provisional update: `coherence`, `lag_ms`, `lag_stable`, `second_peak_cohe
 
 - **MVP**: audio is not persisted; segments, `AudioClip`s and queues live in memory with bounded
   buffers; no audio archive. Separate from the presentation **event** spool (`voice_event_spool`:
-  UI events, not audio).
+  voice UI events only, not audio).
 - **Future (optional, disabled by default)**: temporary spool of long segments/clips to files in
   the OS `Temp` folder behind a separate internal interface (hidden from
   `AudioInput`/`AudioOutput`/`Synthesizer`). Requirements: created only when explicitly enabled
@@ -477,7 +491,14 @@ fallback remains ([barge-in.md](barge-in.md)). Related: [name-trigger.md](../fea
 
 Strategy, fixtures, timing budgets and the P3/P6 matrix: [testing-voice.md](../standards/testing-voice.md);
 general rules: [testing.md](../standards/testing.md); real-provider suite manual only
-([ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md)). **Pending hardware verification**:
+([ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md)).
+Single-dialogue voice behavior is covered by `internal/voice/app/{text_concurrency_test,
+send_barrier_test,voice_test,event_queue_test,event_contract_test}.go` and
+`internal/bootstrap/{turn_coordinator_test,turn_coordinator_voice_race_test,
+single_dialogue_sqlite_e2e_test,voice_fallback_cgo_test}.go` (text/STT shared stream, residual
+speech retirement, stale STT/ack, voice origin/admission order, voice spool-only events, VAD
+fallback TTS); 211 frontend pure-module tests, frontend build/lint and mock smoke passed on
+2026-12-30. **Pending hardware verification**:
 the progressive Sparse→Speex hybrid runs in normal Lily and `bargeIn` defaults on for fresh and
 missing settings, with an explicit saved `false` honored (item 64); P3/P6 owner-hardware
 verification remains pending before hardware acceptance, `EchoGateEnforce` stays rejected and no
@@ -490,17 +511,13 @@ enforcement, silent/stopped turns and conversational level publishing are covere
 `internal/voice/domain/voice_session_test.go` and frontend `voiceLifecycle`/`voicePanelMode` tests
 ([ADR-0026](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)). Speech
 eligibility and live voice activity are covered by
-`internal/voice/app/{speech_policy_test,speech_policy_flow_test,activity_live_test}.go`,
-`internal/conversation/app/{activity_test,activity_internal_test,activity_live_test,`
-`speech_signals_test}.go`, `internal/ui/activity_test.go` and fake voice end-to-end
+`internal/voice/app/{speech_policy_test,speech_policy_flow_test}.go`,
+`internal/conversation/app/{activity_test,activity_budget_test,speech_signals_test}.go`,
+`internal/ui/activity_test.go` and fake voice end-to-end
 `internal/bootstrap/speech_flow_e2e_test.go` ([ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)).
 Real providers (distinct reasoning/commentary/final channels, no channels, multi-round tools),
-audio hardware, the native desktop shell and a live database are not verified for the activity
-index or speech policy; the manual real-provider checks remain pending. Reply activity coverage:
-`internal/conversation/domain/activity_test.go`, `internal/conversation/app/` activity and speech
-signal tests, `adapters/persistence/sqlite/` activity and migration tests, `internal/ui/activity_test.go`;
-frontend `activityEvents`/`activityView`/`messageActivity`/`replyActivity`/`activityExpansion`
-tests (covering `activityModel`).
+audio hardware, the native desktop shell and a live/user database are not verified for the
+activity index, speech policy or single dialogue; manual checks remain pending.
 
 ## Compatibility
 
@@ -512,18 +529,17 @@ tests (covering `activityModel`).
 - Streaming STT is future (separate `StreamingTranscriber`; `Transcriber` unchanged);
   `StreamingSynthesizer` is optional and non-streaming adapters stay one-shot.
 - Dialogue streams without speech signals keep the previous accumulated-delta speech feed and
-  `currentReply` as a compatibility fallback; new conversation streams always carry speech
+  `currentReply` as a compatibility fallback; current conversation streams always carry speech
   signals.
-- Audio is never persisted; `voice_event_spool` stores presentation events only (live reasoning,
-  tool snapshots and activity bypass it).
+- Audio is never persisted; `voice_event_spool` stores only `voice.state`,
+  `voice.transcript` and `voice.interruption`; reply events and live reasoning/tool/activity
+  bypass it.
 
 ## References
 
 - [ADR-0004 local VAD on ONNX Runtime](../decisions/0004-audio-vad-onnx.md),
   [ADR-0005 cgo audio build](../decisions/0005-cgo-audio-build.md),
   [ADR-0006 app tools](../decisions/0006-app-tools.md),
-  [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),
-  [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md),
   [ADR-0007 barge-in arbiter](../decisions/0007-barge-in-arbiter.md),
   [ADR-0008 voice playback and event spool](../decisions/0008-voice-playback-and-event-spool.md),
   [ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md),
@@ -534,9 +550,11 @@ tests (covering `activityModel`).
   [ADR-0018 TTS phrase limit](../decisions/0018-tts-phrase-limit.md),
   [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md),
   [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
+  [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md),
   [ADR-0026 independent voice capabilities, playback suppression and conversational
   metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
-  [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md)
+  [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
+  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md)
 - [voice-contracts.md](voice-contracts.md), [echo-cancellation.md](echo-cancellation.md),
   [barge-in.md](barge-in.md), [journal.md](journal.md), [ports.md](ports.md),
   [conversation-contracts.md](conversation-contracts.md), [engines.md](engines.md),

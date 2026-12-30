@@ -1,23 +1,22 @@
 # Domain model
 
 Status: Current
-Scope: legal states, transitions, invariants and transaction boundaries of the aggregates
-(`Conversation`, `Settings`, `ProfileCatalog`, `VoiceSession`, the append-only usage ledger), the
-`Lily` entity, the `internal/permissions` contract and the `internal/integrations` root channel
-contract, with their value objects, events and errors. Reply lifecycle and tools:
+Scope: legal states, transitions, invariants and transaction boundaries of `Turn`/`Reply`/`Message`
+(the single dialogue), `Settings`, `ProfileCatalog`, `VoiceSession`, the append-only global usage
+ledger, the `Lily` entity, the `internal/permissions` contract and the `internal/integrations`
+root channel contract, with their value objects, events and errors. Reply lifecycle and tools:
 [conversation-contracts.md](conversation-contracts.md); profile operations:
 [settings-contracts.md](settings-contracts.md); ledger attribution and reporting:
 [statistics.md](statistics.md); voice orchestration: [audio-pipeline.md](audio-pipeline.md).
-Signatures live in code (`internal/*/domain`).
+Signatures live in code (`internal/*/domain`). Decision:
+[ADR-0028](../decisions/0028-one-lily-one-history.md).
 
-State is closed and changes go only through invariant-checking methods. Domain events are past
-facts pulled by the application (`PullEvents`); no message broker or outbox exists in the MVP —
-services drain events without external subscribers (mechanism kept; trade-off).
-Streaming deltas are transport events. IDs (`conv_`, `msg_`, `vs_` with UUIDv7;
-`NewXxxID()`, parsed by `ParseConversationID`/`ParseMessageID` and validated by
-`Validate()`/constructors) are uniform except usage record IDs: `use_<uuidv7>` from
-`usage/domain.NewRecordID(now)` (stdlib `crypto/rand`, no uuid dependency). `BindingID` (`bind_`)
-is planned; Lily uses `ApplicationID = "lily"`.
+State is closed and changes go only through invariant-checking methods. Domain events were removed
+with the conversation aggregate; streaming deltas are transport events and persistence is explicit
+turn begin/checkpoint/finalize. IDs (`msg_`, `vs_` with UUIDv7; `NewMessageID()`/`NewVoiceSessionID`,
+`ParseMessageID`/`Validate`) are uniform except usage record IDs: `use_<uuidv7>` from
+`usage/domain.NewRecordID(now)` (stdlib `crypto/rand`, no uuid dependency). Lily uses
+`ApplicationID = "lily"`. There is no `ConversationID` or `conv_` ID anywhere.
 
 ## Context `lily` (core)
 
@@ -35,29 +34,29 @@ empty return `base` unchanged; else trim `base`, return the trimmed directive if
 else `<trimmed base>\n\n<trimmed directive>`. Personality comes solely from the user's
 `SystemPrompt`; changing prompt or model never changes identity.
 
-**SendMessages**: `Service[Stream].SendMessages(ctx, SendMessagesCommand{ConversationID, Texts,
-Directive}) (Stream, error)` returns `lily/ports.Generation[Stream].SendUserMessages` with a pure
-per-turn `ComposeSystemPrompt func(string) string` closure; concurrent turns are isolated.
-`conversation/app` receives only that function and, under the conversation lock, applies it to a
-copy of the active `ModelProfile` before generation planning; nil = unchanged; never persisted.
-`Directive` is transient (text none; voice retort directive).
+**SendMessages**: `Service[Stream].SendMessages(ctx, SendMessagesCommand{Texts, Directive})
+(Stream, error)` returns `lily/ports.Generation[Stream].SendUserMessages` with a pure per-turn
+`ComposeSystemPrompt func(string) string` closure; concurrent turns are isolated by the shared
+coordinator and conversation admission (one active reply; no conversation target).
+`conversation/app` receives only that function and applies it to a copy of the active
+`ModelProfile` before generation planning; nil = unchanged; never persisted. `Directive` is
+transient (text none; voice retort directive).
 
 **Interruption policy**: `InterruptionDecision` (`yield`/`continue`/`retort`),
-`InterruptionInput{Choice, Fallback, RetortPrompt}`,
-`InterruptionResolution{Decision, Fallback, Directive}`. `ResolveInterruption`: non-empty caller
-fallback wins → `yield` with that fallback and no directive; invalid choice → `yield` with
-`invalid_response`; valid `yield`/`continue` keeps empty fallback/directive; `retort` returns
-trimmed `RetortPrompt`, else `DefaultRetortPrompt`. `DefaultDecisionSystemPrompt`/
-`DefaultRetortPrompt` are shared with settings UI. `lily/app.Service` exposes
-`PrepareInterruption`/`ResolveInterruption`, delegating to one `lily/arbiter.Arbiter` over the
-same entity (aliases, options, `DefaultDecisionTimeout` preserved); `arbiter` owns the scenario,
-provider lifecycle, prompts and budget; `domain` owns defaults/outcome rules.
+`InterruptionInput`, `InterruptionResolution{Decision, Fallback, Directive}`.
+`ResolveInterruption`: non-empty caller fallback wins → `yield` with that fallback and no
+directive; invalid choice → `yield` with `invalid_response`; valid `yield`/`continue` keeps empty
+fallback/directive; `retort` returns trimmed `RetortPrompt`, else `DefaultRetortPrompt`.
+`DefaultDecisionSystemPrompt`/`DefaultRetortPrompt` are shared with settings UI. `lily/app.Service`
+exposes `PrepareInterruption`/`ResolveInterruption`, delegating to one `lily/arbiter.Arbiter` over
+the same entity (aliases, options, `DefaultDecisionTimeout` preserved); `arbiter` owns the
+scenario, provider lifecycle, prompts and budget; `domain` owns defaults/outcome rules.
 `PrepareInterruption` snapshots settings at speech onset (`Configured()` when the trimmed
 profile ID is non-empty; failure wrapped); resolution uses only that snapshot, best-effort
-history (last 12 messages; failure logs, omits `context`), budget and inner 1.2 s timeout after
-history (outer 3 s voice cap includes history), returning `InterruptionResult`
-([barge-in.md](barge-in.md#interruption-policy)). Voice executes and records usage; never reads
-settings or calls models.
+history (last 12 raw messages via `RecentMessages`; failure logs, omits `context`), budget and
+inner 1.2 s timeout after history (outer 3 s voice cap includes history), returning
+`InterruptionResult` ([barge-in.md](barge-in.md#interruption-policy)). Voice executes and records
+usage; never reads settings or calls models.
 
 ## Permission contract
 
@@ -71,107 +70,112 @@ consumes it yet.
 
 ### Value objects
 
-`ConversationID`, `MessageID`; `Role` (`user`/`assistant`/`system`/`tool`; `tool` is a transient
-tool-result role in provider requests, never stored); `GenerationParams`: Temperature 0..2
-(default 0.7), TopP (0..1] (default 1), TopK >= 0 (0 = not set), MaxTokens > 0, PresencePenalty/
-FrequencyPenalty -2..2, Stop (≤ 4 strings), Seed `*int64`, with `DefaultGenerationParams()` and
-`Validate()` (`ErrInvalidGenerationParams` with reason; rejects NaN/±Inf).
+`MessageID`; `Role` (`user`/`assistant`/`system`/`tool`; `tool` is a transient tool-result role
+in provider requests, never stored); `GenerationParams`: Temperature 0..2 (default 0.7), TopP
+(0..1] (default 1), TopK >= 0 (0 = not set), MaxTokens > 0, PresencePenalty/FrequencyPenalty
+-2..2, Stop (≤ 4 strings), Seed `*int64`, with `DefaultGenerationParams()` and `Validate()`
+(`ErrInvalidGenerationParams` with reason; rejects NaN/±Inf).
 `ModelProfile{LLMProfile engines.ProfileID, SystemPrompt, Params}` with `Validate()`
-(`ErrInvalidModelProfile` on empty `LLMProfile`, else `ErrInvalidGenerationParams`); core language
-stored and edited by `Settings` ([contexts.md](contexts.md), rule 5).
+(`ErrInvalidModelProfile` on empty `LLMProfile`, else `ErrInvalidGenerationParams`).
 
-### Aggregate `Conversation`
+### Turn and atomic begin
 
-Root; stores messages in full; SQLite via `ConversationRepository` (schema —
-[persistence.md](persistence.md)); loaded whole and saved after every change. `MessageStatus`:
-`pending`, `streaming`, `completed`, `failed`, `cancelled`. Getters return copies;
-`RestoreConversation`/`RestoreMessage` validate state and emit no events.
+`Turn{UserMessages []Message, Reply Reply}` is the atomic unit of one accepted batch of user
+messages plus exactly one assistant reply; its reply ID is the stable reply ID used by events and
+cancellation. `NewTurn(userIDs, replyID, texts, now)` validates a non-empty batch, matching
+unique user IDs different from the reply ID, trims each text (empty → `ErrEmptyMessage`), builds
+completed user messages in order and a pending assistant reply (`NewPendingReply`). `Turn.Clone`
+deep-copies; `StartReplyStreaming(now)` moves the pending reply to streaming.
 
-**Artifacts (assistant only, transaction boundary = whole aggregate)**: `ToolCallStatus`
-`running`/`completed`/`failed`/`cancelled`; `ToolCallRecord` (ID, name, raw arguments/result,
-status, error flag, duration, `Truncated`); `RestoredArtifacts` (reasoning, tool calls, optional
-`ActivityIndex`). Rune-boundary caps: `MaxReasoningBytes = 128 KiB`, arguments/result 16 KiB each;
-reasoning clipping latches (later deltas ignored); `Truncated` sticky (none for reasoning).
-`ActivityIndex` v1: ordered entries (`reasoning`/`commentary`/`final`/`action`/`generic`, stable
-IDs, round, placement, optional canonical UTF-8 byte range or tool-call reference, observed
-timing, optional trusted metadata) and 1-based rounds (`open`/`tool_calls`/`completed`/`failed`/
-`cancelled`/`unknown`); `Activity()`, `FinalText()`, `CommentaryText()`, `ActivityText(kind)`
-return clones/projections; legacy index nil. Text deltas record commentary;
-completion promotes the last round's commentary to final; failed/cancelled replies have no final
-entry ([ADR-0022](../decisions/0022-lively-chat-rendering.md),
+Persistence boundaries: `DialogueRepository.BeginTurn` commits the completed user batch and
+pending/streaming reply in one transaction; `CheckpointReply` persists only the active reply
+(content, reasoning, tool calls, activity, status) without history/stats rewrites;
+`FinalizeReply` commits the terminal reply, its artifacts and `ReplyStats` atomically; any
+stored terminal reply is immutable. `RestoreReply`/`RestoreMessage` validate state and emit
+nothing. There is no `Conversation` aggregate, conversation title, exchange move, conversation
+list or conversation-scoped state.
+
+### Message, Reply and artifacts
+
+`Message` is an immutable stored dialogue message: `id`, `role`, `content`, `status`,
+`createdAt`, `updatedAt`, and assistant-only optional `stats`, `reasoning`, tool calls and
+`ActivityIndex` (`RestoreMessage` validates all of them). `MessageStatus`: `pending`, `streaming`,
+`completed`, `failed`, `cancelled`; getters return copies (`Stats`, `Reasoning`, `ToolCalls`,
+`Activity`).
+
+`Reply` is the active assistant reply state of one Turn and its stable reply ID:
+`NewPendingReply`, `RestoreReply`, `StartStreaming` (`pending` → `streaming`),
+`AppendDelta` (streaming, non-empty, appends text and a commentary range), `AppendReasoning`
+(streaming, clips at `MaxReasoningBytes` and latches clipping, returns accepted fragment),
+`StartRound`/`EndRound` (open/close 1-based activity rounds; boundaries `tool_calls`, `completed`,
+`failed`, `cancelled`), `StartToolCall`/`StartToolCallWithMetadata`, `FinishToolCall`, `Complete`,
+`Fail`, `Cancel`, `Stats`, `ToolCalls`, `Activity`, `ActivityText`, `FinalText`, `CommentaryText`,
+`Clone`. `Complete` requires no running tool call and stores validated terminal stats; `Fail` and
+`Cancel` accept pending/streaming and store stats; terminal transitions from a terminal state
+fail with `ErrInvalidMessageState`.
+
+**Artifacts (assistant only)**: `ToolCallStatus` `running`/`completed`/`failed`/`cancelled`;
+`ToolCallRecord` (ID, name, raw arguments/result, status, error flag, duration, `Truncated`);
+`RestoredArtifacts` (reasoning, tool calls, optional `ActivityIndex`). Rune-boundary caps:
+`MaxReasoningBytes = 128 KiB`, arguments/result 16 KiB each; reasoning clipping latches (later
+deltas ignored); `Truncated` sticky (none for reasoning). Tool-call IDs are unique via
+`UniqueToolCallID` (empty → `tc_<position>`, collision → `<id>_2`, …); duration is process-local
+for active calls and persists as stored duration. `ActivityIndex` v1: ordered entries
+(`reasoning`/`commentary`/`final`/`action`/`generic`, stable IDs, round, placement, optional
+canonical UTF-8 byte range or tool-call reference, observed timing, optional trusted metadata) and
+1-based rounds (`open`/`tool_calls`/`completed`/`failed`/`cancelled`/`unknown`); `Activity()`,
+`FinalText()`, `CommentaryText()`, `ActivityText(kind)` return clones/projections; legacy index
+nil. Text deltas record commentary; completion promotes the last round's commentary to final;
+failed/cancelled replies have no final entry
+([ADR-0022](../decisions/0022-lively-chat-rendering.md),
 [ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)).
 
 **Invariants**
 
-- Title trimmed non-empty ≤ 200 runes (`ErrInvalidTitle`; app supplies a default title first);
-  user text non-empty trimmed, created `completed`.
-- `AppendAssistantMessage`: completed from trimmed text (`ErrEmptyMessage`) only with no active
-  generation (`ErrGenerationInProgress`), emits `AssistantReplyCompleted`; direct inserts only;
-  retorts are generated replies ([ADR-0010](../decisions/0010-decision-model-arbiter.md)).
-- ≤ 1 active generation, assistant-only (restore rejects non-assistant active or > 1).
-  `BeginAssistantReply` → `pending` + `AssistantReplyStarted`; `StartAssistantStreaming`
-  `pending` → `streaming`, no event, else `ErrInvalidMessageState`.
-- `AppendAssistantDelta`: `streaming` + non-empty (empty ignored), adds text/current round
-  commentary range. `AppendAssistantReasoning`: `streaming`, empty ignored, reasoning range,
-  returns accepted fragment; at the cap the crossing delta clips at a rune boundary and later
-  deltas are ignored (no error). `StartAssistantRound`/`EndAssistantRound` open/close observed
-  rounds (end boundary `tool_calls`/`completed`/`failed`/`cancelled`).
-- Tool calls: `StartToolCall` (streaming only) appends `running`, returns index, name required
-  (`ErrInvalidToolCall`); IDs unique via `UniqueToolCallID` (empty → `tc_<position>`, 1-based
-  skipping used/entry IDs; collision → `<id>_2`, …); arguments over the cap clip + `Truncated`;
-  duration from `now` (start process-local). `StartToolCallWithMetadata` stores metadata on the
-  action entry (ID = record ID, placement `tool_boundary`, timing start → finish).
-  `FinishToolCall` (streaming only) sets index to `completed`/`failed`/`cancelled`; bad
-  index/state/status or `Duration < 0` → `ErrInvalidToolCall`; result over the cap clips + sticky
-  `Truncated`. Fail/cancel close `running` calls as failed (`IsError = true`) or cancelled
-  (`false`), duration from process-local start else 0.
-- `CompleteAssistantReply` `streaming` → `completed` + `AssistantReplyCompleted`; rejects a
-  `running` tool call; empty final allowed; terminal from `completed` → `ErrInvalidMessageState`.
-  Fail `pending`/`streaming` → `failed` (reason in event); Cancel → `cancelled`; repeats fail.
-  Startup `RecoverInterruptedGenerations` (`FailAssistantReply`, `stats == nil`) after migrations
-  before services/UI: stuck replies → `failed`, reason `"interrupted by restart"`; list error
-  fatal, corrupt skipped.
-- `ReplyStats`: terminal assistant only; restore rejects elsewhere (`ErrInvalidReplyStats`);
-  terminal methods validate non-nil first; immutable snapshot; `nil` valid everywhere (legacy,
-  recovered, budget-failed before any model call).
-- Restore: assistant only; rejects artifacts on other roles, empty/duplicate tool-call IDs
-  (`ErrInvalidMessageArtifacts`), running calls on terminal, invalid records
-  (`ErrInvalidToolCall`). Activity (`ErrInvalidReplyActivity`): version ≥ 1; contiguous/
-  quasi-ordered 1-based rounds, only last open and never on terminal; unique entry IDs;
-  non-generic entries reference ordered rounds; action entries have no range and reference a
-  tool-call ID; text/reasoning/commentary/final ranges UTF-8-aligned, non-empty, in bounds;
-  timing ≥ 0, end ≥ start. Unknown future version decodes to a generic fallback entry (saving
-  keeps the version number, rewrites entries as fallback, not lossless); invalid rows/kinds fail
-  restore. Snapshots clone slices; no events.
-- Any change updates `updatedAt`; history is never reordered.
+- User messages are completed non-empty trimmed text; they carry no assistant artifacts; a
+  reply ID cannot equal a user ID and IDs are unique within a turn.
+- At most one active reply application-wide: `BeginTurn` rejects while a `pending`/`streaming`
+  assistant row exists (`ErrGenerationInProgress`), reinforced by a partial unique index;
+  `pending`/`streaming` are assistant-only. `StartStreaming` moves `pending` → `streaming` only.
+- `AppendDelta`: streaming only; empty ignored; adds text/current round commentary range.
+  `AppendReasoning`: streaming only; empty ignored; adds reasoning range; at cap the crossing
+  delta clips at a rune boundary and later deltas are ignored (no error).
+- Tool calls: `StartToolCall`/`StartToolCallWithMetadata` (streaming only) append `running`, return
+  index, name required (`ErrInvalidToolCall`); arguments over the cap clip + `Truncated`;
+  `StartToolCallWithMetadata` stores metadata on the action entry (ID = record ID, placement
+  `tool_boundary`). `FinishToolCall` (streaming only) sets index to `completed`/`failed`/
+  `cancelled`; bad index/state/status or `Duration < 0` → `ErrInvalidToolCall`; result over the
+  cap clips + sticky `Truncated`. Fail/cancel close running calls as failed (`IsError = true`) or
+  cancelled (`false`). `Complete` rejects a running tool call; empty final allowed only if there
+  were tool calls (a truly empty reply is failed by the app).
+- `ReplyStats` is terminal assistant-only (non-terminal `RestoreMessage`/validation rejects it,
+  `ErrInvalidReplyStats`), immutable snapshot; nil is valid for recovered/budget-failed replies.
+- Restore rejects artifacts on non-assistant roles, empty/duplicate tool-call IDs
+  (`ErrInvalidMessageArtifacts`), running calls on terminal messages, invalid records
+  (`ErrInvalidToolCall`). Activity (`ErrInvalidReplyActivity`): version ≥ 1; contiguous/quasi-
+  ordered 1-based rounds, only last open and never on terminal; unique entry IDs; non-generic
+  entries reference ordered rounds; action entries have no range and reference a tool-call ID;
+  text/reasoning/commentary/final ranges UTF-8-aligned, non-empty, in bounds; timing ≥ 0, end ≥
+  start. Unknown future version restores a generic fallback entry (saving keeps the version
+  number, rewrites entries as fallback, not lossless); invalid rows/kinds fail restore.
+- Any change updates `updatedAt`; history order is the monotonic `seq`, never reordered.
 
-**Exchange move.** `PlanExchangeMove(destination, userMessageIDs, replyID, now) (*ExchangeMove,
-error)` verifies the ordered user IDs + streaming assistant reply form the origin suffix, all IDs
-are user messages, destination is new; returns both states without mutating origin. Earlier
-origin messages stay; moved messages keep IDs, order, timestamps, text, reasoning,
-tool calls, activity index (with timing), stats; zero-remaining origin is marked for deletion.
-`ExchangeMove` exposes origin/destination/delete-origin candidates and `FinishToolCall(...)`
-(finalizes a running call on the destination candidate so the card commits in the same
-transaction). Invalid plans wrap `ErrInvalidExchange`; conflicts wrap `ports.ErrExchangeConflict`
-([ADR-0023](../decisions/0023-move-exchange-on-create-conversation.md)).
+Status transitions (per reply):
 
-Assistant message status transitions:
+| From | Method | To |
+|---|---|---|
+| — | `NewTurn` / `NewPendingReply` | `pending` |
+| `pending` | `StartStreaming` | `streaming` |
+| `streaming` | `AppendDelta`, `AppendReasoning`, `StartRound`, `EndRound`, `StartToolCall`, `FinishToolCall` | `streaming` |
+| `streaming` | `Complete(now, stats)` | `completed` |
+| `pending`, `streaming` | `Fail(reason, now, stats)` | `failed` |
+| `pending`, `streaming` | `Cancel(now, stats)` | `cancelled` |
 
-| From | Method | To | Event |
-|---|---|---|---|
-| — | `BeginAssistantReply` | `pending` | `AssistantReplyStarted` |
-| `pending` | `StartAssistantStreaming` | `streaming` | — |
-| `streaming` | `AppendAssistantDelta` | `streaming` | — |
-| `streaming` | `AppendAssistantReasoning`, `StartAssistantRound`, `EndAssistantRound`, `StartToolCall`, `FinishToolCall` | `streaming` | — |
-| `streaming` | `CompleteAssistantReply(..., stats)` | `completed` | `AssistantReplyCompleted` |
-| `pending`, `streaming` | `FailAssistantReply(..., stats)` | `failed` | `AssistantReplyFailed` |
-| `pending`, `streaming` | `CancelAssistantReply(..., stats)` | `cancelled` | `AssistantReplyCancelled` |
-
-`pending`/`streaming` occur only on assistant messages; terminal messages never change again.
-`RoleTool` results and assistant tool-call provider messages are transient, never stored; calls
-are recorded on the streaming assistant message (model-facing data clipped). Tool loop stays in
-`conversation/app`; tool ownership and executor bridge:
-[conversation-contracts.md](conversation-contracts.md),
+`RecoverInterrupted` runs once at startup (repository/app): every pending/streaming assistant
+reply becomes `failed`, keeping its accepted user batch and stable ID; open activity rounds are
+closed failed, running calls failed (`is_error=1`), stats removed. `RoleTool` results and
+assistant tool-call provider messages are transient, never stored; tool loop stays in
+`conversation/app`; tool ownership and executor bridge: [conversation-contracts.md](conversation-contracts.md),
 [ADR-0025](../decisions/0025-standalone-tools.md).
 
 ### Reply statistics (`conversation/domain/stats.go`)
@@ -191,20 +195,13 @@ prompt + completion`; bool = at least one reported), `ModelTime()`, `ToolTime()`
 `FirstOutput` if > 0), `ToolCalls()` (by name in first-seen order: count, failed, total),
 `LastStepTokens()` (last model step if usage known). Per-step data is stored.
 
-### Domain events (`conversation/domain`)
-
-`Event` interface (`isConversationEvent()`); structs carry `ConversationID`, `MessageID`,
-`OccurredAt` as applicable: `ConversationCreated` (`Title`), `UserMessageAdded` (`Text`),
-`AssistantReplyStarted`, `AssistantReplyCompleted` (`Text`), `AssistantReplyFailed` (`Reason`),
-`AssistantReplyCancelled`.
-
 ### Domain errors
 
 Sentinels wrapped with `fmt.Errorf("%w: ...", err)` and checked with `errors.Is`:
-`ErrInvalidTitle`, `ErrEmptyMessage`, `ErrGenerationInProgress`, `ErrMessageNotFound`,
-`ErrInvalidMessageState`, `ErrInvalidGenerationParams`, `ErrInvalidModelProfile`,
+`ErrEmptyMessage`, `ErrGenerationInProgress`, `ErrMessageNotFound`, `ErrInvalidMessageState`,
+`ErrInvalidGenerationParams`, `ErrInvalidModelProfile`, `ErrContextBudgetExhausted`,
 `ErrInvalidReplyStats`, `ErrInvalidToolCall`, `ErrInvalidMessageArtifacts`,
-`ErrContextBudgetExhausted`, `ErrInvalidExchange`.
+`ErrInvalidReplyActivity`.
 
 ## Context `settings` (supporting)
 
@@ -297,16 +294,11 @@ BCP-47 or `""`). `NewSpeechSegment` rejects empty buffers and `sampleRate != 160
 
 ### Aggregate `VoiceSession`
 
-The aggregate holds no `ConversationID`: `voice/app.Service.SetMicIntent(sequence,
-conversationID)` (and retained `EnableMic`) receives the open conversation ID and `voice/app`
-keeps the `VoiceSessionID → ConversationID` mapping, so the domain does not depend on
-`conversation/domain`. `voice/app` reaches conversation only through `voice/ports.Dialogue`
-(`internal/bootstrap/dialogue.go`); `internal/voice/**` imports no `internal/conversation/**`. New
-conversations come from `create_conversation` ([ADR-0006](../decisions/0006-app-tools.md)); on a
-committed move during a voice turn, `voice/app` retargets the turn owner and session target
-(newer explicit navigation preserved), emits `VoiceConversationCreated` then `voice.state`, and
-continues the reply there ([ADR-0023](../decisions/0023-move-exchange-on-create-conversation.md),
-[voice-contracts.md](voice-contracts.md)).
+The single voice session is target-free: it holds no `ConversationID` and no conversation target
+mapping; `voice/app.Service.SetMicIntent(sequence, enabled)` is the ordered microphone intent
+(`EnableMic()`/`DisableMic()` are app wrappers). Voice turns go to the one dialogue through
+`voice/ports.Dialogue` (`SendMessages(texts, directive)`, `CancelReply(replyID)`); there is no
+conversation switch, create or move (removed by ADR-0028).
 
 `VoiceState`: `idle`, `listening`, `capturing`, `transcribing`, `arbitrating`, `thinking`,
 `speaking` (`Validate()` → `ErrInvalidVoiceState`). `InterruptionDecision`: `yield`/`continue`/
@@ -336,6 +328,7 @@ segment/interrupting as applicable.
 | `ReplyFinished` / `ReplyFailed` | `thinking` → `micTarget` | same-named event |
 | `StartPendingTurn` | `listening` → `thinking` | `PendingTurnStarted` |
 | `Stop` | any → `idle` | `micEnabled=false`, clears interrupting/segment/transcript; `idle` no-op, no event; else `VoiceSessionStopped` |
+| `AbortPendingSpeech` | `capturing`/`transcribing`/`arbitrating` → abort target | clears attempt state; no reply/playback cancel |
 
 **Invariants**
 
@@ -348,17 +341,15 @@ segment/interrupting as applicable.
   the reply, TTS or playback: `thinking`/`speaking` keep state and reach `idle` when finished;
   capture/transcription/arbitration discard the segment/attempt → `idle`, or while `interrupting`
   cancel the barge-in attempt → `speaking`; cancels in-flight capture/STT/interruption and clears
-  the pending queue. `DisableMic` emits only `MicDisabled` even when discarding.
-  `EnableMic` is allowed from `idle`, `thinking`, `speaking` (state kept). Conversation target:
-  same ID no-op; a different ID switches (in-flight reply keeps its conversation;
-  capture/STT/interruption continue; queue cleared; VAD/segmenter `Reset`; `voice.state` with the
-  new `conversationId`; [voice-contracts.md](voice-contracts.md),
-  [audio-pipeline.md](audio-pipeline.md)).
-- Pending queue (`voice/app`): ≤ 4 utterances, overflow dropped with a warning; cleared on
-  `DisableMic` and target switch. After `continue`, playback finish starts it via
-  `StartPendingTurn` and sends pending texts as one `Dialogue.SendMessages(..., directive="")`
-  batch; mic off clears it. `yield`/`retort` send pending plus current phrase immediately
-  (`Directive` empty for `yield`, effective retort prompt for `retort`).
+  the pending queue. `DisableMic` emits only `MicDisabled` even when discarding. `EnableMic` is
+  allowed from `idle`, `thinking`, `speaking` (state kept); there is no conversation target or
+  target-switch event.
+- Pending barge-in queue (`voice/app`): ≤ 4 utterances, overflow dropped with a warning; cleared on
+  `DisableMic`, `yield`/`retort` and before a batch send. After `continue`, playback finish starts
+  it via `StartPendingTurn` and sends pending texts as one `Dialogue.SendMessages(..., directive="")`
+  batch. `yield`/`retort` send pending plus current phrase immediately (`Directive` empty for
+  `yield`, effective retort prompt for `retort`). This is barge-in phrase batching, not a send
+  queue: a new turn is accepted only when no reply is active.
 - `SpeechEnded` requires a valid `SpeechSegment`, kept until `TranscriptReady`/
   `TranscriptionFailed`/`NoSpeechDetected` (which clear it). Aborting a barge-in capture
   (discard/fail/no-speech while `interrupting`) clears `interrupting` → `speaking` without
@@ -386,9 +377,11 @@ segment/interrupting as applicable.
   capture stays open; `bargeIn=true` (default) enables `speaking → capturing`. Sparse→Speex AEC
   is always on with the microphone in cgo builds
   ([ADR-0013](../decisions/0013-echo-cancellation.md)); wake-word is future, absent.
-- Audio is never stored (bounded memory buffers; optional future Temp spool); presentation events
-  may spill to SQLite `voice_event_spool`
-  ([ADR-0008](../decisions/0008-voice-playback-and-event-spool.md)). Errors:
+- Audio is never stored (bounded memory buffers; optional future Temp spool); only the voice
+  presentation events `voice.state`/`voice.transcript`/`voice.interruption` may spill to SQLite
+  `voice_event_spool`; reply events, live reasoning/tool/activity and mic levels bypass it
+  ([ADR-0008](../decisions/0008-voice-playback-and-event-spool.md),
+  [ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)). Errors:
   `ErrInvalidStateTransition`, `ErrInvalidVoiceState`, `ErrInvalidDecision`, `ErrInvalidSegment`,
   `ErrEmptyTranscript`.
 
@@ -402,7 +395,7 @@ All carry `SessionID` and `OccurredAt`: `VoiceSessionStarted`, `MicEnabled`, `Mi
 
 ## Context `usage` (supporting)
 
-Append-only ledger and pure cost/aggregation rules
+Append-only global ledger and pure cost/aggregation rules
 ([ADR-0016](../decisions/0016-dialogue-statistics.md)); packages `usage/domain`, `usage/ports`
 (`UsageRepository`), `usage/app` (`Service`). No other context import: opaque attribution ids and
 `engines.Pricing` only. Consumers use their own `UsageRecorder` ports (bootstrap adapter); `ui`
@@ -413,10 +406,7 @@ reads summaries and per-message costs.
 `Kind` (`llm`/`tool`/`decision`/`stt`/`tts`); `Outcome` (`ok`/`failed`/`cancelled`);
 `Pricing = engines.Pricing` (nil field = unset, pointer to 0 = free); `TokenUsage` (0 = not
 reported); `DecisionDetail` (provider answer metadata plus `effective`/`fallback` outcome).
-`Record` is immutable and append-only, with one exception: during an exchange-move transaction
-only `conversation_id` of records carrying moved message IDs changes to the destination; other
-fields are preserved, records never duplicated ([statistics.md](statistics.md),
-[ADR-0023](../decisions/0023-move-exchange-on-create-conversation.md)). Attribution: `ID`
+`Record` is immutable and append-only with no exception; there is no conversation field. Attribution: `ID`
 (`use_<uuidv7>`, assigned by `Service.Record` if empty); `MessageID` for all kinds (`llm`/`tool`/
 `tts` → assistant reply, `stt` → user message, `decision` → interrupted assistant reply, `""` =
 unattributed); `SessionID` for stt/tts/decision; `ProfileID`/`Model` snapshots (`""` for tool);
@@ -425,7 +415,7 @@ unattributed); `SessionID` for stt/tts/decision; `ProfileID`/`Model` snapshots (
 `CostMicros` (nil = unpriced; 0 with pricing = free); `Detail` on decision only.
 
 `NewRecord` clones/validates pricing, sets `TotalTokens = prompt + completion`, computes
-`CostMicros`, drops unpriced `Pricing`. `ValidateRecord` requires non-empty id/conversation, known
+`CostMicros`, drops unpriced `Pricing`. `ValidateRecord` requires non-empty id, known
 kind/outcome, non-zero `OccurredAt`, non-negative durations/tokens/quantities, `Tool` for tool
 records, finite pricing ≥ 0, cost ≥ 0, and `Detail` only on decision records (valid effective/
 fallback enums, finite numbers, valid JSON). `NewRecordID(now)` = `"use_"` + UUIDv7-like id from
@@ -454,7 +444,8 @@ stdlib `crypto/rand`.
 (LLM and decision tokens separate with known flags; TTS/decode/TTFT timing), `FailedCalls`,
 `CancelledCalls`, `Cost`. `ProfileTotals` (one `(kind, profileId, model)` snapshot; never tool)
 mirrors these without the other-kind fields.
-`DialogueSummary{Overall, Profiles []ProfileTotals}`; `Summarize(records []Record)`.
+`Summary{Overall, Profiles []ProfileTotals}`; `Summarize(records []Record)`; there is no
+conversation-scoped summary or owner selection.
 
 **Aggregation rules**: `Overall` counts every record; `Profiles` has one entry per distinct
 `(kind, profileId, model)` among non-tool records (tool records count only in Overall totals; one
@@ -466,16 +457,19 @@ reported tokens and `FailedCalls` (plus per-kind failed counts). Average TTFT us
 reported one (overall LLM; profile its own); decode rate uses records with known tokens,
 completion > 0, TTFT present and positive decode window (`DurationMs − TTFTMs`).
 
-### Per-message cost and breakdown
+### Per-message cost, breakdown and reports
 
 `CostBreakdown` (uncached input, cached-read input, cache-write input, completion output micros
 including reasoning); `MessageCost{Micros, Breakdown}`; `MessageCosts(records) map[string]
 MessageCost`. Sums priced `llm` records per non-empty `MessageID` into four components that
 always add up to `Micros` (rounding residual added to the largest component or removed from the
 largest positive ones). A message appears only when every `llm` record was priced (an unpriced
-LLM step omits it; other kinds and empty `MessageID` ignored). `usage/app.Service.MessageCosts`
-and `DialogueSummary(ctx, conversationID)` read `UsageRepository.ListByConversation` and
-delegate; `Record` validates/computes (assigning `ID`/`OccurredAt` when empty) and appends.
+LLM step omits it; other kinds and empty `MessageID` ignored). `MessageUsagesForKnown(records,
+knownMessageIDs)` builds the per-message report (`Messages`, `Unattributed`); `usage/ports`
+exposes global `Summary`, `ListPage`, `ListByMessageIDs` and `ListUnattributed`; `usage/app`
+provides `GlobalSummary`, `RecordsPage`, `MessageCosts`, `MessageUsageDetails` (one
+`ListByMessageIDs` read per requested set). `Record` validates/computes (assigning `ID`/
+`OccurredAt` when empty) and appends. Detailed contracts: [statistics.md](statistics.md).
 
 ## Integration contract (root only)
 
@@ -483,37 +477,38 @@ delegate; `Record` validates/computes (assigning `ID`/`OccurredAt` when empty) a
 `ChannelRef{Kind ChannelKind, ExternalRef string}`; `ChannelResponder`
 (`SendText(ctx context.Context, channel ChannelRef, text string) error`, outbound text only). No
 runtime, binding type/repository, `integrations/app`/`ports`, adapter, consumer, registry,
-permission wiring or voice exists; `channel_bindings` exists in migration 1 only. Tool
+permission wiring or voice exists; no `channel_bindings` table exists in `000001_init.sql`. Tool
 integration uses `tools.Tool` separately (roles are not mutually exclusive). Discord is a planned
 channel (turns via Lily `SendMessages`, outbound via `ChannelResponder`); OpenCode a planned
-model-invoked `tools.Tool`.
+model-invoked `tools.Tool` that owns its project selection (Lily has no project model).
 
 ## Compatibility
 
-- Legacy replies may have nil stats, empty reasoning, nil tool calls, no activity index
-  (`Stats()`, `Reasoning()`, `ToolCalls()`, `Activity()` return copies/nil); recovered and
-  budget-failed replies carry nil stats. Unknown future activity versions decode to a generic
-  fallback entry; saving keeps the version but rewrites entries as that fallback (not lossless);
-  invalid stored rows/kinds fail restore. After a terminal save failure, live UI activity/text may
-  differ from the restored snapshot; reconciliation uses persisted state.
-- Legacy settings/`profiles.json`:
-  [settings-contracts.md](settings-contracts.md#compatibility). Legacy usage records without
-  decision detail have nil `Detail`; `tool` records stay unpriced and excluded from profiles
-  ([statistics.md](statistics.md#compatibility)).
+- Fresh single-dialogue schema only; old `lily.db` data is not migrated or opened
+  ([persistence.md](persistence.md#compatibility-and-legacy-guard)). Restored messages may have
+  nil stats, empty reasoning, nil tool calls, no activity index (getters return copies/nil) and
+  unknown future activity versions decode to a generic fallback entry (saving keeps the version
+  but rewrites entries; not lossless); invalid stored rows/kinds fail restore. After a terminal
+  save failure, live UI activity/text may differ from the restored snapshot; reconciliation uses
+  persisted state.
+- Legacy settings/`profiles.json`: [settings-contracts.md](settings-contracts.md#compatibility).
+  Usage rows within a fresh database may omit decision detail; `tool` records stay unpriced and
+  excluded from profiles ([statistics.md](statistics.md#compatibility)).
 
 ## Verification and pending gates
 
 - Invariants are enforced by `internal/*/domain` and covered by unit tests
-  ([testing.md](../standards/testing.md)); restore validation by repository tests
-  ([persistence.md](persistence.md)); exchange planning by `exchange_test.go`; Lily
-  prompt/facade/arbiter by `internal/lily/**/*_test.go`; bootstrap bridges by
-  `internal/bootstrap/lily_test.go`; tools by `internal/tools/*_test.go` and bootstrap tools
-  tests; activity by `internal/conversation/domain/activity_test.go`, SQLite adapter tests and
+  (`turn_reply_test.go`, `message_test.go`, `activity_test.go`, `toolcalls_test.go`,
+  `voice_session_test.go`, `usage_test.go`, `settings/domain` tests); restore validation by
+  repository tests ([persistence.md](persistence.md)); Lily prompt/facade/arbiter by
+  `internal/lily/**/*_test.go`; bootstrap bridges by `internal/bootstrap/lily_test.go` and
+  coordinator tests; tools by `internal/tools/*_test.go` and bootstrap tools tests; activity by
+  `internal/conversation/domain/activity_test.go`, SQLite adapter tests and
   `internal/conversation/app/speech_signals_test.go`.
 - Pending gates are owned elsewhere: P3/P6 hardware verification of the combined Sparse→Speex
   hybrid is pending and the echo-dominance gate stays Shadow-only and off under it
-  ([barge-in.md](barge-in.md), [echo-cancellation.md](echo-cancellation.md)). Reply activity and
-  speech real-provider, hardware, native shell and live-database checks are unverified
+  ([barge-in.md](barge-in.md), [echo-cancellation.md](echo-cancellation.md)). Reply activity,
+  speech, native desktop, real providers, hardware and user database checks remain unverified
   ([conversation-contracts.md](conversation-contracts.md#verification-and-pending-gates)). No
   other gate open.
 
@@ -528,9 +523,9 @@ model-invoked `tools.Tool`.
   [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md),
   [ADR-0014 LLM context budget](../decisions/0014-llm-context-budget.md),
   [ADR-0016 dialogue statistics](../decisions/0016-dialogue-statistics.md),
-  [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),
   [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md),
   [ADR-0025 standalone tools package and executor port](../decisions/0025-standalone-tools.md),
-  [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md)
+  [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
+  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md)
   (integration contract: [discord.md](../integrations/discord.md),
   [opencode.md](../integrations/opencode.md))

@@ -22,10 +22,10 @@ The voice surface is owned by the main window, not by `ChatScreen` or `SettingsS
   layout, `Mic on`/`Mic off` toggle, solid-bar meter and visibility rules.
 - **Idle, permitted, mic off**: pill with `Mic` icon + visible `Dictate`, accessible name `Dictate —
   turn microphone on`; clicking turns the mic on. Disabled cases carry the reason in the title and
-  `aria-describedby`: no conversation "Select or create a conversation first"; locked "This
-  conversation is being deleted"; status loading "Loading voice status…"; technical unavailability
-  "Voice is unavailable in this build" or "Voice is unavailable" after a failed status request;
-  profile switch pending "Applying the selected LLM profile…". With the global `Microphone`
+  `aria-describedby`: status loading "Loading voice status…"; technical unavailability "Voice is
+  unavailable in this build" or "Voice is unavailable" after a failed status request; profile
+  switch pending "Applying the selected LLM profile…". There is no conversation prerequisite
+  (target-free single dialogue). With the global `Microphone`
   capability off the pill and meter are hidden; both capabilities off and settled gives a plain text
   composer (`Stop playback`, pending errors/status still surface if present). User disable and
   technical unavailability stay distinct.
@@ -63,27 +63,28 @@ The voice surface is owned by the main window, not by `ChatScreen` or `SettingsS
 
 ## Microphone control
 
-- **Single activation point**: the mic control sends `SetMicIntent(sequence, conversationID)`. Chat
+- **Single activation point**: the mic control sends `SetMicIntent(sequence, enabled)`. Chat
   presents an action pill (`Dictate — turn microphone on` / `Stop — turn microphone off`, no
   `aria-pressed`); Settings presents a toggle (`Mic on`/`Mic off`, accessible name "Turn microphone
-  on"/"Turn microphone off", `aria-pressed`). The intent carries the open conversation id for on (it
-  must exist: new conversations come from `create_conversation` or the UI "Create conversation"
-  action) and an empty id for off.
+  on"/"Turn microphone off", `aria-pressed`). The intent is target-free (no conversation id): it
+  turns microphone capture on or off for the one dialogue.
 - The control treats `micDesired || micEnabled` as on, so Off stays reachable while capture opens; a
   pending disable stays disabled until ack or error. While a global profile switch is pending, Chat
   blocks starting capture (`Dictate` disabled with reason `Applying the selected LLM profile…`);
   active capture/Stop stays usable and an already-running capture can still read the old backend
   profile at turn start (accepted race).
-- Disabled reasons (title/description): "Select or create a conversation first" (mic off, no
-  conversation); "This conversation is being deleted" (locked); "Loading voice status…"; "Voice is
-  unavailable in this build" or "Voice is unavailable" after a failed status request; "Applying the
-  selected LLM profile…" (pending switch in Chat). The control never shows raw backend error text in
-  its title; errors appear in the voice notices.
+- Disabled reasons (title/description): "Loading voice status…"; "Voice is unavailable in this
+  build" or "Voice is unavailable" after a failed status request; "Applying the selected LLM
+  profile…" (pending switch in Chat). The control never shows raw backend error text in its title;
+  errors appear in the voice notices.
 - When the global `Microphone` capability is off, mic intents fail closed in the backend and the
   Audio-tab monitor is disabled. VAD segmentation happens in Go; the UI stays on the chat screen:
   voice turns are ordinary messages, `reply.*` stream the answer, and `voice.transcript` reports
-  recognized text as an optimistic user message reconciled on the terminal event
-  ([chat.md](chat.md)). The mic control stays usable while a reply streams.
+  recognized text in voice status; canonical chat messages appear through history reconciliation on
+  `reply.started` and terminal events (a late transcript never adds a message)
+  ([chat.md](chat.md)). When `available=false` (capture pipeline unavailable), mic and device
+  controls are disabled, but text replies can still speak if TTS and audio output are wired. The
+  mic control stays usable while a reply streams (a new turn is rejected, no queue).
 
 ## Mic on/off semantics
 
@@ -92,19 +93,21 @@ The voice surface is owned by the main window, not by `ChatScreen` or `SettingsS
   does **not** end the voice session; the answer keeps playing and the state moves to `idle` only
   after it finishes. Mic on makes capture/VAD active, including during `speaking` when barge-in is
   enabled.
-- While the mic is on, switching the active conversation is guarded: the chat store waits for the
-  voice guard ack (target row spinner + sr-only "Switching…", `aria-busy`) before committing, then
-  re-targets the session with a new intent. Clearing the active conversation sends Off (empty id);
-  deleting the active conversation sends Off before clearing the thread; deleting a pending target
-  cancels that selection and restores the guard. Guard and ack rules:
-  [frontend-state.md](../standards/frontend-state.md#voice-store-guards).
-- A `false` ack or error reconciles logical desired state to actual `micEnabled`/`conversationId` and
-  surfaces the error in the panel. A superseded intent is not an error; a newer state event or
-  capture failure wins over an older ack; auto-disable clears desired even with an empty error unless
-  a newer enable is pending.
-- When a voice turn's `create_conversation` moves the exchange, the reply keeps playing in the new
-  conversation, the mic/session target follows it, and the new conversation is selected; a newer
-  explicit navigation is preserved, and an origin left empty disappears without turning the mic off.
+- While the mic is on, capture belongs to the one dialogue; there is no conversation selection or
+  target guard. `voice.state` drives actual state; a superseded/false intent reconciles desired
+  state; a voice turn is always accepted only when no reply is active; the shared reader routes
+  every reply to voice by admission sequence/origin ([frontend-state.md](../standards/frontend-state.md#voice-store-guards)).
+- A `false` ack or error reconciles logical desired state to actual `micEnabled` and surfaces the
+  error in the panel. A superseded intent is not an error; a newer state event or capture failure
+  wins over an older ack; auto-disable clears desired even with an empty error unless a newer enable
+  is pending.
+- **TTS independence**: `Lily's voice` speaks replies from typed text and voice alike whenever it
+  is enabled, independent of microphone state and of the one-dialogue admission state. Turning the
+  mic off never suppresses text-reply synthesis; an accepted typed send after a terminal reply
+  retires any residual playback of that reply as an interruption before the new turn speaks
+  ([audio-pipeline.md](../architecture/audio-pipeline.md#cancellation-errors-backpressure)).
+- There is no conversation move or target switch: voice turns, mic and playback belong to the one
+  dialogue ([ADR-0028](../decisions/0028-one-lily-one-history.md)).
 
 ## Voice states and interruption feedback
 
@@ -117,7 +120,7 @@ The voice surface is owned by the main window, not by `ChatScreen` or `SettingsS
 - Interruption feedback: the secondary line `Barge-in: Lily stopped/continued/retorted` (transcript
   in title) shows only when an interruption happened and clears on idle, listening, a new capture or
   a fresh idle/listening state; `arbitrating` shows "Deciding how to respond…". `voice.interruption`
-  carries `{sessionId, conversationId, decision, transcript}` (legacy `emotion`/`style`/`retort`
+  carries `{sessionId, decision, transcript}` (no conversation ID; legacy `emotion`/`style`/`retort`
   removed; a Go contract test pins payload fields).
 - **Spoken reply selection**: speech eligibility follows reply structure
   ([audio-pipeline.md](../architecture/audio-pipeline.md#speech-eligibility-and-live-voice-activity),
@@ -243,13 +246,15 @@ The voice surface is owned by the main window, not by `ChatScreen` or `SettingsS
   an error. Mic off never cancels the current reply; the stream is never blocked by voice: deltas
   render incrementally, status sits in the composer control row (or Settings panel), the chat stays
   scrollable.
-- **Voice unavailable** (`!cgo` stub — builds are CGO-only): status reports unavailable, audio
-  devices cannot be listed, monitor start and microphone-on intents error, empty-id Off is accepted.
-  The UI hides/disables voice controls from backend status, not a frontend build flag: a disabled
-  factual mic control with the unavailable reason (or the status error notice with `Retry`); the
-  Audio tab shows the unavailable note and disables its controls. User-disabled capabilities stay
-  distinct: `Microphone` off removes the mic control and meter; `Lily's voice` off keeps voice input
-  working.
+- **Voice unavailable** (`!cgo` stub — builds are CGO-only, or a VAD/ONNX/capture-pipeline failure):
+  status reports unavailable, audio devices cannot be listed, monitor start and microphone-on
+  intents error, Off is accepted. The UI hides/disables voice controls from backend status, not a
+  frontend build flag: a disabled factual mic control with the unavailable reason (or the status
+  error notice with `Retry`); the Audio tab shows the unavailable note and disables its controls.
+  When only capture is unavailable (VAD init failed) but TTS and audio output are wired, typed
+  replies still speak and `Stop playback` still works while capture/device controls stay disabled.
+  User-disabled capabilities stay distinct: `Microphone` off removes the mic control and meter;
+  `Lily's voice` off keeps voice input working.
 
 ## Limitations and pending gates
 
@@ -270,12 +275,14 @@ The voice surface is owned by the main window, not by `ChatScreen` or `SettingsS
   [echo-cancellation.md](../architecture/echo-cancellation.md#known-limitations).
 - **Non-blocking stream**: deltas render incrementally; voice status sits in the composer control
   row (Chat) or panel (Settings).
-- **Future**: wake-word, streaming STT, a TTS voice picker when a provider exposes voices, message
-  queue above the composer (items 42/59, [message-queue](../features/message-queue.md)), Russian
+- **Future**: wake-word, streaming STT, a TTS voice picker when a provider exposes voices, Russian
   localization (item 47). No extra voice screens: controls live in the chat composer and Settings.
-- `Stop playback` is scoped to spoken replies of the current turn; a new reply starts a fresh
-  playback identity. The mock exposes automatic capture levels, permission enforcement and
-  `lily.voice.mockStopPlaybackError=1`.
+  Message queue (items 42/59) old per-conversation design is obsolete; a future single-dialogue
+  queue is deferred without a timeline, so the current no-queue behavior stays and no queue strip
+  is shown.
+- `Stop playback` is scoped to spoken replies of the current turn; a new accepted turn retires any
+  residual playback before speaking. The mock exposes automatic capture levels, permission
+  enforcement and `lily.voice.mockStopPlaybackError=1`.
 
 ## Verification and pending gates
 
@@ -291,7 +298,7 @@ The voice surface is owned by the main window, not by `ChatScreen` or `SettingsS
   `internal/conversation/app/speech_signals_test.go` and fake voice end-to-end
   `internal/bootstrap/speech_flow_e2e_test.go`
   ([ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)); real providers,
-  audio hardware, the native desktop shell and a live database remain unverified.
+  audio hardware, the native desktop shell and a live/user database remain unverified.
 - Voice timing, hardware and measurement verification:
   [testing-voice.md](../standards/testing-voice.md); the P3/P6 owner-hardware verification above
   (combined hybrid) is the remaining UX-relevant verification.
@@ -303,10 +310,10 @@ The voice surface is owned by the main window, not by `ChatScreen` or `SettingsS
   [ADR-0015 audio devices and mic monitor](../decisions/0015-audio-devices-and-mic-monitor.md),
   [ADR-0018 TTS phrase length limit](../decisions/0018-tts-phrase-limit.md),
   [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md),
-  [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),
   [ADR-0026 independent voice capabilities, playback suppression and conversational
   metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
-  [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md)
+  [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
+  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md)
 - [audio-pipeline.md](../architecture/audio-pipeline.md) — voice lifecycle and playback;
   [barge-in.md](../architecture/barge-in.md);
   [echo-cancellation.md](../architecture/echo-cancellation.md) —

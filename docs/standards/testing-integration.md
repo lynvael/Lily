@@ -14,9 +14,12 @@ Scope: the manual, opt-in real-provider integration test suite in `internal/boot
   helpers. It reuses private composition-root constructors and fakes without calling `Run` and without
   exporting new production API.
 - Two layers: adapter-level smoke tests per provider kind against real endpoints, and service-level
-  end-to-end tests with real adapters inside the app services (text chat turn, real decision arbiter barge-in,
-  voice pipeline with real Silero VAD, real STT → LLM → TTS, and fake audio I/O). No Wails UI, no real
-  microphone/speakers, no full-binary e2e.
+  end-to-end tests with real adapters inside the app services (text chat turn through the shared
+  turn coordinator, real decision arbiter barge-in, voice pipeline with real Silero VAD, real STT →
+  LLM → TTS, and fake audio I/O). No Wails UI, no real microphone/speakers, no full-binary e2e.
+  The manual suite was verified compile-only (`go test -tags integration -run '^$'`) for the
+  single-dialogue bootstrap; the provider runs were not executed because real providers/fixtures
+  were unavailable.
 - The suite uses no containers, no Docker and no new dependencies (stdlib, testify and existing code).
   `testcontainers-go` stays planned for future containerized external services only ([testing.md](testing.md)).
 - Real endpoints are non-deterministic, rate-limited and paid: tests are serial, bounded by deadlines and
@@ -51,7 +54,7 @@ Scope: the manual, opt-in real-provider integration test suite in `internal/boot
 
 ## Isolation, redaction and deadlines
 
-- Fresh graph per test: temp-file SQLite opened and migrated, temp settings and profiles, only the needed
+- Fresh graph per test: temporary-file `lily-dialogue.db` opened and migrated, temp settings and profiles, only the needed
   components built; everything released in `t.Cleanup` (streams and adapters closed, services stopped, DB
   closed). Serial by default: no `t.Parallel()` in tests or subtests. No automatic retries; re-run manually.
 - Secret redaction: configured secret values are redacted at logging and assertion boundaries, including a
@@ -73,17 +76,18 @@ Scope: the manual, opt-in real-provider integration test suite in `internal/boot
 - Smoke: non-empty accumulated text, trimmed transcript or audio (samples > 0, sample rate > 0), clean terminal
   state and `Close`, streaming yields ≥ 1 chunk, reported token counts > 0 when provided, a valid decision
   choice and a consistent parsed `Answer` snapshot.
-- Service end-to-end: persisted user and assistant messages (assistant completed); ledger records attributed
-  to the conversation, message or reply id (decision `message_id` is the interrupted reply, `DecisionDetail`
-  consistent when present); valid voice state progression and ledger attribution for STT, LLM and TTS;
-  interruption event decision equals the effective decision and matches the chosen outcome's queue, batch and
-  directive semantics (model choice or fallback yield both accepted).
+- Service end-to-end: persisted user and assistant messages in the single dialogue (assistant
+  completed); global ledger records attributed to message or reply id (decision `message_id` is
+  the interrupted reply, `DecisionDetail` consistent when present); valid voice state progression
+  and ledger attribution for STT, LLM and TTS; interruption event decision equals the effective
+  decision and matches the chosen outcome's queue, batch and directive semantics (model choice or
+  fallback yield both accepted). There is no conversation-attribution assertion.
 
 ## Coverage and manual boundaries
 
 - Covered: adapter smoke for LLM streaming, decision `Decide`, STT, TTS (`openai` one-shot WAV; `omnivoice`
-  one-shot and `pcm` streaming); service e2e for a text chat turn, real decision arbiter barge-in, and one
-  voice turn through real Silero VAD, STT, LLM and TTS.
+  one-shot and `pcm` streaming); service e2e for a text chat turn through the shared coordinator, real
+  decision arbiter barge-in, and one voice turn through real Silero VAD, STT, LLM and TTS.
 - Stays manual smoke: Wails UI and frontend, real microphone/speakers/malgo devices, the AEC hardware pass
   (P3/P6 in [ADR-0013 acoustic echo cancellation](../decisions/0013-echo-cancellation.md) and
   [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md)), the Journal window and full-binary runs.
@@ -115,7 +119,8 @@ execute) the regular bootstrap tests; select the suite with `-run 'Integration$'
 
 - The suite never runs in CI; running it requires the owner's untracked `local/integration.json`, plus the
   local STT and `omnivoice` sidecars for STT, TTS and voice tests. Until the owner supplies that config and
-  runs the suite, real-provider behaviour remains unverified.
+  runs the suite, real-provider behaviour remains unverified. Only compile-only tagged checks were run
+  for the single-dialogue bootstrap change; no real-provider run was performed.
 - Missing ONNX Runtime leaves the voice pipeline unverified. Every integration test skips without a config
   file, and a skipped test is not evidence.
 - Consequence: broken provider behaviour is caught only by manual runs; default `go test ./...` checks

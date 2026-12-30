@@ -1,65 +1,45 @@
-# Message queue: send the next message while a reply streams (future)
+# Message queue: send the next message while a reply streams (future, deferred)
 
-Status: Planned (future/backlog; not in MVP; feature doc only; UX decided, architecture not started)
-Scope: owner-accepted direction and decided display/behavior for a per-conversation queue of
-messages sent while a reply streams, the current state and open questions. Implementation and
-architecture are decided later.
+Status: Planned/Deferred (future/backlog; not in MVP; no timeline; old per-conversation design
+obsolete) — [ADR-0028](../decisions/0028-one-lily-one-history.md), owner decision item 66 (2026-12-30)
+Scope: deferred single-dialogue message queue; current prohibition while a reply is active;
+historical per-conversation direction; open design questions.
 
-## Proposal
+## Current behavior (item 66)
 
-Owner decision (2026-12-27, item 42 in [product-decisions.md](../product-decisions.md)): sending
-the next message while a reply streams is allowed, and queued messages wait in a per-conversation
-queue. Display and behavior are decided by item 59 (Luno, 2026-12-27); implementation and
-architecture are decided later; an architecture review is pending.
+- Lily has one dialogue with at most one active reply; a new typed send or voice turn is accepted
+  only when no reply is active and is otherwise rejected/unavailable. There is no pending message
+  queue, queue strip, `Queued (N)` heading or `Resume queue` action.
+- The composer is disabled while a reply is active; `Stop` cancels the active reply
+  ([chat.md](../design/chat.md#composer)).
+- Owner clarification (2026-12-30): while generation is still running, the prohibition on new
+  sends stays until a queue is implemented. A future queue was **not rejected forever**; it is
+  deferred for the single dialogue without a timeline. Exact display, storage, ownership and
+  architecture are undecided.
+- Barge-in `continue` still batches pending spoken phrases in `voice/app` (max 4), which is part of
+  the interruption policy, not a user-message send queue ([barge-in.md](../architecture/barge-in.md#outcomes)).
+- History/usage are global across the one dialogue; there is no per-conversation queue or
+  per-conversation delete cleanup.
 
-## Current state
+## Historical per-conversation direction (obsolete)
 
-- While a reply streams, the chat composer is disabled: Send is disabled and the placeholder reads
-  "Lily is typing — wait for the reply or stop generation" ([chat.md](../design/chat.md#composer)).
-- One active generation per conversation; "Stop" cancels it
-  ([ui-ux.md](../design/ui-ux.md#ux-principles)).
-- Distinct from this feature: the decision-model arbiter `continue` outcome queues spoken phrases
-  during barge-in ([barge-in.md](../architecture/barge-in.md)); the message queue is about user
-  messages sent from the composer.
+Item 42 (accepted 2026-12-27) proposed allowing the next message while a reply streams with
+queued messages waiting in a per-conversation queue; item 59 decided a compact queue strip above
+the composer, FIFO one-message-per-reply, pause/resume after Stop/error, session-only storage and
+per-conversation deletion. The per-conversation form is obsolete under item 66/ADR-0028 and is
+not implemented. A future single-dialogue queue must re-decide the display/behavior and
+architecture for the one-dialogue model; no architecture review is scheduled now.
 
-## Decided display and behavior (item 59)
+## Open questions (future, owner)
 
-- **Placement**: a compact queue strip above the composer, outside the message scroll area.
-  Top-to-bottom order: message feed (with the streaming reply) → queue → composer (the Chat voice
-  control sits inline in the composer control row, [voice.md](../design/voice.md#voice-panel); the
-  old separate voice panel above the composer was removed by item 63); the queue strip is not
-  implemented.
-- **Rows**: each row has a one-line message preview and a keyboard-accessible `Remove from queue`
-  button; one shared heading/label `Queued (N)`; bounded height with scrolling on overflow.
-- **Order and sending**: FIFO, one message per reply. A message enters the history only when it is
-  actually sent. Only removal — no edit or reorder in v1.
-- **After a reply**: a successful reply automatically sends the next queued message. `Stop`,
-  cancellation or an error pause the queue keeping the typed texts and showing a `Resume queue`
-  action; retrying a failed reply does not resume the queue without user consent.
-- **Navigation and lifetime**: switching chats or Settings does not affect the queue. Confirmed
-  conversation deletion deletes its queue. Session-only storage in v1 (no auto-send after app
-  restart).
-- **Accessibility**: count changes and pause are announced with `aria-live="polite"`.
-- **Rationale**: putting queued items in the feed makes unsent messages look like history and the
-  growing reply pushes them; continuing after Stop devalues Stop; clearing loses typed text; pause
-  solves both.
-
-## Open questions (owner)
-
-None; resolved by item 59 (2026-12-27).
-
-## Architecture review
-
-Implementation and architecture are decided later; an architecture review is pending. Sending
-while a reply streams changes chat and `conversation/app` contracts (queue ownership, reply
-lifecycle, events); queue interaction with voice turns and with the exchange move on
-`create_conversation` ([ADR-0023](../decisions/0023-move-exchange-on-create-conversation.md)) is
-left to that review. Message undo/redo (43) and Russian localization (47) are in the same position
-([product-decisions.md](../product-decisions.md)).
+- Whether a single-dialogue queue keeps the old queue-strip placement and pause/resume behavior,
+  or uses another affordance.
+- Queue ownership in the one-dialogue turn/coordinator model, interaction with voice turns and
+  barge-in, persistence/lifetime, and retention across restart.
+- Limits, ordering, removal/editing, and interaction with future message undo/redo.
 
 ## References
 
-- [product-decisions.md](../product-decisions.md) — items 42, 59, 63
-- [chat.md](../design/chat.md#composer); [ui-ux.md](../design/ui-ux.md#ux-principles);
-  [conversation-contracts.md](../architecture/conversation-contracts.md);
-  [barge-in.md](../architecture/barge-in.md)
+- [product-decisions.md](../product-decisions.md) — items 42, 59, 66
+- [ADR-0028](../decisions/0028-one-lily-one-history.md)
+- [chat.md](../design/chat.md#composer); [barge-in.md](../architecture/barge-in.md)

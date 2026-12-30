@@ -71,7 +71,7 @@ tails). `CGO_ENABLED=1` for cgo tests; `!cgo` validates config then returns `Err
 - Capture request `{48000,1}` with AEC vs `{}` without; stage between capture and VAD; negotiated capture
   rate resampled to 48 kHz before `Process`; playback carries the reference ring with `PushRender` tapped;
   ring nil without AEC. `DisableMic` closes canceller/ring; re-enable creates a fresh canceller; `Stop`
-  closes; conversation switch and `bargeIn` toggle keep the canceller; factory error falls back to bypass;
+  closes; `bargeIn` toggle keeps the canceller; factory error falls back to bypass;
   `Process` error resets once, retries the same frame, then bypasses; partial 48 kHz `frameBuf` flushed on
   mid-frame bypass; ring persists and the reader is rebuilt per playback format generation (stale publish
   does not leak). Known coverage gap: the bypass test runs at a 48 kHz capture rate, so flushing the
@@ -117,14 +117,15 @@ tails). `CGO_ENABLED=1` for cgo tests; `!cgo` validates config then returns `Err
   first non-empty chunk with valid rate is written before EOF; chunks plus tail match `ToPlayback`;
   invalid/varying rates and receive errors fail playback; empty stream gives `voice: empty synthesis
   stream`; barge-in closes the clip stream without a playback error.
-- Spool: codec round-trip for all 8 event types (including `conversation.created` move metadata);
-  priority (`VoiceStateEvent`, committed move notifications `VoiceConversationCreatedEvent`, terminal
-  reply events); memory/spill/overflow 256/768/1024; eviction memory, then spill, then oldest; nil
-  spool memory-only evicts a queued non-priority event first (new non-priority dropped / new priority
-  evicts oldest when all are priority); shutdown drain includes spill; panicking sink isolated;
-  negotiated clip matches `audio.ToPlayback` while the request stays 48 kHz stereo. Live
-  `reply.reasoning`/`reply.tool`/`reply.activity` bypass the spool (`LiveReplySink`) and never
-  persist reasoning or tool payloads there (`activity_live_test.go`).
+- Spool: codec round-trip for the three voice event types (`voice.state`, `voice.transcript`,
+  `voice.interruption`); priority (`VoiceStateEvent`); memory/spill/overflow 256/768/1024; eviction
+  memory, then spill, then oldest; nil spool memory-only evicts a queued non-priority event first
+  (new non-priority dropped / new priority evicts oldest when all are priority); shutdown drain
+  includes spill; panicking sink isolated; negotiated clip matches `audio.ToPlayback` while the
+  request stays 48 kHz stereo. Shared `reply.*` events (including reasoning/tool/activity) bypass
+  the voice spool and are emitted once by the shared reader; the codec rejects
+  reply/move/activity payloads (`event_contract_test.go`, `activity_live_test.go`,
+  `event_queue_test.go`).
 - Speech policy and live voice activity ([ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)):
   `speech_policy_test.go` covers first-round streaming, tool-boundary flush with the playback run
   staying open, later-round text not streamed, confirmed final through the splitter once,
@@ -133,28 +134,26 @@ tails). `CGO_ENABLED=1` for cgo tests; `!cgo` validates config then returns `Err
   phrase-limit/backpressure on final text; `speech_policy_flow_test.go` covers failed/cancelled
   replies speaking no final text, Decision `currentReply` containing only speech-eligible text,
   stop-playback/Lily-voice suppression and TTS failure; `activity_live_test.go` covers live
-  reasoning/tool/activity on the out-of-band sink with stable IDs and no spool writes;
-  `internal/bootstrap/speech_flow_e2e_test.go` runs the fake voice pipeline end to end through
-  the conversation bridge to Wails events (including exchange move). Real-provider channel
-  variance and multi-round provider behavior remain manual/unverified.
-- Reply settlement: closing without draining releases the conversation; closing while reading yields the
+  reasoning/tool/activity on the shared reply path, speech eligibility, tool-boundary flush and
+  currentReply filtering; `internal/bootstrap/speech_flow_e2e_test.go` runs the fake voice pipeline
+  end to end through the conversation bridge to Wails events. Real-provider channel variance and
+  multi-round provider behavior remain manual/unverified.
+- Reply settlement: closing without draining releases the dialogue admission; closing while reading yields the
   terminal then `io.EOF`; queued events are never evicted after close; cancellation is recorded before cancel
   and wins over buffered chunks/EOF; `voice/app` drains on `yield`/`retort`.
-- Microphone and barge-in: `DisableMic` never cancels reply/playback; `EnableMic` for the same conversation
-  is idempotent, another conversation switches target and resets VAD/segmenter; a newer enable superseding a
-  slow open is `ErrEnableSuperseded` (`ErrStopped` wins while stopping). `SetMicIntent`: highest positive
-  sequence wins, stale/out-of-order return `(false,nil)`, `<= 0` is `ErrInvalidMicSequence`, blank ID is
-  `ErrInvalidConversationID`, unknown is `ErrDialogueNotFound`, unavailable backend rejects non-empty intent
-  with `ErrUnavailable` while Off applies. `bargeIn=false` drops frames in `speaking`; `bargeIn=true` moves
-  to `capturing`/`transcribing`; `Interrupted` needs an active turn/playback; arbiter failure/timeout/refusal
-  yields; `yield`/`continue`/`retort` outcomes flush batches (retort adds the transient directive); config
-  snapshot at barge-in start; pending queue bounded to 4; deferred failures. Exchange move
-  (`exchange_move_test.go`): a surviving origin keeps its earlier messages while the turn/session
-  target moves to the destination and the reply finishes there, a newer explicit navigation is
-  preserved, a move during cancellation retargets the deferred send away from a deleted origin,
-  playback TTS usage and arbiter context/decision usage follow the new owner, and the move event
-  is handled while the turn is cancelled/draining. The event contract test pins the voice payload
-  field set (move metadata minus the text-only `messages`).
+- Microphone and barge-in: `DisableMic` never cancels reply/playback; target-free `EnableMic` is
+  idempotent and a newer enable superseding a slow open is `ErrEnableSuperseded` (`ErrStopped` wins
+  while stopping). `SetMicIntent`: highest positive sequence wins, stale/out-of-order return
+  `(false,nil)`, `<= 0` is `ErrInvalidMicSequence`, unavailable backend rejects an enable with
+  `ErrUnavailable` while Off applies; no conversation ID exists. `bargeIn=false` drops frames in
+  `speaking`; `bargeIn=true` moves to `capturing`/`transcribing`; `Interrupted` needs an active
+  turn/playback; arbiter failure/timeout/refusal yields; `yield`/`continue`/`retort` outcomes flush
+  batches (retort adds the transient directive); config snapshot at barge-in start; pending phrase
+  queue bounded to 4; deferred failures; accepted typed turn aborts stale capture/STT/arbiter/ack
+  and late transcript never adds a message (`text_concurrency_test.go`, `send_barrier_test.go`,
+  `voice_test.go`); shared coordinator admission/origin/retirement
+  (`turn_coordinator_test.go`, `turn_coordinator_voice_race_test.go`,
+  `single_dialogue_sqlite_e2e_test.go`).
 - Devices, monitor and diagnostics: `ErrInvalidAudioDevice` (trim, 256-rune cap), `ErrDeviceUnavailable`/
   `ErrUnavailable`, playback fallback retries once for `ErrInvalidDevice`/`ErrDeviceUnavailable`, capture
   read error turns mic off (`microphone is unavailable: ...`), non-positive mic level interval rejected;

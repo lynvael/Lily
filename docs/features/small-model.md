@@ -1,66 +1,52 @@
-# Small model: auxiliary LLM for small tasks (future)
+# Small model: auxiliary LLM for small tasks (future; conversation auto-titles withdrawn)
 
-Status: Planned (future/backlog; not in MVP; shape and title policy decided, implementation and
-architecture not started)
-Scope: owner idea and decided shape for a "small model" settings option that picks an LLM profile
-for auxiliary tasks such as conversation auto-titling; current state and open questions.
+Status: Planned (future/backlog; not in MVP; conversation auto-title setting/policy withdrawn by
+[ADR-0028](../decisions/0028-one-lily-one-history.md), owner decision item 66, 2026-12-30)
+Scope: historical auxiliary small-model idea and the withdrawn conversation auto-title policy;
+current state and what would need a new decision.
 
 ## Proposal
 
 Owner idea (2026-12-27, item 51 in [product-decisions.md](../product-decisions.md)): a settings
-option to pick an LLM model for auxiliary tasks such as auto-titling conversations. Not built and
-not in the MVP. Manual conversation rename is implemented separately (item 56); auto-titles stay
-future. Item 62 (Luno, 2026-12-27) decides the setting's shape and the title policy below.
+option to pick an LLM model for auxiliary tasks such as auto-titling conversations. Item 62
+(Luno, 2026-12-27) decided a setting shape and a conversation title policy. Both are superseded
+for conversation titles by item 66: Lily has one dialogue and no conversation/title object;
+titles for future tasks are a separate later decision. No small-model selector or auxiliary
+request exists.
 
 ## Current state
 
-- Conversations get the fixed title "New conversation" when created
-  ([chat.md](../design/chat.md#conversation-list)).
-- `Conversation.Rename(title, now)` exists in the domain
-  (`internal/conversation/domain/conversation.go`) and is exposed by
-  `conversation/app.Service.RenameConversation` and `ui.ChatService.RenameConversation`; the
-  sidebar inline editor and `chatStore.renameConversation` provide manual rename
-  ([chat.md](../design/chat.md#conversation-list)).
-- The model creates conversations through the `create_conversation` app tool
-  ([ADR-0006 app tools](../decisions/0006-app-tools.md),
-  [ADR-0023](../decisions/0023-move-exchange-on-create-conversation.md)); no automatic title
-  generation exists.
+- There is no conversation list, title, rename, auto-title or `create_conversation`; manual
+  rename (item 56) and conversation auto-titles (51/62) are withdrawn by item 66.
+- The sidebar keeps a full shell reserved for future tasks with no placeholder entries
+  ([ui-ux.md](../design/ui-ux.md#application-shell-and-navigation)).
 - No setting for auxiliary models exists; the Model tab holds one LLM profile, one system prompt
-  and the default generation parameters ([settings.md](../design/settings.md#model-tab)).
+  and the generation parameters ([settings.md](../design/settings.md#model-tab)).
+- Memory, tasks, future task titles and integrations are separate later decisions; no task object
+  or title policy is designed.
 
-## Decided setting and title policy (item 62)
+## Historical decided shape (withdrawn for conversations)
 
-- **Setting**: one optional selector `Small model` in Settings → Model, under the main LLM
-  profile. Default `Off`. Options are existing `llm` profiles, including the main one if
-  consciously chosen. A dedicated new profile type is rejected; silent use of the main model is
-  rejected (hidden costs).
-- **Hint**: `Used to generate conversation titles. May incur additional usage costs.` Choosing
-  another provider is visible (the first exchange content will be sent to it).
-- **Scope now**: only conversation auto-titles. No other auxiliary tasks or separate selectors are
-  designed ahead.
-- **Trigger and title**: one background request after the first successfully completed exchange
-  (not blocking the next reply). Short title without quotes, Markdown or explanations; up to 60
-  characters; in the language of the first substantive user message, independent of UI language.
-  Only for conversations that still carry the automatic title.
-- **Rename wins**: manual rename always wins permanently, including when a request is already in
-  flight; explicit titles from `create_conversation` are never overwritten.
-- **Fallbacks**: feature off → stays `New conversation`. Enabled but generation failed → locally
-  truncated first user message; no modal, no repeat paid requests, no silent fallback to the main
-  model.
-- **Costs**: recorded against the actually used profile, in overall statistics, with the
-  distinguishable purpose `Conversation title`; not added to a specific reply's statistics or
-  context occupancy.
-- **Manual rename**: implemented separately (item 56); it does not wait for the small model.
+- Optional `Small model` selector under the main LLM profile, default `Off`, options existing `llm`
+  profiles; dedicated profile type and silent main-model use rejected.
+- Hint `Used to generate conversation titles. May incur additional usage costs.`
+- One background request after the first completed exchange; short title ≤ 60 characters in the
+  first substantive user language; manual rename won; fallback to a local truncated title; usage
+  recorded with purpose `Conversation title`.
+- These rules have no object after item 66 and are not implemented. Any future task-title
+  feature must define its own task object, trigger, policy and cost attribution.
 
 ## Open questions (owner)
 
-None; resolved by item 62 (2026-12-27). Implementation-left, not decided: backend storage of the
-auxiliary profile link, protection of manual titles from late results, background execution and
-ledger purpose classification. Architecture review is pending.
+No active questions for the withdrawn feature. A future task/title or auxiliary-model design
+would settle: what tasks have titles, whether the small model is user-selected or reused, cost
+visibility and storage; new dependencies need approval
+([libraries.md](../standards/libraries.md)).
 
 ## References
 
-- [product-decisions.md](../product-decisions.md) — items 51, 56, 62
-- [chat.md](../design/chat.md#conversation-list); [settings.md](../design/settings.md#model-tab);
+- [product-decisions.md](../product-decisions.md) — items 51, 56, 62, 66
+- [ADR-0028](../decisions/0028-one-lily-one-history.md)
+- [chat.md](../design/chat.md); [settings.md](../design/settings.md#model-tab);
   [engines.md](../architecture/engines.md); [providers.md](../architecture/providers.md);
   [statistics.md](../architecture/statistics.md)

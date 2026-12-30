@@ -92,15 +92,17 @@ shared `hooks/` are planned.
     and sound tags, derived secret refs with collision checks, keyring/secret statuses, decision
     profiles and arbiter prompts, `preserveThinking`, capabilities defaulting true), settings
     validation, fake audio devices, automatic capture levels from one emitter (no duplicate
-    ticker), `stopPlayback(messageId)`, seeded artifacts/activity/statistics (running tools only
-    during a mock stream), and capability updates stopping mock capture or playback;
-  - ordered `setMicIntent` requires a positive safe-integer sequence, returns `false` at or below
-    the high-water mark or when superseded, treats an empty conversation ID as Off and rejects an
-    unknown conversation, updating mock voice state and events; microphone-on is rejected when
-    the microphone is disabled and monitor start when disabled;
-  - `/slow` stays navigation-free; `/tool`, `/new` and `create_conversation` perform the same
-    exchange move ([ADR-0023](../decisions/0023-move-exchange-on-create-conversation.md));
-  - failure flags (localStorage): chat `lily.chat.mockSendError=1`, `lily.chat.mockListError=1`,
+    ticker), `stopPlayback(messageId)`, seeded one-dialogue artifacts/activity/statistics with
+    paging past one history page (running tools only during a mock stream), and capability updates
+    stopping mock capture or playback;
+  - ordered target-free `setMicIntent(sequence, enabled)` requires a positive safe-integer
+    sequence, returns `false` at or below the high-water mark or when superseded, treats
+    `enabled=false` as Off, and updates mock voice state and events; no conversation id exists;
+    microphone-on is rejected when the microphone is disabled and monitor start when disabled;
+  - `/slow` stays navigation-free; `/tool`, `/think`, `/tags`, `/fail` are ordinary single-dialogue
+    triggers; `/new` and `create_conversation` are removed with conversations
+    ([ADR-0028](../decisions/0028-one-lily-one-history.md));
+  - failure flags (localStorage): chat `lily.chat.mockSendError=1`,
     `lily.chat.mockHistoryError=1`, `lily.chat.mockFailPartial=1` (`/fail` partial stream); voice
     `lily.voice.mockStatusError=1`, `lily.voice.mockStateError=1`, `lily.voice.mockDevicesError=1`,
     `lily.voice.mockMonitorError=1`, `lily.voice.mockVolumeError=1`, `lily.voice.mockStopPlaybackError=1`;
@@ -119,49 +121,41 @@ fields are camelCase from the JSON tags of `internal/ui/dto.go`.
 
 | Service | Scope |
 |---|---|
-| `ChatService` | Send, streamed reply, cancel, history, rename; `reply.*`, `conversation.created`; stats, reasoning, tool calls, activity, `Conversation.context` |
-| `UsageService` | `GetDialogueUsage`/`GetDialogueMessages` ([statistics.md](../architecture/statistics.md)) |
+| `ChatService` | Send, streamed reply, cancel by `replyID`, paged history; `reply.*`; stats, reasoning, tool calls, activity, `HistoryPage.context` |
+| `UsageService` | `GetUsageSummary` (global all-time) / `GetUsageMessages` (paged detail) ([statistics.md](../architecture/statistics.md)) |
 | `SettingsService` | Settings DTO and immediate updates (no server-side debounce; `UpdateMicrophoneEnabled`/`UpdateLilyVoiceEnabled` reconcile voice in bootstrap); the composer selector reuses `UpdateDefaultModel` |
 | `ProfilesService` | Profile CRUD, descriptors/capabilities, read-only derived `secretRef`, write-only secrets, `keyringAvailable` |
-| `VoiceService` | Mic intent, status (`conversationId`, `playbackMessageId`), volume, `StopPlayback`, devices, monitor; `voice.*` |
+| `VoiceService` | Target-free mic intent, status (`available`, `playbackMessageId`), volume, `StopPlayback`, devices, monitor; `voice.*` |
 | `JournalService` | Open, info, tail/since reads, recording level, reveal; no events — the window polls |
 | `IntegrationService` (planned) | Discord connection, channel bindings, status; OpenCode is a future separate window/app tool |
 
-- `SendMessage(conversationID, text)` returns the assistant `messageId` immediately; chunks and
-  terminal state arrive as events: `reply.delta`, `reply.reasoning`, `reply.tool`,
+- `SendMessage(text)` returns the assistant `replyID` immediately; chunks and
+  terminal state arrive as events: `reply.started`, `reply.delta`, `reply.reasoning`, `reply.tool`,
   `reply.activity`, `reply.done`, `reply.failed`, `reply.cancelled` (voice turns use the same
-  events, with live updates through the out-of-band voice sink). Payloads:
+  events from the shared reader). `GetHistory(cursor, direction, limit)` returns one bounded
+  `seq` keyset page with opaque cursors and `context`. Payloads:
   [conversation-contracts.md](../architecture/conversation-contracts.md),
   [voice-contracts.md](../architecture/voice-contracts.md). Reducer:
-  [frontend-state.md](frontend-state.md#reply-event-reducer).
-- `RenameConversation(id, title)` validates trimmed 1..200 runes in Go and updates `updatedAt`;
-  the frontend validates locally first and surfaces rejects in the chat `ErrorBanner`. An older
-  binding set without the method throws
-  `ChatService.RenameConversation is missing from generated bindings: run wails3 generate bindings`.
+  [frontend-state.md](frontend-state.md#reply-event-reducer). There is no `RenameConversation`,
+  `GetConversation`, `ListConversations`, delete or `conversation.created` contract; no reply or
+  voice payload carries a conversation id.
 - `Message.reasoning` (omitted when empty) and `Message.toolCalls` (always an array) normalize
   legacy/missing values to `""`/`[]`; optional `Message.activity`
   (`MessageActivity{version, entries, rounds}`) is absent on legacy messages, version-≥1 indexes
   drop malformed entries/rounds, and unknown future versions pass through to the view fallback.
   `updatePreserveThinking(enabled)` mirrors `preserveThinking`; missing defaults to `true` in
   `normalizeSettings`.
-- `conversation.created` carries `{conversationId, title, messageId?, userMessageIds?,
-  originConversationId?, originDeleted?, messages?}`; `messages` is the text-path exchange
-  snapshot (assistant streaming, completed tool card) and absent on the voice path; a legacy event
-  without move metadata selects the new conversation. Move ordering:
-  [frontend-state.md](frontend-state.md#wails-event-synchronization); contract:
-  [conversation-contracts.md](../architecture/conversation-contracts.md#chat-ui-contract),
-  [voice-contracts.md](../architecture/voice-contracts.md#voice-service-api-and-event-delivery).
 - Voice events: `voice.state` (incl. `playbackMessageId`), `voice.transcript`,
-  `voice.interruption`, `voice.micLevel` (normalized `[0,1]`, ephemeral). `emotion`/`style`/`retort`
-  are removed from the Go event and DTO; `internal/voice/app/event_contract_test.go` pins event
-  kinds and payload fields against `internal/ui/dto.go`. Subscription lifetime, app-level hooks
-  and meter-only `voice.micLevel` handling:
+  `voice.interruption`, `voice.micLevel` (normalized `[0,1]`, ephemeral); no payload carries a
+  conversation id. `emotion`/`style`/`retort` are removed from the Go event and DTO;
+  `internal/voice/app/event_contract_test.go` pins event kinds and payload fields against
+  `internal/ui/dto.go` and the spool codec allowlist (voice state/transcript/interruption only).
+  Subscription lifetime, app-level hooks and meter-only `voice.micLevel` handling:
   [frontend-state.md](frontend-state.md#wails-event-synchronization).
 - Cancellation is a bound method, never local emulation; the UI reflects the terminal event.
-  `CancelReply(conversationID, messageID)` resolves the active generation by stable reply ID
-  across an exchange move (Stop uses it when `streamingMessageId` is known);
-  `CancelGeneration(conversationID)` is unchanged. Microphone off (empty-ID `SetMicIntent`) is not
-  cancellation; the voice session has no user-facing Stop
+  `CancelReply(replyID)` resolves the active generation by stable reply ID (Stop uses it with
+  `streamingMessageId`); stale/finished IDs are no-ops. Microphone off (`SetMicIntent(sequence,
+  false)`) is not cancellation; the voice session has no user-facing Stop
   ([voice-contracts.md](../architecture/voice-contracts.md)).
 - Settings: `normalizeSettings` fills missing fields from older bindings (`bargeIn` missing or
   non-boolean → `DEFAULT_BARGE_IN` (`true`); `noiseSuppression`/`noiseSuppressionDb` `true`/15,
@@ -182,11 +176,12 @@ fields are camelCase from the JSON tags of `internal/ui/dto.go`.
 - Usage and Journal: missing/legacy fields normalize (stats → `null`, arrays → `[]`;
   `JournalInfo.levelLockedReason` is only `"env"|"dotenv"`, `levelEditable` defaults to
   `levelLockedReason === ""`, `appliesLive` true, `restartRequired` false; numbers non-negative,
-  default `nextOffset`, `rotated`). Missing `usageservice`/`journalservice` bindings or methods
-  throw an actionable error naming `wails3 generate bindings`.
+  default `nextOffset`, `rotated`). Usage binds `getUsageSummary`/`getUsageMessages` (the old
+  per-conversation dialogue usage calls are removed); missing `usageservice`/`journalservice`
+  bindings or methods throw an actionable error naming `wails3 generate bindings`.
 - Voice wrapper: missing voice bindings map to `{available: false, inputs: [], outputs: []}`,
-  empty `conversationId`/`playbackMessageId`, no-op monitor start/stop and `stopPlayback`, and
-  `false` from `setMicIntent`; a module without `SetMicIntent` throws
+  empty `playbackMessageId`, no-op monitor start/stop and `stopPlayback`, and `false` from
+  `setMicIntent`; a module without `SetMicIntent` throws
   `VoiceService.SetMicIntent is missing from generated bindings: run wails3 generate bindings`.
   Status fields normalize to `""`; device fields default `id`/`name`/`isDefault`. In an
   unsupported `!cgo` build (builds are CGO-only) voice is unavailable; controls hide or disable
@@ -246,10 +241,10 @@ polling behaviour are owned by [journal.md](../design/journal.md); decisions by
   regions. Retry availability follows the operation and retry policy in
   [frontend-state.md](frontend-state.md#errors-and-diagnostics): retryable reads and operations
   may offer it, including settings failed fields and refresh, composer profile-selector retries
-  and secret set/clear while the input or stored key permits a meaningful repeat; conversation
+  and secret set/clear while the input or stored key permits a meaningful repeat; history/paging
   mutations, sends and cancel, profile save/delete, voice runtime, voice stop-playback,
-  failed-reply notices until item 43 and startup have none. Cancellation is an explicit action,
-  not a timeout.
+  failed-reply notices until item 43 and startup have none. There is no `conversation.list` or
+  conversation mutation operation. Cancellation is an explicit action, not a timeout.
 - No i18n yet: UI copy is English; Russian localization is accepted and planned (item 47,
   [localization](../features/localization.md)). Accessibility baseline and per-screen rules:
   [ui-ux.md](../design/ui-ux.md) and the design documents.
@@ -308,4 +303,5 @@ TypeScript 7 after a toolchain check.
   [0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
   [0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),
   [0026 voice capabilities, playback suppression and conversational metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
-  [0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md)
+  [0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
+  [0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md)

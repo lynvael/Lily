@@ -52,8 +52,10 @@ for now: implementation and architecture are decided later.
 ## Architecture review
 
 Implementation and architecture are decided later; an architecture review is pending. i18n
-changes frontend and app contracts. Message queueing (42) and message undo/redo (43) are in the
-same position ([product-decisions.md](../product-decisions.md)).
+changes frontend and app contracts. Message queueing remains deferred for the single dialogue
+without a timeline (old per-conversation items 42/59 are obsolete; sends stay rejected while a
+reply is active); message undo/redo (43) is in the same pending position
+([product-decisions.md](../product-decisions.md)).
 
 ## References
 

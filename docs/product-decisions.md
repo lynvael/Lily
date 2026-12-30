@@ -2,27 +2,40 @@
 
 Status: Current (agreed 2026-12-23; items 20–36 approved through 2026-12-26; items 37–62 approved
 2026-12-27; items 63 and 64 approved 2026-12-28; item 65 accepted for planning and implemented
-2026-12-30; item 12 amended 2026-12-27 by ADR-0023; item 58 Chat placement amended by item 63;
-item 64 supersedes the P6-before-default gate in items 13, 23, 45 and 55 for single-user
-preproduction)
-Scope: owner-approved, excluded or deferred decisions by stable number (1–65; never reused).
+2026-12-30; item 66 accepted and implemented 2026-12-30; item 12 amended 2026-12-27 by ADR-0023 and
+superseded by item 66; item 58 Chat placement amended by item 63; item 64 supersedes the
+P6-before-default gate in items 13, 23, 45 and 55 for single-user preproduction)
+Scope: owner-approved, excluded or deferred decisions by stable number (1–66; never reused).
 Behavior and limits live in the linked architecture, standards and design documents; rationale in
 the linked ADRs. Pending gates: [Pending gates](#pending-gates-and-unverified-items).
 
 No blocking questions remain from 2026-12-23. Items 1–19 (except future items 1, 5, 9, 14) and
-items 20–36 are implemented; item 12's 2026-12-27 amendment (ADR-0023) is implemented; item 64
-implements the default barge-in on policy and progressive hybrid AEC for single-user
-preproduction. Items 37–64 record the owner's answers to the 2026-12-27 UI/UX audit (Luno, two
+items 20–36 are implemented; item 12's 2026-12-27 amendment (ADR-0023) was superseded by item 66
+(ADR-0028); item 64 implements the default barge-in on policy and progressive hybrid AEC for
+single-user preproduction. Item 66 supersedes the conversation/container and queue/title parts of
+items 11, 12, 41, 42, 51, 56, 59, 60 and 62, and the per-conversation schema/move parts of item 65;
+the historical item texts below keep their rationale and carry supersession notes. Items 37–64
+record the owner's answers to the 2026-12-27 UI/UX audit (Luno, two
 rounds and four follow-up decisions), the 2026-12-28 composer follow-up and the 2026-12-28
 preproduction policy change; each item states whether it is implemented, keeps the current
-behavior, or is planned and not implemented. Implemented: items 40, 41, 43 (Copy), 44, 45
-(Advanced settings group), 46, 48–50, 54, 55 (default flip, via item 64), 56–58, 60, 61 (except
+behavior, or is planned and not implemented. Implemented: items 40, 41 (superseded by 66), 43
+(Copy), 44, 45 (Advanced settings group), 46, 48–50, 54, 55 (default flip, via item 64), 56
+(withdrawn by 66), 57, 58, 59 (rejected by 66), 60 (single-dialogue marker), 61 (except
 per-message Retry tied to item 43), 63 (Chat composer redesign and global LLM profile quick
-selector, amending item 58's Chat placement), 64 and 65, plus ADR-0026's voice capabilities,
+selector, amending item 58's Chat placement), 64, 65 and 66, plus ADR-0026's voice capabilities,
 message-scoped stop playback and conversational metering. Item 65 (ADR-0027) is implemented; its
 agreed direction for external OpenCode tasks and result announcements remains deferred and its
-undecided questions remain open. Remaining planned or future: item 43 (Retry/Edit), items 47, 51,
-59 and 62; P3/P6 owner-hardware verification remains pending before hardware acceptance. The
+undecided questions remain open. Item 66 (ADR-0028) replaced conversations with one Lily dialogue:
+one `lily-dialogue.db`, one `000001_init.sql` schema, turn-based history with bounded keyset
+pages, a separate context reader, global all-time usage with paged detail and per-message
+attribution, a shared coordinator for text and STT turns, TTS independent of microphone state,
+prohibited new sends while a reply is active (no send queue in this step; a future queue for the
+single dialogue remains deferred without a timeline), no conversation titles/rename/list/archive/move, and a full sidebar shell reserved
+for future tasks without placeholder entries. Remaining planned or future: item 43
+(Retry/Edit), items 47, items 42/59 in a future single-dialogue queue (their per-conversation design
+is obsolete), and 62 (small-model setting only if a future task/title object is decided),
+memory and tasks as separate later decisions; conversation auto-titles/rename are withdrawn.
+P3/P6 owner-hardware verification remains pending before hardware acceptance. The
 [ADR-0019 echo-dominance gate](decisions/0019-echo-dominance-gate.md) is Shadow-only developer
 instrumentation (off by default, never mutates frames, `EchoGateEnforce` rejected); under the
 progressive hybrid its evidence is unsupported/zero and the gate stays off; P3/P6 pending before
@@ -38,7 +51,8 @@ explicit saved `false` is honored (item 64).
   bindings + events. [frontend](standards/frontend.md),
   [ADR-0001 Wails v3](decisions/0001-wails-v3.md).
 - **3 — SQLite from the start (not in-memory); settings and profiles stay JSON files.** Implemented;
-  `ChannelBindingRepository` planned; voice spool also SQLite (15).
+  single-dialogue database `lily-dialogue.db`; channel bindings repository/table planned for a
+  future integrations contract; voice spool also SQLite (15).
   [persistence](architecture/persistence.md).
 - **4 — Secrets: `.env` + env vars; config via koanf.** Implemented; extended by the OS keyring
   (17): `process env > keyring > .env`. [settings-contracts](architecture/settings-contracts.md),
@@ -65,8 +79,9 @@ explicit saved `false` is honored (item 64).
   [voice](design/voice.md), [ADR-0011 streaming TTS](decisions/0011-streaming-tts.md).
 - **11 — Voice pipeline MVP (cgo audio build).** Implemented: per-session VAD (ONNX Runtime); `!cgo`
   stubs for tests only (no `server` build tag). **Voice is ordinary chat**:
-  `EnableMic(conversationID)`, `DisableMic()` never cancels reply/TTS/playback, standard `reply.*`
-  events, empty STT transcript is no speech, new conversations only via `create_conversation` (12);
+  `EnableMic()` is target-free (superseded in part by item 66: no conversation ID), `DisableMic()`
+  never cancels reply/TTS/playback, standard `reply.*` events, empty STT transcript is no speech,
+  no conversation creation path (item 66 removed new conversations and `create_conversation`);
   settings add `playbackVolume`, `ttsVoice`, `bargeIn`.
   [audio-pipeline](architecture/audio-pipeline.md),
   [ADR-0005 cgo audio boundary](decisions/0005-cgo-audio-build.md).
@@ -77,7 +92,9 @@ explicit saved `false` is honored (item 64).
   successful tool execution, for text and voice; earlier messages stay in the origin and an empty
   origin is deleted
   ([ADR-0023 move active exchange on create_conversation](decisions/0023-move-exchange-on-create-conversation.md)).
-  [conversation-contracts](architecture/conversation-contracts.md),
+  **Superseded by item 66 (ADR-0028):** `create_conversation`, its built-in registration and create
+  callback, exchange moves and conversation targets are removed; the bounded tool loop and
+  standalone custom-tool registry remain. [conversation-contracts](architecture/conversation-contracts.md),
   [ADR-0006 app tools](decisions/0006-app-tools.md).
 - **13 — Barge-in + optional arbiter; originally headphones-first, now hands-free (AEC 23).**
   Implemented; `bargeIn` default `false` until P6 (superseded by item 64: default on); mic off
@@ -89,10 +106,11 @@ explicit saved `false` is honored (item 64).
   model.** Planned, not implemented: not an external turn driver; no harness of Lily's own;
   `BeginExternalTurn`/`ExternalTurn` removed; claudian is an API reference only (9).
   [opencode](integrations/opencode.md), [ADR-0006 app tools](decisions/0006-app-tools.md).
-- **15 — Final-audit decisions.** Implemented: narrow `voice ↔ conversation` port; negotiated
-  playback; voice spool 256 + 768 SQLite (1024); startup recovery; non-blocking
-  `ReplyStream.Close()`; single `ToolRegistry`; `DefaultModelPatch`; mock excluded from production;
-  ESLint 10 flat config; `onnxruntime.dll` shipped.
+- **15 — Final-audit decisions.** Implemented: narrow `voice ↔ dialogue` port; negotiated
+  playback; voice spool 256 + 768 SQLite (1024; **amended by item 66:** spool stores only
+  `voice.state`, `voice.transcript` and `voice.interruption`; reply events bypass it); startup
+  recovery; non-blocking `ReplyStream.Close()`; single `ToolRegistry`; `DefaultModelPatch`; mock
+  excluded from production; ESLint 10 flat config; `onnxruntime.dll` shipped.
   [voice-contracts](architecture/voice-contracts.md),
   [ADR-0008 voice playback and event spool](decisions/0008-voice-playback-and-event-spool.md).
 - **16 — Engine profiles managed in the app.** Implemented: versioned `profiles.json`
@@ -108,8 +126,9 @@ explicit saved `false` is honored (item 64).
 - **18 — Decision-model arbiter and barge-in outcomes.** Implemented: `decision` profile type /
   engine id `decisions` over the TypeSafe Jev `/decisions` choice API; error, timeout, low
   confidence or refusal → `yield`. `yield` cancels and batches phrases as separate user messages;
-  `continue` queues and batches pending phrases at natural reply end; `retort` adds a transient
-  system-prompt directive (never stored). [barge-in](architecture/barge-in.md),
+  `continue` queues and batches pending phrases at natural reply end (barge-in pending phrases, not
+  a message send queue); `retort` adds a transient system-prompt directive (never stored).
+  [barge-in](architecture/barge-in.md),
   [ADR-0010 decision-model arbiter](decisions/0010-decision-model-arbiter.md),
   [ADR-0012 decision context budget](decisions/0012-decision-context-budget.md).
 - **19 — `config.json` is scalar only.** Implemented: only `dbPath` and `logLevel`; legacy
@@ -154,8 +173,9 @@ explicit saved `false` is honored (item 64).
   `context_window` (default 16384 as form prefill only; absent/unset = **no trimming**).
   `conversation/app` trims stored history by whole units (newest → oldest; newest must fit), never
   the transient tool-call tail, fails `ErrContextBudgetExhausted` when it does not fit; Settings
-  blocks `maxTokens` above a quarter of the window.
-  [conversation-contracts](architecture/conversation-contracts.md),
+  blocks `maxTokens` above a quarter of the window. **Amended by item 66:** the same policy is
+  applied by the separate lightweight context reader over bounded completion-only groups; it never
+  loads the whole history or the dialogue aggregate. [conversation-contracts](architecture/conversation-contracts.md),
   [ADR-0014 LLM context budget](decisions/0014-llm-context-budget.md).
 - **26 — Audio devices, mic level monitor, output volume.** Implemented: device IDs are opaque
   strings (empty = default, ≤ 256 runes, `ErrInvalidAudioDevice`); capture failure user-visible (no
@@ -178,7 +198,9 @@ explicit saved `false` is honored (item 64).
   `usage_records`, one record per metered call (LLM step, tool, arbiter, STT, TTS) with kind,
   attribution, snapshot, outcome, timing, quantities, pricing snapshot, cost; views **Overall**
   (per-kind rows, no sums across units) and per `(kind, profileId, model)`; numbers/names only (no
-  message text, no audio, local DB). [statistics](architecture/statistics.md),
+  message text, no audio, local DB). **Amended by item 66:** usage is global across the whole
+  dialogue lifetime (all-time summary, no conversation scope/attribution), with bounded paged
+  detail and retained per-message attribution. [statistics](architecture/statistics.md),
   [ADR-0016 dialogue statistics](decisions/0016-dialogue-statistics.md).
 - **30 — Cost estimation.** Implemented: optional price params per kind on the profile; USD per 1M
   tokens (LLM/decision), USD per audio minute (STT), USD per 1M input characters (TTS; audio-minute
@@ -249,19 +271,19 @@ explicit saved `false` is honored (item 64).
   while open a click closes it. Closing from the panel does not steal focus from a control that
   stays mounted. [design/statistics](design/statistics.md),
   [design/chat](design/chat.md#context-occupancy-ring).
-- **41 — Conversation deletion requires confirmation.** Accepted; implemented: deleting a
-  conversation asks for confirmation first (Radix alert dialog; an accepted exception to "minimum
-  of modals"): `Delete conversation?`, description `Delete "<title>"? This cannot be undone.`,
-  `Cancel` focused by default, destructive `Delete`; Esc dismisses and focus returns to the row's
-  delete button. Confirming keeps the row's in-flight state (spinner, disabled actions, row busy)
-  and after deletion focuses the nearest remaining row at the same position or `New` (a failed
-  delete returns focus to the delete button). [design/chat](design/chat.md#conversation-list),
-  [design/ui-ux](design/ui-ux.md#ux-principles).
-- **42 — Send the next message while a reply streams; queued messages wait.** Accepted; planned,
-  not implemented: sending during a stream is allowed and queued messages wait in a per-conversation
-  queue. Feature doc only for now: implementation and architecture are decided later, and an
-  architecture review is pending ([message queue](features/message-queue.md)).
-  [design/chat](design/chat.md#composer), [design/ui-ux](design/ui-ux.md#ux-principles).
+- **41 — Conversation deletion requires confirmation.** Accepted; implemented, **withdrawn by item
+  66** (conversations and the list are removed; there is nothing to delete). Historical behavior:
+  deleting a conversation asked for confirmation first (Radix alert dialog; an accepted exception
+  to "minimum of modals"): `Delete conversation?`, description `Delete "<title>"? This cannot be
+  undone.`, `Cancel` focused by default, destructive `Delete`; Esc dismissed and focus returned
+  to the row's delete button. The historical reason-for-confirmation UX rule no longer applies.
+  [design/chat](design/chat.md), [design/ui-ux](design/ui-ux.md#ux-principles).
+- **42 — Send the next message while a reply streams; queued messages wait.** Accepted as a
+  future plan; **its per-conversation queue form is obsolete under item 66** (ADR-0028) and the
+  feature is deferred for the single dialogue without a timeline. Owner clarification: while
+  generation is still active, new sends stay prohibited (rejected/unavailable) until a queue is
+  implemented; a future queue was not rejected forever. Architecture, display and storage for a
+  single-dialogue queue remain undecided ([message queue](features/message-queue.md)).
 - **43 — Message actions: Copy, Retry, Edit.** Accepted; Copy implemented, Retry and Edit planned,
   not implemented. Per-message Copy exists on user and assistant bubbles: it copies user plain
   text or the assistant's visible text (sound tags hidden, as displayed), is revealed on hover or
@@ -329,11 +351,12 @@ explicit saved `false` is honored (item 64).
   `Thinking…` until the reply finishes (new `PlaybackStopped`/`ReplyFinished` transitions).
   Failures use the dismiss-only `voice.stopPlayback` error.
   [design/voice](design/voice.md#stop-playback).
-- **51 — Conversation auto-titles via a future small-model setting.** Accepted (future): a "small
-  model" settings option picks an LLM model for auxiliary tasks such as auto-titling
-  conversations; not now. Manual rename is implemented separately (56); new conversations keep
-  "New conversation" until auto-titles ship. [small model](features/small-model.md),
-  [design/chat](design/chat.md#conversation-list).
+- **51 — Conversation auto-titles via a future small-model setting.** Accepted (future), **withdrawn
+  for conversations by item 66**: there is no conversation object or title; titles for future
+  tasks are a separate later decision. Historical: a "small model" settings option was to pick an
+  LLM model for auxiliary tasks such as auto-titling conversations; not implemented. Manual rename
+  (56) is also withdrawn by item 66. [small model](features/small-model.md),
+  [design/chat](design/chat.md).
 - **52 — Answer presentation stays chat bubbles.** Accepted (status quo): Lily's answers keep the
   current chat-bubble presentation; free-form document styling is rejected for now.
   [design/chat](design/chat.md#message-thread).
@@ -351,8 +374,8 @@ explicit saved `false` is honored (item 64).
   without TTS. The voice mic control manages the current capture session, not the global
   permission; technical unavailability is distinguished from user disable (reason shown at the
   disabled control); the Audio tab disables the input select/meter with `Microphone is off in
-  Settings → Voice.`. Enabling the mic for a conversation stays available only in Chat; Settings
-  can stop an already active capture session. Chat placement updated by 63.
+  Settings → Voice.`. Enabling the mic stays available only in Chat (target-free after item 66);
+  Settings can stop an already active capture session. Chat placement updated by 63.
   [design/voice](design/voice.md#level-meter-and-settings-capabilities),
   [design/settings](design/settings.md#voice-tab).
 - **55 — Default barge-in on; echo fix is the implementation dependency.** Accepted (pending P6
@@ -366,13 +389,11 @@ explicit saved `false` is honored (item 64).
   preference ([Pending gates](#pending-gates-and-unverified-items)).
   [design/voice](design/voice.md#limitations-and-pending-gates),
   [echo-cancellation](architecture/echo-cancellation.md).
-- **56 — Manual conversation rename.** Accepted; implemented end-to-end:
-  `ChatService.RenameConversation(id, title)` plus the app use case under the conversation lock
-  (trimmed 1..200 runes, updates `updatedAt`; empty/overlong → `ErrInvalidTitle`, missing →
-  `ErrNotFound`); inline accessible pencil editor in the sidebar row, Enter saves, Esc/blur
-  cancels, local validation plus `ErrorBanner` for backend errors, optimistic summary reorder
-  with stale-list reconciliation. Auto-titles stay future (51).
-  [design/chat](design/chat.md#conversation-list).
+- **56 — Manual conversation rename.** Accepted; implemented, **withdrawn by item 66**: conversations
+  and conversation-scoped titles are removed (`RenameConversation` and the inline editor are
+  gone). Historical: trimmed 1..200 runes, `updatedAt` update, inline accessible editor and
+  optimistic reorder. Auto-titles were tied to the same object (51, 62).
+  [design/chat](design/chat.md).
 - **57 — Reasoning blocks and tool-call cards only on manual click.** Accepted; implemented:
   reasoning blocks and tool-call cards start collapsed and are shown only by manual click — no
   auto-open while streaming and no auto-collapse or status-driven open state. Resolves the 44
@@ -398,35 +419,20 @@ explicit saved `false` is honored (item 64).
   (`bargeIn` defaults on; P3/P6 remain pending before hardware acceptance).
   [design/voice](design/voice.md#voice-panel), [design/ui-ux](design/ui-ux.md#voice-panel-implemented),
   [ADR-0026](decisions/0026-voice-capabilities-playback-suppression-and-metering.md).
-- **59 — Queued-message display and behavior.** Accepted (Luno, 2026-12-27); planned, not
-  implemented. A compact queue strip sits above the composer, outside the message scroll area;
-  top-to-bottom order: message feed (with the streaming reply) → queue → composer (the voice control
-  sits inside the composer control row; item 63).
-  Each row: one-line message preview + keyboard-accessible `Remove from queue` button; shared
-  heading/label `Queued (N)`; bounded height with scrolling on overflow. FIFO, one message per
-  reply; a message enters the history only when actually sent; removal only (no edit or reorder in
-  v1). A successful reply automatically sends the next queued message; `Stop`, cancellation or an
-  error pause the queue keeping the texts and show a `Resume queue` action; retrying a failed reply
-  does not resume the queue without user consent. Switching chats or Settings does not affect the
-  queue; confirmed conversation deletion deletes its queue; session-only storage (no auto-send
-  after app restart). Count changes and pause are announced with `aria-live="polite"`. Resolves the
-  item 42 display question; architecture review stays pending
-  ([message queue](features/message-queue.md)). [design/chat](design/chat.md#composer),
-  [design/ui-ux](design/ui-ux.md#open-questions-for-the-owner).
+- **59 — Queued-message display and behavior.** Accepted (Luno, 2026-12-27) for the historical
+  per-conversation queue; **the per-conversation design is obsolete under item 66** (ADR-0028)
+  and no queue UI exists currently. A future single-dialogue queue is deferred without a timeline;
+  its display/behavior (including whether the old queue strip, pause/resume and storage rules
+  survive adaptation) is undecided. Owner clarification: new sends remain rejected/unavailable
+  while generation is active until such a queue is implemented
+  ([message queue](features/message-queue.md)).
 - **60 — Background generation marker in the sidebar and Settings.** Accepted (Luno, 2026-12-27);
-  implemented. A non-active sidebar conversation row shows a small static incomplete-ring icon in
-  the accent color, left of the row actions, with tooltip `Generating reply` and an accessible
-  description (sr-only or `aria-describedby`); no pulse, no token counter, no completion badge, no
-  unread marker; it does not reuse or confuse the `Switching…` spinner and is not shown on the
-  active conversation (state is visible in the thread). In Settings the conversation list is
-  hidden, so the same single indicator appears on the `Chat` nav item while any reply is
-  generating. The store tracks generating conversations from send start and reply events before
-  the active-conversation filter, clears on terminal/delete/send failure, transfers on an exchange
-  move and marks a conversation when the user navigates away mid-stream. State changes are
-  announced politely (`Generating reply in "<title>"` / `Reply finished in "<title>"`, counts for
-  several conversations), with no per-token or repeated-on-navigation announcements.
-  [design/chat](design/chat.md#conversation-list),
-  [design/ui-ux](design/ui-ux.md#cross-screen-states).
+  implemented. **Revised by item 66:** the conversation list is gone, so the single static
+  incomplete-ring marker remains on the `Chat` nav item in Settings while any reply is generating
+  (tooltip `Generating reply`, accessible description, polite status). Historical: non-active
+  conversation rows showed the same marker and tracked generating conversations per conversation;
+  no pulse, token counter, completion badge or unread marker. [design/ui-ux](design/ui-ux.md#cross-screen-states),
+  [frontend-state](standards/frontend-state.md).
 - **61 — Error wording: localizable explanation, expandable `Details`, `Retry` where applicable.**
   Accepted (Luno, 2026-12-27); implemented, with one residual noted below. Shared frontend
   `UiFailure` closed operation set maps failures to English explanation + action copy and never
@@ -437,10 +443,11 @@ explicit saved `false` is honored (item 64).
   translation. `Retry`/`Dismiss` are caller-owned, and `role="none"` is used inside ancestor live
   regions so no error is announced twice. One error, one primary place: a specific reply failure
   lives under that message (`reply.generate`) with session-only diagnostics keyed by message id
-  that survive reconcile and exchange moves and are cleaned with the conversation; historical
-  failures are generic with no `Details`; there is no fake `Retry` (real message `Retry` is
-  deferred to item 43). Message-less failures stay in the chat banner; banner `Retry` exists only
-  for read operations (conversation list and history loads), never mutations or send; retained
+  that survive reconcile (and exchange moves before item 66) and are cleaned with the message;
+  historical failures are generic with no `Details`; there is no fake `Retry` (real message
+  `Retry` is deferred to item 43). Message-less failures stay in the chat banner; banner `Retry`
+  exists only for read operations (history loads; list loads before item 66), never mutations or
+  send; retained
   sends show a composer notice with no `Retry`. Settings load/footer use the policy with Retry for
   the refresh or only failed fields; profile list load/reload (`profiles.load`) has a reload-only
   `Retry` (including the local reload-after-save error in the edit dialog, which never resubmits the
@@ -460,27 +467,13 @@ explicit saved `false` is honored (item 64).
   [design/chat](design/chat.md#message-thread),
   [design/voice](design/voice.md#errors).
 - **62 — Small model setting and conversation auto-title policy.** Accepted (Luno, 2026-12-27);
-  planned, not implemented. One optional selector `Small model` in Settings → Model, under the
-  main LLM profile; default `Off`; options are existing `llm` profiles, including the main one if
-  consciously chosen. A dedicated new profile type is rejected; silent use of the main model is
-  rejected (hidden costs). Hint: `Used to generate conversation titles. May incur additional usage
-  costs.` Choosing another provider is visible (the first exchange content will be sent to it).
-  Scope now: only conversation auto-titles; no other auxiliary tasks or separate selectors designed
-  ahead. Title policy: one background request after the first successfully completed exchange (not
-  blocking the next reply); short title without quotes, Markdown or explanations; up to 60
-  characters; in the language of the first substantive user message, independent of UI language;
-  only for conversations that still carry the automatic title. Manual rename always wins
-  permanently, including when a request is already in flight; explicit titles from
-  `create_conversation` are never overwritten. Feature off → stays `New conversation`; enabled but
-  generation failed → locally truncated first user message, no modal, no repeat paid requests, no
-  silent fallback to the main model. Costs are recorded against the actually used profile, in
-  overall statistics, with the distinguishable purpose `Conversation title`; not added to a
-  specific reply's statistics or context occupancy. Manual rename (56) is implemented separately.
-  Implementation-left: backend storage of the auxiliary profile link, protection of manual
-  titles from late results, background execution, ledger purpose classification. Resolves the
-  small-model open questions ([small model](features/small-model.md)).
-  [design/settings](design/settings.md#model-tab),
-  [design/ui-ux](design/ui-ux.md#open-questions-for-the-owner).
+  planned, not implemented, **withdrawn as a conversation-title policy by item 66** (no
+  conversation object/title). Historical decided shape: optional `Small model` selector in
+  Settings → Model, under the main LLM profile; default `Off`; options existing `llm` profiles;
+  scope only conversation auto-titles; one background request after the first successfully
+  completed exchange; title policy and `Conversation title` usage purpose; manual rename won.
+  Those title rules no longer apply; any future task title/auxiliary-model decision is separate
+  ([small model](features/small-model.md)).
 - **63 — Chat composer redesign and global LLM profile quick selector.** Accepted (owner follow-up,
   2026-12-28); implemented. Supersedes item 58's Chat placement. The composer is a rounded input
   card with a borderless auto-growing `Textarea` (`#chat-composer`, aria-label Message, 40 px min /
@@ -576,8 +569,47 @@ explicit saved `false` is honored (item 64).
   `currentReply` limited to speech-eligible text; replay and barge-in rules unchanged. The agreed
   deferred direction (external OpenCode tasks, result announcements) and the undecided questions
   (announcement timing, restart, ambiguous cancel, launch race, long local tools) remain open and
-  unimplemented. Full decisions, alternatives, consequences and verification goals:
+  unimplemented. Schema/move aspects were superseded by item 66 (ADR-0028): the fresh
+  `000001_init.sql` schema replaces the incremental migration chain (including migration 6) and
+  the activity model is retained without exchange moves. Full decisions, alternatives,
+  consequences and verification goals:
   [ADR-0027](decisions/0027-reply-activity-and-provider-independent-tts.md).
+
+## Accepted decision (item 66, implemented 2026-12-30)
+
+- **66 — One Lily dialogue, turn history, shared text/voice stream and global usage.** Accepted
+  and implemented (owner, 2026-12-30) per
+  [ADR-0028](decisions/0028-one-lily-one-history.md). Effective behavior: one dialogue with no
+  `ConversationID`, conversation aggregate/list/archive/create/rename/delete/auto-title or
+  `create_conversation` tool and exchange move; the sidebar keeps its full shell only (Chat,
+  Settings, Journal, reserved future area with no fictitious entries); a Turn is one accepted
+  batch of user messages plus one assistant reply, begun atomically with validation/model build
+  before writes, streamed with current-reply-only checkpoints, finalized atomically with
+  `ReplyStats`, and recovered at startup as failed `"interrupted by restart"` keeping the batch;
+  one active reply identified by `replyID`, stale/terminal cancels are no-ops, one terminal claim
+  wins, and new sends are rejected/unavailable while a reply is active (no send queue in this
+  step; a future queue for the single dialogue remains deferred without a timeline); UI history reads bounded `seq` keyset pages (opaque cursor,
+  default 50, max 200) and a separate lightweight context reader preserves the ADR-0014 whole-unit
+  budget without loading the whole history (history is not memory); tools remain model-invoked
+  custom registry entries with no built-in tool; typed text and STT share one bootstrap turn
+  coordinator/stream, TTS speaks both origins when `lilyVoiceEnabled` regardless of microphone
+  and is fail-closed when disabled/unreadable, speech eligibility stays ADR-0027, and an accepted
+  typed send after a terminal reply retires residual speech as an interruption before the new
+  turn (rejected/stale sends do not, and explicit typed text does not call the decision model);
+  usage is global all-time with bounded paged detail and retained per-message attribution in an
+  append-only ledger with no conversation column/cascade/re-attribution; the schema is one
+  SQL-only Goose `000001_init.sql` in a fresh `lily-dialogue.db`, with legacy `lily.db` untouched,
+  explicit legacy env paths rejected, incompatible schemas failing closed and no data transfer.
+  Memory, tasks, future task titles, integrations, a future single-dialogue message queue and
+  other deferred topics are separate later decisions; the old per-conversation message queue
+  (42/59) is obsolete and a future queue is deferred, while conversation titles/rename (51/56/62)
+  are withdrawn. Verification: automated Go/race/lint, temporary SQLite, fake providers, frontend
+  pure-module/build/lint and mock smoke are recorded in the owning documents; native desktop,
+  real providers, audio hardware, a user database and P3/P6 echo hardware acceptance remain
+  unverified. [conversation-contracts](architecture/conversation-contracts.md),
+  [persistence](architecture/persistence.md), [statistics](architecture/statistics.md),
+  [domain-model](architecture/domain-model.md), [design/chat](design/chat.md),
+  [design/statistics](design/statistics.md), [design/voice](design/voice.md).
 
 ## Process decisions (owner-confirmed 2026-12-26)
 
@@ -593,6 +625,9 @@ explicit saved `false` is honored (item 64).
   `!cgo` stubs compile for cross-platform unit tests only). The desktop app on Wails v3 is the only
   runtime mode. [ADR-0001 Wails v3](decisions/0001-wails-v3.md),
   [ADR-0005 cgo audio boundary](decisions/0005-cgo-audio-build.md).
+- **Multiple conversations, archive, conversation create/delete/rename/select and exchange move**
+  — dropped by item 66 (2026-12-30, [ADR-0028](decisions/0028-one-lily-one-history.md)): Lily has
+  one dialogue; the old `lily.db` is left untouched and unavailable to the new schema.
 
 ## Left for the future (not blocking)
 
@@ -605,29 +640,34 @@ explicit saved `false` is honored (item 64).
 - **Wake-word** in voice mode: future microphone-open trigger
   ([audio-pipeline](architecture/audio-pipeline.md#wake-word-future-not-in-mvp)); echo cancellation
   is done (23, 64); `bargeIn` defaults on (64); P3/P6 remain pending before hardware acceptance.
-- **Future app tools** beyond `create_conversation`: registry fixed, none invented
+- **Future app tools** beyond the remaining custom registry: none invented, no built-in tool
   ([ADR-0006 app tools](decisions/0006-app-tools.md)); a `Temp` audio spool stays optional
   (deletion, encryption, tests).
 - **Linux desktop and macOS**: after the Windows version stabilizes.
 - **Discord integration** (text + voice, DAVE): planned, not implemented; its assumed
   server/headless host was dropped 2026-12-24; libraries not in `go.mod` yet
   ([discord](integrations/discord.md)); `edit_stream` and voice control commands future too.
-- **OpenCode** subagent/app tool with its own dialogue window: planned, not implemented (14); HTTP
-  API auth scheme, version matrix and permissions need live verification
-  ([opencode](integrations/opencode.md)).
-- **Channel bindings API**: `channel_bindings` table exists in migration 1; integrations context and
-  `ChannelBindingRepository` planned ([persistence](architecture/persistence.md)).
-- **Message queue** (next messages sent while a reply streams, per conversation): future, feature
-  doc only ([message-queue](features/message-queue.md)); display and behavior decided (42, 59),
-  implementation and architecture pending.
+- **OpenCode** subagent/app tool with its own dialogue window: planned, not implemented (14); owns
+  its project selection (Lily has no project/workspace model); HTTP API auth scheme, version
+  matrix and permissions need live verification ([opencode](integrations/opencode.md)).
+- **Channel bindings API**: future contract only; no `channel_bindings` table exists in the
+  single-dialogue schema; integrations context and `ChannelBindingRepository` are planned
+  ([persistence](architecture/persistence.md)).
+- **Message queue for the single dialogue** (items 42/59): future/deferred without a timeline.
+  Current behavior keeps rejecting/unavailable new sends while generation is active; the old
+  per-conversation queue design is obsolete. Display, storage, ownership and architecture are
+  undecided ([message-queue](features/message-queue.md)).
 - **Message undo/redo** of user edits and rollbacks: future, not implemented
   ([message-undo-redo](features/message-undo-redo.md)); separate from the message actions (43:
   Copy implemented; Retry and Edit planned).
+- **Memory, tasks, future task titles and integrations** are separate later decisions; no task,
+  project or memory feature exists and the sidebar has no placeholder entries
+  ([ADR-0028](decisions/0028-one-lily-one-history.md)).
 - **Localization** (Russian i18n; English UI is current): future, feature doc only
   ([localization](features/localization.md)); implementation and architecture pending (47).
-- **Small-model setting** for conversation auto-titles: future, not implemented; shape and title
-  policy decided (51, 62; [small-model](features/small-model.md)); implementation and architecture
-  pending; manual rename is implemented (56).
+- **Small-model setting** for conversation auto-titles was withdrawn by item 66; a future
+  auxiliary-model/task-title decision is separate (51, 62; [small-model](features/small-model.md)).
+  Manual rename (56) is withdrawn with the conversation object.
 - **Onboarding setup wizard** for a missing LLM profile: deferred future work (53); the existing
   "open Engine profiles" hint stays.
 - **TTS voice picker** (MVP free-text `ttsVoice`; list when a provider exposes voices);
@@ -647,6 +687,14 @@ explicit saved `false` is honored (item 64).
   evidence and consequence of failure:
   [echo-cancellation](architecture/echo-cancellation.md#verification-and-pending-gates),
   [testing-voice](standards/testing-voice.md#hardware-measurement-gates).
+- **Single-dialogue verification (item 66)**: automated Go build/test/race/lint, temporary-file
+  SQLite, fake-provider and coordinator tests, 211 frontend pure-module tests, frontend
+  build/lint and mock smoke (Lynae) passed on 2026-12-30; integration-tag bootstrap sources compile
+  only. Native desktop, real providers, audio hardware and a user database were not verified; no
+  manual single-dialogue UI/voice smoke run is recorded yet
+  ([conversation-contracts](architecture/conversation-contracts.md#verification-and-pending-gates),
+  [persistence](architecture/persistence.md#verification-and-pending-gates),
+  [design/chat](design/chat.md#verification-and-pending-gates)).
 - **External OpenCode authentication**: Bearer pairing token vs Basic `opencode:<password>`,
   behaviour on 401 — verify on a live server; self-launch confirmed by claudian
   ([opencode](integrations/opencode.md)).
@@ -660,7 +708,9 @@ explicit saved `false` is honored (item 64).
   [message undo/redo](features/message-undo-redo.md#open-questions-owner),
   [localization](features/localization.md#open-questions-owner),
   [OpenCode server ownership](integrations/opencode.md#risks-and-revalidation-before-implementation).
-  The UX, message-queue and small-model questions are resolved (items 59–62).
+  The UX and small-model questions were resolved (items 59–62); items 42/59 in their old
+  per-conversation form are obsolete, with a future single-dialogue queue deferred; items
+  51/56/62 (conversation auto-titles/rename) were withdrawn by item 66.
 - **Reply activity and speech policy (item 65)**: Go build/tests/`-race`/lint (including SQLite
   `-race`), frontend build/typecheck/lint and tests, mock browser checks and fake voice Go
   end-to-end passed; SQLite migration/activity tests ran on temporary databases only, no live

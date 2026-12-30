@@ -2,44 +2,44 @@
 
 Status: Current
 Scope: frontend state ownership and synchronization — stores and pure state modules, Wails events,
-concurrency, stale-response rejection, retry and recovery. Boundaries and bindings:
-[frontend.md](frontend.md). Visible behaviour: the design documents ([ui-ux](../design/ui-ux.md),
-[chat](../design/chat.md), [settings](../design/settings.md), [voice](../design/voice.md),
-[statistics](../design/statistics.md), [journal](../design/journal.md)). Validation:
+concurrency, stale-response rejection, history paging/reconciliation, retry and recovery. Boundaries
+and bindings: [frontend.md](frontend.md). Visible behaviour: the design documents
+([ui-ux](../design/ui-ux.md), [chat](../design/chat.md), [settings](../design/settings.md),
+[voice](../design/voice.md), [statistics](../design/statistics.md),
+[journal](../design/journal.md)). Validation:
 [settings-contracts.md](../architecture/settings-contracts.md); event semantics:
 [conversation-contracts.md](../architecture/conversation-contracts.md),
 [voice-contracts.md](../architecture/voice-contracts.md),
 [statistics.md](../architecture/statistics.md), [journal.md](../architecture/journal.md).
+Single-dialogue decisions: [ADR-0028](../decisions/0028-one-lily-one-history.md).
 
 ## State ownership
 
 Stores are Zustand slices of feature state (selectors, no business rules); pure modules hold the
 testable state math (all listed pure entries are `node:test`-covered; `activityModel` via the
-view/reply-activity/expansion suites; `chatVoice` is not pure and is the chat store's bridge to
-`voiceStore`).
+view/reply-activity/expansion suites).
 
 | Store | Owns |
 |---|---|
-| `chatStore` | Active conversation, thread, `streamingMessageId`, error banner, session-only `replyFailures` and `drafts`, `pendingConversationId`, history flags, `failedSends`, `generatingConversationIds`/`generationAnnouncement`, settled reply IDs; delegates to the pure chat modules |
+| `chatStore` (`chatStoreCore`) | The dialogue thread window and opaque `olderCursor`/`newerCursor`, `streamingMessageId`, `sending`, `cancelling`, `context`, single session-only `draft`, error banner, session-only `replyFailures`, history loading/fetching/paging/error states, settled reply IDs; delegates to pure chat modules |
 | `voiceStore` | Actual vs desired mic state, `pendingIntentDirection`, `playbackMessageId`/`playbackError`, `statusError` vs runtime `error` (only status Retryable), devices, `micLevel`, `monitorError`; rules in `voiceLifecycle.ts` |
 | `settingsStore` | Settings DTO, draft, save queue, diagnostic `error`, optimistic composer `profileSwitch` (`pending`/`target`/`failedTarget`/`error`; `selectLlmProfile`, `dismissProfileSwitchError`, `effectiveDefaultModelArgs`); in-flight batch and unrefreshed successful default-model overlay |
 | `profilesStore` | Profiles snapshot, cached secret statuses, reload after mutations, list error text |
 | `uiStore` | Screen, theme (`lily.theme`), session-only statistics panel state and width |
 | `integrationStore` (planned) | Discord integration state |
 
-Pure modules and the chat bridge:
+Pure modules and chat helpers:
 
 - Chat (`stores/`, `features/chat/`): reducer (`replyEvent`), activity index upsert/merge
-  (`messageActivity`; entries by stable ID, rounds sorted by number), move planning and live/
-  snapshot merging (`chatMove`), drafts and failed sends (`chatDrafts`), generating set, marker
-  visibility and announcements (`backgroundGeneration`), rename overlay/reconciliation and shared
-  1..200-rune validation (`conversationRename`, `lib/conversationTitle`), banner ownership
-  (`bannerError`), per-message diagnostics (`replyFailures`), voice guards
-  (`chatVoiceCoordinator`; `chatVoice` — the chat store's bridge to `voiceStore`), activity
-  projection/model/persistent expansion (`activityView`, `activityModel`, `activityExpansion`;
-  UTF-8 byte ranges, legacy/unknown fallbacks, tool metadata/counters, grouping, measured-only
-  durations, IDs-only expansion with in-memory fallback), selector states and conflict validation
-  (`llmProfileSelector`), latest-request-wins resource (`statsResource`).
+  (`messageActivity`; entries by stable ID, rounds sorted by number), live/snapshot merging and
+  newest-page reconciliation (`chatHistory`: `mergeLiveMessage`, `mergeSnapshotMessages`,
+  `mergeReconcileMessages`, `streamingAssistantId`), paginated window bookkeeping (`pageWindow`),
+  single draft restore (`chatDraft`), banner ownership (`bannerError`), per-message diagnostics
+  (`replyFailures`), activity projection/model/persistent expansion (`activityView`,
+  `activityModel`, `activityExpansion`; UTF-8 byte ranges, legacy/unknown fallbacks, tool
+  metadata/counters, grouping, measured-only durations, IDs-only expansion with in-memory fallback),
+  selector states and conflict validation (`llmProfileSelector`), latest-request-wins resource
+  (`statsResource`), usage message paging (`useUsageMessages`).
 - Settings (`features/settings/`, `stores/`): `settingsDraft` (defaults, mapping, sync,
   validators), `defaultModelGroup` (Model/Advanced group with nullable per-field `params`, context
   re-validation), `settingsValidation` (params/prompts → Advanced, `ttsVoice` → Voice, Model Max
@@ -48,7 +48,7 @@ Pure modules and the chat bridge:
   capability patching, failure operation mapping), `profileSwitch` (switch state, effective-args
   priority, cleanup, patching, settled-failure clearing).
 - Voice (`features/voice/`, `stores/`): `voicePanelMode` (voice panel state/visibility for Chat
-  inline vs Settings; no Chat compact measurement), `voiceLifecycle` (mic ack/reconcile/
+  inline vs Settings; no Chat compact measurement), `voiceLifecycle` (target-free mic ack/reconcile/
   auto-disable, status fence and patches, interruption clearing).
 
 Storage is restricted to the keys listed in
@@ -62,60 +62,27 @@ Storage is restricted to the keys listed in
   cleanup). `voice.micLevel` is subscribed only in the small meters through shared ref-counted
   `useVoiceMicLevelEvents` (Chat dashed, Settings panel, Audio-tab), never at `App` level; the
   first mount resets `micLevel`/`monitorError` and subscribes, and the last unmount unsubscribes.
-- `conversation.created`: a legacy event without move metadata selects the new conversation before
-  reloading the list. A move notification (`messageId` or `messages` present) is handled
-  synchronously by `chatStore` before awaiting sidebar reload or voice coordination; duplicate
-  destination notifications are ignored.
-  - Active origin (no newer guarded navigation): one transition installs destination ID, title and
-    snapshot (text path), replaces optimistic user messages, and preserves `streamingMessageId`
-    (from `messageId`, or a pending/streaming assistant in the snapshot when selected while
-    streaming). Older origin messages and context occupancy are not copied;
-    `voiceTurnConversationId` transfers; obsolete history/selection requests are invalidated and
-    terminal reconcile is scheduled through the single-fetch scheduler. A snapshot-less (voice)
-    move keeps the live prefix and optimistic batch until the authoritative `GetConversation`
-    load merges.
-  - Background generation never steals focus: sidebar membership, tombstones and failed-send
-    cleanup update without switching the active conversation.
-  - `originDeleted`: origin tombstoned and removed from sidebar, `failedSends` and pending
-    selection without the ordinary delete workflow or mic shutdown; a surviving origin keeps its
-    sidebar entry (next history load shows the earlier messages).
-  - Late origin `reply.*` for the moved reply ID are ignored. The mic target transfers before the
-    sidebar reload so destination `voice.state` does not retarget to the origin;
-    `transferConversationTarget` moves an active desired mic only while mic is desired and the
-    target is still origin or null, never disables the mic, and keeps a newer explicit target.
-- `chatStore.applyReplyEvent` updates generation tracking for every conversation before the
-  inactive filter, then ignores non-active conversations for the feed; switching clears
-  `streamingMessageId` and loads stored messages. `reply.activity` with no message ID or empty
-  entries/rounds is ignored before generation tracking. Activity events are non-terminal
-  (mark/keep generating like delta/reasoning/tool), except one arriving after the terminal event
-  updates the settled message's activity without reopening generation or `streamingMessageId`.
-  Live voice reasoning/tool/activity use the same handlers as text.
-
-## Background generation tracking
-
-Visible marker, tooltip and announcement copy: [chat.md](../design/chat.md#conversation-list).
-
-- `generatingConversationIds` includes every active or pending reply, including the active
-  conversation; `showGeneratingMarker` hides the marker on the active row and on busy
-  (pending/delete) rows. State is independent of `streamingMessageId`, which tracks only the
-  active feed.
-- Marked on send start, non-terminal reply events with a message ID from any conversation (before
-  the active filter; tombstoned/deleted ignored), and leaving a previously active conversation
-  that is still streaming or generating (with a polite announcement). Cleared on terminal
-  `reply.done`/`failed`/`cancelled`, delete and send failure; an exchange move transfers the
-  origin's state to the destination.
-- Changes compare previous/next lists and store one polite announcement
-  (`generationAnnouncement` `{seq, text}`) in the sidebar's single `role="status"` region:
-  `Generating reply in "<title>"` / `Reply finished in "<title>"`, title-less variant, plural
-  counts for several conversations. Navigation alone never re-announces; no-change events
-  announce nothing.
+- Reply events carry no conversation id and there is no `conversation.created`, exchange move or
+  target handoff. `chatStore.applyReplyEvent` updates the single thread for any event message id;
+  `reply.activity` with no message ID or empty entries/rounds is ignored before state changes.
+  Activity events are non-terminal (keep `streamingMessageId` while live), except one arriving
+  after the terminal event updates the settled message's activity without reopening generation.
+  Live voice reasoning/tool/activity use the same shared `reply.*` handlers as text turns; there is
+  no separate voice live event source.
+- `reply.started` updates the live optimistic state and triggers an immediate newest-history
+  reconcile (`reconcileNow(allowedReplyId)`) so the canonical user/assistant rows (including voice
+  turns whose transcript is not added optimistically) replace placeholders while the reply is
+  still streaming. A reconcile that overlaps an active send/stream is coalesced (`pendingReconcile`)
+  and re-run when the turn settles; stale reconcile responses are ignored by sequence.
+- `voice.transcript` updates only voice status/transcripts (`applyVoiceTranscript` in chat store is
+  a no-op comment: chat messages come from history reconciliation). A late transcript never adds
+  a message.
 - `voice.state` drives actual state, `playbackMessageId` and errors; `micEnabled=false` clears
   desired on (auto-off) even with an empty error unless a newer pending enable is in flight; a
   newer state event or capture failure wins over an older mic ack. `voice.micLevel` is an ephemeral
   normalized `[0,1]` sample, never spooled.
-- `voice.transcript` adds an optimistic user message (`temp_voice_` id, dedupe) and reconciles on
-  the terminal voice-turn `reply.*` from `GetConversation`; live reasoning/tool/activity still
-  arrive through `reply.*`, the snapshot stays authoritative.
+- `voice.state`/`voice.transcript`/`voice.interruption` payloads have no conversation id;
+  `voiceStore` no longer has desired/actual conversation targets or guard acks.
 
 ## Reply event reducer
 
@@ -129,105 +96,68 @@ Visible marker, tooltip and announcement copy: [chat.md](../design/chat.md#conve
   duplicate IDs idempotent); settled messages keep status/`updatedAt`, live ones become or remain
   `streaming`; empty payloads are no-ops; terminal events preserve the activity index they carry.
 - Terminal events settle still-running calls to `failed` (`isError: true`) or `cancelled`;
-  terminal `stats` merge into the message and update `Conversation.context` (occupancy from the
-  last assistant message with stats; terminal `stats` optional). An event before the snapshot
+  terminal `stats` merge into the message and update the stored `context` (occupancy from the last
+  assistant message with stats; terminal `stats` optional). An event before the snapshot
   synthesizes the assistant message with normalized empty defaults. Semantics:
   [conversation-contracts.md](../architecture/conversation-contracts.md#chat-ui-contract);
   rendering: [chat.md](../design/chat.md#reply-activity).
 
-## Chat history and snapshot races
+## History paging and snapshot races
 
-- `sendMessage` resolves `false` (refused) before `messagesLoaded` or while the active
-  conversation is pending deletion or tombstoned; the composer restores its draft when refused. A
-  locked conversation disables the composer and header Stop.
+- `sendMessage` resolves `false` before `messagesLoaded`, while `sending`/streaming, or when the
+  trimmed text is empty; the composer restores its draft when refused. There is no conversation
+  lock/tombstone/delete gating.
 - `messagesLoaded` distinguishes loaded (possibly empty) from unloaded/failed; `historyError`
-  renders an alert + Retry (`retryLoadMessages`); `historyFetching` disables Retry and shows
+  renders an alert + Retry (`retryLoadHistory`); `historyFetching` disables Retry and shows
   "Loading history…" while a fetch is in flight.
-- A single snapshot-fetch scheduler runs one authoritative fetch (initial load or reconcile) plus
-  one coalesced pending refresh marker; switching invalidates the in-flight fetch and may start a
-  new RPC while it settles; reconcile waits while sending, streaming or a voice turn is active.
+- Initial load/reconcile reads the newest page (`getHistory("", "older", 50)`). `loadOlderHistory`
+  and `loadNewerHistory` use the stored opaque cursors with separate sequence guards, loading/error
+  states and `pageWindow` (max four page windows; prepending keeps the reading anchor by
+  `MessageList`, newer append trims the far front while preserving visible keys). A newest
+  reconcile resets the window to one page when it is the only page, or merges the newest page and
+  preserves prefix pages up to the cap; stale paging responses are dropped when a newer reconcile
+  started.
 - Snapshots never overwrite live-touched messages (`liveMessagesVersion`, `mergeSnapshotMessages`);
   an assistant stream overlapping a load is marked so its terminal event requests reconcile (the
-  live copy may lack earlier reasoning/tool artifacts). Activity merges by stable ID/number:
-  snapshot order wins, live-only entries/rounds appended, conflicting entries prefer live only when
-  the live message was touched after the snapshot fetch began (`mergeActivityIndex`); unknown
-  future index versions pass through unchanged and are interpreted only at render time.
-- Banners carry source identity (`bannerError.ts`): a successful history or list reload clears
-  only its own banner, never a newer unrelated error. `reply.failed` with `messageId` records a
+  live copy may lack earlier reasoning/tool artifacts). `mergeReconcileMessages` replaces duplicate
+  keys, removes optimistic user placeholders, preserves untouched prefix messages on older pages
+  and only keeps live-only messages touched after the snapshot began.
+- Activity merges by stable ID/number: snapshot order wins, live-only entries/rounds appended,
+  conflicting entries prefer live only when the live message was touched after the snapshot fetch
+  began (`mergeActivityIndex`); unknown future index versions pass through unchanged and are
+  interpreted only at render time.
+- Banners carry source identity (`bannerError.ts`): a successful history reload clears only the
+  `history`-owned banner, never a newer unrelated error. `reply.failed` with `messageId` records a
   session diagnostic in `replyFailures` and shows under that message without a banner; a
-  message-less `reply.failed` sets the `reply.generate` banner. Diagnostics survive reconcile,
-  follow mapped message IDs on exchange moves and are removed on conversation delete (tombstoned
-  move origins mirror failed-send retention).
+  message-less `reply.failed` sets the `reply.generate` banner. Diagnostics survive reconcile and
+  are keyed by message id.
 
-## Tombstones and deletion
+## Failed-send and draft retention
 
-- Deleting tombstones the conversation: late events/actions are refused and stale list responses
-  cannot resurrect it. An origin auto-deleted by an exchange move is tombstoned on the move
-  notification without the delete workflow or mic shutdown.
-- Delete invalidates the conversation's fetch and pending reconcile before `disableMic` on the
-  deleted active conversation, then clears the thread; delete success removes its session
-  `replyFailures`, drafts and failed sends.
-- Deleting the active conversation turns the mic off before clearing the thread; deleting a
-  pending switch target invalidates that selection and re-guards the active conversation (or turns
-  the mic off when none is active).
-
-## Conversation rename
-
-Visible editor, validation copy and focus: [chat.md](../design/chat.md#conversation-list).
-
-- `chatStore.renameConversation(id, title)` resolves `false` for a deleting/tombstoned/unknown
-  conversation or invalid input (`validateConversationTitle`: trimmed 1..200 runes); an unchanged
-  trimmed title resolves `true` without a call. Backend errors set the chat `ErrorBanner` and
-  resolve `false`.
-- Success stores a pending `{title, updatedAt}` overlay, applies it optimistically to the summary
-  list (title, `updatedAt`, re-sort newest first) and closes the editor only after the store
-  confirms success. `loadConversations` re-applies overlays over responses predating the rename
-  and drops one once the response carries the new title; deleting or tombstoning drops it.
-
-## Failed-send retention
-
-- `failedSends: Record<string, FailedSend>` `{conversationId, text, error, restored?}`; session-only
-  `drafts: Record<string, string>` per conversation (isolated by conversation, kept across
-  Chat/Settings switches, never persisted). Copy and layout:
-  [chat.md](../design/chat.md#sending-failures-and-retention).
-- A non-active, non-tombstoned rejection keeps trimmed `text` and error without a banner; an
-  active rejection drops the optimistic message, sets the banner and restores trimmed text into
-  that conversation's draft only when empty (a newer draft is never overwritten); tombstoned
-  conversations are never retained.
-- A retained failure restores into the draft on return only when empty (a non-empty draft is never
-  overwritten; the error still shows from the record), is marked `restored` so a later empty draft
-  does not restore again, and stays as the inline error until dismiss or resubmit
-  (`clearFailedSend`; `sendMessage` deletes `failedSends[activeConversationId]` at submit).
-- A refused send restores only into its originating conversation's draft while empty and not
-  tombstoned. Deleted/tombstoned conversations never restore drafts or errors: delete success
-  clears retention and draft; an in-flight delete keeps them so a failed delete can restore; a
-  tombstoned move origin clears its draft; the inline error stays hidden while locked.
+- A single session-only composer `draft` string is kept across Chat/Settings switches and never
+  persisted. A send reject removes the optimistic message, sets the `message.send` banner and calls
+  `restoreDraft(trimmed)`, which writes only when the current draft is empty (a newer edit is never
+  overwritten). There are no per-conversation drafts, retained sends, tombstones or conversation
+  deletions to clean up. Dismissing the banner clears only its tracking.
 
 ## Voice store guards
 
-Visible guard behaviour (target-row spinner, `aria-busy`, "Switching…"):
-[voice.md](../design/voice.md#mic-onoff-semantics),
-[chat.md](../design/chat.md#conversation-list).
+Visible behaviour: [voice.md](../design/voice.md#mic-onoff-semantics).
 
-- `chatStore` never imports `voiceStore`; its voice orchestration goes through `chatVoice.ts`,
-  which reads `voiceStore` for the pure guards in `chatVoiceCoordinator.ts` over a narrow
-  snapshot (`busy`, `micActive`, `conversationId`, `desiredConversationId`, guard and disable
-  calls).
-- `voiceStore` separates actual `micEnabled`/`conversationId` (`GetVoiceStatus`/`voice.state`)
-  from logical `micDesired`/`desiredConversationId` (true while the user wants the mic on,
-  including a pending open); also `playbackMessageId`, `playbackError` (failed `stopPlayback`,
+- `voiceStore` separates actual `micEnabled` (`GetVoiceStatus`/`voice.state`) from logical
+  `micDesired` (true while the user wants the mic on, including a pending open); there is no
+  conversation target. It also owns `playbackMessageId`, `playbackError` (failed `stopPlayback`,
   dismiss only), `pendingIntentDirection` (`enable`/`disable`/null), `statusLoaded`/`loading`.
   Panel on = `micDesired || micEnabled`; a pending disable stays off via `busy`.
 - `voiceLifecycle.ts`: a `true` ack confirms capture only if no newer state event arrived; a newer
-  actual state or capture failure wins; a different actual conversation reconciles desired to it.
-  A stale or superseded `SetMicIntent` returns `false` without error (`ErrEnableSuperseded` maps
-  to `false`), never `true`; stale/superseded attempts are ignored. A current `false` result is
-  not a failure and reconciles desired to actual; a current thrown error surfaces in `error` and
-  reconciles desired to actual. `micEnabled=false` auto-disables desired even with an empty error
-  unless a newer pending enable exists; a newer status request supersedes older ones and a
-  response is stale when any lifecycle revision started after the request; status success carries
-  `conversationId` and `playbackMessageId`, failure sets `available=false`; interruption clears
-  on idle/listening/capturing/transcribing.
+  actual state or capture failure wins. A stale or superseded `SetMicIntent` returns `false`
+  without error (`ErrEnableSuperseded` maps to `false`), never `true`; stale/superseded attempts
+  are ignored. A current `false` result is not a failure and reconciles desired to actual; a current
+  thrown error surfaces in `error` and reconciles desired to actual. `micEnabled=false`
+  auto-disables desired even with an empty error unless a newer pending enable exists; a newer
+  status request supersedes older ones and a response is stale when any lifecycle revision started
+  after the request; status success carries `playbackMessageId`, failure sets `available=false`;
+  interruption clears on idle/listening/capturing/transcribing.
 - `statusError` (failed `GetVoiceStatus`) stays separate from runtime `error` (`voice.state`/mic
   intent) and `playbackError`, so only a status failure offers `Retry`; audio device/monitor/
   live-volume failures stay in their own fields/state and never appear in `voice.state`.
@@ -235,17 +165,9 @@ Visible guard behaviour (target-row spinner, `aria-busy`, "Switching…"):
 - Intent sequences are a positive safe high-water in localStorage `lily.micIntentSequence`,
   floored by `Date.now() * 1000` so a renderer reload exceeds the backend's last accepted
   sequence.
-- `selectConversation` first calls `chatVoice.guardConversationTarget(id)`; when a guard promise
-  is needed it sets `pendingConversationId`, awaits, and commits only if the selection is still
-  current and the guard resolved `true`. The guard returns `null` when safe, else a promise
-  waiting for/requesting the authoritative ack (Off when desired off, enable/re-target when
-  desired on).
-- Startup auto-selection of the first conversation passes `skipVoiceSync: true` (unless a voice
-  intent is in flight) so status-only `micEnabled` does not retarget the mic. Deleting a pending
-  target invalidates that selection and re-guards the active conversation (or turns the mic off
-  when none is active); deleting the active conversation turns the mic off before clearing the
-  thread. `transferConversationTarget` moves a desired-on mic from a moved origin to the
-  destination (newer or already-changed target never overwritten; never disables the mic).
+- TTS/playback and microphone state are independent: a mic-off transition never suppresses a
+  text reply's playback; `Lily's voice` off stops current playback immediately and future replies
+  are silent. A new accepted typed send retires residual playback on the backend.
 
 ## Settings draft and autosave
 
@@ -346,17 +268,19 @@ Visible save states, footer priority and copy:
 
 - `statsResource.ts`/`useStatsResource.ts`: pure latest-request-wins resource with its own
   sequence, stale-response/stale-failure ignore and `invalidate`. `StatsPanel` runs two
-  independent instances (`getDialogueUsage` summary, `getDialogueMessages` Messages block), so one
-  failure or stale response never crosses resources. Error states are separate `ErrorNotice`
-  operations (`statistics.summary`/`statistics.messages`) with independent local `Retry` calls
-  reloading only their own resource; during retry the notice stays mounted with the retained
-  diagnostic and a disabled `Retry` (`Retrying…`, `aria-busy`) until the promise settles.
+  independent instances (`getUsageSummary` globals, `getUsageMessages` loaded detail paging
+  controller `useUsageMessages`), so one failure or stale response never crosses resources. Error
+  states are separate `ErrorNotice` operations (`statistics.summary`/`statistics.messages`) with
+  independent local `Retry` calls reloading only their own resource; during retry the notice stays
+  mounted with the retained diagnostic and a disabled `Retry` (`Retrying…`, `aria-busy`) until the
+  promise settles. Paging errors keep separate `olderError`/`newerError` inline notices.
 - `uiStore` holds session-only `statsPanelOpen`, `statsPanelSelection` and `statsPanelWidth`;
-  `chatStore` merges `Conversation.context` for the composer context indicator (design:
-  [statistics.md](../design/statistics.md#data-lifecycle)).
+  `chatStore` keeps `context` from `HistoryPage.context` for the composer context indicator
+  (design: [statistics.md](../design/statistics.md#data-lifecycle)).
 - `statsFormat.ts`, `statsSeries.ts` and `statsTheme.ts` are pure: formatting rounds for display
   only; storage stays integer micro-USD and milliseconds; unknown values render as `—` or stay
-  hidden, never `0`.
+  hidden, never `0`. All-time summary charts use `usage.overall`/`profiles`; loaded-page charts
+  (activity, tool shares) derive from the Messages page and are labelled loaded-page, not all-time.
 
 ## Journal stream controller
 
@@ -385,11 +309,12 @@ State-specific retry and announcement rules:
   2048 code points; tests assert explanations never infer causes from diagnostic text.
   `ErrorNotice` defaults to `role="alert"`, uses `role="none"` inside ancestor live regions
   (footer status, message log), and shows `Retrying…`/`aria-busy` while a Retry is pending.
-- Chat banner (`UiFailure | null`) offers Retry only for `history.load`/`conversation.list` reads;
-  mutations, send, cancel and message-less `reply.generate` have none. Retained send errors are
-  local (`conversation.send`, dismiss only). Per-reply diagnostics are session-only, never cross
-  conversations, follow exchange moves and are removed on delete; they have no Retry until item
-  43.
+- Chat banner (`UiFailure | null`) offers Retry only for the `history.load` read (paging errors
+  likewise); mutations, send, cancel and message-less `reply.generate` have none. Retained send
+  errors are local (`message.send`, dismiss only; draft restored by the store). Per-reply
+  diagnostics are session-only, keyed by message id and removed with reload/remount; they have no
+  Retry until item 43. `FAILURE_OPERATIONS` no longer includes `conversation.list` or
+  conversation/move operations.
 - Voice: `statusError` (`voice.status`) is Retryable; runtime `error` (`voice.runtime`) and
   `playbackError` (`voice.stopPlayback`, "Could not stop Lily's speech." / "Try again from the
   voice controls.") are dismiss-only, with `stopPlayback` ignoring stale failures by attempt
@@ -414,12 +339,14 @@ State-specific retry and announcement rules:
 ## Verification and pending gates
 
 - The pure state modules listed in [State ownership](#state-ownership) are covered by `node:test`
-  suites under `frontend/tests/` (also `uiFailure`, `conversationTitle`, `journalFormat` and the
-  activity event/view/model/expansion suites).
-- Pending: no DOM/React runner or Vitest yet; component-level state behaviour (history scheduler,
-  failed-send retention, voice guards in components, profiles store/dialog, `ErrorNotice` live
-  regions and focus, Journal controller) is verified by review and manual checks — policy in
-  [testing.md](testing.md).
+  suites under `frontend/tests/` (including `chatStoreVoiceSync`, `pageWindow`, `activityEvents`,
+  `activityView`, `activityExpansion`, `replyEvent`, `replyFailures`, `bannerError`, `statsResource`,
+  `settingsSave`, `settingsDraft`, `settingsValidation`, `profileDialog`, `profileSwitch`,
+  `llmProfileSelector`, `voiceLifecycle`, `voicePanelMode`, `uiFailure`, `journalFormat`). 211
+  frontend tests passed on 2026-12-30 along with frontend build/lint and mock smoke (Lynae).
+- Pending: no DOM/React runner or Vitest yet; component-level state behaviour is verified by review
+  and manual checks — policy in [testing.md](testing.md). Native desktop and a user database remain
+  unverified.
 
 ## References
 
@@ -436,6 +363,6 @@ State-specific retry and announcement rules:
   [ADR-0017 journal window and JSONL log](../decisions/0017-journal-window-and-jsonl-log.md),
   [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
   [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
-  [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),
   [ADR-0026 voice capabilities, playback suppression and conversational metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
-  [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md)
+  [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
+  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md)

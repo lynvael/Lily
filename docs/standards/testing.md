@@ -93,21 +93,20 @@ SQLite (`modernc.org/sqlite`, pure Go) is tested locally without Docker or testc
 
 - each test opens a temporary file in `t.TempDir()` (`:memory:` only for SQL without file pragmas) and closes
   it in `t.Cleanup`;
-- goose migrations run at test start from the production embed FS; upgrade from scratch, down-all
-  (`DownTo(0)`) → up and idempotency are checked;
-- repository tests cover mapping, `List` order and `ErrNotFound`, and the exchange move
-  transaction (`exchange_move_test.go`: in-place reparenting/renumbering, origin retention or
-  deletion, rollback and context cancellation, usage re-attribution, `Append` owner resolution in
-  both orders); schema and spool tests cover constraints/cascade, FIFO, eviction, clear, reopen
-  persistence and concurrency; corrupt rows written by direct SQL (`PRAGMA
-  ignore_check_constraints=ON`) yield `ErrCorruptData` without a partial aggregate;
-  `conversation_activity_test.go`, `conversation_children_test.go` and
-  `migration_message_activity_test.go` cover nullable `activity_version` with no activity
-  backfill, typed tool-call/activity tables and constraints/cascades, strict v5 `tool_calls_json`
-  conversion preserving opaque arguments/result, malformed-container abort/rollback with retry,
-  changed-only child writes, future-version fallback, rollback and recovery (temporary databases
-  only);
-  schema, indexes, pragmas and path: [persistence.md](../architecture/persistence.md);
+- goose migrations run at test start from the production embed FS; fresh creation, Down/Up
+  round-trip (Down test-only), idempotency, legacy/incompatible schema rejection without touching
+  the file and pre-goose schema validation are checked;
+- repository tests cover dialogue turn/checkpoint/finalize/recovery, keyset history paging and
+  stability under appends, invalid cursors/limits, context grouping/index use, stats/artifacts,
+  usage append/global summary/paging/message-ID lookup/unattributed and event-spool behavior;
+  schema and spool tests cover constraints/cascade, FIFO, eviction, clear, reopen persistence and
+  concurrency; corrupt rows written by direct SQL (`PRAGMA ignore_check_constraints=ON`) yield
+  `ErrCorruptData` without a partial aggregate; `dialogue_history_test.go`,
+  `dialogue_context_test.go`, `dialogue_activity_test.go`, `dialogue_stats_test.go`,
+  `dialogue_regressions_test.go` cover turn atomicity, current-reply-only checkpoints,
+  terminal+stats rollback, recovery closing activity/tools, history bounds/stability,
+  changed-only child writes, future-version fallback and corrupt data (temporary databases only);
+  schema, indexes, pragmas, path policy and legacy guard: [persistence.md](../architecture/persistence.md);
 - races run under `go test -race`; transaction rollback on error is table-driven;
 - testcontainers-go is **not used** for SQLite and is not in `go.mod`;
 - `adapters/settings/file`, `internal/platform/config` and `internal/platform/atomicfile` use `t.TempDir()`:
@@ -150,15 +149,15 @@ The manual real-provider suite uses no containers, no Docker and no new dependen
 
 The frontend uses the built-in Node runner: `npm test` → `node --test tests/`, run in CI. Suites cover pure
 store/feature modules only (settings save queue and draft, stats resource, reply-event reducer,
-conversation-move planning/merge, chat/voice coordinator, reply activity events, view,
-`messageActivity`, `replyActivity` (covering `activityModel`) and `activityExpansion`
-persistence). There is
+history reconciliation and voice sync, page window, reply failures, reply activity events/view,
+`messageActivity`, `replyActivity` (covering `activityModel`), `activityExpansion` persistence,
+voice lifecycle/panel mode, profile switch/selector, UI failures). 211 tests passed on 2026-12-30. There is
 no DOM/React runner and no Vitest yet;
 most stores, rendering and remaining pure modules
 are verified by typecheck, lint and build, or manually. Vitest and component tests are planned, pure logic
 only. No automated browser e2e tests exist in the MVP; mock browser checks and the fake voice
 end-to-end test (`internal/bootstrap/speech_flow_e2e_test.go`) are additional evidence, and real
-providers, audio hardware, the native desktop shell and a live database remain unverified. Rules:
+providers, audio hardware, the native desktop shell and a live/user database remain unverified. Rules:
 [frontend.md](frontend.md).
 
 ## What we do not test with real hardware in CI
@@ -203,8 +202,9 @@ Manual, never in CI: `LILY_KEYRING_SMOKE=1 go test ./adapters/secrets/keyring/..
 
 The real-provider integration suite (`go test -tags integration ...` in `internal/bootstrap`,
 [ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md)) is manual only and never runs in CI; without
-a config file every test skips. `testcontainers-go` remains planned for future containerized external services;
-there is no Docker integration job.
+a config file every test skips; tagged compile-only checks (`go test -tags integration -run '^$'`)
+are used after bootstrap changes. `testcontainers-go` remains planned for future containerized
+external services; there is no Docker integration job.
 
 ## Verification and pending gates
 
@@ -212,23 +212,25 @@ there is no Docker integration job.
   owning topic's verification section; do not claim coverage without a pointer.
 - `-race` is required for concurrent code; Go tests run with `-race -timeout 10m` in CI; frontend `typecheck`,
   `build`, `lint` and `test` run in CI.
-- Exchange-move contract coverage: domain/app (`exchange_test.go`, `exchange_move_test.go`),
-  SQLite (`exchange_move_test.go`), UI pump/cancel (`chat_service_exchange_test.go`), voice
-  (`internal/voice/app/exchange_move_test.go`) and frontend pure logic (`chatMove.test.ts`).
-- Reply activity and speech policy coverage (item 65, [ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)):
-  domain `internal/conversation/domain/activity_test.go`; app
-  `internal/conversation/app/{activity_test,activity_internal_test,activity_live_test,`
-  `speech_signals_test}.go`; persistence
-  `adapters/persistence/sqlite/conversation_activity_test.go`,
-  `adapters/persistence/sqlite/conversation_children_test.go`,
-  `adapters/persistence/sqlite/migration_message_activity_test.go`,
-  `adapters/persistence/sqlite/exchange_move_test.go`; UI `internal/ui/activity_test.go`;
-  voice `internal/voice/app/{speech_policy_test,speech_policy_flow_test,activity_live_test,`
-  `event_contract_test}.go`; bootstrap fake voice e2e
-  `internal/bootstrap/speech_flow_e2e_test.go`; frontend `activityEvents`, `activityView`,
-  `messageActivity`, `replyActivity`, `activityExpansion` (covering `activityModel`). Real providers
-  (distinct-channel, channel-less, multi-round tool callers), audio hardware, the native desktop
-  shell and a live database are unverified; manual real-provider checks remain pending.
+- Single-dialogue contract coverage ([ADR-0028](../decisions/0028-one-lily-one-history.md),
+  [ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)):
+  domain-turns/replies/messages `internal/conversation/domain/{turn_reply,message,activity,toolcalls}_test.go`;
+  app turn atomicity, checkpoints, terminal settlement, no-queue, history keyset/context budget,
+  activity/speech `internal/conversation/app/{service,service_test,history_pages,budget,`
+  `activity_budget,stream_events,speech_signals}_test.go`; persistence
+  `adapters/persistence/sqlite/{db,dialogue_repository,dialogue_history,dialogue_context,`
+  `dialogue_activity,dialogue_stats,dialogue_regressions,usage_repository,event_spool}_test.go`;
+  shared coordinator/renderer/fallback `internal/bootstrap/{turn_coordinator_test,`
+  `turn_coordinator_voice_race_test,single_dialogue_sqlite_e2e_test,voice_fallback_cgo_test,`
+  `speech_flow_e2e_test}.go`; voice text/STT concurrency and spool
+  `internal/voice/app/{text_concurrency,send_barrier,voice,event_queue,event_contract,`
+  `speech_policy,speech_policy_flow,activity_live}_test.go`; UI
+  `internal/ui/{activity,usage,chat,voice}_test.go`; frontend
+  `activityEvents`, `activityView`, `messageActivity`, `replyActivity`, `activityExpansion`,
+  `chatStoreVoiceSync`, `pageWindow`, `statsResource`, `voiceLifecycle`, `voicePanelMode`.
+  Real providers (distinct-channel, channel-less, multi-round tool callers), audio hardware, the
+  native desktop shell and a live/user database are unverified; manual real-provider checks remain
+  pending.
 - Pending gates: AEC hardware verification P3/P6 of the combined Sparse→Speex hybrid in
   [testing-voice.md](testing-voice.md) (pending before hardware acceptance; echo-gate Enforce
   unavailable; `bargeIn` defaults on per item 64); Windows keyring smoke is manual; Vitest/component tests and

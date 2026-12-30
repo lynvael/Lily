@@ -81,7 +81,7 @@ Lily immediately with the microphone, with no feature flag, settings switch or u
   read error (warning once until a read succeeds), is quiet on cancellation, safe when
   disabled/closed/bypassed, and adds no per-frame allocations.
 - **Lifecycle**: `DisableMic`/`Stop` close the canceller and ring after the reader stops and log
-  final stats. Conversation switches, `bargeIn` toggles and noise-suppression changes do not
+  final stats. `bargeIn` toggles and noise-suppression changes do not
   reset AEC (suppression updates preprocessor ctls; `Reset` would preserve the latest values).
 - **Failure**: a factory error logs Warn `voice: echo canceller unavailable, continuing without
   aec` once with `error` and releases the ring (legacy bypass); a 48 kHz output or capture

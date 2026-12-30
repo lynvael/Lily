@@ -93,8 +93,9 @@ reads the committed lock-free atomic snapshot from `settings/app.Service.Preserv
 — so a reply never stalls behind a settings save — and only falls back to a bounded `Get` read
 before the first load, with a 2 s bound; read errors wrap as
 `bootstrap: preserve thinking preference: %w`. A nil or missing `ReplyPreferences` defaults to
-`true` (preserve); the conversation-side read timing and replay semantics are in
-[conversation-contracts.md](conversation-contracts.md). `preserveThinking` defaults to `true`
+`true` (preserve); the conversation context's read timing and replay semantics are in
+[conversation-contracts.md](conversation-contracts.md) (the single-dialogue context is still
+`conversation`). `preserveThinking` defaults to `true`
 (legacy files missing it load as `true`, explicit `false` kept) and applies from the next reply.
 
 Voice capabilities are read through the same committed lock-free snapshot:
@@ -119,7 +120,7 @@ settings (`AudioPreferences.ArbiterConfig` is removed). Stored `arbiterSystemPro
 `arbiterRetortPrompt` remain trimmed ≤8000-rune settings; empty values are resolved inside Lily
 to `lily/domain.DefaultDecisionSystemPrompt`/`DefaultRetortPrompt` (also exposed read-only to the
 UI). Conversation replies receive their effective prompt through the per-turn composer created by
-Lily `SendMessages`, applied under the conversation lock and never persisted
+Lily `SendMessages`, applied under the service admission lock and never persisted
 ([ADR-0024](../decisions/0024-one-lily-entity.md), [barge-in.md](barge-in.md)).
 
 ## Secret resolution
@@ -250,7 +251,8 @@ read-only), returning the fresh status (`env`/`dotenv`/`keyring`/`none`, `keyrin
 - [ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md),
   [ADR-0018 TTS phrase limit](../decisions/0018-tts-phrase-limit.md),
   [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
-  [ADR-0026 independent voice capabilities, playback suppression and conversational metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)
+  [ADR-0026 voice capabilities, playback suppression and conversational
+  metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)
 - [domain-model.md](domain-model.md), [engines.md](engines.md),
   [persistence.md](persistence.md), [conversation-contracts.md](conversation-contracts.md),
   [voice-contracts.md](voice-contracts.md), [ports.md](ports.md)

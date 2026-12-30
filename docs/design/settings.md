@@ -30,10 +30,10 @@ voice panel slot, parameter forms, profile edit dialog and write-only secrets. V
 - First load → centered spinner "Loading settings…"; load failure with no data → `ErrorNotice`
   (`settings.load`: explanation + action, native `Details` when a diagnostic exists, `Retry`) in a
   centered card.
-- The conversation list is hidden, so the same single background-generation indicator appears on the
-  `Chat` nav item while any reply generates (item 60: static incomplete-ring icon in the accent
-  colour, tooltip `Generating reply`, accessible description, polite announcement;
-  [chat.md](chat.md#conversation-list)).
+- The sidebar has no conversation list; the same single background-generation indicator appears on
+  the `Chat` nav item while any reply generates (item 60, revised by item 66: static incomplete-ring
+  icon in the accent colour, tooltip `Generating reply`, accessible description, polite
+  announcement; [design/ui-ux.md](ui-ux.md#cross-screen-states)).
 - All errors use the shared `ErrorNotice` policy (item 61; [ui-ux.md](ui-ux.md#errors-and-feedback))
   with field validation inline. `Retry` repeats only the failed operation: `profiles.load` reload-only;
   none for `profiles.save`/`profiles.delete` (Save/Create or Delete remains); secret set/clear only
@@ -73,21 +73,18 @@ Advanced (item 45) and save in the same grouped payload.
   composer switch, Model shows the effective pending profile and validation uses it; edits carry the
   pending target. An explicit Settings choice (previous committed or a third profile) takes precedence
   and saves without silent rewrite.
-- **Small model** (planned, item 62, not implemented): optional `Select` under the main profile,
-  default `Off`; options are existing `llm` profiles (including the main one if consciously chosen);
-  a dedicated profile type and silent use of the main model are rejected. Hint `Used to generate
-  conversation titles. May incur additional usage costs.` Choosing another provider is visible (the
-  first exchange content will be sent to it). Scope: conversation auto-titles only; no other
-  auxiliary tasks or separate selectors designed ahead. Open items: [small-model](../features/small-model.md).
+- **Small model** (withdrawn as a conversation-title feature by item 66): no selector exists; there
+  is no conversation title object. Any future auxiliary-model setting for future tasks is a separate
+  decision ([small-model](../features/small-model.md)).
 - **Context window** (read-only): box, label "Context window", hint "Set on the LLM profile
-  (context_window); conversation history is trimmed to fit."; right side `${window} tokens` or "Not
-  set — conversation history is not trimmed", plus "Open Engine profiles" switching to that tab.
+  (context_window); dialogue history is trimmed to fit."; right side `${window} tokens` or "Not
+  set — dialogue history is not trimmed", plus "Open Engine profiles" switching to that tab.
   Reads the selected profile's stored value. When Max tokens in Advanced violates the quarter-window
   rule, shows "Max tokens in Advanced: <error>." and link "Fix Max tokens in Advanced" (switches to
   Advanced, focuses Max tokens, scrolls it into view; same validation incl. materialized `2048`, no
   Model dot).
 - **Preserve reasoning**: `Switch` row, label "Preserve reasoning", hint "Send saved reasoning back
-  to the model in the conversation history. Applies from the next reply." with `aria-describedby`;
+  to the model in the dialogue history. Applies from the next reply." with `aria-describedby`;
   default on; 300 ms debounced save; applies from the next reply (current reply's own tool-loop round
   reasoning is always sent).
 - **System prompt**: `Textarea` (4 rows), placeholder "Define how Lily should behave…".
@@ -233,7 +230,7 @@ footer "Fix invalid fields to save"; Advanced dot; context-window failures are a
   - **Custom retort prompt (appended to the main LLM system prompt for retort replies)**: `Textarea`
     `arbiterRetortPrompt` (same rule/placeholder), "Reset to default"; hint "Used only for retort
     replies; yield replies use no instruction and continue replies are queued. The prompt is
-    transient and is not stored in the conversation.".
+    transient and is not stored in the dialogue.".
 
 ## Engine profiles tab
 
@@ -350,15 +347,19 @@ keys. Profiles and keys apply to the next message or voice turn.", header "Add p
   ~100 ms microphone monitor stream and `preserveThinking`, and seeds `openai-main` (default) and
   `openai-fast` LLM profiles for the composer selector; `lily.settings.mockSaveError=1` covers failed
   capability saves (immediate off gestures still stop mock capture/playback) and failed selector
-  writes; `lily.settings.mockRefreshError=1` covers the refresh-only failure path.
+  writes; `lily.settings.mockRefreshError=1` covers the refresh-only failure path. Device and voice
+  behavior are target-free (no conversation ids).
 - UI copy is English only; Russian localization accepted, feature doc only (item 47,
   [localization](../features/localization.md)).
-- No `Small model` selector yet: new conversations keep "New conversation" until item 62 ships;
-  manual rename is implemented separately (item 56).
+- No `Small model` selector exists: conversation auto-titles and manual rename were withdrawn with
+  the conversation object by item 66 ([ADR-0028](../decisions/0028-one-lily-one-history.md)).
 - Item 61 residual: per-message reply `Retry` remains item 43 work; all settings and profile surfaces
   use the shared `ErrorNotice` policy, and field/client validation stays inline.
-- Planned but not implemented: `Small model` selector (item 62) and message queue/localization (items
-  42/47/59). Default barge-in on (item 55, implemented by item 64) honors an explicit saved `false`;
+- Planned but not implemented: localization (item 47); future dead-code-free settings for tasks or
+  memory are undecided. The old per-conversation message queue (42/59) is obsolete; a future
+  single-dialogue queue is deferred without a timeline, and current sends stay rejected/unavailable
+  while a reply is active. Default barge-in on (item 55,
+  implemented by item 64) honors an explicit saved `false`;
   P3/P6 hardware acceptance remains pending. Voice capability toggles (items 48, 54) and the composer
   global LLM profile selector with Settings integration (item 63) are implemented.
 

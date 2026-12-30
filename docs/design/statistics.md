@@ -2,9 +2,11 @@
 
 Status: Current
 Scope: statistics presentation — collapsible right panel on chat, layout modes, resize, focus,
-scope selector, chart-led Overall and profile views, Messages block, chart honesty, accessibility and
-mock parity. Attribution and pricing: [architecture/statistics.md](../architecture/statistics.md);
-per-reply meta/detail: [chat.md](chat.md#per-reply-statistics); shared UX: [ui-ux.md](ui-ux.md).
+scope selector, chart-led Overall and profile views, global all-time vs loaded-page honesty,
+paged Messages block, accessibility and mock parity. Attribution and pricing:
+[architecture/statistics.md](../architecture/statistics.md); per-reply meta/detail:
+[chat.md](chat.md#per-reply-statistics); shared UX: [ui-ux.md](ui-ux.md). Single-dialogue global
+usage: [ADR-0028](../decisions/0028-one-lily-one-history.md).
 
 ## Panel model
 
@@ -14,13 +16,20 @@ per-reply meta/detail: [chat.md](chat.md#per-reply-statistics); shared UX: [ui-u
   `aria-controls="stats-panel"`) and the composer context ring toggle it; sticky header "Dialogue
   statistics" (`h2`) with close `X` ("Close statistics") and the scope `Select`; scrolling body.
 - Collapsed by default on every start; open state, selection and width are session-only. Scope
-  resets to Overall on conversation switch; the panel remounts per conversation. Closing returns
-  focus to the header toggle.
+  resets to Overall when the panel remounts; there is no conversation switch to reset for.
+  Closing returns focus to the header toggle.
 - No modal or separate screen. Nothing is summed across incompatible units (USD cost is the only
   universal sum); unknown values are hidden, "—", or a muted "not reported" stub — never 0.
 - The composer context ring opens the panel with **Overall** selected; while open it closes it
   ([chat.md](chat.md#context-occupancy-ring)). Per-message statistics stay hover/focus-revealed only
   (item 39). Recharts and chart components live only in the lazy chunk.
+- **Data model boundary**: `GetUsageSummary` is the global all-time summary (`Overall`, one entry
+  per `(kind, profileId, model)` snapshot, all-time unattributed calls); `GetUsageMessages` returns
+  one bounded page of per-message usage detail (50 messages per page, newest page first, opaque
+  `olderCursor`/`newerCursor`; loaded window capped at four frontend pages). Charts and per-tool /
+  per-message breakdowns derived from the loaded usage page are explicitly labelled "Loaded usage
+  page"/"loaded replies" and never claim all-time totals; all-time cards/tiles come from the global
+  summary.
 
 ### Layout modes
 
@@ -73,6 +82,11 @@ renamed profiles still appear; a missing selection falls back to Overall).
   STT 2, TTS 3, Decision 4, Tools 5. Animations off.
 - Clamped bars stay honest: the occupancy "Used" bar is clamped to the window while tooltip and
   `aria-label` show the actual used count (over-100% case).
+- **Chart honesty**: every all-time summary/card/tile comes from `GetUsageSummary`; charts and
+  breakdowns built from the loaded Messages page are labelled as loaded-page data with explicit
+  "not all-time" wording (activity bars, context sparkline, tool breakdown shares, message rows).
+  The global all-time tool totals sit beside the loaded tool breakdown; no chart silently mixes
+  windows.
 - **Chart accessibility**: every chart SVG carries `role="img"` + a descriptive `aria-label` directly
   on the SVG with the accessibility layer off — no `role="application"`, no extra tab stop, no
   `aria-hidden` wrapper. The ring's center label is `aria-hidden`; legend/stat rows and summary text
@@ -82,11 +96,12 @@ renamed profiles still appear; a missing selection falls back to Overall).
 
 ## Overall view
 
-Only tiles/cards with data render. *Context hero* (when context is known from the chat store or the
-last reply with reported context tokens): 52 px ring, `used / window` tokens, `N% used` (or "Window
-not set"), `Cache hit xx.xx%`, caption "Last reply context occupancy"/"Tokens used in the last
-reply", Used/Free occupancy bar (used bar clamped, tooltip/label report real used tokens when over
-100%; ring destructive at ≥ 90%).
+Only tiles/cards with data render. Opening note: "All-time totals for the whole dialogue. Activity,
+tool breakdown and message details below use the loaded usage page." *Context hero* (when context
+is known from the chat store or the last reply with reported context tokens): 52 px ring, `used /
+window` tokens, `N% used` (or "Window not set"), `Cache hit xx.xx%`, caption "Last reply context
+occupancy"/"Tokens used in the last reply", Used/Free occupancy bar (used bar clamped,
+tooltip/label report real used tokens when over 100%; ring destructive at ≥ 90%).
 
 - **KPI tiles** (auto-fit grid of ≥ 140 px tiles so they never overflow narrow panels): Estimated
   cost (`~$…` or "Not priced" + unpriced note/"from engine profile prices"), LLM tokens
@@ -99,38 +114,47 @@ reply", Used/Free occupancy bar (used bar clamped, tooltip/label report real use
   output." (or "Token usage not reported by the provider."/"No token usage recorded.").
 - **Time split** card (non-zero kinds only: LLM model, Tools, STT, TTS first audio, Decision);
   **Outcomes** card only when failed/cancelled > 0.
-- **Activity** card: histogram of the last 48 replies with stats — `Peak … · Last …`, metric
-  availability, kind legend and context sparkline over that window; metric toggle Tokens/Cost/Speed
-  only for metrics with data (`role="group"` + `aria-pressed`); captions "Per-reply <metric> · N
-  replies with stats"/"Last n of N replies with stats" and "Peak … · Last …"; SVG `aria-label`
-  states metric, window, peak, last and not-reported count; tooltip with `Reply #N` (true
-  assistant-reply ordinal over all assistant replies, stats-less included), non-completed status,
-  tokens, cost, decode speed, wall time, profile · model; unknown values render a muted stub and add
-  "<metric> not reported" to the legend. *Context across replies* sparkline when ≥ 2 replies in the
-  window reported context tokens; heading adds "(last 48)" when truncated; gap caption when some are
-  unreported.
-- **Profiles** list: clickable buttons (`aria-pressed`) select the profile view (active row
-  highlighted; share mode cost → tokens → calls; value, share bar, detail line; snapshot/deleted
+- **Activity** card (loaded usage page only): histogram of the last 48 loaded replies with stats —
+  `Peak … · Last …`, metric availability, kind legend and context sparkline over that window; metric
+  toggle Tokens/Cost/Speed only for metrics with data (`role="group"` + `aria-pressed`); captions
+  "Per-reply <metric> · N loaded replies with stats"/"Last n of N loaded replies with stats" and
+  "Peak … · Last …"; SVG `aria-label` states metric, loaded-page scope, peak, last and not-reported
+  count; tooltip with `Reply #N` (true assistant-reply ordinal over loaded assistant replies,
+  stats-less included), non-completed status, tokens, cost, decode speed, wall time, profile ·
+  model; unknown values render a muted stub and add "<metric> not reported" to the legend. *Context
+  across loaded replies* sparkline when ≥ 2 replies in the window reported context tokens; heading
+  adds "(last 48)" when truncated; gap caption when some are unreported; footnote "Based on the
+  loaded usage messages page — not all-time totals. Global all-time totals are shown in the summary
+  cards above."
+- **Profiles** list (all-time): clickable buttons (`aria-pressed`) select the profile view (active
+  row highlighted; share mode cost → tokens → calls; value, share bar, detail line; snapshot/deleted
   profiles still listed; falls back to a *Models* list when profiles is empty).
-- **Tools** card (per-tool from message stats: count, share bar, time, failed; falls back to overall
-  Calls/Failed/Time); **Speech to text** / **Text to speech** cards (when present); **Decision
-  model** card (Calls, Tokens or "—", Time; footer "Cost included in the total."); **Messages** block
+- **Tools** card: all-time header (`All-time: N calls · time`) plus loaded-page per-tool rows
+  (count, share bar, time, failed; footnote "Tool breakdown is based on the loaded usage messages
+  page — not all-time totals. Shares are within loaded tool calls; all-time totals are shown
+  above."); falls back to all-time overall Calls/Failed/Time when no loaded rows.
+- **Speech to text** / **Text to speech** cards (when present, all-time); **Decision model** card
+  (all-time Calls, Tokens or "—", Time; footer "Cost included in the total."); **Messages** block
   last.
 
 ## Profile view
 
 "All statistics" back button (`ArrowLeft`) to Overall (focus per Focus restoration); kind glyph +
-label and `profile · model` (or "—"); kind-appropriate KPI tiles (Calls/Requests/Phrases with outcome
-note, tokens in/out, decode speed, Avg TTFT, Time; audio input/time; characters/audio
-produced/first-audio latency; Estimated cost + unpriced note); *Tokens* composition card with cache
-hit and reasoning footnote for `llm`/`decision`; unpriced/estimate footnotes; **Messages** block after
-the cost footnotes.
+label and `profile · model` (or "—"); kind-appropriate KPI tiles from the global summary
+(Calls/Requests/Phrases with outcome note, tokens in/out, decode speed, Avg TTFT, Time; audio
+input/time; characters/audio produced/first-audio latency; Estimated cost + unpriced note);
+*Tokens* composition card with cache hit and reasoning footnote for `llm`/`decision`; unpriced/
+estimate footnotes; **Messages** block (loaded page) after the cost footnotes.
 
 ## Messages block
 
-A `SectionCard` "Messages" (header count "N message(s)" once loaded) in Overall (last, after the
-Decision model card) and every profile view. One accordion per message in chronological order;
-messages without reply stats and without metered groups are omitted.
+A `SectionCard` "Messages" (header action "Loaded page · N message(s)" once loaded) in Overall
+(last, after the Decision model card) and every profile view. It shows one bounded usage-detail
+page (50 messages per page, newest page first; page window up to four pages via `pageWindow`),
+fetched from `GetUsageMessages(cursor, direction, limit)`; `Load older messages` / `Load newer
+messages` buttons appear while their cursor exists with separate loading/error states. Each message
+is one accordion in chronological order; messages without reply stats and without metered groups
+are omitted.
 
 - Accordion: button in an `<h4>` with `aria-expanded` and `aria-controls`, chevron `aria-hidden`,
   collapsed by default; open body is `role="region"` named "Message <id> statistics". Header:
@@ -150,12 +174,13 @@ messages without reply stats and without metered groups are omitted.
     response recorded for this call." when none stored. Group totals only when no per-call records.
 - Scope: **Overall** shows every group; a **profile view** shows only matching
   `(kind, profileId, model)` groups and reply detail only when the reply's `profileId`/`model` match
-  the selected `llm` profile. Records with no message or unknown id appear under **Unattributed calls
-  (N)** (count = calls; same accordions, header = kind glyph + model label and outcome counts).
-- The list sits in a bounded scrollable sub-panel (`max-h-80`, ~320 px, `overflow-y-auto
-  overscroll-contain`, bordered; padding keeps focus rings visible); expanded accordions scroll
-  inside it while card header, loading/error/empty states and Unattributed stay outside. Open state
-  is component-local.
+  the selected `llm` profile. Records with no message or unknown id appear under **All-time
+  unattributed calls (N)** from the global summary (count = calls; same accordions, header = kind
+  glyph + model label and outcome counts), not from the loaded page.
+- The list sits in a bounded scrollable sub-panel (`max-h-80`, ~320 px, `overflow-y-auto`
+  overscroll-contain, bordered; padding keeps focus rings visible); expanded accordions scroll
+  inside it while card header, paging, loading/error/empty states and Unattributed stay outside.
+  Open state is component-local.
 - States: loading "Loading messages…" (`role="status"`, spinner), error `ErrorNotice`
   (`statistics.messages`, `role="alert"`: explanation + action, optional `Details`, `Retry` reloading
   Messages only), empty "No messages with statistics in this scope yet.". Retry behaviour is shared
@@ -164,15 +189,15 @@ messages without reply stats and without metered groups are omitted.
 
 ## Data lifecycle
 
-- `getDialogueUsage` and `getDialogueMessages` run as two independent latest-request-wins resources
-  (own sequence guards) on open and conversation change, with a 500 ms debounced refresh while open on
-  terminal `reply.*` events of the active conversation and on `voice.state` transitions to
+- `getUsageSummary` (global all-time) and `getUsageMessages` (paged loaded detail) run as two
+  independent latest-request-wins resources (own sequence guards) on open, with a 500 ms debounced
+  refresh while open on terminal `reply.*` events and on `voice.state` transitions to
   `listening`/`idle`; stale responses are ignored
   ([frontend-state.md](../standards/frontend-state.md#statistics-resource)).
 - Summary states: loading `Loading statistics…` (`role="status"`, spinner) → error `ErrorNotice`
   (`statistics.summary`, `role="alert"`: explanation + action, optional `Details`, `Retry` reloading
-  summary only) → no conversation `No conversation selected.` → empty `No usage recorded for this
-  dialogue yet.` (legacy conversations) → Overall/Profile views. No manual refresh beyond `Retry`.
+  summary only) → empty `No usage recorded yet.` → Overall/Profile views. No manual refresh beyond
+  `Retry`.
 - Item 61: summary and Messages block share the `UiFailure`/`ErrorNotice` policy with separate
   operations (`statistics.summary`, `statistics.messages`) and `Retry` actions; one block's failure or
   retry never retries or hides the other. During any retry the existing notice stays mounted
@@ -181,62 +206,66 @@ messages without reply stats and without metered groups are omitted.
 - **Chart honesty**: charts are display-only over backend values; tiles/cards without data are
   omitted; unknown values are hidden/"—"/muted "not reported" stub (never 0); unpriced calls are
   excluded from cost and noted; every cost is labelled an estimate; tokens, audio and characters are
-  never summed across kinds; unknown-metric bars use a muted stub (never a claimed zero).
+  never summed across kinds; unknown-metric bars use a muted stub (never a claimed zero). Loaded-page
+  series/tool shares never present themselves as all-time.
 - **Live while streaming**: only the existing `StreamingIndicator`; no live token counters or live
   tok/s; the composer context indicator keeps the previous value (dimmed) and the panel shows the
   last completed values. Per-step timeline is P2.
-- **Exchange move**: when `create_conversation` moves the exchange, the panel follows the selected
-  conversation: the new conversation's summary, Messages block and per-message costs include the
-  moved messages' full usage (including pre-move steps and re-attributed records), and its context
-  indicator reflects the actual last model request (including any origin history used); the
-  surviving origin keeps its earlier messages and statistics.
+- **No exchange move**: usage is global across the one dialogue; there is no per-conversation
+  summary, move-time re-attribution or conversation switch. Refresh keeps the loaded page context
+  and all-time summary current.
 
 ## Accessibility
 
-- Trigger, header toggle, close, profile rows, back, message accordions and activity metric toggle are
-  real buttons with visible focus rings; `aria-expanded`/`aria-controls` on meta trigger, header
-  toggle and accordions; profile rows expose `aria-pressed`; message body region is labelled "Message
-  <id> statistics". Real headings (`h2`, `h3`; Messages block `h4`, groups `h5`, detail `h6`);
-  loading `role="status"`, errors `ErrorNotice` `role="alert"` with native `Details`; numbers not
-  `aria-live`. Chart labels: [Charts and palette](#charts-and-palette). Resize handle focusable
-  `role="separator"`; overlay keeps the chat body `inert` and header above, moving focus to the header
-  toggle when focus was in the body. Shared baseline: [ui-ux.md](ui-ux.md#accessibility-baseline).
+- Trigger, header toggle, close, profile rows, back, message accordions, paging buttons and activity
+  metric toggle are real buttons with visible focus rings; `aria-expanded`/`aria-controls` on meta
+  trigger, header toggle and accordions; profile rows expose `aria-pressed`; message body region is
+  labelled "Message <id> statistics". Real headings (`h2`, `h3`; Messages block `h4`, groups `h5`,
+  detail `h6`); loading `role="status"`, errors `ErrorNotice` `role="alert"` with native `Details`;
+  numbers not `aria-live`. Chart labels: [Charts and palette](#charts-and-palette). Resize handle
+  focusable `role="separator"`; overlay keeps the chat body `inert` and header above, moving focus
+  to the header toggle when focus was in the body. Shared baseline:
+  [ui-ux.md](ui-ux.md#accessibility-baseline).
 
 ## Browser mock parity
 
 `VITE_BACKEND=mock`: deterministic per-reply stats (`/fail` partial time without usage, `/slow` with a
 tool step, `/tags` priced LLM with cache write/reasoning, cancelled replies with measured time),
-seeded history with persisted reasoning/tool-call artifacts (completed, failed, truncated, running),
-per-conversation derived usage records (LLM + tool + STT + TTS + decision, including an unpriced
-case) returned by `getDialogueUsage`, and per-message statistics (`getDialogueMessages`: seeded
-groups, live voice attribution of STT/TTS/decision records, a decision call with answer snapshot +
-raw response JSON, an unattributed record); cost/aggregation mirrors Go. Failure flags:
+seeded one-dialogue history with persisted reasoning/tool-call artifacts (completed, failed,
+truncated, running) and paging past one page, global all-time derived usage summary returned by
+`getUsageSummary`, and paged per-message statistics (`getUsageMessages`: seeded groups, live voice
+attribution of STT/TTS/decision records, a decision call with answer snapshot + raw response JSON,
+an unattributed record); cost/aggregation mirrors Go. Failure flags:
 `lily.stats.mockSummaryError=1` and `lily.stats.mockMessagesError=1` make the corresponding reader
 reject (full flag list:
 [frontend.md](../standards/frontend.md#backend-selection-and-mock-parity)). Without generated
-`usageservice` bindings, `getDialogueUsage` throws the actionable `wails3 generate bindings` error.
+`usageservice` bindings, `getUsageSummary`/`getUsageMessages` throw the actionable
+`wails3 generate bindings` error.
 
 ## Limitations and pending gates
 
-- Per dialogue only (no cross-session dashboard, period totals or conversation-list totals — P2);
-  per-step data is stored but there is no step timeline view (P2).
+- Global all-time summary plus bounded loaded detail only (no period/date breakdowns or
+  cross-dialogue dashboard; per-step data is stored but there is no step timeline view — P2).
 - No live counters or live tok/s while streaming; costs are USD-only estimates from optional profile
   prices (no bundled price table, currency switch or conversion; TTS audio-minute pricing is P2).
+  Retention, clear and export are undecided; the ledger and dialogue grow unbounded until then.
 - Panel width and selection are session-only; chat-screen-only with no full responsive redesign
   beyond the layout modes. With the panel closed only the composer context indicator and per-message
   hover meta show statistics.
 - Statistics formatting/chart helpers have no unit tests yet (Vitest planned; `statsResource.ts`,
-  `stores/replyEvent.ts` and `lib/uiFailure.ts` are covered by `node:test`).
+  `stores/replyEvent.ts` and `lib/uiFailure.ts` are covered by `node:test`); frontend pure-module
+  tests ran 211 cases on 2026-12-30.
 - Per-message statistics ([ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md))
-  cover metered kinds only (LLM reply stats, STT, TTS, decision; tool records stay in Overall);
-  decision response JSON is stored locally, bounded to the provider cap (64 KiB); calls without a
-  known message id appear under Unattributed; Messages block open state resets on remount.
+  cover metered kinds only (replies with stats, LLM, STT, TTS, decision; tool records stay in
+  Overall/loaded tool breakdown); decision response JSON is stored locally, bounded to the provider
+  cap (64 KiB); calls without a known message id appear under All-time unattributed calls; Messages
+  block open state resets on remount; the loaded Messages window is capped at four pages.
 
 ## References
 
 - [architecture/statistics.md](../architecture/statistics.md) — attribution, pricing, snapshot semantics
 - [ADR-0016 dialogue statistics](../decisions/0016-dialogue-statistics.md),
   [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
-  [ADR-0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md)
+  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md)
 - [chat.md](chat.md) — per-reply meta/detail and context-occupancy ring; [ui-ux.md](ui-ux.md) — shared
-  visual language; [product-decisions.md](../product-decisions.md) — items 39–40, 61
+  visual language; [product-decisions.md](../product-decisions.md) — items 39–40, 61, 66

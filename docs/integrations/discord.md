@@ -11,11 +11,13 @@ libraries below are not in `go.mod`.
 ## Planned scope and current status
 
 Text and voice are both planned: without voice the integration makes no sense (owner decision,
-[product-decisions.md](../product-decisions.md) item 5). Text messages would map to a Lily
+[product-decisions.md](../product-decisions.md) item 5). Text messages would map into Lily's one
 dialogue through Lily's shared `SendMessages` entry and send the reply back as outbound text; in a
 voice channel the bot would hear speech (VAD → STT → dialogue → TTS) and reply by voice. Only the
 root channel contract exists now; Discord runtime, bindings, adapters, consumers, permission
 wiring and voice are not implemented, and the assumed host was dropped (see Where the bot runs).
+There is no `channel_bindings` table in the single-dialogue schema; any chat-routing/grouping is
+future contract work.
 
 Discord voice is mandatory: since March 1, 2026 E2EE (DAVE) is mandatory for all voice/video calls
 and unencrypted fallback was removed (announcement May 18, 2026:
@@ -67,11 +69,15 @@ the bot ignores its own messages/audio and other bots.
    outside `allowed_channels`.
 2. Planned channel destination is `ChannelRef{Kind: <Discord channel kind>, ExternalRef:
    channelID}` (channel, thread or DM). No `ChannelBinding` domain/port/repository or runtime
-   exists yet; one channel ↔ one dialogue is the planned mapping, using the `channel_bindings`
-   table from migration 1 when a binding contract is designed ([persistence.md](../architecture/persistence.md)).
+   exists yet; no `channel_bindings` table exists in `000001_init.sql`; binding/routing semantics
+   between channels and the one Lily dialogue are future contract work
+   ([persistence.md](../architecture/persistence.md)).
 3. Text → Lily `SendMessages` common entry (not `conversation/app` directly, and not an OpenCode
-   bridge or turn driver); read the reply until its terminal event. OpenCode is planned as a
-   model-invoked `tools.Tool`, not a channel or turn driver.
+   bridge or turn driver); one active reply application-wide (new sends are rejected/unavailable
+   while active; a future single-dialogue queue is deferred without a timeline); read the reply
+   until its terminal event. OpenCode is planned as a model-invoked `tools.Tool`,
+   not a channel or turn driver; Lily has no project/workspace model and an external agent owns
+   its own project selection ([ADR-0028](../decisions/0028-one-lily-one-history.md)).
 4. First cut `reply_mode=final`: accumulate full text, send after the reply completes through
    `ChannelResponder.SendText(ctx, ChannelRef{Kind: <Discord>, ExternalRef: channelID}, text)`
    (outbound text contract only; no adapter/consumer exists yet). Split long replies into parts
@@ -106,10 +112,11 @@ Service instance per voice channel rather than sharing sessions.
 2. `opus-go` decodes Opus 48 kHz stereo → PCM s16le → float32.
 3. `internal/audio`: downmix mono, resample 48→16 kHz, slice 512-sample frames (32 ms).
 4. Silero VAD (same adapter as local voice) + segmenter; `SpeechSegment` 16 kHz mono → STT →
-   `conversation/app` (binding `externalRef = voiceChannelID`; one voice channel ↔ one dialogue).
-5. Turn worker serializes utterances (one active generation per dialogue). Half-duplex (default):
-   segments during `speaking` are discarded so the bot does not reply to or interrupt itself.
-   Multiple speakers are handled in turn by segment end time.
+   Lily `SendMessages` shared entry (binding `externalRef = voiceChannelID` is future routing,
+   not a Lily conversation target). One voice channel/worker maps to the one dialogue under the
+   no-concurrent-reply rule. Half-duplex or decoded barge-in semantics are future design; the
+   current local voice supports `bargeIn` with AEC. Multiple speakers are handled in turn by
+   segment end time.
 
 ### Transmitting (dialogue → Discord)
 
@@ -130,8 +137,8 @@ mechanism, [audio-pipeline.md](../architecture/audio-pipeline.md)).
 |---|---|---|
 | Text channel/thread/DM (`channelID`) | `ChannelRef{Kind, ExternalRef: channelID}` | Root channel contract destination key; no binding model/repository exists |
 | Voice channel (`voiceChannelID`) | Future voice design | No voice integration/contract exists yet; `ChannelResponder` is text-only |
-| `MessageCreate.Content` | User message in `Conversation` | Planned via Lily `SendMessages` |
-| Recognized user speech | User message in `Conversation` | Planned via Lily `SendMessages` after STT |
+| `MessageCreate.Content` | User message in the one Lily dialogue | Planned via Lily `SendMessages` |
+| Recognized user speech | User message in the one Lily dialogue | Planned via Lily `SendMessages` after STT |
 | Lily reply (text) | `ChannelResponder.SendText` | Outbound text contract; split 2000 chars; no adapter/consumer exists |
 | Lily reply (voice) | Opus frames via provider | Future design only; no voice runtime |
 | Generation/STT/TTS error | Short error in text/log | details in log, not Discord |
@@ -165,7 +172,8 @@ consumer exists yet. Contracts: [contexts.md](../architecture/contexts.md),
   filters, text sending/splitting), map events to its own DTOs, implement
   `ChannelResponder.SendText` for outbound text, and send inbound turns through Lily
   `SendMessages`. Only that future adapter would import disgo/golibdave/opus-go;
-  `conversation`/`voice` know nothing of Discord.
+  `conversation`/`voice` know nothing of Discord (and there is no project/workspace model in Lily;
+  external agents/integrations own their mapping).
 - Voice is future design only; if implemented it would reuse `voice/ports` (`Transcriber`,
   `Synthesizer`, `VoiceActivityDetector`) and `internal/audio`; no separate Discord STT/TTS or
   voice responder exists.
@@ -216,4 +224,5 @@ consumer exists yet. Contracts: [contexts.md](../architecture/contexts.md),
   [domain-model.md](../architecture/domain-model.md),
   [persistence.md](../architecture/persistence.md),
   [audio-pipeline.md](../architecture/audio-pipeline.md),
-  [libraries.md](../standards/libraries.md), [testing.md](../standards/testing.md)
+  [libraries.md](../standards/libraries.md), [testing.md](../standards/testing.md),
+  [ADR-0028](../decisions/0028-one-lily-one-history.md)
