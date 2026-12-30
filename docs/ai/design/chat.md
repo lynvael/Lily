@@ -27,9 +27,15 @@ voice: [voice.md](voice.md); panel: [statistics.md](statistics.md); event and st
 
 ## Message thread
 
-- Auto-scrolls to the bottom on change only within 120 px of the bottom; prepending older pages
-  preserves the reading anchor. The log wrapper and the scroll container each have an accessible
-  name; the wrapper has `role="log"`; `system` messages are filtered out.
+- Following is on by default: the thread stays stuck to the bottom, so new messages, streaming
+  or other content growth, and viewport shrink while stuck scroll smoothly to the bottom, and
+  entering the chat screen always lands at the bottom instantly. Any user scroll up detaches
+  following, even inside the 120 px re-attach threshold; while detached, new content never moves
+  the viewport. Scrolling back within 120 px of the bottom re-attaches, and a user scroll during
+  a smooth follow cancels the animation and detaches. Reduced motion jumps instantly instead of
+  animating. Prepending older pages preserves the reading anchor and never follows. The log
+  wrapper and the scroll container each have an accessible name; the wrapper has `role="log"`;
+  `system` messages are filtered out.
 - Bounded paging: initial load takes the newest 50 messages; load-older and load-newer buttons
   show while their opaque cursor exists, each with its own in-flight/error state and inline
   `history.load` Retry. A newest reconcile resets the window; at most four page windows are kept,
