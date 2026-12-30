@@ -32,7 +32,7 @@ func newAdapterForTest(
 	t *testing.T,
 	levelText string,
 	source string,
-) (*Backend, *logging.Reader, *logging.Level, string) {
+) (*Backend, *logging.Level, string) {
 	t.Helper()
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "lily.log")
@@ -45,7 +45,7 @@ func newAdapterForTest(
 		writeLevel:  config.WriteLogLevel,
 		reveal:      revealLogPath,
 		maxFileSize: logging.DefaultMaxFileSize,
-	}, reader, level, logPath
+	}, level, logPath
 }
 
 func TestNewRoutesOpenJournalThroughHost(t *testing.T) {
@@ -84,7 +84,7 @@ func TestBackendAttachAppBindsHost(t *testing.T) {
 }
 
 func TestJournalAdapterGetJournalInfo(t *testing.T) {
-	adapter, _, _, logPath := newAdapterForTest(t, "debug", config.LogLevelSourceDefault)
+	adapter, _, logPath := newAdapterForTest(t, "debug", config.LogLevelSourceDefault)
 
 	info, err := adapter.GetJournalInfo()
 	require.NoError(t, err)
@@ -121,7 +121,7 @@ func TestJournalAdapterGetJournalInfoLockState(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			adapter, _, _, _ := newAdapterForTest(t, "warn", tc.source)
+			adapter, _, _ := newAdapterForTest(t, "warn", tc.source)
 			info, err := adapter.GetJournalInfo()
 			require.NoError(t, err)
 			require.Equal(t, "warn", info.RecordingLevel)
@@ -138,7 +138,7 @@ func TestJournalAdapterGetJournalInfoWithoutReader(t *testing.T) {
 }
 
 func TestJournalAdapterReadJournalTailAndSince(t *testing.T) {
-	adapter, _, _, logPath := newAdapterForTest(t, "debug", config.LogLevelSourceDefault)
+	adapter, _, logPath := newAdapterForTest(t, "debug", config.LogLevelSourceDefault)
 	require.NoError(t, os.WriteFile(logPath, []byte("line-1\nline-2\n"), 0o600))
 	require.NoError(t, os.WriteFile(logPath+".1", []byte("prev-1\nprev-2"), 0o600))
 
@@ -199,7 +199,7 @@ func TestJournalAdapterReadJournalTailAndSince(t *testing.T) {
 }
 
 func TestJournalAdapterReadErrors(t *testing.T) {
-	adapter, _, _, _ := newAdapterForTest(t, "debug", config.LogLevelSourceDefault)
+	adapter, _, _ := newAdapterForTest(t, "debug", config.LogLevelSourceDefault)
 
 	_, err := adapter.ReadJournalTail(ui.JournalTailRequest{Source: "bogus"})
 	require.Error(t, err)
@@ -214,7 +214,7 @@ func TestJournalAdapterReadErrors(t *testing.T) {
 }
 
 func TestJournalAdapterSetRecordingLevel(t *testing.T) {
-	adapter, _, level, logPath := newAdapterForTest(t, "info", config.LogLevelSourceDefault)
+	adapter, level, logPath := newAdapterForTest(t, "info", config.LogLevelSourceDefault)
 	_ = logPath
 	configPath := filepath.Join(t.TempDir(), "config.json")
 	original := `{"dbPath":"keep.db","engines":{"llm":[]},"logLevel":"info"}`
@@ -242,7 +242,7 @@ func TestJournalAdapterSetRecordingLevel(t *testing.T) {
 func TestJournalAdapterSetRecordingLevelLocked(t *testing.T) {
 	for _, source := range []string{config.LogLevelSourceEnv, config.LogLevelSourceDotEnv} {
 		t.Run(source, func(t *testing.T) {
-			adapter, _, level, _ := newAdapterForTest(t, "debug", source)
+			adapter, level, _ := newAdapterForTest(t, "debug", source)
 			configPath := filepath.Join(t.TempDir(), "config.json")
 			t.Setenv("LILY_CONFIG", configPath)
 
@@ -256,7 +256,7 @@ func TestJournalAdapterSetRecordingLevelLocked(t *testing.T) {
 }
 
 func TestJournalAdapterSetRecordingLevelInvalid(t *testing.T) {
-	adapter, _, level, _ := newAdapterForTest(t, "debug", config.LogLevelSourceDefault)
+	adapter, level, _ := newAdapterForTest(t, "debug", config.LogLevelSourceDefault)
 	configPath := filepath.Join(t.TempDir(), "config.json")
 	original := `{"logLevel":"debug"}`
 	require.NoError(t, os.WriteFile(configPath, []byte(original), 0o600))
@@ -271,7 +271,7 @@ func TestJournalAdapterSetRecordingLevelInvalid(t *testing.T) {
 }
 
 func TestJournalAdapterSetRecordingLevelPersistFailureLeavesLevel(t *testing.T) {
-	adapter, _, level, _ := newAdapterForTest(t, "debug", config.LogLevelSourceDefault)
+	adapter, level, _ := newAdapterForTest(t, "debug", config.LogLevelSourceDefault)
 	configPath := filepath.Join(t.TempDir(), "config.json")
 	broken := `{"logLevel": `
 	require.NoError(t, os.WriteFile(configPath, []byte(broken), 0o600))
@@ -286,7 +286,7 @@ func TestJournalAdapterSetRecordingLevelPersistFailureLeavesLevel(t *testing.T) 
 }
 
 func TestJournalAdapterSetRecordingLevelConcurrent(t *testing.T) {
-	adapter, _, level, _ := newAdapterForTest(t, "info", config.LogLevelSourceDefault)
+	adapter, level, _ := newAdapterForTest(t, "info", config.LogLevelSourceDefault)
 	var mu sync.Mutex
 	persisted := "info"
 	adapter.writeLevel = func(canonical string) error {
@@ -302,12 +302,10 @@ func TestJournalAdapterSetRecordingLevelConcurrent(t *testing.T) {
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	for i := range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			<-start
 			_, _ = adapter.SetRecordingLevel(levels[i%len(levels)])
-		}()
+		})
 	}
 	close(start)
 	wg.Wait()
@@ -319,7 +317,7 @@ func TestJournalAdapterSetRecordingLevelConcurrent(t *testing.T) {
 }
 
 func TestJournalAdapterOpenJournalLocation(t *testing.T) {
-	adapter, _, _, logPath := newAdapterForTest(t, "debug", config.LogLevelSourceDefault)
+	adapter, _, logPath := newAdapterForTest(t, "debug", config.LogLevelSourceDefault)
 	require.NoError(t, os.WriteFile(logPath, []byte("x\n"), 0o600))
 	require.NoError(t, os.WriteFile(logPath+".1", []byte("y\n"), 0o600))
 
@@ -344,7 +342,7 @@ func TestJournalAdapterOpenJournalLocation(t *testing.T) {
 }
 
 func TestJournalAdapterOpenJournalLocationMissingFile(t *testing.T) {
-	adapter, _, _, _ := newAdapterForTest(t, "debug", config.LogLevelSourceDefault)
+	adapter, _, _ := newAdapterForTest(t, "debug", config.LogLevelSourceDefault)
 	err := adapter.OpenJournalLocation("current")
 	require.ErrorIs(t, err, fs.ErrNotExist)
 
@@ -353,7 +351,7 @@ func TestJournalAdapterOpenJournalLocationMissingFile(t *testing.T) {
 }
 
 func TestJournalAdapterOpenJournal(t *testing.T) {
-	adapter, _, _, _ := newAdapterForTest(t, "debug", config.LogLevelSourceDefault)
+	adapter, _, _ := newAdapterForTest(t, "debug", config.LogLevelSourceDefault)
 	opener := &fakeJournalOpener{}
 	adapter.opener = opener
 

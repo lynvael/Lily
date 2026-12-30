@@ -118,7 +118,6 @@ func (r *generationRun) prepare() error {
 		r.systemPrompt,
 		preserveThinking,
 		definitions,
-		r.svc.logger,
 	)
 	if err != nil {
 		return err

@@ -86,8 +86,7 @@ func TestCoordinatorAppendWaitsForPreviousPumpAndReturnsIDs(t *testing.T) {
 		err error
 	}
 	done := make(chan result, 1)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	go func() {
 		ids, appendErr := coord.AppendUserMessages(ctx, []string{"pending", "current"})
 		done <- result{ids: ids, err: appendErr}

@@ -10,9 +10,9 @@ import (
 // helpers are shared by the pure-Go align tests and the cgo-only adapter
 // tests, so they stay in the untagged test file.
 
-func speechLike(n int, seed uint64) []float32 {
+func speechLike(seed uint64) []float32 {
 	rng := rand.New(rand.NewPCG(seed, 0x5EED))
-	out := make([]float32, n)
+	out := make([]float32, 2*sampleRate)
 	var lp, peak float64
 	syllableRate := 2.7 + rng.Float64()*1.3
 	phase := rng.Float64() * 2 * math.Pi
@@ -65,8 +65,8 @@ func whiteNoise(n int, amplitude float64, seed uint64) []float32 {
 func msToSamples(ms int) int { return ms * sampleRate / 1000 }
 
 // echoGain returns a constant echo gain function.
-func echoGain(g float64) func(int) float64 {
-	return func(int) float64 { return g }
+func echoGain() func(int) float64 {
+	return func(int) float64 { return 0.25 }
 }
 
 // echoMic synthesizes the microphone signal for a far-end reference: a

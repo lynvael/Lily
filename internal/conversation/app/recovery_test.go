@@ -31,7 +31,7 @@ func beginTestTurn(t *testing.T, repo *memRepo, texts []string) *domain.Turn {
 
 func TestRecoverInterruptedStreamingReplyKeepsBatchAndCompletedHistory(t *testing.T) {
 	repo := newMemRepo()
-	seedCompletedTurn(t, repo, []string{"old question"}, "old answer", domain.RestoredArtifacts{}, nil)
+	seedCompletedTurn(t, repo, []string{"old question"}, "old answer", domain.RestoredArtifacts{})
 
 	turn := beginTestTurn(t, repo, []string{"batch one", "batch two"})
 	require.NoError(t, turn.StartReplyStreaming(fixedTestTime()))

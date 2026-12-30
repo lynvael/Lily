@@ -138,10 +138,7 @@ func (s *Service) executeTool(
 ) (ports.ToolResult[ReplyEvent], toolExec) {
 	start := s.clock()
 	result := tools.Execute(ctx, call)
-	duration := s.clock().Sub(start)
-	if duration < 0 {
-		duration = 0
-	}
+	duration := max(s.clock().Sub(start), 0)
 	return result, toolExec{duration: duration, failed: result.IsError}
 }
 

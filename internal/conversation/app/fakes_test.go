@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -271,10 +272,7 @@ func (r *memRepo) ReadHistory(_ context.Context, query ports.HistoryPageQuery) (
 	var start, end int
 	switch {
 	case query.Cursor == "":
-		start = len(msgs) - limit
-		if start < 0 {
-			start = 0
-		}
+		start = max(len(msgs)-limit, 0)
 		end = len(msgs)
 	case query.Direction == ports.PageNewer:
 		start = len(msgs)
@@ -284,10 +282,7 @@ func (r *memRepo) ReadHistory(_ context.Context, query ports.HistoryPageQuery) (
 				break
 			}
 		}
-		end = start + limit
-		if end > len(msgs) {
-			end = len(msgs)
-		}
+		end = min(start+limit, len(msgs))
 	default:
 		end = 0
 		for i, m := range msgs {
@@ -296,10 +291,7 @@ func (r *memRepo) ReadHistory(_ context.Context, query ports.HistoryPageQuery) (
 				break
 			}
 		}
-		start = end - limit
-		if start < 0 {
-			start = 0
-		}
+		start = max(end-limit, 0)
 	}
 	for _, m := range msgs[start:end] {
 		out.Messages = append(out.Messages, ports.HistoryMessage{Seq: m.seq, Message: m.message})
@@ -360,8 +352,7 @@ func (r *memRepo) ContextGroups(_ context.Context, query ports.ContextQuery) (po
 			Seq:      rows[len(rows)-1].seq,
 			Messages: make([]ports.ContextMessage, 0, len(rows)),
 		}
-		for i := len(rows) - 1; i >= 0; i-- {
-			row := rows[i]
+		for _, row := range slices.Backward(rows) {
 			msg := ports.ContextMessage{Role: row.role, Text: row.text}
 			if query.PreserveThinking && row.role == domain.RoleAssistant {
 				msg.Reasoning = row.reasoning
@@ -833,18 +824,18 @@ type scriptedRound struct {
 	err    error
 }
 
-func newRoundsModel(rounds ...scriptedRound) (*fakeChatModel, *[]ports.ChatRequest) {
-	requests := &[]ports.ChatRequest{}
+func newRoundsModel(rounds ...scriptedRound) *fakeChatModel {
+	var requests []ports.ChatRequest
 	model := &fakeChatModel{streamFn: func(_ context.Context, req ports.ChatRequest) (ports.ChatStream, error) {
-		*requests = append(*requests, req)
-		index := len(*requests) - 1
+		requests = append(requests, req)
+		index := len(requests) - 1
 		if index >= len(rounds) {
 			return &scriptedStream{chunks: []ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}}}, nil
 		}
 		round := rounds[index]
 		return &scriptedStream{chunks: round.chunks, err: round.err}, nil
 	}}
-	return model, requests
+	return model
 }
 
 func newRequestsRecorder(rounds ...[]ports.ChatChunk) (*fakeChatModel, *[]ports.ChatRequest) {
@@ -874,7 +865,7 @@ func customTool(result string) *fakeTool {
 	}
 }
 
-func scriptedToolCallChunk(id, name, arguments string, finish ports.FinishReason) ports.ChatChunk {
+func scriptedToolCallChunk(id, name, arguments string) ports.ChatChunk {
 	return ports.ChatChunk{
 		ToolCalls: []ports.ToolCallDelta{{
 			Index:          0,
@@ -882,7 +873,7 @@ func scriptedToolCallChunk(id, name, arguments string, finish ports.FinishReason
 			Name:           name,
 			ArgumentsDelta: arguments,
 		}},
-		FinishReason: finish,
+		FinishReason: ports.FinishToolCalls,
 	}
 }
 
@@ -1235,7 +1226,6 @@ func seedCompletedTurn(
 	texts []string,
 	replyText string,
 	artifacts domain.RestoredArtifacts,
-	stats *domain.ReplyStats,
 ) domain.MessageID {
 	t.Helper()
 	userIDs := make([]domain.MessageID, len(texts))
@@ -1264,7 +1254,7 @@ func seedCompletedTurn(
 		fixedTestTime(),
 		fixedTestTime(),
 		artifacts,
-		stats,
+		nil,
 	)
 	if err != nil {
 		t.Fatal(err)

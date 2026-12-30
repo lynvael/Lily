@@ -513,9 +513,7 @@ func TestConcurrentSendsAcceptSingleActiveReply(t *testing.T) {
 		errs     = make(chan error, callers)
 	)
 	for range callers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "msg"})
 			if err != nil {
 				mu.Lock()
@@ -527,7 +525,7 @@ func TestConcurrentSendsAcceptSingleActiveReply(t *testing.T) {
 			mu.Lock()
 			accepted = append(accepted, stream)
 			mu.Unlock()
-		}()
+		})
 	}
 	wg.Wait()
 	close(errs)
@@ -742,11 +740,9 @@ func TestShutdownIdempotent(t *testing.T) {
 	errs := make(chan error, callers)
 	var wg sync.WaitGroup
 	for range callers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			errs <- svc.Shutdown(context.Background())
-		}()
+		})
 	}
 	wg.Wait()
 	close(errs)
@@ -1022,7 +1018,7 @@ func TestSendMessageHistoryReplayWithoutActivityOrStats(t *testing.T) {
 						}},
 					}
 				}
-				seedCompletedTurn(t, repo, []string{"old question"}, "old answer", artifacts, nil)
+				seedCompletedTurn(t, repo, []string{"old question"}, "old answer", artifacts)
 				stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "next"})
 				require.NoError(t, err)
 				_ = collect(stream)

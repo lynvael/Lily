@@ -72,7 +72,7 @@ func TestActivityNotCountedInHistoryBudget(t *testing.T) {
 
 	seedRepo := func(withActivity bool) *memRepo {
 		repo := newMemRepo()
-		seedCompletedTurn(t, repo, []string{"old question"}, content, newArtifacts(withActivity), nil)
+		seedCompletedTurn(t, repo, []string{"old question"}, content, newArtifacts(withActivity))
 		return repo
 	}
 	withRepo := seedRepo(true)

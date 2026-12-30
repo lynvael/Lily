@@ -49,7 +49,7 @@ func processEchoFrames(t *testing.T, c ports.EchoCanceller, ref, mic []float32, 
 	micFrame := make([]float32, frameSize)
 	refFrame := make([]float32, frameSize)
 	frames := len(out) / frameSize
-	for f := 0; f < frames; f++ {
+	for f := range frames {
 		off := f * frameSize
 		copy(micFrame, out[off:off+frameSize])
 		copy(refFrame, ref[off:off+frameSize])
@@ -132,7 +132,7 @@ func TestHybridStartupSparseDelayAndGain(t *testing.T) {
 	n := durationMs * sampleRate / 1000
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+			ref := loopClip(speechLike(7), n, 0.4)
 			mic := linearEchoMic(ref, []echoTap{{lagMs: tc.lagMs, gain: tc.gain}}, whiteNoise(n, 0.001, 11))
 			h := newHybridTestCanceller(t, tc.factoryOpts, ports.EchoOptions{})
 			calibrated := false
@@ -159,7 +159,7 @@ func TestHybridStartupSparseDelayAndGain(t *testing.T) {
 func TestHybridHandoffCrossfadeAndBranchParity(t *testing.T) {
 	n := 4000 * sampleRate / 1000
 	frames := n / frameSize
-	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+	ref := loopClip(speechLike(7), n, 0.4)
 	mic := linearEchoMic(ref, []echoTap{{lagMs: 48, gain: 0.25}}, whiteNoise(n, 0.001, 11))
 
 	h := newHybridTestCanceller(t, nil, ports.EchoOptions{})
@@ -178,7 +178,7 @@ func TestHybridHandoffCrossfadeAndBranchParity(t *testing.T) {
 	sparseOut := make([]float32, frameSize)
 	stockFrame := make([]float32, frameSize)
 	sparseIn := make([]float32, frameSize)
-	for f := 0; f < frames; f++ {
+	for f := range frames {
 		off := f * frameSize
 		raw := mic[off : off+frameSize]
 		copy(micFrame, raw)
@@ -226,7 +226,7 @@ func TestHybridHandoffCrossfadeAndBranchParity(t *testing.T) {
 	for f := firstMixCall; f <= fullCall; f++ {
 		blk := outH[f*frameSize : (f+1)*frameSize]
 		sp := sparseBlocks[f-1]
-		for i := 0; i < frameSize; i++ {
+		for i := range frameSize {
 			weight = math.Min(1, weight+hybridFadeStep)
 			want := float32((1-weight)*float64(sp[i]) + weight*float64(outS[f*frameSize+i]))
 			require.InDelta(t, float64(want), float64(blk[i]), 1e-6,
@@ -258,7 +258,7 @@ func TestHybridRealignmentRestartsHandoff(t *testing.T) {
 	n := totalMs * sampleRate / 1000
 	frames := n / frameSize
 	switchSample := switchMs * sampleRate / 1000
-	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+	ref := loopClip(speechLike(7), n, 0.4)
 	noise := whiteNoise(n, 0.001, 11)
 	mic := make([]float32, n)
 	for i := range mic {
@@ -280,7 +280,7 @@ func TestHybridRealignmentRestartsHandoff(t *testing.T) {
 	weights := make([]float64, frames)
 	calFrame, realignFrame := -1, -1
 	realignAnchor := int64(0)
-	for f := 0; f < frames; f++ {
+	for f := range frames {
 		off := f * frameSize
 		micFrame := append([]float32(nil), mic[off:off+frameSize]...)
 		refFrame := append([]float32(nil), ref[off:off+frameSize]...)
@@ -314,7 +314,7 @@ func TestHybridReferenceDiscontinuityGap(t *testing.T) {
 	t.Run("sparse phase clears history and preserves timeline", func(t *testing.T) {
 		n := 1200 * sampleRate / 1000
 		frames := n / frameSize
-		ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+		ref := loopClip(speechLike(7), n, 0.4)
 		mic := linearEchoMic(ref, []echoTap{{lagMs: 48, gain: 0.25}}, whiteNoise(n, 0.001, 11))
 		h := newHybridTestCanceller(t, nil, ports.EchoOptions{})
 		inner := h.speex.(*Canceller)
@@ -324,7 +324,7 @@ func TestHybridReferenceDiscontinuityGap(t *testing.T) {
 		refFrame := make([]float32, frameSize)
 		const gapFrame = 20
 		var prevBefore []float32
-		for f := 0; f < frames; f++ {
+		for f := range frames {
 			off := f * frameSize
 			copy(micFrame, mic[off:off+frameSize])
 			copy(refFrame, ref[off:off+frameSize])
@@ -369,7 +369,7 @@ func TestHybridReferenceDiscontinuityGap(t *testing.T) {
 	t.Run("full handoff preserves Speex and timer", func(t *testing.T) {
 		n := 4500 * sampleRate / 1000
 		frames := n / frameSize
-		ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+		ref := loopClip(speechLike(7), n, 0.4)
 		mic := linearEchoMic(ref, []echoTap{{lagMs: 48, gain: 0.25}}, whiteNoise(n, 0.001, 11))
 		h := newHybridTestCanceller(t, nil, ports.EchoOptions{})
 		stock, err := NewFactory().New(context.Background(), ports.EchoOptions{})
@@ -382,7 +382,7 @@ func TestHybridReferenceDiscontinuityGap(t *testing.T) {
 		refFrame := make([]float32, frameSize)
 		stockFrame := make([]float32, frameSize)
 		const gapFrame = 380
-		for f := 0; f < frames; f++ {
+		for f := range frames {
 			off := f * frameSize
 			raw := mic[off : off+frameSize]
 			copy(micFrame, raw)
@@ -423,7 +423,7 @@ func TestHybridReferenceDiscontinuityGap(t *testing.T) {
 func TestHybridResetClearsDelayedOutputHandoffAndRearms(t *testing.T) {
 	t.Run("reset clears state and rearms retained calibration", func(t *testing.T) {
 		preN := 3600 * sampleRate / 1000
-		preRef := loopClip(speechLike(2*sampleRate, 7), preN, 0.4)
+		preRef := loopClip(speechLike(7), preN, 0.4)
 		preMic := linearEchoMic(preRef, []echoTap{{lagMs: 48, gain: 0.25}}, whiteNoise(preN, 0.001, 11))
 		h := newHybridTestCanceller(t, nil, ports.EchoOptions{})
 		stock, err := NewFactory().New(context.Background(), ports.EchoOptions{})
@@ -466,7 +466,7 @@ func TestHybridResetClearsDelayedOutputHandoffAndRearms(t *testing.T) {
 
 		postN := 3500 * sampleRate / 1000
 		postFrames := postN / frameSize
-		postRef := loopClip(speechLike(2*sampleRate, 17), postN, 0.4)
+		postRef := loopClip(speechLike(17), postN, 0.4)
 		postMic := linearEchoMic(postRef, []echoTap{{lagMs: 48, gain: 0.25}}, whiteNoise(postN, 0.001, 13))
 		outH := make([]float32, postN)
 		outS := make([]float32, postN)
@@ -474,7 +474,7 @@ func TestHybridResetClearsDelayedOutputHandoffAndRearms(t *testing.T) {
 		micFrame := make([]float32, frameSize)
 		refFrame := make([]float32, frameSize)
 		stockFrame := make([]float32, frameSize)
-		for f := 0; f < postFrames; f++ {
+		for f := range postFrames {
 			off := f * frameSize
 			raw := postMic[off : off+frameSize]
 			copy(micFrame, raw)
@@ -561,7 +561,7 @@ func TestHybridInactiveReferenceSkipsSearchAndPreservesNearEnd(t *testing.T) {
 		n := 2000 * sampleRate / 1000
 		frames := n / frameSize
 		ref := make([]float32, n)
-		mic := loopClip(speechLike(2*sampleRate, 99), n, 0.2)
+		mic := loopClip(speechLike(99), n, 0.2)
 		h := newHybridTestCanceller(t, []Option{WithNoiseSuppress(40), WithEchoSuppress(40, 40)}, ports.EchoOptions{})
 		out := processEchoFrames(t, h, ref, mic, nil)
 		require.Zero(t, h.sparse.searchCalls, "inactive reference must skip heavy search")
@@ -592,9 +592,9 @@ func TestHybridInactiveReferenceSkipsSearchAndPreservesNearEnd(t *testing.T) {
 		activeN := 700 * sampleRate / 1000
 		n := inactiveN + activeN
 		ref := make([]float32, n)
-		mic := loopClip(speechLike(2*sampleRate, 99), inactiveN, 0.2)
+		mic := loopClip(speechLike(99), inactiveN, 0.2)
 		mic = append(mic, make([]float32, activeN)...)
-		activeRef := loopClip(speechLike(2*sampleRate, 7), activeN, 0.4)
+		activeRef := loopClip(speechLike(7), activeN, 0.4)
 		activeEcho := linearEchoMic(activeRef, []echoTap{{lagMs: 48, gain: 0.25}},
 			whiteNoise(activeN, 0.001, 11))
 		copy(ref[inactiveN:], activeRef)
@@ -604,7 +604,7 @@ func TestHybridInactiveReferenceSkipsSearchAndPreservesNearEnd(t *testing.T) {
 		micFrame := make([]float32, frameSize)
 		refFrame := make([]float32, frameSize)
 		frames := n / frameSize
-		for f := 0; f < frames; f++ {
+		for f := range frames {
 			off := f * frameSize
 			copy(micFrame, mic[off:off+frameSize])
 			copy(refFrame, ref[off:off+frameSize])
@@ -624,10 +624,10 @@ func TestHybridInactiveReferenceSkipsSearchAndPreservesNearEnd(t *testing.T) {
 
 	t.Run("double talk preserves near end", func(t *testing.T) {
 		n := 1200 * sampleRate / 1000
-		ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+		ref := loopClip(speechLike(7), n, 0.4)
 		noise := whiteNoise(n, 0.001, 11)
 		mic := linearEchoMic(ref, []echoTap{{lagMs: 48, gain: 0.25}}, noise)
-		near := loopClip(speechLike(2*sampleRate, 99), n, 0.2)
+		near := loopClip(speechLike(99), n, 0.2)
 		from := 300 * sampleRate / 1000
 		to := 1100 * sampleRate / 1000
 		for i := from; i < to; i++ {
@@ -644,7 +644,7 @@ func TestHybridInactiveReferenceSkipsSearchAndPreservesNearEnd(t *testing.T) {
 
 func TestHybridHotPathZeroAllocationsAndCPUBudget(t *testing.T) {
 	n := 5000 * sampleRate / 1000
-	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+	ref := loopClip(speechLike(7), n, 0.4)
 	mic := linearEchoMic(ref, []echoTap{
 		{lagMs: 48, gain: 0.25},
 		{lagMs: 55, gain: 0.09},
@@ -658,12 +658,12 @@ func TestHybridHotPathZeroAllocationsAndCPUBudget(t *testing.T) {
 		copy(micFrame, mic[off:off+frameSize])
 		copy(refFrame, ref[off:off+frameSize])
 	}
-	for f := 0; f < 160; f++ {
+	for f := range 160 {
 		load(f)
 		require.NoError(t, h.Process(micFrame, refFrame))
 	}
 	allocsSteady := testing.AllocsPerRun(3, func() {
-		for i := 0; i < 50; i++ {
+		for i := range 50 {
 			load(160 + i)
 			if err := h.Process(micFrame, refFrame); err != nil {
 				panic(err)
@@ -671,7 +671,7 @@ func TestHybridHotPathZeroAllocationsAndCPUBudget(t *testing.T) {
 		}
 	})
 	allocsGap := testing.AllocsPerRun(3, func() {
-		for i := 0; i < 50; i++ {
+		for i := range 50 {
 			if i == 25 {
 				h.OnReferenceDiscontinuity()
 			}
@@ -689,7 +689,7 @@ func TestHybridHotPathZeroAllocationsAndCPUBudget(t *testing.T) {
 
 	start := time.Now()
 	const latencyFrames = 200
-	for i := 0; i < latencyFrames; i++ {
+	for i := range latencyFrames {
 		load(280 + i)
 		require.NoError(t, h.Process(micFrame, refFrame))
 	}

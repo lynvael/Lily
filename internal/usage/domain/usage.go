@@ -269,10 +269,7 @@ func estimateCost(rec Record) *int64 {
 		if !rec.TokensKnown {
 			return nil
 		}
-		uncached := rec.Tokens.PromptTokens - rec.Tokens.CachedPromptTokens - rec.Tokens.CacheWriteTokens
-		if uncached < 0 {
-			uncached = 0
-		}
+		uncached := max(rec.Tokens.PromptTokens-rec.Tokens.CachedPromptTokens-rec.Tokens.CacheWriteTokens, 0)
 		completion := rec.Tokens.CompletionTokens
 		cached := rec.Tokens.CachedPromptTokens
 		cacheWrite := rec.Tokens.CacheWriteTokens
@@ -957,10 +954,7 @@ func recordCostBreakdown(rec Record, total int64) CostBreakdown {
 		return CostBreakdown{InputMicros: total}
 	}
 	pricing := rec.Pricing
-	uncached := rec.Tokens.PromptTokens - rec.Tokens.CachedPromptTokens - rec.Tokens.CacheWriteTokens
-	if uncached < 0 {
-		uncached = 0
-	}
+	uncached := max(rec.Tokens.PromptTokens-rec.Tokens.CachedPromptTokens-rec.Tokens.CacheWriteTokens, 0)
 	var raw [4]float64
 	if uncached > 0 && pricing.InputPerMTok != nil {
 		raw[0] = float64(uncached) * *pricing.InputPerMTok
@@ -996,10 +990,7 @@ func allocateCostBreakdown(total int64, raw [4]float64) CostBreakdown {
 		if math.IsNaN(value) || math.IsInf(value, 0) || value <= 0 {
 			continue
 		}
-		part := int64(math.Round(value))
-		if part < 0 {
-			part = 0
-		}
+		part := max(int64(math.Round(value)), 0)
 		parts[i] = part
 		sum += part
 	}
@@ -1027,10 +1018,7 @@ func allocateCostBreakdown(total int64, raw [4]float64) CostBreakdown {
 			if idx == -1 {
 				break
 			}
-			take := parts[idx]
-			if take > need {
-				take = need
-			}
+			take := min(parts[idx], need)
 			parts[idx] -= take
 			need -= take
 		}

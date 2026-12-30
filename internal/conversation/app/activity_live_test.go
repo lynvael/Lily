@@ -47,7 +47,7 @@ func TestActivityEventsMergeToSnapshotAndSpeechSignals(t *testing.T) {
 			name: "silent first round then tool then final",
 			rounds: []scriptedRound{
 				{chunks: []ports.ChatChunk{
-					scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls),
+					scriptedToolCallChunk("call_1", "custom", `{}`),
 				}},
 				{chunks: []ports.ChatChunk{
 					{TextDelta: "done"},
@@ -65,7 +65,7 @@ func TestActivityEventsMergeToSnapshotAndSpeechSignals(t *testing.T) {
 			rounds: []scriptedRound{
 				{chunks: []ports.ChatChunk{
 					{TextDelta: "checking "},
-					scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls),
+					scriptedToolCallChunk("call_1", "custom", `{}`),
 				}},
 				{chunks: []ports.ChatChunk{
 					{TextDelta: "answer"},
@@ -87,7 +87,7 @@ func TestActivityEventsMergeToSnapshotAndSpeechSignals(t *testing.T) {
 			name: "action-only success final empty",
 			rounds: []scriptedRound{
 				{chunks: []ports.ChatChunk{
-					scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls),
+					scriptedToolCallChunk("call_1", "custom", `{}`),
 				}},
 				{chunks: []ports.ChatChunk{{FinishReason: ports.FinishStop}}},
 			},
@@ -100,7 +100,7 @@ func TestActivityEventsMergeToSnapshotAndSpeechSignals(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			model, _ := newRoundsModel(tc.rounds...)
+			model := newRoundsModel(tc.rounds...)
 			svc, repo, _ := setupWithTools(
 				t,
 				model,
@@ -199,7 +199,7 @@ func TestActivityEventsFailedAndCancelled(t *testing.T) {
 			rounds: []scriptedRound{
 				{chunks: []ports.ChatChunk{
 					{TextDelta: "partial"},
-					scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls),
+					scriptedToolCallChunk("call_1", "custom", `{}`),
 				}},
 				{
 					chunks: []ports.ChatChunk{{TextDelta: "later"}},
@@ -230,7 +230,7 @@ func TestActivityEventsFailedAndCancelled(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			model, _ := newRoundsModel(tc.rounds...)
+			model := newRoundsModel(tc.rounds...)
 			svc, repo, _ := setupWithTools(
 				t,
 				model,
@@ -294,9 +294,9 @@ func TestActivityToolMetadataTrustedRegistration(t *testing.T) {
 			Icon:  "future_icon",
 			Group: "future_group",
 		}
-		model, _ := newRoundsModel(
+		model := newRoundsModel(
 			scriptedRound{chunks: []ports.ChatChunk{
-				scriptedToolCallChunk("call_1", "custom", `{"kind":"provider_kind","label":"provider label"}`, ports.FinishToolCalls),
+				scriptedToolCallChunk("call_1", "custom", `{"kind":"provider_kind","label":"provider label"}`),
 			}},
 			scriptedRound{chunks: []ports.ChatChunk{
 				{TextDelta: "done"},
@@ -317,9 +317,9 @@ func TestActivityToolMetadataTrustedRegistration(t *testing.T) {
 	})
 
 	t.Run("tool without metadata ignores provider json", func(t *testing.T) {
-		model, _ := newRoundsModel(
+		model := newRoundsModel(
 			scriptedRound{chunks: []ports.ChatChunk{
-				scriptedToolCallChunk("call_1", "custom", `{"kind":"provider_kind","label":"provider label"}`, ports.FinishToolCalls),
+				scriptedToolCallChunk("call_1", "custom", `{"kind":"provider_kind","label":"provider label"}`),
 			}},
 			scriptedRound{chunks: []ports.ChatChunk{
 				{TextDelta: "done"},
@@ -335,12 +335,12 @@ func TestActivityToolMetadataTrustedRegistration(t *testing.T) {
 	})
 
 	t.Run("duplicate provider call id uses deduplicated record alias", func(t *testing.T) {
-		model, _ := newRoundsModel(
+		model := newRoundsModel(
 			scriptedRound{chunks: []ports.ChatChunk{
-				scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls),
+				scriptedToolCallChunk("call_1", "custom", `{}`),
 			}},
 			scriptedRound{chunks: []ports.ChatChunk{
-				scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls),
+				scriptedToolCallChunk("call_1", "custom", `{}`),
 			}},
 			scriptedRound{chunks: []ports.ChatChunk{
 				{TextDelta: "done"},
@@ -366,9 +366,9 @@ func TestActivityToolMetadataTrustedRegistration(t *testing.T) {
 	})
 
 	t.Run("unknown tool has no metadata", func(t *testing.T) {
-		model, _ := newRoundsModel(
+		model := newRoundsModel(
 			scriptedRound{chunks: []ports.ChatChunk{
-				scriptedToolCallChunk("call_1", "missing_tool", `{}`, ports.FinishToolCalls),
+				scriptedToolCallChunk("call_1", "missing_tool", `{}`),
 			}},
 			scriptedRound{chunks: []ports.ChatChunk{
 				{TextDelta: "done"},

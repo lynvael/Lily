@@ -527,7 +527,7 @@ func TestStreamRequestBodyReasoningContent(t *testing.T) {
 				{Role: domain.RoleUser, Content: "hi"},
 				{Role: domain.RoleAssistant, Content: "hello", ReasoningContent: "chain"},
 			},
-			wantReason: ptrString("chain"),
+			wantReason: new("chain"),
 		},
 		{
 			name: "assistant tool call message keeps reasoning",
@@ -544,7 +544,7 @@ func TestStreamRequestBodyReasoningContent(t *testing.T) {
 				},
 				{Role: domain.RoleTool, Content: `{"ok":true}`, ToolCallID: "call_1"},
 			},
-			wantReason:    ptrString("need tool"),
+			wantReason:    new("need tool"),
 			wantToolCalls: true,
 		},
 		{
@@ -593,8 +593,6 @@ func TestStreamRequestBodyReasoningContent(t *testing.T) {
 		})
 	}
 }
-
-func ptrString(v string) *string { return &v }
 
 func TestStreamRequestBodyTopKAndNoSecret(t *testing.T) {
 	var gotBody map[string]any

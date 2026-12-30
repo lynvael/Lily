@@ -3,6 +3,7 @@ package nativetools
 import (
 	"context"
 	"encoding/json"
+	"slices"
 
 	"github.com/lynvael/Lily/internal/tools"
 )
@@ -62,10 +63,5 @@ func (t *openApplicationTool) execute(ctx context.Context, raw string) (any, err
 }
 
 func isSupportedApplication(app string) bool {
-	for _, supported := range supportedApplications {
-		if app == supported {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(supportedApplications, app)
 }

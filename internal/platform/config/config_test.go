@@ -427,11 +427,9 @@ func TestWriteLogLevelConcurrent(t *testing.T) {
 	levels := []string{"debug", "info", "warn", "error"}
 	var wg sync.WaitGroup
 	for i := range 16 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			_ = WriteLogLevel(levels[i%len(levels)])
-		}()
+		})
 	}
 	wg.Wait()
 

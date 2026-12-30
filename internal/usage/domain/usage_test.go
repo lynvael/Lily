@@ -14,8 +14,9 @@ import (
 
 var testTime = time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
 
-func floatPtr(v float64) *float64 { return &v }
-func int64Ptr(v int64) *int64     { return &v }
+func floatPtr(v float64) *float64 { return new(v) }
+
+func int64Ptr(v int64) *int64 { return new(v) }
 
 func baseRecord(kind domain.Kind) domain.Record {
 	return domain.Record{
@@ -30,8 +31,8 @@ func TestNewRecordCostMath(t *testing.T) {
 	pricing := &domain.Pricing{
 		InputPerMTok:       floatPtr(3),
 		OutputPerMTok:      floatPtr(15),
-		CachedInputPerMTok: floatPtr(0.3),
-		CacheWritePerMTok:  floatPtr(3.75),
+		CachedInputPerMTok: new(0.3),
+		CacheWritePerMTok:  new(3.75),
 	}
 
 	tests := []struct {
@@ -108,7 +109,7 @@ func TestNewRecordCostMath(t *testing.T) {
 				rec := baseRecord(domain.KindLLM)
 				rec.TokensKnown = true
 				rec.Tokens = domain.TokenUsage{PromptTokens: 1}
-				rec.Pricing = &domain.Pricing{InputPerMTok: floatPtr(0.5)}
+				rec.Pricing = &domain.Pricing{InputPerMTok: new(0.5)}
 				return rec
 			}(),
 			wantCost: int64Ptr(1),
@@ -119,7 +120,7 @@ func TestNewRecordCostMath(t *testing.T) {
 				rec := baseRecord(domain.KindLLM)
 				rec.TokensKnown = true
 				rec.Tokens = domain.TokenUsage{PromptTokens: 1}
-				rec.Pricing = &domain.Pricing{InputPerMTok: floatPtr(0.49)}
+				rec.Pricing = &domain.Pricing{InputPerMTok: new(0.49)}
 				return rec
 			}(),
 			wantCost: int64Ptr(0),
@@ -186,7 +187,7 @@ func TestNewRecordCostMath(t *testing.T) {
 			record: func() domain.Record {
 				rec := baseRecord(domain.KindSTT)
 				rec.AudioInMs = 60_000
-				rec.Pricing = &domain.Pricing{PerMinute: floatPtr(0.006)}
+				rec.Pricing = &domain.Pricing{PerMinute: new(0.006)}
 				return rec
 			}(),
 			wantCost: int64Ptr(6000),
@@ -205,7 +206,7 @@ func TestNewRecordCostMath(t *testing.T) {
 			name: "stt zero audio is unpriced",
 			record: func() domain.Record {
 				rec := baseRecord(domain.KindSTT)
-				rec.Pricing = &domain.Pricing{PerMinute: floatPtr(0.006)}
+				rec.Pricing = &domain.Pricing{PerMinute: new(0.006)}
 				return rec
 			}(),
 			wantCost: nil,
@@ -352,7 +353,7 @@ func TestSummarize(t *testing.T) {
 	pricing := &domain.Pricing{
 		InputPerMTok:       floatPtr(3),
 		OutputPerMTok:      floatPtr(15),
-		CachedInputPerMTok: floatPtr(0.3),
+		CachedInputPerMTok: new(0.3),
 	}
 	mustRecord := func(rec domain.Record) domain.Record {
 		t.Helper()
@@ -390,7 +391,7 @@ func TestSummarize(t *testing.T) {
 	stt := mustRecord(domain.Record{
 		ID: "use_5", SessionID: "vs_1", Kind: domain.KindSTT, ProfileID: "stt-1", Model: "whisper",
 		Outcome: domain.OutcomeOK, DurationMs: 400, AudioInMs: 60_000,
-		Pricing: &domain.Pricing{PerMinute: floatPtr(0.006)},
+		Pricing: &domain.Pricing{PerMinute: new(0.006)},
 	})
 	ttsPriced := mustRecord(domain.Record{
 		ID: "use_6", SessionID: "vs_1", Kind: domain.KindTTS, ProfileID: "tts-1", Model: "voice",
@@ -520,7 +521,7 @@ func TestMessageCosts(t *testing.T) {
 		},
 		Pricing: &domain.Pricing{
 			InputPerMTok: floatPtr(3), OutputPerMTok: floatPtr(15),
-			CachedInputPerMTok: floatPtr(0.3), CacheWritePerMTok: floatPtr(3.75),
+			CachedInputPerMTok: new(0.3), CacheWritePerMTok: new(3.75),
 		},
 	})
 	rec2 := mustRecord(domain.Record{
@@ -581,10 +582,10 @@ func TestMessageCostsRoundingKeepsComponentsSummingToTotal(t *testing.T) {
 			CachedPromptTokens: 20, CacheWriteTokens: 10,
 		},
 		Pricing: &domain.Pricing{
-			InputPerMTok:       floatPtr(0.01),
-			OutputPerMTok:      floatPtr(0.26),
-			CachedInputPerMTok: floatPtr(0.02),
-			CacheWritePerMTok:  floatPtr(0.04),
+			InputPerMTok:       new(0.01),
+			OutputPerMTok:      new(0.26),
+			CachedInputPerMTok: new(0.02),
+			CacheWritePerMTok:  new(0.04),
 		},
 	}
 	// raw components: uncached 10*0.01=0.1, cached 20*0.02=0.4,
@@ -601,10 +602,10 @@ func TestMessageCostsRoundingKeepsComponentsSummingToTotal(t *testing.T) {
 			CachedPromptTokens: 20, CacheWriteTokens: 10,
 		},
 		Pricing: &domain.Pricing{
-			InputPerMTok:       floatPtr(0.01),
-			OutputPerMTok:      floatPtr(0.1),
-			CachedInputPerMTok: floatPtr(0.02),
-			CacheWritePerMTok:  floatPtr(0.04),
+			InputPerMTok:       new(0.01),
+			OutputPerMTok:      new(0.1),
+			CachedInputPerMTok: new(0.02),
+			CacheWritePerMTok:  new(0.04),
 		},
 	}
 	// raw components: 0.1 + 0.4 + 0.4 + 0.4 = 1.3 -> total 1 micro.
@@ -617,10 +618,10 @@ func TestMessageCostsRoundingKeepsComponentsSummingToTotal(t *testing.T) {
 			CachedPromptTokens: 30, CacheWriteTokens: 15,
 		},
 		Pricing: &domain.Pricing{
-			InputPerMTok:       floatPtr(0.01),
-			OutputPerMTok:      floatPtr(0.1),
-			CachedInputPerMTok: floatPtr(0.02),
-			CacheWritePerMTok:  floatPtr(0.04),
+			InputPerMTok:       new(0.01),
+			OutputPerMTok:      new(0.1),
+			CachedInputPerMTok: new(0.02),
+			CacheWritePerMTok:  new(0.04),
 		},
 	}
 	// raw components: 0.6 + 0.6 + 0.6 + 0.6 = 2.4 -> total 2 micros;
@@ -659,8 +660,8 @@ func TestDecisionDetailValidation(t *testing.T) {
 		return &domain.DecisionDetail{
 			QuestionKey:   "interruption_decision",
 			ModelChoice:   "yield",
-			Confidence:    floatPtr(0.9),
-			Threshold:     floatPtr(0.5),
+			Confidence:    new(0.9),
+			Threshold:     new(0.5),
 			Probabilities: map[string]float64{"yield": 0.9, "continue": 0.05},
 			ResponseID:    "resp_1",
 			Model:         "jev",
@@ -723,12 +724,12 @@ func TestDecisionDetailValidation(t *testing.T) {
 		},
 		{
 			name:    "nan confidence rejected",
-			record:  withDetail(func(d *domain.DecisionDetail) { d.Confidence = floatPtr(math.NaN()) }),
+			record:  withDetail(func(d *domain.DecisionDetail) { d.Confidence = new(math.NaN()) }),
 			wantErr: true,
 		},
 		{
 			name:    "infinite threshold rejected",
-			record:  withDetail(func(d *domain.DecisionDetail) { d.Threshold = floatPtr(math.Inf(1)) }),
+			record:  withDetail(func(d *domain.DecisionDetail) { d.Threshold = new(math.Inf(1)) }),
 			wantErr: true,
 		},
 		{
@@ -746,8 +747,8 @@ func TestDecisionDetailValidation(t *testing.T) {
 		{
 			name: "out-of-range confidence and threshold accepted",
 			record: withDetail(func(d *domain.DecisionDetail) {
-				d.Confidence = floatPtr(1.2)
-				d.Threshold = floatPtr(-0.1)
+				d.Confidence = new(1.2)
+				d.Threshold = new(-0.1)
 			}),
 		},
 		{
@@ -833,13 +834,13 @@ func messageUsageFixture(t *testing.T) ([]domain.Record, *domain.DecisionDetail,
 	pricing := &domain.Pricing{
 		InputPerMTok:       floatPtr(3),
 		OutputPerMTok:      floatPtr(15),
-		CachedInputPerMTok: floatPtr(0.3),
+		CachedInputPerMTok: new(0.3),
 	}
 	detailA := &domain.DecisionDetail{
 		QuestionKey:   "interruption_decision",
 		ModelChoice:   "retort",
-		Confidence:    floatPtr(0.8),
-		Threshold:     floatPtr(0.5),
+		Confidence:    new(0.8),
+		Threshold:     new(0.5),
 		Probabilities: map[string]float64{"yield": 0.1, "retort": 0.8},
 		ResponseID:    "resp_a",
 		Model:         "jev",
@@ -850,15 +851,15 @@ func messageUsageFixture(t *testing.T) ([]domain.Record, *domain.DecisionDetail,
 	detailB := &domain.DecisionDetail{
 		QuestionKey: "interruption_decision",
 		ModelChoice: "yield",
-		Confidence:  floatPtr(0.2),
-		Threshold:   floatPtr(0.5),
+		Confidence:  new(0.2),
+		Threshold:   new(0.5),
 		Effective:   "yield",
 		Fallback:    "low_confidence",
 	}
 	detailC := &domain.DecisionDetail{
 		QuestionKey: "interruption_decision",
 		ModelChoice: "yield",
-		Confidence:  floatPtr(0.6),
+		Confidence:  new(0.6),
 		Effective:   "yield",
 		ResponseID:  "resp_c",
 	}
@@ -890,7 +891,7 @@ func messageUsageFixture(t *testing.T) ([]domain.Record, *domain.DecisionDetail,
 		mustRecord(domain.Record{
 			ID: "use_stt_u", Kind: domain.KindSTT, ProfileID: "stt-1", Model: "whisper",
 			Outcome: domain.OutcomeOK, DurationMs: 200, AudioInMs: 30_000,
-			Pricing: &domain.Pricing{PerMinute: floatPtr(0.006)},
+			Pricing: &domain.Pricing{PerMinute: new(0.006)},
 		}),
 		mustRecord(domain.Record{
 			ID: "use_tts_a", MessageID: "msg_a", Kind: domain.KindTTS, ProfileID: "tts-1", Model: "voice",
@@ -911,7 +912,7 @@ func messageUsageFixture(t *testing.T) ([]domain.Record, *domain.DecisionDetail,
 		mustRecord(domain.Record{
 			ID: "use_stt_a", MessageID: "msg_a", Kind: domain.KindSTT, ProfileID: "stt-1", Model: "whisper",
 			Outcome: domain.OutcomeOK, DurationMs: 400, AudioInMs: 60_000,
-			Pricing: &domain.Pricing{PerMinute: floatPtr(0.006)},
+			Pricing: &domain.Pricing{PerMinute: new(0.006)},
 		}),
 		mustRecord(domain.Record{
 			ID: "use_tts_a_unpriced", MessageID: "msg_a", Kind: domain.KindTTS, ProfileID: "tts-1", Model: "voice",

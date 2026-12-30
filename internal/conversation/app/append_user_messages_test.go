@@ -14,7 +14,7 @@ import (
 
 func TestAppendUserMessagesStoresBatchAndFeedsHistoryAndContext(t *testing.T) {
 	repo := newMemRepo()
-	seedCompletedTurn(t, repo, []string{"old question"}, "old answer", domain.RestoredArtifacts{}, nil)
+	seedCompletedTurn(t, repo, []string{"old question"}, "old answer", domain.RestoredArtifacts{})
 
 	factory := &fakeModelFactory{model: &fakeChatModel{}, err: errFake}
 	profiles := &profileProvider{err: errFake}

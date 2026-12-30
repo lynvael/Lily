@@ -102,9 +102,9 @@ func runCanceller(t *testing.T, factoryOpts []Option, echoOpts ports.EchoOptions
 }
 
 // benchmarkSignal builds the standard 8 s reference and echo-only mic stream.
-func benchmarkSignal(lagSamples int, gain float64) (ref, mic []float32) {
+func benchmarkSignal(lagSamples int) (ref, mic []float32) {
 	n := testSeconds * sampleRate
-	ref = loopClip(speechLike(2*sampleRate, 7), n, 0.4)
-	mic = echoMic(ref, lagSamples, echoGain(gain), whiteNoise(n, 0.004, 11))
+	ref = loopClip(speechLike(7), n, 0.4)
+	mic = echoMic(ref, lagSamples, echoGain(), whiteNoise(n, 0.004, 11))
 	return ref, mic
 }

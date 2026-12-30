@@ -47,9 +47,8 @@ func TestSpeechSignalsAcrossToolRound(t *testing.T) {
 				"call_1",
 				"custom",
 				`{}`,
-				ports.FinishToolCalls,
 			))
-			model, _ := newRoundsModel(
+			model := newRoundsModel(
 				scriptedRound{chunks: firstChunks},
 				scriptedRound{chunks: []ports.ChatChunk{
 					{TextDelta: tc.wantFinalText},
@@ -106,13 +105,13 @@ func TestSpeechSignalsAcrossToolRound(t *testing.T) {
 }
 
 func TestSpeechSignalsOnlyOnFirstToolBoundary(t *testing.T) {
-	model, _ := newRoundsModel(
+	model := newRoundsModel(
 		scriptedRound{chunks: []ports.ChatChunk{
 			{TextDelta: "Checking."},
-			scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls),
+			scriptedToolCallChunk("call_1", "custom", `{}`),
 		}},
 		scriptedRound{chunks: []ports.ChatChunk{
-			scriptedToolCallChunk("call_2", "custom", `{}`, ports.FinishToolCalls),
+			scriptedToolCallChunk("call_2", "custom", `{}`),
 		}},
 		scriptedRound{chunks: []ports.ChatChunk{
 			{TextDelta: "Done."},
@@ -144,7 +143,7 @@ func TestSpeechSignalsOnlyOnFirstToolBoundary(t *testing.T) {
 }
 
 func TestSpeechSignalsEarlyFailure(t *testing.T) {
-	model, _ := newRoundsModel(scriptedRound{err: errors.New("provider boom")})
+	model := newRoundsModel(scriptedRound{err: errors.New("provider boom")})
 	svc, _, _ := setupWithTools(t, model, nil, app.WithClock(steppingClock(time.Millisecond)))
 	stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 	require.NoError(t, err)

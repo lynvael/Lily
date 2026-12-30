@@ -246,7 +246,7 @@ func TestSendMessageCancelWhileFinalToolSnapshotBlocked(t *testing.T) {
 				},
 			}
 			roundStream := &scriptedStream{chunks: []ports.ChatChunk{
-				scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls),
+				scriptedToolCallChunk("call_1", "custom", `{}`),
 			}}
 			streamCalls := 0
 			model := &fakeChatModel{streamFn: func(_ context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {

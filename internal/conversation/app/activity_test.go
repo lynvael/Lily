@@ -34,11 +34,11 @@ func TestSendMessageActivityMultiRound(t *testing.T) {
 				{chunks: []ports.ChatChunk{
 					{ReasoningDelta: "plan"},
 					{TextDelta: "Let me check. "},
-					scriptedToolCallChunk("call_1", "custom", `{"v":1}`, ports.FinishToolCalls),
+					scriptedToolCallChunk("call_1", "custom", `{"v":1}`),
 				}},
 				{chunks: []ports.ChatChunk{
 					{TextDelta: "Working. "},
-					scriptedToolCallChunk("call_2", "custom", `{"v":2}`, ports.FinishToolCalls),
+					scriptedToolCallChunk("call_2", "custom", `{"v":2}`),
 				}},
 				{chunks: []ports.ChatChunk{
 					{TextDelta: "All "},
@@ -67,7 +67,7 @@ func TestSendMessageActivityMultiRound(t *testing.T) {
 			name: "silent first round boundary",
 			rounds: []scriptedRound{
 				{chunks: []ports.ChatChunk{
-					scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls),
+					scriptedToolCallChunk("call_1", "custom", `{}`),
 				}},
 				{chunks: []ports.ChatChunk{
 					{TextDelta: "done"},
@@ -102,7 +102,7 @@ func TestSendMessageActivityMultiRound(t *testing.T) {
 			name: "action-only success",
 			rounds: []scriptedRound{
 				{chunks: []ports.ChatChunk{
-					scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls),
+					scriptedToolCallChunk("call_1", "custom", `{}`),
 				}},
 				{chunks: []ports.ChatChunk{{FinishReason: ports.FinishStop}}},
 			},
@@ -116,7 +116,7 @@ func TestSendMessageActivityMultiRound(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			model, _ := newRoundsModel(tc.rounds...)
+			model := newRoundsModel(tc.rounds...)
 			tool := customTool("UNIQUE_RESULT")
 			svc, repo, _ := setupWithTools(
 				t,
@@ -228,7 +228,7 @@ func TestSendMessageActivityFailedAndCancelled(t *testing.T) {
 			name: "stream error in second round after tool",
 			rounds: []scriptedRound{
 				{chunks: []ports.ChatChunk{
-					scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls),
+					scriptedToolCallChunk("call_1", "custom", `{}`),
 				}},
 				{
 					chunks: []ports.ChatChunk{{TextDelta: "later"}},
@@ -281,7 +281,7 @@ func TestSendMessageActivityFailedAndCancelled(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			model, _ := newRoundsModel(tc.rounds...)
+			model := newRoundsModel(tc.rounds...)
 			tool := customTool("ok")
 			svc, repo, _ := setupWithTools(
 				t,

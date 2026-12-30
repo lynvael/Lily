@@ -14,7 +14,7 @@ import (
 	convports "github.com/lynvael/Lily/internal/conversation/ports"
 )
 
-func seedActivityReply(t *testing.T, db *DB, repo *DialogueRepository) convdomain.Reply {
+func seedActivityReply(t *testing.T, repo *DialogueRepository) convdomain.Reply {
 	t.Helper()
 	ctx := context.Background()
 	base := testBaseTime
@@ -61,7 +61,7 @@ func TestDialogueRepositoryActivityRoundTripUnicode(t *testing.T) {
 	ctx := context.Background()
 	db := newTestDB(t)
 	repo := NewDialogueRepository(db)
-	reply := seedActivityReply(t, db, repo)
+	reply := seedActivityReply(t, repo)
 
 	history := readAllHistory(t, repo)
 	require.Len(t, history, 2)
@@ -535,7 +535,7 @@ func TestDialogueRepositoryActivityCorruptData(t *testing.T) {
 			ctx := context.Background()
 			db := newTestDB(t)
 			repo := NewDialogueRepository(db)
-			seedActivityReply(t, db, repo)
+			seedActivityReply(t, repo)
 			tc.corrupt(t, db)
 			got, err := repo.ReadHistory(ctx, convports.HistoryPageQuery{Limit: 10})
 			require.ErrorIs(t, err, ErrCorruptData)

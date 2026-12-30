@@ -20,7 +20,7 @@ func DecisionDescriptor() engines.Descriptor {
 			Default: 0.5,
 			Min:     floatPtr(0),
 			Max:     floatPtr(1),
-			Step:    floatPtr(0.05),
+			Step:    new(0.05),
 		},
 		{
 			Key:     "context_window",
@@ -61,4 +61,4 @@ func ValidateDecisionProfile(p engines.Profile) error {
 	return ValidateDecisionProfileRules(p)
 }
 
-func floatPtr(v float64) *float64 { return &v }
+func floatPtr(v float64) *float64 { return new(v) }

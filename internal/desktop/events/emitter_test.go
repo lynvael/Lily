@@ -45,13 +45,11 @@ func TestEmitterConcurrentEmit(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 100 {
 				emitter.Emit("event", nil)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	mu.Lock()

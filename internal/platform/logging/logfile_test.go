@@ -418,12 +418,10 @@ func TestReaderSinceConcurrentShrinkConvergesGeneration(t *testing.T) {
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	for i := range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			<-start
 			results[i], errs[i] = reader.Since(SourceCurrent, offset, tail.Generation, 1024)
-		}()
+		})
 	}
 	close(start)
 	wg.Wait()

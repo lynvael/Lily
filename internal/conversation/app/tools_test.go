@@ -85,7 +85,7 @@ func TestSendMessageToolLoopReturnsToolErrorsToModel(t *testing.T) {
 			}
 			model, requests := newRequestsRecorder(
 				[]ports.ChatChunk{
-					scriptedToolCallChunk(tc.call.ID, tc.call.Name, tc.call.Arguments, ports.FinishToolCalls),
+					scriptedToolCallChunk(tc.call.ID, tc.call.Name, tc.call.Arguments),
 				},
 				[]ports.ChatChunk{{TextDelta: "Recovered", FinishReason: ports.FinishStop}},
 			)
@@ -181,7 +181,7 @@ func TestSendMessageToolLoopRoundLimit(t *testing.T) {
 	model := &fakeChatModel{streamFn: func(_ context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {
 		streamCalls++
 		return &scriptedStream{chunks: []ports.ChatChunk{
-			scriptedToolCallChunk("call_1", "tick", `{}`, ports.FinishToolCalls),
+			scriptedToolCallChunk("call_1", "tick", `{}`),
 		}}, nil
 	}}
 	svc, repo, _ := setupWithTools(t, model, newTestToolRegistry(tool))
@@ -222,7 +222,7 @@ func TestSendMessageToolLoopEmptyFinalText(t *testing.T) {
 		Parameters: json.RawMessage(`{"type":"object"}`),
 	}}
 	model, requests := newRequestsRecorder(
-		[]ports.ChatChunk{scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls)},
+		[]ports.ChatChunk{scriptedToolCallChunk("call_1", "custom", `{}`)},
 		[]ports.ChatChunk{{FinishReason: ports.FinishStop}},
 	)
 	svc, repo, _ := setupWithTools(t, model, newTestToolRegistry(tool))
@@ -323,7 +323,7 @@ func TestSendMessageToolLoopChecksSentIntersectionBeforeCall(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			executor := &mutableToolExecutor{defs: []ports.ToolDefinition{definition}}
 			model, requests := newRequestsRecorder(
-				[]ports.ChatChunk{scriptedToolCallChunk(tc.call.ID, tc.call.Name, tc.call.Arguments, ports.FinishToolCalls)},
+				[]ports.ChatChunk{scriptedToolCallChunk(tc.call.ID, tc.call.Name, tc.call.Arguments)},
 				[]ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}},
 			)
 			mutated := false
@@ -376,7 +376,7 @@ func TestSendMessageToolLoopForwardsSentToolBinding(t *testing.T) {
 		Binding:    "instance-a",
 	}}}
 	model, requests := newRequestsRecorder(
-		[]ports.ChatChunk{scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls)},
+		[]ports.ChatChunk{scriptedToolCallChunk("call_1", "custom", `{}`)},
 		[]ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}},
 	)
 	svc := app.NewService(
@@ -461,7 +461,7 @@ func TestSendMessageToolLoopMixedContent(t *testing.T) {
 
 func TestSendMessageToolLoopRoundStreamsClosed(t *testing.T) {
 	first := &scriptedStream{chunks: []ports.ChatChunk{
-		scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls),
+		scriptedToolCallChunk("call_1", "custom", `{}`),
 	}}
 	second := &scriptedStream{chunks: []ports.ChatChunk{
 		{TextDelta: "done", FinishReason: ports.FinishStop},
@@ -514,7 +514,7 @@ func TestSendMessageToolLoopCancelBetweenRounds(t *testing.T) {
 			}}
 			trigger := make(chan struct{})
 			modelStream := &cancelThenEOFStream{
-				chunk:   scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls),
+				chunk:   scriptedToolCallChunk("call_1", "custom", `{}`),
 				trigger: trigger,
 			}
 			streamCalls := 0
@@ -556,7 +556,7 @@ func TestSendMessageToolLoopCancelDuringToolExecute(t *testing.T) {
 		},
 	}
 	roundStream := &scriptedStream{chunks: []ports.ChatChunk{
-		scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls),
+		scriptedToolCallChunk("call_1", "custom", `{}`),
 	}}
 	streamCalls := 0
 	model := &fakeChatModel{streamFn: func(_ context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {
@@ -633,7 +633,7 @@ func TestToolTerminalEventsAreSkipped(t *testing.T) {
 		},
 	}
 	model, _ := newRequestsRecorder(
-		[]ports.ChatChunk{scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls)},
+		[]ports.ChatChunk{scriptedToolCallChunk("call_1", "custom", `{}`)},
 		[]ports.ChatChunk{{TextDelta: "real", FinishReason: ports.FinishStop}},
 	)
 	svc, _, _ := setupWithTools(t, model, newTestToolRegistry(tool))
@@ -684,7 +684,7 @@ func TestSharedToolExecutorReusableAcrossTurns(t *testing.T) {
 		round++
 		if round%2 == 1 {
 			return &scriptedStream{chunks: []ports.ChatChunk{
-				scriptedToolCallChunk("call_1", "custom", `{"n":1}`, ports.FinishToolCalls),
+				scriptedToolCallChunk("call_1", "custom", `{"n":1}`),
 			}}, nil
 		}
 		return &scriptedStream{chunks: []ports.ChatChunk{{TextDelta: "ok", FinishReason: ports.FinishStop}}}, nil
@@ -693,7 +693,7 @@ func TestSharedToolExecutorReusableAcrossTurns(t *testing.T) {
 	svc := app.NewService(repo, &fakeModelFactory{model: model},
 		&profileProvider{profile: testProfile()}, executor,
 		app.WithLogger(discardLogger()), app.WithClock(fixedTestTime))
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		stream, err := svc.SendMessage(context.Background(), app.SendMessageCommand{Text: "hi"})
 		require.NoError(t, err)
 		events := collect(stream)

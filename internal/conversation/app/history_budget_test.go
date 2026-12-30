@@ -1,10 +1,8 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"log/slog"
 	"strings"
 	"testing"
 
@@ -13,11 +11,6 @@ import (
 	"github.com/lynvael/Lily/internal/conversation/domain"
 	"github.com/lynvael/Lily/internal/conversation/ports"
 )
-
-func budgetLogger() (*slog.Logger, *bytes.Buffer) {
-	var buf bytes.Buffer
-	return slog.New(slog.NewTextHandler(&buf, nil)), &buf
-}
 
 func repoWithGroups(groups ...ports.ContextGroup) *contextRepo {
 	return &contextRepo{pages: map[int64]ports.ContextPage{
@@ -163,10 +156,9 @@ func TestPlanRequestBudgetWithoutWindowLeavesRequestUnchanged(t *testing.T) {
 				Description: strings.Repeat("d", 5000),
 				Parameters:  []byte(`{"type":"object"}`),
 			}}
-			logger, buf := budgetLogger()
 			budget, err := planRequestBudgetWithRepo(
 				context.Background(), repo, tc.model, params,
-				strings.Repeat("s", 5000), true, tools, logger,
+				strings.Repeat("s", 5000), true, tools,
 			)
 			require.NoError(t, err)
 			require.Equal(t, []ports.ChatMessage{
@@ -178,7 +170,6 @@ func TestPlanRequestBudgetWithoutWindowLeavesRequestUnchanged(t *testing.T) {
 			require.Equal(t, tools, budget.tools)
 			require.Zero(t, budget.window)
 			require.NoError(t, budget.checkTransient([]ports.ChatMessage{{Role: domain.RoleAssistant, Content: "tail"}}))
-			require.Empty(t, buf.String())
 		})
 	}
 }
@@ -381,7 +372,7 @@ func TestPlanRequestBudgetClampsMaxTokens(t *testing.T) {
 			repo := repoWithGroups(userGroup(1, "hi"))
 			budget, err := planRequestBudgetWithRepo(
 				context.Background(), repo, &windowModel{window: tc.window}, params,
-				"", false, nil, nil,
+				"", false, nil,
 			)
 			require.NoError(t, err)
 			require.Equal(t, tc.wantMaxTokens, budget.params.MaxTokens)
@@ -400,16 +391,14 @@ func TestPlanRequestBudgetToolsFitting(t *testing.T) {
 		Description: "tool",
 		Parameters:  []byte(`{}`),
 	}}
-	logger, buf := budgetLogger()
 	repo := repoWithGroups(userGroup(1, "hi"))
 	budget, err := planRequestBudgetWithRepo(
 		context.Background(), repo, &windowModel{window: 4096}, params,
-		"", true, tools, logger,
+		"", true, tools,
 	)
 	require.NoError(t, err)
 	require.Equal(t, tools, budget.tools)
 	require.Equal(t, 4096-128-1024-4, budget.messageBudget)
-	require.Empty(t, buf.String())
 }
 
 func TestPlanRequestBudgetRejectsWhenToolsDoNotFit(t *testing.T) {
@@ -419,15 +408,13 @@ func TestPlanRequestBudgetRejectsWhenToolsDoNotFit(t *testing.T) {
 		Description: strings.Repeat("d", 1500),
 		Parameters:  []byte(`{}`),
 	}}
-	logger, buf := budgetLogger()
 	repo := repoWithGroups(userGroup(1, "hi"))
 	_, err := planRequestBudgetWithRepo(
 		context.Background(), repo, &windowModel{window: 1024}, params,
-		"", true, tools, logger,
+		"", true, tools,
 	)
 	require.ErrorIs(t, err, domain.ErrContextBudgetExhausted)
 	require.ErrorContains(t, err, "context window 1024 tokens")
-	require.Empty(t, buf.String())
 }
 
 func TestPlanRequestBudgetErrorsWhenSystemPromptDoesNotFit(t *testing.T) {
@@ -452,17 +439,15 @@ func TestPlanRequestBudgetErrorsWhenSystemPromptDoesNotFit(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			logger, buf := budgetLogger()
 			repo := repoWithGroups(userGroup(1, "hi"))
 			_, err := planRequestBudgetWithRepo(
 				context.Background(), repo, &windowModel{window: 1024},
-				domain.DefaultGenerationParams(), tc.systemPrompt, true, tc.tools, logger,
+				domain.DefaultGenerationParams(), tc.systemPrompt, true, tc.tools,
 			)
 			require.ErrorIs(t, err, domain.ErrContextBudgetExhausted)
 			require.ErrorContains(t, err, "context window 1024 tokens")
 			require.ErrorContains(t, err, "system prompt")
 			require.ErrorContains(t, err, "tools")
-			require.Empty(t, buf.String())
 		})
 	}
 }
@@ -485,7 +470,7 @@ func TestPlanRequestBudgetSystemPromptEstimated(t *testing.T) {
 			repo := repoWithGroups(userGroup(1, strings.Repeat("u", 160)))
 			_, err := planRequestBudgetWithRepo(
 				context.Background(), repo, &windowModel{window: 1024},
-				domain.DefaultGenerationParams(), tc.systemPrompt, true, nil, nil,
+				domain.DefaultGenerationParams(), tc.systemPrompt, true, nil,
 			)
 			if tc.wantErr {
 				require.ErrorIs(t, err, domain.ErrContextBudgetExhausted)
@@ -501,7 +486,7 @@ func TestPlanRequestBudgetNewestUnitTooLarge(t *testing.T) {
 	repo := repoWithGroups(userGroup(1, strings.Repeat("x", 1400)))
 	_, err := planRequestBudgetWithRepo(
 		context.Background(), repo, &windowModel{window: 1024},
-		domain.DefaultGenerationParams(), "", true, nil, nil,
+		domain.DefaultGenerationParams(), "", true, nil,
 	)
 	require.ErrorIs(t, err, domain.ErrContextBudgetExhausted)
 	require.ErrorContains(t, err, "context window 1024 tokens")
@@ -522,7 +507,7 @@ func TestPlanRequestBudgetCountsToolsAgainstHistory(t *testing.T) {
 	}}
 	withTools, err := planRequestBudgetWithRepo(
 		context.Background(), repo, &windowModel{window: 1024},
-		domain.DefaultGenerationParams(), "", true, tools, nil,
+		domain.DefaultGenerationParams(), "", true, tools,
 	)
 	require.NoError(t, err)
 	require.Equal(t, 636, withTools.messageBudget)
@@ -530,7 +515,7 @@ func TestPlanRequestBudgetCountsToolsAgainstHistory(t *testing.T) {
 
 	withoutTools, err := planRequestBudgetWithRepo(
 		context.Background(), repo, &windowModel{window: 1024},
-		domain.DefaultGenerationParams(), "", true, nil, nil,
+		domain.DefaultGenerationParams(), "", true, nil,
 	)
 	require.NoError(t, err)
 	require.Equal(t, 640, withoutTools.messageBudget)
@@ -545,7 +530,7 @@ func TestRequestBudgetCheckTransient(t *testing.T) {
 	params := domain.DefaultGenerationParams()
 	repo := repoWithGroups(userGroup(1, "hi"))
 	unfitted, err := planRequestBudgetWithRepo(
-		context.Background(), repo, noWindowModel{}, params, "", false, nil, nil,
+		context.Background(), repo, noWindowModel{}, params, "", false, nil,
 	)
 	require.NoError(t, err)
 	require.NoError(t, unfitted.checkTransient([]ports.ChatMessage{
@@ -553,7 +538,7 @@ func TestRequestBudgetCheckTransient(t *testing.T) {
 	}))
 
 	budget, err := planRequestBudgetWithRepo(
-		context.Background(), repo, &windowModel{window: 1024}, params, "", false, nil, nil,
+		context.Background(), repo, &windowModel{window: 1024}, params, "", false, nil,
 	)
 	require.NoError(t, err)
 	require.Equal(t, 5, budget.historyCost)

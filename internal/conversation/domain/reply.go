@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"slices"
 	"time"
 	"unicode/utf8"
 )
@@ -148,7 +149,7 @@ func (r *Reply) AppendDelta(delta string, now time.Time) error {
 		return fmt.Errorf("%w: message %s in state %q, expected streaming", ErrInvalidMessageState, r.id, r.status)
 	}
 	update := ActivityUpdate{MessageID: r.id}
-	if _, err := r.ensureOpenActivityRound(now, &update); err != nil {
+	if err := r.ensureOpenActivityRound(now, &update); err != nil {
 		return err
 	}
 	start := len(r.content)
@@ -178,7 +179,7 @@ func (r *Reply) AppendReasoning(delta string, now time.Time) (string, error) {
 		return "", nil
 	}
 	update := ActivityUpdate{MessageID: r.id}
-	if _, err := r.ensureOpenActivityRound(now, &update); err != nil {
+	if err := r.ensureOpenActivityRound(now, &update); err != nil {
 		return "", err
 	}
 	start := len(r.reasoning)
@@ -209,12 +210,7 @@ func (r *Reply) AppendReasoning(delta string, now time.Time) (string, error) {
 // UniqueToolCallID returns a deterministic record ID not present in used.
 func UniqueToolCallID(used []string, id string, position int) string {
 	contains := func(candidate string) bool {
-		for _, existing := range used {
-			if existing == candidate {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(used, candidate)
 	}
 	if id == "" {
 		for n := position; ; n++ {
@@ -456,10 +452,7 @@ func (r *Reply) finalizeRunningToolCalls(status ToolCallStatus, now time.Time, u
 		rec.Status = status
 		rec.IsError = failed
 		if !rec.startedAt.IsZero() {
-			elapsed := now.Sub(rec.startedAt)
-			if elapsed < 0 {
-				elapsed = 0
-			}
+			elapsed := max(now.Sub(rec.startedAt), 0)
 			rec.Duration = elapsed
 			r.finishActivityAction(rec.ID, now, elapsed, update)
 		}

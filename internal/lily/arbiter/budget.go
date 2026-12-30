@@ -3,6 +3,7 @@ package arbiter
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -123,10 +124,7 @@ func fillBudget(allocated *int, leftover *int, demand int) {
 	if *leftover <= 0 || *allocated >= demand {
 		return
 	}
-	extra := demand - *allocated
-	if extra > *leftover {
-		extra = *leftover
-	}
+	extra := min(demand-*allocated, *leftover)
 	*allocated += extra
 	*leftover -= extra
 }
@@ -172,14 +170,14 @@ func truncateContextTail(s string, limit int) string {
 	lines := strings.Split(s, "\n")
 	total := 0
 	start := len(lines)
-	for i := len(lines) - 1; i >= 0; i-- {
-		add := utf8.RuneCountInString(lines[i])
+	for i, line := range slices.Backward(lines) {
+		add := utf8.RuneCountInString(line)
 		if start < len(lines) {
 			add++
 		}
 		if total+add > limit {
 			if start == len(lines) {
-				return truncateTailRunes(lines[i], limit)
+				return truncateTailRunes(line, limit)
 			}
 			break
 		}

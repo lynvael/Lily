@@ -23,7 +23,7 @@ func decodeBufferRecords(t *testing.T, buf *bytes.Buffer) []map[string]any {
 		return []map[string]any{}
 	}
 	records := []map[string]any{}
-	for _, line := range strings.Split(content, "\n") {
+	for line := range strings.SplitSeq(content, "\n") {
 		var record map[string]any
 		require.NoErrorf(t, json.Unmarshal([]byte(line), &record), "invalid JSON line %q", line)
 		records = append(records, record)

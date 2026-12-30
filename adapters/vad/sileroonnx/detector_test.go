@@ -228,16 +228,14 @@ func TestMaterializeEmbeddedModelConcurrent(t *testing.T) {
 			paths := make(chan string, workers)
 			errs := make(chan error, workers)
 			for range workers {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
+				wg.Go(func() {
 					path, err := materializeEmbeddedModel()
 					if err != nil {
 						errs <- err
 						return
 					}
 					paths <- path
-				}()
+				})
 			}
 			wg.Wait()
 			close(paths)
@@ -443,9 +441,7 @@ func TestDetectorConcurrentProcessFrame(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make(chan error, 8)
 	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 4 {
 				prob, err := detector.ProcessFrame(ctx, frame)
 				if err != nil {
@@ -457,7 +453,7 @@ func TestDetectorConcurrentProcessFrame(t *testing.T) {
 					return
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	close(errs)

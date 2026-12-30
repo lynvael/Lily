@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/lynvael/Lily/internal/engines"
@@ -270,9 +272,7 @@ func (m *DecisionModel) parseResponse(raw []byte, question ports.DecisionQuestio
 		}
 		if answer.Probabilities != nil {
 			probabilities := make(map[string]float64, len(answer.Probabilities))
-			for key, probability := range answer.Probabilities {
-				probabilities[key] = probability
-			}
+			maps.Copy(probabilities, answer.Probabilities)
 			answerSnapshot.Probabilities = probabilities
 		}
 	}
@@ -385,12 +385,12 @@ func parseDecisionUsage(raw json.RawMessage) *ports.DecisionTokenUsage {
 		reasoning = *dto.CompletionTokensDetails.ReasoningTokens
 	}
 	return &ports.DecisionTokenUsage{
-		PromptTokens:       maxInt(prompt, 0),
-		CompletionTokens:   maxInt(completion, 0),
-		TotalTokens:        maxInt(prompt, 0) + maxInt(completion, 0),
-		CachedPromptTokens: maxInt(cached, 0),
-		CacheWriteTokens:   maxInt(cacheWrite, 0),
-		ReasoningTokens:    maxInt(reasoning, 0),
+		PromptTokens:       max(prompt, 0),
+		CompletionTokens:   max(completion, 0),
+		TotalTokens:        max(prompt, 0) + max(completion, 0),
+		CachedPromptTokens: max(cached, 0),
+		CacheWriteTokens:   max(cacheWrite, 0),
+		ReasoningTokens:    max(reasoning, 0),
 	}
 }
 
@@ -417,13 +417,6 @@ func derefInt(v *int) int {
 	return *v
 }
 
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
-
 // criteriaFor builds the Jev choice criteria: null descriptions are accepted
 // when the option key is self-explanatory.
 func criteriaFor(options []string) map[string]*string {
@@ -435,10 +428,5 @@ func criteriaFor(options []string) map[string]*string {
 }
 
 func containsOption(options []string, choice string) bool {
-	for _, option := range options {
-		if option == choice {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(options, choice)
 }

@@ -86,10 +86,6 @@ func assertFixtureClip(t *testing.T, clip ports.AudioClip) {
 	}
 }
 
-func ptr[T any](value T) *T {
-	return &value
-}
-
 func TestTTSDescriptor(t *testing.T) {
 	t.Parallel()
 
@@ -157,64 +153,64 @@ func TestNewValidation(t *testing.T) {
 		},
 		{
 			name:    "zero duration",
-			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Duration: ptr(0.0)}},
+			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Duration: new(0.0)}},
 			wantErr: ports.ErrInvalidRequest,
 		},
 		{
 			name:    "negative duration",
-			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Duration: ptr(-1.0)}},
+			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Duration: new(-1.0)}},
 			wantErr: ports.ErrInvalidRequest,
 		},
 		{
 			name:    "duration above limit",
-			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Duration: ptr(301.0)}},
+			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Duration: new(301.0)}},
 			wantErr: ports.ErrInvalidRequest,
 		},
 		{
 			name:    "nan duration",
-			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Duration: ptr(math.NaN())}},
+			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Duration: new(math.NaN())}},
 			wantErr: ports.ErrInvalidRequest,
 		},
 		{
 			name: "max duration accepted",
-			cfg:  omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Duration: ptr(300.0)}},
+			cfg:  omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Duration: new(300.0)}},
 		},
 		{
 			name: "speed minimum accepted",
-			cfg:  omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Speed: ptr(0.25)}},
+			cfg:  omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Speed: new(0.25)}},
 		},
 		{
 			name: "speed maximum accepted",
-			cfg:  omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Speed: ptr(4.0)}},
+			cfg:  omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Speed: new(4.0)}},
 		},
 		{
 			name:    "speed below minimum rejected",
-			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Speed: ptr(0.24)}},
+			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Speed: new(0.24)}},
 			wantErr: ports.ErrInvalidRequest,
 		},
 		{
 			name:    "speed above maximum rejected",
-			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Speed: ptr(4.1)}},
+			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Speed: new(4.1)}},
 			wantErr: ports.ErrInvalidRequest,
 		},
 		{
 			name:    "speed zero rejected",
-			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Speed: ptr(0.0)}},
+			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Speed: new(0.0)}},
 			wantErr: ports.ErrInvalidRequest,
 		},
 		{
 			name:    "speed nan rejected",
-			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Speed: ptr(math.NaN())}},
+			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Speed: new(math.NaN())}},
 			wantErr: ports.ErrInvalidRequest,
 		},
 		{
 			name:    "speed positive infinity rejected",
-			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Speed: ptr(math.Inf(1))}},
+			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Speed: new(math.Inf(1))}},
 			wantErr: ports.ErrInvalidRequest,
 		},
 		{
 			name:    "speed negative infinity rejected",
-			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Speed: ptr(math.Inf(-1))}},
+			cfg:     omnivoice.Config{Endpoint: "http://example.test", Params: omnivoice.Params{Speed: new(math.Inf(-1))}},
 			wantErr: ports.ErrInvalidRequest,
 		},
 	}
@@ -493,15 +489,15 @@ func TestSynthesizeProfileParams(t *testing.T) {
 		{
 			name: "sampler and chunking fields forwarded",
 			params: omnivoice.Params{
-				Seed:             ptr(int64(42)),
-				Steps:            ptr(8),
-				GuidanceScale:    ptr(1.5),
-				TShift:           ptr(0.2),
+				Seed:             new(int64(42)),
+				Steps:            new(8),
+				GuidanceScale:    new(1.5),
+				TShift:           new(0.2),
 				Denoise:          true,
 				PreprocessPrompt: false,
-				ChunkDuration:    ptr(12.5),
-				ChunkThreshold:   ptr(0.7),
-				Duration:         ptr(2.5),
+				ChunkDuration:    new(12.5),
+				ChunkThreshold:   new(0.7),
+				Duration:         new(2.5),
 			},
 			want: map[string]any{
 				"seed":              float64(42),
@@ -519,8 +515,8 @@ func TestSynthesizeProfileParams(t *testing.T) {
 		{
 			name: "num_step wins over steps alias",
 			params: omnivoice.Params{
-				NumStep:          ptr(4),
-				Steps:            ptr(9),
+				NumStep:          new(4),
+				Steps:            new(9),
 				Denoise:          true,
 				PreprocessPrompt: true,
 			},
@@ -1179,24 +1175,24 @@ func TestSynthesizeSpeedPrecedence(t *testing.T) {
 		},
 		{
 			name:      "profile speed used when request speed unset",
-			params:    omnivoice.Params{Speed: ptr(1.5)},
+			params:    omnivoice.Params{Speed: new(1.5)},
 			wantSpeed: 1.5,
 		},
 		{
 			name:      "request speed overrides profile speed",
-			params:    omnivoice.Params{Speed: ptr(1.5)},
+			params:    omnivoice.Params{Speed: new(1.5)},
 			reqSpeed:  2.25,
 			wantSpeed: 2.25,
 		},
 		{
 			name:      "request minimum overrides profile maximum",
-			params:    omnivoice.Params{Speed: ptr(4.0)},
+			params:    omnivoice.Params{Speed: new(4.0)},
 			reqSpeed:  0.25,
 			wantSpeed: 0.25,
 		},
 		{
 			name:      "request maximum overrides profile minimum",
-			params:    omnivoice.Params{Speed: ptr(0.25)},
+			params:    omnivoice.Params{Speed: new(0.25)},
 			reqSpeed:  4.0,
 			wantSpeed: 4.0,
 		},
@@ -1313,7 +1309,7 @@ func TestSynthesizeStreamPCMIncremental(t *testing.T) {
 		Params: omnivoice.Params{
 			ResponseFormat: "pcm",
 			Voice:          "profile-voice",
-			Speed:          ptr(1.5),
+			Speed:          new(1.5),
 		},
 	})
 	require.NoError(t, err)

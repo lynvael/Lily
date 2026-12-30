@@ -10,10 +10,6 @@ import (
 	"github.com/lynvael/Lily/internal/conversation/domain"
 )
 
-func timePtr(t time.Time) *time.Time { return &t }
-
-func durationPtr(d time.Duration) *time.Duration { return &d }
-
 func streamingReply(t *testing.T) (*domain.Reply, domain.MessageID) {
 	t.Helper()
 	replyID := mustMessageID(t)
@@ -69,18 +65,18 @@ func TestActivityIndexRecordsGeneration(t *testing.T) {
 		Number:   1,
 		Boundary: domain.ActivityBoundaryToolCalls,
 		Timing: domain.ActivityTiming{
-			Start:    timePtr(t0),
-			End:      timePtr(t0.Add(5 * time.Second)),
-			Duration: durationPtr(5 * time.Second),
+			Start:    new(t0),
+			End:      new(t0.Add(5 * time.Second)),
+			Duration: new(5 * time.Second),
 		},
 	}, activity.Rounds[0])
 	require.Equal(t, domain.ActivityRound{
 		Number:   2,
 		Boundary: domain.ActivityBoundaryCompleted,
 		Timing: domain.ActivityTiming{
-			Start:    timePtr(t0.Add(8 * time.Second)),
-			End:      timePtr(t0.Add(11 * time.Second)),
-			Duration: durationPtr(3 * time.Second),
+			Start:    new(t0.Add(8 * time.Second)),
+			End:      new(t0.Add(11 * time.Second)),
+			Duration: new(3 * time.Second),
 		},
 	}, activity.Rounds[1])
 
@@ -97,9 +93,9 @@ func TestActivityIndexRecordsGeneration(t *testing.T) {
 		Placement: domain.ActivityPlacementRound,
 		Range:     reasoningRange,
 		Timing: domain.ActivityTiming{
-			Start:    timePtr(t0.Add(time.Second)),
-			End:      timePtr(t0.Add(2 * time.Second)),
-			Duration: durationPtr(time.Second),
+			Start:    new(t0.Add(time.Second)),
+			End:      new(t0.Add(2 * time.Second)),
+			Duration: new(time.Second),
 		},
 	}, activity.Entries[0])
 	require.Equal(t, domain.ActivityEntry{
@@ -113,9 +109,9 @@ func TestActivityIndexRecordsGeneration(t *testing.T) {
 			End:    len("Привет, мир"),
 		},
 		Timing: domain.ActivityTiming{
-			Start:    timePtr(t0.Add(3 * time.Second)),
-			End:      timePtr(t0.Add(4 * time.Second)),
-			Duration: durationPtr(time.Second),
+			Start:    new(t0.Add(3 * time.Second)),
+			End:      new(t0.Add(4 * time.Second)),
+			Duration: new(time.Second),
 		},
 	}, activity.Entries[1])
 	require.Equal(t, domain.ActivityEntry{
@@ -124,9 +120,9 @@ func TestActivityIndexRecordsGeneration(t *testing.T) {
 		Round:     1,
 		Placement: domain.ActivityPlacementToolBoundary,
 		Timing: domain.ActivityTiming{
-			Start:    timePtr(t0.Add(6 * time.Second)),
-			End:      timePtr(t0.Add(7 * time.Second)),
-			Duration: durationPtr(5 * time.Millisecond),
+			Start:    new(t0.Add(6 * time.Second)),
+			End:      new(t0.Add(7 * time.Second)),
+			Duration: new(5 * time.Millisecond),
 		},
 	}, activity.Entries[2])
 	require.Equal(t, domain.ActivityEntry{
@@ -140,9 +136,9 @@ func TestActivityIndexRecordsGeneration(t *testing.T) {
 			End:    len("Привет, мирОтвет!"),
 		},
 		Timing: domain.ActivityTiming{
-			Start:    timePtr(t0.Add(9 * time.Second)),
-			End:      timePtr(t0.Add(10 * time.Second)),
-			Duration: durationPtr(time.Second),
+			Start:    new(t0.Add(9 * time.Second)),
+			End:      new(t0.Add(10 * time.Second)),
+			Duration: new(time.Second),
 		},
 	}, activity.Entries[3])
 
@@ -716,7 +712,7 @@ func TestRestoreMessageActivityValidation(t *testing.T) {
 				Entries: []domain.ActivityEntry{
 					func() domain.ActivityEntry {
 						entry := validEntry()
-						entry.Timing.Duration = durationPtr(-time.Millisecond)
+						entry.Timing.Duration = new(-time.Millisecond)
 						return entry
 					}(),
 				},
@@ -736,8 +732,8 @@ func TestRestoreMessageActivityValidation(t *testing.T) {
 					Number:   1,
 					Boundary: domain.ActivityBoundaryCompleted,
 					Timing: domain.ActivityTiming{
-						Start: timePtr(testNow.Add(time.Second)),
-						End:   timePtr(testNow),
+						Start: new(testNow.Add(time.Second)),
+						End:   new(testNow),
 					},
 				}},
 			},
@@ -929,13 +925,13 @@ func TestActivityRestoredStreamingRecoveryDoesNotSynthesizeTiming(t *testing.T) 
 						Kind:      domain.ActivityKindAction,
 						Round:     1,
 						Placement: domain.ActivityPlacementToolBoundary,
-						Timing:    domain.ActivityTiming{Start: timePtr(start)},
+						Timing:    domain.ActivityTiming{Start: new(start)},
 					},
 				},
 				Rounds: []domain.ActivityRound{{
 					Number:   1,
 					Boundary: domain.ActivityBoundaryOpen,
-					Timing:   domain.ActivityTiming{Start: timePtr(start)},
+					Timing:   domain.ActivityTiming{Start: new(start)},
 				}},
 			},
 		},
@@ -948,8 +944,8 @@ func TestActivityRestoredStreamingRecoveryDoesNotSynthesizeTiming(t *testing.T) 
 	activity := msg.Activity()
 	require.NotNil(t, activity)
 	require.Equal(t, domain.ActivityBoundaryFailed, activity.Rounds[0].Boundary)
-	require.Equal(t, domain.ActivityTiming{Start: timePtr(start)}, activity.Rounds[0].Timing)
-	require.Equal(t, domain.ActivityTiming{Start: timePtr(start)}, activity.Entries[1].Timing)
+	require.Equal(t, domain.ActivityTiming{Start: new(start)}, activity.Rounds[0].Timing)
+	require.Equal(t, domain.ActivityTiming{Start: new(start)}, activity.Entries[1].Timing)
 	require.Equal(t, time.Duration(0), msg.ToolCalls()[0].Duration)
 	require.Equal(t, domain.ToolCallFailed, msg.ToolCalls()[0].Status)
 	require.Nil(t, activity.Entries[0].Timing.Start)

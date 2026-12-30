@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -215,10 +216,7 @@ func (s *ReplyStats) DecodeTime() time.Duration {
 		if step.Kind != StepModel || !step.UsageKnown || step.Usage.CompletionTokens <= 0 {
 			continue
 		}
-		decode := step.Duration - step.FirstOutput
-		if decode < 0 {
-			decode = 0
-		}
+		decode := max(step.Duration-step.FirstOutput, 0)
 		total += decode
 	}
 	return total
@@ -296,8 +294,7 @@ func (s *ReplyStats) LastStepTokens() (prompt, completion int, ok bool) {
 	if s == nil {
 		return 0, 0, false
 	}
-	for i := len(s.Steps) - 1; i >= 0; i-- {
-		step := s.Steps[i]
+	for _, step := range slices.Backward(s.Steps) {
 		if step.Kind != StepModel {
 			continue
 		}

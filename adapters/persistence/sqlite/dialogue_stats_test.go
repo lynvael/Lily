@@ -14,7 +14,6 @@ import (
 
 func seedReplyWithStats(
 	t *testing.T,
-	db *DB,
 	repo *DialogueRepository,
 	n int,
 	status convdomain.MessageStatus,
@@ -57,7 +56,7 @@ func TestDialogueRepositoryMessageStatsRoundTrip(t *testing.T) {
 		convdomain.MessageFailed,
 		convdomain.MessageCancelled,
 	} {
-		_, replyID := seedReplyWithStats(t, db, repo, i+1, status, stats)
+		_, replyID := seedReplyWithStats(t, repo, i+1, status, stats)
 		history := readAllHistory(t, repo)
 		var found bool
 		for _, item := range history {
@@ -83,7 +82,7 @@ func TestDialogueRepositoryMessageStatsScalarsAndPrecision(t *testing.T) {
 	db := newTestDB(t)
 	repo := NewDialogueRepository(db)
 	stats := fixtureReplyStats(t)
-	_, replyID := seedReplyWithStats(t, db, repo, 1, convdomain.MessageCompleted, stats)
+	_, replyID := seedReplyWithStats(t, repo, 1, convdomain.MessageCompleted, stats)
 
 	var row messageStatsRow
 	require.NoError(t, db.sql.GetContext(ctx, &row,
@@ -134,7 +133,7 @@ func TestDialogueRepositoryMessageStatsScalarsAndPrecision(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
-	_, preciseID := seedReplyWithStats(t, db2, repo2, 1, convdomain.MessageCompleted, precise)
+	_, preciseID := seedReplyWithStats(t, repo2, 1, convdomain.MessageCompleted, precise)
 	got := readAllHistory(t, repo2)[1].Message.Stats()
 	require.Equal(t, precise, got)
 	require.Equal(t, 1500*time.Millisecond+500*time.Microsecond, got.Steps[0].Duration)
@@ -156,7 +155,7 @@ func TestDialogueRepositoryMessageStatsScalarsAndPrecision(t *testing.T) {
 		FirstOutput: 200 * time.Microsecond,
 	}})
 	require.NoError(t, err)
-	_, subID := seedReplyWithStats(t, db2, repo2, 2, convdomain.MessageCompleted, subMs)
+	_, subID := seedReplyWithStats(t, repo2, 2, convdomain.MessageCompleted, subMs)
 	var subGot *convdomain.ReplyStats
 	for _, item := range readAllHistory(t, repo2) {
 		if item.Message.ID() == subID {
@@ -173,7 +172,7 @@ func TestDialogueRepositoryMessageStatsLegacyJSON(t *testing.T) {
 	db := newTestDB(t)
 	repo := NewDialogueRepository(db)
 	stats := fixtureReplyStats(t)
-	_, replyID := seedReplyWithStats(t, db, repo, 1, convdomain.MessageCompleted, stats)
+	_, replyID := seedReplyWithStats(t, repo, 1, convdomain.MessageCompleted, stats)
 
 	var rawSteps string
 	require.NoError(t, db.sql.QueryRowContext(ctx,
@@ -291,7 +290,7 @@ func TestDialogueRepositoryMessageStatsCorruptData(t *testing.T) {
 			ctx := context.Background()
 			db := newTestDB(t)
 			repo := NewDialogueRepository(db)
-			userID, replyID := seedReplyWithStats(t, db, repo, 1, convdomain.MessageCompleted, fixtureReplyStats(t))
+			userID, replyID := seedReplyWithStats(t, repo, 1, convdomain.MessageCompleted, fixtureReplyStats(t))
 			tc.corrupt(t, db, userID, replyID)
 			got, err := repo.ReadHistory(ctx, convports.HistoryPageQuery{Limit: 10})
 			require.ErrorIs(t, err, ErrCorruptData)

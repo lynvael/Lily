@@ -20,7 +20,7 @@ func TestEventBufferSize(t *testing.T) {
 func TestReplyStreamAppliesBackpressureWhileOpen(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	stream := newReplyStream(ctx, cancel)
-	for i := 0; i < eventBufferSize; i++ {
+	for range eventBufferSize {
 		stream.emit(ReplyEvent{Kind: ReplyDelta, Delta: "x"})
 	}
 	blocked := make(chan struct{})
@@ -52,7 +52,7 @@ func TestReplyStreamAppliesBackpressureWhileOpen(t *testing.T) {
 func TestReplyStreamDropsOrdinaryAndKeepsCriticalAfterCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	stream := newReplyStream(ctx, cancel)
-	for i := 0; i < eventBufferSize; i++ {
+	for range eventBufferSize {
 		stream.emit(ReplyEvent{Kind: ReplyDelta, Delta: "x"})
 	}
 	require.NoError(t, stream.Close())

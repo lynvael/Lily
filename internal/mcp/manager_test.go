@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -52,15 +53,9 @@ func cloneTestMCPPrefs(prefs settingsdomain.MCPPreferences) settingsdomain.MCPPr
 		Tools:   map[string]bool{},
 		Trust:   map[string]string{},
 	}
-	for k, v := range prefs.Servers {
-		out.Servers[k] = v
-	}
-	for k, v := range prefs.Tools {
-		out.Tools[k] = v
-	}
-	for k, v := range prefs.Trust {
-		out.Trust[k] = v
-	}
+	maps.Copy(out.Servers, prefs.Servers)
+	maps.Copy(out.Tools, prefs.Tools)
+	maps.Copy(out.Trust, prefs.Trust)
 	return out
 }
 
@@ -145,9 +140,7 @@ func (s *testMCPSettings) trustSnapshot() map[string]string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := map[string]string{}
-	for k, v := range s.prefs.Trust {
-		out[k] = v
-	}
+	maps.Copy(out, s.prefs.Trust)
 	return out
 }
 
@@ -256,13 +249,13 @@ func discardMCPLogger() *slog.Logger {
 	return slog.New(slog.DiscardHandler)
 }
 
-func newTestMCPManager(t *testing.T, settings SettingsStore, opts ...option) *Manager {
+func newTestMCPManager(t *testing.T, settings SettingsStore) *Manager {
 	t.Helper()
-	all := []option{
+	manager := newManager(
+		settings,
+		discardMCPLogger(),
 		withTimeouts(2*time.Second, 2*time.Second, 3*time.Second),
-	}
-	all = append(all, opts...)
-	manager := newManager(settings, discardMCPLogger(), all...)
+	)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -1143,7 +1136,7 @@ func TestMCPManagerReconcileSerializesWithReconnect(t *testing.T) {
 	require.NoError(t, err)
 	waitMCPServerStatus(t, manager, "remote", "connected", 3*time.Second)
 
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		settings.setToolsEnabled(true)
 		require.NoError(t, manager.ReconcileTools(context.Background()))
 		waitMCPServerStatus(t, manager, "remote", "connected", 3*time.Second)

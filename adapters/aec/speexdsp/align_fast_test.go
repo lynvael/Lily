@@ -56,14 +56,14 @@ func TestSampleHistoryCopyAges(t *testing.T) {
 }
 
 func fastRecoveryConfig(guardMs int) alignConfig {
-	cfg := defaultAlignConfig(sampleRate, frameSize, msToSamples(guardMs), msToSamples(60))
+	cfg := defaultAlignConfig(msToSamples(guardMs), msToSamples(60))
 	cfg.minInterval = 100 * sampleRate
 	cfg.retryInterval = 100 * sampleRate
 	return cfg
 }
 
 func fastRecoveryTestStream(n int, lagAt func(int) int, gain float64, seed uint64) (ref, mic []float32) {
-	ref = loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+	ref = loopClip(speechLike(7), n, 0.4)
 	mic = echoMicAtLag(ref, lagAt, gain, whiteNoise(n, 0.001, seed))
 	return ref, mic
 }
@@ -101,7 +101,7 @@ func TestAlignerFastRecovery(t *testing.T) {
 		ref, mic := stream(newLag)
 		a := newFastRecoveryTestAligner(fastRecoveryConfig(10), ref, mic, preLen, msToSamples(oldLagMs), msToSamples(oldShiftMs))
 		realignedAt := -1
-		for f := 0; f < 40; f++ {
+		for f := range 40 {
 			off := preLen + f*frameSize
 			_, realigned := a.processWithHint(mic[off:off+frameSize], ref[off:off+frameSize], newLag)
 			if realigned && realignedAt < 0 {
@@ -118,7 +118,7 @@ func TestAlignerFastRecovery(t *testing.T) {
 		hint := msToSamples(37)
 		ref, mic := stream(hint)
 		a := newFastRecoveryTestAligner(fastRecoveryConfig(10), ref, mic, preLen, msToSamples(oldLagMs), msToSamples(oldShiftMs))
-		for f := 0; f < 40; f++ {
+		for f := range 40 {
 			off := preLen + f*frameSize
 			_, realigned := a.processWithHint(mic[off:off+frameSize], ref[off:off+frameSize], hint)
 			require.False(t, realigned)
@@ -132,7 +132,7 @@ func TestAlignerFastRecovery(t *testing.T) {
 		ref, mic := stream(lag)
 		a := newFastRecoveryTestAligner(fastRecoveryConfig(10), ref, mic, preLen, msToSamples(44), msToSamples(34))
 		realignedAt := -1
-		for f := 0; f < 40; f++ {
+		for f := range 40 {
 			off := preLen + f*frameSize
 			_, realigned := a.processWithHint(mic[off:off+frameSize], ref[off:off+frameSize], lag)
 			if realigned && realignedAt < 0 {
@@ -147,7 +147,7 @@ func TestAlignerFastRecovery(t *testing.T) {
 		lag := msToSamples(44)
 		ref, mic := stream(lag)
 		a := newFastRecoveryTestAligner(fastRecoveryConfig(0), ref, mic, preLen, msToSamples(oldLagMs), msToSamples(oldLagMs))
-		for f := 0; f < 40; f++ {
+		for f := range 40 {
 			off := preLen + f*frameSize
 			_, realigned := a.processWithHint(mic[off:off+frameSize], ref[off:off+frameSize], lag)
 			require.False(t, realigned)
@@ -159,7 +159,7 @@ func TestAlignerFastRecovery(t *testing.T) {
 	t.Run("hint change clears candidate", func(t *testing.T) {
 		ref, mic := stream(newLag)
 		a := newFastRecoveryTestAligner(fastRecoveryConfig(10), ref, mic, preLen, msToSamples(oldLagMs), msToSamples(oldShiftMs))
-		for f := 0; f < 5; f++ {
+		for f := range 5 {
 			off := preLen + f*frameSize
 			_, realigned := a.processWithHint(mic[off:off+frameSize], ref[off:off+frameSize], newLag)
 			require.False(t, realigned)
@@ -176,7 +176,7 @@ func TestAlignerFastRecovery(t *testing.T) {
 	t.Run("pause clears candidate", func(t *testing.T) {
 		ref, mic := stream(newLag)
 		a := newFastRecoveryTestAligner(fastRecoveryConfig(10), ref, mic, preLen, msToSamples(oldLagMs), msToSamples(oldShiftMs))
-		for f := 0; f < 5; f++ {
+		for f := range 5 {
 			off := preLen + f*frameSize
 			_, realigned := a.processWithHint(mic[off:off+frameSize], ref[off:off+frameSize], newLag)
 			require.False(t, realigned)
@@ -190,7 +190,7 @@ func TestAlignerFastRecovery(t *testing.T) {
 	})
 
 	t.Run("close side peak margin rejects", func(t *testing.T) {
-		ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+		ref := loopClip(speechLike(7), n, 0.4)
 		noise := whiteNoise(n, 0.001, 11)
 		oldLag := msToSamples(oldLagMs)
 		mic := make([]float32, n)
@@ -206,7 +206,7 @@ func TestAlignerFastRecovery(t *testing.T) {
 		}
 		a := newFastRecoveryTestAligner(fastRecoveryConfig(10), ref, mic, preLen, oldLag, msToSamples(oldShiftMs))
 		candidateSeen := false
-		for f := 0; f < 80; f++ {
+		for f := range 80 {
 			off := preLen + f*frameSize
 			_, realigned := a.processWithHint(mic[off:off+frameSize], ref[off:off+frameSize], newLag)
 			require.False(t, realigned)
@@ -224,7 +224,7 @@ func TestAlignerFastRecovery(t *testing.T) {
 		a := newFastRecoveryTestAligner(fastRecoveryConfig(10), ref, mic, preLen, msToSamples(oldLagMs), msToSamples(oldShiftMs))
 		a.sinceAttempt = 1000
 		uncorrelated := whiteNoise(n, 0.001, 55)
-		for f := 0; f < 30; f++ {
+		for f := range 30 {
 			off := preLen + f*frameSize
 			_, realigned := a.processWithHint(uncorrelated[off:off+frameSize], ref[off:off+frameSize], newLag)
 			require.False(t, realigned)
@@ -236,7 +236,7 @@ func TestAlignerFastRecovery(t *testing.T) {
 	t.Run("reset clears candidate", func(t *testing.T) {
 		ref, mic := stream(newLag)
 		a := newFastRecoveryTestAligner(fastRecoveryConfig(10), ref, mic, preLen, msToSamples(oldLagMs), msToSamples(oldShiftMs))
-		for f := 0; f < 5; f++ {
+		for f := range 5 {
 			off := preLen + f*frameSize
 			_, realigned := a.processWithHint(mic[off:off+frameSize], ref[off:off+frameSize], newLag)
 			require.False(t, realigned)
@@ -252,7 +252,7 @@ func TestAlignerFastRecovery(t *testing.T) {
 		ref, mic := stream(newLag)
 		a := newFastRecoveryTestAligner(fastRecoveryConfig(10), ref, mic, preLen, msToSamples(oldLagMs), msToSamples(oldShiftMs))
 		realignedAt := -1
-		for f := 0; f < 30; f++ {
+		for f := range 30 {
 			off := preLen + f*frameSize
 			_, realigned := a.processWithHint(mic[off:off+frameSize], ref[off:off+frameSize], newLag)
 			if realigned && realignedAt < 0 {
@@ -274,13 +274,13 @@ func TestAlignerFastRecoveryScheduledCheckWaitsForFreshWindow(t *testing.T) {
 		totalMs   = 2600
 		dueActive = 1400
 	)
-	cfg := defaultAlignConfig(sampleRate, frameSize, msToSamples(10), msToSamples(60))
+	cfg := defaultAlignConfig(msToSamples(10), msToSamples(60))
 	oldLag := fastTestLagSamples(fastTestOldLagMs)
 	newLag := msToSamples(fastTestNewLagMs)
 	start := msToSamples(preMs)
 	switchAt := start + msToSamples(switchMs)
 	n := start + msToSamples(totalMs)
-	raw := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+	raw := loopClip(speechLike(7), n, 0.4)
 	ref := make([]float32, n)
 	state, peak := 0.0, 0.0
 	for i, v := range raw {
@@ -316,7 +316,7 @@ func TestAlignerFastRecoveryScheduledCheckWaitsForFreshWindow(t *testing.T) {
 	realignedFrames := []int{}
 	scheduledFrames := []int{}
 	sinceAtFast := -1
-	for f := 0; f < frames; f++ {
+	for f := range frames {
 		off := start + f*frameSize
 		hint := -1
 		if off >= switchAt {
@@ -369,7 +369,7 @@ func TestAlignerFastCandidateNoAllocs(t *testing.T) {
 		a.clearFastCandidate()
 		a.sinceAttempt = 0
 		a.totalSamples = 0
-		for i := 0; i < 5; i++ {
+		for range 5 {
 			a.processWithHint(micFrame, refFrame, lag)
 		}
 	})

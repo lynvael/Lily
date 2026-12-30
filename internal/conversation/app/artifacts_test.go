@@ -193,7 +193,7 @@ func TestSendMessageToolCallRecords(t *testing.T) {
 			}
 			model, requests := newRequestsRecorder(
 				[]ports.ChatChunk{
-					scriptedToolCallChunk(tc.callID, tc.callName, tc.arguments, ports.FinishToolCalls),
+					scriptedToolCallChunk(tc.callID, tc.callName, tc.arguments),
 				},
 				[]ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}},
 			)
@@ -245,7 +245,7 @@ func TestSendMessageToolCallDurationRecorded(t *testing.T) {
 		Parameters: json.RawMessage(`{"type":"object"}`),
 	}}
 	model, _ := newRequestsRecorder(
-		[]ports.ChatChunk{scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls)},
+		[]ports.ChatChunk{scriptedToolCallChunk("call_1", "custom", `{}`)},
 		[]ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}},
 	)
 	svc, repo, _ := setupWithTools(
@@ -328,7 +328,7 @@ func TestSendMessageToolStartSaveFailureFinalizesRunningCall(t *testing.T) {
 		Parameters: json.RawMessage(`{"type":"object"}`),
 	}}
 	model, _ := newRequestsRecorder(
-		[]ports.ChatChunk{scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls)},
+		[]ports.ChatChunk{scriptedToolCallChunk("call_1", "custom", `{}`)},
 		[]ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}},
 	)
 	svc, repo, _ := setupWithTools(t, model, newTestToolRegistry(tool))
@@ -501,7 +501,7 @@ func TestSendMessageToolLoopReplaysRoundReasoning(t *testing.T) {
 				[]ports.ChatChunk{
 					{ReasoningDelta: "need "},
 					{ReasoningDelta: "tool"},
-					scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls),
+					scriptedToolCallChunk("call_1", "custom", `{}`),
 				},
 				[]ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}},
 			)
@@ -552,7 +552,7 @@ func TestSendMessageCancelReconcileEmitsFinalToolSnapshot(t *testing.T) {
 		},
 	}
 	roundStream := &scriptedStream{chunks: []ports.ChatChunk{
-		scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls),
+		scriptedToolCallChunk("call_1", "custom", `{}`),
 	}}
 	model := &fakeChatModel{streamFn: func(_ context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {
 		return roundStream, nil
@@ -631,7 +631,7 @@ func TestSendMessageToolCallIDNormalization(t *testing.T) {
 			rounds := make([][]ports.ChatChunk, 0, len(tc.providerIDs))
 			for _, providerID := range tc.providerIDs {
 				rounds = append(rounds, []ports.ChatChunk{
-					scriptedToolCallChunk(providerID, "custom", `{}`, ports.FinishToolCalls),
+					scriptedToolCallChunk(providerID, "custom", `{}`),
 				})
 			}
 			model, requests := newRequestsRecorder(rounds...)
@@ -717,7 +717,7 @@ func TestSendMessageFailureSaveAndReconcileFailureEmitsLocalFinalToolSnapshot(t 
 		},
 	}
 	model, _ := newRequestsRecorder(
-		[]ports.ChatChunk{scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls)},
+		[]ports.ChatChunk{scriptedToolCallChunk("call_1", "custom", `{}`)},
 		[]ports.ChatChunk{{TextDelta: "unreachable", FinishReason: ports.FinishStop}},
 	)
 	svc, repo, _ := setupWithTools(t, model, newTestToolRegistry(tool))
@@ -810,7 +810,7 @@ func TestSendMessageReasoningReplayKeepsProviderStreamWhenClipped(t *testing.T) 
 			{ReasoningDelta: prefix},
 			{ReasoningDelta: "éé"},
 			{ReasoningDelta: "tail"},
-			scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls),
+			scriptedToolCallChunk("call_1", "custom", `{}`),
 		},
 		[]ports.ChatChunk{{TextDelta: "done", FinishReason: ports.FinishStop}},
 	)

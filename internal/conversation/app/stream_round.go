@@ -30,10 +30,7 @@ func (s *Service) streamRound(
 	start := s.clock()
 	var result roundResult
 	finish := func() roundResult {
-		result.duration = s.clock().Sub(start)
-		if result.duration < 0 {
-			result.duration = 0
-		}
+		result.duration = max(s.clock().Sub(start), 0)
 		return result
 	}
 	if err := reply.StartRound(start); err != nil {
@@ -81,10 +78,7 @@ func (s *Service) streamRound(
 		}
 		if !firstSeen && (chunk.TextDelta != "" || len(chunk.ToolCalls) > 0) {
 			firstSeen = true
-			result.firstOutput = s.clock().Sub(start)
-			if result.firstOutput < 0 {
-				result.firstOutput = 0
-			}
+			result.firstOutput = max(s.clock().Sub(start), 0)
 		}
 		for _, delta := range chunk.ToolCalls {
 			calls.add(delta)

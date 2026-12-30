@@ -11,18 +11,18 @@ import (
 	"github.com/lynvael/Lily/internal/conversation/domain"
 )
 
-func beginStreamingReply(t *testing.T) (*domain.Reply, domain.MessageID) {
+func beginStreamingReply(t *testing.T) *domain.Reply {
 	t.Helper()
 	id := mustMessageID(t)
 	reply, err := domain.NewPendingReply(id, testNow)
 	require.NoError(t, err)
 	require.NoError(t, reply.StartStreaming(testNow))
-	return reply, id
+	return reply
 }
 
 func TestReplyAppendReasoning(t *testing.T) {
 	t.Run("accumulates deltas", func(t *testing.T) {
-		reply, _ := beginStreamingReply(t)
+		reply := beginStreamingReply(t)
 		later := testNow.Add(time.Second)
 		accepted, err := reply.AppendReasoning("step one, ", later)
 		require.NoError(t, err)
@@ -75,7 +75,7 @@ func TestReplyAppendReasoning(t *testing.T) {
 	}
 	for _, tc := range clips {
 		t.Run(tc.name, func(t *testing.T) {
-			reply, _ := beginStreamingReply(t)
+			reply := beginStreamingReply(t)
 			accepted, err := reply.AppendReasoning(tc.delta, testNow)
 			require.NoError(t, err)
 			require.Len(t, reply.Reasoning(), tc.wantLen)
@@ -85,7 +85,7 @@ func TestReplyAppendReasoning(t *testing.T) {
 	}
 
 	t.Run("deltas past the cap are ignored", func(t *testing.T) {
-		reply, _ := beginStreamingReply(t)
+		reply := beginStreamingReply(t)
 		full := strings.Repeat("a", domain.MaxReasoningBytes)
 		accepted, err := reply.AppendReasoning(full, testNow)
 		require.NoError(t, err)
@@ -97,7 +97,7 @@ func TestReplyAppendReasoning(t *testing.T) {
 	})
 
 	t.Run("clipping latches on first overflow", func(t *testing.T) {
-		reply, _ := beginStreamingReply(t)
+		reply := beginStreamingReply(t)
 		prefix := strings.Repeat("a", domain.MaxReasoningBytes-1)
 		accepted, err := reply.AppendReasoning(prefix, testNow)
 		require.NoError(t, err)
@@ -116,7 +116,7 @@ func TestReplyAppendReasoning(t *testing.T) {
 	})
 
 	t.Run("partial fragment is accepted before clipping", func(t *testing.T) {
-		reply, _ := beginStreamingReply(t)
+		reply := beginStreamingReply(t)
 		prefix := strings.Repeat("a", domain.MaxReasoningBytes-3)
 		accepted, err := reply.AppendReasoning(prefix, testNow)
 		require.NoError(t, err)
@@ -133,7 +133,7 @@ func TestReplyAppendReasoning(t *testing.T) {
 
 func TestReplyStartToolCall(t *testing.T) {
 	t.Run("appends running records with synthesized ids", func(t *testing.T) {
-		reply, _ := beginStreamingReply(t)
+		reply := beginStreamingReply(t)
 		later := testNow.Add(time.Second)
 
 		first, err := reply.StartToolCall(domain.ToolCallRecord{
@@ -165,7 +165,7 @@ func TestReplyStartToolCall(t *testing.T) {
 	})
 
 	t.Run("forces running state and clears caller result fields", func(t *testing.T) {
-		reply, _ := beginStreamingReply(t)
+		reply := beginStreamingReply(t)
 		_, err := reply.StartToolCall(domain.ToolCallRecord{
 			ID:        "call_1",
 			Name:      "clock",
@@ -188,7 +188,7 @@ func TestReplyStartToolCall(t *testing.T) {
 	})
 
 	t.Run("empty name rejected", func(t *testing.T) {
-		reply, _ := beginStreamingReply(t)
+		reply := beginStreamingReply(t)
 		_, err := reply.StartToolCall(domain.ToolCallRecord{Arguments: "{}"}, testNow)
 		require.ErrorIs(t, err, domain.ErrInvalidToolCall)
 		require.Nil(t, reply.ToolCalls())
@@ -217,7 +217,7 @@ func TestReplyStartToolCall(t *testing.T) {
 	}
 	for _, tc := range idCases {
 		t.Run(tc.name, func(t *testing.T) {
-			reply, _ := beginStreamingReply(t)
+			reply := beginStreamingReply(t)
 			for _, callID := range tc.ids {
 				_, err := reply.StartToolCall(domain.ToolCallRecord{
 					ID:   callID,
@@ -268,7 +268,7 @@ func TestReplyStartToolCall(t *testing.T) {
 	}
 	for _, tc := range clips {
 		t.Run("arguments "+tc.name, func(t *testing.T) {
-			reply, _ := beginStreamingReply(t)
+			reply := beginStreamingReply(t)
 			_, err := reply.StartToolCall(domain.ToolCallRecord{
 				Name:      "web_search",
 				Arguments: tc.arguments,
@@ -281,7 +281,7 @@ func TestReplyStartToolCall(t *testing.T) {
 	}
 
 	t.Run("tool calls getter returns a copy", func(t *testing.T) {
-		reply, _ := beginStreamingReply(t)
+		reply := beginStreamingReply(t)
 		_, err := reply.StartToolCall(domain.ToolCallRecord{Name: "clock"}, testNow)
 		require.NoError(t, err)
 		copied := reply.ToolCalls()
@@ -292,7 +292,7 @@ func TestReplyStartToolCall(t *testing.T) {
 
 func TestReplyFinishToolCall(t *testing.T) {
 	t.Run("finalizes the record", func(t *testing.T) {
-		reply, _ := beginStreamingReply(t)
+		reply := beginStreamingReply(t)
 		_, err := reply.StartToolCall(domain.ToolCallRecord{
 			ID:        "call_1",
 			Name:      "web_search",
@@ -333,7 +333,7 @@ func TestReplyFinishToolCall(t *testing.T) {
 		}
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
-				reply, _ := beginStreamingReply(t)
+				reply := beginStreamingReply(t)
 				_, err := reply.StartToolCall(domain.ToolCallRecord{Name: "clock"}, testNow)
 				require.NoError(t, err)
 				require.NoError(t, reply.FinishToolCall(
@@ -391,7 +391,7 @@ func TestReplyFinishToolCall(t *testing.T) {
 	}
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
-			reply, _ := beginStreamingReply(t)
+			reply := beginStreamingReply(t)
 			_, err := reply.StartToolCall(domain.ToolCallRecord{Name: "clock"}, testNow)
 			require.NoError(t, err)
 			err = reply.FinishToolCall(
@@ -412,7 +412,7 @@ func TestReplyFinishToolCall(t *testing.T) {
 	}
 
 	t.Run("finishing a finished record rejected", func(t *testing.T) {
-		reply, _ := beginStreamingReply(t)
+		reply := beginStreamingReply(t)
 		_, err := reply.StartToolCall(domain.ToolCallRecord{Name: "clock"}, testNow)
 		require.NoError(t, err)
 		require.NoError(t, reply.FinishToolCall(
@@ -427,7 +427,7 @@ func TestReplyFinishToolCall(t *testing.T) {
 	})
 
 	t.Run("requires streaming state", func(t *testing.T) {
-		reply, _ := beginStreamingReply(t)
+		reply := beginStreamingReply(t)
 		_, err := reply.StartToolCall(domain.ToolCallRecord{Name: "clock"}, testNow)
 		require.NoError(t, err)
 		require.NoError(t, reply.FinishToolCall(
@@ -466,7 +466,7 @@ func TestReplyFinishToolCall(t *testing.T) {
 	}
 	for _, tc := range clips {
 		t.Run("result "+tc.name, func(t *testing.T) {
-			reply, _ := beginStreamingReply(t)
+			reply := beginStreamingReply(t)
 			_, err := reply.StartToolCall(domain.ToolCallRecord{Name: "clock"}, testNow)
 			require.NoError(t, err)
 			require.NoError(t, reply.FinishToolCall(
@@ -480,7 +480,7 @@ func TestReplyFinishToolCall(t *testing.T) {
 	}
 
 	t.Run("caller truncated flag kept with short result", func(t *testing.T) {
-		reply, _ := beginStreamingReply(t)
+		reply := beginStreamingReply(t)
 		_, err := reply.StartToolCall(domain.ToolCallRecord{Name: "clock"}, testNow)
 		require.NoError(t, err)
 		require.NoError(t, reply.FinishToolCall(
@@ -490,7 +490,7 @@ func TestReplyFinishToolCall(t *testing.T) {
 	})
 
 	t.Run("argument truncation kept when result fits", func(t *testing.T) {
-		reply, _ := beginStreamingReply(t)
+		reply := beginStreamingReply(t)
 		_, err := reply.StartToolCall(domain.ToolCallRecord{
 			Name:      "web_search",
 			Arguments: strings.Repeat("a", domain.MaxToolArgumentBytes+1),
@@ -505,7 +505,7 @@ func TestReplyFinishToolCall(t *testing.T) {
 
 func TestReplyFinalizesRunningToolCallsOnReplyEnd(t *testing.T) {
 	t.Run("fail finalizes running calls with elapsed duration", func(t *testing.T) {
-		reply, _ := beginStreamingReply(t)
+		reply := beginStreamingReply(t)
 		_, err := reply.StartToolCall(domain.ToolCallRecord{Name: "clock"}, testNow)
 		require.NoError(t, err)
 		started := testNow.Add(2 * time.Second)
@@ -527,7 +527,7 @@ func TestReplyFinalizesRunningToolCallsOnReplyEnd(t *testing.T) {
 	})
 
 	t.Run("cancel finalizes running calls without error flag", func(t *testing.T) {
-		reply, _ := beginStreamingReply(t)
+		reply := beginStreamingReply(t)
 		started := testNow.Add(time.Second)
 		_, err := reply.StartToolCall(domain.ToolCallRecord{Name: "web_search"}, started)
 		require.NoError(t, err)
@@ -569,7 +569,7 @@ func TestReplyFinalizesRunningToolCallsOnReplyEnd(t *testing.T) {
 	})
 
 	t.Run("complete rejected while call is running", func(t *testing.T) {
-		reply, _ := beginStreamingReply(t)
+		reply := beginStreamingReply(t)
 		_, err := reply.StartToolCall(domain.ToolCallRecord{Name: "clock"}, testNow)
 		require.NoError(t, err)
 		err = reply.Complete(testNow, nil)
@@ -580,7 +580,7 @@ func TestReplyFinalizesRunningToolCallsOnReplyEnd(t *testing.T) {
 }
 
 func TestReplySnapshotsCloneToolCalls(t *testing.T) {
-	reply, _ := beginStreamingReply(t)
+	reply := beginStreamingReply(t)
 	_, err := reply.StartToolCall(domain.ToolCallRecord{Name: "clock"}, testNow)
 	require.NoError(t, err)
 	byValue := reply.Message()

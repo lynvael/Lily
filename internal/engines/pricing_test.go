@@ -35,26 +35,26 @@ func TestParsePricing(t *testing.T) {
 				"price_per_mchar": 15
 			}`),
 			want: engines.Pricing{
-				InputPerMTok:       ptr(3.0),
-				OutputPerMTok:      ptr(15.5),
-				CachedInputPerMTok: ptr(0.3),
-				CacheWritePerMTok:  ptr(3.75),
-				PerMinute:          ptr(0.006),
-				PerMChar:           ptr(15.0),
+				InputPerMTok:       new(3.0),
+				OutputPerMTok:      new(15.5),
+				CachedInputPerMTok: new(0.3),
+				CacheWritePerMTok:  new(3.75),
+				PerMinute:          new(0.006),
+				PerMChar:           new(15.0),
 			},
 		},
 		{
 			name: "explicit zero is priced-free",
 			raw:  json.RawMessage(`{"price_input_per_mtok":0,"price_per_mchar":0}`),
 			want: engines.Pricing{
-				InputPerMTok: ptr(0.0),
-				PerMChar:     ptr(0.0),
+				InputPerMTok: new(0.0),
+				PerMChar:     new(0.0),
 			},
 		},
 		{
 			name: "partial prices keep unset fields nil",
 			raw:  json.RawMessage(`{"price_output_per_mtok": 1.25}`),
-			want: engines.Pricing{OutputPerMTok: ptr(1.25)},
+			want: engines.Pricing{OutputPerMTok: new(1.25)},
 		},
 		{name: "negative rejected", raw: json.RawMessage(`{"price_input_per_mtok":-1}`), wantErr: true},
 		{name: "wrong type rejected", raw: json.RawMessage(`{"price_input_per_mtok":"3"}`), wantErr: true},
@@ -76,12 +76,12 @@ func TestParsePricing(t *testing.T) {
 
 func TestPricingIsEmptyAndClone(t *testing.T) {
 	require.True(t, engines.Pricing{}.IsEmpty())
-	require.False(t, engines.Pricing{InputPerMTok: ptr(0.0)}.IsEmpty())
+	require.False(t, engines.Pricing{InputPerMTok: new(0.0)}.IsEmpty())
 
 	original := engines.Pricing{
-		InputPerMTok:  ptr(1.0),
-		OutputPerMTok: ptr(2.0),
-		PerMinute:     ptr(0.0),
+		InputPerMTok:  new(1.0),
+		OutputPerMTok: new(2.0),
+		PerMinute:     new(0.0),
 	}
 	cloned := original.Clone()
 	require.Equal(t, original, cloned)
@@ -134,5 +134,3 @@ func TestPricingSpecValidation(t *testing.T) {
 		})
 	}
 }
-
-func ptr[T any](v T) *T { return &v }

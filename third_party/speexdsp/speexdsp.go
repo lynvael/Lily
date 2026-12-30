@@ -81,9 +81,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 	}
 	filterLen := cfg.FilterMs * cfg.SampleRate / 1000
 	filterLen = ((filterLen + cfg.FrameSize - 1) / cfg.FrameSize) * cfg.FrameSize
-	if filterLen < cfg.FrameSize {
-		filterLen = cfg.FrameSize
-	}
+	filterLen = max(filterLen, cfg.FrameSize)
 
 	echo := C.speex_echo_state_init(C.int(cfg.FrameSize), C.int(filterLen))
 	if echo == nil {

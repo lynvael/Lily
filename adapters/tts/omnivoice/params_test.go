@@ -10,10 +10,6 @@ import (
 	"github.com/lynvael/Lily/internal/voice/ports"
 )
 
-func ptr[T any](value T) *T {
-	return &value
-}
-
 func TestParseParams(t *testing.T) {
 	t.Parallel()
 
@@ -43,8 +39,8 @@ func TestParseParams(t *testing.T) {
 				Language:       "ru",
 				ResponseFormat: "wav",
 				Voice:          "clone",
-				Seed:           ptr(int64(42)),
-				Steps:          ptr(8),
+				Seed:           new(int64(42)),
+				Steps:          new(8),
 				Denoise:        true,
 			},
 		},
@@ -103,38 +99,38 @@ func TestNormalizeParams(t *testing.T) {
 		},
 		{
 			name: "steps alias fills num_step",
-			in:   Params{Steps: ptr(8)},
+			in:   Params{Steps: new(8)},
 			want: Params{
 				Instructions:   defaultInstructions,
 				Language:       defaultLanguage,
 				ResponseFormat: defaultFormat,
-				NumStep:        ptr(8),
+				NumStep:        new(8),
 				Steps:          nil,
 			},
 		},
 		{
 			name: "num_step wins over steps alias",
-			in:   Params{NumStep: ptr(4), Steps: ptr(9)},
+			in:   Params{NumStep: new(4), Steps: new(9)},
 			want: Params{
 				Instructions:   defaultInstructions,
 				Language:       defaultLanguage,
 				ResponseFormat: defaultFormat,
-				NumStep:        ptr(4),
+				NumStep:        new(4),
 				Steps:          nil,
 			},
 		},
 		{
 			name: "valid bounds accepted",
 			in: Params{
-				Speed:    ptr(maxSpeed),
-				Duration: ptr(float64(maxDurationSeconds)),
+				Speed:    new(maxSpeed),
+				Duration: new(float64(maxDurationSeconds)),
 			},
 			want: Params{
 				Instructions:   defaultInstructions,
 				Language:       defaultLanguage,
 				ResponseFormat: defaultFormat,
-				Speed:          ptr(maxSpeed),
-				Duration:       ptr(float64(maxDurationSeconds)),
+				Speed:          new(maxSpeed),
+				Duration:       new(float64(maxDurationSeconds)),
 			},
 		},
 		{
@@ -144,37 +140,37 @@ func TestNormalizeParams(t *testing.T) {
 		},
 		{
 			name:    "speed below minimum",
-			in:      Params{Speed: ptr(minSpeed - 0.01)},
+			in:      Params{Speed: new(minSpeed - 0.01)},
 			wantErr: ports.ErrInvalidRequest,
 		},
 		{
 			name:    "speed above maximum",
-			in:      Params{Speed: ptr(maxSpeed + 0.01)},
+			in:      Params{Speed: new(maxSpeed + 0.01)},
 			wantErr: ports.ErrInvalidRequest,
 		},
 		{
 			name:    "speed nan",
-			in:      Params{Speed: ptr(math.NaN())},
+			in:      Params{Speed: new(math.NaN())},
 			wantErr: ports.ErrInvalidRequest,
 		},
 		{
 			name:    "speed infinity",
-			in:      Params{Speed: ptr(math.Inf(1))},
+			in:      Params{Speed: new(math.Inf(1))},
 			wantErr: ports.ErrInvalidRequest,
 		},
 		{
 			name:    "zero duration",
-			in:      Params{Duration: ptr(0.0)},
+			in:      Params{Duration: new(0.0)},
 			wantErr: ports.ErrInvalidRequest,
 		},
 		{
 			name:    "duration above limit",
-			in:      Params{Duration: ptr(float64(maxDurationSeconds + 1))},
+			in:      Params{Duration: new(float64(maxDurationSeconds + 1))},
 			wantErr: ports.ErrInvalidRequest,
 		},
 		{
 			name:    "duration nan",
-			in:      Params{Duration: ptr(math.NaN())},
+			in:      Params{Duration: new(math.NaN())},
 			wantErr: ports.ErrInvalidRequest,
 		},
 	}

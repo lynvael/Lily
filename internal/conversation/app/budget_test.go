@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"log/slog"
 	"testing"
 	"time"
 
@@ -83,7 +82,6 @@ func TestContextBudgetSelectsWholeGroupsAndLoadsOnlyNeededPages(t *testing.T) {
 		"sys",
 		true,
 		nil,
-		slog.New(slog.DiscardHandler),
 	)
 	require.NoError(t, err)
 	// avail = 500 - 125 output reserve - 128 request overhead - 1 sys token = 246.
@@ -114,7 +112,6 @@ func TestContextBudgetNewestGroupMustFit(t *testing.T) {
 		"sys",
 		true,
 		nil,
-		slog.New(slog.DiscardHandler),
 	)
 	require.ErrorIs(t, err, domain.ErrContextBudgetExhausted)
 }
@@ -142,7 +139,6 @@ func TestContextBudgetUnknownWindowLoadsAllGroupsInOrder(t *testing.T) {
 		"sys",
 		false,
 		nil,
-		slog.New(slog.DiscardHandler),
 	)
 	require.NoError(t, err)
 	require.Len(t, budget.messages, 3)

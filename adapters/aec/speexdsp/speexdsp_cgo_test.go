@@ -33,7 +33,7 @@ func TestCancellerEchoSuppression(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			ref, mic := benchmarkSignal(msToSamples(tc.lagMs), 0.25)
+			ref, mic := benchmarkSignal(msToSamples(tc.lagMs))
 			out, stats := runCanceller(t, nil, echoOptions(tc.hintMs), ref, mic)
 
 			converged := erleDB(mic[4*sampleRate:6*sampleRate], out[4*sampleRate:6*sampleRate])
@@ -93,7 +93,7 @@ func TestCalibrationCentersEchoPathTail(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			n := testSeconds * sampleRate
-			ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+			ref := loopClip(speechLike(7), n, 0.4)
 			noise := whiteNoise(n, 0.004, 11)
 			taps := make([]echoTap, len(tc.offsetsMs))
 			for i, off := range tc.offsetsMs {
@@ -122,7 +122,7 @@ func TestRecalibrationNearEqualSidePeakDoesNotReset(t *testing.T) {
 		switchS  = 2
 	)
 	n := totalSec * sampleRate
-	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+	ref := loopClip(speechLike(7), n, 0.4)
 	noise := whiteNoise(n, 0.004, 11)
 	mic := make([]float32, n)
 	switchAt := switchS * sampleRate
@@ -171,7 +171,7 @@ func TestRecalibrationNearEqualSidePeakDoesNotReset(t *testing.T) {
 }
 
 func TestPreprocessorRequiredForEchoSuppression(t *testing.T) {
-	ref, mic := benchmarkSignal(msToSamples(48), 0.25)
+	ref, mic := benchmarkSignal(msToSamples(48))
 	withPre, _ := runCanceller(t, []Option{WithPreprocess(true)}, echoOptions(48), ref, mic)
 	linear, _ := runCanceller(t, []Option{WithPreprocess(false)}, echoOptions(48), ref, mic)
 
@@ -190,10 +190,10 @@ func TestDoubleTalkPreservesNearEndAndRecovers(t *testing.T) {
 		dtEnd        = 9
 	)
 	n := totalSeconds * sampleRate
-	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+	ref := loopClip(speechLike(7), n, 0.4)
 	noise := whiteNoise(n, 0.004, 11)
-	mic := echoMic(ref, msToSamples(48), echoGain(0.25), noise)
-	near := loopClip(speechLike(2*sampleRate, 99), n, 0.4)
+	mic := echoMic(ref, msToSamples(48), echoGain(), noise)
+	near := loopClip(speechLike(99), n, 0.4)
 	for i := dtStart * sampleRate; i < dtEnd*sampleRate; i++ {
 		mic[i] += near[i]
 	}
@@ -216,7 +216,7 @@ func TestDoubleTalkPreservesNearEndAndRecovers(t *testing.T) {
 func TestGainStepRecovers(t *testing.T) {
 	const gainStepSample = 4
 	n := testSeconds * sampleRate
-	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+	ref := loopClip(speechLike(7), n, 0.4)
 	noise := whiteNoise(n, 0.004, 11)
 	mic := echoMic(ref, msToSamples(48), func(i int) float64 {
 		if i < gainStepSample*sampleRate {
@@ -240,7 +240,7 @@ func TestFilterGuardTolerance(t *testing.T) {
 		actualLagMs = 28
 		hintMs      = 48 // echo arrives 20 ms earlier than the hint
 	)
-	ref, mic := benchmarkSignal(msToSamples(actualLagMs), 0.25)
+	ref, mic := benchmarkSignal(msToSamples(actualLagMs))
 	tests := []struct {
 		name         string
 		filterMs     int
@@ -295,7 +295,7 @@ func TestFilterGuardConfigsSanity(t *testing.T) {
 	for _, cfg := range configs {
 		for _, path := range paths {
 			t.Run(cfg.name+"/"+path.name, func(t *testing.T) {
-				ref, mic := benchmarkSignal(msToSamples(path.lagMs), 0.25)
+				ref, mic := benchmarkSignal(msToSamples(path.lagMs))
 				opts := []Option{WithFilterMs(cfg.filterMs), WithGuardMs(cfg.guardMs)}
 				out, stats := runCanceller(t, opts, echoOptions(path.hintMs), ref, mic)
 				got := erleDB(mic[6*sampleRate:], out[6*sampleRate:])
@@ -308,7 +308,7 @@ func TestFilterGuardConfigsSanity(t *testing.T) {
 }
 
 func TestCancellerResetAndClose(t *testing.T) {
-	ref, mic := benchmarkSignal(msToSamples(48), 0.25)
+	ref, mic := benchmarkSignal(msToSamples(48))
 	c, err := NewFactory().New(context.Background(), echoOptions(48))
 	require.NoError(t, err)
 
@@ -504,14 +504,14 @@ func TestCancellerNoiseSuppressionClampsRange(t *testing.T) {
 }
 
 func TestCancellerProcessNoAllocs(t *testing.T) {
-	ref, mic := benchmarkSignal(msToSamples(48), 0.25)
+	ref, mic := benchmarkSignal(msToSamples(48))
 	c, err := NewFactory().New(context.Background(), echoOptions(48))
 	require.NoError(t, err)
 	defer c.Close()
 
 	micFrame := make([]float32, frameSize)
 	refFrame := make([]float32, frameSize)
-	for f := 0; f < 3*(sampleRate/frameSize); f++ {
+	for f := range 3 * (sampleRate / frameSize) {
 		off := f * frameSize
 		copy(micFrame, mic[off:off+frameSize])
 		copy(refFrame, ref[off:off+frameSize])
@@ -534,7 +534,7 @@ func TestCancellerProcessNoAllocs(t *testing.T) {
 }
 
 func TestOnReferenceDiscontinuityIsNoop(t *testing.T) {
-	ref, mic := benchmarkSignal(msToSamples(48), 0.25)
+	ref, mic := benchmarkSignal(msToSamples(48))
 	c, err := NewFactory().New(context.Background(), echoOptions(48))
 	require.NoError(t, err)
 	micFrame := make([]float32, frameSize)
@@ -546,7 +546,7 @@ func TestOnReferenceDiscontinuityIsNoop(t *testing.T) {
 		require.NoError(t, c.Process(micFrame, refFrame))
 		return rms(micFrame)
 	}
-	for f := 0; f < 4*(sampleRate/frameSize); f++ {
+	for f := range 4 * (sampleRate / frameSize) {
 		process(f)
 	}
 	statsBefore := c.Stats()
@@ -560,7 +560,7 @@ func TestOnReferenceDiscontinuityIsNoop(t *testing.T) {
 }
 
 func TestCalibrationStall(t *testing.T) {
-	ref, mic := benchmarkSignal(msToSamples(48), 0.25)
+	ref, mic := benchmarkSignal(msToSamples(48))
 	n := 3 * sampleRate
 	c, err := NewFactory().New(context.Background(), echoOptions(0))
 	require.NoError(t, err)

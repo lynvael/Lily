@@ -936,8 +936,8 @@ func TestResolveInterruptionDefaultContextWindowFallback(t *testing.T) {
 		wantRunes int
 	}{
 		{name: "model without window reporter uses fallback", wantRunes: defaultRunes},
-		{name: "zero reported window uses fallback", window: intPtr(0), wantRunes: defaultRunes},
-		{name: "reported window overrides fallback", window: intPtr(2048), wantRunes: overrideRunes},
+		{name: "zero reported window uses fallback", window: new(0), wantRunes: defaultRunes},
+		{name: "reported window overrides fallback", window: new(2048), wantRunes: overrideRunes},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -999,5 +999,3 @@ func TestResolveInterruptionContextKeepsNewestLines(t *testing.T) {
 	require.Equal(t, "newest", state.Context)
 	require.Equal(t, "go", state.UserPhrase)
 }
-
-func intPtr(v int) *int { return &v }

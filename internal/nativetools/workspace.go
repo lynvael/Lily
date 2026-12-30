@@ -42,7 +42,7 @@ func normalizeWorkspacePath(raw string) (string, error) {
 	if strings.HasPrefix(slashed, "/") {
 		return "", errPathOutsideWorkspace
 	}
-	for _, segment := range strings.Split(slashed, "/") {
+	for segment := range strings.SplitSeq(slashed, "/") {
 		if segment == ".." {
 			return "", errPathOutsideWorkspace
 		}

@@ -41,7 +41,7 @@ func (f *Factory) New(ctx context.Context, opts ports.EchoOptions) (ports.EchoCa
 	guardSamples := f.cfg.GuardMs * sampleRate / 1000
 	filterSamples := f.cfg.FilterMs * sampleRate / 1000
 	filterSamples = ((filterSamples + frameSize - 1) / frameSize) * frameSize
-	align := newAligner(defaultAlignConfig(sampleRate, frameSize, guardSamples, filterSamples), hintSamples)
+	align := newAligner(defaultAlignConfig(guardSamples, filterSamples), hintSamples)
 	c := &Canceller{
 		engine: engine,
 		align:  align,

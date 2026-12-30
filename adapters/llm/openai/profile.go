@@ -63,4 +63,4 @@ func ValidateLLMProfile(p engines.Profile) error {
 	return ValidateLLMProfileRules(p)
 }
 
-func floatPtr(v float64) *float64 { return &v }
+func floatPtr(v float64) *float64 { return new(v) }

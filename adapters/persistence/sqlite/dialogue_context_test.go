@@ -168,7 +168,7 @@ func TestContextGroupsLargeHistoryAndPlan(t *testing.T) {
 	tx, err := db.sql.BeginTxx(ctx, nil)
 	require.NoError(t, err)
 	base := testBaseTime.UnixMilli()
-	for i := 0; i < turns; i++ {
+	for i := range turns {
 		userSeq := i*2 + 1
 		assistantSeq := userSeq + 1
 		for _, item := range []struct {

@@ -248,10 +248,7 @@ func (r *Reader) Since(
 		return result, nil
 	}
 
-	limit := size - offset
-	if limit > maxBytes {
-		limit = maxBytes
-	}
+	limit := min(size-offset, maxBytes)
 	buf := make([]byte, limit)
 	n, readErr := file.ReadAt(buf, offset)
 	if readErr != nil && !errors.Is(readErr, io.EOF) {
@@ -373,10 +370,7 @@ func lastLineBoundary(file *os.File, size int64) (int64, error) {
 	pos := size
 	buf := make([]byte, scanChunkSize)
 	for pos > 0 {
-		start := pos - scanChunkSize
-		if start < 0 {
-			start = 0
-		}
+		start := max(pos-scanChunkSize, 0)
 		n := int(pos - start)
 		read, err := file.ReadAt(buf[:n], start)
 		if err != nil && !errors.Is(err, io.EOF) {
@@ -394,10 +388,7 @@ func findNextNewline(file *os.File, start, size int64) (int64, bool, error) {
 	pos := start
 	buf := make([]byte, scanChunkSize)
 	for pos < size {
-		n := size - pos
-		if n > scanChunkSize {
-			n = scanChunkSize
-		}
+		n := min(size-pos, scanChunkSize)
 		read, err := file.ReadAt(buf[:n], pos)
 		if err != nil && !errors.Is(err, io.EOF) {
 			return 0, false, err
@@ -419,10 +410,7 @@ func readTailLines(
 	maxLines int,
 	maxBytes int64,
 ) ([]string, bool, error) {
-	readStart := dataEnd - (maxBytes + tailScanSlack)
-	if readStart < 0 {
-		readStart = 0
-	}
+	readStart := max(dataEnd-(maxBytes+tailScanSlack), 0)
 	length := dataEnd - readStart
 	buf := make([]byte, length)
 	if _, err := io.ReadFull(io.NewSectionReader(file, readStart, length), buf); err != nil {
@@ -454,10 +442,7 @@ func readTailLines(
 		if lineBytes <= 0 {
 			return []string{}, true, nil
 		}
-		readLen := maxBytes
-		if lineBytes < readLen {
-			readLen = lineBytes
-		}
+		readLen := min(lineBytes, maxBytes)
 		fragment := make([]byte, readLen)
 		if _, err := io.ReadFull(io.NewSectionReader(file, lineStart, readLen), fragment); err != nil {
 			return nil, false, err

@@ -181,7 +181,7 @@ func TestReferenceRingConcurrentProducerConsumer(t *testing.T) {
 	go func() {
 		defer close(done)
 		frame := []float32{1, 1}
-		for f := 0; f < totalFrames; f++ {
+		for f := range totalFrames {
 			ring.PushRender(frame)
 			if f%32 == 0 {
 				runtime.Gosched()

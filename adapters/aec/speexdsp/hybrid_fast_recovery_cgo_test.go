@@ -30,7 +30,7 @@ func TestHybridFastRecoveryAfterHandoffDelayDrop(t *testing.T) {
 		erleEndMs    = 500
 	)
 	n := totalMs * sampleRate / 1000
-	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+	ref := loopClip(speechLike(7), n, 0.4)
 	noise := whiteNoise(n, 0.001, 11)
 	oldLag := fastTestLagSamples(fastTestOldLagMs)
 	newLag := fastTestLagSamples(fastTestNewLagMs)
@@ -55,7 +55,7 @@ func TestHybridFastRecoveryAfterHandoffDelayDrop(t *testing.T) {
 	resetsAfterSwitch := 0
 	prevRealign := 0
 	start := time.Now()
-	for f := 0; f < frames; f++ {
+	for f := range frames {
 		off := f * frameSize
 		copy(micFrame, mic[off:off+frameSize])
 		copy(refFrame, ref[off:off+frameSize])
@@ -119,7 +119,7 @@ func TestHybridFastRecoveryStableDelayNoReset(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			lag := fastTestLagSamples(tc.lagMs)
-			ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+			ref := loopClip(speechLike(7), n, 0.4)
 			mic := echoMicAtLag(ref, func(int) int { return lag }, 0.25, whiteNoise(n, 0.001, 11))
 			h := newHybridTestCanceller(t, nil, ports.EchoOptions{})
 			out := make([]float32, n)
@@ -176,7 +176,7 @@ func TestHybridFastRecoveryNearSidePeaksNoReset(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+			ref := loopClip(speechLike(7), n, 0.4)
 			noise := whiteNoise(n, 0.001, 11)
 			mic := make([]float32, n)
 			for i := range mic {
@@ -230,7 +230,7 @@ func TestHybridFastRecoveryCausalDriftNoReset(t *testing.T) {
 	endLag := msToSamples(60)
 	driftStart := driftMs * sampleRate / 1000
 	driftSamples := driftSpan * sampleRate / 1000
-	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+	ref := loopClip(speechLike(7), n, 0.4)
 	mic := echoMicAtLag(ref, func(i int) int {
 		if i < driftStart {
 			return oldLag
@@ -269,10 +269,10 @@ func TestHybridFastRecoveryDoubleTalkPreservesNearEnd(t *testing.T) {
 	)
 	n := totalMs * sampleRate / 1000
 	lag := fastTestLagSamples(fastTestOldLagMs)
-	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+	ref := loopClip(speechLike(7), n, 0.4)
 	noise := whiteNoise(n, 0.004, 11)
 	mic := echoMicAtLag(ref, func(int) int { return lag }, 0.25, noise)
-	near := loopClip(speechLike(2*sampleRate, 99), (dtEndMs-dtStartMs)*sampleRate/1000, 0.4)
+	near := loopClip(speechLike(99), (dtEndMs-dtStartMs)*sampleRate/1000, 0.4)
 	dtStart := dtStartMs * sampleRate / 1000
 	dtEnd := dtEndMs * sampleRate / 1000
 	for i := dtStart; i < dtEnd; i++ {
@@ -309,7 +309,7 @@ func TestHybridFastRecoveryWeakReferenceClearsAndRecovers(t *testing.T) {
 	newLag := fastTestLagSamples(fastTestNewLagMs)
 	switchSample := switchMs * sampleRate / 1000
 	weakEndSample := weakEndMs * sampleRate / 1000
-	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+	ref := loopClip(speechLike(7), n, 0.4)
 	weak := make([]float32, n)
 	copy(weak, ref)
 	for i := switchSample; i < weakEndSample; i++ {
@@ -365,7 +365,7 @@ func TestHybridFastRecoveryDiscontinuityClearsCandidate(t *testing.T) {
 	newLag := fastTestLagSamples(fastTestNewLagMs)
 	switchSample := switchMs * sampleRate / 1000
 	switchFrame := switchSample / frameSize
-	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+	ref := loopClip(speechLike(7), n, 0.4)
 	mic := echoMicAtLag(ref, func(i int) int {
 		if i < switchSample {
 			return oldLag

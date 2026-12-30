@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -891,8 +892,7 @@ func buildContextGroup(rows []contextRow, preserveThinking bool) convports.Conte
 		Seq:      rows[len(rows)-1].Seq,
 		Messages: make([]convports.ContextMessage, 0, len(rows)),
 	}
-	for i := len(rows) - 1; i >= 0; i-- {
-		row := rows[i]
+	for _, row := range slices.Backward(rows) {
 		msg := convports.ContextMessage{
 			Role: convdomain.Role(row.Role),
 			Text: row.Content,

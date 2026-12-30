@@ -12,7 +12,7 @@ func TestEstimateLag(t *testing.T) {
 		window = sampleRate
 		maxLag = 300 * sampleRate / 1000
 	)
-	ref := loopClip(speechLike(2*sampleRate, 7), window+maxLag, 0.4)
+	ref := loopClip(speechLike(7), window+maxLag, 0.4)
 	noise := whiteNoise(window, 0.004, 11)
 
 	tests := []struct {
@@ -63,7 +63,7 @@ func TestEstimateLag(t *testing.T) {
 }
 
 func testAlignConfig() alignConfig {
-	cfg := defaultAlignConfig(sampleRate, frameSize, msToSamples(10), msToSamples(60))
+	cfg := defaultAlignConfig(msToSamples(10), msToSamples(60))
 	cfg.maxLagSamples = msToSamples(160)
 	cfg.windowSamples = msToSamples(250)
 	cfg.minInterval = msToSamples(500)
@@ -96,7 +96,7 @@ func feedAligner(a *aligner, ref, mic []float32) (realignedAt []int, stats align
 func TestAlignerCalibratesAndRealignsOnLagChange(t *testing.T) {
 	cfg := testAlignConfig()
 	n := 3 * sampleRate
-	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+	ref := loopClip(speechLike(7), n, 0.4)
 	noise := whiteNoise(n, 0.004, 11)
 	lagAt := func(i int) int {
 		if i < sampleRate {
@@ -130,8 +130,8 @@ func TestAlignerCalibratesAndRealignsOnLagChange(t *testing.T) {
 func TestAlignerAccurateHintDoesNotRealign(t *testing.T) {
 	cfg := testAlignConfig()
 	n := 1500 * sampleRate / 1000 // 1.5 s
-	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
-	mic := echoMic(ref, msToSamples(48), echoGain(0.25), whiteNoise(n, 0.004, 11))
+	ref := loopClip(speechLike(7), n, 0.4)
+	mic := echoMic(ref, msToSamples(48), echoGain(), whiteNoise(n, 0.004, 11))
 
 	a := newAligner(cfg, msToSamples(48))
 	require.Equal(t, msToSamples(38), a.shift)
@@ -146,7 +146,7 @@ func TestAlignerAccurateHintDoesNotRealign(t *testing.T) {
 func TestAlignerIgnoresUncorrelatedInput(t *testing.T) {
 	cfg := testAlignConfig()
 	n := sampleRate
-	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+	ref := loopClip(speechLike(7), n, 0.4)
 	mic := whiteNoise(n, 0.004, 42)
 
 	a := newAligner(cfg, 0)
@@ -161,8 +161,8 @@ func TestAlignerIgnoresUncorrelatedInput(t *testing.T) {
 func TestAlignerResetKeepsAlignmentAndClearsPacing(t *testing.T) {
 	cfg := testAlignConfig()
 	n := 1500 * sampleRate / 1000
-	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
-	mic := echoMic(ref, msToSamples(48), echoGain(0.25), whiteNoise(n, 0.004, 11))
+	ref := loopClip(speechLike(7), n, 0.4)
+	mic := echoMic(ref, msToSamples(48), echoGain(), whiteNoise(n, 0.004, 11))
 
 	a := newAligner(cfg, 0)
 	realignedAt, _ := feedAligner(a, ref, mic)
@@ -238,7 +238,7 @@ func TestSamplesToDuration(t *testing.T) {
 func TestAlignerFirstCalibrationDeadband(t *testing.T) {
 	cfg := testAlignConfig()
 	n := 1500 * sampleRate / 1000
-	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+	ref := loopClip(speechLike(7), n, 0.4)
 	noise := whiteNoise(n, 0.004, 11)
 	tests := []struct {
 		name            string
@@ -251,7 +251,7 @@ func TestAlignerFirstCalibrationDeadband(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			mic := echoMic(ref, msToSamples(tc.actualLagMs), echoGain(0.25), noise)
+			mic := echoMic(ref, msToSamples(tc.actualLagMs), echoGain(), noise)
 			a := newAligner(cfg, msToSamples(48))
 			realignedAt, stats := feedAligner(a, ref, mic)
 			require.True(t, stats.calibrated)
@@ -271,7 +271,7 @@ func TestAlignerFirstCalibrationDeadband(t *testing.T) {
 func TestAlignerRetriesAfterFailedCalibration(t *testing.T) {
 	cfg := testAlignConfig()
 	n := 2 * sampleRate
-	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+	ref := loopClip(speechLike(7), n, 0.4)
 	noise := whiteNoise(n, 0.004, 11)
 	const echoStartMs = 800
 	echoStart := msToSamples(echoStartMs)
@@ -294,7 +294,7 @@ func TestAlignerRetriesAfterFailedCalibration(t *testing.T) {
 func TestAlignerRecalibrationHysteresis(t *testing.T) {
 	cfg := testAlignConfig()
 	n := 1100 * sampleRate / 1000
-	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+	ref := loopClip(speechLike(7), n, 0.4)
 	noise := whiteNoise(n, 0.004, 11)
 	const (
 		lagA     = 48
@@ -333,7 +333,7 @@ func TestAlignerRecalibrationHysteresis(t *testing.T) {
 }
 
 func TestCorrelationAt(t *testing.T) {
-	ref := loopClip(speechLike(2*sampleRate, 7), 2*sampleRate, 0.4)
+	ref := loopClip(speechLike(7), 2*sampleRate, 0.4)
 	maxLag := msToSamples(100)
 	window := sampleRate
 	reference := ref[:window+maxLag]
@@ -372,8 +372,8 @@ func TestCorrelationAt(t *testing.T) {
 func TestAlignerCalibrationNoAllocs(t *testing.T) {
 	cfg := testAlignConfig()
 	n := sampleRate
-	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
-	mic := echoMic(ref, msToSamples(48), echoGain(0.25), whiteNoise(n, 0.004, 11))
+	ref := loopClip(speechLike(7), n, 0.4)
+	mic := echoMic(ref, msToSamples(48), echoGain(), whiteNoise(n, 0.004, 11))
 
 	t.Run("calibrate", func(t *testing.T) {
 		a := newAligner(cfg, 0)
@@ -407,7 +407,7 @@ func TestAlignerCalibrationNoAllocs(t *testing.T) {
 
 	t.Run("rejected out-of-window recalibration", func(t *testing.T) {
 		history := cfg.windowSamples + cfg.maxLagSamples
-		mixRef := loopClip(speechLike(2*sampleRate, 7), history, 0.4)
+		mixRef := loopClip(speechLike(7), history, 0.4)
 		mixNoise := whiteNoise(history, 0.004, 11)
 		mixMic := make([]float32, history)
 		for i := range mixMic {

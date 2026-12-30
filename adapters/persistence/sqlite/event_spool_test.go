@@ -201,9 +201,7 @@ func TestEventSpoolConcurrentAccess(t *testing.T) {
 	consumers := 4
 	var consumerWG sync.WaitGroup
 	for range consumers {
-		consumerWG.Add(1)
-		go func() {
-			defer consumerWG.Done()
+		consumerWG.Go(func() {
 			for {
 				rec, ok, err := spool.Pop(ctx)
 				if err != nil {
@@ -221,7 +219,7 @@ func TestEventSpoolConcurrentAccess(t *testing.T) {
 				}
 				runtime.Gosched()
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	consumerWG.Wait()

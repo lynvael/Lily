@@ -116,7 +116,7 @@ func TestCancelSaveAndReconcileFailureEmitsLocalFinalToolSnapshot(t *testing.T) 
 		},
 	}
 	roundStream := &scriptedStream{chunks: []ports.ChatChunk{
-		scriptedToolCallChunk("call_1", "custom", `{}`, ports.FinishToolCalls),
+		scriptedToolCallChunk("call_1", "custom", `{}`),
 	}}
 	model := &fakeChatModel{streamFn: func(_ context.Context, _ ports.ChatRequest) (ports.ChatStream, error) {
 		return roundStream, nil

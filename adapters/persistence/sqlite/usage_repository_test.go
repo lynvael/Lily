@@ -16,8 +16,9 @@ import (
 	usageports "github.com/lynvael/Lily/internal/usage/ports"
 )
 
-func floatPtr(v float64) *float64 { return &v }
-func int64Ptr(v int64) *int64     { return &v }
+func floatPtr(v float64) *float64 { return new(v) }
+
+func int64Ptr(v int64) *int64 { return new(v) }
 
 func mustUsageRecord(t *testing.T, rec usagedomain.Record) usagedomain.Record {
 	t.Helper()
@@ -84,7 +85,7 @@ func TestUsageRepositoryAppendAndPageOrderRoundTrip(t *testing.T) {
 		OccurredAt: testBaseTime.Add(3 * time.Second),
 		DurationMs: 300,
 		AudioInMs:  60_000,
-		Pricing:    &usagedomain.Pricing{PerMinute: floatPtr(0.006)},
+		Pricing:    &usagedomain.Pricing{PerMinute: new(0.006)},
 	})
 	tie := mustUsageRecord(t, usagedomain.Record{
 		ID:         "use_0",
@@ -146,7 +147,7 @@ func TestUsageRepositoryPageLimitsAndInvalidCursor(t *testing.T) {
 	repo := NewUsageRepository(db)
 	const total = usageports.MaxPageLimit + 5
 	records := make([]usagedomain.Record, 0, total)
-	for i := 0; i < total; i++ {
+	for i := range total {
 		records = append(records, mustUsageRecord(t, usagedomain.Record{
 			ID:         fmt.Sprintf("use_%04d", i),
 			Kind:       usagedomain.KindTTS,
@@ -198,7 +199,7 @@ func TestUsageRepositoryListPageStableUnderAppends(t *testing.T) {
 	db := newTestDB(t)
 	repo := NewUsageRepository(db)
 	records := make([]usagedomain.Record, 0, 5)
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		records = append(records, mustUsageRecord(t, usagedomain.Record{
 			ID:         fmt.Sprintf("use_%d", i+1),
 			Kind:       usagedomain.KindTTS,
@@ -267,7 +268,7 @@ func TestUsageRepositoryAppendRollsBackOnFailure(t *testing.T) {
 
 	// Duplicate in a later insert batch rolls back the whole batch.
 	batch := make([]usagedomain.Record, 0, usageInsertBatchSize+5)
-	for i := 0; i < usageInsertBatchSize+5; i++ {
+	for i := range usageInsertBatchSize + 5 {
 		rec := base
 		rec.ID = fmt.Sprintf("use_batch_%03d", i)
 		if i == usageInsertBatchSize+4 {
@@ -326,7 +327,7 @@ func TestUsageRepositorySummaryGlobalAndUnattributed(t *testing.T) {
 			ID: "use_3", MessageID: "", SessionID: "vs_1", Kind: usagedomain.KindSTT,
 			ProfileID: "stt-1", Model: "whisper", Outcome: usagedomain.OutcomeOK,
 			OccurredAt: testBaseTime.Add(3 * time.Second), DurationMs: 300, AudioInMs: 60_000,
-			Pricing: &usagedomain.Pricing{PerMinute: floatPtr(0.006)},
+			Pricing: &usagedomain.Pricing{PerMinute: new(0.006)},
 		}),
 		mustUsageRecord(t, usagedomain.Record{
 			ID: "use_4", MessageID: "msg_orphan", Kind: usagedomain.KindTTS,
@@ -485,7 +486,7 @@ func TestUsageRepositoryDecisionDetailRoundTrip(t *testing.T) {
 		Outcome: usagedomain.OutcomeFailed, OccurredAt: testBaseTime.Add(time.Second), DurationMs: 10,
 		Detail: &usagedomain.DecisionDetail{
 			QuestionKey: "interruption_decision", ModelChoice: "yield",
-			Confidence: floatPtr(1.2), Threshold: floatPtr(-0.1),
+			Confidence: new(1.2), Threshold: new(-0.1),
 			Probabilities: map[string]float64{"yield": 1.5, "continue": -0.1},
 			Effective:     "yield", Fallback: "invalid_response",
 			Response: json.RawMessage(`{"id":"bad"}`),
@@ -580,7 +581,7 @@ func TestUsageRepositoryListByMessageIDsBatched(t *testing.T) {
 	const total = usageMessageLookupBatchSize + 5
 	records := make([]usagedomain.Record, 0, total)
 	ids := make([]string, 0, total)
-	for i := 0; i < total; i++ {
+	for i := range total {
 		id := fmt.Sprintf("msg_batch_%04d", i)
 		ids = append(ids, id)
 		occurred := testBaseTime.Add(time.Duration(i/2) * time.Second)
@@ -776,9 +777,9 @@ func TestUsageRepositoryConcurrentAppendAndRead(t *testing.T) {
 	const workers = 6
 	const perWorker = 20
 	workerRecords := make([][]usagedomain.Record, workers)
-	for w := 0; w < workers; w++ {
+	for w := range workers {
 		workerRecords[w] = make([]usagedomain.Record, 0, perWorker)
-		for i := 0; i < perWorker; i++ {
+		for i := range perWorker {
 			workerRecords[w] = append(workerRecords[w], mustUsageRecord(t, usagedomain.Record{
 				ID:         fmt.Sprintf("use_w%d_%02d", w, i),
 				MessageID:  fmt.Sprintf("msg_w%d_%02d", w, i),
@@ -794,7 +795,7 @@ func TestUsageRepositoryConcurrentAppendAndRead(t *testing.T) {
 
 	var wg sync.WaitGroup
 	errCh := make(chan error, workers*2)
-	for w := 0; w < workers; w++ {
+	for w := range workers {
 		wg.Add(1)
 		go func(w int) {
 			defer wg.Done()
@@ -806,11 +807,9 @@ func TestUsageRepositoryConcurrentAppendAndRead(t *testing.T) {
 			}
 		}(w)
 	}
-	for w := 0; w < 2; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := 0; i < 20; i++ {
+	for range 2 {
+		wg.Go(func() {
+			for range 20 {
 				if _, err := repo.ListPage(ctx, usageports.PageQuery{Limit: 10}); err != nil {
 					errCh <- err
 					return
@@ -820,7 +819,7 @@ func TestUsageRepositoryConcurrentAppendAndRead(t *testing.T) {
 					return
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	close(errCh)

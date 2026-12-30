@@ -655,7 +655,7 @@ func TestDialogueRepositoryConcurrentBeginTurnAndFinalize(t *testing.T) {
 
 	const workers = 8
 	turns := make([]convdomain.Turn, workers)
-	for i := 0; i < workers; i++ {
+	for i := range workers {
 		turns[i] = mustTurn(t,
 			[]convdomain.MessageID{msgID(100 + i)},
 			msgID(200+i),
@@ -670,7 +670,7 @@ func TestDialogueRepositoryConcurrentBeginTurnAndFinalize(t *testing.T) {
 	}
 	results := make(chan result, workers)
 	var wg sync.WaitGroup
-	for i := 0; i < workers; i++ {
+	for i := range workers {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
@@ -704,12 +704,10 @@ func TestDialogueRepositoryConcurrentBeginTurnAndFinalize(t *testing.T) {
 
 	var fw sync.WaitGroup
 	finalErrs := make(chan error, 2)
-	for i := 0; i < 2; i++ {
-		fw.Add(1)
-		go func() {
-			defer fw.Done()
+	for range 2 {
+		fw.Go(func() {
 			finalErrs <- repo.FinalizeReply(ctx, reply)
-		}()
+		})
 	}
 	fw.Wait()
 	close(finalErrs)

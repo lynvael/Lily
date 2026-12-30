@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -52,8 +53,8 @@ func readAllHistoryFrom(t *testing.T, repo *DialogueRepository, direction convpo
 		}
 		return all
 	}
-	for i := len(pages) - 1; i >= 0; i-- {
-		all = append(all, pages[i]...)
+	for _, page := range slices.Backward(pages) {
+		all = append(all, page...)
 	}
 	return all
 }

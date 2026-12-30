@@ -50,10 +50,7 @@ func benchRawResponse(size int) json.RawMessage {
 		`"confidence":0.82,"rationale":"`
 	tail := `","summary":"user interrupted the reply while Lily was still speaking",` +
 		`"usage":{"input_tokens":633,"output_tokens":73}}}}`
-	padLen := size - len(head) - len(tail)
-	if padLen < 0 {
-		padLen = 0
-	}
+	padLen := max(size-len(head)-len(tail), 0)
 	const fillerUnit = "reasoning about the interruption decision and the current reply "
 	filler := strings.Repeat(fillerUnit, padLen/len(fillerUnit)+1)[:padLen]
 	return json.RawMessage(head + filler + tail)
@@ -79,7 +76,7 @@ func benchRecords(t *testing.B, count int, withDetail bool) []domain.Record {
 		}
 	}
 	out := make([]domain.Record, 0, count)
-	for i := 0; i < count; i++ {
+	for i := range count {
 		turn := i / 6
 		msgID := fmt.Sprintf("msg_%06d", turn)
 		rec := domain.Record{
@@ -149,7 +146,7 @@ func benchRecords(t *testing.B, count int, withDetail bool) []domain.Record {
 	return out
 }
 
-func benchFloat(v float64) *float64 { return &v }
+func benchFloat(v float64) *float64 { return new(v) }
 
 func fixedUsageTime() time.Time {
 	return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)

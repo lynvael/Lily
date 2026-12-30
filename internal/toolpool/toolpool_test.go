@@ -69,10 +69,10 @@ func (a *testAccess) provider() (Access, bool) {
 	return a.value, a.ok
 }
 
-func (a *testAccess) set(access Access, ok bool) {
+func (a *testAccess) set(access Access) {
 	a.mu.Lock()
 	a.value = access
-	a.ok = ok
+	a.ok = true
 	a.mu.Unlock()
 }
 
@@ -136,7 +136,7 @@ func TestRegistryFailsClosedBeforeLoadAndWhenDisabled(t *testing.T) {
 	_, ok = registry.LookupBound("remote", encodeBinding(0, "peer", "peer-instance"))
 	require.False(t, ok)
 
-	access.set(Access{Enabled: true, Generation: 0}, true)
+	access.set(Access{Enabled: true, Generation: 0})
 	defs := registry.Definitions()
 	require.Len(t, defs, 2)
 	nativeBinding := defs[0].Binding
@@ -144,7 +144,7 @@ func TestRegistryFailsClosedBeforeLoadAndWhenDisabled(t *testing.T) {
 		Name: "native", Arguments: `{}`, Binding: nativeBinding,
 	}).IsError)
 
-	access.set(Access{Enabled: false, Generation: 0}, true)
+	access.set(Access{Enabled: false, Generation: 0})
 	require.Empty(t, registry.Definitions())
 	_, ok = registry.LookupBound("native", nativeBinding)
 	require.False(t, ok)
@@ -153,7 +153,7 @@ func TestRegistryFailsClosedBeforeLoadAndWhenDisabled(t *testing.T) {
 	})
 	require.True(t, result.IsError)
 
-	access.set(Access{Enabled: true, Generation: 1}, true)
+	access.set(Access{Enabled: true, Generation: 1})
 	defs = registry.Definitions()
 	require.Len(t, defs, 2)
 	require.NotEqual(t, nativeBinding, defs[0].Binding)
@@ -223,7 +223,7 @@ func TestRegistrySourceExecutionPreservesLocalBindingAndRechecks(t *testing.T) {
 	source.mu.Lock()
 	source.lookups = nil
 	source.mu.Unlock()
-	access.set(Access{Enabled: false, Generation: 3}, true)
+	access.set(Access{Enabled: false, Generation: 3})
 	_, err = tool.Execute(context.Background(), tools.Call{
 		Name: defs[0].Name, Arguments: `{}`, Binding: binding,
 	})

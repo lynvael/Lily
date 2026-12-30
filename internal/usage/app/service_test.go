@@ -96,7 +96,7 @@ func record(id, messageID string, kind domain.Kind) domain.Record {
 	}
 }
 
-func ptrFloat(v float64) *float64 { return &v }
+func ptrFloat(v float64) *float64 { return new(v) }
 
 func TestRecordAssignsIDAndCost(t *testing.T) {
 	fixed := time.Date(2026, 12, 30, 11, 0, 0, 0, time.UTC)

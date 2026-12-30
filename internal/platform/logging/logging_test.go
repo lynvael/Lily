@@ -563,14 +563,12 @@ func TestNewWithFileConcurrentWrites(t *testing.T) {
 
 	var wg sync.WaitGroup
 	for worker := range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for record := range perWorker {
 				logger.With("worker", worker).
 					Debug(fmt.Sprintf("concurrent-%02d-%02d", worker, record))
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	require.NoError(t, closer.Close())

@@ -64,7 +64,7 @@ func sparseSignalRMSDB(samples []float32) float64 {
 func TestSparseSignedEchoPathCancellation(t *testing.T) {
 	const durationMs = 1200
 	n := durationMs * sampleRate / 1000
-	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+	ref := loopClip(speechLike(7), n, 0.4)
 	noise := whiteNoise(n, 0.001, 11)
 	from := 300 * sampleRate / 1000
 	to := 1100 * sampleRate / 1000
@@ -104,13 +104,13 @@ func TestSparseSignedEchoPathCancellation(t *testing.T) {
 func TestSparseSignedEchoPathPreservesNearSpeech(t *testing.T) {
 	const durationMs = 1600
 	n := durationMs * sampleRate / 1000
-	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
+	ref := loopClip(speechLike(7), n, 0.4)
 	noise := whiteNoise(n, 0.001, 11)
 	echoFrom := 300 * sampleRate / 1000
 	echoTo := 700 * sampleRate / 1000
 	nearFrom := 800 * sampleRate / 1000
 	nearTo := 1000 * sampleRate / 1000
-	near := loopClip(speechLike(2*sampleRate, 99), nearTo-nearFrom, 0.2)
+	near := loopClip(speechLike(99), nearTo-nearFrom, 0.2)
 	tests := []struct {
 		name string
 		taps []sparseEchoTap

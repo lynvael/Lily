@@ -146,7 +146,7 @@ func (c *hybridCanceller) observeCalibration() {
 // mixFrame linearly crossfades sparse (weight 0) to SpeexDSP (weight 1) over
 // 80 ms on the output content timeline.
 func (c *hybridCanceller) mixFrame(mic, sparse []float32, contentBase int64) {
-	for i := 0; i < frameSize; i++ {
+	for i := range frameSize {
 		target := 0.0
 		if c.hasHandoffAnchor && contentBase+int64(i) >= c.handoffAnchor+hybridHandoffSamples {
 			target = 1
@@ -316,32 +316,32 @@ func (s *sparsePredictor) searchResidual(res, refWin []float32, maxLag int) (int
 	if base+n > len(s.refDec) || n > len(s.resDec) {
 		return -1, 0
 	}
-	for i := 0; i < n; i++ {
+	for i := range n {
 		var sum float64
 		off := i * decim
-		for k := 0; k < decim; k++ {
+		for k := range decim {
 			sum += float64(res[off+k])
 		}
 		s.resDec[i] = sum / float64(decim)
 	}
 	var resEnergy float64
-	for i := 0; i < n; i++ {
+	for i := range n {
 		resEnergy += s.resDec[i] * s.resDec[i]
 	}
 	if resEnergy <= 0 {
 		return -1, 0
 	}
 	refLen := base + n
-	for j := 0; j < refLen; j++ {
+	for j := range refLen {
 		var sum float64
 		off := j * decim
-		for k := 0; k < decim; k++ {
+		for k := range decim {
 			sum += float64(refWin[off+k])
 		}
 		s.refDec[j] = sum / float64(decim)
 	}
 	s.prefix[0] = 0
-	for j := 0; j < refLen; j++ {
+	for j := range refLen {
 		s.prefix[j+1] = s.prefix[j] + s.refDec[j]*s.refDec[j]
 	}
 	bestDec := -1
@@ -353,7 +353,7 @@ func (s *sparsePredictor) searchResidual(res, refWin []float32, maxLag int) (int
 		}
 		start := base - lagDec
 		var dot float64
-		for i := 0; i < n; i++ {
+		for i := range n {
 			dot += s.resDec[i] * s.refDec[start+i]
 		}
 		refEnergy := s.prefix[start+n] - s.prefix[start]
@@ -386,7 +386,7 @@ func (s *sparsePredictor) searchResidual(res, refWin []float32, maxLag int) (int
 			continue
 		}
 		var dot, rr float64
-		for i := 0; i < window; i++ {
+		for i := range window {
 			r := float64(refWin[maxLag+i-lagTry])
 			dot += float64(res[i]) * r
 			rr += r * r
@@ -408,20 +408,14 @@ func (s *sparsePredictor) searchResidual(res, refWin []float32, maxLag int) (int
 // post-discontinuity taps do not wait for the full 340 ms history. A history
 // with no active reference frame cannot produce an estimate, so skip NCC work.
 func (s *sparsePredictor) selectTaps() (lags [sparseMaxTaps]int, gains [sparseMaxTaps]float64, n int) {
-	histLen := len(s.rawHist)
-	if len(s.refHist) < histLen {
-		histLen = len(s.refHist)
-	}
+	histLen := min(len(s.refHist), len(s.rawHist))
 	if histLen < sparseWindowSamples {
 		return lags, gains, 0
 	}
 	if s.refActiveFrames == 0 {
 		return lags, gains, 0
 	}
-	maxLag := histLen - sparseWindowSamples
-	if maxLag > sparseMaxLagSamples {
-		maxLag = sparseMaxLagSamples
-	}
+	maxLag := min(histLen-sparseWindowSamples, sparseMaxLagSamples)
 	if maxLag <= 0 {
 		return lags, gains, 0
 	}
@@ -433,7 +427,7 @@ func (s *sparsePredictor) selectTaps() (lags [sparseMaxTaps]int, gains [sparseMa
 		return lags, gains, 0
 	}
 	var refEnergy float64
-	for t := 0; t < sparseWindowSamples; t++ {
+	for t := range sparseWindowSamples {
 		r := float64(refWin[maxLag+t-lag0])
 		refEnergy += r * r
 	}
@@ -447,7 +441,7 @@ func (s *sparsePredictor) selectTaps() (lags [sparseMaxTaps]int, gains [sparseMa
 	n = 1
 	prevEnergy := residualEnergy(micWin, refWin, maxLag, &lags, n, &gains)
 	for n < sparseMaxTaps {
-		for t := 0; t < sparseWindowSamples; t++ {
+		for t := range sparseWindowSamples {
 			y := float64(micWin[t])
 			for i := 0; i < n; i++ {
 				y -= gains[i] * float64(refWin[maxLag+t-lags[i]])
@@ -486,11 +480,11 @@ func jointTapGains(micWin, refWin []float32, maxLag int, lags *[sparseMaxTaps]in
 	var b [sparseMaxTaps]float64
 	var cols [sparseMaxTaps]float64
 	for t, m := range micWin {
-		for i := 0; i < nTaps; i++ {
+		for i := range nTaps {
 			cols[i] = float64(refWin[maxLag+t-lags[i]])
 		}
 		fm := float64(m)
-		for i := 0; i < nTaps; i++ {
+		for i := range nTaps {
 			c := cols[i]
 			b[i] += c * fm
 			for j := i; j < nTaps; j++ {
@@ -499,20 +493,20 @@ func jointTapGains(micWin, refWin []float32, maxLag int, lags *[sparseMaxTaps]in
 		}
 	}
 	lambda := float64(len(micWin)) * sparseRidgePower
-	for i := 0; i < nTaps; i++ {
-		for j := 0; j < i; j++ {
+	for i := range nTaps {
+		for j := range i {
 			a[i][j] = a[j][i]
 		}
 		a[i][i] += lambda
 	}
 	var aug [sparseMaxTaps][sparseMaxTaps + 1]float64
-	for i := 0; i < nTaps; i++ {
-		for j := 0; j < nTaps; j++ {
+	for i := range nTaps {
+		for j := range nTaps {
 			aug[i][j] = a[i][j]
 		}
 		aug[i][nTaps] = b[i]
 	}
-	for col := 0; col < nTaps; col++ {
+	for col := range nTaps {
 		pivot := col
 		for row := col + 1; row < nTaps; row++ {
 			if math.Abs(aug[row][col]) > math.Abs(aug[pivot][col]) {
@@ -527,7 +521,7 @@ func jointTapGains(micWin, refWin []float32, maxLag int, lags *[sparseMaxTaps]in
 		for j := col; j <= nTaps; j++ {
 			aug[col][j] /= div
 		}
-		for row := 0; row < nTaps; row++ {
+		for row := range nTaps {
 			if row == col {
 				continue
 			}
@@ -540,7 +534,7 @@ func jointTapGains(micWin, refWin []float32, maxLag int, lags *[sparseMaxTaps]in
 			}
 		}
 	}
-	for i := 0; i < nTaps; i++ {
+	for i := range nTaps {
 		g := aug[i][nTaps]
 		if math.IsNaN(g) || math.IsInf(g, 0) || math.Abs(g) < sparseMinTapGain || math.Abs(g) > sparseMaxGain {
 			return false
@@ -554,7 +548,7 @@ func residualEnergy(micWin, refWin []float32, maxLag int, lags *[sparseMaxTaps]i
 	var energy float64
 	for t, m := range micWin {
 		y := float64(m)
-		for i := 0; i < nTaps; i++ {
+		for i := range nTaps {
 			y -= gains[i] * float64(refWin[maxLag+t-lags[i]])
 		}
 		energy += y * y
@@ -571,9 +565,9 @@ func (s *sparsePredictor) process(rawFrame, refFrame, out []float32) {
 		s.primaryLag = lags[0]
 		s.hasPrimaryLag = true
 		histLen := len(s.refHist)
-		for i := 0; i < frameSize; i++ {
+		for i := range frameSize {
 			var y float64
-			for k := 0; k < n; k++ {
+			for k := range n {
 				idx := histLen + i - lags[k]
 				var r float64
 				if idx >= histLen {

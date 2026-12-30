@@ -276,7 +276,7 @@ func (m *Reply) ensureActivity() *ActivityIndex {
 	return m.activity
 }
 
-func (m *Reply) ensureOpenActivityRound(now time.Time, update *ActivityUpdate) (*ActivityRound, error) {
+func (m *Reply) ensureOpenActivityRound(now time.Time, update *ActivityUpdate) error {
 	index := m.ensureActivity()
 	if len(index.Rounds) == 0 {
 		start := now
@@ -287,13 +287,13 @@ func (m *Reply) ensureOpenActivityRound(now time.Time, update *ActivityUpdate) (
 		})
 		round := &index.Rounds[0]
 		recordActivityRoundUpdate(update, round)
-		return round, nil
+		return nil
 	}
 	last := &index.Rounds[len(index.Rounds)-1]
 	if last.Boundary == ActivityBoundaryOpen {
-		return last, nil
+		return nil
 	}
-	return nil, fmt.Errorf("%w: message %s has no open activity round", ErrInvalidMessageState, m.id)
+	return fmt.Errorf("%w: message %s has no open activity round", ErrInvalidMessageState, m.id)
 }
 
 func (m *Reply) ensureToolActivityRound(now time.Time, update *ActivityUpdate) int {
@@ -387,10 +387,7 @@ func (m *Reply) finishActivityAction(
 		if entry.Timing.Start != nil && end.Before(*entry.Timing.Start) {
 			end = *entry.Timing.Start
 		}
-		observed := duration
-		if observed < 0 {
-			observed = 0
-		}
+		observed := max(duration, 0)
 		entry.Timing.End = &end
 		entry.Timing.Duration = &observed
 		recordActivityEntryUpdate(update, entry)
@@ -477,10 +474,7 @@ func extendActivityTiming(timing *ActivityTiming, now time.Time) {
 		now = *timing.Start
 	}
 	end := now
-	duration := end.Sub(*timing.Start)
-	if duration < 0 {
-		duration = 0
-	}
+	duration := max(end.Sub(*timing.Start), 0)
 	timing.End = &end
 	timing.Duration = &duration
 }
@@ -495,10 +489,7 @@ func closeActivityTiming(timing *ActivityTiming, now time.Time) {
 		now = *timing.Start
 	}
 	end := now
-	duration := end.Sub(*timing.Start)
-	if duration < 0 {
-		duration = 0
-	}
+	duration := max(end.Sub(*timing.Start), 0)
 	timing.End = &end
 	timing.Duration = &duration
 }

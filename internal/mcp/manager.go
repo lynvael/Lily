@@ -647,11 +647,9 @@ func (m *Manager) closeSessionLocked(session *mcpsdk.ClientSession) {
 	if session == nil {
 		return
 	}
-	m.wg.Add(1)
-	go func() {
-		defer m.wg.Done()
+	m.wg.Go(func() {
 		_ = session.Close()
-	}()
+	})
 }
 
 func (m *Manager) nextInstanceLocked() uint64 {

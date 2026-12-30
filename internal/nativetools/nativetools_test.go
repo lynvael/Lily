@@ -466,7 +466,7 @@ func TestListDirectoryTool(t *testing.T) {
 
 	t.Run("caps entry count", func(t *testing.T) {
 		many := t.TempDir()
-		for i := 0; i < maxListEntries+5; i++ {
+		for i := range maxListEntries + 5 {
 			writeTestFile(t, many, "file_"+threeDigits(i)+".txt", "x")
 		}
 		limited := testRegistry(t, WithWorkspace(many))

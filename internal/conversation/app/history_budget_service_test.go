@@ -45,10 +45,9 @@ func setupWindowed(
 	window int,
 	profile domain.ModelProfile,
 	streamFn func(context.Context, ports.ChatRequest) (ports.ChatStream, error),
-	opts ...app.Option,
 ) (*app.Service, *memRepo, *fakeChatModel) {
 	t.Helper()
-	return setupWindowedWithTools(t, window, profile, streamFn, nil, opts...)
+	return setupWindowedWithTools(t, window, profile, streamFn, nil)
 }
 
 func setupWindowedWithTools(
@@ -71,7 +70,7 @@ func setupWindowedWithTools(
 
 func populateOldUnit(t *testing.T, repo *memRepo) {
 	t.Helper()
-	seedCompletedTurn(t, repo, []string{strings.Repeat("o", 1400)}, "old reply", domain.RestoredArtifacts{}, nil)
+	seedCompletedTurn(t, repo, []string{strings.Repeat("o", 1400)}, "old reply", domain.RestoredArtifacts{})
 }
 
 func TestSendMessageContextBudgetFailsBeforeStream(t *testing.T) {
@@ -257,7 +256,7 @@ func TestSendMessageContextBudgetToolLoopTransientTail(t *testing.T) {
 					reqs.add(req)
 					if streamCall.Add(1) == 1 {
 						return &scriptedStream{chunks: []ports.ChatChunk{
-							scriptedToolCallChunk("call_1", "echo", "{}", ports.FinishToolCalls),
+							scriptedToolCallChunk("call_1", "echo", "{}"),
 						}}, nil
 					}
 					return &scriptedStream{chunks: []ports.ChatChunk{

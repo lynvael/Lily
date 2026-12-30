@@ -126,7 +126,7 @@ func TestGetHistoryEmptyNormalizesAndRejectsInvalidInput(t *testing.T) {
 	require.Error(t, err)
 	require.Len(t, repo.historyQueries, before, "invalid query must not reach storage")
 
-	seedCompletedTurn(t, repo, []string{"u"}, "a", domain.RestoredArtifacts{}, nil)
+	seedCompletedTurn(t, repo, []string{"u"}, "a", domain.RestoredArtifacts{})
 	_, err = svc.GetHistory(context.Background(), ports.HistoryPageQuery{Cursor: "not-a-cursor"})
 	require.ErrorIs(t, err, ports.ErrInvalidCursor)
 

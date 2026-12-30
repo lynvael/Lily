@@ -58,16 +58,14 @@ func paramSpecs() []engines.ParamSpec {
 			Help:     "Speech speed multiplier (0.25–4.0); server default when unset; duration overrides speed on the server.",
 			Kind:     engines.ParamNumber,
 			Required: false,
-			Min:      floatSpecPtr(minSpeed),
-			Max:      floatSpecPtr(maxSpeed),
-			Step:     floatSpecPtr(0.05),
+			Min:      new(minSpeed),
+			Max:      new(maxSpeed),
+			Step:     new(0.05),
 		},
 		{Key: "duration", Label: "Duration", Kind: engines.ParamNumber},
 	}
 	return append(specs, engines.TextPriceSpecs()...)
 }
-
-func floatSpecPtr(v float64) *float64 { return &v }
 
 // ValidateProfileRules checks the omnivoice profile fields and params rules
 // beyond the params schema; Registry.ValidateProfile checks the schema before

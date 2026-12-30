@@ -53,13 +53,13 @@ type alignConfig struct {
 	maxOffsetSamples int
 }
 
-func defaultAlignConfig(rate, frameSize, guardSamples, filterSamples int) alignConfig {
-	samples := func(d time.Duration) int { return int(int64(d) * int64(rate) / int64(time.Second)) }
+func defaultAlignConfig(guardSamples, filterSamples int) alignConfig {
+	samples := func(d time.Duration) int { return int(int64(d) * int64(sampleRate) / int64(time.Second)) }
 	if filterSamples < frameSize {
 		filterSamples = frameSize
 	}
 	cfg := alignConfig{
-		rate:             rate,
+		rate:             sampleRate,
 		frameSize:        frameSize,
 		guardSamples:     guardSamples,
 		maxLagSamples:    samples(defaultMaxLag),
@@ -648,7 +648,7 @@ func estimateLag(mic, ref []float32, maxLag int, scratch *estimateScratch) (lag 
 	bestLag, bestCorr := coarse, -1.0
 	for lagTry := lagMin; lagTry <= lagMax; lagTry++ {
 		var s, mm, rr float64
-		for i := 0; i < window; i++ {
+		for i := range window {
 			m := float64(mic[i])
 			r := float64(ref[maxLag+i-lagTry])
 			s += m * r

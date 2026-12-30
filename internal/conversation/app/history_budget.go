@@ -3,7 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
-	"log/slog"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/lynvael/Lily/internal/conversation/domain"
@@ -37,7 +37,6 @@ func planRequestBudgetWithRepo(
 	systemPrompt string,
 	preserveThinking bool,
 	tools []ports.ToolDefinition,
-	logger *slog.Logger,
 ) (requestBudget, error) {
 	reporter, ok := model.(ports.ContextWindowReporter)
 	if !ok {
@@ -143,8 +142,8 @@ func loadAllContext(
 		before = page.Groups[len(page.Groups)-1].Seq
 	}
 	history := make([]ports.ChatMessage, 0)
-	for i := len(groups) - 1; i >= 0; i-- {
-		history = append(history, groups[i]...)
+	for _, group := range slices.Backward(groups) {
+		history = append(history, group...)
 	}
 	return history, nil
 }
@@ -200,8 +199,8 @@ func loadBudgetedContext(
 		before = page.Groups[len(page.Groups)-1].Seq
 	}
 	history := make([]ports.ChatMessage, 0)
-	for i := len(selected) - 1; i >= 0; i-- {
-		history = append(history, selected[i]...)
+	for _, s := range slices.Backward(selected) {
+		history = append(history, s...)
 	}
 	return history, used, nil
 }
@@ -219,10 +218,7 @@ func contextGroupMessages(group ports.ContextGroup) []ports.ChatMessage {
 }
 
 func outputReserve(window, maxTokens int) int {
-	quarter := window / 4
-	if quarter < 1 {
-		quarter = 1
-	}
+	quarter := max(window/4, 1)
 	if maxTokens < quarter {
 		return maxTokens
 	}

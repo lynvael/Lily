@@ -42,13 +42,12 @@ func prepareCompleted(
 	serverMsgID string,
 	outcome ReceiptOutcome,
 	submittedAt, completedAt time.Time,
-) Receipt {
+) {
 	t.Helper()
 	prepareSubmitted(t, repo, in, serverMsgID, submittedAt)
 	receipt, err := repo.MarkCompleted(context.Background(), in.ID, outcome, completedAt)
 	require.NoError(t, err)
 	require.Equal(t, ReceiptCompleted, receipt.State)
-	return receipt
 }
 
 func TestReceiptMigrationV1ToV2PreservesData(t *testing.T) {

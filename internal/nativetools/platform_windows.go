@@ -133,10 +133,7 @@ func readGlobalUTF16(handle uintptr) (string, error) {
 	if size < 2 {
 		return "", nil
 	}
-	units := int(size / 2)
-	if units > maxClipboardReadUnits {
-		units = maxClipboardReadUnits
-	}
+	units := min(int(size/2), maxClipboardReadUnits)
 	locked, _, _ := procGlobalLock.Call(handle)
 	if locked == 0 {
 		return "", errClipboardUnavailable
@@ -177,7 +174,7 @@ func openClipboard(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for attempt := 0; attempt < clipboardOpenAttempts; attempt++ {
+	for attempt := range clipboardOpenAttempts {
 		if result, _, _ := procOpenClipboard.Call(owner); result != 0 {
 			return nil
 		}

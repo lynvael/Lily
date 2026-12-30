@@ -125,13 +125,7 @@ type suppressionSettings struct {
 // 15/40/15 defaults. When disabled the ceilings are still carried so
 // re-enabling restores them; denoise=false bypasses preprocessor gain.
 func suppressionFor(pref ports.NoiseSuppression) suppressionSettings {
-	db := pref.Db
-	if db < minNoiseSuppressDB {
-		db = minNoiseSuppressDB
-	}
-	if db > maxNoiseSuppressDB {
-		db = maxNoiseSuppressDB
-	}
+	db := min(max(pref.Db, minNoiseSuppressDB), maxNoiseSuppressDB)
 	return suppressionSettings{
 		denoise:      pref.Enabled,
 		noiseDB:      float64(db),

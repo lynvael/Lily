@@ -24,8 +24,9 @@ import (
 // walks all pages so each iteration still decodes N records, matching the old
 // whole-ledger read workload under the new paged API.
 
-func benchFloatPtr(v float64) *float64 { return &v }
-func benchInt64Ptr(v int64) *int64     { return &v }
+func benchFloatPtr(v float64) *float64 { return new(v) }
+
+func benchInt64Ptr(v int64) *int64 { return new(v) }
 
 var benchBaseTime = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
@@ -47,10 +48,7 @@ func benchRawResponse(size int) json.RawMessage {
 		`"confidence":0.82,"rationale":"`
 	tail := `","summary":"user interrupted the reply while Lily was still speaking",` +
 		`"usage":{"input_tokens":633,"output_tokens":73}}}}`
-	padLen := size - len(head) - len(tail)
-	if padLen < 0 {
-		padLen = 0
-	}
+	padLen := max(size-len(head)-len(tail), 0)
 	const fillerUnit = "reasoning about the interruption decision and the current reply "
 	filler := strings.Repeat(fillerUnit, padLen/len(fillerUnit)+1)[:padLen]
 	raw := head + filler + tail
@@ -66,8 +64,8 @@ func benchDecisionDetail(rawSize int) *usagedomain.DecisionDetail {
 	detail := &usagedomain.DecisionDetail{
 		QuestionKey:   "interruption_decision",
 		ModelChoice:   "retort",
-		Confidence:    benchFloatPtr(0.82),
-		Threshold:     benchFloatPtr(0.5),
+		Confidence:    new(0.82),
+		Threshold:     new(0.5),
 		Probabilities: map[string]float64{"yield": 0.1, "continue": 0.08, "retort": 0.82},
 		ResponseID:    "rai-dec-1",
 		Model:         "typesafe/jev-1.16",
@@ -84,7 +82,7 @@ func benchDecisionDetail(rawSize int) *usagedomain.DecisionDetail {
 // cycle: llm, tool, decision, stt, tts, tts (~17% decisions).
 func benchRecords(count int, detail *usagedomain.DecisionDetail) ([]usagedomain.Record, error) {
 	out := make([]usagedomain.Record, 0, count)
-	for i := 0; i < count; i++ {
+	for i := range count {
 		turn := i / 6
 		msgID := fmt.Sprintf("msg_%06d", turn)
 		userMsgID := fmt.Sprintf("msg_user_%06d", turn)
@@ -142,7 +140,7 @@ func benchRecords(count int, detail *usagedomain.DecisionDetail) ([]usagedomain.
 			rec.Outcome = usagedomain.OutcomeOK
 			rec.DurationMs = 300
 			rec.AudioInMs = 2500
-			rec.Pricing = &usagedomain.Pricing{PerMinute: benchFloatPtr(0.006)}
+			rec.Pricing = &usagedomain.Pricing{PerMinute: new(0.006)}
 		case 4, 5:
 			rec.MessageID = msgID
 			rec.SessionID = sessionID

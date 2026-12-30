@@ -9,9 +9,9 @@ import (
 	"github.com/lynvael/Lily/internal/engines"
 )
 
-func cloneFixtureDescriptor(id engines.EngineID) engines.Descriptor {
+func cloneFixtureDescriptor() engines.Descriptor {
 	return engines.Descriptor{
-		EngineID:    id,
+		EngineID:    "fixture",
 		Type:        engines.EngineLLM,
 		DisplayName: "Fixture",
 		Description: "Deep clone fixture",
@@ -45,7 +45,7 @@ func cloneFixtureDescriptor(id engines.EngineID) engines.Descriptor {
 				Default: 0.5,
 				Min:     float64Ptr(0),
 				Max:     float64Ptr(10),
-				Step:    float64Ptr(0.5),
+				Step:    new(0.5),
 			},
 			{
 				Key:     "count",
@@ -149,21 +149,21 @@ func TestDescriptorCloneIndependence(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name+" clone mutation", func(t *testing.T) {
-			original := cloneFixtureDescriptor("fixture")
+			original := cloneFixtureDescriptor()
 			cloned := original.Clone()
 			require.NotSame(t, original.Params[1].Min, cloned.Params[1].Min)
 			require.NotSame(t, original.Params[1].Max, cloned.Params[1].Max)
 			require.NotSame(t, original.Params[1].Step, cloned.Params[1].Step)
 
 			tc.mutate(&cloned)
-			require.Equal(t, cloneFixtureDescriptor("fixture"), original)
+			require.Equal(t, cloneFixtureDescriptor(), original)
 		})
 		t.Run(tc.name+" original mutation", func(t *testing.T) {
-			original := cloneFixtureDescriptor("fixture")
+			original := cloneFixtureDescriptor()
 			cloned := original.Clone()
 
 			tc.mutate(&original)
-			require.Equal(t, cloneFixtureDescriptor("fixture"), cloned)
+			require.Equal(t, cloneFixtureDescriptor(), cloned)
 		})
 	}
 }
@@ -219,11 +219,11 @@ func TestRegistryRegisterClonesDescriptor(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			registry := engines.NewRegistry[*fakeEngine](engines.EngineLLM)
-			desc := cloneFixtureDescriptor("fixture")
+			desc := cloneFixtureDescriptor()
 			require.NoError(t, registry.Register(desc, fakeFactory("fixture", nil)))
 			tc.mutate(&desc)
 
-			require.Equal(t, []engines.Descriptor{cloneFixtureDescriptor("fixture")}, registry.List())
+			require.Equal(t, []engines.Descriptor{cloneFixtureDescriptor()}, registry.List())
 			require.NoError(t, registry.ValidateProfile(engines.Profile{
 				ID:     "profile-1",
 				Engine: "fixture",
@@ -235,7 +235,7 @@ func TestRegistryRegisterClonesDescriptor(t *testing.T) {
 
 	t.Run("stored descriptor does not alias input pointers", func(t *testing.T) {
 		registry := engines.NewRegistry[*fakeEngine](engines.EngineLLM)
-		desc := cloneFixtureDescriptor("fixture")
+		desc := cloneFixtureDescriptor()
 		require.NoError(t, registry.Register(desc, fakeFactory("fixture", nil)))
 
 		listed := registry.List()
@@ -249,10 +249,10 @@ func TestRegistryRegisterClonesDescriptor(t *testing.T) {
 func TestRegistryListClonesDescriptors(t *testing.T) {
 	registry := engines.NewRegistry[*fakeEngine](engines.EngineLLM)
 	require.NoError(t, registry.Register(
-		cloneFixtureDescriptor("fixture"),
+		cloneFixtureDescriptor(),
 		fakeFactory("fixture", nil),
 	))
-	want := []engines.Descriptor{cloneFixtureDescriptor("fixture")}
+	want := []engines.Descriptor{cloneFixtureDescriptor()}
 
 	first := registry.List()
 	require.Equal(t, want, first)
