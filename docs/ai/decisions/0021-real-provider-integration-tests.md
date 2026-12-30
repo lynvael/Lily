@@ -12,7 +12,7 @@ This decision places the manual, opt-in **real-provider integration test suite**
 
 - **No integration coverage before this decision.** Real external behaviour was verified only by `httptest` contract tests with fixtures and by manual smoke runs. `docs/standards/testing.md` stated that integration tests were planned (`*_integration_test.go`, build tag `integration`) and that `testcontainers-go` was planned but not in `go.mod`; no such files existed.
 - **Real behaviour that fakes cannot confirm:** OpenAI-compatible SSE streaming, the TypeSafe Jev decision API, OpenAI-compatible multipart STT, OpenAI TTS, local `omnivoice` one-shot and streaming PCM, and the voice pipeline with real Silero VAD (ONNX Runtime) feeding real STT → LLM → TTS.
-- **Local test-only services the owner runs:** an OpenAI-compatible STT sidecar on `127.0.0.1:8090` (model `tinyasr-en-ru-uk`) and an `omnivoice` TTS server on `127.0.0.1:11090`, launched from `local/` (git-excluded via `.git/info/exclude`, never committed). The real LLM and decision endpoints and their keys are supplied by the owner.
+- **Local test-only services the owner runs:** an OpenAI-compatible STT sidecar on `127.0.0.1:18090` (model `tinyasr-en-ru-uk`) and an `omnivoice` TTS server on `127.0.0.1:11090`, launched from `local/` (git-excluded via `.git/info/exclude`, never committed). The real LLM and decision endpoints and their keys are supplied by the owner.
 - **Composition root coupling.** `internal/bootstrap/app.go` (`Run`) builds config → secret store → SQLite → repos → four engine registries (`internal/bootstrap/engines.go`: `newLLMRegistry`, `newSTTRegistry`, `newTTSRegistry`, `newDecisionRegistry`, `engineCatalog`, `registryFactory`) → services → Wails UI in one monolith with unexported helpers; `Run` also touches the real config directory, the OS keyring, the log file and Wails. Tests cannot call it without starting the desktop app and mutating user state.
 - **Real providers are non-deterministic, rate-limited and paid.** Assertions must be invariants; runs must be manual and serial; failures must distinguish "not configured" from "configured but broken".
 
@@ -72,7 +72,7 @@ All paths below are relative to `internal/bootstrap/`. Name smoke tests `Test…
   "version": 1,
   "profiles": [
     {"id": "openai-main", "engine": "openai", "type": "llm", "endpoint": "https://...", "model": "...", "params": {}},
-    {"id": "stt-local", "engine": "openai", "type": "stt", "endpoint": "http://127.0.0.1:8090/v1", "model": "tinyasr-en-ru-uk", "params": {}},
+    {"id": "stt-local", "engine": "openai", "type": "stt", "endpoint": "http://127.0.0.1:18090/v1", "model": "tinyasr-en-ru-uk", "params": {}},
     {"id": "omnivoice-local", "engine": "omnivoice", "type": "tts", "endpoint": "http://127.0.0.1:11090", "model": "omnivoice-local", "params": {"response_format": "pcm"}},
     {"id": "jev-arbiter", "engine": "decisions", "type": "decision", "endpoint": "https://...", "model": "...", "params": {}}
   ],

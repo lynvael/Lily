@@ -25,7 +25,7 @@
       "id": "stt-local",
       "engine": "openai",
       "type": "stt",
-      "endpoint": "http://127.0.0.1:8090/v1",
+      "endpoint": "http://127.0.0.1:18090/v1",
       "model": "tinyasr-en-ru-uk",
       "params": {}
     },
