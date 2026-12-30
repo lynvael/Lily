@@ -34,6 +34,10 @@ import type {
   JournalSource,
   JournalTail,
   JournalTailRequest,
+  MCPServer,
+  MCPServerDescription,
+  MCPSnapshot,
+  MCPTool,
   Message,
   MessageActivity,
   MessageActivityEntry,
@@ -56,6 +60,7 @@ import type {
   ReplyStepStats,
   SecretStatus,
   Settings,
+  SystemInstruction,
   TokenStats,
   ToolCallStats,
   ToolCallStatus,
@@ -140,6 +145,29 @@ interface JournalServiceModule {
   OpenJournalLocation(source: string): Promise<void>;
 }
 
+interface MCPServiceModule {
+  GetMCPServers(): Promise<unknown>;
+  ReloadMCP(): Promise<unknown>;
+  ConfirmMCPTrust(id: string, fingerprint: string): Promise<unknown>;
+  ReconnectMCP(id: string): Promise<unknown>;
+  SetMCPEnabled(enabled: boolean): Promise<unknown>;
+  SetMCPServerEnabled(id: string, enabled: boolean): Promise<unknown>;
+  SetMCPToolEnabled(toolID: string, enabled: boolean): Promise<unknown>;
+}
+
+interface InstructionsServiceModule {
+  GetInstructions(): Promise<unknown>;
+  CreateInstruction(name: string, content: string, enabled: boolean): Promise<unknown>;
+  UpdateInstruction(
+    id: string,
+    name: string,
+    content: string,
+    enabled: boolean,
+  ): Promise<unknown>;
+  DeleteInstruction(id: string): Promise<unknown>;
+  ReorderInstructions(ids: string[]): Promise<unknown>;
+}
+
 const chatServiceModules = import.meta.glob<ChatServiceModule>(
   "../../bindings/**/chatservice.js",
 );
@@ -161,6 +189,12 @@ const usageServiceModules = import.meta.glob<UsageServiceModule>(
 const journalServiceModules = import.meta.glob<JournalServiceModule>(
   "../../bindings/**/journalservice.js",
 );
+const mcpServiceModules = import.meta.glob<MCPServiceModule>(
+  "../../bindings/**/mcpservice.js",
+);
+const instructionsServiceModules = import.meta.glob<InstructionsServiceModule>(
+  "../../bindings/**/instructionsservice.js",
+);
 
 export function wailsBindingsAvailable(): boolean {
   return (
@@ -180,6 +214,8 @@ let profilesServicePromise: Promise<ProfilesServiceModule> | null = null;
 let voiceServicePromise: Promise<VoiceServiceModule> | null = null;
 let usageServicePromise: Promise<UsageServiceModule> | null = null;
 let journalServicePromise: Promise<JournalServiceModule> | null = null;
+let mcpServicePromise: Promise<MCPServiceModule> | null = null;
+let instructionsServicePromise: Promise<InstructionsServiceModule> | null = null;
 
 // Loader from import.meta.glob — already a dynamic import of the generated module.
 function firstLoader<T>(modules: Record<string, () => Promise<T>>, name: string): () => Promise<T> {
@@ -267,6 +303,52 @@ async function journalCall<T>(method: keyof JournalServiceModule, ...args: unkno
   if (typeof fn !== "function") {
     throw new Error(
       `JournalService.${String(method)} is missing from generated bindings: run \`wails3 generate bindings\``,
+    );
+  }
+  return await (fn as (...callArgs: unknown[]) => Promise<T>).call(service, ...args);
+}
+
+const MISSING_MCP_BINDINGS =
+  "MCPService bindings not found in frontend/bindings: run `wails3 generate bindings`";
+const MISSING_INSTRUCTIONS_BINDINGS =
+  "InstructionsService bindings not found in frontend/bindings: run `wails3 generate bindings`";
+
+function loadMCPService(): Promise<MCPServiceModule> {
+  if (Object.keys(mcpServiceModules).length === 0) {
+    return Promise.reject(new Error(MISSING_MCP_BINDINGS));
+  }
+  mcpServicePromise ??= firstLoader(mcpServiceModules, "MCPService")();
+  return mcpServicePromise;
+}
+
+function loadInstructionsService(): Promise<InstructionsServiceModule> {
+  if (Object.keys(instructionsServiceModules).length === 0) {
+    return Promise.reject(new Error(MISSING_INSTRUCTIONS_BINDINGS));
+  }
+  instructionsServicePromise ??= firstLoader(instructionsServiceModules, "InstructionsService")();
+  return instructionsServicePromise;
+}
+
+async function mcpCall<T>(method: keyof MCPServiceModule, ...args: unknown[]): Promise<T> {
+  const service = await loadMCPService();
+  const fn = (service as unknown as Record<string, unknown>)[method as string];
+  if (typeof fn !== "function") {
+    throw new Error(
+      `MCPService.${String(method)} is missing from generated bindings: run \`wails3 generate bindings\``,
+    );
+  }
+  return await (fn as (...callArgs: unknown[]) => Promise<T>).call(service, ...args);
+}
+
+async function instructionsCall<T>(
+  method: keyof InstructionsServiceModule,
+  ...args: unknown[]
+): Promise<T> {
+  const service = await loadInstructionsService();
+  const fn = (service as unknown as Record<string, unknown>)[method as string];
+  if (typeof fn !== "function") {
+    throw new Error(
+      `InstructionsService.${String(method)} is missing from generated bindings: run \`wails3 generate bindings\``,
     );
   }
   return await (fn as (...callArgs: unknown[]) => Promise<T>).call(service, ...args);
@@ -510,6 +592,92 @@ function normalizeProfilesSnapshot(raw: ProfilesSnapshot): ProfilesSnapshot {
     engines: (raw.engines ?? []).map(normalizeEngine),
     keyringAvailable,
   };
+}
+
+function normalizeMCPTool(raw: unknown): MCPTool {
+  const object = isRecord(raw) ? raw : {};
+  const tool: MCPTool = {
+    id: stringOr(object.id),
+    name: stringOr(object.name),
+    enabled: booleanOr(object.enabled, true),
+    available: booleanOr(object.available, false),
+  };
+  const title = stringOr(object.title);
+  if (title !== "") {
+    tool.title = title;
+  }
+  const description = stringOr(object.description);
+  if (description !== "") {
+    tool.description = description;
+  }
+  return tool;
+}
+
+function normalizeMCPDescription(raw: unknown): MCPServerDescription {
+  const object = isRecord(raw) ? raw : {};
+  return {
+    command: stringOr(object.command),
+    args: stringArrayOf(object.args),
+    envKeys: stringArrayOf(object.envKeys),
+    url: stringOr(object.url),
+    headerKeys: stringArrayOf(object.headerKeys),
+  };
+}
+
+function normalizeMCPServer(raw: unknown): MCPServer {
+  const object = isRecord(raw) ? raw : {};
+  const server: MCPServer = {
+    id: stringOr(object.id),
+    type: stringOr(object.type),
+    status: stringOr(object.status),
+    enabled: booleanOr(object.enabled, true),
+    trusted: booleanOr(object.trusted, false),
+    active: booleanOr(object.active, false),
+    description: normalizeMCPDescription(object.description),
+    tools: Array.isArray(object.tools) ? object.tools.map(normalizeMCPTool) : [],
+  };
+  const fingerprint = stringOr(object.fingerprint);
+  if (fingerprint !== "") {
+    server.fingerprint = fingerprint;
+  }
+  const error = stringOr(object.error);
+  if (error !== "") {
+    server.error = error;
+  }
+  const configError = stringOr(object.configError);
+  if (configError !== "") {
+    server.configError = configError;
+  }
+  return server;
+}
+
+function normalizeMCPSnapshot(raw: unknown): MCPSnapshot {
+  const object = isRecord(raw) ? raw : {};
+  const snapshot: MCPSnapshot = {
+    globalEnabled: booleanOr(object.globalEnabled, true),
+    servers: Array.isArray(object.servers)
+      ? object.servers.map(normalizeMCPServer)
+      : [],
+  };
+  const reloadError = stringOr(object.reloadError);
+  if (reloadError !== "") {
+    snapshot.reloadError = reloadError;
+  }
+  return snapshot;
+}
+
+function normalizeInstruction(raw: unknown): SystemInstruction {
+  const object = isRecord(raw) ? raw : {};
+  return {
+    id: stringOr(object.id),
+    name: stringOr(object.name),
+    content: stringOr(object.content),
+    enabled: booleanOr(object.enabled, false),
+  };
+}
+
+function normalizeInstructions(raw: unknown): SystemInstruction[] {
+  return Array.isArray(raw) ? raw.map(normalizeInstruction) : [];
 }
 
 // Event payloads (ReplyDeltaPayload etc. from models.js);
@@ -1340,6 +1508,66 @@ export function createWailsBackend(): Backend {
 
     async clearSecret(ref) {
       return normalizeSecretStatus(await profilesCall<SecretStatus>("ClearSecret", ref));
+    },
+
+    async getMCPServers() {
+      return normalizeMCPSnapshot(await mcpCall<unknown>("GetMCPServers"));
+    },
+
+    async reloadMCP() {
+      return normalizeMCPSnapshot(await mcpCall<unknown>("ReloadMCP"));
+    },
+
+    async confirmMCPTrust(id, fingerprint) {
+      return normalizeMCPSnapshot(
+        await mcpCall<unknown>("ConfirmMCPTrust", id, fingerprint),
+      );
+    },
+
+    async reconnectMCP(id) {
+      return normalizeMCPSnapshot(await mcpCall<unknown>("ReconnectMCP", id));
+    },
+
+    async setMCPEnabled(enabled) {
+      return normalizeMCPSnapshot(await mcpCall<unknown>("SetMCPEnabled", enabled));
+    },
+
+    async setMCPServerEnabled(id, enabled) {
+      return normalizeMCPSnapshot(
+        await mcpCall<unknown>("SetMCPServerEnabled", id, enabled),
+      );
+    },
+
+    async setMCPToolEnabled(toolID, enabled) {
+      return normalizeMCPSnapshot(
+        await mcpCall<unknown>("SetMCPToolEnabled", toolID, enabled),
+      );
+    },
+
+    async getInstructions() {
+      return normalizeInstructions(await instructionsCall<unknown>("GetInstructions"));
+    },
+
+    async createInstruction(name, content, enabled) {
+      return normalizeInstructions(
+        await instructionsCall<unknown>("CreateInstruction", name, content, enabled),
+      );
+    },
+
+    async updateInstruction(id, name, content, enabled) {
+      return normalizeInstructions(
+        await instructionsCall<unknown>("UpdateInstruction", id, name, content, enabled),
+      );
+    },
+
+    async deleteInstruction(id) {
+      return normalizeInstructions(await instructionsCall<unknown>("DeleteInstruction", id));
+    },
+
+    async reorderInstructions(ids) {
+      return normalizeInstructions(
+        await instructionsCall<unknown>("ReorderInstructions", ids),
+      );
     },
 
     async setMicIntent(sequence, enabled) {

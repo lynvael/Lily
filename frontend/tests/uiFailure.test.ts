@@ -81,6 +81,14 @@ test("mapping covers representative operation boundaries", () => {
     explanation: "Lily could not start.",
     action: "Check the details, then restart the application.",
   });
+  assert.deepEqual(failureCopy("mcp.trust"), {
+    explanation: "Could not confirm trust for this MCP server.",
+    action: "Review the current configuration and try again.",
+  });
+  assert.deepEqual(failureCopy("instructions.save"), {
+    explanation: "Could not save the instruction.",
+    action: "Try again.",
+  });
 });
 
 test("unknown and non-own operations fall back to the generic wording", () => {

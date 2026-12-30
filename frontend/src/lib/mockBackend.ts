@@ -32,6 +32,13 @@
 // Statistics mock flags: `lily.stats.mockSummaryError=1` makes GetUsageSummary reject;
 // `lily.stats.mockMessagesError=1` makes GetUsageMessages reject.
 //
+// MCP mock flags: `lily.mcp.mockLoadError=1` makes GetMCPServers reject;
+// `lily.mcp.mockActionError=1` makes MCP mutations reject;
+// `lily.mcp.mockReloadError=1` makes ReloadMCP return a snapshot reloadError;
+// `lily.mcp.mockConnectError=1` makes connecting servers end in an error.
+// Instructions mock flags: `lily.instructions.mockLoadError=1` makes
+// GetInstructions reject; `lily.instructions.mockSaveError=1` makes mutations reject.
+//
 // Voice is simulated while the microphone is on: a timer-driven loop walks
 // listening → capturing → transcribing → thinking → speaking → listening and
 // emits voice.transcript; events and bound methods match target-free VoiceService.
@@ -54,6 +61,10 @@ import type {
   JournalSource,
   JournalTail,
   JournalTailRequest,
+  MCPServer,
+  MCPServerDescription,
+  MCPSnapshot,
+  MCPTool,
   Message,
   MessageActivity,
   MessageActivityEntry,
@@ -75,6 +86,7 @@ import type {
   ReplyEventDTO,
   SecretStatus,
   Settings,
+  SystemInstruction,
   TokenStats,
   UpdateDefaultModelArgs,
   UsageMessage,
@@ -1668,6 +1680,241 @@ function seedArtifactsActivity(
   };
 }
 
+const MOCK_MCP_CONNECT_MS = 700;
+const MOCK_INSTRUCTION_NAME_LIMIT = 100;
+const MOCK_INSTRUCTION_CONTENT_BYTES = 16 * 1024;
+const MOCK_INSTRUCTIONS_LIMIT = 64;
+
+interface MockMCPToolDefinition {
+  id: string;
+  name: string;
+  title?: string;
+  description?: string;
+}
+
+interface MockMCPServer {
+  id: string;
+  type: string;
+  valid: boolean;
+  enabled: boolean;
+  trusted: boolean;
+  fingerprint: string;
+  description: MCPServerDescription;
+  tools: MockMCPToolDefinition[];
+  discovered: boolean;
+  runtime: "idle" | "connecting" | "connected" | "error";
+  connectingUntil: number;
+  lastError: string;
+  configError: string;
+}
+
+function mockMCPDescription(
+  overrides: Partial<MCPServerDescription>,
+): MCPServerDescription {
+  return {
+    command: "",
+    args: [],
+    envKeys: [],
+    url: "",
+    headerKeys: [],
+    ...overrides,
+  };
+}
+
+function createMockMCPServers(): MockMCPServer[] {
+  return [
+    {
+      id: "broken",
+      type: "",
+      valid: false,
+      enabled: true,
+      trusted: false,
+      fingerprint: "",
+      description: mockMCPDescription({}),
+      tools: [],
+      discovered: false,
+      runtime: "idle",
+      connectingUntil: 0,
+      lastError: "",
+      configError: 'config: mcp: server "broken": url is required',
+    },
+    {
+      id: "local-files",
+      type: "http",
+      valid: true,
+      enabled: false,
+      trusted: true,
+      fingerprint: "fp-local-files-1",
+      description: mockMCPDescription({
+        url: "https://files.example.test/mcp",
+        headerKeys: ["Authorization"],
+      }),
+      tools: [
+        {
+          id: "mcp__local-files__list_files_7c1d2e3f",
+          name: "list_files",
+          title: "List files",
+          description: "List files in the allowed folder.",
+        },
+      ],
+      discovered: true,
+      runtime: "idle",
+      connectingUntil: 0,
+      lastError: "",
+      configError: "",
+    },
+    {
+      id: "local-notes",
+      type: "stdio",
+      valid: true,
+      enabled: true,
+      trusted: false,
+      fingerprint: "fp-local-notes-1",
+      description: mockMCPDescription({
+        command: "npx",
+        args: ["-y", "@example/notes-mcp"],
+        envKeys: ["NOTES_API_TOKEN"],
+      }),
+      tools: [
+        {
+          id: "mcp__local-notes__list_notes_a1b2c3d4",
+          name: "list_notes",
+          title: "List notes",
+          description: "List saved notes.",
+        },
+        {
+          id: "mcp__local-notes__create_note_b2c3d4e5",
+          name: "create_note",
+          title: "Create note",
+          description: "Create a note from a title and body.",
+        },
+      ],
+      discovered: false,
+      runtime: "idle",
+      connectingUntil: 0,
+      lastError: "",
+      configError: "",
+    },
+    {
+      id: "network-search",
+      type: "http",
+      valid: true,
+      enabled: true,
+      trusted: true,
+      fingerprint: "fp-network-search-1",
+      description: mockMCPDescription({
+        url: "https://mcp.example.test/search?api_key=demo-query#section",
+        headerKeys: ["Authorization", "X-Api-Key"],
+      }),
+      tools: [
+        {
+          id: "mcp__network-search__search_web_1a2b3c4d",
+          name: "search_web",
+          title: "Search web",
+          description: "Search the web for matching pages.",
+        },
+        {
+          id: "mcp__network-search__fetch_page_9f8e7d6c",
+          name: "fetch_page",
+          title: "Fetch page",
+          description: "Fetch one page and return readable text.",
+        },
+      ],
+      discovered: true,
+      runtime: "connected",
+      connectingUntil: 0,
+      lastError: "",
+      configError: "",
+    },
+    {
+      id: "offline-notes",
+      type: "stdio",
+      valid: true,
+      enabled: true,
+      trusted: true,
+      fingerprint: "fp-offline-notes-1",
+      description: mockMCPDescription({
+        command: "uvx",
+        args: ["demo-mcp-server"],
+        envKeys: ["DEMO_TOKEN"],
+      }),
+      tools: [
+        {
+          id: "mcp__offline-notes__list_notes_4d5e6f70",
+          name: "list_notes",
+          title: "List notes",
+          description: "List local notes.",
+        },
+      ],
+      discovered: true,
+      runtime: "error",
+      connectingUntil: 0,
+      lastError: "mcp: connect: context deadline exceeded",
+      configError: "",
+    },
+  ];
+}
+
+function createMockInstructions(): SystemInstruction[] {
+  return [
+    {
+      id: "ins_style",
+      name: "Response style",
+      content: "Keep replies concise and friendly.",
+      enabled: true,
+    },
+    {
+      id: "ins_privacy",
+      name: "Privacy",
+      content: "Do not reveal private data unless the user explicitly asks for it.",
+      enabled: true,
+    },
+    {
+      id: "ins_ideas",
+      name: "Brainstorming",
+      content: "When asked for options, suggest three alternatives.",
+      enabled: false,
+    },
+  ];
+}
+
+function mockInstructionFields(
+  name: string,
+  content: string,
+): { name: string; content: string } {
+  const trimmedName = name.trim();
+  if (trimmedName === "") {
+    throw new Error("settings: invalid instruction: name is empty");
+  }
+  if ([...trimmedName].length > MOCK_INSTRUCTION_NAME_LIMIT) {
+    throw new Error(
+      `settings: invalid instruction: name longer than ${MOCK_INSTRUCTION_NAME_LIMIT} characters`,
+    );
+  }
+  const trimmedContent = content.trim();
+  if (trimmedContent === "") {
+    throw new Error("settings: invalid instruction: content is empty");
+  }
+  if (mockTextEncoder.encode(trimmedContent).length > MOCK_INSTRUCTION_CONTENT_BYTES) {
+    throw new Error(
+      `settings: invalid instruction: content longer than ${MOCK_INSTRUCTION_CONTENT_BYTES} bytes`,
+    );
+  }
+  return { name: trimmedName, content: trimmedContent };
+}
+
+function throwIfMockMCPActionError(): void {
+  if (mockStorageFlag("lily.mcp.mockActionError") === "1") {
+    throw new Error("mock MCP action failed (lily.mcp.mockActionError)");
+  }
+}
+
+function throwIfMockInstructionSaveError(): void {
+  if (mockStorageFlag("lily.instructions.mockSaveError") === "1") {
+    throw new Error("mock instruction save failed (lily.instructions.mockSaveError)");
+  }
+}
+
 class MockBackend implements Backend {
   private messages: Message[] = [];
   private usageRecords: MockUsageRecord[] = [];
@@ -1679,6 +1926,14 @@ class MockBackend implements Backend {
   private generation: Generation | null = null;
   private settings: Settings = structuredClone(DEFAULT_SETTINGS);
   private profiles: StoredProfile[] = structuredClone(DEFAULT_PROFILES);
+  private mcpGlobalEnabled = true;
+  private mcpReloadError = "";
+  private mcpServers: MockMCPServer[] = createMockMCPServers();
+  private mcpToolPrefs = new Map<string, boolean>([
+    ["mcp__network-search__fetch_page_9f8e7d6c", false],
+  ]);
+  private instructions: SystemInstruction[] = createMockInstructions();
+  private instructionSeq = 1;
   private keyringSecrets = new Set<string>();
   private envSecrets = new Set<string>();
   private dotenvSecrets = new Set<string>();
@@ -1709,6 +1964,7 @@ class MockBackend implements Backend {
 
   constructor() {
     this.seed();
+    this.reconcileMCPRuntime();
   }
 
   private seed(): void {
@@ -2511,6 +2767,314 @@ class MockBackend implements Backend {
     }
     this.keyringSecrets.delete(trimmedRef);
     return this.secretStatus(trimmedRef);
+  }
+
+  async getMCPServers(): Promise<MCPSnapshot> {
+    await delay(LATENCY_MS);
+    if (mockStorageFlag("lily.mcp.mockLoadError") === "1") {
+      throw new Error("mock MCP load failed (lily.mcp.mockLoadError)");
+    }
+    return structuredClone(this.mcpSnapshot());
+  }
+
+  async reloadMCP(): Promise<MCPSnapshot> {
+    await delay(LATENCY_MS * 2);
+    throwIfMockMCPActionError();
+    if (mockStorageFlag("lily.mcp.mockReloadError") === "1") {
+      this.mcpReloadError = 'config: mcp: invalid server "broken": url is required';
+      return structuredClone(this.mcpSnapshot());
+    }
+    this.mcpReloadError = "";
+    this.reconcileMCPRuntime();
+    return structuredClone(this.mcpSnapshot());
+  }
+
+  async confirmMCPTrust(id: string, fingerprint: string): Promise<MCPSnapshot> {
+    await delay(LATENCY_MS);
+    throwIfMockMCPActionError();
+    const trimmedID = id.trim();
+    const trimmedFingerprint = fingerprint.trim();
+    if (trimmedID === "" || trimmedFingerprint === "") {
+      throw new Error("bootstrap: mcp: server configuration changed; review the current version");
+    }
+    const server = this.mcpServers.find((item) => item.id === trimmedID);
+    if (!server) {
+      throw new Error("bootstrap: mcp: unknown server");
+    }
+    if (!server.valid) {
+      throw new Error("bootstrap: mcp: server has no valid configuration");
+    }
+    if (!server.fingerprint || server.fingerprint !== trimmedFingerprint) {
+      throw new Error("bootstrap: mcp: server configuration changed; review the current version");
+    }
+    server.trusted = true;
+    this.reconcileMCPRuntime();
+    return structuredClone(this.mcpSnapshot());
+  }
+
+  async reconnectMCP(id: string): Promise<MCPSnapshot> {
+    await delay(LATENCY_MS);
+    throwIfMockMCPActionError();
+    const trimmedID = id.trim();
+    const server = this.mcpServers.find((item) => item.id === trimmedID);
+    if (!server) {
+      throw new Error("bootstrap: mcp: unknown server");
+    }
+    if (!server.valid) {
+      throw new Error("bootstrap: mcp: server has no valid configuration");
+    }
+    if (!this.mcpGlobalEnabled || !server.enabled || !server.trusted) {
+      return structuredClone(this.mcpSnapshot());
+    }
+    server.runtime = "connecting";
+    server.connectingUntil = Date.now() + MOCK_MCP_CONNECT_MS;
+    server.lastError = "";
+    return structuredClone(this.mcpSnapshot());
+  }
+
+  async setMCPEnabled(enabled: boolean): Promise<MCPSnapshot> {
+    await delay(LATENCY_MS);
+    throwIfMockMCPActionError();
+    if (typeof enabled !== "boolean") {
+      throw new Error("MCP enabled must be a boolean");
+    }
+    this.mcpGlobalEnabled = enabled;
+    this.reconcileMCPRuntime();
+    return structuredClone(this.mcpSnapshot());
+  }
+
+  async setMCPServerEnabled(id: string, enabled: boolean): Promise<MCPSnapshot> {
+    await delay(LATENCY_MS);
+    throwIfMockMCPActionError();
+    if (typeof enabled !== "boolean") {
+      throw new Error("MCP server enabled must be a boolean");
+    }
+    const server = this.mcpServers.find((item) => item.id === id.trim());
+    if (!server) {
+      throw new Error("bootstrap: mcp: unknown server");
+    }
+    server.enabled = enabled;
+    this.reconcileMCPRuntime();
+    return structuredClone(this.mcpSnapshot());
+  }
+
+  async setMCPToolEnabled(toolID: string, enabled: boolean): Promise<MCPSnapshot> {
+    await delay(LATENCY_MS);
+    throwIfMockMCPActionError();
+    if (typeof enabled !== "boolean") {
+      throw new Error("MCP tool enabled must be a boolean");
+    }
+    const trimmedID = toolID.trim();
+    const known = this.mcpServers.some(
+      (server) =>
+        server.valid &&
+        server.discovered &&
+        server.tools.some((item) => item.id === trimmedID),
+    );
+    if (!known) {
+      throw new Error("bootstrap: mcp: unknown tool");
+    }
+    this.mcpToolPrefs.set(trimmedID, enabled);
+    return structuredClone(this.mcpSnapshot());
+  }
+
+  async getInstructions(): Promise<SystemInstruction[]> {
+    await delay(LATENCY_MS);
+    if (mockStorageFlag("lily.instructions.mockLoadError") === "1") {
+      throw new Error("mock instructions load failed (lily.instructions.mockLoadError)");
+    }
+    return structuredClone(this.instructions);
+  }
+
+  async createInstruction(
+    name: string,
+    content: string,
+    enabled: boolean,
+  ): Promise<SystemInstruction[]> {
+    await delay(LATENCY_MS * 2);
+    throwIfMockInstructionSaveError();
+    if (this.instructions.length >= MOCK_INSTRUCTIONS_LIMIT) {
+      throw new Error(
+        `settings: create instruction: at most ${MOCK_INSTRUCTIONS_LIMIT} instructions`,
+      );
+    }
+    if (typeof enabled !== "boolean") {
+      throw new Error("instruction enabled must be a boolean");
+    }
+    const fields = mockInstructionFields(name, content);
+    let id = `ins_mock_${this.instructionSeq}`;
+    while (this.instructions.some((instruction) => instruction.id === id)) {
+      this.instructionSeq += 1;
+      id = `ins_mock_${this.instructionSeq}`;
+    }
+    this.instructionSeq += 1;
+    this.instructions.push({ id, ...fields, enabled });
+    return structuredClone(this.instructions);
+  }
+
+  async updateInstruction(
+    id: string,
+    name: string,
+    content: string,
+    enabled: boolean,
+  ): Promise<SystemInstruction[]> {
+    await delay(LATENCY_MS * 2);
+    throwIfMockInstructionSaveError();
+    const trimmedID = id.trim();
+    if (trimmedID === "") {
+      throw new Error("instruction id is required");
+    }
+    if (typeof enabled !== "boolean") {
+      throw new Error("instruction enabled must be a boolean");
+    }
+    const index = this.instructions.findIndex((instruction) => instruction.id === trimmedID);
+    if (index < 0) {
+      throw new Error(`instruction not found: ${trimmedID}`);
+    }
+    const fields = mockInstructionFields(name, content);
+    this.instructions[index] = { id: trimmedID, ...fields, enabled };
+    return structuredClone(this.instructions);
+  }
+
+  async deleteInstruction(id: string): Promise<SystemInstruction[]> {
+    await delay(LATENCY_MS * 2);
+    throwIfMockInstructionSaveError();
+    const trimmedID = id.trim();
+    if (trimmedID === "") {
+      throw new Error("instruction id is required");
+    }
+    const index = this.instructions.findIndex((instruction) => instruction.id === trimmedID);
+    if (index < 0) {
+      throw new Error(`instruction not found: ${trimmedID}`);
+    }
+    this.instructions.splice(index, 1);
+    return structuredClone(this.instructions);
+  }
+
+  async reorderInstructions(ids: string[]): Promise<SystemInstruction[]> {
+    await delay(LATENCY_MS * 2);
+    throwIfMockInstructionSaveError();
+    if (!Array.isArray(ids) || ids.length !== this.instructions.length) {
+      throw new Error("settings: reorder instructions: exact permutation required");
+    }
+    const byID = new Map(this.instructions.map((instruction) => [instruction.id, instruction]));
+    const seen = new Set<string>();
+    const reordered: SystemInstruction[] = [];
+    for (const id of ids) {
+      if (typeof id !== "string" || seen.has(id) || !byID.has(id)) {
+        throw new Error("settings: reorder instructions: exact permutation required");
+      }
+      seen.add(id);
+      reordered.push(byID.get(id)!);
+    }
+    this.instructions = reordered;
+    return structuredClone(this.instructions);
+  }
+
+  private mcpServerStatus(server: MockMCPServer): string {
+    if (!server.valid) {
+      return "invalid";
+    }
+    if (!server.trusted) {
+      return "untrusted";
+    }
+    if (!this.mcpGlobalEnabled || !server.enabled) {
+      return "disabled";
+    }
+    if (server.runtime === "error") {
+      return "error";
+    }
+    if (server.runtime === "connected") {
+      return "connected";
+    }
+    return "connecting";
+  }
+
+  private mcpSnapshot(): MCPSnapshot {
+    this.advanceMCPConnections();
+    const servers: MCPServer[] = [...this.mcpServers]
+      .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
+      .map((server) => {
+        const status = this.mcpServerStatus(server);
+        const active = status === "connected";
+        const tools: MCPTool[] =
+          server.valid && server.discovered
+            ? server.tools.map((tool) => {
+                const enabled = this.mcpToolPrefs.get(tool.id) ?? true;
+                return {
+                  id: tool.id,
+                  name: tool.name,
+                  ...(tool.title ? { title: tool.title } : {}),
+                  ...(tool.description ? { description: tool.description } : {}),
+                  enabled,
+                  available: active && enabled,
+                };
+              })
+            : [];
+        const error = server.valid ? server.lastError : server.configError;
+        return {
+          id: server.id,
+          type: server.type,
+          status,
+          enabled: server.enabled,
+          trusted: server.valid && server.trusted,
+          active,
+          ...(server.fingerprint ? { fingerprint: server.fingerprint } : {}),
+          description: structuredClone(server.description),
+          tools,
+          ...(error ? { error } : {}),
+          ...(server.configError ? { configError: server.configError } : {}),
+        };
+      });
+    return {
+      globalEnabled: this.mcpGlobalEnabled,
+      ...(this.mcpReloadError ? { reloadError: this.mcpReloadError } : {}),
+      servers,
+    };
+  }
+
+  private advanceMCPConnections(): void {
+    const now = Date.now();
+    for (const server of this.mcpServers) {
+      if (server.runtime !== "connecting" || now < server.connectingUntil) {
+        continue;
+      }
+      server.connectingUntil = 0;
+      if (mockStorageFlag("lily.mcp.mockConnectError") === "1") {
+        server.runtime = "error";
+        server.lastError = "mcp: connect: mock connection failed (lily.mcp.mockConnectError)";
+      } else {
+        server.runtime = "connected";
+        server.lastError = "";
+        server.discovered = true;
+      }
+    }
+  }
+
+  private reconcileMCPRuntime(): void {
+    for (const server of this.mcpServers) {
+      if (!server.valid) {
+        continue;
+      }
+      const shouldRun = this.mcpGlobalEnabled && server.enabled && server.trusted;
+      if (!shouldRun) {
+        if (
+          server.runtime === "connecting" ||
+          server.runtime === "connected" ||
+          server.runtime === "error"
+        ) {
+          server.runtime = "idle";
+          server.connectingUntil = 0;
+          server.lastError = "";
+        }
+        continue;
+      }
+      if (server.runtime === "idle") {
+        server.runtime = "connecting";
+        server.connectingUntil = Date.now() + MOCK_MCP_CONNECT_MS;
+        server.lastError = "";
+      }
+    }
   }
 
   private secretStatus(ref: string): SecretStatus {

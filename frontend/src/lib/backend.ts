@@ -338,6 +338,60 @@ export interface UpdateDefaultModelArgs {
   params: UpdateParams;
 }
 
+/** Known MCP server states; the backend may add more, so treat status as open text. */
+export type MCPServerStatus =
+  | "invalid"
+  | "untrusted"
+  | "disabled"
+  | "connecting"
+  | "connected"
+  | "error";
+
+/** Secret-free MCP configuration summary: only env/header key names are exposed. */
+export interface MCPServerDescription {
+  command: string;
+  args: string[];
+  envKeys: string[];
+  url: string;
+  headerKeys: string[];
+}
+
+export interface MCPTool {
+  id: string;
+  name: string;
+  title?: string;
+  description?: string;
+  enabled: boolean;
+  available: boolean;
+}
+
+export interface MCPServer {
+  id: string;
+  type: string;
+  status: MCPServerStatus | string;
+  enabled: boolean;
+  trusted: boolean;
+  active: boolean;
+  fingerprint?: string;
+  description: MCPServerDescription;
+  tools: MCPTool[];
+  error?: string;
+  configError?: string;
+}
+
+export interface MCPSnapshot {
+  globalEnabled: boolean;
+  reloadError?: string;
+  servers: MCPServer[];
+}
+
+export interface SystemInstruction {
+  id: string;
+  name: string;
+  content: string;
+  enabled: boolean;
+}
+
 export type ReplyEventDTO =
   | { kind: "started"; messageId: string }
   | { kind: "delta"; messageId: string; delta: string }
@@ -664,6 +718,28 @@ export interface Backend {
   deleteProfile(kind: string, id: string): Promise<void>;
   setSecret(ref: string, value: string): Promise<SecretStatus>;
   clearSecret(ref: string): Promise<SecretStatus>;
+  getMCPServers(): Promise<MCPSnapshot>;
+  /** Reloads only the MCP section; config load problems arrive as snapshot.reloadError. */
+  reloadMCP(): Promise<MCPSnapshot>;
+  confirmMCPTrust(id: string, fingerprint: string): Promise<MCPSnapshot>;
+  reconnectMCP(id: string): Promise<MCPSnapshot>;
+  setMCPEnabled(enabled: boolean): Promise<MCPSnapshot>;
+  setMCPServerEnabled(id: string, enabled: boolean): Promise<MCPSnapshot>;
+  setMCPToolEnabled(toolID: string, enabled: boolean): Promise<MCPSnapshot>;
+  getInstructions(): Promise<SystemInstruction[]>;
+  createInstruction(
+    name: string,
+    content: string,
+    enabled: boolean,
+  ): Promise<SystemInstruction[]>;
+  updateInstruction(
+    id: string,
+    name: string,
+    content: string,
+    enabled: boolean,
+  ): Promise<SystemInstruction[]>;
+  deleteInstruction(id: string): Promise<SystemInstruction[]>;
+  reorderInstructions(ids: string[]): Promise<SystemInstruction[]>;
   /**
    * Applies an ordered target-free microphone intent. Returns true only when
    * applied; false (without error) when stale/superseded. Real failures reject.

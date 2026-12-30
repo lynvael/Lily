@@ -14,13 +14,22 @@ import { useProfilesStore } from "../../stores/profilesStore";
 import { AdvancedSettingsSection } from "./AdvancedSettingsSection";
 import { AudioSettingsSection } from "./AudioSettingsSection";
 import { EngineProfilesCard } from "./EngineProfilesCard";
+import { InstructionsSettingsSection } from "./InstructionsSettingsSection";
 import { ModelSettingsSection } from "./ModelSettingsSection";
+import { ToolsSettingsSection } from "./ToolsSettingsSection";
 import type { ParamsDraft } from "./sampling";
 import { VoiceSettingsSection } from "./VoiceSettingsSection";
 import { useDefaultModelController } from "./useDefaultModelController";
 import { useSettingsDraft } from "./useSettingsDraft";
 
-type SettingsTab = "model" | "audio" | "voice" | "advanced" | "profiles";
+type SettingsTab =
+  | "model"
+  | "audio"
+  | "voice"
+  | "advanced"
+  | "tools"
+  | "instructions"
+  | "profiles";
 
 function TabErrorDot() {
   return (
@@ -196,6 +205,12 @@ export function SettingsScreen({ bottomPanel }: { bottomPanel?: ReactNode }) {
                 Advanced
                 {advancedInvalid && <TabErrorDot />}
               </TabsTrigger>
+              <TabsTrigger value="tools" className="flex-none">
+                Tools
+              </TabsTrigger>
+              <TabsTrigger value="instructions" className="flex-none">
+                Instructions
+              </TabsTrigger>
               <TabsTrigger value="profiles" className="flex-none">
                 Engine profiles
               </TabsTrigger>
@@ -257,6 +272,19 @@ export function SettingsScreen({ bottomPanel }: { bottomPanel?: ReactNode }) {
                 arbiterPromptError={arbiterPromptError}
                 arbiterRetortPromptError={arbiterRetortPromptError}
               />
+            </TabsContent>
+
+            <TabsContent value="tools" className="flex flex-col gap-6">
+              <ToolsSettingsSection />
+            </TabsContent>
+
+            <TabsContent
+              value="instructions"
+              forceMount
+              hidden={tab !== "instructions"}
+              className="flex flex-col gap-6 data-[state=inactive]:hidden"
+            >
+              <InstructionsSettingsSection />
             </TabsContent>
 
             <TabsContent

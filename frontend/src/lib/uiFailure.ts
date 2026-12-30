@@ -11,6 +11,16 @@ export const FAILURE_OPERATIONS = [
   "profiles.delete",
   "secret.set",
   "secret.clear",
+  "mcp.load",
+  "mcp.reload",
+  "mcp.trust",
+  "mcp.reconnect",
+  "mcp.toggle",
+  "mcp.tool",
+  "instructions.load",
+  "instructions.save",
+  "instructions.delete",
+  "instructions.reorder",
   "audio.devices",
   "audio.monitor",
   "audio.volume",
@@ -90,6 +100,46 @@ const FAILURE_COPY: Record<FailureOperation, FailureCopy> = {
   },
   "secret.clear": {
     explanation: "Could not clear the saved API key.",
+    action: "Try again.",
+  },
+  "mcp.load": {
+    explanation: "Could not load the MCP servers.",
+    action: "Try again. If it still fails, check the Journal for details.",
+  },
+  "mcp.reload": {
+    explanation: "Could not reload the MCP configuration.",
+    action: "Check the MCP section of config.json, then reload again.",
+  },
+  "mcp.trust": {
+    explanation: "Could not confirm trust for this MCP server.",
+    action: "Review the current configuration and try again.",
+  },
+  "mcp.reconnect": {
+    explanation: "Could not reconnect the MCP server.",
+    action: "Try again.",
+  },
+  "mcp.toggle": {
+    explanation: "Could not change the MCP switch.",
+    action: "Try again.",
+  },
+  "mcp.tool": {
+    explanation: "Could not change the MCP tool switch.",
+    action: "Try again.",
+  },
+  "instructions.load": {
+    explanation: "Could not load the instructions.",
+    action: "Try again.",
+  },
+  "instructions.save": {
+    explanation: "Could not save the instruction.",
+    action: "Try again.",
+  },
+  "instructions.delete": {
+    explanation: "Could not delete the instruction.",
+    action: "Try again.",
+  },
+  "instructions.reorder": {
+    explanation: "Could not change the instruction order.",
     action: "Try again.",
   },
   "audio.devices": {
