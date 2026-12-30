@@ -13,8 +13,8 @@ import (
 // averaged stream; 48 kHz -> 16 kHz is an exact 3-sample group average.
 // Upsampling is linear interpolation only. The box low-pass is a deliberate
 // trade-off for speech (cheap, no windowed sinc); measured alias suppression
-// is ~5-10 dB, see docs/architecture/audio-pipeline.md ("Capture, resampling,
-// framing"). Output lags the input by at most one intermediate sample
+// is ~5-10 dB, see docs/ai/architecture/audio-pipeline.md ("Capture, resampling and framing").
+// Output lags the input by at most one intermediate sample
 // (ceil(inRate/outRate) input samples); Flush emits the pending tail by
 // holding the last sample and resets the stream. The output length may differ
 // from n*outRate/inRate by 1-2 samples due to floating-point phase rounding

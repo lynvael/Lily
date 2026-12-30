@@ -228,7 +228,7 @@ func TestResampleAliasSuppression48kTo16k(t *testing.T) {
 
 func TestResampleAliasSuppression32kTo16k(t *testing.T) {
 	// The 2-sample box low-pass is the deliberate trade-off for speech described
-	// in docs/architecture/audio-pipeline.md; this fixes its measured
+	// in docs/ai/architecture/audio-pipeline.md; this fixes its measured
 	// suppression (theoretical cos(pi*10k/32k) ~= 0.556, ~5.1 dB).
 	const (
 		inRate    = 32000

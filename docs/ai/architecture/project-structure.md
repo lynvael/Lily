@@ -1,0 +1,158 @@
+# Project structure
+
+Status: Current
+Scope: stable placement principles and their reasons: where responsibilities belong, the single
+composition-root rule, ownership of state and adapters, native source versus provisioned
+artifacts, and the UI boundary. Context boundaries, dependency direction and import rules belong
+to [contexts.md](contexts.md); runtime wiring, startup and shutdown, build constraints, native
+provisioning and generated bindings belong to [runtime.md](runtime.md); storage belongs to
+[persistence.md](persistence.md); frontend internals belong to
+[frontend.md](../standards/frontend.md). This document states principles, not the current
+directory tree or file inventory; code shows that.
+
+## Placement principles
+
+### One composition root and a thin entry
+
+The executable entry only translates process signals into a composition-root run; it contains no
+logic and registers no adapters. The composition root is the only place where contexts, adapters,
+the engine registry and the UI meet, and the only place allowed to know concrete choices, bridge
+adapters and lifecycle order. Everything else reaches other parts through declared ports.
+
+Why: dependency inversion becomes concrete in one reviewable place; tests substitute fakes at
+those ports; adapters stay replaceable; and there is one lifecycle instead of hidden initialization
+side effects. Runtime order and seam invariants are owned by
+[runtime.md](runtime.md#startup-and-shutdown) and
+[contexts.md](contexts.md#runtime-wiring-owned-by-the-composition-root).
+
+### Dependency direction follows ownership
+
+Each context owns its domain invariants, use cases and consumer-declared ports. Outside code
+reaches a context only through those ports or the provider's public app API, and bridges live only
+in the composition root. If a dependency would point the wrong way, the contract moves into a
+consumer port rather than a shared package.
+
+Why: arrows point inward toward invariants, dependency cycles stay forbidden, and infrastructure
+choices do not leak into domain rules. Allowed edges, forbidden imports and enforcement belong to
+[contexts.md](contexts.md#import-rules).
+
+### Adapters are leaves; shared algorithms stay pure
+
+Adapters implement consumer ports and never import other adapters or the UI. Shared pure
+algorithms such as resampling, frame slicing and probability-based voice segmentation live in
+pure code, avoid CGO and use table-driven tests.
+
+Why: leaves can be swapped and tested independently without pulling infrastructure into each
+other; pure algorithms run without audio hardware, native libraries or a build tag, so they are
+testable everywhere and reusable by several adapters.
+
+Committed upstream native source travels as a Go package with its own binding, never as a
+prebuilt library or downloaded artifact; provisioned runtime binaries stay outside version
+control and follow their own provisioning path. Why: source remains reviewable and reproducible
+from the toolchain, while binary availability, packaging and pinning are environment concerns
+with their own verification ([runtime.md](runtime.md#build-and-native-provisioning)).
+
+### Lily stays one context and one entity
+
+Lily keeps its domain rules (entity, prompt policy, outcome and defaults), outbound ports, app
+facade and interruption arbiter inside one context; the arbiter is a scenario over the same
+entity, not a separate context. Decision adapters implement only Lily's decision port as protocol
+adapters and there are no arbiter-specific adapters; arbitration stays in the arbiter, delegated
+by the app, and defaults stay in the domain.
+
+Why: one Lily entity exists per application lifetime
+([ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md)). A protocol-only
+decision adapter keeps the model technology replaceable without duplicating the entity or
+splitting the context, and arbitration policy has one owner ([barge-in.md](barge-in.md)).
+
+### Standalone tools never live inside conversation
+
+Tools own definitions, a standard-library-only custom registry, validation and execution, reached
+only through the conversation tool-executor port. The composition root builds the registry once
+per conversation service; the default is empty, with no built-in tool, no `create_conversation`
+tool and no conversation callback. Conversation keeps the LLM loop, artifacts, metering and
+cancellation; tools do not live in or import the conversation app.
+
+Why: the conversation loop must not know how tools are implemented or stored, and tools must not
+be able to call back into conversation state. This separation lets tools be added or replaced
+without editing conversation rules
+([ADR-0006 app tools](../decisions/0006-app-tools.md),
+[ADR-0025 standalone tools](../decisions/0025-standalone-tools.md)).
+
+### Deferred capabilities stay contract-only
+
+Permission support is only types and interfaces: no enforcement, wiring, UI or storage, and tools
+do not import it. The integration surface is only the root channel contract (channel kind,
+external reference, outbound text responder), standard-library only, with no runtime, bindings,
+adapters, consumers, registry, permission wiring or voice. Tool integrations use the standalone
+tool mechanism separately.
+
+Why: unbuilt capabilities stay explicit seams without adding coupling, pretending enforcement
+exists, or committing to a runtime early. Planned roles differ: Discord is a channel that will
+send turns through Lily and outbound text through the responder; OpenCode is a model-invoked tool
+that owns its project selection; roles are not mutually exclusive
+([domain-model.md](domain-model.md#permission-contract),
+[integrations/discord.md](../integrations/discord.md),
+[integrations/opencode.md](../integrations/opencode.md)).
+
+### State has one owning layer
+
+Dialogue storage belongs to one persistence adapter that owns single-dialogue reads, writes and
+read models with a single initial migration. There are no per-conversation repositories or
+exchange-move hooks because the product has one Lily dialogue
+([ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
+[persistence.md](persistence.md)).
+
+The voice application owns service lifecycle and goroutine ownership, presentation queue and
+spool policy, capture and voice activity lifecycle, capability reads and reconciliation, the
+microphone monitor, playback and interruption execution, reply-event handling, echo orchestration
+and speech segmentation rules; the `VoiceSession` domain entity remains the state source of truth.
+
+Why: orchestration can change or be tested without moving invariants out of the domain, and each
+runtime resource has one owner to avoid duplicated lifecycle state. Seam constraints stay with
+the voice contracts: a fresh voice activity detector per session (no singleton), a required
+interruption port, native runtime shutdown only after a successful voice stop, and one shared
+reply reader connected to voice for text and speech-recognition turns
+([voice-contracts.md](voice-contracts.md)); startup fallbacks belong to
+[runtime.md](runtime.md#startup-and-shutdown).
+
+### The UI boundary contains no business rules
+
+Bound UI services are thin: they take primitives and DTOs, call app services, map results and
+forward reply and voice events. Business logic, data and secrets live only in Go; the frontend
+owns presentation and local UI state. The UI boundary defines event names and payloads, while
+topic documents own their meaning; the Journal window adds no events and polls its service.
+
+Why: secrets and domain rules never cross into browser code, and backend behavior stays testable
+without a DOM or browser test runner. Generated Wails bindings are disposable build artifacts:
+overwritten, never hand-edited, gitignored and regenerated by development builds and CI.
+Frontend initialization, mock selection and missing-binding behavior belong to
+[frontend.md](../standards/frontend.md); binding generation and the desktop window boundary belong
+to [runtime.md](runtime.md#build-and-native-provisioning).
+
+### Tests follow code ownership
+
+Tests live next to the code they verify; shared fixtures and fakes stay with their owning context
+or adapter; manual real-provider tests use the integration build tag and local configuration.
+Why: tests move with the code they describe, fixtures do not become a cross-context dependency,
+and the real-provider suite stays out of CI
+([testing.md](../standards/testing.md),
+[testing-integration.md](../standards/testing-integration.md)).
+
+## Verification and pending gates
+
+No pending structural gates. Known mobile overlay-task and build-scaffold limitations are owned
+by [runtime.md](runtime.md#build-and-native-provisioning).
+
+## References
+
+- [overview.md](overview.md), [contexts.md](contexts.md), [ports.md](ports.md),
+  [runtime.md](runtime.md), [persistence.md](persistence.md),
+  [frontend.md](../standards/frontend.md), [testing.md](../standards/testing.md)
+- [ADR-0001 wails v3](../decisions/0001-wails-v3.md),
+  [ADR-0002 modular monolith](../decisions/0002-modular-monolith-ddd.md),
+  [ADR-0005 cgo audio build](../decisions/0005-cgo-audio-build.md),
+  [ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md),
+  [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md),
+  [ADR-0025 standalone tools](../decisions/0025-standalone-tools.md),
+  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md)

@@ -40,7 +40,7 @@ linters:
       disable:
         - encoded-compare
         - float-compare
-    # Import architecture from docs/architecture/contexts.md ("Import rules").
+    # Import architecture from docs/ai/architecture/contexts.md ("Import rules").
     # Each rule targets files by path glob and denies whole package prefixes.
     depguard:
       rules:
