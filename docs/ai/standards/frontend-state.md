@@ -24,16 +24,19 @@ the testable state math.
 | Voice | Actual vs desired mic state, pending intent direction, playback message id/error, status error separate from runtime error (only status retryable), devices, mic level, monitor error |
 | Settings | Settings DTO, draft, save queue, diagnostic error, optimistic composer profile switch, in-flight batch and unrefreshed successful default-model overlay |
 | Profiles | Profiles snapshot, cached secret statuses, reload after mutations, list error |
-| Tools (MCP) | MCP snapshot, loading/error, per-action pending counters, serialized snapshot queue, connection-status polling |
+| Tools | Committed neutral global switch, fail-closed loading/error, pending/save error, serialized load/save queue |
+| MCP | MCP snapshot, loading/error, per-action pending counters, serialized snapshot queue, connection-status polling, post-Tools-save refresh |
 | Instructions | Ordered instruction list, loading/error, serialized mutation queue and busy flag |
 | UI | Screen, theme (`lily.theme`), session-only statistics panel state and width |
-| Integrations (planned) | Discord integration state |
+| Integrations | Static OpenCode not-connected/not-available display; no backend state yet (Discord integration state planned) |
 
 Pure rules cover the chat reducer, activity index/expansion, live and snapshot merging, paging
 bookkeeping, draft restore, banner ownership, per-message diagnostics, selector validation, usage
 paging and latest-request-wins resources, settings defaults/validation/grouping, profile form and
-switch state, MCP status/URL/trust-review display, instruction validation/order, voice lifecycle,
-statistics formatting and journal parsing. Storage is limited to the keys in
+switch state, tools switch state, MCP status/URL/trust-review display, instruction
+validation/order, voice lifecycle, statistics formatting, journal parsing, and built-in tool and
+integration catalog descriptors.
+Storage is limited to the keys in
 [frontend.md](frontend.md#module-boundaries-fsd-pages-first); statistics panel state is session-only.
 
 ## Wails event synchronization
@@ -58,6 +61,12 @@ statistics formatting and journal parsing. Storage is limited to the keys in
   responses are ignored by sequence.
 - `voice.transcript` updates only voice status/transcripts; chat messages come from history
   reconciliation. A late transcript never adds a message.
+- `voice.interruption` updates the interruption line; a `silence` decision also requests a
+  newest-history reconcile because the committed user-message batch produces no reply event. The
+  request obeys the shared pending/coalescing rules (deferred while sending or streaming or while
+  a load/reconcile is in flight) and never adds optimistic or transcript messages, changes the
+  active turn or bypasses history sequence guards. A failed save emits no `voice.interruption`, so
+  no silence reconcile runs.
 - `voice.state` drives actual state, `playbackMessageId` and errors; `micEnabled=false` clears
   desired on (auto-off) even with an empty error unless a newer pending enable is in flight; a
   newer state event or capture failure wins over an older mic ack. `voice.micLevel` is an
@@ -235,8 +244,15 @@ Visible save states, footer priority and copy:
   [ADR-0014](../decisions/0014-llm-context-budget.md)); numeric step only sets the input
   attribute (no client step validation).
 
-## MCP and instruction stores
+## Tools, MCP and instruction stores
 
+- The tools store owns the neutral global switch independently of the MCP store: the committed
+  bool is `null` until a successful load (fail closed; toggling before load rejects),
+  loading/error and pending/save error are separate, and load/refresh/save share one serialized
+  queue so a stale load cannot overwrite a newer commit. Toggle stores the backend's committed
+  bool; a failed save keeps the previous committed value and shows a dismissible `tools.toggle`
+  notice. A successful Tools save triggers a separate MCP snapshot refresh through the MCP queue;
+  refresh failure is tracked as an MCP error and never fails or reverts the Tools save.
 - The MCP store holds the last snapshot, loading/error, per-action pending counters and a
   single serialized queue for all snapshot-returning backend calls, so a slower poll or action
   response cannot overwrite newer state. Polling runs only while a server reports `connecting`
@@ -251,8 +267,9 @@ Visible save states, footer priority and copy:
   rejects boundaries or missing IDs before calling the backend. Mutations are disabled while any
   mutation is pending; successful responses replace the list, failures leave the last list and
   surface through the operation-specific notice.
-- The settings footer does not own MCP or instruction failures:
-  [settings.md](../design/settings.md#tools-tab) and
+- The settings footer does not own Tools, MCP or instruction failures:
+  [settings.md](../design/settings.md#tools-tab),
+  [settings.md](../design/settings.md#mcp-tab) and
   [Errors and diagnostics](#errors-and-diagnostics) define their local notices.
 
 ## Statistics resource
@@ -319,7 +336,9 @@ rules:
   keeping dialog and input); `profiles.save`/`profiles.delete` have no Retry button (Save/Create
   or Delete remains; a delete/in-use failure keeps confirmation and profile);
   `secret.set`/`secret.clear` Retry only while the input key or stored key permits a meaningful
-  repeat; client validation stays inline. MCP: `mcp.load` Retry reloads the snapshot only;
+  repeat; client validation stays inline. Tools: `tools.load` Retry reloads the committed tools
+  switch only; `tools.toggle` is a dismissible local notice without automatic retry, with the
+  switch remaining available. MCP: `mcp.load` Retry reloads the snapshot only;
   `mcp.reload` covers load-config/revocation problems and manual reload; `mcp.trust`,
   `mcp.reconnect`, `mcp.toggle` and `mcp.tool` are dismissible local notices without automatic
   retry, with the action remaining available. Instructions: `instructions.load` Retry reloads
@@ -334,8 +353,8 @@ rules:
 
 - Pure state rules are covered by the frontend Node test suite: chat, activity, paging, reply
   failures, banner ownership, statistics resources, settings save/draft/validation/profile
-  dialog/profile switch/selector, MCP status/display/trust-review, instruction validation/order,
-  voice lifecycle, error copy and journal parsing.
+  dialog/profile switch/selector, tools switch state, MCP status/display/trust-review,
+  instruction validation/order, voice lifecycle, error copy and journal parsing.
 - Pending: no DOM/React runner or Vitest yet; component-level state behaviour is verified by
   review and manual checks — policy in [testing.md](testing.md). Native desktop and a user
   database remain unverified.

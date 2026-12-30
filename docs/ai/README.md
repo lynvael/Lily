@@ -20,7 +20,7 @@ Status: Current for all 17 documents.
 | [ports](architecture/ports.md) | Port map, cancellation and error semantics, adapter obligations |
 | [conversation-contracts](architecture/conversation-contracts.md) | Single dialogue, turn and reply streams, tools and bindings, prompt composition, artifacts, history and context budget |
 | [voice-contracts](architecture/voice-contracts.md) | Voice interfaces, buffer ownership, service API, event spool |
-| [settings-contracts](architecture/settings-contracts.md) | Settings, profile, MCP configuration and instruction validation, update semantics, secrets |
+| [settings-contracts](architecture/settings-contracts.md) | Settings, profile, neutral tool access, MCP configuration and instruction validation, update semantics, secrets |
 | [statistics](architecture/statistics.md) | Global ledger, attribution, pricing, per-message reporting |
 | [journal](architecture/journal.md) | Logging contract, reader guarantees, Journal boundary |
 | [engines](architecture/engines.md) | Engine registry, descriptors, validation, pricing |
@@ -68,13 +68,13 @@ Status: Current for all six documents.
 
 ## Planned features and integrations
 
-Status: Planned or deferred unless noted; none implemented.
+Status: Planned or deferred unless noted; no listed ordinary-turn feature is implemented.
 
 | Document | Owns |
 |---|---|
 | [vision](features/vision.md) | Screen and webcam visual input; not MVP |
 | [name-trigger](features/name-trigger.md) | Answer when called by name; design not started |
-| [silent-replies](features/silent-replies.md) | Silent-reply outcome; design not started |
+| [silent-replies](features/silent-replies.md) | Ordinary-turn silent-reply outcome; design not started (barge-in `silence` is current, ADR-0034) |
 | [message-queue](features/message-queue.md) | Deferred single-dialogue queue; current no-queue behavior |
 | [message-undo-redo](features/message-undo-redo.md) | Message-level undo/redo; design not started |
 | [localization](features/localization.md) | Russian UI localization; English UI current |
@@ -114,11 +114,15 @@ Status: Planned or deferred unless noted; none implemented.
 | [0026](decisions/0026-voice-capabilities-playback-suppression-and-metering.md) | Independent voice capabilities, playback suppression and conversational metering | Accepted (implemented; conversation targeting removed by ADR-0028; reconcile placement partially superseded by ADR-0031) |
 | [0027](decisions/0027-reply-activity-and-provider-independent-tts.md) | Reply activity index, compact action UI, provider-independent TTS | Accepted (implemented; MCP metadata by ADR-0029; deferred direction and open questions unchanged) |
 | [0028](decisions/0028-one-lily-one-history.md) | One Lily dialogue, turn history, shared streams and global usage | Accepted (implemented; supersedes ADR-0023 and related per-conversation parts) |
-| [0029](decisions/0029-mcp-tools-and-system-instructions.md) | MCP tools, trust and ordered system instructions | Accepted (implemented; amends ADR-0009, ADR-0014, ADR-0027; placement amended by ADR-0030) |
-| [0030](decisions/0030-mcp-supporting-runtime.md) | MCP as a supporting runtime | Accepted (implemented; `internal/mcp` is a supporting runtime, not a context) |
+| [0029](decisions/0029-mcp-tools-and-system-instructions.md) | MCP tools, trust and ordered system instructions | Accepted (implemented; amends ADR-0009, ADR-0014, ADR-0027; placement amended by ADR-0030; global switch/generation/registry ownership partially superseded by ADR-0036) |
+| [0030](decisions/0030-mcp-supporting-runtime.md) | MCP as a supporting runtime | Accepted (implemented; `internal/mcp` is a supporting runtime, not a context; global switch/generation/registry ownership partially superseded by ADR-0036) |
 | [0031](decisions/0031-hybrid-composition-boundaries.md) | Strict composition root, directed adapters, desktop packages, turns and voice preferences | Accepted (implemented; supersedes ADR-0017 placement; strict root final) |
 | [0032](decisions/0032-frontend-fsd-pages-first.md) | Pages-first strict FSD frontend | Accepted (2026-12-30); phased |
 | [0033](decisions/0033-frontend-zod-validation.md) | Zod for frontend validation | Accepted (2026-12-30); phased |
+| [0034](decisions/0034-silence-barge-in-outcome.md) | Silence as a barge-in outcome | Accepted (2026-12-30) |
+| [0035](decisions/0035-native-desktop-tools.md) | Native desktop tools under the global tool switch | Accepted (2026-12-30) |
+| [0036](decisions/0036-neutral-global-tool-access.md) | Neutral global tool access and peer tool sources | Accepted (2026-12-30); composition, access gating, peer sources and binding placement moved to ADR-0037, and MCP UI global-switch compatibility entry point plus MCP snapshot global flag removed by ADR-0037 |
+| [0037](decisions/0037-toolpool-package.md) | Tool pool package and removal of the MCP global switch surface | Accepted (2026-12-30); partially supersedes ADR-0036 |
 
 Echo cancellation and interruption policy: the echo-dominance gate and its diagnostics were
 removed (item 68; ADR-0019 is historical); P3/P6 owner-hardware verification of the combined

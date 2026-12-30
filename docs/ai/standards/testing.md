@@ -28,7 +28,7 @@ the provider implementation.
 | Adapter contract | Protocol, streaming, errors, capabilities, validators, timeouts, keyring | Local HTTP test server, fixtures |
 | UI bridge | Data mapping, services, event payloads, error wrapping, no secrets | Fake backends and emitters |
 | Supporting runtime | MCP configuration/trust/transports/tool authorization | Local HTTP test server, helper process |
-| Bootstrap wiring | Registries, adapters, MCP combined registry and tools/UI adapters, cgo and non-cgo voice wiring, shutdown, Journal | Fakes; build-tagged files |
+| Bootstrap wiring | Registries, adapters, tool pool and tools/UI adapters, cgo and non-cgo voice wiring, shutdown, Journal | Fakes; build-tagged files |
 | Integration (manual) | Real-provider suite, opt-in | Owner configuration; [testing-integration.md](testing-integration.md) |
 | Manual smoke | Real microphone and speakers, AEC hardware gates, real third-party MCP servers, future Discord and OpenCode | Hardware; [testing-voice.md](testing-voice.md) |
 
@@ -87,9 +87,10 @@ test names.
 - MCP transport and lifecycle contracts: strict `config.json` validation and value redaction,
   stdio minimal-environment and helper-process behavior, Streamable HTTP headers/redirect
   rejection/body caps against local test servers, fingerprint trust/reload/revocation
-  persistence failure, server/tool/global switches, per-reply tool bindings and pre-dispatch
-  denial; runtime tests cover the supporting runtime and bootstrap integration tests cover
-  combined registry/adapters; no real external MCP server or OAuth flow is exercised
+  persistence failure, neutral tool switch and server/tool switches, opaque per-reply tool
+  bindings and pre-dispatch denial; runtime tests cover the supporting runtime and bootstrap
+  integration tests cover the tool pool/adapters and tool-preferences coordination; no
+  real external MCP server or OAuth flow is exercised
   ([ADR-0029 MCP tools and system instructions](../decisions/0029-mcp-tools-and-system-instructions.md),
   [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md)).
 - Speech activity detection: golden speech and silence fixtures with a real local runtime

@@ -12,7 +12,8 @@ processing: [echo-cancellation.md](echo-cancellation.md); UX:
 Decisions: [ADR-0007](../decisions/0007-barge-in-arbiter.md),
 [ADR-0010](../decisions/0010-decision-model-arbiter.md),
 [ADR-0012](../decisions/0012-decision-context-budget.md),
-[ADR-0024](../decisions/0024-one-lily-entity.md).
+[ADR-0024](../decisions/0024-one-lily-entity.md),
+[ADR-0034](../decisions/0034-silence-barge-in-outcome.md).
 
 ## Trigger and flow
 
@@ -42,8 +43,8 @@ barge-in relies on the always-on progressive Sparse→Speex AEC
    the pending barge-in phrase queue. If the turn's speech was suppressed by stop-playback or
    Lily-voice off/read error while barge-in is in flight, capture and the pending decision are
    preserved but the turn silently normalizes to `thinking` (or finishes) instead of returning
-   to a false `speaking` state; `yield`/`retort` keep ordinary cancellation and drain, and a new
-   barge-in still requires an actual playback run
+   to a false `speaking` state; `yield`/`retort`/`silence` keep ordinary cancellation and drain,
+   and a new barge-in still requires an actual playback run
    ([audio-pipeline.md](audio-pipeline.md),
    [ADR-0026](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)). An
    accepted typed send during any barge-in phase or while residual playback of a terminal reply
@@ -55,12 +56,12 @@ barge-in relies on the always-on progressive Sparse→Speex AEC
    failure stops stream handling (generation cancelled, reply failed emitted immediately) and a
    playback-kind failure closes the deferred ack and cancels playback; after the decision the
    failure is applied or the turn settles to `speaking` — `continue`/`retort` with playback
-   already finished/failed finish or fail the turn, `yield` replaces it. Interruption is never
-   entered without an active turn/playback.
+   already finished/failed finish or fail the turn, `yield`/`silence` replace it. Interruption is
+   never entered without an active turn/playback.
 5. A ready transcript moves `transcribing → thinking` (no arbiter) or `transcribing →
    arbitrating` (arbiter configured); arbiter availability comes from the prepared snapshot.
    A decision (valid only from `arbitrating`; else `ErrInvalidDecision`) maps `continue →
-   speaking`, `yield`/`retort → thinking`, and clears `interrupting`
+   speaking`, `yield`/`retort`/`silence → thinking`, and clears `interrupting`
    ([domain-model.md](domain-model.md)).
 
 ## Interruption policy
@@ -69,7 +70,8 @@ Arbitration is optional: `arbiterProfileId` in `settings.json` references a `dec
 ([ADR-0009](../decisions/0009-profiles-and-secrets.md)); empty or blank means no arbiter →
 immediate yield on any speech during `speaking` with no decision usage record. Lily owns the
 policy as a decision-model arbitration scenario over the same Lily entity; defaults and outcome
-rules stay in Lily's domain. Voice calls resolve after STT under its outer timeout
+rules stay in Lily's domain. The arbiter runs only for barge-in speech during `speaking`; it is
+not an ordinary-turn policy. Voice calls resolve after STT under its outer timeout
 (`defaultArbiterTimeout = 3 s`, overridable) and receives the interruption result; the adapter
 maps it to the voice port; voice executes the decision and records usage.
 
@@ -94,9 +96,11 @@ maps it to the voice port; voice executes the decision and records usage.
 - **Model and question**: the arbiter scenario builds a fresh decision model per decision from
   the decision-model factory (profile resolved from settings on each build) and always closes it
   afterwards (close errors log and never override the result). One choice question key
-  `"interruption_decision"` with fixed options `yield`, `continue`, `retort`; instructions are
-  the trimmed configured system prompt or the domain default; criteria map the keys to `null`.
-  Wire schema and provider parsing: [engines.md](engines.md) and
+  `"interruption_decision"` with fixed options `yield`, `continue`, `retort`, `silence`;
+  instructions are the trimmed configured system prompt or the domain default; criteria map the
+  keys to `null`. The built-in prompt reserves `silence` for an explicit request to stop talking
+  or not answer (for example "be quiet", "shut up", "don't answer") and tells the model to yield
+  when in doubt. Wire schema and provider parsing: [engines.md](engines.md) and
   [providers.md](providers.md#decisions-typesafe-jev-protocol).
 - **State**: JSON object `{systemPrompt?, context?, currentReply?, userPhrase}` with trimmed
   values; `systemPrompt` is `defaultModel.systemPrompt`, `context` is the formatted history,
@@ -114,13 +118,13 @@ maps it to the voice port; voice executes the decision and records usage.
   invalid response, and compares `confidence < threshold` (equality passes) to mark the attempt
   failed with low confidence. Usage and answer propagate through failures.
 - **Resolution**: Lily computes one effective outcome for execution and usage detail. A
-  caller-supplied fallback wins → `yield` with no directive. Otherwise a valid `yield`/`continue`
-  applies; `retort` returns the transient directive (trimmed `arbiterRetortPrompt`, or the
-  default retort prompt when blank) and any attempt error resolves to `yield`. The interruption
-  result carries decision, directive, fallback, attempted, failed, duration, profile ID, tokens,
-  answer and error; bootstrap maps the answer plus effective outcome into the voice decision
-  detail (effective is the applied decision; fallback is `""` only when the model decision
-  applied).
+  caller-supplied fallback wins → `yield` with no directive. Otherwise a valid `yield`/`continue`/
+  `silence` applies with an empty directive; `retort` returns the transient directive (trimmed
+  `arbiterRetortPrompt`, or the default retort prompt when blank) and any attempt error resolves
+  to `yield`. The interruption result carries decision, directive, fallback, attempted, failed,
+  duration, profile ID, tokens, answer and error; bootstrap maps the answer plus effective
+  outcome into the voice decision detail (effective is the applied decision; fallback is `""`
+  only when the model decision applied).
 - **Defaults**: the default decision system prompt and retort prompt live in the Lily domain;
   bootstrap passes them to the UI for display. The retort default is: `The user interrupted you
   while you were speaking. Respond in character with a short, emotional, annoyed or cheeky
@@ -149,21 +153,47 @@ exceeds the usable runes.
 ## Outcomes
 
 Every barge-in phrase becomes an ordinary user message; outcomes differ in whether the turn
-continues and whether a retort directive is added
-([ADR-0010](../decisions/0010-decision-model-arbiter.md)).
+continues, whether a new reply is generated and whether a retort directive is added
+([ADR-0010](../decisions/0010-decision-model-arbiter.md),
+[ADR-0034](../decisions/0034-silence-barge-in-outcome.md)).
 
 | Outcome | State | Generation / playback | Phrase handling |
 |---|---|---|---|
 | `yield` | `→ thinking` | cancel playback/TTS and LLM generation; cancel and **drain** the old dialogue stream to terminal/end | clear pending queue; send pending + current phrase in order as one batch, directive empty → ordinary reply |
 | `continue` | `→ speaking` (suppressed turn normalizes to `thinking`/finished) | keep generation and playback; Lily finishes reply (suppressed: no playback) | append to pending queue; at natural reply end send pending in order as one batch (no directive) → ordinary reply |
 | `retort` | `→ thinking` | same cancellation and drain as `yield` | clear pending queue; send pending + current phrase as one batch with the interruption directive as turn directive; ordinary assistant message |
+| `silence` | `→ thinking`, then `listening`/`idle` after commit | same cancellation/drain as `yield`; terminal reply unchanged | clear pending queue; atomically save pending + current as user messages only (no reply/TTS; `voice.interruption` after commit) |
 
+- **Silence batch append**: `silence` takes the same pending + current batch as `yield`, cancels
+  playback/TTS and LLM generation, and drains the old reply stream exactly like `yield`; an
+  already terminal reply keeps its stored result. After the old stream drains, the batch is
+  appended through the dialogue port's `AppendUserMessages` and the turns coordinator's
+  admission: it validates a non-empty batch of non-blank texts, rejects while any assistant
+  reply is active (`ErrGenerationInProgress`), writes all user rows in one transaction or
+  nothing, and creates no assistant message, reply generation, TTS/playback or `reply.*` events.
+  The stored rows are ordinary completed user messages in history and future dialogue context.
+  The session stays `thinking` while the old reply cancels/drains and the append runs; after
+  success `ReplyFinished` returns to `listening` when the mic is enabled, otherwise `idle`.
+  Each saved phrase's STT usage is bound to its appended user message ID after commit, even when
+  the attempt was superseded; failed, canceled or aborted attempts without a commit release usage
+  unattributed.
+- **Silence event and failure**: only after a successful commit does voice emit each phrase as
+  `voice.transcript` and emit `voice.interruption` with decision `silence`; the payload's
+  `transcript` is the current phrase. A write failure emits no `voice.interruption`, returns to
+  `listening`/`idle` with `voice.state` error `failed to save message` (a `voice.runtime` error in
+  the UI), and is never retried automatically. An accepted typed send or new turn cancels a
+  pending deferred silence append before it starts and cancels an in-flight append; if a commit
+  already succeeded (including when the attempt was superseded), its transcript and
+  `voice.interruption` events are still emitted so the UI reconciles the committed history, but
+  the handler does not change a newer turn's state, playback or pending work. A canceled or
+  failed stale append emits no event and no error. Microphone off during a silence append does
+  not cancel it; it completes and returns to `idle`. `Stop` cancels an in-flight append.
 - **No arbiter**: a ready transcript moves `transcribing → thinking`, clears `interrupting`,
   emits the decided event as `yield`; no `arbitrating` state and no usage entry.
 - **Pending phrase queue**: in the voice app, at most 4 entries; further phrases are dropped with
-  a warning. Cleared on `DisableMic`, `yield`/`retort` and before a batch send; this is barge-in
-  `continue` phrase batching, not a send queue. A new turn is accepted only when no reply is
-  active ([ADR-0028](../decisions/0028-one-lily-one-history.md)).
+  a warning. Cleared on `DisableMic`, `yield`/`retort`/`silence` and before a batch send; this is
+  barge-in `continue` phrase batching, not a send queue. A new turn is accepted only when no
+  reply is active ([ADR-0028](../decisions/0028-one-lily-one-history.md)).
 - **Explicit typed text**: typed sends bypass the decision model entirely. If a typed send is
   accepted after a previous terminal reply whose TTS/playback is still residual, the shared
   coordinator retires/suppresses that playback as an interruption before the new turn starts
@@ -181,8 +211,9 @@ continues and whether a retort directive is added
   assistant-message recording call, no standalone retort TTS; the reply is persisted, streamed
   with `reply.*` and voiced normally. If the main LLM fails it is an ordinary failed turn; a
   playback failure after `reply.done` reports via `voice.state`.
-- **Drain**: the old stream is drained on `yield`/`retort` to observe settlement and order
-  terminal events before the new send through the shared turn coordinator
+- **Drain**: the old stream is drained on `yield`/`retort`/`silence` to observe settlement and
+  order terminal events before the next send or user-message append through the shared turn
+  coordinator
   ([conversation-contracts.md](conversation-contracts.md#stream-emission-and-terminal-claim)).
 - **Speech eligibility scope**: provider-independent speech eligibility changes only which reply
   text is spoken and therefore what `currentReply` contains. Barge-in still requires `bargeIn`
@@ -191,8 +222,8 @@ continues and whether a retort directive is added
   TTS failure handling, stop-playback and Lily-voice suppression keep their semantics
   ([audio-pipeline.md](audio-pipeline.md#speech-eligibility-and-live-voice-activity),
   [ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)).
-- **Cancel scopes**: `yield`/`retort` cancel both LLM generation and playback (TTS worker,
-  phrase queue, playback stream); `continue` and `DisableMic` cancel neither; hard
+- **Cancel scopes**: `yield`/`retort`/`silence` cancel both LLM generation and playback (TTS
+  worker, phrase queue, playback stream); `continue` and `DisableMic` cancel neither; hard
   stop/shutdown/context cancel both
   ([audio-pipeline.md](audio-pipeline.md#cancellation-errors-backpressure)).
 
@@ -211,12 +242,17 @@ or secrets.
 
 ## Interruption event payload
 
-`voice.interruption {sessionId, decision, transcript}` is emitted with the effective decision
-and transcript before the state transition; `voice.state` includes `arbitrating`. The payload
-has no `emotion`/`style`/`retort` fields or conversation ID; a contract check pins event kinds
-and payload field sets against the UI DTOs. Voice turns mirror the reply stream with
-`reply.started/delta/done/failed/cancelled` like text turns through the shared reader, so the UI
-shows ordinary chat messages; `yield`/`retort` cancel the previous reply with `reply.cancelled`
+`voice.interruption {sessionId, decision, transcript}` carries the effective decision and
+transcript. `yield`/`continue`/`retort` emit it before the state transition; `silence` emits it
+only after a successful batch commit (including a commit that completed after supersession, for
+history reconciliation; `transcript` is the current phrase and each saved phrase also emits
+`voice.transcript`). A failed or canceled silence append emits no `voice.interruption`;
+`voice.state` reports `thinking` while the append runs and the `failed to save message` error on
+failure. The payload has no `emotion`/`style`/`retort` fields or conversation ID; a contract
+check pins event kinds and payload field sets against the UI DTOs. Voice turns mirror the reply
+stream with `reply.started/delta/done/failed/cancelled` like text turns through the shared
+reader, so the UI shows ordinary chat messages; `yield`/`retort` cancel the previous reply with
+`reply.cancelled`
 and the batch reply streams as a new assistant message; a retort uses the same ordinary stream.
 An accepted typed send retires residual playback without cancelling or rewriting the previous
 terminal reply.
@@ -224,7 +260,8 @@ terminal reply.
 ## Verification and pending gates
 
 Automated checks cover the arbiter policy, context budget, fallback precedence, voice decision
-execution and usage, and shared-reader admission/origin/retirement per
+execution and usage, silence batch append/failure/supersession, user-only append atomicity, and
+shared-reader admission/origin/retirement per
 [testing-voice.md](../standards/testing-voice.md) and [testing.md](../standards/testing.md). Real
 providers, audio hardware, the native desktop shell and a live/user database remain unverified.
 
@@ -242,9 +279,11 @@ protocol only. The old arbiter adapter, decision-model types and sentinels from 
 voice-specific arbiter configuration and options, and system-instructions from the conversation
 ports are removed; the Lily domain's default retort prompt replaces the former voice port type.
 Nil/unconfigured preparation, empty `arbiterProfileId` and any policy failure all behave as
-immediate `yield`; a blank configured retort prompt falls back to the Lily default. There is no
-conversation ID or conversation targeting (ADR-0028). Streaming STT is future and does not
-change the transcriber or this flow.
+immediate `yield`; a blank configured retort prompt falls back to the Lily default. Ordinary-turn
+silent replies remain future ([silent-replies.md](../features/silent-replies.md)); the arbiter
+runs only for barge-in and `silence` is not a general no-reply path. There is no conversation ID
+or conversation targeting (ADR-0028). Streaming STT is future and does not change the transcriber
+or this flow.
 
 ## References
 
@@ -259,7 +298,8 @@ change the transcriber or this flow.
   [ADR-0026 independent voice capabilities, playback suppression and conversational
   metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
   [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
-  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md)
+  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
+  [ADR-0034 silence as a barge-in outcome](../decisions/0034-silence-barge-in-outcome.md)
 - [voice-contracts.md](voice-contracts.md#interruption-port),
   [domain-model.md](domain-model.md#context-lily-core),
   [audio-pipeline.md](audio-pipeline.md), [echo-cancellation.md](echo-cancellation.md),

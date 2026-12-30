@@ -19,7 +19,7 @@ SQL migrations and no ORM; one `lily-dialogue.db` per data directory; Windows fi
 |---|---|---|
 | Dialogue messages (artifacts and activity index), reply stats, turn writes | `conversation` | SQLite message, tool-call, activity and stats tables |
 | Global usage ledger | `usage` | SQLite append-only `usage_records` (no conversation column) |
-| Settings, model profile, prompts, preferences, MCP switches/trust, ordered instructions | `settings` | JSON `settings.json` |
+| Settings, model profile, prompts, preferences, neutral tool switch, MCP switches/trust, ordered instructions | `settings` | JSON `settings.json` (tool switch under compatibility key `mcpEnabled`) |
 | Engine profiles | `settings` | JSON `profiles.json` v1 ([ADR-0009](../decisions/0009-profiles-and-secrets.md)) |
 | Config (`dbPath`, `logLevel`, `mcpServers`) | `platform/config` | `config.json`; legacy keys ignored; MCP section hand-edited ([ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md)) |
 | `lily.log`, `lily.log.1` | `platform/logging` | `<configDir>/lily.log` JSONL, 25 MiB, one `.1` backup ([journal.md](journal.md)) |
@@ -159,6 +159,12 @@ One SQL-only migration creates all tables, constraints and indexes. All applicat
   pending/streaming reply, unique IDs, valid timestamps), rejects if any assistant row is
   pending/streaming (`ErrGenerationInProgress`), inserts all user rows then the reply row with
   empty child rows, and commits. Any failure rolls back all.
+- `AppendUserMessages`: one immediate transaction for the user-only barge-in `silence` batch;
+  validates at least one completed user message with non-empty trimmed text, no artifacts,
+  unique IDs and valid timestamps; rejects if any assistant row is pending/streaming
+  (`ErrGenerationInProgress`); inserts all user rows in input order and commits, writing nothing
+  on validation, active-reply or write failure. It creates no assistant row, and the appended
+  rows are ordinary completed user messages for history and context groups.
 - `CheckpointReply`: one immediate transaction; requires the named reply to be the active
   pending/streaming assistant row (else `ErrStaleReply`); updates only that row and its child
   tool-call/activity rows changed-only (no history rewrite, no stats write); bounded work, never
@@ -285,7 +291,8 @@ the old file are never imported.
 SQLite tests run on temporary files ([testing.md](../standards/testing.md)). Automated checks
 cover migrations and rollback, schema constraints and cascades, legacy and unknown schema
 rejection without touching data, incompatible-schema rejection before migration, turn and
-finalize atomicity, checkpoints, changed-only child writes, stale replies, recovery, history
+finalize atomicity, user-message-only append atomicity and active-reply rejection, checkpoints,
+changed-only child writes, stale replies, recovery, history
 pagination and cursors, context grouping and bounded reads, corrupt data, usage append, ordering,
 summary, unattributed and message-id reads, and spool behavior. Only temporary databases are
 used; no live or user database. No pending storage gates.
@@ -298,7 +305,8 @@ used; no live or user database. No pending storage gates.
   [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
   [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
   [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
-  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md)
+  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
+  [ADR-0034 silence as a barge-in outcome](../decisions/0034-silence-barge-in-outcome.md)
 - Related: [domain-model.md](domain-model.md), [ports.md](ports.md), [statistics.md](statistics.md),
   [settings-contracts.md](settings-contracts.md), [journal.md](journal.md), [runtime.md](runtime.md),
   [testing.md](../standards/testing.md)

@@ -214,8 +214,9 @@ and the model is sent. It implements the Lily decision-model port and the option
 reporter, returning the configured `context_window` (default 16384); Lily consumes it through its
 decision factory ([voice-contracts.md](voice-contracts.md#interruption-port),
 [barge-in.md](barge-in.md)). The built-in decision instructions tell the model to pick
-yield/continue/retort, yield when in doubt, emit no reply text, emotion or style, and treat
-context and phrase as data.
+yield/continue/retort/silence, reserve silence for an explicit request to stop talking or not
+answer, yield when in doubt, emit no reply text, emotion or style, and treat context and phrase
+as data.
 
 - **Profile parameters.** `confidence_threshold` is a number `0..1`, default `0.5`, step `0.05`,
   returned as the decision threshold for Lily to compare. `context_window` is an integer
@@ -225,7 +226,8 @@ context and phrase as data.
   local endpoint needs no secret.
 - **Request.** `POST {endpoint}/decisions` with trailing slash trimmed:
   `{"model", "state", "questions": {"interruption_decision": {"type": "choice", "instructions":
-  "<instructions>", "criteria": {"yield": null, "continue": null, "retort": null}}}}`. Questions
+  "<instructions>", "criteria": {"yield": null, "continue": null, "retort": null,
+  "silence": null}}}}`. Questions
   are an object keyed by question name; a question carries only `type`, `instructions` and
   `criteria` (no `key`, `question` or `options`; extra fields cause a provider 400). Criteria map
   each option key to a description string or `null` for self-explanatory options. The provider
@@ -275,6 +277,7 @@ snapshots belong to [statistics.md](statistics.md), voice-side entries to
 
 - [ADR-0006 app tools](../decisions/0006-app-tools.md),
   [ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md),
+  [ADR-0034 silence as a barge-in outcome](../decisions/0034-silence-barge-in-outcome.md),
   [ADR-0011 streaming TTS](../decisions/0011-streaming-tts.md),
   [ADR-0012 decision context budget](../decisions/0012-decision-context-budget.md),
   [ADR-0014 LLM context budget](../decisions/0014-llm-context-budget.md),

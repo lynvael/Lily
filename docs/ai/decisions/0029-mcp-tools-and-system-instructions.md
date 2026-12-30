@@ -3,7 +3,10 @@
 Status: Accepted (2026-12-30); implemented (2026-12-30); amends the configuration rule of
 [ADR-0009](0009-profiles-and-secrets.md), the budget rule of [ADR-0014](0014-llm-context-budget.md)
 and the MCP metadata reservation of [ADR-0027](0027-reply-activity-and-provider-independent-tts.md);
-placement amended 2026-12-30 by [ADR-0030](0030-mcp-supporting-runtime.md)
+placement amended 2026-12-30 by [ADR-0030](0030-mcp-supporting-runtime.md); global switch,
+access generation and combined tool registry ownership partially superseded by
+[ADR-0036](0036-neutral-global-tool-access.md) (2026-12-30: neutral access owns the switch and
+generation; MCP switch, trust and binding semantics unchanged)
 Date: 2026-12-30
 Deciders: owner
 

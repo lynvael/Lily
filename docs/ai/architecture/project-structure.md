@@ -45,8 +45,10 @@ pure code, avoid CGO and use table-driven tests.
 
 Directed technical adapters under `internal/bootstrap/internal/<direction>` bridge one consumer
 contract each, with one package per direction and no shared bridge package. The directions are
-`dialogue`, `usage`, `lily`, `mcptools`, `mcpui`, `conversationprefs`, `audioprefs`,
-`enginesecrets`, `settingssecrets`, `enginecatalog`, `enginefactory` and `chatui`; `chatui`
+`dialogue`, `usage`, `lily`, `mcptools`, `mcpui`, `toolsexecutor`, `conversationprefs`,
+`audioprefs`, `enginesecrets`, `settingssecrets`, `enginecatalog`, `enginefactory` and `chatui`;
+`mcptools` is the MCP source adapter for `internal/toolpool`, `toolsexecutor` adapts the tool
+pool registry to conversation's tool-executor port, and `chatui`
 carries the UI chat backend and UI reply-event subscriber. They have strict import allowlists,
 may not import the bootstrap root or sibling adapter packages, and are imported only by
 bootstrap wiring ([ADR-0031](../decisions/0031-hybrid-composition-boundaries.md)).
@@ -83,17 +85,33 @@ splitting the context, and arbitration policy has one owner ([barge-in.md](barge
 
 ### Standalone tools never live inside conversation
 
-Tools own definitions, a standard-library-only custom registry, validation and execution, reached
-only through the conversation tool-executor port. The composition root builds the registry once
-per conversation service; the default is empty, with no built-in tool, no `create_conversation`
-tool and no conversation callback. Conversation keeps the LLM loop, artifacts, metering and
-cancellation; tools do not live in or import the conversation app.
+The `internal/tools` package owns core app tool primitives, a static registry, JSON argument
+validation and `Execute`, reached only through the conversation tool-executor port. The package
+contains no built-in tools and no access or composition logic. `internal/toolpool` is a generic
+standalone composition package that owns the access snapshot contract, peer source contract,
+registry, opaque source/generation/local binding envelope, `ErrNotAvailable` and dispatch
+recheck; it imports only the standard library and `internal/tools`, knows no peer runtime, and is
+consumed only inside the bootstrap tree (bootstrap wiring and its adapters). Built-in
+native tools live in `internal/nativetools`, a supporting adapter consumed only by bootstrap
+wiring that implements the tools contract and imports only
+`internal/tools`, the standard library and `golang.org/x/sys`; OS side effects are isolated in
+build-tagged platform files behind clipboard, launcher and system-probe interfaces with
+non-Windows stubs and test fakes
+([ADR-0035](../decisions/0035-native-desktop-tools.md)). The composition root creates
+`<configDir>/workspace` (file tools stay unavailable without fallback if creation fails), builds
+the base registry once per conversation service with the six native tools, and wires
+`toolpool.New(base native tools, settings access provider, mcptools.NewSource(mcpManager))`;
+`mcptools` is only the MCP source adapter, and `toolsexecutor` bridges the tool pool registry to
+conversation. There is no `create_conversation`
+tool and no conversation callback. Conversation keeps the LLM loop,
+artifacts, metering and cancellation; tools do not live in or import the conversation app.
 
 Why: the conversation loop must not know how tools are implemented or stored, and tools must not
 be able to call back into conversation state. This separation lets tools be added or replaced
 without editing conversation rules
 ([ADR-0006 app tools](../decisions/0006-app-tools.md),
-[ADR-0025 standalone tools](../decisions/0025-standalone-tools.md)).
+[ADR-0025 standalone tools](../decisions/0025-standalone-tools.md),
+[ADR-0035 native desktop tools](../decisions/0035-native-desktop-tools.md)).
 
 ### MCP is a supporting runtime, not a bounded context
 
@@ -104,9 +122,12 @@ only the standard library, the MCP SDK, `internal/platform/config` and
 `internal/settings/domain`; it never imports contexts, adapters, tools, UI or bootstrap. Runtime
 constraints stay as in [ADR-0030](../decisions/0030-mcp-supporting-runtime.md): only bootstrap
 wiring and the `mcptools` and `mcpui` adapters under `internal/bootstrap/internal` import it;
-the composition root owns construction and lifecycle, wiring, the combined tool registry and
-those adapters ([ADR-0031](../decisions/0031-hybrid-composition-boundaries.md)). Trust, security
-and contract rules live in [ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md) and
+the composition root owns construction and lifecycle, wiring, the tool pool and
+those adapters ([ADR-0031](../decisions/0031-hybrid-composition-boundaries.md)). MCP reads the
+neutral tool access snapshot read-only, owns MCP-only server/tool switches and trust, and
+reconciles runtime sessions after committed switch changes; it never writes the global switch.
+Trust, security and contract rules live in
+[ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md) and
 [settings-contracts.md](settings-contracts.md#mcp-server-configuration).
 
 Why: external process/network transports and trust state stay isolated and independently
@@ -141,10 +162,26 @@ imports, is a no-op reconciler ([ADR-0031](../decisions/0031-hybrid-composition-
 Why: settings commit semantics stay independent of runtime reconciliation and Wails, while UI,
 settings and voice keep their own package boundaries.
 
+### Tool preference writes stay outside UI, settings and MCP runtime
+
+`internal/toolprefs` is a neutral coordinator consumed only by bootstrap wiring; it imports only
+the standard library and `internal/settings/domain`. The UI `ToolsService` wraps it for the
+neutral global switch; `SetToolsEnabled` serializes the settings save and post-save peer
+reconciliation, returns the committed bool, and logs reconcile errors without failing the save.
+The MCP runtime is the reconciler through a narrow interface and reads the committed tool access
+snapshot read-only; `MCPService` exposes MCP management only, with no global switch or legacy
+setter ([ADR-0036](../decisions/0036-neutral-global-tool-access.md),
+[ADR-0037](../decisions/0037-toolpool-package.md)).
+
+Why: the global tool switch belongs to settings and is independent of MCP ownership, while the
+MCP runtime keeps its lifecycle and reconciliation behind a narrow interface without the tools
+package depending on MCP or UI.
+
 ### Deferred capabilities stay contract-only
 
 Permission support is only types and interfaces: no enforcement, wiring, UI or storage, and tools
-do not import it. The integration surface is only the root channel contract (channel kind,
+do not import it; built-in native tools have no per-tool permissions and are gated by the global
+tool switch. The integration surface is only the root channel contract (channel kind,
 external reference, outbound text responder), standard-library only, with no runtime, bindings,
 adapters, consumers, registry, permission wiring or voice. Tool integrations use the standalone
 tool mechanism separately.
@@ -228,4 +265,7 @@ by [runtime.md](runtime.md#build-and-native-provisioning).
   [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
   [ADR-0029 MCP tools and system instructions](../decisions/0029-mcp-tools-and-system-instructions.md),
   [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md),
-  [ADR-0031 strict composition root](../decisions/0031-hybrid-composition-boundaries.md)
+  [ADR-0031 strict composition root](../decisions/0031-hybrid-composition-boundaries.md),
+  [ADR-0035 native desktop tools](../decisions/0035-native-desktop-tools.md),
+  [ADR-0036 neutral global tool access](../decisions/0036-neutral-global-tool-access.md),
+  [ADR-0037 tool pool package](../decisions/0037-toolpool-package.md)

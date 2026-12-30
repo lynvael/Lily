@@ -40,10 +40,12 @@ active profile under its admission lock; nil leaves it unchanged; instructions a
 are never persisted. Directives are transient (none for typed turns; voice supplies the retort
 directive).
 
-**Interruption policy**: `InterruptionDecision` (`yield`/`continue`/`retort`). Resolution order:
-non-empty caller fallback wins (yield with that fallback, no directive); invalid choice yields
-`invalid_response`; valid yield/continue keeps empty fallback and directive; retort returns the
-trimmed retort prompt, else the default. Defaults are shared with settings UI. Settings snapshot,
+**Interruption policy**: `InterruptionDecision` (`yield`/`continue`/`retort`/`silence`).
+Resolution order: non-empty caller fallback wins (yield with that fallback, no directive);
+invalid choice yields `invalid_response`; valid yield/continue/silence keeps empty fallback and
+directive; retort returns the trimmed retort prompt, else the default. The policy applies only
+to barge-in speech during `speaking`; `silence` is for an explicit request to stop talking and
+is not an ordinary-turn no-reply policy. Defaults are shared with settings UI. Settings snapshot,
 history, budget and provider lifecycle belong to [barge-in.md](barge-in.md#interruption-policy);
 resolution uses only the snapshot taken at speech onset, best-effort history (last 12 raw
 messages; failure logs and omits context) and its bounded timeouts; the domain owns defaults and
@@ -73,6 +75,12 @@ strings; Seed `*int64`; defaults and `Validate()`, rejecting NaN/±Inf with
 profile → `ErrInvalidModelProfile`, else generation-param validation).
 
 ### Turn and atomic begin
+
+**User-message append**: `NewUserMessages` validates a non-empty batch with unique user IDs,
+trims each text (empty → `ErrEmptyMessage`), and builds completed user messages in order without
+a reply placeholder. It backs the barge-in `silence` path, which saves user messages only; no
+turn, assistant message, generation or stream exists. Persistence inserts the whole batch
+atomically and only when no assistant reply is active.
 
 `Turn{UserMessages, Reply}` is the atomic unit of one accepted user batch plus exactly one
 assistant reply; the reply ID is stable for events and cancellation. Creating a turn validates a
@@ -180,16 +188,17 @@ service has no profile list, exposes read-only built-in prompts and applies upda
 
 - Defaults: empty selection and prompts, playback volume 1.0, TTS voice `""`, barge-in on,
   microphone and Lily voice capabilities on, noise suppression on at 15 dB, TTS phrase limit 120
-  runes, preserve thinking on, device IDs `""`, default generation parameters, MCP enabled on
-  with empty server/tool/trust maps, and empty ordered instructions; a missing server or tool
-  switch means enabled.
+  runes, preserve thinking on, device IDs `""`, default generation parameters, neutral tool
+  access enabled on with empty MCP server/tool/trust maps, and empty ordered instructions; a
+  missing server or tool switch means enabled.
 - Restore materializes default generation parameters for an empty profile with zero params;
   non-zero params or a non-empty profile validate. Out-of-range values fail load without clamping:
   noise dB 0..40 (`ErrInvalidNoiseSuppressionDb`), phrase limit 20..1000
   (`ErrInvalidTTSPhraseLimitRunes`), arbiter prompt ≤ 8000 runes (`ErrInvalidArbiterPrompt`),
   playback volume finite in `[0,1]` (`ErrInvalidPlaybackVolume`), TTS voice trimmed ≤ 100 runes
   (`ErrInvalidTTSVoice`), audio device trimmed opaque ID ≤ 256 runes (`ErrInvalidAudioDevice`).
-- Agent settings validate through copy-returning getters: MCP preference maps ≤ 256 entries with
+- Agent settings validate through copy-returning getters: neutral tool access is a committed
+  switch with a process-local generation; MCP preference maps ≤ 256 entries with
   trimmed UTF-8 identifiers ≤ 128 bytes (`ErrInvalidMCPPreference`); instructions are ≤ 64 unique
   entries with trimmed non-empty IDs ≤ 128 bytes, names 1–100 runes and content 1–16 KiB
   (`ErrInvalidInstruction`), update/delete require an existing ID (`ErrInstructionNotFound`),
@@ -202,8 +211,8 @@ service has no profile list, exposes read-only built-in prompts and applies upda
   playback volume, TTS voice, barge-in, TTS phrase limit, preserve thinking, audio devices,
   agent MCP switches/trust and ordered instructions, and the independent microphone and Lily
   voice capabilities. Barge-in defaults on (saved off is honored as half-duplex); AEC has no off
-  switch. Instructions and MCP switches are snapshot per send/reply and never enter dialogue
-  history. Read timing, legacy defaults and event effects:
+  switch. Neutral tool access, instructions and MCP switches are snapshot per send/reply and
+  never enter dialogue history. Read timing, legacy defaults and event effects:
   [settings-contracts.md](settings-contracts.md#preferences-consumed-by-other-contexts),
   [voice-contracts.md](voice-contracts.md#active-profiles-and-audio-preferences).
 - `SettingsUpdated.Field` carries the changed field name.
@@ -243,9 +252,10 @@ dialogue port ([conversation-contracts.md](conversation-contracts.md#dialogue-po
 
 `VoiceState`: `idle`, `listening`, `capturing`, `transcribing`, `arbitrating`, `thinking`,
 `speaking` (`Validate()` → `ErrInvalidVoiceState`). `InterruptionDecision`: `yield`, `continue`,
-`retort` (`Validate()` → `ErrInvalidDecision`). Fields: id, state, `micEnabled`, `interrupting`
-(a barge-in attempt started from `speaking`; the reply may still be active), `startedAt`, segment,
-transcript. A new session starts `idle` with mic off and emits `VoiceSessionStarted`. The mic
+`retort`, `silence` (`Validate()` → `ErrInvalidDecision`). Fields: id, state, `micEnabled`,
+`interrupting` (a barge-in attempt started from `speaking`; the reply may still be active),
+`startedAt`, segment, transcript. A new session starts `idle` with mic off and emits
+`VoiceSessionStarted`. The mic
 target is `listening` when enabled else `idle`; the abort target is `speaking` while interrupting,
 else the mic target. Methods take `now` and clear segment or interrupting as applicable.
 
@@ -260,7 +270,7 @@ else the mic target. Methods take `now` and clear segment or interrupting as app
 | `NoSpeechDetected` | `transcribing` → abort target | not a failure; `NoSpeechDetected` |
 | `TranscriptReady(t, arbiterAvailable)` | `transcribing` → `thinking`; `arbitrating` if interrupting with arbiter; `thinking` + `InterruptionDecided{yield}` if interrupting without arbiter | validates transcript; `TranscriptReady` |
 | `Interrupted` | `speaking` → `capturing` | requires `micEnabled`; sets `interrupting`; `BargeInDetected` |
-| `InterruptionDecided(d)` | `arbitrating` → `thinking` (yield/retort) or `speaking` (continue) | validates decision; clears `interrupting`; `InterruptionDecided` |
+| `InterruptionDecided(d)` | `arbitrating` → `thinking` (yield/retort/silence) or `speaking` (continue) | validates decision; clears `interrupting`; `InterruptionDecided` |
 | `SpeakingStarted` | `thinking` → `speaking` | `SpeakingStarted` |
 | `SpeakingFinished` | `speaking` → `micTarget` | `SpeakingFinished` |
 | `SpeakingFailed` | `speaking` → `micTarget` | TTS/synthesis error; `SpeakingFailed` |
@@ -285,7 +295,9 @@ else the mic target. Methods take `now` and clear segment or interrupting as app
   check, active-turn and playback requirement belong to [barge-in.md](barge-in.md). Playback and
   TTS wait for the decision; `InterruptionDecided` is valid only from `arbitrating` and clears
   `interrupting`; Lily resolves policy errors, timeouts, low confidence, refusal or invalid
-  results to `yield`, and voice applies the effective decision and directive.
+  results to `yield`, and voice applies the effective decision and directive. `silence` moves
+  to `thinking` like `yield`; the user-only append and return to `listening`/`idle` are voice
+  application behavior ([barge-in.md](barge-in.md#outcomes)).
 - Microphone effects on capture, STT, pending barge-in phrases and playback are owned by
   [voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery),
   [audio-pipeline.md](audio-pipeline.md) and [barge-in.md](barge-in.md); the session state reflects
@@ -387,6 +399,7 @@ gate is open.
   [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md),
   [ADR-0025 standalone tools package and executor port](../decisions/0025-standalone-tools.md),
   [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
-  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md)
+  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
+  [ADR-0034 silence as a barge-in outcome](../decisions/0034-silence-barge-in-outcome.md)
   (integration contract: [discord.md](../integrations/discord.md),
   [opencode.md](../integrations/opencode.md))

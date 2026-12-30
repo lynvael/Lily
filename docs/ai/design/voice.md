@@ -43,9 +43,10 @@ The voice surface is owned by the main window, not by the Chat or Settings scree
 - **Active states**: compact icon plus the visible cycle label (`Listening…`, `Capturing
   speech…`, `Transcribing…`, `Deciding how to respond…`, `Thinking…`, `Speaking…`) in one
   `role="status"` `aria-live="polite"` region. The secondary line `Barge-in: Lily stopped` /
-  `Lily continued` / `Lily retorted` appears only when one happened (transcript in title). `Stop playback` appears only
-  while `playbackMessageId` is set. Playback, status and errors work while the microphone
-  capability is off; one status region, no duplicate announcements.
+  `Lily continued` / `Lily retorted` / `Lily stayed silent` appears only when one happened
+  (transcript in title). `Stop playback` appears only while `playbackMessageId` is set. Playback,
+  status and errors work while the microphone capability is off; one status region, no duplicate
+  announcements.
 - **Settings**: visible only while a voice session is active, connecting or needs attention;
   hidden when the mic is off and no session is active; 40×40 mic toggle with actual `Mic on`/`Mic
   off` and solid-bar meter; cannot enable new capture. Journal has no voice controls. In Settings
@@ -113,11 +114,14 @@ The voice surface is owned by the main window, not by the Chat or Settings scree
   the mic action independently of the cycle; Settings shows `Mic on`/`Mic off` independently. One
   `role="status"` `aria-live="polite"` region carries cycle, interruption line and status; no
   duplicate announcements.
-- Interruption feedback: the secondary line `Barge-in: Lily stopped/continued/retorted`
-  (transcript in title) shows only after an interruption and clears on idle, listening, a new
-  capture or a fresh idle/listening state; arbitration shows "Deciding how to respond…".
-  `voice.interruption` carries `{sessionId, decision, transcript}` (no conversation ID; legacy
-  `emotion`/`style`/`retort` removed; a Go contract test pins payload fields).
+- Interruption feedback: the secondary line `Barge-in: Lily stopped/continued/retorted/stayed
+  silent` (transcript in title) shows only after an interruption and clears on idle, listening, a
+  new capture or a fresh idle/listening state;
+  arbitration shows "Deciding how to respond…". `voice.interruption` carries `{sessionId,
+  decision, transcript}` (no conversation ID; legacy `emotion`/`style`/`retort` removed; a Go
+  contract test pins payload fields). A `silence` event is emitted only after the saved user
+  messages commit and triggers a newest-history reconcile so the committed phrases appear without
+  a reply ([frontend-state.md](../standards/frontend-state.md#wails-event-synchronization)).
 - **Spoken reply selection**: speech eligibility follows reply structure
   ([audio-pipeline.md](../architecture/audio-pipeline.md#speech-eligibility-and-live-voice-activity),
   [ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)). The first
@@ -161,11 +165,13 @@ The voice surface is owned by the main window, not by the Chat or Settings scree
   ([ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md)). Noise suppression
   controls: [settings.md](settings.md#voice-tab).
 - **What you see**: a phrase spoken during playback either stops Lily and is answered, lets the
-  current reply finish and answers afterwards, or receives an in-character retort (yield /
-  continue / retort). No arbiter profile is selected by default; without one speech during
-  `speaking` yields immediately. A stopped/suppressed reply never returns to a false `Speaking…`
-  state during barge-in. Decision rules, arbiter fallback and batching:
-  [barge-in.md](../architecture/barge-in.md).
+  current reply finish and answers afterwards, receives an in-character retort, or stops Lily
+  and is kept without a new reply (yield / continue / retort / silence). The built-in decision
+  prompt reserves silence for an explicit request to stop talking: pending and current phrases
+  are saved as user messages with no reply or TTS, and the UI shows `Lily stayed silent`. No arbiter profile is selected by
+  default; without one speech during `speaking` yields immediately. A stopped/suppressed reply
+  never returns to a false `Speaking…` state during barge-in. Decision rules, arbiter fallback
+  and batching: [barge-in.md](../architecture/barge-in.md).
 
 ## Level meter and settings capabilities
 
@@ -239,7 +245,9 @@ The voice surface is owned by the main window, not by the Chat or Settings scree
   the voice state transition is emitted without a duplicate `voice.state` error. A playback
   failure that aborts a reply before its stream terminal emits `reply.cancelled` so chat
   reconciles; the playback error stays in `voice.state`. Stop playback and Lily-voice suppression
-  never emit `reply.cancelled`.
+  never emit `reply.cancelled`. A failed silence save reports `failed to save message` via
+  `voice.state` (`voice.runtime`, dismiss only, no Retry), returns to `listening`/`idle`, emits
+  no `voice.interruption`, and is not retried automatically.
 - Shared wording policy: item 61 ([ui-ux.md](ui-ux.md#errors-and-feedback)); Stop is a status,
   not an error. Mic off never cancels the current reply; the stream is never blocked by voice:
   deltas render incrementally, status sits in the composer control row (or Settings panel), the
@@ -286,11 +294,12 @@ The voice surface is owned by the main window, not by the Chat or Settings scree
 - Pure voice, profile-switch, selector, coordination, settings and failure-copy logic is covered
   by the frontend Node suite; component and DOM-level voice UI behaviour is verified by review and
   mock browser checks until component tests exist ([testing.md](../standards/testing.md)).
-- Backend capability, stop, level, speech eligibility and live voice activity are covered by Go
-  tests and fake voice end-to-end tests
+- Backend capability, stop, level, speech eligibility, live voice activity and barge-in silence
+  batch saving/failure/supersession are covered by Go tests and fake voice end-to-end tests
   ([ADR-0026](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
-  [ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md)); real providers,
-  audio hardware, the native desktop shell and a live/user database remain unverified.
+  [ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md),
+  [ADR-0034](../decisions/0034-silence-barge-in-outcome.md)); real providers, audio hardware, the
+  native desktop shell and a live/user database remain unverified.
 - Voice timing, hardware and measurement verification:
   [testing-voice.md](../standards/testing-voice.md); the P3/P6 owner-hardware verification above
   (combined hybrid) is the remaining UX-relevant verification.
@@ -305,7 +314,8 @@ The voice surface is owned by the main window, not by the Chat or Settings scree
   [ADR-0026 independent voice capabilities, playback suppression and conversational
   metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
   [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
-  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md)
+  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
+  [ADR-0034 silence as a barge-in outcome](../decisions/0034-silence-barge-in-outcome.md)
 - [audio-pipeline.md](../architecture/audio-pipeline.md) — voice lifecycle and playback;
   [barge-in.md](../architecture/barge-in.md);
   [echo-cancellation.md](../architecture/echo-cancellation.md) —

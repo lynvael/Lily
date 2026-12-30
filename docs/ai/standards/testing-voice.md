@@ -118,10 +118,11 @@ thresholds:
 - **Reply settlement**: closing without draining releases dialogue admission; closing while
   reading yields the terminal then end-of-stream; queued events are never evicted after close;
   cancellation is recorded before cancel and wins over buffered chunks/end-of-stream; the voice
-  app drains on `yield`/`retort`.
+  app drains on `yield`/`retort`/`silence`.
 - **Microphone, barge-in and devices**: ordering/supersession and capability errors for mic
   intents; `bargeIn` half-duplex drop and barge-in transitions, deferred failures, pending queue
-  bound 4, typed-turn cancellation of stale capture/STT/arbiter and shared admission/retirement.
+  bound 4, `silence` batch saving/failure/supersession without a reply, typed-turn cancellation
+  of stale capture/STT/arbiter and shared admission/retirement.
   Device-ID validation (trim, 256-rune cap), playback fallback retry once, capture read-error
   mic disable, monitor transitions and level delivery bypassing the event buffer/spool, level
   mapping, numeric/boolean-only voice debug logs and UI error wrapping are covered.

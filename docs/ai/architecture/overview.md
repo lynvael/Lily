@@ -67,10 +67,21 @@ Vision is future scope ([features/vision.md](../features/vision.md)).
   failure or cancellation; terminal state, artifacts and reply statistics commit in one
   transaction, emitted once to the UI and once to the voice handler for both text and voice
   origins ([conversation-contracts.md](conversation-contracts.md#stream-emission-and-terminal-claim)).
-- Tools run through a standalone executor port; the default custom registry is empty, so no
-  built-in tool or side effect exists. Configured MCP servers add model-invoked tools only after
-  explicit fingerprint trust and under global/server/tool switches; each reply binds offered
-  tools and rechecks enablement/trust before dispatch ([ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md)).
+- Tools run through a standalone executor port. Bootstrap registers six built-in native tools
+  (`datetime`, `read_file`, `list_directory`, `open_application`, `clipboard`, `system_info`)
+  alongside configured MCP servers. Native tools run with the user's rights without elevation and
+  have no per-tool permissions; the neutral settings-owned default-on global tool switch gates
+  all offered tools, and the tool pool binds local and source tools behind opaque
+  source/generation/local bindings rechecked before dispatch. File tools
+  are confined to `<configDir>/workspace` with secret-like names excluded and no fallback
+  directory; `open_application` launches only fixed trusted application IDs with no
+  model-supplied paths, commands or arguments; clipboard access is plain text on demand on
+  Windows only; tool arguments and results, including clipboard text and workspace content, can
+  reach the model provider and persist locally in conversation history
+  ([ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md),
+  [ADR-0035](../decisions/0035-native-desktop-tools.md)). Configured MCP servers add
+  model-invoked tools only after explicit fingerprint trust and under the neutral global switch
+  and per-server/per-tool MCP switches.
   Text and voice replies share one prompt: base system prompt, ordered enabled instructions and
   any transient directive. Cancellation targets a specific reply and ignores stale or terminal
   IDs. Startup recovery marks an unfinished reply failed as interrupted, keeping the accepted
@@ -100,9 +111,11 @@ Vision is future scope ([features/vision.md](../features/vision.md)).
   settings; an explicit saved off keeps half-duplex; item 64). A phrase during speaking is
   transcribed; discarded speech, no speech or STT failure returns to speaking without cancelling
   the reply. Without a configured arbiter a transcript yields immediately; otherwise the optional
-  arbiter chooses yield, continue or retort, and failure, timeout, low confidence, refusal or an
-  invalid answer yields. Microphone off stops only capture, transcription and sending speech,
-  never the reply, TTS or playback.
+  arbiter chooses yield, continue, retort or silence (an explicit request to stop talking),
+  and failure, timeout, low confidence, refusal or an invalid answer yields. Silence cancels and
+  drains the current reply like yield, appends pending + current phrases as user messages without
+  a reply or TTS, and reconciles the UI after commit. Microphone off stops only capture,
+  transcription and sending speech, never the reply, TTS or playback.
 - Text and voice turns share one admission barrier. An accepted typed send after a terminal reply
   retires residual playback before the new turn speaks; stale voice results cannot affect a newer
   reply. Presentation events use a bounded queue (256 in memory plus 768 in the SQLite spool,
@@ -176,7 +189,11 @@ placement by [project-structure.md](project-structure.md).
   the native desktop shell and a live user database remain unverified
   ([conversation-contracts.md](conversation-contracts.md#verification-and-pending-gates),
   [persistence.md](persistence.md#verification-and-pending-gates),
-  [audio-pipeline.md](audio-pipeline.md#verification-and-pending-gates)).
+  [audio-pipeline.md](audio-pipeline.md#verification-and-pending-gates)). Native tool bounds,
+  workspace containment and the tool pool access gate/revocation are covered with fake
+  platform side effects; real Windows clipboard, allowlisted launch and system probe behavior
+  remain unverified
+  ([ADR-0035](../decisions/0035-native-desktop-tools.md)).
 
 ## References
 
@@ -189,4 +206,5 @@ placement by [project-structure.md](project-structure.md).
 - [product-decisions.md](../product-decisions.md),
   [ADR-0002 modular monolith](../decisions/0002-modular-monolith-ddd.md),
   [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
-  [ADR-0029 MCP tools and system instructions](../decisions/0029-mcp-tools-and-system-instructions.md)
+  [ADR-0029 MCP tools and system instructions](../decisions/0029-mcp-tools-and-system-instructions.md),
+  [ADR-0035 native desktop tools](../decisions/0035-native-desktop-tools.md)

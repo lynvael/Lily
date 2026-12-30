@@ -189,16 +189,20 @@ hardware gate are owned by [echo-cancellation.md](echo-cancellation.md); gate st
 Voice keeps only the policy boundary it consumes; arbitration policy itself (settings snapshot,
 history, budget, model invocation, threshold, fallback, defaults) is owned by Lily
 ([barge-in.md](barge-in.md), [domain-model.md](domain-model.md#context-lily-core)). Decisions are
-`yield`, `continue`, `retort`. Preparation is opaque with a configured predicate (Lily's
-prepared snapshot wrapper); input is current reply plus user phrase (no conversation ID); the
-result carries decision, directive, fallback, attempted, failed, duration, profile ID, decision
-token usage, decision detail and error. The interruption dependency is required (`nil` →
+`yield`, `continue`, `retort`, `silence`. Preparation is opaque with a configured predicate
+(Lily's prepared snapshot wrapper); input is current reply plus user phrase (no conversation ID);
+the result carries decision, directive, fallback, attempted, failed, duration, profile ID,
+decision token usage, decision detail and error. The interruption dependency is required (`nil` →
 `ErrInvalidOption`); bootstrap adapts Lily's prepare/resolve over the same entity. A preparation
 error logs the arbiter-config read failure and leaves the attempt unconfigured (immediate yield
 after STT). Timeout values and stage boundaries are owned by
 [barge-in.md](barge-in.md#interruption-policy). Voice applies the returned decision, uses the
 directive only for retort, and records decision usage from attempted, failed, duration, profile,
-tokens and detail; it does not classify fallbacks or read arbiter settings.
+tokens and detail; it does not classify fallbacks or read arbiter settings. For `silence` it
+cancels/drains like `yield`, appends the pending + current batch as user messages without a
+reply, and emits `voice.interruption` only after that commit (including a superseded commit, for
+history reconciliation, without touching a newer turn); a write failure reports
+`failed to save message` without the event or automatic retry.
 
 Decision-model types and sentinels (`ErrInvalidDecisionResponse`, `ErrDecisionRefused`,
 `ErrDecisionLowConfidence`) live in the Lily ports; the provider-protocol adapter only speaks the
@@ -346,7 +350,8 @@ ID silences the current assistant reply's speech without cancelling generation, 
   accepted (even if already off; stopping → `ErrStopped`): closes capture, clears mic enabled,
   cancels an in-flight not-yet-sent capture/transcription (and in-flight barge-in
   capture/arbitration) and clears the pending utterance queue. It never cancels the current LLM
-  reply, TTS or playback and does not end the session: active `thinking`/`speaking` continues;
+  reply, TTS or playback and does not end the session: active `thinking`/`speaking` continues
+  (an in-flight silence append still completes and returns to `idle`);
   barge-in `capturing`/`transcribing`/`arbitrating` is cancelled and returns to `speaking`
   (phrase discarded); normal `capturing`/`transcribing` → `idle`; `listening` → `idle`; the
   session moves to `idle` when no turn/playback remains. Barge-in is impossible while mic is off.
@@ -359,10 +364,13 @@ ID silences the current assistant reply's speech without cancelling generation, 
   voice service's own accepted send). It ignores events of an older admission sequence than the
   current turn and rejects a start with a lower sequence or same-sequence different message; a
   higher sequence retires an unseen/terminal previous turn. On a text-originated start it cancels
-  pending unaccepted voice sends (stale STT callbacks are inert, usage unattributed) and
-  retires/suppresses the previous turn's residual playback. On a voice-originated start it marks
-  the matching in-flight voice attempt accepted and binds held STT usage to the user message
-  IDs. Reply settlement flushes usage and settles deferred voice sends. An accepted typed send
+  pending unaccepted voice sends (stale STT callbacks are inert, usage unattributed), cancels a
+  pending/in-flight silence append, and retires/suppresses the previous turn's residual
+  playback; a silence append that already committed still emits its transcript and
+  `voice.interruption` for history reconciliation without changing the new turn. On a
+  voice-originated start it marks the matching in-flight voice attempt accepted and binds held
+  STT usage to the user message IDs. Reply settlement flushes usage and settles deferred voice
+  sends. An accepted typed send
   after a terminal reply retires the previous reply's residual playback as an interruption before
   the new turn speaks; the finished reply stays terminal and its stored result unchanged.
   Explicit typed sends do not consult the decision model.
@@ -394,13 +402,18 @@ has a conversation ID. Reply events (`reply.started/delta/reasoning/tool/activit
 cancelled`) are emitted once by the shared reader for both origins with the payloads in
 [conversation-contracts.md](conversation-contracts.md#chat-ui-contract). `voice.state` is emitted
 on every state change and mic toggle; `voice.transcript` carries the recognized text sent to chat
-(mic on only, emitted after the turn is accepted); `voice.interruption` carries the effective
-decision and transcript before the state transition. Reply-owned failures are not repeated as a
-`voice.state` error: the state transition is still emitted with an empty error, leaving the error
-in the reply terminal event. TTS/playback errors are voice-owned and stay local: reported only
-via the `voice.state` error, also when they occur after `reply.done`. All are presentation
-events, not domain events. A contract check pins event kinds and payload JSON field sets against
-the UI DTOs and proves the spool codec rejects reply/move/activity events.
+(mic on only, emitted after the turn is accepted, or for a `silence` batch after its append
+commits for each saved phrase); `voice.interruption` carries the effective decision and
+transcript before the state transition, except `silence`, which emits only after a successful
+append commit (also when superseded, for history reconciliation) and never on a failed or
+canceled append. A silence append failure reports `failed to save message` via `voice.state`
+from `thinking` and returns to `listening`/`idle`, with no `voice.interruption` and no automatic
+retry. Reply-owned failures are not repeated as a `voice.state` error: the state transition is
+still emitted with an empty error, leaving the error in the reply terminal event. TTS/playback
+errors are voice-owned and stay local: reported only via the `voice.state` error, also when they
+occur after `reply.done`. All are presentation events, not domain events. A contract check pins
+event kinds and payload JSON field sets against the UI DTOs and proves the spool codec rejects
+reply/move/activity events.
 
 Event buffer and spool policy: events are delivered asynchronously through a bounded queue; memory
 holds the oldest FIFO prefix of up to 256 events; the tail spills to SQLite (event spool, up to
@@ -434,8 +447,8 @@ session ID, profile ID, outcome, duration (one-shot TTS / STT wall time), time t
 (streaming TTS first audio / one-shot TTS duration) and whether it is known, audio in, characters
 in, audio out. Decision detail carries question key, model choice, confidence, threshold,
 probabilities, refusal, response ID, model, provider, effective outcome
-(`yield`/`continue`/`retort`), fallback (`""` only when the model decision was applied; else
-`low_confidence`/`refused`/`invalid_response`/`provider_error`/`rate_limited`/`unauthorized`/
+(`yield`/`continue`/`retort`/`silence`), fallback (`""` only when the model decision was applied;
+else `low_confidence`/`refused`/`invalid_response`/`provider_error`/`rate_limited`/`unauthorized`/
 `invalid_request`/`timeout`/`cancelled`) and raw response. Decision usage carries kind, message ID
 (interrupted assistant reply; `""` = unattributed), session ID, profile ID, outcome, duration,
 tokens and whether known, detail. The usage recorder records speech and decision usage; a nil
@@ -446,7 +459,9 @@ Calls run off the loop in goroutines tracked by the service with a detached 2 s 
 on error; stop waits for pending records). STT: one entry per transcription attempt including
 empty transcripts (`ok`) and failures; profile ID is the resolved STT profile; audio in is the
 segment duration; a successful transcript's usage is held and bound to the i-th user message ID
-on dialogue start, while stale/aborted/late-attempt usage is released unattributed. TTS: one
+on dialogue start, or on a committed silence append (including a superseded commit that saved
+its messages), while stale/aborted/late-attempt usage and failed/canceled silence appends without
+a commit are released unattributed. TTS: one
 entry per phrase; one-shot duration equals time to first audio and audio out comes from the clip;
 streaming records time to first audio as the first non-empty chunk (playback-paced total duration
 is not stored as synthesis duration), characters in as the phrase rune count, and
@@ -530,7 +545,8 @@ remain unverified for the voice contracts.
   metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
   [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
   [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
-  [ADR-0031 strict composition root](../decisions/0031-hybrid-composition-boundaries.md)
+  [ADR-0031 strict composition root](../decisions/0031-hybrid-composition-boundaries.md),
+  [ADR-0034 silence as a barge-in outcome](../decisions/0034-silence-barge-in-outcome.md)
 - [audio-pipeline.md](audio-pipeline.md), [echo-cancellation.md](echo-cancellation.md),
   [barge-in.md](barge-in.md), [engines.md](engines.md), [providers.md](providers.md),
   [statistics.md](statistics.md), [ports.md](ports.md)

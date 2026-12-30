@@ -44,9 +44,12 @@ logging to [journal.md](journal.md); settings validation to
   reload; no environment variable or `.env` key overrides them. The only in-app writer is the
   Journal log-level update: key-preserving, atomic, refused with a locked error when the level is
   environment-controlled, and it preserves `mcpServers` verbatim.
-- Files in `%APPDATA%\Lily`: `config.json`, `settings.json` (including MCP switches/trust and
-  instructions), `profiles.json` version 1, `lily.log` and `lily.log.1` (JSON Lines, 25 MiB, one
-  backup, fixed path, no environment variable), and `lily-dialogue.db`. The legacy database
+- Files in `%APPDATA%\Lily`: `config.json`, `settings.json` (including the global tool switch,
+  MCP switches/trust and instructions), `profiles.json` version 1, `lily.log` and `lily.log.1`
+  (JSON Lines, 25 MiB, one backup, fixed path, no environment variable), and `lily-dialogue.db`,
+  plus the `workspace/` directory created at startup (0700) as the only root for `read_file` and
+  `list_directory`; when creation fails those tools stay unavailable without fallback
+  ([ADR-0035](../decisions/0035-native-desktop-tools.md)). The legacy database
   remains untouched and is never opened. `.env.example` shows derived and planned integration
   names; `integration.example.json` is the placeholder for the untracked `local/integration.json`.
 
@@ -76,19 +79,34 @@ logging to [journal.md](journal.md); settings validation to
    `enginefactory` factories and the `enginecatalog` adapter validates the settings catalog
    ([engines.md](engines.md)). The directed `usage` adapter implements both recorder ports,
    resolving model and pricing snapshot from the profile (a missing profile or parse error is
-   logged and the record stays unpriced; [statistics.md](statistics.md)). The MCP supporting
+   logged and the record stays unpriced; [statistics.md](statistics.md)). The composition root
+   creates `<configDir>/workspace` (0700) and builds the base tools registry once with the six
+   native tools (`internal/nativetools`; native tool names are reserved when naming MCP tools;
+   file tools stay unavailable without fallback if workspace creation fails). The MCP supporting
    runtime (`internal/mcp`) is constructed by the composition root from the same `config.json`
    and settings and starts before conversation: startup loads `mcpServers`, reports per-server
    configuration problems without aborting (a file-level parse error already fails scalar config
    loading), and connects only trusted, enabled valid servers asynchronously; untrusted, disabled
-   and invalid entries never start. The composition root owns the runtime's lifecycle, combined
-   tool registry (standalone tools custom registry plus MCP tools), and wires the directed
-   `mcptools` tools adapter and `mcpui` UI backend adapter; only bootstrap wiring and those two
-   adapters import the runtime ([ADR-0030](../decisions/0030-mcp-supporting-runtime.md)). Conversation
-   receives the tool executor through the directed `mcptools` adapter over the combined registry
-   (empty custom registry by default, no built-in tool, not per turn; global switch gates all
-   offered tools; [ADR-0025](../decisions/0025-standalone-tools.md),
-   [ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md)). Immediately after
+   and invalid entries never start. The runtime reads committed neutral tool access and MCP
+   preferences read-only; it owns MCP-only server/tool switches, trust and runtime
+   reconciliation. The composition root owns the runtime's lifecycle, wires the directed
+   `mcptools` MCP source adapter and `mcpui` UI backend adapter, and constructs
+   `internal/toolprefs` over settings and the MCP runtime so neutral tool switch saves are
+   serialized and reconciled after commit; only bootstrap wiring and those two adapters import
+   the runtime ([ADR-0030](../decisions/0030-mcp-supporting-runtime.md),
+   [ADR-0035](../decisions/0035-native-desktop-tools.md)). The tool pool (`toolpool.New`)
+   combines the base native registry with the MCP source (`mcptools.NewSource`) and a lock-free
+   access provider over settings tool access that fails closed before load; `internal/toolpool`
+   owns the access snapshot contract, source contract, registry, binding envelope and dispatch
+   recheck; conversation receives the tool executor through the directed `toolsexecutor` bridge
+   (not per turn; the neutral settings-owned default-on global switch gates all offered tools;
+   native tools have no per-tool permissions; [ADR-0025](../decisions/0025-standalone-tools.md),
+   [ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md),
+   [ADR-0035](../decisions/0035-native-desktop-tools.md)). UI `ToolsService` wraps the
+   tool-preferences coordinator; `MCPService` exposes MCP management only, with no global switch
+   or legacy setter
+   ([ADR-0036](../decisions/0036-neutral-global-tool-access.md),
+   [ADR-0037](../decisions/0037-toolpool-package.md)). Immediately after
    conversation, before voice and UI, interrupted reply recovery runs: an error aborts startup;
    unfinished pending or streaming assistant replies are marked failed with their accepted batch
    kept. One Lily service is created for the application lifetime over the single Lily entity,
@@ -127,7 +145,7 @@ logging to [journal.md](journal.md); settings validation to
    purpose: its debug and info records embed binding arguments and results (user text) and
    Journal polling would amplify returned rows into megabytes, besides request noise; the
    accepted trade-off is that Wails warnings and errors are silent too. Bound services are chat,
-   settings, profiles, instructions, MCP, voice, usage and Journal. A shutdown watcher forwards
+   settings, profiles, instructions, tools, MCP, voice, usage and Journal. A shutdown watcher forwards
    cancellation to the
    application once the platform exists, avoiding a nil-platform race. Journal reader, host,
    desktop Journal adapter and service are wired before the Wails application is created, and
@@ -155,9 +173,11 @@ logging to [journal.md](journal.md); settings validation to
 
 - **Platforms and stubs.** Non-CGO stubs compile only for unit tests: voice is absent,
   availability false, non-empty microphone intent errors, empty-ID Off is accepted, cancellation
-  reports unavailable. `CGO_ENABLED=0` is unsupported. Windows is first, Linux later, macOS not a
-  priority. Wails v3 needs Go ≥ 1.26 (module declares 1.27.5); the module path is
-  `github.com/lynvael/Lily`. Desktop is CGO by default; purego is not the reference
+  reports unavailable. Native tools compile on all platforms: Windows uses Win32 clipboard and
+  allowlisted launcher calls with a system probe; non-Windows returns unavailable clipboard and
+  launcher and a minimal system probe. `CGO_ENABLED=0` is unsupported. Windows is first, Linux
+  later, macOS not a priority. Wails v3 needs Go ≥ 1.26 (module declares 1.27.5); the module path
+  is `github.com/lynvael/Lily`. Desktop is CGO by default; purego is not the reference
   ([ADR-0001 wails v3](../decisions/0001-wails-v3.md)). CGO uses MinGW-w64 GCC.
 - **Commands.** `go build ./...`, `go test ./...`, `go test -race ./...`, `golangci-lint run`
   (`build/` excluded); in `frontend`: `npm run build` (type-check and Vite build), `npm run lint`
@@ -218,10 +238,14 @@ configuration ([testing-integration.md](../standards/testing-integration.md)); t
 keyring smoke test is manual; hardware gates belong to [echo-cancellation.md](echo-cancellation.md)
 and [barge-in.md](barge-in.md). MCP runtime startup/reload/shutdown and transport behavior are
 covered by automated runtime and bootstrap tests with local HTTP and helper-process servers;
-real third-party MCP servers and native desktop smoke remain pending
-([settings-contracts.md](settings-contracts.md#verification-and-pending-gates)). Related pending
-verification: [conversation-contracts.md](conversation-contracts.md#verification-and-pending-gates),
-[persistence.md](persistence.md#verification-and-pending-gates).
+native tool bounds, workspace containment, the tool pool access gate, source/name rules and
+dispatch revocation, tool-preferences save/reconcile serialization, MCP read-only
+access/runtime reconcile and ToolsService committed bool are covered with fake platform
+side effects; real Windows clipboard, allowlisted launch and system
+probe behavior, real third-party MCP servers and native desktop smoke remain pending
+([settings-contracts.md](settings-contracts.md#verification-and-pending-gates),
+[conversation-contracts.md](conversation-contracts.md#verification-and-pending-gates)). Related
+pending verification: [persistence.md](persistence.md#verification-and-pending-gates).
 
 ## References
 
@@ -232,7 +256,10 @@ verification: [conversation-contracts.md](conversation-contracts.md#verification
   [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
   [ADR-0029 MCP tools and system instructions](../decisions/0029-mcp-tools-and-system-instructions.md),
   [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md),
-  [ADR-0031 strict composition root](../decisions/0031-hybrid-composition-boundaries.md)
+  [ADR-0031 strict composition root](../decisions/0031-hybrid-composition-boundaries.md),
+  [ADR-0035 native desktop tools](../decisions/0035-native-desktop-tools.md),
+  [ADR-0036 neutral global tool access](../decisions/0036-neutral-global-tool-access.md),
+  [ADR-0037 tool pool package](../decisions/0037-toolpool-package.md)
 - [project-structure.md](project-structure.md), [persistence.md](persistence.md),
   [journal.md](journal.md), [settings-contracts.md](settings-contracts.md),
   [engines.md](engines.md)

@@ -58,8 +58,9 @@ decision ([product-decisions.md](../product-decisions.md)).
   state only, never text or payloads). Statistics panel state is session-only.
 - Bindings are generated JavaScript modules with JSDoc, not TypeScript, and are not committed;
   TypeScript DTO types mirror them and are checked against the Go UI DTOs. Service modules attach
-  through an import glob with masks for chat, settings, profiles, voice, usage and journal
-  services (voice, usage and journal optional); without generated bindings the project still
+  through an import glob with masks for chat, settings, profiles, voice, usage, journal, MCP,
+  tools and instructions services (voice, usage and journal have fallbacks; missing MCP, tools or
+  instructions bindings throw an actionable error); without generated bindings the project still
   compiles.
 - Planned: feature integrations, integration state, a Wails wrapper layer and shared hooks. State
   rules: [frontend-state.md](frontend-state.md).
@@ -104,8 +105,10 @@ decision ([product-decisions.md](../product-decisions.md)).
     paging past one history page (running tools only during a mock stream), and capability
     updates stopping mock capture or playback;
   - mirrors MCP snapshots (safe descriptions with key names and sanitized URLs, trust states,
-    connection simulation, global/server/tool switches and manual reload errors) and ordered
-    instructions CRUD/limits/order without persisting data;
+    connection simulation, server/tool switches and manual reload errors), the independent
+    neutral tools switch (separate load/save failure flags; the mock global switch gates MCP
+    runtime and availability; the MCP snapshot carries no global switch) and
+    ordered instructions CRUD/limits/order without persisting data;
   - ordered target-free `setMicIntent(sequence, enabled)` requires a positive safe-integer
     sequence, returns `false` at or below the high-water mark or when superseded, treats
     `enabled=false` as Off, and updates mock voice state and events; no conversation id exists;
@@ -134,6 +137,8 @@ decision ([product-decisions.md](../product-decisions.md)).
 | `lily.mcp.mockActionError=1` | MCP mutations reject |
 | `lily.mcp.mockReloadError=1` | manual MCP reload returns a reload error |
 | `lily.mcp.mockConnectError=1` | connecting MCP servers end in error |
+| `lily.tools.mockLoadError=1` | tools switch read fails |
+| `lily.tools.mockSaveError=1` | tools switch save fails |
 | `lily.instructions.mockLoadError=1` | instruction list read fails |
 | `lily.instructions.mockSaveError=1` | instruction mutations reject |
 | `lily.stats.mockSummaryError=1` | usage summary read fails |
@@ -166,7 +171,8 @@ fields are camelCase from the Go DTO JSON tags.
 | `UsageService` | Global all-time summary and paged per-message detail ([statistics.md](../architecture/statistics.md)) |
 | `SettingsService` | Settings DTO and immediate updates (no server-side debounce; capability updates reconcile voice through the `voiceprefs` coordinator); the composer selector reuses `UpdateDefaultModel` |
 | `ProfilesService` | Profile CRUD, descriptors/capabilities, read-only derived `secretRef`, write-only secrets, `keyringAvailable` |
-| `MCPService` | Safe MCP snapshot, manual reload, trust confirmation with fingerprint, reconnect, global/server/tool switches; no env/header values or URL query/credentials |
+| `ToolsService` | Committed neutral global tool switch (`GetToolsEnabled`, `SetToolsEnabled` returning the committed bool); peer reconcile never fails the save |
+| `MCPService` | Safe MCP snapshot, manual reload, trust confirmation with fingerprint, reconnect, server/tool switches; no global switch, global flag or legacy setter; no env/header values or URL query/credentials |
 | `InstructionsService` | Ordered system instruction list, create/update/delete/reorder with backend validation and updated list returns |
 | `VoiceService` | Target-free mic intent, status (`available`, `playbackMessageId`), volume, `StopPlayback`, devices, monitor; `voice.*` |
 | `JournalService` | Open, info, tail/since reads, recording level, reveal; no events — the window polls |
@@ -208,11 +214,13 @@ fields are camelCase from the Go DTO JSON tags.
 - Profiles: capability normalization fills missing/legacy capabilities so older bindings load;
   secret values are write-only and never returned; create/update take profile input without a
   secret reference ([settings-contracts.md](../architecture/settings-contracts.md#profile-ui-boundary)).
-- MCP and instructions: snapshot arrays normalize to `[]`, missing booleans use UI defaults
-  (global/server/tool enabled true, trusted/active/available false), safe descriptions keep only
-  command/args/env key names/sanitized URL/header key names; instruction lists normalize to `[]`.
-  Missing MCP/instructions bindings throw an actionable error naming `wails3 generate bindings`
-  ([settings-contracts.md](../architecture/settings-contracts.md#mcp-and-instruction-ui-boundary)).
+- Tools, MCP and instructions: the tools switch returns the committed bool and the frontend store
+  fails closed until loaded; MCP snapshot arrays normalize to `[]`, missing booleans use UI
+  defaults (server/tool enabled true, trusted/active/available false), safe descriptions keep
+  only command/args/env key names/sanitized URL/header key names; instruction lists normalize to
+  `[]`. Missing tools/MCP/instructions bindings throw an actionable error naming
+  `wails3 generate bindings`
+  ([settings-contracts.md](../architecture/settings-contracts.md#tools-mcp-and-instruction-ui-boundary)).
 - Usage and Journal normalize missing/legacy fields (stats → `null`, arrays → `[]`; journal lock
   reason is only environment or dotenv, editable defaults to unlocked, `appliesLive` true,
   `restartRequired` false; numbers non-negative, default next offset and rotated flag). Usage
@@ -225,8 +233,9 @@ fields are camelCase from the Go DTO JSON tags.
   `!cgo` build (builds are CGO-only) voice is unavailable; controls hide or disable from backend
   status, not a frontend build flag ([voice-contracts.md](../architecture/voice-contracts.md)).
 - Not implemented in the frontend: i18n (English copy; Russian accepted, item 47,
-  [localization](../features/localization.md)), Discord UI, the future OpenCode window,
-  streaming STT partials, Vitest and component tests. Streaming TTS is a backend capability
+  [localization](../features/localization.md)), Discord UI, the OpenCode integration backend (the
+  Integrations tab shows only an honest not-connected/not-available status) and the future
+  OpenCode window, streaming STT partials, Vitest and component tests. Streaming TTS is a backend capability
   ([ADR-0011](../decisions/0011-streaming-tts.md)) with no UI control; linear echo cancellation
   is always on with the microphone ([ADR-0013](../decisions/0013-echo-cancellation.md)), no off
   switch.

@@ -39,9 +39,11 @@ Port signatures live in code.
 ## Profile and repository ports
 
 The dialogue repository persists the single dialogue and serves its read models: `BeginTurn`,
-`CheckpointReply`, `FinalizeReply`, `RecoverInterrupted`, `ReadHistory`, `ContextGroups`,
-`ReadTail`, `LatestAssistantStats`. It returns `ErrStaleReply` for checkpoints or finalizations of
-a non-active reply and `ErrInvalidCursor` for malformed cursors. SQLite is the only adapter
+`AppendUserMessages`, `CheckpointReply`, `FinalizeReply`, `RecoverInterrupted`, `ReadHistory`,
+`ContextGroups`, `ReadTail`, `LatestAssistantStats`. It returns `ErrStaleReply` for checkpoints or
+finalizations of a non-active reply, `ErrGenerationInProgress` when a turn begin or user-message
+append runs while a reply is active, and `ErrInvalidCursor` for malformed cursors. SQLite is the
+only adapter
 ([persistence.md](persistence.md)); no conversation CRUD, list or exchange-move port exists.
 The profile provider and reply preferences are declared here and implemented over settings
 ([settings-contracts.md](settings-contracts.md#preferences-consumed-by-other-contexts));
@@ -80,11 +82,15 @@ History is not memory; the reader has no memory policy or store.
 ## Dialogue port
 
 Narrow consumer-owned port from voice toward the single dialogue with `SendMessages(ctx, texts,
-directive) (replyID string, err error)` and `CancelReply(ctx, replyID) error`. Voice receives
-reply events through the shared `internal/turns` coordinator via a bootstrap-connected
-subscriber and settlement through its reply handler; it imports no conversation package, and
-the directed dialogue adapter plus turns coordinator are the only bridges. There is no
-conversation target, message or conversation-id method, or move notification.
+directive) (replyID string, err error)`, `AppendUserMessages(ctx, texts) (messageIDs []string,
+err error)` and `CancelReply(ctx, replyID) error`. `AppendUserMessages` inserts the texts in
+order as completed user messages without a reply, generation or reply events, shares the turns
+coordinator's admission (waiting for the previous reply stream to drain) and is rejected with
+`ErrGenerationInProgress` while a reply is active. Voice receives reply events through the
+shared `internal/turns` coordinator via a bootstrap-connected subscriber and settlement through
+its reply handler; it imports no conversation package, and the directed dialogue adapter plus
+turns coordinator are the only bridges. There is no conversation target, message or
+conversation-id method, or move notification.
 
 Dialogue event kinds (wire strings): `started`, `delta`, `reasoning`, `tool_call`, `done`,
 `failed`, `cancelled`. Events carry kind, stable reply `MessageID`, user message IDs on started,
@@ -121,26 +127,68 @@ terminal event; `Close()` requests cancellation without waiting for settlement.
 Send commands carry text or texts and the optional prompt composer. The service takes the
 dialogue repository, chat model factory, profile provider and a required tool executor; options
 include logger, clock, usage recorder (nil = no ledger writes) and reply preferences (nil
-preserves stored reasoning). It offers send, history, latest assistant stats, recent messages
-(SQL tail), cancel reply (only the matching active reply; stale, unknown or terminal IDs are
-no-ops), shutdown and recovery. There is no conversation CRUD, list or move, no cancel-generation,
+preserves stored reasoning). It offers send, append user messages, history, latest assistant
+stats, recent messages (SQL tail), cancel reply (only the matching active reply; stale, unknown
+or terminal IDs are no-ops), shutdown and recovery. There is no conversation CRUD, list or move,
+no cancel-generation,
 no record-assistant-message and no tool wiring option; conversation imports no tools package.
 
 App tools: ports declare a tool executor (`Definitions()`, `Execute(ctx, ToolCall)`) and a result
 (content, error flag, side-effect events). Tool definitions may carry optional trusted semantic
 metadata declared by the tool registration (never derived from provider arguments or results);
-MCP tools use the `mcp` kind with server group and display label. Definitions carry an opaque
-`Binding` naming the concrete offered tool instance; `Name` remains the stable tool ID, unique
-and provider-safe across custom and MCP tools. The directed `mcptools` adapter under the
-composition root maps MCP runtime definitions and results into the standalone tools contract and
-supplies semantic metadata; conversation stores it on the action entry. The executor is a required service
-dependency bridged over the composition root's combined registry (standalone tools registry plus
-configured MCP tools; empty custom registry by default, no built-in tools). Definitions go to
-the model each turn; execution is bounded to at most 4 tool
-rounds per user message. The tools package owns lookup, JSON-object argument validation and
-error-result encoding; conversation filters terminal tool events, saves tool-call artifacts and
-metering steps and handles cancellation. A custom tool has no conversation creation side effect
-and cannot create or move anything.
+native tools use the `native` kind with the `Lily` group and a display label/icon, MCP tools use
+the `mcp` kind with server group and display label. Definitions carry an opaque `Binding` naming
+the concrete offered tool instance; `Name` remains the stable tool ID, unique and provider-safe
+across native, custom and MCP tools; bootstrap reserves native tool names when naming MCP tools.
+The directed `mcptools` adapter under the composition root is the MCP source adapter for
+`internal/toolpool` (source id `mcp`): it maps MCP runtime definitions and results into the
+standalone tools contract and supplies semantic metadata; the directed `toolsexecutor` bridge
+adapts the tool pool registry to conversation's tool-executor port; conversation stores metadata
+on the action entry. The executor is a required service dependency bridged over the composition
+root's tool pool (`toolpool.New`): local native tools plus peer sources behind access-gated
+opaque bindings. The `internal/tools` package is core primitives, a static registry and
+`Execute` only and contains no built-in tools; `internal/toolpool` owns the access snapshot
+contract, source contract, registry, binding envelope, `ErrNotAvailable` and dispatch recheck and
+imports only the standard library and `internal/tools`; `internal/nativetools` implements the
+built-in set over the tools contract and is imported only by bootstrap wiring
+([ADR-0035](../decisions/0035-native-desktop-tools.md),
+[ADR-0036](../decisions/0036-neutral-global-tool-access.md),
+[ADR-0037](../decisions/0037-toolpool-package.md)). Definitions go to the model each turn;
+execution is bounded to at most 4 tool rounds per user message. The tools package owns lookup,
+JSON-object argument validation and error-result encoding; conversation filters terminal tool
+events, saves tool-call artifacts and metering steps and handles cancellation. No app tool has a
+conversation creation side effect or can create or move anything.
+
+**Built-in native tools.** Bootstrap registers six built-in tools that run with the user's
+rights without elevation and have no per-tool permissions or switches; the neutral
+settings-owned default-on global tool switch gates them together with MCP tools, and they need
+no trust confirmation
+([ADR-0035](../decisions/0035-native-desktop-tools.md)). Each tool decodes a JSON object argument
+(unknown fields rejected; arguments limited to 128 KiB) and returns JSON content, with an error
+payload on failure:
+
+- `datetime` reports local and UTC RFC 3339 time, time zone, weekday and Unix timestamp.
+- `read_file` reads a UTF-8 text file under `<configDir>/workspace` (path at most 512 bytes);
+  secret-like names are excluded, non-regular files and symlinks are rejected, and content is
+  bounded to 64 KiB with a `truncated` flag. `list_directory` lists one workspace directory
+  without recursion, excludes secret-like entries and returns at most 200 entries (scanning at
+  most 1000) with a `truncated` flag.
+- Workspace paths reject absolute paths, drive or volume prefixes, `..` traversal, colons
+  (alternate data streams) and control characters, then resolve through `os.Root` containment
+  under `<configDir>/workspace`. When the workspace is unavailable both file tools return
+  `workspace is unavailable` and never fall back to another directory.
+- `open_application` accepts only the fixed trusted IDs `notepad`, `calculator`, `explorer`,
+  `paint` and `settings`; Lily chooses the launch target and the model supplies no executable
+  path, command or arguments.
+- `clipboard` reads or writes plain text on the Windows system clipboard only when invoked; it
+  does not monitor clipboard changes. Reads are bounded to 64 KiB with a `truncated` flag and
+  writes to 16 KiB; on non-Windows platforms the tool is unavailable.
+- `system_info` returns only OS, architecture, CPU count, OS version and total memory.
+
+Tool access and binding revocation follow the tool-pool rules below. Tool arguments and
+results, including clipboard text and workspace content, can be sent to the model provider and
+persist in local conversation history
+([ADR-0035](../decisions/0035-native-desktop-tools.md)).
 
 ## SendMessages use case
 
@@ -152,6 +200,15 @@ deferred without a timeline. The service builds a validated turn with fresh user
 a fresh pending reply ID and atomically inserts the completed user messages and pending reply
 before returning the stream. Validation, model-build or begin-turn failure writes nothing.
 Single-message send is the one-text form.
+
+## AppendUserMessages use case
+
+`AppendUserMessages` validates a non-empty batch of non-blank texts, resolves no profile or model
+and emits no reply events. Under the admission lock it rejects while a reply is active
+(`ErrGenerationInProgress`) and writes all messages in input order with fresh IDs in one
+transaction, or writes nothing on validation, active-reply or storage failure. It backs the
+barge-in `silence` outcome after the old reply drains; stored rows are ordinary completed user
+messages in history and future context ([barge-in.md](barge-in.md#outcomes)).
 
 Generation starts streaming and emits started (user message IDs and first-round speech signal),
 then prepares by reading active profile preferences and planning the request budget through the
@@ -169,7 +226,8 @@ before any model call or on restart recovery), validates the terminal reply with
 finalizes atomically (terminal message row, child artifacts, message stats). Usage entries are
 then recorded once per terminal path, detached with a 2 s context (best-effort: errors log
 `usage: record reply` and never fail the reply). Terminal events carry the same stats pointer.
-There is no completed-message insertion API: a retort is an ordinary generated reply.
+There is no assistant-message insertion API: a retort is an ordinary generated reply, and
+user-message-only append (`AppendUserMessages`) never creates an assistant reply.
 
 ## Stream emission and terminal claim
 
@@ -211,15 +269,20 @@ model stream again (at most 4 rounds; exceeding → failed reply).
   locally finalized snapshots are used when save and reconcile fail. Successful tool result
   events are emitted on the active stream; terminal kinds are filtered and warned.
 - **Offered bindings and dispatch revocation.** Preparing a reply snapshots the offered
-  definitions and each binding. An execution must resolve the same name and binding and find it
-  still offered, enabled, trusted and on the same connection instance immediately before dispatch;
-  otherwise the call returns an error tool result (`unknown tool` for a name never offered in
-  that reply, or `not available` for a disabled/revoked/replaced tool) without calling the
-  server. A call for a name absent from that reply's offered set is unknown, and a model cannot
-  retarget an offered binding to a replaced server. The global MCP switch gates all offered tools
-  (including custom registry tools) and invalidates bindings; per-server/per-tool switches,
-  config reload, trust changes and reconnect create new bindings or remove them. Server/tool
-  switches are checked again immediately before dispatch.
+  definitions and each opaque binding from the tool pool. A peer source supplies only
+  its source id, definitions and local-binding lookup; it never sees the access snapshot or other
+  sources. Discovery is local-first, then sources in registration order; the first owner of a name
+  wins, and empty, duplicate or reserved local source ids are ignored. Each binding encodes
+  the access generation, source id and local binding; unbound lookup never resolves, and lookup
+  and execution re-resolve against the current committed access snapshot and source/local binding
+  immediately before dispatch. Missing,
+  disabled, stale-generation, changed-source or revoked bindings return `toolpool.ErrNotAvailable`
+  and an error tool result (`unknown tool` or `not available`) without calling the source. The neutral settings-owned
+  global tool switch gates all offered tools (native, custom and MCP) and invalidates bindings;
+  switching it off revokes calls and switching it back on creates a new generation that does not
+  revive old calls. Per-server/per-tool MCP switches, config reload, trust changes and reconnect
+  create new MCP bindings or remove them; the MCP runtime revalidates authorization and the
+  connection instance before the call. Native tools have no per-tool switch or permission.
 
 Text in a tool-call round stays visible in the same assistant message: deltas become reply deltas
 and are checkpointed; the round's text and reasoning also travel in the transient assistant
@@ -259,7 +322,10 @@ Domain states and restore validation are in [domain-model.md](domain-model.md#co
 Artifacts are assistant-only (reasoning and ordered tool-call records), immutable once terminal,
 with no domain events. Storage caps in bytes, clipped at a rune boundary: reasoning 128 KiB
 (`128<<10`), tool arguments 16 KiB and tool results 16 KiB; clipping latches (later reasoning
-deltas ignored, no error) and truncation is sticky. Only the accepted reasoning fragment is
+deltas ignored, no error) and truncation is sticky. Tool arguments and results, including native
+clipboard text and workspace content, are persisted on the assistant message up to these caps; a
+larger native result is sent to the model in full as a transient tool message but clipped for
+storage with `Truncated` set. Only the accepted reasoning fragment is
 emitted live; provider replay keeps the full stream.
 [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md).
 
@@ -314,10 +380,10 @@ loop using context groups pages
   that reserve.
 - Estimated against the window: the full effective system prompt (base system prompt, enabled
   ordered instructions and the transient directive composed for the turn), every offered tool
-  definition (name, description, JSON-schema parameters, including MCP tools), the current input
-  and the candidate history; each history message costs its content and reasoning estimates plus
-  4 tokens (stored history groups carry no tool-call records); transient tool messages
-  additionally count tool-call name and argument estimates.
+  definition (name, description, JSON-schema parameters, including native and MCP tools), the
+  current input and the candidate history; each history message costs its content and reasoning
+  estimates plus 4 tokens (stored history groups carry no tool-call records); transient tool
+  messages additionally count tool-call name and argument estimates.
 - `available = window − outputReserve − 128 − estimate(effective system prompt, tools)`.
   If available <= 0, the request fails with `ErrContextBudgetExhausted` before any model call
   (the reply is finalized failed). Tools are never dropped to make room
@@ -328,7 +394,9 @@ loop using context groups pages
   skipping). The newest group must fit alone or the request fails with
   `ErrContextBudgetExhausted`. The current turn's transient tool-call and tool-result tail is
   never trimmed, and each tool round re-checks `history + transient <= available`
-  (`ErrContextBudgetExhausted` on overflow).
+  (`ErrContextBudgetExhausted` on overflow). Built-in results are bounded per tool, but a large
+  result (for example a 64 KiB `read_file` or clipboard read) can still exceed a small window
+  and fail the reply with `ErrContextBudgetExhausted` after the tool call.
 - Trimming only selects what the request sends; stored history is never modified, and a provider
   that counts differently still maps to `ErrContextLengthExceeded`.
 
@@ -378,12 +446,16 @@ binding.
 - Adapter contract tests against local HTTP test servers cover port obligations
   ([testing.md](../standards/testing.md)); the real-provider suite is manual only
   ([ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md)).
-- Automated tests cover turn begin, validation no-write, active-reply checkpoints, terminal
+- Automated tests cover turn begin, user-message-only append validation/atomicity and
+  active-reply rejection, validation no-write, active-reply checkpoints, terminal
   settlement, single active reply and no queue, cancel, history pages, context budget (including
   tool refusal without dropping), tool loop, offered bindings and pre-dispatch revocation,
   instruction prompt composition, artifacts and activity, speech signals, domain invariants,
-  dialogue persistence, UI activity mapping and turns coordination.
-- Real providers, audio hardware, the native desktop shell and a live or user database are not
+  dialogue persistence, UI activity mapping, turns coordination, native tool bounds and
+  workspace containment, and the tool pool access gate, source/name rules, opaque bindings and
+  dispatch revocation.
+- Real providers, audio hardware, real Windows clipboard/application launch/system probe
+  behavior, the native desktop shell and a live or user database are not
   verified; manual real-provider checks remain pending. Rendering is owned by
   [design/chat.md](../design/chat.md).
 
@@ -400,6 +472,10 @@ binding.
   [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
   [ADR-0029 MCP tools and system instructions](../decisions/0029-mcp-tools-and-system-instructions.md),
   [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md),
-  [ADR-0031 strict composition root](../decisions/0031-hybrid-composition-boundaries.md)
+  [ADR-0031 strict composition root](../decisions/0031-hybrid-composition-boundaries.md),
+  [ADR-0034 silence as a barge-in outcome](../decisions/0034-silence-barge-in-outcome.md),
+  [ADR-0035 native desktop tools](../decisions/0035-native-desktop-tools.md),
+  [ADR-0036 neutral global tool access](../decisions/0036-neutral-global-tool-access.md),
+  [ADR-0037 tool pool package](../decisions/0037-toolpool-package.md)
 - [settings-contracts.md](settings-contracts.md), [statistics.md](statistics.md),
   [persistence.md](persistence.md), [ports.md](ports.md), [domain-model.md](domain-model.md)

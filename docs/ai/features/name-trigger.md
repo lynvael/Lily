@@ -14,7 +14,7 @@ No trigger-word feature exists.
 Target behavior:
 
 - When the user says or addresses Lily by name or a derivative, Lily always replies, even if a
-  future silent-reply arbiter would skip the turn ([silent-replies.md](silent-replies.md)).
+  future ordinary-turn silent-reply outcome would skip the turn ([silent-replies.md](silent-replies.md)).
 - Candidate words include Russian forms such as "Лили", "Лилия", "Лиля", "Лиль", and possibly
   Latin "Lily"/"Lili"; the final word list is open.
 - Detection either from transcript text (word match) or a wake-word-style detector; the choice is
@@ -26,7 +26,7 @@ Target behavior:
 - Does the name only force a reply, or also open the microphone like a wake-word?
 - Is the name stripped from the phrase or kept for the LLM?
 - Voice only or text chat too?
-- Interaction with the silent-reply arbiter: does the name override silence unconditionally?
+- Interaction with ordinary-turn silence: does the name override it unconditionally?
 
 ## References
 

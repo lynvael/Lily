@@ -57,8 +57,9 @@ decisions.
 
 ## P2 — voice ideas, not designed
 
-- **Silent replies**: an arbiter outcome; design not started
-  ([silent-replies](features/silent-replies.md)).
+- **Silent replies (ordinary turns)**: a no-reply arbiter outcome; design not started
+  ([silent-replies](features/silent-replies.md)). Barge-in explicit-stop `silence` is implemented
+  ([ADR-0034](decisions/0034-silence-barge-in-outcome.md)).
 - **Name trigger**: always answer when called by name, without the wake-word requirement
   ([name-trigger](features/name-trigger.md)).
 - **Wake-word**: a future microphone-open trigger

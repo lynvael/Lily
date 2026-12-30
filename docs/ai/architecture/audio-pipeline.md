@@ -30,12 +30,13 @@ chunks converted).
   legacy-missing settings; an explicit saved `false` is honored), capture and VAD stay active
   during `speaking` and the progressive Sparse→Speex hybrid removes Lily's voice; `bargeIn=false`
   drops `speaking` frames (half-duplex). A phrase during `speaking` interrupts immediately or
-  passes Lily's optional decision-model policy (`yield`/`continue`/`retort`;
+  passes Lily's optional decision-model policy (`yield`/`continue`/`retort`/`silence`;
   [ADR-0007](../decisions/0007-barge-in-arbiter.md),
   [ADR-0010](../decisions/0010-decision-model-arbiter.md),
   [ADR-0012](../decisions/0012-decision-context-budget.md),
-  [ADR-0024](../decisions/0024-one-lily-entity.md)) — [barge-in.md](barge-in.md). Wake word is
-  future.
+  [ADR-0024](../decisions/0024-one-lily-entity.md),
+  [ADR-0034](../decisions/0034-silence-barge-in-outcome.md)) — [barge-in.md](barge-in.md).
+  Wake word is future.
 
 Capture requests 48 kHz mono with AEC or zero rates without it (resolves to 16 kHz mono in shared
 mode); playback follows its negotiated format. Reply events reach the UI once through the shared
@@ -178,10 +179,14 @@ durations, `speechPad >= 0`, `maxSegmentDuration >= minSpeechDuration`, at least
 - **Dialogue**: send appends texts in order as separate user messages (one phrase normally;
   pending + current for `yield`/`retort`; all pending on a natural `continue` flush) and
   generates one streamed reply; the directive is empty except `retort`, where voice passes the
-  interruption directive. A ready transcript moves to `thinking` (or `arbitrating`); arbiter
-  availability comes from the preparation snapshot at speech onset. Voice turns are ordinary
-  messages; reply events reach the UI once through the shared reader and the voice service for
-  speech/state ([voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery),
+  interruption directive. `silence` uses a user-only append of pending + current in one
+  transaction after the old stream drains, with no reply, generation, TTS/playback or `reply.*`
+  events; the stored user messages appear in history and future context
+  ([barge-in.md](barge-in.md#outcomes)). A ready transcript moves to `thinking` (or
+  `arbitrating`); arbiter availability comes from the preparation snapshot at speech onset.
+  Voice turns are ordinary messages; reply events reach the UI once through the shared reader
+  and the voice service for speech/state
+  ([voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery),
   [ADR-0024](../decisions/0024-one-lily-entity.md)).
 - **Phrase split**: deltas accumulate; the splitter uses one limit — `ttsPhraseLimitRunes`
   (integer 20..1000, default 120; slider step 10) or a static override. The limit is read once
@@ -307,9 +312,9 @@ emitting `reply.cancelled`.
   `thinking` and finishes the same way; stop before playback never creates audio.
 - **During barge-in**: capture and the pending decision are preserved; a suppressed turn that
   would return to `speaking` silently normalizes to `thinking`/finished for continue, discard,
-  no-speech, transcription-failure and mic-disable paths (no false `speaking`). `yield`/`retort`
-  keep their ordinary cancellation and drain. A new barge-in still requires an actual playback
-  run.
+  no-speech, transcription-failure and mic-disable paths (no false `speaking`).
+  `yield`/`retort`/`silence` keep their ordinary cancellation and drain; `silence` leaves an
+  already terminal reply unchanged. A new barge-in still requires an actual playback run.
 - **TTS usage**: already-recorded phrases stay; an in-flight synthesis cancelled by the stop is
   recorded `cancelled`; suppressed unstarted phrases record no TTS usage. Empty, mismatched,
   stale or already-stopped ids are no-ops without state events.
@@ -322,15 +327,16 @@ emitting `reply.cancelled`.
 ## Cancellation, errors, backpressure
 
 - **Cancel scopes**: generation context (LLM generation) and playback context (TTS worker,
-  phrase queue, playback stream close). `continue` cancels neither; `yield`/`retort` cancel
-  both; any Lily interruption failure/timeout/low confidence/refusal resolves to `yield`;
+  phrase queue, playback stream close). `continue` cancels neither; `yield`/`retort`/`silence`
+  cancel both; any Lily interruption failure/timeout/low confidence/refusal resolves to `yield`;
   `DisableMic` cancels neither; `StopPlayback` and Lily-voice suppression cancel only
   playback/TTS, never generation; hard stop/shutdown/context cancels both —
   [barge-in.md](barge-in.md#outcomes).
 - **Old stream settlement**: closing the old reply stream and its terminal claim are owned by
   [conversation-contracts.md](conversation-contracts.md#stream-emission-and-terminal-claim); the
-  app still drains the stream to terminal/end on `yield`/`retort` to observe settlement, and the
-  shared coordinator delivers the previous terminal before the next start barrier. Reasoning,
+  app still drains the stream to terminal/end on `yield`/`retort`/`silence` to observe
+  settlement, and the shared coordinator delivers the previous terminal before the next start
+  barrier. Reasoning,
   tool-call and activity events use the shared UI event path, never the voice spool
   ([ADR-0022](../decisions/0022-lively-chat-rendering.md),
   [ADR-0027](../decisions/0027-reply-activity-and-provider-independent-tts.md),
@@ -342,7 +348,9 @@ emitting `reply.cancelled`.
   Mapping: STT failure → transcription failed; empty transcript → no speech (no error); empty
   LLM reply → reply failed from `thinking`; TTS/playback failure → speaking failed from
   `speaking`; interruption failure → effective `yield`; capture read error → mic off with
-  `microphone is unavailable: <cause>`.
+  `microphone is unavailable: <cause>`; silence append failure → `failed to save message` from
+  `thinking` with no `voice.interruption` and no automatic retry (returns to `listening` or
+  `idle`).
 - **Presentation events**: the bounded queue and SQLite spool policy (memory 256, spill 768, cap
   1024, priority eviction, 2 s spool timeout, throttled warnings, `voice.micLevel` exclusion) is
   owned by [voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery)

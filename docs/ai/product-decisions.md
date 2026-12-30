@@ -1,7 +1,7 @@
 # Owner decisions
 
 Status: Current.
-Scope: owner-approved, excluded and deferred decisions by stable number (1–68; never reused).
+Scope: owner-approved, excluded and deferred decisions by stable number (1–69; never reused).
 Behavior, limits and verification live in the linked architecture, standards and design documents;
 rationale and accepted trade-offs live in the linked ADRs. Pending gates:
 [Pending gates and unverified items](#pending-gates-and-unverified-items).
@@ -68,9 +68,10 @@ of gates are owned by the linked topics; this register indexes them.
   moved the active exchange on conversation creation, but **item 66 supersedes it**:
   `create_conversation`, its built-in
   registration, exchange moves and conversation targets are removed; the bounded tool loop and
-  standalone custom-tool registry remain.
+  standalone tools registry remain; built-in native tools were added later by item 69.
   [conversation-contracts](architecture/conversation-contracts.md),
-  [ADR-0006 app tools](decisions/0006-app-tools.md).
+  [ADR-0006 app tools](decisions/0006-app-tools.md),
+  [ADR-0035 native desktop tools](decisions/0035-native-desktop-tools.md).
 - **13 — Barge-in with an optional arbiter; headphones-first became hands-free (AEC 23).**
   Implemented. `bargeIn` defaults on for fresh and legacy-missing settings and explicit saved
   `false` is honored (item 64, superseding the earlier P6-before-default gate); microphone off
@@ -105,9 +106,16 @@ of gates are owned by the linked topics; this register indexes them.
   confidence or refusal yields. `yield` cancels and batches phrases as separate user messages;
   `continue` queues and batches pending phrases at natural reply end (barge-in pending phrases,
   not a message send queue); `retort` adds a transient system-prompt directive that is never
-  stored. [barge-in](architecture/barge-in.md),
+  stored; `silence` is a fourth barge-in-only outcome for an explicit request to stop talking:
+  it cancels/drains like `yield`, leaves a terminal reply unchanged, and atomically saves pending
+  + current phrases as user messages without a reply, generation or TTS. `silence` emits
+  `voice.interruption` only after commit (also when superseded, for UI history reconciliation
+  without changing a newer turn); a failed save reports `failed to save message` with no event
+  and no automatic retry. Ordinary-turn silent replies remain future ([silent-replies](features/silent-replies.md)).
+  [barge-in](architecture/barge-in.md),
   [ADR-0010 decision-model arbiter](decisions/0010-decision-model-arbiter.md),
-  [ADR-0012 decision context budget](decisions/0012-decision-context-budget.md).
+  [ADR-0012 decision context budget](decisions/0012-decision-context-budget.md),
+  [ADR-0034 silence as a barge-in outcome](decisions/0034-silence-barge-in-outcome.md).
 - **19 — `config.json` holds scalar runtime settings and MCP servers.** Implemented: `dbPath`,
   `logLevel` and the optional `mcpServers` section (stdio and Streamable HTTP `type: "http"`;
   amended by item 67); plaintext MCP env/headers are the only secret exception; legacy
@@ -552,7 +560,8 @@ of gates are owned by the linked topics; this register indexes them.
   reads bounded `seq` keyset pages (opaque cursor, default 50, maximum 200), and a separate
   lightweight context reader preserves the ADR-0014 whole-unit budget without loading the whole
   history (history is not memory). Tools remain model-invoked (custom registry entries plus
-  configured MCP servers, item 67) with no built-in tool. Typed text and STT share one bootstrap
+  configured MCP servers, item 67) with no built-in tool at that time; built-in native tools were
+  added by item 69. Typed text and STT share one bootstrap
   turn coordinator and stream; TTS speaks
   both origins when `lilyVoiceEnabled`, regardless of the microphone, and fails closed when
   disabled or unreadable; speech eligibility stays per item 65; an accepted typed send after a
@@ -584,10 +593,12 @@ of gates are owned by the linked topics; this register indexes them.
   Server trust is confirmed per exact SHA-256 fingerprint covering env/headers and configuration;
   changes require re-confirmation, reload is manual, invalid config keeps the working server,
   revocation save failure fails closed in memory until restart, and untrusted servers never start.
-  Preferences (global switch default on, per-server/per-tool switches default on, trust) live in
-  `settings.json`; new tools are enabled automatically; the global switch gates all offered tools;
-  disabling a server or tool takes effect on the next reply, and a reply's tool binding is
-  rechecked before dispatch so revocation can never reach a replacement server. stdio runs with
+  Preferences (per-server/per-tool switches default on, trust) live in `settings.json`; new
+  tools are enabled automatically; the global tool switch is neutral settings-owned tool access
+  (default on, persisted under the compatibility JSON key `mcpEnabled`) and gates all offered
+  tools, with MCP reading that snapshot read-only and reconciling runtime sessions; disabling a
+  server or tool takes effect on the next reply, and a reply's tool binding is rechecked before
+  dispatch so revocation can never reach a replacement server. stdio runs with
   user permissions, not sandboxed, with allowlisted parent environment and unpinned parent `PATH`;
   trusted server output remains untrusted model content; errors are sanitized and bounded.
   System instructions are ordered, named, toggleable settings (max 64; name ≤100 runes, content
@@ -595,10 +606,12 @@ of gates are owned by the linked topics; this register indexes them.
   and voice, snapshotted once per send and never stored in dialogue. The context budget never
   excludes tools: it trims history or fails with `ErrContextBudgetExhausted` before the request.
   OAuth, skills and code mode are not implemented. MCP is a standalone supporting runtime in
-  `internal/mcp`, not a DDD context; only bootstrap imports it and owns wiring, the combined
-  registry and the tools/UI adapters.
+  `internal/mcp`, not a DDD context; only bootstrap imports it and owns wiring, the tool pool
+  and the MCP/tools UI adapters; `mcptools` is only the MCP source adapter.
   [ADR-0029 MCP tools and instructions](decisions/0029-mcp-tools-and-system-instructions.md),
   [ADR-0030 MCP supporting runtime](decisions/0030-mcp-supporting-runtime.md),
+  [ADR-0036 neutral global tool access](decisions/0036-neutral-global-tool-access.md),
+  [ADR-0037 tool pool package](decisions/0037-toolpool-package.md),
   [settings-contracts](architecture/settings-contracts.md),
   [conversation-contracts](architecture/conversation-contracts.md),
   [runtime](architecture/runtime.md), [design/settings](design/settings.md).
@@ -623,6 +636,36 @@ of gates are owned by the linked topics; this register indexes them.
   [voice-contracts](architecture/voice-contracts.md#echo-cancellation),
   [ADR-0013 echo cancellation](decisions/0013-echo-cancellation.md),
   [testing-voice](standards/testing-voice.md#hardware-measurement-gates).
+
+## Decision 69: Native desktop tools
+
+- **69 — Native desktop tools under the global tool switch.** Accepted and implemented per
+  [ADR-0035 native desktop tools](decisions/0035-native-desktop-tools.md): six built-in tools
+  (`datetime`, `read_file`, `list_directory`, `open_application`, `clipboard`, `system_info`)
+  run with the user's existing rights without elevation and with no per-tool permissions; the
+  neutral settings-owned default-on global tool switch gates native and MCP tools, and reply
+  tool bindings are tied to the advertised access generation and source so switching off revokes
+  old calls and switching back on does not revive them. `read_file` and `list_directory` provide bounded read-only access
+  to UTF-8 text and non-recursive listings under `<configDir>/workspace`, exclude secret-like
+  names and never fall back to another directory when the workspace is unavailable;
+  `open_application` accepts only trusted fixed application IDs with no model-supplied executable
+  paths, commands or arguments; `clipboard` reads or writes plain text on the Windows system
+  clipboard only on demand and does not monitor changes; `datetime` and `system_info` expose only
+  fixed non-sensitive facts. Tool arguments and results, including clipboard text and workspace
+  content, can reach the model provider and persist in local conversation history; results are
+  bounded per tool (64 KiB reads, 16 KiB clipboard writes, 200 list entries) and stored artifacts
+  clip at 16 KiB with a truncation flag, while large transient results still count against the
+  context budget. Revocation cannot recall disclosed data or undo a clipboard write or launch.
+  Native tools live in `internal/nativetools`, a supporting adapter consumed only by bootstrap
+  wiring with dependencies limited to the standalone tools contract, the standard library and
+  `golang.org/x/sys`; `internal/tools` itself has no built-in tools.
+  [ADR-0035](decisions/0035-native-desktop-tools.md),
+  [ADR-0036 neutral global tool access](decisions/0036-neutral-global-tool-access.md),
+  [ADR-0037 tool pool package](decisions/0037-toolpool-package.md),
+  [contexts](architecture/contexts.md),
+  [conversation-contracts](architecture/conversation-contracts.md),
+  [settings-contracts](architecture/settings-contracts.md),
+  [runtime](architecture/runtime.md), [design/settings](design/settings.md).
 
 ## Frontend architecture decisions (owner-confirmed 2026-12-30)
 
@@ -658,17 +701,20 @@ of gates are owned by the linked topics; this register indexes them.
 
 - **Vision (VLLM)**: screen and webcam capture; technology and dependencies open
   ([vision](features/vision.md)); not in the MVP.
-- **Silent reply**: the arbiter gets a silent outcome and a prompt decides when no reply is
-  needed ([silent-replies](features/silent-replies.md)); not implemented.
+- **Silent reply (ordinary turns)**: the arbiter gets a silent outcome and a prompt decides when
+  an ordinary phrase needs no reply ([silent-replies](features/silent-replies.md)); not
+  implemented. Barge-in explicit-stop `silence` is implemented by item 18 and
+  [ADR-0034](decisions/0034-silence-barge-in-outcome.md).
 - **Name trigger ("Лили", "Лилия" and derivatives)**: always answer when called by name; no
   trigger-word feature exists yet ([name-trigger](features/name-trigger.md)); not implemented.
 - **Wake-word** in voice mode: future microphone-open trigger
   ([audio-pipeline](architecture/audio-pipeline.md#wake-word-future-not-in-mvp)); echo
   cancellation is done (23, 64); `bargeIn` defaults on (64); P3/P6 remain pending before
   hardware acceptance.
-- **Future app tools** beyond the remaining custom registry: none invented, no built-in tool
-  ([ADR-0006 app tools](decisions/0006-app-tools.md)); a `Temp` audio spool stays optional
-  (deletion, encryption, tests).
+- **Future app tools** beyond the six built-in native tools (69) and the custom/MCP registries:
+  none invented ([ADR-0006 app tools](decisions/0006-app-tools.md),
+  [ADR-0035 native desktop tools](decisions/0035-native-desktop-tools.md)); a `Temp` audio spool
+  stays optional (deletion, encryption, tests).
 - **Linux desktop and macOS**: after the Windows version stabilizes.
 - **Discord integration** (text and voice, DAVE): planned, not implemented; its assumed
   server/headless host was dropped from scope; the libraries are not yet a dependency
@@ -726,6 +772,16 @@ of gates are owned by the linked topics; this register indexes them.
   servers (stdio and remote HTTP), native desktop UI smoke and real-provider tokenization remain
   unverified. Evidence and consequence:
   [settings-contracts](architecture/settings-contracts.md#verification-and-pending-gates),
+  [design/settings](design/settings.md#verification-and-pending-gates).
+- **Native desktop tools verification (item 69)**: automated Go tests cover tool bounds,
+  workspace containment, argument validation and the tool pool access gate, source/name rules,
+  opaque bindings and dispatch revocation with fake platform side effects; frontend pure
+  tests cover the tools switch store, built-in catalog and clipboard disclosure. Real Windows
+  clipboard, allowlisted application launch, system probe
+  behavior and native desktop UI smoke remain unverified. Evidence:
+  [contexts](architecture/contexts.md#verification-and-pending-gates),
+  [conversation-contracts](architecture/conversation-contracts.md#verification-and-pending-gates),
+  [runtime](architecture/runtime.md#verification-and-pending-gates),
   [design/settings](design/settings.md#verification-and-pending-gates).
 - **External OpenCode authentication**: Bearer pairing token versus Basic
   `opencode:<password>`, and behaviour on 401, must be verified on a live server; self-launch is

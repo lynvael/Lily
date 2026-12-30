@@ -1,9 +1,9 @@
 # Settings
 
 Status: Current
-Scope: settings screen — tabs, auto-save feedback, Model/Audio/Voice/Advanced/Tools/Instructions/
-Engine profiles tabs, voice panel slot, parameter forms, MCP trust/switches, ordered
-instructions, profile edit dialog and write-only secrets.
+Scope: settings screen — tabs, auto-save feedback, Model/Audio/Voice/Advanced/Tools/MCP/
+Integrations/Instructions/Engine profiles tabs, voice panel slot, parameter forms, built-in tool
+list, MCP trust/switches, ordered instructions, profile edit dialog and write-only secrets.
 Validation/updates: [settings-contracts.md](../architecture/settings-contracts.md);
 retry/concurrency: [frontend-state.md](../standards/frontend-state.md); shared UX:
 [ui-ux.md](ui-ux.md); voice: [voice.md](voice.md); chat: [chat.md](chat.md#composer);
@@ -15,18 +15,20 @@ MCP and instruction decisions: [ADR-0029](../decisions/0029-mcp-tools-and-system
   above a sticky status footer on every tab, outside the scrolling content, including loading and
   `settings.load` error branches. Header "Settings" with subtitle that changes save automatically
   and apply to the next message or voice turn.
-- Tabs: **Model**, **Audio**, **Voice**, **Advanced**, **Tools**, **Instructions**, **Engine
-  profiles** (default `model`). Voice and Advanced show a destructive dot + sr-only "(has
-  validation errors)" while invalid; Model has no dot (no local validation) but cues the Advanced
-  quarter-window rule. An empty LLM profile is valid (a fresh install has no error state).
-  Tools and Instructions have their own inline notices and controls, no footer validation dot.
+- Tabs: **Model**, **Audio**, **Voice**, **Advanced**, **Tools**, **MCP**, **Integrations**,
+  **Instructions**, **Engine profiles** (default `model`). Voice and Advanced show a destructive
+  dot + sr-only "(has validation errors)" while invalid; Model has no dot (no local validation)
+  but cues the Advanced quarter-window rule. An empty LLM profile is valid (a fresh install has no
+  error state). Tools, MCP, Integrations and Instructions have their own inline notices and
+  controls, no footer validation dot.
 - Validation ownership: generation parameters and custom arbiter prompts → Advanced; `ttsVoice`
   → Voice; Max tokens' context-window limit → Advanced, cued on Model. Generation parameters and
-  the Decision model moved from Model/Voice to Advanced (item 45); MCP and instructions apply
-  independently with immediate persistence (item 67).
+  the Decision model moved from Model/Voice to Advanced (item 45); the global tool switch, MCP and
+  instructions apply independently with immediate persistence (item 67).
 - Auto-save: 300 ms after the last change (no Save button), except the two voice capability
-  switches (immediate flush); profile create/edit/delete, secret set/clear, MCP actions and
-  instruction mutations are immediate with inline statuses/notices. Chat's global LLM profile
+  switches (immediate flush); the global tool switch, profile create/edit/delete, secret
+  set/clear, MCP actions and instruction mutations are immediate with inline statuses/notices.
+  Chat's global LLM profile
   selector shares the serialized queue with an immediate grouped default-model write; Settings
   keeps its debounce. Model and Advanced send one complete grouped default-model write
   ([frontend-state.md](../standards/frontend-state.md#settings-draft-and-autosave)).
@@ -203,14 +205,16 @@ save"; Advanced dot; context failures also cued on Model.
   echo cancels Lily's own voice, off gives half-duplex if she still interrupts herself, and a
   headset hardware mute switch is invisible. Echo cancellation is always on with the microphone
   and has no off switch ([ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md)).
-  No new interruption preference exists; interrupting Lily counts as a new message. Default
-  barge-in on is item 55, implemented by item 64; P3/P6 hardware acceptance is pending
+  No new interruption preference exists; without a selected Decision model interrupting Lily
+  stops the reply and treats speech as a new message. Default barge-in on is item 55,
+  implemented by item 64; P3/P6 hardware acceptance is pending
   ([voice.md](voice.md#limitations-and-pending-gates)).
 - **Decision model (interruption arbiter)**: select over decision profiles only; first item
   "None (treat interruption as a new message)". Helper explains the optional arbiter picks
-  yield/continue/retort during playback, retort replies come from the main LLM with the retort
-  prompt, and with barge-in on and no Decision model Lily stops speaking and treats speech as a
-  new message. Empty list → "open Engine profiles".
+  yield/continue/retort/silence during playback; silence stops the current reply, keeps pending
+  and current phrases without a new reply, and returns to listening; retort replies come from the
+  main LLM with the retort prompt; with barge-in on and no Decision model Lily stops speaking and
+  treats speech as a new message. Empty list → "open Engine profiles".
 - **Decision and retort prompts**: collapsible (collapsed by default; open state local, survives
   tab switches), trigger is a full-width outline button with label and chevron. An invalid custom
   prompt while closed shows "One of the custom prompts is invalid." and "Review prompts" beside
@@ -219,21 +223,53 @@ save"; Advanced dot; context failures also cued on Model.
   - **Built-in decision prompt**: read-only scrollable block (backend-provided fallback).
   - **Custom decision prompt (replaces built-in)**: `arbiterSystemPrompt` textarea (placeholder
     says leave empty to use the built-in prompt above, max 8000 characters), "Reset to default"
-    (disabled when empty) setting `""`; hint notes outcome choices stay fixed, custom text
-    replaces the built-in prompt, and it is only used when a decision model is selected.
+    (disabled when empty) setting `""`; hint notes outcome choices yield / continue / retort /
+    silence stay fixed, custom text replaces the built-in prompt, and it is only used when a
+    decision model is selected.
   - **Built-in retort prompt**: read-only scrollable block (backend-provided fallback).
   - **Custom retort prompt (appended to the main LLM system prompt for retort replies)**:
     `arbiterRetortPrompt` textarea (same rule/placeholder), "Reset to default"; hint notes it is
-    used only for retort replies, yield replies use no instruction and continue replies are
-    queued, and the prompt is transient and not stored in the dialogue.
+    used only for retort replies, yield and silence outcomes use no instruction and continue
+    replies are queued, and the prompt is transient and not stored in the dialogue.
 
 ## Tools tab
 
-Card "Tools" connects Model Context Protocol servers configured by hand in the `mcpServers`
-section of `config.json`; changes apply to the next reply. The card header has an explicit
-"Reload configuration" action that re-reads only that section; there is no file watcher. The
-snapshot is loaded on mount and polled while a server is connecting and no error is shown;
-status changes are announced in a polite status line.
+Card "Tools" presents Lily's built-in tools and the master switch. It loads the committed
+neutral tool switch through `ToolsService` independently of the MCP snapshot; changes apply to
+the next reply.
+
+- **Global switch**: "Enable all tools" is the master switch for all Lily tools, including
+  built-in tools and configured MCP servers; individual server switches keep their saved values
+  while it is off. It loads and saves independently of MCP load and acts on the next reply;
+  disabling never re-enables a saved-off tool. Load failure shows `tools.load` with Retry
+  reloading the committed switch only; a toggle failure shows `tools.toggle` as a dismissible
+  local notice with the switch remaining available. A successful save triggers a separate MCP
+  snapshot refresh; its failure is tracked on the MCP tab and never fails or reverts the Tools
+  save.
+- **Built-in tools**: the six built-in tools are listed with a display name, identifier and
+  description: `datetime` (current local and UTC date and time, time zone, weekday and Unix
+  timestamp), `read_file` (reads a UTF-8 text file inside Lily's workspace; secret-like files are
+  excluded and content is limited to 64 KiB), `list_directory` (lists files and folders inside
+  Lily's workspace without recursion; secret-like entries are excluded and results are limited to
+  200 entries), `open_application` (opens an allowlisted desktop application without arguments:
+  Notepad, Calculator, File Explorer, Paint or Settings; Lily chooses the launch target and the
+  model supplies no executable path, command or arguments), `clipboard` (reads or writes plain
+  text on the Windows system clipboard on demand without monitoring changes; a note states that
+  clipboard text can be sent to the model provider and is stored in local chat history with the
+  tool call and result) and `system_info` (safe system facts: operating system, architecture, CPU
+  count, OS version and total memory). Built-in tools run with the user's permissions and have no
+  individual permission switches. File tools are confined to Lily's workspace directory, and
+  large results count against the context budget while stored tool artifacts clip at 16 KiB with
+  a truncation flag. The list remains visible while the tool switch is loading or failed.
+
+## MCP tab
+
+Card "MCP servers" connects Model Context Protocol servers configured by hand in the `mcpServers`
+section of `config.json`; changes apply to the next reply. The master switch lives on the Tools
+tab and is loaded independently; this tab owns server/tool switches and trust. The card header
+has an explicit "Reload configuration" action that re-reads only that
+section; there is no file watcher. The snapshot is loaded on mount and polled while a server is
+connecting and no error is shown; status changes are announced in a polite status line.
 
 - **Permissions and safe review notice**: local stdio servers run their command with user
   permissions (not sandboxed) and remote HTTP servers receive network requests; an untrusted
@@ -243,10 +279,6 @@ status changes are announced in a polite status line.
   configuration rows show only command, arguments, environment key names, a URL without query/
   fragment/credentials, header key names and the fingerprint. Error text collapses control
   characters to single-line plain text.
-- **Global switch**: "Enable all tools" is the master switch for all Lily tools, including
-  built-in/custom registry tools and configured MCP servers; individual server switches keep
-  their saved values while it is off. Global/server/tool switches save immediately and act on
-  the next reply; disabling never re-enables a saved-off tool.
 - **Empty state**: no configured servers explains adding them to `mcpServers` in `config.json`
   and reloading.
 - **Server card**: ID, type badge when known, status badge with text and icon (never colour
@@ -264,10 +296,19 @@ status changes are announced in a polite status line.
   configuration, trust and connect, enable server, wait for connection, reconnect after error,
   or server reported no tools). Tool switch errors are inline and dismissible.
 - **Errors**: load failure shows `mcp.load` with Retry reading the snapshot only; a snapshot
-  reload/revocation error shows `mcp.reload`; global/action failures use `mcp.reload`/`mcp.toggle`,
+  reload/revocation error shows `mcp.reload`; action failures use `mcp.reload`, `mcp.toggle`,
   `mcp.trust`, `mcp.reconnect` or `mcp.tool` inline with the shared `ErrorNotice` policy (Retry is
   not offered for mutations; the action remains). Configuration load problems arrive as a
   snapshot error, not a rejected reload, and preserve working servers.
+
+## Integrations tab
+
+Card "Integrations" shows external apps and services Lily can connect to; integration controls
+appear only when the backend supports them. The OpenCode entry is status-only and honest: it shows
+"Not connected" with an icon and text, and states that OpenCode is not available in this build, is
+planned as a future app tool with its own separate dialogue window, and has no integration backend
+to connect to yet. There are no connection controls, inputs or switches until a real backend
+exists ([opencode.md](../integrations/opencode.md)).
 
 ## Instructions tab
 
@@ -409,6 +450,15 @@ profiles and keys apply to the next message or voice turn; header "Add profile".
   provider tokenization remain unverified; local tests cover configuration, trust, bindings,
   settings and pure frontend modules
   ([settings-contracts.md](../architecture/settings-contracts.md#verification-and-pending-gates)).
+- Integrations is status-only: OpenCode is shown as not connected and not available with no
+  controls until a real backend exists; it remains a future app tool with its own separate
+  dialogue window ([opencode.md](../integrations/opencode.md)). Built-in tools are listed in
+  Tools with the neutral settings-owned default-on global tool switch and no per-tool permission
+  controls, so
+  users cannot keep time queries enabled while denying clipboard access; tool arguments and
+  results, including clipboard text and workspace content, can reach the model provider and
+  persist in local conversation history, and revocation cannot recall disclosed data or undo a
+  clipboard write or application launch ([ADR-0035](../decisions/0035-native-desktop-tools.md)).
 - No arbiter profile by default: speech during `speaking` yields immediately; deleting the
   selected profile is blocked while in use.
 - Browser mock fakes audio devices, automatic capture levels, permission enforcement, a simulated
@@ -430,8 +480,9 @@ profiles and keys apply to the next message or voice turn; header "Add profile".
 
 ## Verification and pending gates
 
-- Pure settings save, edit-profile, validation, profile-switch, selector, MCP state/display and
-  instruction validation/order logic is covered by the frontend Node test suite; voice/Audio
+- Pure settings save, edit-profile, validation, profile-switch, selector, tools switch store,
+  MCP state/display, built-in tool and integration catalog presentation and instruction
+  validation/order logic is covered by the frontend Node test suite; voice/Audio
   gating is covered under [voice.md](voice.md#verification-and-pending-gates). Real third-party
   MCP servers, native desktop UI smoke and live provider token budgets remain manual/unverified
   ([settings-contracts.md](../architecture/settings-contracts.md#verification-and-pending-gates)).
@@ -449,6 +500,9 @@ profiles and keys apply to the next message or voice turn; header "Add profile".
   [ADR-0026 independent voice capabilities, playback suppression and conversational
   metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
   [ADR-0029 MCP tools and system instructions](../decisions/0029-mcp-tools-and-system-instructions.md),
-  [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md)
+  [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md),
+  [ADR-0035 native desktop tools](../decisions/0035-native-desktop-tools.md),
+  [ADR-0036 neutral global tool access](../decisions/0036-neutral-global-tool-access.md),
+  [ADR-0037 tool pool package](../decisions/0037-toolpool-package.md)
 - [ui-ux.md](ui-ux.md), [voice.md](voice.md), [chat.md](chat.md);
-  [product-decisions.md](../product-decisions.md) — items 37, 45–48, 53–56, 58, 60–64, 67
+  [product-decisions.md](../product-decisions.md) — items 37, 45–48, 53–56, 58, 60–64, 67, 69

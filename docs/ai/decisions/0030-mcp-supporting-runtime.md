@@ -1,6 +1,9 @@
 # ADR-0030: MCP as a Supporting Runtime
 
-Status: Accepted (2026-12-30); implemented (2026-12-30)
+Status: Accepted (2026-12-30); implemented (2026-12-30); ownership of the global switch, access
+generation and combined tool registry partially superseded by
+[ADR-0036](0036-neutral-global-tool-access.md) (2026-12-30: neutral access and generic tools
+composition; MCP remains a peer source and runtime)
 Date: 2026-12-30
 Deciders: owner
 
