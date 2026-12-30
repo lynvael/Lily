@@ -16,10 +16,11 @@ linked documents. Single-dialogue rules: [ADR-0028](decisions/0028-one-lily-one-
   [echo-cancellation.md](architecture/echo-cancellation.md#progressive-hybrid-cancellation-current),
   [ADR-0013 echo cancellation](decisions/0013-echo-cancellation.md)).
 - Owner-hardware P3/P6 verification of the combined hybrid is still pending and is the only path
-  to hardware acceptance; Sparse-only trials do not satisfy it. The echo-dominance gate stays
-  Shadow-only and off while hybrid evidence is unsupported/zero; valid mixed evidence remains an
-  open design question and `EchoGateEnforce` stays rejected. Only owner evidence changes a gate
-  ([ADR-0019 echo-dominance gate](decisions/0019-echo-dominance-gate.md)). Procedure and matrix:
+  to hardware acceptance; Sparse-only trials do not satisfy it. The pending criterion includes
+  no VAD speech start and no STT request from echo-only windows. The echo-dominance gate and
+  its diagnostics were removed (item 68;
+  [ADR-0019](decisions/0019-echo-dominance-gate.md) is historical); valid mixed evidence is no
+  longer an open task. Only owner evidence changes the gate. Procedure:
   [testing-voice.md](standards/testing-voice.md#hardware-measurement-gates); gate owner:
   [echo-cancellation.md](architecture/echo-cancellation.md#verification-and-pending-gates).
 

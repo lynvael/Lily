@@ -1,10 +1,22 @@
 # ADR-0019: Echo-Dominance Gate Before VAD (Barge-In Self-Echo Guard)
 
-Status: Accepted (design 2026-12-26); implemented 2026-12-26 as **Shadow-only developer instrumentation** — off by default, no muting code path, `EchoGateEnforce` rejected; P3/P6 owner-hardware measurement pending (not hardware acceptance; originally `bargeIn` default stayed `false`); amended 2026-12-28 — product decision 64 supersedes the P6-before-default gate: progressive Sparse→Speex hybrid runs in normal Lily with no flag, `bargeIn` defaults on for fresh and legacy-missing settings (explicit saved `false` honored), P3/P6 remain pending before hardware acceptance, hybrid echo evidence is unsupported/zero, the gate stays off (Shadow off), Enforce stays rejected, valid mixed evidence remains open
+Status: Withdrawn (2026-12-30; product decision 68) — the EchoGate and all its diagnostics were removed; this ADR is historical. Prior status: Accepted (design 2026-12-26); implemented 2026-12-26 as **Shadow-only developer instrumentation** — off by default, no muting code path, `EchoGateEnforce` rejected; P3/P6 owner-hardware measurement pending (not hardware acceptance; originally `bargeIn` default stayed `false`); amended 2026-12-28 — product decision 64 supersedes the P6-before-default gate: progressive Sparse→Speex hybrid runs in normal Lily with no flag, `bargeIn` defaults on for fresh and legacy-missing settings (explicit saved `false` honored), P3/P6 remain pending before hardware acceptance, hybrid echo evidence is unsupported/zero, the gate stays off (Shadow off), Enforce stays rejected, valid mixed evidence remains open
 Date: 2026-12-26
+Withdrawn: 2026-12-30
 Deciders: owner
 
 Relates to [ADR-0007](0007-barge-in-arbiter.md) (barge-in flow), [ADR-0010](0010-decision-model-arbiter.md) (arbiter), [ADR-0013](0013-echo-cancellation.md) (vendored SpeexDSP AEC, P6 hardware gate), and product decisions 13, 23, 24. It does not amend them; the [ADR-0013](0013-echo-cancellation.md) P6 hardware-smoke criteria include this gate's Shadow observations/counters before any `bargeIn` default flip (historical; the default-flip gate was superseded 2026-12-28 by product decision 64 — `bargeIn` now defaults on; P3/P6 remain pending before hardware acceptance).
+
+**Withdrawal (2026-12-30; product decision 68).** The owner removed the EchoGate and all its
+diagnostics: Shadow mode, configuration and errors, per-frame echo evidence, provisional
+startup diagnostics, adapter evidence options and all gate/provisional logs and fields are
+gone. `Process` returns only error and `OnReferenceDiscontinuity` replaces evidence
+invalidation, clearing Sparse history without resetting Speex or the handoff timeline. The
+progressive Sparse→Speex hybrid stays in normal Lily; VAD, STT and barge-in behavior is
+unchanged. P3/P6 owner-hardware verification of the combined hybrid remains pending and
+unconfirmed; the echo-only criterion (no VAD speech start and no STT request) is kept, and
+valid mixed evidence is no longer an open task. The body below is the withdrawn historical
+design and is not an active rule.
 
 ## Context
 

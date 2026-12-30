@@ -79,9 +79,8 @@ Scope: the manual, opt-in real-provider integration suite. General test rules:
   and one voice turn through real VAD, STT, LLM and TTS.
 - Stays manual smoke: Wails UI and frontend, real microphone, speakers and audio devices, the AEC
   hardware pass (P3/P6 in
-  [ADR-0013 acoustic echo cancellation](../decisions/0013-echo-cancellation.md) and
-  [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md)), the Journal window
-  and full-binary runs.
+  [ADR-0013 acoustic echo cancellation](../decisions/0013-echo-cancellation.md)), the Journal
+  window and full-binary runs.
 
 ## Wiring drift risk
 

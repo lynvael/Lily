@@ -45,7 +45,8 @@ Documentation describes durable intent, not the current state of the code.
 - Providers own adapter protocols, capabilities and failure semantics; engines own the registry,
   profiles and validation; settings contracts own configuration validation, compatibility and
   update semantics.
-- Echo cancellation owns the hybrid pipeline, Shadow-only evidence and hardware gates; barge-in
+- Echo cancellation owns the hybrid pipeline and hardware gates (the echo-dominance gate and its
+  diagnostics were removed; ADR-0019 is historical); barge-in
   owns interruption decisions, fallback and budgeting; the voice design owns the switch and
   feedback.
 - Statistics owns ledger attribution, unknown-versus-zero pricing and snapshot semantics;

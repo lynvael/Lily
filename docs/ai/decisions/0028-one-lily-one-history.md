@@ -248,7 +248,7 @@ a fresh database, legacy/default-path and incompatible-schema guards reject with
 file, and the old database is never opened or migrated.
 
 Remaining unverified: native desktop builds and Wails runtime, real providers, audio hardware
-(P3/P6 echo gates remain separate pending owner gates), and a user database. Manual single-dialogue
+(P3/P6 hardware gates remain separate pending owner gates), and a user database. Manual single-dialogue
 UI/voice checks cover the remaining presentation flow.
 
 Original acceptance goals, preserved for reference:

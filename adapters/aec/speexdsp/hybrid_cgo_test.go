@@ -43,7 +43,7 @@ func maxAbsDiff(a, b []float32) float64 {
 	return m
 }
 
-func processEchoFrames(t *testing.T, c ports.EchoCanceller, ref, mic []float32, onFrame func(frame int, micFrame []float32, ev ports.EchoEvidence)) []float32 {
+func processEchoFrames(t *testing.T, c ports.EchoCanceller, ref, mic []float32, onFrame func(frame int, micFrame []float32)) []float32 {
 	t.Helper()
 	out := append([]float32(nil), mic...)
 	micFrame := make([]float32, frameSize)
@@ -53,10 +53,9 @@ func processEchoFrames(t *testing.T, c ports.EchoCanceller, ref, mic []float32, 
 		off := f * frameSize
 		copy(micFrame, out[off:off+frameSize])
 		copy(refFrame, ref[off:off+frameSize])
-		ev, err := c.Process(micFrame, refFrame)
-		require.NoError(t, err)
+		require.NoError(t, c.Process(micFrame, refFrame))
 		if onFrame != nil {
-			onFrame(f, micFrame, ev)
+			onFrame(f, micFrame)
 		}
 		copy(out[off:off+frameSize], micFrame)
 	}
@@ -89,9 +88,6 @@ func TestHybridFactoryDefaultsValidationAndLifecycle(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 
 	h := newHybridTestCanceller(t, nil, ports.EchoOptions{})
-	inner, ok := h.speex.(*Canceller)
-	require.True(t, ok)
-	require.Nil(t, inner.evidence)
 	require.True(t, h.hasSparseDelay)
 	require.NotNil(t, h.sparse)
 
@@ -99,21 +95,19 @@ func TestHybridFactoryDefaultsValidationAndLifecycle(t *testing.T) {
 	require.False(t, noPreprocess.hasSparseDelay)
 
 	require.Panics(t, func() {
-		_, _ = h.Process(make([]float32, frameSize), make([]float32, frameSize-1))
+		_ = h.Process(make([]float32, frameSize), make([]float32, frameSize-1))
 	})
 	micFrame := make([]float32, frameSize)
 	refFrame := make([]float32, frameSize)
-	ev, err := h.Process(micFrame, refFrame)
-	require.NoError(t, err)
-	require.Equal(t, ports.EchoEvidence{}, ev)
+	require.NoError(t, h.Process(micFrame, refFrame))
 
 	require.NotPanics(t, func() { h.Close() })
 	require.NotPanics(t, func() { h.Close() })
 	require.NotPanics(t, func() { h.Reset() })
-	require.NotPanics(t, func() { h.InvalidateEvidence() })
+	require.NotPanics(t, func() { h.OnReferenceDiscontinuity() })
 	require.NotPanics(t, func() { h.SetNoiseSuppression(ports.NoiseSuppression{Enabled: false, Db: 5}) })
 	require.Panics(t, func() {
-		_, _ = h.Process(make([]float32, frameSize), make([]float32, frameSize))
+		_ = h.Process(make([]float32, frameSize), make([]float32, frameSize))
 	})
 }
 
@@ -142,8 +136,7 @@ func TestHybridStartupSparseDelayAndGain(t *testing.T) {
 			mic := linearEchoMic(ref, []echoTap{{lagMs: tc.lagMs, gain: tc.gain}}, whiteNoise(n, 0.001, 11))
 			h := newHybridTestCanceller(t, tc.factoryOpts, ports.EchoOptions{})
 			calibrated := false
-			out := processEchoFrames(t, h, ref, mic, func(_ int, _ []float32, ev ports.EchoEvidence) {
-				require.Equal(t, ports.EchoEvidence{}, ev)
+			out := processEchoFrames(t, h, ref, mic, func(_ int, _ []float32) {
 				if h.Stats().Calibrated {
 					calibrated = true
 				}
@@ -190,16 +183,13 @@ func TestHybridHandoffCrossfadeAndBranchParity(t *testing.T) {
 		raw := mic[off : off+frameSize]
 		copy(micFrame, raw)
 		copy(refFrame, ref[off:off+frameSize])
-		ev, err := h.Process(micFrame, refFrame)
-		require.NoError(t, err)
-		require.Equal(t, ports.EchoEvidence{}, ev)
+		require.NoError(t, h.Process(micFrame, refFrame))
 		weights[f] = h.weight
 		calibrated[f] = h.Stats().Calibrated
 		copy(outH[off:off+frameSize], micFrame)
 
 		copy(stockFrame, raw)
-		_, err = stock.Process(stockFrame, refFrame)
-		require.NoError(t, err)
+		require.NoError(t, stock.Process(stockFrame, refFrame))
 		copy(outS[off:off+frameSize], stockFrame)
 
 		copy(sparseIn, raw)
@@ -294,8 +284,7 @@ func TestHybridRealignmentRestartsHandoff(t *testing.T) {
 		off := f * frameSize
 		micFrame := append([]float32(nil), mic[off:off+frameSize]...)
 		refFrame := append([]float32(nil), ref[off:off+frameSize]...)
-		_, err := h.Process(micFrame, refFrame)
-		require.NoError(t, err)
+		require.NoError(t, h.Process(micFrame, refFrame))
 		weights[f] = h.weight
 		stats := h.Stats()
 		if stats.Calibrated && calFrame < 0 {
@@ -321,7 +310,7 @@ func TestHybridRealignmentRestartsHandoff(t *testing.T) {
 		calFrame, realignFrame, weights[realignFrame+20], weights[realignFrame+209])
 }
 
-func TestHybridInvalidateEvidenceGap(t *testing.T) {
+func TestHybridReferenceDiscontinuityGap(t *testing.T) {
 	t.Run("sparse phase clears history and preserves timeline", func(t *testing.T) {
 		n := 1200 * sampleRate / 1000
 		frames := n / frameSize
@@ -329,18 +318,17 @@ func TestHybridInvalidateEvidenceGap(t *testing.T) {
 		mic := linearEchoMic(ref, []echoTap{{lagMs: 48, gain: 0.25}}, whiteNoise(n, 0.001, 11))
 		h := newHybridTestCanceller(t, nil, ports.EchoOptions{})
 		inner := h.speex.(*Canceller)
-		require.Nil(t, inner.evidence)
 
 		out := make([]float32, n)
 		micFrame := make([]float32, frameSize)
 		refFrame := make([]float32, frameSize)
-		const invalidateFrame = 20
+		const gapFrame = 20
 		var prevBefore []float32
 		for f := 0; f < frames; f++ {
 			off := f * frameSize
 			copy(micFrame, mic[off:off+frameSize])
 			copy(refFrame, ref[off:off+frameSize])
-			if f == invalidateFrame {
+			if f == gapFrame {
 				require.Positive(t, h.sparse.searchCalls)
 				require.NotEmpty(t, h.sparse.rawHist)
 				require.True(t, h.hasPrevSparse)
@@ -348,7 +336,7 @@ func TestHybridInvalidateEvidenceGap(t *testing.T) {
 				blockBefore := h.blockIndex
 				statsBefore := h.Stats()
 				alignSamplesBefore := inner.align.totalSamples
-				h.InvalidateEvidence()
+				h.OnReferenceDiscontinuity()
 				require.Empty(t, h.sparse.rawHist)
 				require.Empty(t, h.sparse.refHist)
 				require.Zero(t, h.sparse.refActiveFrames)
@@ -358,14 +346,12 @@ func TestHybridInvalidateEvidenceGap(t *testing.T) {
 				require.Equal(t, statsBefore, h.Stats())
 				require.Equal(t, alignSamplesBefore, inner.align.totalSamples, "Speex must not be reset on gap")
 			}
-			ev, err := h.Process(micFrame, refFrame)
-			require.NoError(t, err)
-			require.Equal(t, ports.EchoEvidence{}, ev)
-			if f == invalidateFrame {
+			require.NoError(t, h.Process(micFrame, refFrame))
+			if f == gapFrame {
 				require.Zero(t, maxAbsDiff(micFrame, prevBefore), "delayed output timeline changed")
 				require.Positive(t, inner.align.totalSamples)
 			}
-			if f == invalidateFrame+1 {
+			if f == gapFrame+1 {
 				require.Zero(t, maxAbsDiff(micFrame, mic[off-frameSize:off]),
 					"cleared sparse history must pass raw with the same one-frame delay")
 			}
@@ -395,13 +381,13 @@ func TestHybridInvalidateEvidenceGap(t *testing.T) {
 		micFrame := make([]float32, frameSize)
 		refFrame := make([]float32, frameSize)
 		stockFrame := make([]float32, frameSize)
-		const invalidateFrame = 380
+		const gapFrame = 380
 		for f := 0; f < frames; f++ {
 			off := f * frameSize
 			raw := mic[off : off+frameSize]
 			copy(micFrame, raw)
 			copy(refFrame, ref[off:off+frameSize])
-			if f == invalidateFrame {
+			if f == gapFrame {
 				require.InDelta(t, 1.0, h.weight, 1e-12)
 				before := h.Stats()
 				anchorBefore := h.handoffAnchor
@@ -409,7 +395,7 @@ func TestHybridInvalidateEvidenceGap(t *testing.T) {
 				inner := h.speex.(*Canceller)
 				alignBefore := inner.align.totalSamples
 				prevBefore := append([]float32(nil), h.prevSparse[:]...)
-				h.InvalidateEvidence()
+				h.OnReferenceDiscontinuity()
 				require.Empty(t, h.sparse.rawHist)
 				require.Empty(t, h.sparse.refHist)
 				require.Equal(t, before, h.Stats())
@@ -419,19 +405,17 @@ func TestHybridInvalidateEvidenceGap(t *testing.T) {
 				require.Equal(t, alignBefore, inner.align.totalSamples)
 				require.Equal(t, prevBefore, h.prevSparse[:])
 			}
-			_, err := h.Process(micFrame, refFrame)
-			require.NoError(t, err)
+			require.NoError(t, h.Process(micFrame, refFrame))
 			copy(outH[off:off+frameSize], micFrame)
 
 			copy(stockFrame, raw)
-			_, err = stock.Process(stockFrame, refFrame)
-			require.NoError(t, err)
+			require.NoError(t, stock.Process(stockFrame, refFrame))
 			copy(outS[off:off+frameSize], stockFrame)
-			if f >= invalidateFrame {
+			if f >= gapFrame {
 				require.InDelta(t, 1.0, h.weight, 1e-12, "frame %d", f)
 			}
 		}
-		require.Zero(t, maxAbsDiff(outH[invalidateFrame*frameSize:], outS[invalidateFrame*frameSize:]),
+		require.Zero(t, maxAbsDiff(outH[gapFrame*frameSize:], outS[gapFrame*frameSize:]),
 			"gap must not reset Speex or restart handoff")
 	})
 }
@@ -445,12 +429,11 @@ func TestHybridResetClearsDelayedOutputHandoffAndRearms(t *testing.T) {
 		stock, err := NewFactory().New(context.Background(), ports.EchoOptions{})
 		require.NoError(t, err)
 		defer stock.Close()
-		processEchoFrames(t, h, preRef, preMic, func(frame int, _ []float32, _ ports.EchoEvidence) {
+		processEchoFrames(t, h, preRef, preMic, func(frame int, _ []float32) {
 			off := frame * frameSize
 			micFrame := append([]float32(nil), preMic[off:off+frameSize]...)
 			refFrame := append([]float32(nil), preRef[off:off+frameSize]...)
-			_, err := stock.Process(micFrame, refFrame)
-			require.NoError(t, err)
+			require.NoError(t, stock.Process(micFrame, refFrame))
 		})
 		statsBefore := h.Stats()
 		require.True(t, statsBefore.Calibrated)
@@ -496,14 +479,12 @@ func TestHybridResetClearsDelayedOutputHandoffAndRearms(t *testing.T) {
 			raw := postMic[off : off+frameSize]
 			copy(micFrame, raw)
 			copy(refFrame, postRef[off:off+frameSize])
-			_, err := h.Process(micFrame, refFrame)
-			require.NoError(t, err)
+			require.NoError(t, h.Process(micFrame, refFrame))
 			weights[f] = h.weight
 			copy(outH[off:off+frameSize], micFrame)
 
 			copy(stockFrame, raw)
-			_, err = stock.Process(stockFrame, refFrame)
-			require.NoError(t, err)
+			require.NoError(t, stock.Process(stockFrame, refFrame))
 			copy(outS[off:off+frameSize], stockFrame)
 		}
 		require.Zero(t, maxAbsDiff(outH[:frameSize], outS[:frameSize]),
@@ -575,46 +556,6 @@ func TestHybridSuppressionForwardedAndResetPreserved(t *testing.T) {
 	require.NotPanics(t, func() { h.SetNoiseSuppression(ports.NoiseSuppression{Enabled: false, Db: 0}) })
 }
 
-func TestHybridEvidenceUnsupportedZero(t *testing.T) {
-	n := 2000 * sampleRate / 1000
-	frames := n / frameSize
-	ref := loopClip(speechLike(2*sampleRate, 7), n, 0.4)
-	mic := linearEchoMic(ref, []echoTap{{lagMs: 48, gain: 0.25}}, whiteNoise(n, 0.001, 11))
-
-	withEvidence := newHybridTestCanceller(t, nil, ports.EchoOptions{Evidence: true})
-	withoutEvidence := newHybridTestCanceller(t, nil, ports.EchoOptions{Evidence: false})
-	require.Nil(t, withEvidence.speex.(*Canceller).evidence)
-	require.Nil(t, withoutEvidence.speex.(*Canceller).evidence)
-
-	outWith := make([]float32, n)
-	outWithout := make([]float32, n)
-	micFrame := make([]float32, frameSize)
-	refFrame := make([]float32, frameSize)
-	for f := 0; f < frames; f++ {
-		off := f * frameSize
-		raw := mic[off : off+frameSize]
-		copy(micFrame, raw)
-		copy(refFrame, ref[off:off+frameSize])
-		ev, err := withEvidence.Process(micFrame, refFrame)
-		require.NoError(t, err)
-		require.Equal(t, ports.EchoEvidence{}, ev)
-		copy(outWith[off:off+frameSize], micFrame)
-
-		copy(micFrame, raw)
-		copy(refFrame, ref[off:off+frameSize])
-		ev, err = withoutEvidence.Process(micFrame, refFrame)
-		require.NoError(t, err)
-		require.Equal(t, ports.EchoEvidence{}, ev)
-		copy(outWithout[off:off+frameSize], micFrame)
-	}
-	require.Zero(t, maxAbsDiff(outWith, outWithout))
-	require.True(t, withEvidence.Stats().Calibrated)
-	earlyERLE := erleDB(mic[300*sampleRate/1000:1100*sampleRate/1000],
-		outWith[300*sampleRate/1000+frameSize:1100*sampleRate/1000+frameSize])
-	require.GreaterOrEqual(t, earlyERLE, 10.0, "requesting evidence must not disable AEC")
-	t.Logf("evidence requested: calibrated=%v earlyERLE=%.1f dB", withEvidence.Stats().Calibrated, earlyERLE)
-}
-
 func TestHybridInactiveReferenceSkipsSearchAndPreservesNearEnd(t *testing.T) {
 	t.Run("near only passes delayed raw and skips search", func(t *testing.T) {
 		n := 2000 * sampleRate / 1000
@@ -622,9 +563,7 @@ func TestHybridInactiveReferenceSkipsSearchAndPreservesNearEnd(t *testing.T) {
 		ref := make([]float32, n)
 		mic := loopClip(speechLike(2*sampleRate, 99), n, 0.2)
 		h := newHybridTestCanceller(t, []Option{WithNoiseSuppress(40), WithEchoSuppress(40, 40)}, ports.EchoOptions{})
-		out := processEchoFrames(t, h, ref, mic, func(_ int, _ []float32, ev ports.EchoEvidence) {
-			require.Equal(t, ports.EchoEvidence{}, ev)
-		})
+		out := processEchoFrames(t, h, ref, mic, nil)
 		require.Zero(t, h.sparse.searchCalls, "inactive reference must skip heavy search")
 		require.Zero(t, h.weight)
 		for f := 1; f < frames; f++ {
@@ -669,8 +608,7 @@ func TestHybridInactiveReferenceSkipsSearchAndPreservesNearEnd(t *testing.T) {
 			off := f * frameSize
 			copy(micFrame, mic[off:off+frameSize])
 			copy(refFrame, ref[off:off+frameSize])
-			_, err := h.Process(micFrame, refFrame)
-			require.NoError(t, err)
+			require.NoError(t, h.Process(micFrame, refFrame))
 			copy(out[off:off+frameSize], micFrame)
 			if f == inactiveN/frameSize-1 {
 				require.Zero(t, h.sparse.searchCalls)
@@ -722,13 +660,12 @@ func TestHybridHotPathZeroAllocationsAndCPUBudget(t *testing.T) {
 	}
 	for f := 0; f < 160; f++ {
 		load(f)
-		_, err := h.Process(micFrame, refFrame)
-		require.NoError(t, err)
+		require.NoError(t, h.Process(micFrame, refFrame))
 	}
 	allocsSteady := testing.AllocsPerRun(3, func() {
 		for i := 0; i < 50; i++ {
 			load(160 + i)
-			if _, err := h.Process(micFrame, refFrame); err != nil {
+			if err := h.Process(micFrame, refFrame); err != nil {
 				panic(err)
 			}
 		}
@@ -736,10 +673,10 @@ func TestHybridHotPathZeroAllocationsAndCPUBudget(t *testing.T) {
 	allocsGap := testing.AllocsPerRun(3, func() {
 		for i := 0; i < 50; i++ {
 			if i == 25 {
-				h.InvalidateEvidence()
+				h.OnReferenceDiscontinuity()
 			}
 			load(210 + i)
-			if _, err := h.Process(micFrame, refFrame); err != nil {
+			if err := h.Process(micFrame, refFrame); err != nil {
 				panic(err)
 			}
 		}
@@ -754,8 +691,7 @@ func TestHybridHotPathZeroAllocationsAndCPUBudget(t *testing.T) {
 	const latencyFrames = 200
 	for i := 0; i < latencyFrames; i++ {
 		load(280 + i)
-		_, err := h.Process(micFrame, refFrame)
-		require.NoError(t, err)
+		require.NoError(t, h.Process(micFrame, refFrame))
 	}
 	elapsed := time.Since(start)
 	perFrame := elapsed / latencyFrames

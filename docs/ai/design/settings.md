@@ -204,8 +204,8 @@ save"; Advanced dot; context failures also cued on Model.
   headset hardware mute switch is invisible. Echo cancellation is always on with the microphone
   and has no off switch ([ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md)).
   No new interruption preference exists; interrupting Lily counts as a new message. Default
-  barge-in on is item 55, implemented by item 64; P3/P6 hardware acceptance is pending with the
-  other echo gates ([voice.md](voice.md#limitations-and-pending-gates)).
+  barge-in on is item 55, implemented by item 64; P3/P6 hardware acceptance is pending
+  ([voice.md](voice.md#limitations-and-pending-gates)).
 - **Decision model (interruption arbiter)**: select over decision profiles only; first item
   "None (treat interruption as a new message)". Helper explains the optional arbiter picks
   yield/continue/retort during playback, retort replies come from the main LLM with the retort

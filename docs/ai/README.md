@@ -26,7 +26,7 @@ Status: Current for all 17 documents.
 | [engines](architecture/engines.md) | Engine registry, descriptors, validation, pricing |
 | [providers](architecture/providers.md) | Adapter protocols, parameters, capabilities, timeouts, redaction |
 | [audio-pipeline](architecture/audio-pipeline.md) | Voice lifecycle, segmentation, TTS, cancellation, recovery |
-| [echo-cancellation](architecture/echo-cancellation.md) | Progressive hybrid AEC, alignment, suppression, Shadow-only gate, hardware gates |
+| [echo-cancellation](architecture/echo-cancellation.md) | Progressive hybrid AEC, alignment, suppression, hardware gates |
 | [barge-in](architecture/barge-in.md) | Interruption trigger, arbiter budget, outcomes, fallback, prompts |
 | [persistence](architecture/persistence.md) | Single-dialogue storage, transaction boundaries, compatibility guard |
 | [project-structure](architecture/project-structure.md) | Placement principles, composition root, where code belongs, MCP supporting runtime |
@@ -104,7 +104,7 @@ Status: Planned or deferred unless noted; none implemented.
 | [0016](decisions/0016-dialogue-statistics.md) | Dialogue statistics: metrics, ledger, cost, UI | Accepted (amended; global usage and fresh schema supersede per-conversation parts via ADR-0028) |
 | [0017](decisions/0017-journal-window-and-jsonl-log.md) | Journal window, shared log level, JSON Lines log | Accepted (amended) |
 | [0018](decisions/0018-tts-phrase-limit.md) | TTS phrase length limit | Accepted |
-| [0019](decisions/0019-echo-dominance-gate.md) | Echo-dominance gate before VAD | Accepted (Shadow-only; P3/P6 pending; hybrid evidence unsupported) |
+| [0019](decisions/0019-echo-dominance-gate.md) | Echo-dominance gate before VAD | Withdrawn (removed by item 68; historical) |
 | [0020](decisions/0020-per-message-statistics.md) | Per-message statistics in the statistics panel | Accepted (amended; per-message attribution retained without conversations by ADR-0028) |
 | [0021](decisions/0021-real-provider-integration-tests.md) | Real-provider integration test suite | Accepted |
 | [0022](decisions/0022-lively-chat-rendering.md) | Lively chat rendering | Accepted (amended by ADR-0027) |
@@ -117,10 +117,11 @@ Status: Planned or deferred unless noted; none implemented.
 | [0029](decisions/0029-mcp-tools-and-system-instructions.md) | MCP tools, trust and ordered system instructions | Accepted (implemented; amends ADR-0009, ADR-0014, ADR-0027; placement amended by ADR-0030) |
 | [0030](decisions/0030-mcp-supporting-runtime.md) | MCP as a supporting runtime | Accepted (implemented; `internal/mcp` is a supporting runtime, not a context) |
 
-Echo gate and interruption policy: the gate is Shadow-only developer instrumentation, off by
-default, never muting, and `EchoGateEnforce` stays rejected; P3/P6 owner-hardware verification of
-the combined Sparse→Speex hybrid is pending, not hardware acceptance. Barge-in defaults on for
-fresh and legacy-missing settings; an explicit saved `false` is honored (decision 64).
+Echo cancellation and interruption policy: the echo-dominance gate and its diagnostics were
+removed (item 68; ADR-0019 is historical); P3/P6 owner-hardware verification of the combined
+Sparse→Speex hybrid is pending, not hardware acceptance, and the echo-only criterion (no VAD
+speech start, no STT request) remains. Barge-in defaults on for fresh and legacy-missing
+settings; an explicit saved `false` is honored (decision 64).
 
 ## Onboarding reading order
 

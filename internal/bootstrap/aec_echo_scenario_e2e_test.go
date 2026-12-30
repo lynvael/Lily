@@ -4,7 +4,6 @@ package bootstrap
 
 import (
 	"context"
-	"log/slog"
 	"math"
 	"sync"
 	"testing"
@@ -19,46 +18,7 @@ import (
 	voiceports "github.com/lynvael/Lily/internal/voice/ports"
 )
 
-type gateLogRecord struct {
-	msg   string
-	attrs map[string]any
-}
-
-type gateLogHandler struct {
-	mu      sync.Mutex
-	records []gateLogRecord
-}
-
-func (h *gateLogHandler) Enabled(context.Context, slog.Level) bool { return true }
-
-func (h *gateLogHandler) Handle(_ context.Context, r slog.Record) error {
-	rec := gateLogRecord{msg: r.Message, attrs: map[string]any{}}
-	r.Attrs(func(a slog.Attr) bool {
-		rec.attrs[a.Key] = a.Value.Any()
-		return true
-	})
-	h.mu.Lock()
-	h.records = append(h.records, rec)
-	h.mu.Unlock()
-	return nil
-}
-
-func (h *gateLogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
-func (h *gateLogHandler) WithGroup(string) slog.Handler      { return h }
-
-func (h *gateLogHandler) gateReports() []gateLogRecord {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	var out []gateLogRecord
-	for _, rec := range h.records {
-		if rec.msg == "voice: aec gate" {
-			out = append(out, rec)
-		}
-	}
-	return out
-}
-
-type shadowVADFactory struct {
+type scenarioVADFactory struct {
 	mu        sync.Mutex
 	threshold float64
 	processed int
@@ -66,35 +26,35 @@ type shadowVADFactory struct {
 	recorded  [][]float32
 }
 
-func newShadowVADFactory(threshold float64) *shadowVADFactory {
-	return &shadowVADFactory{threshold: threshold}
+func newScenarioVADFactory(threshold float64) *scenarioVADFactory {
+	return &scenarioVADFactory{threshold: threshold}
 }
 
-func (f *shadowVADFactory) setThreshold(v float64) {
+func (f *scenarioVADFactory) setThreshold(v float64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.threshold = v
 }
 
-func (f *shadowVADFactory) setRecording(on bool) {
+func (f *scenarioVADFactory) setRecording(on bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.recording = on
 }
 
-func (f *shadowVADFactory) resetRecording() {
+func (f *scenarioVADFactory) resetRecording() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.recorded = nil
 }
 
-func (f *shadowVADFactory) processedCount() int {
+func (f *scenarioVADFactory) processedCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.processed
 }
 
-func (f *shadowVADFactory) recordedSnapshot() (count int, samples []float32) {
+func (f *scenarioVADFactory) recordedSnapshot() (count int, samples []float32) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, frame := range f.recorded {
@@ -103,15 +63,15 @@ func (f *shadowVADFactory) recordedSnapshot() (count int, samples []float32) {
 	return len(f.recorded), samples
 }
 
-func (f *shadowVADFactory) New(context.Context) (voiceports.VoiceActivityDetector, error) {
-	return &shadowVAD{factory: f}, nil
+func (f *scenarioVADFactory) New(context.Context) (voiceports.VoiceActivityDetector, error) {
+	return &scenarioVAD{factory: f}, nil
 }
 
-type shadowVAD struct{ factory *shadowVADFactory }
+type scenarioVAD struct{ factory *scenarioVADFactory }
 
-func (v *shadowVAD) FrameSize() int { return audio.FrameSize }
+func (v *scenarioVAD) FrameSize() int { return audio.FrameSize }
 
-func (v *shadowVAD) ProcessFrame(ctx context.Context, frame []float32) (float64, error) {
+func (v *scenarioVAD) ProcessFrame(ctx context.Context, frame []float32) (float64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -137,23 +97,21 @@ func (v *shadowVAD) ProcessFrame(ctx context.Context, frame []float32) (float64,
 	return 0, nil
 }
 
-func (v *shadowVAD) Reset() error { return nil }
-func (v *shadowVAD) Close() error { return nil }
+func (v *scenarioVAD) Reset() error { return nil }
+func (v *scenarioVAD) Close() error { return nil }
 
-type aecGateScenarioResult struct {
+type aecScenarioResult struct {
 	intervalFrameCount int
 	intervalSamples    []float32
 	transcripts        []string
 	interruptions      []voiceapp.VoiceInterruptionEvent
 	dialogueReqs       int
-	gateReports        []gateLogRecord
 }
 
-// runAECGateScenario runs the same synthetic echo + double-talk scenario with
-// the gate Off or Shadow (real SpeexDSP adapter) and returns the fixed
-// pre-interruption capture interval samples plus STT/interruption outcomes and
-// Shadow gate reports.
-func runAECGateScenario(t *testing.T, gate *voiceapp.EchoGateConfig, requireSupported bool) aecGateScenarioResult {
+// runAECScenario runs synthetic echo + double-talk through the voice service
+// with the real SpeexDSP adapter, returning the fixed pre-interruption capture
+// interval samples plus STT and interruption outcomes.
+func runAECScenario(t *testing.T) aecScenarioResult {
 	t.Helper()
 	const (
 		rate          = 48000
@@ -168,22 +126,13 @@ func runAECGateScenario(t *testing.T, gate *voiceapp.EchoGateConfig, requireSupp
 		vadRMS        = 0.012
 	)
 	ctx := context.Background()
-	handler := &gateLogHandler{}
-	logger := slog.New(handler)
 	sink := &e2eSink{}
 	dialogue := &e2eDialogue{replies: []string{"Long answer.", "Done."}}
 	sttFactory := &e2eSTTFactory{texts: []string{"hello", "stop"}}
-	vadFactory := newShadowVADFactory(vadRMS)
+	vadFactory := newScenarioVADFactory(vadRMS)
 	input := &e2eAudioInput{}
 	output := &e2eAudioOutput{}
 
-	opts := []voiceapp.Option{
-		voiceapp.WithLogger(logger),
-		voiceapp.WithEventSink(sink),
-	}
-	if gate != nil {
-		opts = append(opts, voiceapp.WithEchoGate(*gate))
-	}
 	svc, err := voiceapp.NewService(ctx, voiceapp.Dependencies{
 		Conversations: dialogue,
 		Profiles:      e2ePrefs{},
@@ -195,7 +144,7 @@ func runAECGateScenario(t *testing.T, gate *voiceapp.EchoGateConfig, requireSupp
 		AudioInput:    input,
 		AudioOutput:   output,
 		Echo:          aecspeexdsp.NewFactory(),
-	}, opts...)
+	}, voiceapp.WithLogger(discardLogger()), voiceapp.WithEventSink(sink))
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -327,24 +276,12 @@ func runAECGateScenario(t *testing.T, gate *voiceapp.EchoGateConfig, requireSupp
 		}
 	}
 
-	// Warm-up while VAD is disarmed; in Shadow mode this is where calibration,
-	// lag confirmation and supported evidence windows form.
+	// Warm-up while VAD is disarmed: calibration and the adaptive filter
+	// converge before the armed echo interval.
 	vadFactory.setThreshold(0)
 	pushExactRange(initialBlocks, warmup, expectedProcessed, 0)
 	expectedProcessed += framesForBlocks(warmup)
 	barrier(expectedProcessed)
-	if requireSupported {
-		waitFor("supported shadow gate window", func() bool {
-			for _, rec := range handler.gateReports() {
-				fresh, _ := rec.attrs["fresh_frames"].(int64)
-				supported, _ := rec.attrs["supported_frames"].(int64)
-				if fresh > 0 && supported > 0 {
-					return true
-				}
-			}
-			return false
-		})
-	}
 
 	// Fixed capture interval before the near-end transition: record actual VAD
 	// frames/samples and wait for the exact frame-consumption barrier.
@@ -361,8 +298,7 @@ func runAECGateScenario(t *testing.T, gate *voiceapp.EchoGateConfig, requireSupp
 	_, _, interruptions := sink.snapshot()
 	require.Empty(t, interruptions, "echo interval must not trigger an interruption")
 
-	// Near-end double-talk after the fixed interval: audio outcome assertions
-	// below are separate from the fixed-interval sample parity check.
+	// Near-end double-talk after the fixed interval triggers barge-in.
 	pushRangeNoBarrier(initialBlocks+warmup+echoInterval, doubleTalk, 1.0)
 	pushRangeNoBarrier(initialBlocks+warmup+echoInterval+doubleTalk, tailSilence, 0)
 	waitFor("barge-in interruption", func() bool {
@@ -376,79 +312,35 @@ func runAECGateScenario(t *testing.T, gate *voiceapp.EchoGateConfig, requireSupp
 	for i := range transcripts {
 		outTranscripts[i] = transcripts[i].Text
 	}
-	return aecGateScenarioResult{
+	return aecScenarioResult{
 		intervalFrameCount: intervalFrameCount,
 		intervalSamples:    intervalSamples,
 		transcripts:        outTranscripts,
 		interruptions:      interruptions,
 		dialogueReqs:       len(dialogue.requestSnapshot()),
-		gateReports:        handler.gateReports(),
 	}
 }
 
-// TestAECGateShadowDoesNotAffectAudioOrSTT is the Shadow-only cgo bootstrap
-// regression: compared with Off, the real-adapter Shadow gate leaves the fixed
-// pre-interruption capture interval sample-identical and keeps STT/interruption
-// outcomes unchanged, while observably reporting supported/fresh counters.
-func TestAECGateShadowDoesNotAffectAudioOrSTT(t *testing.T) {
-	off := runAECGateScenario(t, nil, false)
-	shadowCfg := voiceapp.EchoGateConfig{
-		Mode:                      voiceapp.EchoGateShadow,
-		CoherenceThreshold:        0.6,
-		CoherenceReleaseThreshold: 0.05,
-		SilenceFloorRMS:           0.002,
-		OnsetFrames:               1,
-		HoldFrames:                0,
-	}
-	shadow := runAECGateScenario(t, &shadowCfg, true)
+// TestAECRealAdapterEchoIntervalAndBargeIn is the real-adapter cgo bootstrap
+// regression: a fixed echo-only interval keeps the expected VAD frame count
+// with recorded audio and no interruption, and near-end double-talk yields the
+// STT transcripts and a barge-in interruption.
+func TestAECRealAdapterEchoIntervalAndBargeIn(t *testing.T) {
+	res := runAECScenario(t)
 
-	// Fixed capture interval: exact frame count and actual samples, no tolerance.
-	require.Equal(t, 20, off.intervalFrameCount)
-	require.Equal(t, off.intervalFrameCount, shadow.intervalFrameCount)
-	require.Equal(t, off.intervalSamples, shadow.intervalSamples, "fixed-interval samples must be bit-identical")
-	require.NotEmpty(t, off.intervalSamples)
+	require.Equal(t, 20, res.intervalFrameCount)
+	require.NotEmpty(t, res.intervalSamples)
 	nonZero := false
-	for _, v := range off.intervalSamples {
+	for _, v := range res.intervalSamples {
 		if v != 0 {
 			nonZero = true
 			break
 		}
 	}
 	require.True(t, nonZero, "fixed interval must contain recorded microphone audio")
-
-	// STT and interruption outcomes are asserted separately for each mode.
-	for _, tc := range []struct {
-		name string
-		res  aecGateScenarioResult
-	}{
-		{name: "off", res: off},
-		{name: "shadow", res: shadow},
-	} {
-		require.Equal(t, []string{"hello", "stop"}, tc.res.transcripts, tc.name)
-		require.Equal(t, 2, tc.res.dialogueReqs, tc.name)
-		require.Len(t, tc.res.interruptions, 1, tc.name)
-		require.Equal(t, domain.InterruptionYield, tc.res.interruptions[0].Decision, tc.name)
-		require.Equal(t, "stop", tc.res.interruptions[0].Transcript, tc.name)
-	}
-
-	// Off emits no gate reports; Shadow emits supported/fresh counters and
-	// never claims gated frames or muting.
-	require.Empty(t, off.gateReports)
-	require.NotEmpty(t, shadow.gateReports)
-	supportedWindow := false
-	for _, rec := range shadow.gateReports {
-		mode, _ := rec.attrs["mode"].(string)
-		require.Equal(t, "shadow", mode)
-		gated, _ := rec.attrs["gated_frames"].(int64)
-		require.Zero(t, gated, "Shadow must never report gated frames")
-		require.Equal(t, int64(250), rec.attrs["evidence_window_ms"])
-		require.Equal(t, int64(10), rec.attrs["evidence_interval_ms"])
-		fresh, _ := rec.attrs["fresh_frames"].(int64)
-		supported, _ := rec.attrs["supported_frames"].(int64)
-		would, _ := rec.attrs["would_gate_frames"].(int64)
-		if fresh > 0 && supported > 0 && would > 0 {
-			supportedWindow = true
-		}
-	}
-	require.True(t, supportedWindow, "Shadow must report supported fresh evidence counters")
+	require.Equal(t, []string{"hello", "stop"}, res.transcripts)
+	require.Equal(t, 2, res.dialogueReqs)
+	require.Len(t, res.interruptions, 1)
+	require.Equal(t, domain.InterruptionYield, res.interruptions[0].Decision)
+	require.Equal(t, "stop", res.interruptions[0].Transcript)
 }

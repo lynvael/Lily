@@ -44,7 +44,7 @@ permission wiring or voice exists.
 | Speech | Voice: transcriber, synthesizer, streaming synthesizer and factories | [voice-contracts.md](voice-contracts.md#speech-ports) |
 | Voice profiles and preferences | Voice: active audio profiles, audio preferences | [voice-contracts.md](voice-contracts.md#active-profiles-and-audio-preferences) |
 | Voice activity | Voice: activity detector and factory | [voice-contracts.md](voice-contracts.md#voice-activity-detection) |
-| Echo cancellation | Voice: echo canceller and factory, render reference, echo evidence, reference reader | [voice-contracts.md](voice-contracts.md#echo-cancellation) |
+| Echo cancellation | Voice: echo canceller and factory, render reference, reference reader | [voice-contracts.md](voice-contracts.md#echo-cancellation) |
 | Interruption policy bridge | Voice: interruption policy and preparation/input/result types | [voice-contracts.md](voice-contracts.md#interruption-port) |
 | Audio devices and mic monitor | Voice: device lister, mic level sink; capture-owned level publisher | [voice-contracts.md](voice-contracts.md#audio-devices-and-microphone-monitor) |
 | Audio I/O | Voice: audio input and output, capture and playback streams | [voice-contracts.md](voice-contracts.md#audio-io-and-frame-ownership) |
@@ -134,7 +134,7 @@ types and an authorizer; nothing consumes them yet
   permission interfaces have no behavior. Lily entry, policy and bridges, the coordinator, tools
   and dialogue storage have automated coverage.
 - Gate owned elsewhere: P3/P6 owner-hardware verification of the combined Sparse→Speex hybrid
-  remains pending; the echo-dominance gate stays Shadow-only and off under the hybrid
+  remains pending; the echo-dominance gate and its diagnostics were removed (item 68)
   ([echo-cancellation.md](echo-cancellation.md), [barge-in.md](barge-in.md),
   [testing-voice.md](../standards/testing-voice.md)).
 - Non-CGO stubs exist for compilation and unit tests only; build and CI are CGO-only

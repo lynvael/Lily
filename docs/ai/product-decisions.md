@@ -1,7 +1,7 @@
 # Owner decisions
 
 Status: Current.
-Scope: owner-approved, excluded and deferred decisions by stable number (1–67; never reused).
+Scope: owner-approved, excluded and deferred decisions by stable number (1–68; never reused).
 Behavior, limits and verification live in the linked architecture, standards and design documents;
 rationale and accepted trade-offs live in the linked ADRs. Pending gates:
 [Pending gates and unverified items](#pending-gates-and-unverified-items).
@@ -138,11 +138,10 @@ of gates are owned by the linked topics; this register indexes them.
 - **23 — AEC always on: hands-free barge-in with vendored SpeexDSP 1.2.1.** Implemented; AEC runs
   whenever the microphone is enabled, independent of `bargeIn` and turn state; item 24 adds the
   only user DSP controls. `bargeIn` defaults on per item 64 (explicit saved `false` honored); the
-  progressive Sparse→Speex hybrid runs in normal Lily with no flag. The
-  [ADR-0019 echo-dominance gate](decisions/0019-echo-dominance-gate.md) is Shadow-only developer
-  instrumentation: off by default, never mutes, `EchoGateEnforce` rejected; P3/P6 owner-hardware
-  verification is pending before hardware acceptance, and under the hybrid its evidence is
-  unsupported/zero so the gate stays off.
+  progressive Sparse→Speex hybrid runs in normal Lily with no flag. The echo-dominance gate and
+  its diagnostics were removed by item 68
+  ([ADR-0019](decisions/0019-echo-dominance-gate.md) is historical); P3/P6 owner-hardware
+  verification is pending before hardware acceptance.
   [echo-cancellation](architecture/echo-cancellation.md),
   [ADR-0013 echo cancellation](decisions/0013-echo-cancellation.md).
 - **24 — Noise suppression: toggle and dB level, the only user DSP controls.** Implemented:
@@ -505,10 +504,10 @@ of gates are owned by the linked topics; this register indexes them.
   path only, not Sparse until handoff, potentially indefinitely. `bargeIn` defaults to `true` for
   fresh and legacy-missing settings; explicit saved `false` is honored (half-duplex). P3/P6
   owner-hardware verification of the combined hybrid remains pending before hardware acceptance;
-  Sparse-only trials do not verify it. Hybrid echo evidence is unsupported/zero, so the
-  [ADR-0019 echo-dominance gate](decisions/0019-echo-dominance-gate.md) stays off (Shadow off)
-  and `EchoGateEnforce` stays rejected; valid mixed evidence remains open; diagnostics report
-  Speex only; no automatic microphone opening exists. Only owner evidence changes a gate.
+  Sparse-only trials do not verify it. The echo-dominance gate and its diagnostics were removed
+  by item 68 ([ADR-0019](decisions/0019-echo-dominance-gate.md) is historical); valid mixed
+  evidence is no longer an open task; diagnostics report Speex only; no automatic microphone
+  opening exists. Only owner evidence changes a gate.
   [echo-cancellation](architecture/echo-cancellation.md),
   [ADR-0013 echo cancellation](decisions/0013-echo-cancellation.md),
   [testing-voice](standards/testing-voice.md#hardware-measurement-gates).
@@ -604,6 +603,27 @@ of gates are owned by the linked topics; this register indexes them.
   [conversation-contracts](architecture/conversation-contracts.md),
   [runtime](architecture/runtime.md), [design/settings](design/settings.md).
 
+## Decision 68: Echo-dominance gate removal
+
+- **68 — Echo-dominance gate and its diagnostics removed.** Accepted and implemented; supersedes
+  the gate parts of items 23 and 64 and withdraws
+  [ADR-0019](decisions/0019-echo-dominance-gate.md) (historical, kept without rewriting). The
+  EchoGate (Shadow mode, `EchoGateConfig`/`EchoGateMode` and errors, `WithEchoGate`), per-frame
+  echo evidence (`EchoEvidence`, `EchoOptions.Evidence`, `InvalidateEvidence`), provisional
+  startup diagnostics and the adapter evidence options are removed. `Process` returns only
+  error (the SpeexDSP adapter always returns nil; the engine has no runtime error surface);
+  `OnReferenceDiscontinuity` reports reference continuity gaps and generation changes and
+  clears Sparse history without resetting Speex or the handoff timeline (a no-op on SpeexDSP).
+  AEC diagnostics no longer emit gate or provisional lines or echo/gate fields. The progressive
+  Sparse→Speex hybrid stays in normal Lily with no flag; VAD, STT and barge-in behavior is
+  unchanged. P3/P6 owner-hardware verification of the combined hybrid is still pending before
+  hardware acceptance and unconfirmed; the echo-only acceptance criterion (no VAD speech start
+  and no STT request) is kept, and valid mixed evidence is no longer an open task.
+  [echo-cancellation](architecture/echo-cancellation.md),
+  [voice-contracts](architecture/voice-contracts.md#echo-cancellation),
+  [ADR-0013 echo cancellation](decisions/0013-echo-cancellation.md),
+  [testing-voice](standards/testing-voice.md#hardware-measurement-gates).
+
 ## Process decisions (owner-confirmed 2026-12-26)
 
 - **FSD-lite for the frontend.** Keep `app → features → components → components/ui` with
@@ -674,11 +694,10 @@ of gates are owned by the linked topics; this register indexes them.
 
 - **Voice hardware gates (P3/P6)**: owner-hardware verification of the combined progressive
   Sparse→Speex hybrid remains pending before hardware acceptance; only owner evidence changes a
-  gate and Sparse-only trials do not verify the combined hybrid. The echo-dominance gate stays
-  Shadow-only developer instrumentation, off by default, never muting, with `EchoGateEnforce`
-  rejected; under the hybrid its evidence is unsupported/zero, the gate stays off and valid
-  mixed evidence remains open (items 23, 55, 64). No hardware acceptance exists. Unverified
-  scope, required evidence and consequence of failure:
+  gate and Sparse-only trials do not verify the combined hybrid. The echo-dominance gate and
+  its diagnostics were removed by item 68; the pending criterion remains that echo-only windows
+  produce no VAD speech start and no STT request (items 23, 55, 64, 68). No hardware acceptance
+  exists. Unverified scope, required evidence and consequence of failure:
   [echo-cancellation](architecture/echo-cancellation.md#verification-and-pending-gates),
   [testing-voice](standards/testing-voice.md#hardware-measurement-gates),
   [design/voice](design/voice.md#limitations-and-pending-gates).

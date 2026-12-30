@@ -268,7 +268,7 @@ snapshots belong to [statistics.md](statistics.md), voice-side entries to
   ([ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md)).
 - `omnivoice` is fixed against the `omnivoice-lora` README dated 2026-12-23; revalidate after
   upgrading the local server.
-- Hardware gates (P3/P6 combined-hybrid verification, echo-dominance Shadow-only) are owned by
+- Hardware gates (P3/P6 combined-hybrid verification) are owned by
   [barge-in.md](barge-in.md) and [echo-cancellation.md](echo-cancellation.md).
 
 ## References

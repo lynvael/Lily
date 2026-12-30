@@ -7,8 +7,8 @@ budget, outcome resolution, fallback classification, defaults) and the `voice.in
 payload. Voice executes decisions and records usage; Lily owns the policy. Interface types:
 [voice-contracts.md](voice-contracts.md#interruption-port); Lily's domain and outbound ports:
 [domain-model.md](domain-model.md#context-lily-core) and [ports.md](ports.md#port-map); echo
-processing and the Shadow-only echo-dominance gate:
-[echo-cancellation.md](echo-cancellation.md); UX: [design/voice.md](../design/voice.md).
+processing: [echo-cancellation.md](echo-cancellation.md); UX:
+[design/voice.md](../design/voice.md).
 Decisions: [ADR-0007](../decisions/0007-barge-in-arbiter.md),
 [ADR-0010](../decisions/0010-decision-model-arbiter.md),
 [ADR-0012](../decisions/0012-decision-context-budget.md),
@@ -229,10 +229,11 @@ execution and usage, and shared-reader admission/origin/retirement per
 providers, audio hardware, the native desktop shell and a live/user database remain unverified.
 
 **Pending hardware gate**: P3/P6 owner-hardware verification of the combined Sparse→Speex hybrid
-and the Shadow-only echo-dominance gate remain open (product decisions 55 and 64); status,
-required evidence and consequence are owned by
-[echo-cancellation.md](echo-cancellation.md#verification-and-pending-gates). Only owner evidence
-changes these gates.
+remains open (product decisions 55 and 64); status, required evidence and consequence are owned
+by [echo-cancellation.md](echo-cancellation.md#verification-and-pending-gates). The pending
+criterion includes no VAD speech start and no STT request from echo-only windows. The
+echo-dominance gate and its diagnostics were removed (product decision 68; ADR-0019 is
+historical). Only owner evidence changes the gate.
 
 ## Compatibility
 
@@ -253,7 +254,7 @@ change the transcriber or this flow.
   [ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md),
   [ADR-0012 decision context budget](../decisions/0012-decision-context-budget.md),
   [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md),
-  [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md),
+  [ADR-0019 echo-dominance gate (historical, withdrawn)](../decisions/0019-echo-dominance-gate.md),
   [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md),
   [ADR-0026 independent voice capabilities, playback suppression and conversational
   metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),

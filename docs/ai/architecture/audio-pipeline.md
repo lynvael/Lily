@@ -5,7 +5,7 @@ Scope: the voice lifecycle from capture to playback: capture, resampling and fra
 segmentation, STT and dialogue, speech eligibility, phrase splitting, TTS and playback,
 cancellation, backpressure, failure recovery, devices and monitor, diagnostics, the future audio
 spool and wake word. Interfaces, buffer ownership, the service API and the event spool:
-[voice-contracts.md](voice-contracts.md); echo cancellation and its gate:
+[voice-contracts.md](voice-contracts.md); echo cancellation:
 [echo-cancellation.md](echo-cancellation.md); interruption arbitration: [barge-in.md](barge-in.md);
 logging pipeline and privacy: [journal.md](journal.md); UX: [design/voice.md](../design/voice.md).
 Single-dialogue sharing: [ADR-0028](../decisions/0028-one-lily-one-history.md).
@@ -119,10 +119,10 @@ reset zeroes state and context.
 
 The progressive Sparse→Speex hybrid removes Lily's own playback from the microphone; it is
 always on with the mic in cgo builds, with no feature flag or off switch. Engine, progressive
-handoff, alignment, reference ring, noise suppression (Speex only until handoff), limitations,
-the Shadow-only echo-dominance gate (off under the hybrid; evidence unsupported/zero) and
-observation-only provisional startup evidence (diagnostics only, never gate input):
-[echo-cancellation.md](echo-cancellation.md).
+handoff, alignment, reference ring, noise suppression (Speex only until handoff) and limitations:
+[echo-cancellation.md](echo-cancellation.md). The echo-dominance gate and its diagnostics were
+removed (product decision 68; [ADR-0019](../decisions/0019-echo-dominance-gate.md) is
+historical).
 
 ## Speech segmentation
 
@@ -389,8 +389,8 @@ Log destinations, shared live level, rotation and privacy: [journal.md](journal.
 policy: attributes are numeric, boolean or derived only — **never** transcript text, TTS input,
 secrets or raw audio (text length is a rune count). Purpose: diagnose echo during barge-in and
 silent barge-in branches. AEC triage is owned by
-[echo-cancellation.md](echo-cancellation.md#diagnostics-and-logging); provisional entries are
-observation-only and never gate input. Voice logs cover VAD speech start/discard/segment and an
+[echo-cancellation.md](echo-cancellation.md#diagnostics-and-logging). Voice logs cover VAD
+speech start/discard/segment and an
 ignored barge-in phrase (with reason), STT result/empty-transcript/transcription-failure (with
 timing, RMS/peak, interrupting and arbiter/text-length attributes), device preference/fallback/
 read warnings, and capability/preference-reconcile warnings that fail closed or suppress speech
@@ -427,8 +427,8 @@ desktop shell and a live/user database remain unverified for the activity index,
 and single dialogue; manual checks remain pending.
 
 **Pending hardware gate**: P3/P6 owner-hardware verification of the progressive Sparse→Speex
-hybrid remains open before hardware acceptance. Status, required evidence, rejected Enforce mode
-and consequence of failure are owned by
+hybrid remains open before hardware acceptance. Status, required evidence and consequence of
+failure are owned by
 [echo-cancellation.md](echo-cancellation.md#verification-and-pending-gates).
 
 ## Compatibility
@@ -459,7 +459,7 @@ and consequence of failure are owned by
   [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md),
   [ADR-0015 audio devices and mic monitor](../decisions/0015-audio-devices-and-mic-monitor.md),
   [ADR-0018 TTS phrase limit](../decisions/0018-tts-phrase-limit.md),
-  [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md),
+  [ADR-0019 echo-dominance gate (historical, withdrawn)](../decisions/0019-echo-dominance-gate.md),
   [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
   [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md),
   [ADR-0026 independent voice capabilities, playback suppression and conversational

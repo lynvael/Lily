@@ -13,8 +13,8 @@ General test rules and commands: [testing.md](testing.md); real-provider voice r
 Fake ports only: fake VAD (probability sequence), fake input/output (WAV/buffers), deterministic
 clock; real microphones and speakers are never used. Fake detector factories are per-session
 (reset isolated); fake audio preferences expose noise suppression (fallback `{true, 15}`), phrase
-limit and device IDs; fake echo cancellers record calls, resets, closes, suppression, failures,
-evidence and evidence invalidation.
+limit and device IDs; fake echo cancellers record calls, resets, closes, suppression, failures
+and reference discontinuities.
 
 Audio units verify: resampler chunked streaming matches single-pass bit-exactly (plus flush);
 WAV rate errors (`ErrInvalidWAV`, `ErrUnsupportedWAV`, `ErrInvalidSampleRate` for 8000..384000);
@@ -50,31 +50,17 @@ multipath tails). cgo tests run with `CGO_ENABLED=1`; `!cgo` validates configura
   parallel raw Speex runs at 60/10; output hands off to Speex 2 s after calibration/realignment
   with an 80 ms fade; reset restarts the cycle; a reference discontinuity clears Sparse history
   but not the handoff or Speex state; noise suppression affects Speex only and not Sparse until
-  handoff (potentially indefinitely); hybrid evidence is unsupported/zero; stats report Speex
-  only. Valid mixed evidence remains open; Sparse-only trials do not verify the combined hybrid.
-- **Alignment and evidence units**: coverage includes suppression mapping and clamping, lag
+  handoff (potentially indefinitely); stats report Speex only. Sparse-only trials do not verify
+  the combined hybrid.
+- **Alignment and continuity units**: coverage includes suppression mapping and clamping, lag
   estimation correlation/refinement, recenter/deadband, hysteresis, failed-calibration retry,
-  reset keeping alignment while clearing pacing/history, request validation (evidence
-  window/interval 10–1000, negative hint, canceled context) and allocation-free calibration.
-  Evidence checks cover estimator states and cgo fixtures (echo-only high vs double-talk low
-  coherence, reset/inactive reference, leak window, realignment invalidation, post-gap lag
-  confirmation, invalidation keeping alignment/filter); default off returns zero evidence and no
-  buffers; processing with evidence is allocation-free; bindings cover control round-trip, live
-  suppression update and no-preprocessor no panic.
-- **Provisional startup estimator**: delay search before calibration verifies reported
-  window/interval, first fresh frame at `(window + outputDelay)/frame − 1` with max lag 0, next
-  fresh candidate 100 ms later, lag within 32 samples, unstable then stable after 3 updates;
-  off-grid delay sweep over offsets 0..15 samples on speech-like and white-noise references
-  (every offset detected with high coherence, refined lag within 1 sample, stable candidates);
-  off-grid competing-peak exclusion; near-end speech lowering coherence; lag-jump stability
-  reset; failed search (zero-energy clean window) reports not fresh with zero candidate fields;
-  inactive-reference and explicit invalidation clearing/refill at the exact frame; zero
-  allocations. cgo fixtures show warm-up echo-only detected before first calibration (exact
-  first fresh frame, lag ~48 ms) while established evidence stays unsupported, warm-up
-  double-talk lowers coherence, invalidation and realignment invalidate then refill provisional
-  without changing stats, and Off-vs-On output and stats are bit-identical.
+  reset keeping alignment while clearing pacing/history, request validation (negative hint,
+  canceled context) and allocation-free calibration. Processing is allocation-free; the
+  SpeexDSP canceller's `OnReferenceDiscontinuity` is a no-op preserving stats; the hybrid clears
+  Sparse history without resetting Speex or the handoff timeline; bindings cover control
+  round-trip, live suppression update and no-preprocessor no panic.
 
-## AEC wiring and Shadow gate
+## AEC wiring and continuity
 
 - **Wiring**: capture request `{48000,1}` with AEC versus `{}` without; echo stage between
   capture and VAD; negotiated capture rate resampled to 48 kHz before processing; playback
@@ -89,28 +75,16 @@ multipath tails). cgo tests run with `CGO_ENABLED=1`; `!cgo` validates configura
   Noise suppression read error gives `{true, 15}` with a warning; live changes apply on the
   ~100 ms poll; read error keeps the previous configuration and logs once; bypassed/closed paths
   are no-ops.
-- **Shadow gate validation**: unknown mode/threshold/release/floor/onset/hold rejected; Enforce
-  rejected matching both `ErrInvalidEchoGateConfig` and `ErrEchoGateEnforceDisabled` via
-  `errors.Is` (neither sentinel wraps the other); service construction rejects it.
-- **Shadow gate state and stage**: hysteresis/hold/onset; lag confirmation required; held or
-  contradictory cadences never authorize; gaps reset. Counters and extrema report every 100
-  processed frames and as a final partial window on close/bypass; default Off passes through
-  with no gate logs or evidence; Shadow never mutates audio (VAD frames keep cleaned samples,
-  `gated=false`, `gated_frames=0`, gate/levels fields match); reference discontinuity or
-  generation change invalidates evidence; Shadow requests evidence, Off does not.
-- **Provisional diagnostics**: one `voice: aec provisional` Debug line per fresh provisional
-  update (coherence, lag, lag stable, second-peak coherence/lag, max lag, window, interval,
-  clean RMS); provisional fields in levels; provisional counters/extrema in gate reports from
-  fresh updates only (held values ignored); unsupported established evidence with a high fresh
-  provisional candidate never engages or counts (fresh/would-gate/gated frames 0, engaged false)
-  and VAD frames stay unchanged; Off emits no provisional line and zero/false fields;
-  discontinuity and inactive-provisional-reference observations are not aggregated.
-- **Bootstrap cgo end-to-end**: real SpeexDSP with synthetic speaker echo; echo-only yields 0 of
-  110 VAD frames above 0.012 RMS (max 0.0002), no interruption or transcript; double-talk yields
-  "stop" and sends the batch; preferences `{true, 15}`. Off-vs-Shadow: 20-frame interval
-  sample-identical, identical transcripts/outcomes; Off emits no gate reports; Shadow reports
-  mode, evidence window 250 ms, interval 10 ms, zero gated frames and non-empty
-  supported/fresh/would-gate counters.
+- **Continuity**: a reference gap (partial underrun or producer overwrite) calls
+  `OnReferenceDiscontinuity` after processing that frame; a playback generation change calls it
+  before the first frame under the new generation; neither resets the adaptive filter. The
+  removed echo-dominance gate and provisional diagnostics leave no gate/provisional lines or
+  echo/gate fields in `voice: aec levels`.
+- **Bootstrap cgo end-to-end**: real SpeexDSP with synthetic speaker echo; echo-only frames
+  stay below the VAD threshold with no interruption or transcript; double-talk yields "stop"
+  and sends the batch; preferences `{true, 15}`. A fixed echo-only interval keeps its expected
+  VAD frame count with recorded audio and no interruption while near-end double-talk yields
+  transcripts and a yield interruption.
 
 ## Pipeline, devices and diagnostics
 
@@ -157,7 +131,6 @@ thresholds:
 | Item | Contract |
 |---|---|
 | Arbiter outer timeout | default 3 s, overridable with `WithArbiterTimeout` |
-| Shadow gate frame budget | stays within the 10 ms capture frame |
 | Streaming TTS idle timeout | 60 s reset on progress; optional positive whole-stream timeout |
 | Calibration stall | production: frame < 500 ms, ring < 48,000 samples; race builds: 2 s hang guard only |
 
@@ -170,45 +143,31 @@ This section owns the measurement procedure and matrix referenced from there.
 P6 manual hardware verification
 ([ADR-0013](../decisions/0013-echo-cancellation.md)): real microphone and speakers, speaker and
 headset runs, 100 % and lower playback volume, on the combined progressive Sparse→Speex hybrid
-(Sparse-only trials do not verify it). P3/P6 remain pending before hardware acceptance;
-`bargeIn` defaults on for fresh and legacy-missing settings and an explicit saved `false` is
-honored (item 64); no automatic microphone opening; `EchoGateEnforce` stays rejected. Hybrid
-echo evidence is unsupported/zero, so the
-[ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md) stays off in normal Lily
-(Shadow off); the ADR-0019 matrix below cannot be measured on the hybrid path until valid mixed
-evidence is designed (open). Hardware mic mute is invisible; 0.1 % clock drift degrades residual;
-60/10 Speex tuning is hardware-specific (120/30 fallback). Noise suppression affects Speex only,
-not Sparse until handoff, potentially indefinitely. Debug log `%APPDATA%\Lily\lily.log`,
-numeric/boolean/enum only, no audio or transcript.
+(Sparse-only trials do not verify it). P3/P6 remain pending before hardware acceptance and are
+unconfirmed; `bargeIn` defaults on for fresh and legacy-missing settings and an explicit saved
+`false` is honored (item 64); no automatic microphone opening. Hardware mic mute is invisible;
+0.1 % clock drift degrades residual; 60/10 Speex tuning is hardware-specific (120/30 fallback).
+Noise suppression affects Speex only, not Sparse until handoff, potentially indefinitely.
+Debug log `%APPDATA%\Lily\lily.log`, numeric/boolean/enum only, no audio or transcript.
 
-Historical P3/P6 gate measurement matrix (ADR-0019; not measurable on the current hybrid path
-because evidence is unsupported/zero; valid mixed evidence remains open):
+Pending P3/P6 acceptance criteria on the combined hybrid:
 
-- Thresholds and windows are fixed from fresh supported observations only; startup,
-  reset/realignment and post-gap/refill windows are recorded separately (supported/fresh frames
-  = 0) and never count as low coherence.
-- Coherence threshold sits above the highest supported double-talk coherence and below the
-  lowest supported echo-only leak-window coherence with margins; release threshold below onset;
-  silence floor RMS below the quietest near-end speech to pass; window, cadence, onset and hold
-  come from the separation and reader-budget check.
-- Report supported echo-only min versus double-talk max separation and any overlap; on overlap
-  the pass side wins (raise the threshold or do not gate, accept a possible extra STT request,
-  arbiter as safety net) and record the residual risk.
-- Gated frames are 0 everywhere; supported/fresh frames are non-zero only in supported windows;
-  would-gate frames and engaged state only on fresh supported observations and quiet for
-  listening, user-only and headphone runs; ref-gap and lag-unconfirmed frames are reported
-  separately; coherence extrema come from fresh usable observations only; no capture-reader
-  frame drops.
-- Provisional startup evidence (`voice: aec provisional`, provisional counters, provisional
-  levels fields) is recorded separately as observation-only candidate data: it is not gate
-  coverage or threshold evidence and never feeds a gate decision. P1/P2 echo-only and double-talk
-  measurement data exists only in local git-ignored scaffolding; P6 remains pending and no
-  provisional value sets a threshold or authorizes Enforce.
+- Echo-only windows (steady state, uncalibrated reply start and post-reset/realignment) at 100 %
+  and a lower playback volume over speakers produce no VAD speech start and no STT request, and
+  the reported self-echo does not recur.
+- Genuine double-talk (quiet/normal/loud, early/mid/late in a reply) still produces its STT
+  request and interruption; a valid barge-in is expected to reach STT, so the criterion is no
+  STT from echo-only stretches, not zero STT while Lily is speaking.
+- User-only listening and headphone runs produce no echo STT; no capture-reader frame drops.
+- Record actual VAD speech starts and STT requests per window; the echo-dominance gate and its
+  diagnostics were removed (item 68;
+  [ADR-0019](../decisions/0019-echo-dominance-gate.md) is historical), so no gate or provisional
+  counters and fields exist.
 
 ## References
 
 - [Testing](testing.md)
 - [Real-provider integration suite](testing-integration.md)
 - [ADR-0013 acoustic echo cancellation](../decisions/0013-echo-cancellation.md)
-- [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md)
+- [ADR-0019 echo-dominance gate (historical, withdrawn)](../decisions/0019-echo-dominance-gate.md)
 - [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md)

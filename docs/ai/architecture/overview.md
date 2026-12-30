@@ -164,9 +164,10 @@ placement by [project-structure.md](project-structure.md).
 
 ## Verification and pending gates
 
-- P3/P6 owner-hardware verification of the combined Sparse→Speex hybrid remains pending (item 64);
-  the echo-dominance gate stays Shadow-only and off under the hybrid, and `EchoGateEnforce` stays
-  rejected ([echo-cancellation.md](echo-cancellation.md), [barge-in.md](barge-in.md),
+- P3/P6 owner-hardware verification of the combined Sparse→Speex hybrid remains pending (item 64),
+  including the echo-only criterion (no VAD speech start, no STT request); the echo-dominance
+  gate and its diagnostics were removed (item 68)
+  ([echo-cancellation.md](echo-cancellation.md), [barge-in.md](barge-in.md),
   [testing-voice.md](../standards/testing-voice.md)).
 - Flows are contract-tested at port boundaries ([testing.md](../standards/testing.md)); the
   real-provider suite is manual only

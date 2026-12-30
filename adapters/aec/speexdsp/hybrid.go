@@ -36,7 +36,7 @@ const (
 // HybridFactory creates cancellers that run the progressive sparse predictor
 // in parallel with the SpeexDSP branch. Process output follows the sparse
 // branch until SpeexDSP has been calibrated for 2 s, then crossfades over
-// 80 ms. Evidence is unsupported and always zero; Stats report Speex only.
+// 80 ms. Stats report Speex only.
 type HybridFactory struct {
 	speex *Factory
 }
@@ -49,11 +49,8 @@ func NewHybridFactory(opts ...Option) *HybridFactory {
 	return &HybridFactory{speex: NewFactory(opts...)}
 }
 
-// New creates one hybrid canceller. Evidence is not implemented by the hybrid
-// path, so it is disabled on the inner SpeexDSP canceller to avoid allocating
-// unused evidence state while keeping echo cancellation active.
+// New creates one hybrid canceller.
 func (f *HybridFactory) New(ctx context.Context, opts ports.EchoOptions) (ports.EchoCanceller, error) {
-	opts.Evidence = false
 	inner, err := f.speex.New(ctx, opts)
 	if err != nil {
 		return nil, err
@@ -91,8 +88,8 @@ func newHybridCanceller(inner ports.EchoCanceller, preprocess bool) *hybridCance
 
 // Process runs both branches on the raw frame pair. The sparse alignment keeps
 // one frame behind when the SpeexDSP preprocessor is attached (its output
-// delay is one echo frame). Evidence is always zero.
-func (c *hybridCanceller) Process(mic, ref []float32) (ports.EchoEvidence, error) {
+// delay is one echo frame).
+func (c *hybridCanceller) Process(mic, ref []float32) error {
 	if c.isClosed {
 		panic("speexdsp: Process after Close")
 	}
@@ -102,8 +99,8 @@ func (c *hybridCanceller) Process(mic, ref []float32) (ports.EchoEvidence, error
 	}
 	copy(c.rawMic[:], mic)
 	copy(c.rawRef[:], ref)
-	if _, err := c.speex.Process(mic, c.rawRef[:]); err != nil {
-		return ports.EchoEvidence{}, err
+	if err := c.speex.Process(mic, c.rawRef[:]); err != nil {
+		return err
 	}
 	c.sparse.process(c.rawMic[:], c.rawRef[:], c.sparseOut[:])
 	c.observeCalibration()
@@ -117,7 +114,7 @@ func (c *hybridCanceller) Process(mic, ref []float32) (ports.EchoEvidence, error
 		c.mixFrame(mic, c.sparseOut[:], c.blockIndex*int64(frameSize))
 	}
 	c.blockIndex++
-	return ports.EchoEvidence{}, nil
+	return nil
 }
 
 // observeCalibration starts the 2 s handoff timer after calibration or a
@@ -151,13 +148,13 @@ func (c *hybridCanceller) mixFrame(mic, sparse []float32, contentBase int64) {
 	}
 }
 
-// InvalidateEvidence clears the sparse estimation history even when evidence
-// is off, without resetting SpeexDSP or restarting the handoff timeline.
-func (c *hybridCanceller) InvalidateEvidence() {
+// OnReferenceDiscontinuity clears the sparse estimation history without
+// resetting SpeexDSP or restarting the handoff timeline.
+func (c *hybridCanceller) OnReferenceDiscontinuity() {
 	if c.isClosed {
 		return
 	}
-	c.speex.InvalidateEvidence()
+	c.speex.OnReferenceDiscontinuity()
 	c.sparse.clearHistory()
 }
 

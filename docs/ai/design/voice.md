@@ -265,11 +265,9 @@ The voice surface is owned by the main window, not by the Chat or Settings scree
   opening. Noise suppression affects the Speex path only and not Sparse until handoff, potentially
   indefinitely; post-handoff mechanics belong to
   [echo-cancellation.md](../architecture/echo-cancellation.md#progressive-hybrid-cancellation-current).
-- **Echo-dominance gate**: [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md)
-  is Shadow-only developer instrumentation (off by default, no muting, no user-visible control).
-  Hybrid evidence is unsupported/zero, so the gate stays off; P3/P6 owner-hardware verification is
-  pending before hardware acceptance, `EchoGateEnforce` stays rejected, and valid mixed evidence
-  remains open. Calibration/tuning limits:
+- **Echo-dominance gate**: removed by item 68;
+  [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md) is historical.
+  Calibration/tuning limits:
   [echo-cancellation.md](../architecture/echo-cancellation.md#known-limitations).
 - **Non-blocking stream**: deltas render incrementally; voice status sits in the composer control
   row (Chat) or panel (Settings).
@@ -303,7 +301,7 @@ The voice surface is owned by the main window, not by the Chat or Settings scree
   [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md),
   [ADR-0015 audio devices and mic monitor](../decisions/0015-audio-devices-and-mic-monitor.md),
   [ADR-0018 TTS phrase length limit](../decisions/0018-tts-phrase-limit.md),
-  [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md),
+  [ADR-0019 echo-dominance gate (historical, withdrawn)](../decisions/0019-echo-dominance-gate.md),
   [ADR-0026 independent voice capabilities, playback suppression and conversational
   metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
   [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
@@ -315,4 +313,4 @@ The voice surface is owned by the main window, not by the Chat or Settings scree
 - [settings.md](settings.md) ([Advanced tab](settings.md#advanced-tab), [Voice tab](settings.md#voice-tab));
   [chat.md](chat.md); [ui-ux.md](ui-ux.md);
   [frontend-state.md](../standards/frontend-state.md#errors-and-diagnostics)
-- [product-decisions.md](../product-decisions.md) — items 45, 48–50, 54–55, 58, 61, 63–64
+- [product-decisions.md](../product-decisions.md) — items 45, 48–50, 54–55, 58, 61, 63–64, 68

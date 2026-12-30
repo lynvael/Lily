@@ -137,61 +137,44 @@ Constants: sample rate 48000, frame size 480 (mono 48 kHz, 10 ms frames), active
   suppression, leaving linear AEC active); dB is the maximum ceiling (0..40).
 - **Options**: latency hint is the expected reference-to-mic delay used as starting alignment
   until calibration measures the lag (`0` = unknown); suppression is an optional initial
-  preference (nil uses factory defaults); evidence requests per-frame echo evidence, and `false`
-  is the production default returning zero evidence without computing it.
+  preference (nil uses factory defaults).
 - **Stats**: lag is the latest measured reference-to-mic delay (hint until calibrated; may vary);
   shift is the anchored reference delay before the adaptive filter and moves only on realignment;
   correlation is the normalized correlation of the latest accepted calibration, matching lag;
   calibrated means at least one calibration succeeded; realignments counts shift changes applied
   by calibration.
 
-Per-frame evidence: the zero value means "no evidence" and must never gate a frame. `Supported`
-separates an unsupported/stale measurement from a genuinely low coherence (when false the caller
-must pass the frame); `Fresh` separates a newly measured rolling observation from a held value (a
-held coherence may remain supported but must never authorize a gate). The evidence reports
-reference-active (not underrun/stale silence), supported (complete continuous window under
-current alignment and confirmed lag), fresh (measured on this call), lag-confirmed (post-gap
-confirmation), coherence (0..1 energy-normalized correlation of cleaned output vs delayed raw
-reference), clean RMS, window samples and interval frames (zero when disabled).
-
-Provisional evidence is observation-only startup/reconvergence data from a bounded delay-search
-correlation independent of calibration; diagnostics only, never gate input, and the zero value
-means unavailable. A failed search reports not fresh with zero candidate fields; otherwise it
-reports reference-active, fresh (false holds the previous candidate or means unavailable), 0..1
-coherence of the cleaned output window vs the reference at the candidate lag, lag in samples at
-the echo sample rate excluding preprocessor output delay (accounted internally), lag stable
-(consecutive fresh candidates within the estimator's tolerance; false until enough fresh
-updates), second-peak coherence and lag (highest competing peak separated by the estimator's
-exclusion), max lag searched (bounded by available active history; `0` on the first candidate,
-which searches acoustic lag 0 only until the preprocessor output delay is covered), window and
-interval (zero when evidence is disabled).
+The echo-dominance gate, its per-frame echo evidence and its provisional startup diagnostics
+were removed (product decision 68; [ADR-0019](../decisions/0019-echo-dominance-gate.md) is
+historical).
 
 The canceller removes echo in place: processing takes mono 48 kHz slices of 480 samples, writes
-the cleaned signal to the input buffer and returns per-frame evidence. On an error the evidence
-is zero and the frame is unreliable: the caller may reset and retry once, then bypass. Panics
-(frame length mismatch, process after close) are programmer errors, not recovered. One owner
-goroutine calls process, reset, stats and close; the type is not safe for concurrent use.
-Invalidating evidence clears the rolling and provisional windows and marks the currently aligned
-lag untrusted (if calibration completed) without changing alignment, adaptive filter or
-suppression. Reset clears the filter and calibration history, keeping the current alignment as
-starting point and preserving the latest noise suppression configuration. Setting noise
-suppression applies live (no-op without a preprocessor) and later resets keep it. Close releases
-native resources, is idempotent, and processing panics after close. The factory creates one
-canceller per voice session with its own adaptive filter and alignment state.
+the cleaned signal to the input buffer and returns only an error (the SpeexDSP adapter always
+returns nil; panics are programmer errors). On an error the frame is unreliable: the caller may
+reset and retry once, then bypass. Panics (frame length mismatch, process after close) are
+programmer errors, not recovered. `OnReferenceDiscontinuity` reports a reference continuity gap
+(called after the frame with the gap) or a playback generation change (called before the first
+frame under the new generation); implementations drop reference-history state that assumed
+continuity without changing alignment, suppression or resetting the adaptive filter (the
+SpeexDSP canceller is a no-op; the hybrid clears Sparse history without resetting Speex or the
+handoff timeline). One owner goroutine calls process, reset, OnReferenceDiscontinuity, stats and
+close; the type is not safe for concurrent use. Reset clears the filter and calibration history,
+keeping the current alignment as starting point and preserving the latest noise suppression
+configuration. Setting noise suppression applies live (no-op without a preprocessor) and later
+resets keep it. Close releases native resources, is idempotent, and processing panics after
+close. The factory creates one canceller per voice session with its own adaptive filter and
+alignment state.
 
 Semantics: the echo-canceller dependency is optional; `nil` bypasses AEC and keeps the legacy
 capture path. Bootstrap wires the progressive Sparse→Speex hybrid. One canceller per mic session
-runs on the capture-reader goroutine, the only caller of process/reset/stats/set-suppression/
-close; the playback callback reaches only the reference push. Provisional startup evidence is
-diagnostics only (never gate input); its estimator bounds, invalidation rules and log fields are
-owned by [echo-cancellation.md](echo-cancellation.md). With AEC active the app requests 48 kHz
-mono capture and runs the echo stage before 16 kHz resampling/framing; the reference ring is per
-mic session, attached to the playback request (nil when bypassed/inactive), and rebuilt on every
-newly published negotiated playback info generation. Latency hint is always 0 today (the audio
-library exposes no device latency). Engine, alignment, reference continuity, stage failure
-policy, limitations, the Shadow-only gate (`EchoGateEnforce` rejected, Shadow never mutes) and
-its pending P3/P6 hardware gate are owned by
-[echo-cancellation.md](echo-cancellation.md); gate status:
+runs on the capture-reader goroutine, the only caller of process/reset/OnReferenceDiscontinuity/
+stats/set-suppression/close; the playback callback reaches only the reference push. With AEC
+active the app requests 48 kHz mono capture and runs the echo stage before 16 kHz
+resampling/framing; the reference ring is per mic session, attached to the playback request (nil
+when bypassed/inactive), and rebuilt on every newly published negotiated playback info
+generation. Latency hint is always 0 today (the audio library exposes no device latency).
+Engine, alignment, reference continuity, stage failure policy, limitations and the pending P3/P6
+hardware gate are owned by [echo-cancellation.md](echo-cancellation.md); gate status:
 [echo-cancellation.md#verification-and-pending-gates](echo-cancellation.md#verification-and-pending-gates).
 `bargeIn` defaults on for fresh and legacy-missing settings; explicit saved `false` is honored.
 
@@ -510,10 +493,11 @@ single-dialogue sharing; the real-provider suite is manual only
 
 **Pending hardware gate**: P3/P6 owner-hardware verification of the combined Sparse→Speex hybrid
 remains open before hardware acceptance; status, required evidence and consequence are owned by
-[echo-cancellation.md](echo-cancellation.md#verification-and-pending-gates). The developer
-echo-gate option is a local code edit — no env, config, settings or UI key exists. Real
-providers, audio hardware, the native desktop shell and a live/user database remain unverified
-for the voice contracts.
+[echo-cancellation.md](echo-cancellation.md#verification-and-pending-gates). The pending
+acceptance criterion includes no VAD speech start and no STT request from echo-only windows.
+The echo-dominance gate and its diagnostics were removed (product decision 68; ADR-0019 is
+historical). Real providers, audio hardware, the native desktop shell and a live/user database
+remain unverified for the voice contracts.
 
 ## References
 
@@ -527,7 +511,7 @@ for the voice contracts.
   [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md),
   [ADR-0015 audio devices and mic monitor](../decisions/0015-audio-devices-and-mic-monitor.md),
   [ADR-0018 TTS phrase limit](../decisions/0018-tts-phrase-limit.md),
-  [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md),
+  [ADR-0019 echo-dominance gate (historical, withdrawn)](../decisions/0019-echo-dominance-gate.md),
   [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
   [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md),
   [ADR-0026 independent voice capabilities, playback suppression and conversational

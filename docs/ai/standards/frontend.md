@@ -315,7 +315,7 @@ toolchain check.
   [0015 audio devices and mic monitor](../decisions/0015-audio-devices-and-mic-monitor.md),
   [0016 dialogue statistics](../decisions/0016-dialogue-statistics.md),
   [0018 TTS phrase length limit](../decisions/0018-tts-phrase-limit.md),
-  [0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md),
+  [0019 echo-dominance gate (historical, withdrawn)](../decisions/0019-echo-dominance-gate.md),
   [0020 per-message statistics](../decisions/0020-per-message-statistics.md),
   [0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
   [0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),

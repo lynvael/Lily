@@ -176,12 +176,12 @@ the native desktop shell and a live user database remain unverified. Rules:
 - Real microphone, speakers, audio devices and latency: manual smoke only; CI uses fake ports and
   audio fixtures. Echo-cancellation hardware behavior uses synthetic fixtures plus the manual
   hardware smoke pass (P3/P6 in
-  [ADR-0013 acoustic echo cancellation](../decisions/0013-echo-cancellation.md), including
-  [ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md) Shadow-only
-  observations and counters; P3/P6 pending before hardware acceptance) on the combined
-  Sparse→Speex hybrid; Sparse-only trials do not verify it. Device listing, selection and the
-  microphone monitor use real hardware only in manual smoke. Criteria:
-  [testing-voice.md](testing-voice.md).
+  [ADR-0013 acoustic echo cancellation](../decisions/0013-echo-cancellation.md); P3/P6 pending
+  before hardware acceptance) on the combined Sparse→Speex hybrid; Sparse-only trials do not
+  verify it, and the echo-only criterion (no VAD speech start, no STT request) remains pending
+  ([ADR-0019 echo-dominance gate](../decisions/0019-echo-dominance-gate.md) is historical,
+  withdrawn by item 68). Device listing, selection and the microphone monitor use real hardware
+  only in manual smoke. Criteria: [testing-voice.md](testing-voice.md).
 - Real Discord gateway, voice and tokens: future manual smoke with a test bot; CI uses fakes for
   gateway, transport, Opus frames and DAVE, without real UDP packets.
 - Real external model and TTS APIs: manual checks, recorded fixtures and the manual
@@ -228,8 +228,9 @@ never run in CI; tagged compile-only checks are used after bootstrap changes
   desktop shell and a live user database are unverified; manual real-provider checks remain
   pending.
 - Pending gates: AEC hardware verification P3/P6 of the combined Sparse→Speex hybrid in
-  [testing-voice.md](testing-voice.md) (pending before hardware acceptance; echo-gate enforcement
-  unavailable; barge-in defaults on per item 64); Windows keyring smoke is manual; component tests
+  [testing-voice.md](testing-voice.md) (pending before hardware acceptance; barge-in defaults on
+  per item 64; the echo-dominance gate and its diagnostics were removed by item 68); Windows
+  keyring smoke is manual; component tests
   and `testcontainers-go` are planned; the real-provider suite awaits the owner's local
   configuration ([testing-integration.md](testing-integration.md)). The committed speech model
   checksum is checked in CI.

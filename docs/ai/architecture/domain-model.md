@@ -365,9 +365,9 @@ Domain invariants are covered by unit tests on the domain packages; restore vali
 repository tests ([persistence.md](persistence.md#verification-and-pending-gates)); Lily prompt
 and policy, composition-root bridges, tools and reply activity by automated checks
 ([testing.md](../standards/testing.md)). Pending gates belong to their owners: P3/P6 owner
-hardware verification of the combined Sparse→Speex hybrid, with the echo-dominance gate
-Shadow-only and off under it ([barge-in.md](barge-in.md),
-[echo-cancellation.md](echo-cancellation.md)); reply activity, speech, native desktop, real
+hardware verification of the combined Sparse→Speex hybrid ([barge-in.md](barge-in.md),
+[echo-cancellation.md](echo-cancellation.md)); the echo-dominance gate and its diagnostics were
+removed (item 68); reply activity, speech, native desktop, real
 providers, hardware and user database checks remain unverified
 ([conversation-contracts.md](conversation-contracts.md#verification-and-pending-gates)). No other
 gate is open.

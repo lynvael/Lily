@@ -242,8 +242,8 @@ separate later decisions ([ADR-0028](../decisions/0028-one-lily-one-history.md))
   ([testing.md](../standards/testing.md)).
 - Pending hardware gate: the combined Sparse→Speex hybrid AEC and default barge-in on (item 64)
   await P3/P6 owner-hardware verification before hardware acceptance
-  ([voice.md](voice.md#limitations-and-pending-gates)). The Shadow-only echo-dominance gate has no
-  user-visible effect and stays off while hybrid evidence is unsupported.
+  ([voice.md](voice.md#limitations-and-pending-gates)). The echo-dominance gate and its
+  diagnostics were removed (item 68; ADR-0019 is historical).
 
 ## References
 
