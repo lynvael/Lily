@@ -12,6 +12,9 @@ only; `CGO_ENABLED=0` is unsupported.
 ## Mandatory rules
 
 1. DDD and OOP; functional style (e.g. functional options) where it removes boilerplate.
+   Implementers and the lead inspect actual diffs, including delegated work, not just reports or
+   passing checks; verify responsibility placement, cohesion, explicit minimal dependencies,
+   project conventions and no needless abstraction, and correct design issues before accepting.
 2. Comments never retell code; keep them short and only where code is complex or non-obvious.
 3. Go tests: table-driven with testify for multi-case behavior; single-scenario tests may be
    plain `Test*`. The manual real-provider suite runs only against untracked local configuration
