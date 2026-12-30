@@ -14,7 +14,10 @@ ADR-0007 made the barge-in arbiter an optional LLM chat profile (`arbiterProfile
 - Providers increasingly expose a dedicated decision endpoint (`POST /decisions` with typed choice questions; the wire schema later pinned to TypeSafe Jev — see the 2026-12-26 amendment); asking a chat model for strict JSON is provider-specific and brittle.
 - The arbiter's `emotion`/`style`/`retort` fields were not usable end-to-end: the TTS port has no tone fields, the retort was a separate assistant message spoken as plain text, and the tone fields were discarded.
 - The arbiter prompt was hardcoded and invisible to the user; there was no way to tune decision instructions or the retort behavior.
-- `arbiterProfileId` pointed at an LLM profile in `config.json`. After [ADR-0009](0009-profiles-and-secrets.md) profiles live in the app and the config is scalar only.
+- `arbiterProfileId` pointed at an LLM profile in `config.json`. After
+  [ADR-0009](0009-profiles-and-secrets.md) profiles live in the app and `config.json` holds only
+  runtime scalars and (since [ADR-0029](0029-mcp-tools-and-system-instructions.md)) the MCP
+  server section.
 - Pending phrases from `continue` were processed one by one with a directive, while `yield` handled the interrupting phrase separately; the owner wanted a uniform rule: user phrases become ordinary user messages, and a retort is written by the main LLM in character and is a normal assistant reply.
 
 ## Decision

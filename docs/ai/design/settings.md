@@ -1,11 +1,13 @@
 # Settings
 
 Status: Current
-Scope: settings screen — tabs, auto-save feedback, Model/Audio/Voice/Advanced/Engine profiles
-tabs, voice panel slot, parameter forms, profile edit dialog and write-only secrets.
+Scope: settings screen — tabs, auto-save feedback, Model/Audio/Voice/Advanced/Tools/Instructions/
+Engine profiles tabs, voice panel slot, parameter forms, MCP trust/switches, ordered
+instructions, profile edit dialog and write-only secrets.
 Validation/updates: [settings-contracts.md](../architecture/settings-contracts.md);
 retry/concurrency: [frontend-state.md](../standards/frontend-state.md); shared UX:
-[ui-ux.md](ui-ux.md); voice: [voice.md](voice.md); chat: [chat.md](chat.md#composer).
+[ui-ux.md](ui-ux.md); voice: [voice.md](voice.md); chat: [chat.md](chat.md#composer);
+MCP and instruction decisions: [ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md).
 
 ## Layout and tabs
 
@@ -13,20 +15,23 @@ retry/concurrency: [frontend-state.md](../standards/frontend-state.md); shared U
   above a sticky status footer on every tab, outside the scrolling content, including loading and
   `settings.load` error branches. Header "Settings" with subtitle that changes save automatically
   and apply to the next message or voice turn.
-- Tabs: **Model**, **Audio**, **Voice**, **Advanced**, **Engine profiles** (default `model`).
-  Voice and Advanced show a destructive dot + sr-only "(has validation errors)" while invalid;
-  Model has no dot (no local validation) but cues the Advanced quarter-window rule. An empty LLM
-  profile is valid (a fresh install has no error state).
+- Tabs: **Model**, **Audio**, **Voice**, **Advanced**, **Tools**, **Instructions**, **Engine
+  profiles** (default `model`). Voice and Advanced show a destructive dot + sr-only "(has
+  validation errors)" while invalid; Model has no dot (no local validation) but cues the Advanced
+  quarter-window rule. An empty LLM profile is valid (a fresh install has no error state).
+  Tools and Instructions have their own inline notices and controls, no footer validation dot.
 - Validation ownership: generation parameters and custom arbiter prompts → Advanced; `ttsVoice`
   → Voice; Max tokens' context-window limit → Advanced, cued on Model. Generation parameters and
-  the Decision model moved from Model/Voice to Advanced (item 45).
+  the Decision model moved from Model/Voice to Advanced (item 45); MCP and instructions apply
+  independently with immediate persistence (item 67).
 - Auto-save: 300 ms after the last change (no Save button), except the two voice capability
-  switches (immediate flush); profile create/edit/delete and secret set/clear are immediate with
-  inline statuses. Chat's global LLM profile selector shares the serialized queue with an
-  immediate grouped default-model write; Settings keeps its debounce. Model and Advanced send
-  one complete grouped default-model write ([frontend-state.md](../standards/frontend-state.md#settings-draft-and-autosave)).
-  Engine profiles stays mounted so create forms and secret inputs survive tab switches; editing
-  opens a modal dialog.
+  switches (immediate flush); profile create/edit/delete, secret set/clear, MCP actions and
+  instruction mutations are immediate with inline statuses/notices. Chat's global LLM profile
+  selector shares the serialized queue with an immediate grouped default-model write; Settings
+  keeps its debounce. Model and Advanced send one complete grouped default-model write
+  ([frontend-state.md](../standards/frontend-state.md#settings-draft-and-autosave)).
+  Instructions and Engine profiles stay mounted so instruction forms and profile create forms or
+  secret inputs survive tab switches; editing a profile opens a modal dialog.
 - First load → centered spinner "Loading settings…"; load failure with no data → `settings.load`
   `ErrorNotice` (explanation + action, `Details` when a diagnostic exists, Retry) in a centered
   card. The sidebar has no conversation list and shows the same static background-generation
@@ -83,7 +88,8 @@ Generation parameters moved to Advanced (item 45) and save in the same grouped p
 - **Preserve reasoning**: switch (default on), hint explains saved reasoning is sent back in the
   dialogue history and applies from the next reply, with `aria-describedby`; 300 ms debounced
   save; the current reply's own tool-loop round reasoning is always sent.
-- **System prompt**: textarea (4 rows), placeholder "Define how Lily should behave…".
+- **System prompt**: textarea (4 rows), placeholder "Define how Lily should behave…"; the
+  Instructions tab appends ordered enabled instructions after it without changing this field.
 
 ## Audio tab
 
@@ -221,6 +227,70 @@ save"; Advanced dot; context failures also cued on Model.
     used only for retort replies, yield replies use no instruction and continue replies are
     queued, and the prompt is transient and not stored in the dialogue.
 
+## Tools tab
+
+Card "Tools" connects Model Context Protocol servers configured by hand in the `mcpServers`
+section of `config.json`; changes apply to the next reply. The card header has an explicit
+"Reload configuration" action that re-reads only that section; there is no file watcher. The
+snapshot is loaded on mount and polled while a server is connecting and no error is shown;
+status changes are announced in a polite status line.
+
+- **Permissions and safe review notice**: local stdio servers run their command with user
+  permissions (not sandboxed) and remote HTTP servers receive network requests; an untrusted
+  server does not start until the user reviews and confirms the exact configuration and
+  fingerprint; tools newly exposed by a trusted server are enabled automatically and should be
+  reviewed; env/header values and URL query strings/credentials are never displayed. The safe
+  configuration rows show only command, arguments, environment key names, a URL without query/
+  fragment/credentials, header key names and the fingerprint. Error text collapses control
+  characters to single-line plain text.
+- **Global switch**: "Enable all tools" is the master switch for all Lily tools, including
+  built-in/custom registry tools and configured MCP servers; individual server switches keep
+  their saved values while it is off. Global/server/tool switches save immediately and act on
+  the next reply; disabling never re-enables a saved-off tool.
+- **Empty state**: no configured servers explains adding them to `mcpServers` in `config.json`
+  and reloading.
+- **Server card**: ID, type badge when known, status badge with text and icon (never colour
+  only): invalid configuration, needs trust review, disabled, connecting, connected, connection
+  failed; unknown future status renders a neutral fallback. Server configuration errors take
+  precedence over connection errors. Pending server switches disable their control. A trusted
+  failed server offers Reconnect; reconnect on a disabled/untrusted server is a no-op.
+- **Trust panel**: shown while a valid server is untrusted. It explains the local/remote
+  permission boundary, shows the safe configuration and fingerprint, and requires the user to
+  check a review box for that exact fingerprint before "Trust and connect" is enabled; a stale
+  fingerprint change resets the review. The button confirms trust and connects; trust failures
+  show an inline notice and keep the server untrusted.
+- **Tools list**: each tool shows title/name, description, ID, an enabled switch and
+  available/not available state; empty lists explain the current server state (fix
+  configuration, trust and connect, enable server, wait for connection, reconnect after error,
+  or server reported no tools). Tool switch errors are inline and dismissible.
+- **Errors**: load failure shows `mcp.load` with Retry reading the snapshot only; a snapshot
+  reload/revocation error shows `mcp.reload`; global/action failures use `mcp.reload`/`mcp.toggle`,
+  `mcp.trust`, `mcp.reconnect` or `mcp.tool` inline with the shared `ErrorNotice` policy (Retry is
+  not offered for mutations; the action remains). Configuration load problems arrive as a
+  snapshot error, not a rejected reload, and preserve working servers.
+
+## Instructions tab
+
+Card "Instructions" manages ordered named rules appended after the System prompt from the Model
+tab; enabled instructions apply in order from the next reply and the System prompt field stays
+unchanged. Edits save immediately with inline notices; the settings footer and validation dots
+do not cover this card.
+
+- **List**: numbered entries show name, enabled/disabled badge, content preview, move up/down
+  controls (disabled at the ends), an enabled switch, Edit and Delete. Delete uses inline
+  confirmation (Delete/Cancel). Empty state invites adding an instruction; the Add action is
+  disabled at the maximum of 64 instructions.
+- **Form**: inline create and edit forms carry Name, Content, an Enabled switch (default on) and
+  Add/Save/Cancel. Validation mirrors backend trimming: name required and ≤100 characters,
+  content required and ≤16384 UTF-8 bytes; errors are inline, associated with the fields and
+  block submission; submitted server errors keep the input and show an inline `instructions.save`
+  notice. While a mutation is pending, mutation controls and form submission are disabled.
+- **Order and feedback**: move up/down saves a new complete order immediately and returns the
+  updated list; a reorder failure shows an inline `instructions.reorder` notice. Toggle/delete
+  failures attach to the affected row and can be dismissed. Successful create/edit/delete show a
+  polite status note; toggle and reorder updates appear through the refreshed list. Load failure
+  shows `instructions.load` with Retry reloading the list only.
+
 ## Engine profiles tab
 
 Title "Engine profiles" for configuring LLM, STT, TTS and decision engines and their API keys;
@@ -321,14 +391,29 @@ profiles and keys apply to the next message or voice turn; header "Add profile".
   limit from the next reply.
 - Context window: the profile form prefills schema default `16384` only for a new profile, keeps
   an absent stored value empty when editing, and omits empty numeric fields on save. A window
-  smaller than system prompt + new message fails the turn with `ErrContextBudgetExhausted` before
-  any model call; `maxTokens` above a quarter of the window is blocked with the quarter-window
-  error.
+  too small for the effective system prompt (base prompt, enabled instructions, transient
+  directive), offered tools and the new message fails the turn with `ErrContextBudgetExhausted`
+  before any model call; tools are never dropped to make room
+  ([ADR-0014](../decisions/0014-llm-context-budget.md),
+  [ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md)); `maxTokens` above a
+  quarter of the window is blocked with the quarter-window error.
+- MCP servers are configured only by editing `mcpServers` in `config.json` and reloading
+  manually; there is no add/edit server form, no file watcher, no OAuth flow, and env/header
+  values are plaintext in that file only. Trust binds to the exact fingerprint; changes in
+  command/args/env/URL/headers require re-confirmation. Skills and code mode do not exist.
+- Instructions are plain settings for the next reply; they are not persisted in dialogue, not
+  versioned per conversation, and text and voice share the same ordered list. MCP tools and
+  instructions count against the context budget, so adding them can make a small-window turn
+  fail before the request.
+- Real third-party MCP servers (stdio and remote HTTP), native desktop UI smoke and real
+  provider tokenization remain unverified; local tests cover configuration, trust, bindings,
+  settings and pure frontend modules
+  ([settings-contracts.md](../architecture/settings-contracts.md#verification-and-pending-gates)).
 - No arbiter profile by default: speech during `speaking` yields immediately; deleting the
   selected profile is blocked while in use.
 - Browser mock fakes audio devices, automatic capture levels, permission enforcement, a simulated
-  microphone monitor stream and preserve-reasoning, and seeds two LLM profiles for the composer
-  selector; settings save/refresh failure flags are owned by
+  microphone monitor stream and preserve-reasoning, seeds two LLM profiles for the composer
+  selector, and seeds MCP servers/instructions with failure flags owned by
   [frontend.md](../standards/frontend.md#backend-selection-and-mock-parity). Device and voice
   behavior are target-free (no conversation ids).
 - UI copy is English only; Russian localization accepted, feature doc only (item 47,
@@ -345,10 +430,13 @@ profiles and keys apply to the next message or voice turn; header "Add profile".
 
 ## Verification and pending gates
 
-- Pure settings save, edit-profile, validation, profile-switch and selector logic is covered by the
-  frontend Node test suite; voice/Audio gating is covered under
-  [voice.md](voice.md#verification-and-pending-gates). Remaining helpers and component tests are
-  pending (Vitest planned, [testing.md](../standards/testing.md)).
+- Pure settings save, edit-profile, validation, profile-switch, selector, MCP state/display and
+  instruction validation/order logic is covered by the frontend Node test suite; voice/Audio
+  gating is covered under [voice.md](voice.md#verification-and-pending-gates). Real third-party
+  MCP servers, native desktop UI smoke and live provider token budgets remain manual/unverified
+  ([settings-contracts.md](../architecture/settings-contracts.md#verification-and-pending-gates)).
+  Remaining helpers and component tests are pending (Vitest planned,
+  [testing.md](../standards/testing.md)).
 
 ## References
 
@@ -359,6 +447,8 @@ profiles and keys apply to the next message or voice turn; header "Add profile".
   [ADR-0015 audio devices and mic monitor](../decisions/0015-audio-devices-and-mic-monitor.md),
   [ADR-0018 TTS phrase length limit](../decisions/0018-tts-phrase-limit.md),
   [ADR-0026 independent voice capabilities, playback suppression and conversational
-  metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)
+  metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
+  [ADR-0029 MCP tools and system instructions](../decisions/0029-mcp-tools-and-system-instructions.md),
+  [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md)
 - [ui-ux.md](ui-ux.md), [voice.md](voice.md), [chat.md](chat.md);
-  [product-decisions.md](../product-decisions.md) — items 37, 45–48, 53–56, 58, 60–64
+  [product-decisions.md](../product-decisions.md) — items 37, 45–48, 53–56, 58, 60–64, 67

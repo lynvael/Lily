@@ -1,16 +1,19 @@
 # Settings, profiles and secrets contracts
 
 Status: Current
-Scope: settings and profile persistence contracts, validation and update semantics, reply
-preferences consumed by other contexts, secret resolution precedence and derived names, keyring
-behavior and the profile UI boundary. Domain aggregates live in
-[domain-model.md](domain-model.md); engine descriptors and registry validation in
-[engines.md](engines.md).
+Scope: settings and profile persistence contracts, MCP server configuration, agent preferences
+and instructions, validation and update semantics, preferences consumed by other contexts,
+secret resolution precedence and derived names, keyring behavior, and the profile/MCP/instruction
+UI boundaries. Domain aggregates live in [domain-model.md](domain-model.md); engine descriptors
+and registry validation in [engines.md](engines.md); MCP trust and budget decisions in
+[ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md).
 
 ## Settings and profile storage ports
 
 Settings and profile storage are JSON files written atomically (temp file, fsync, rename), so a
-failed write leaves the previous file intact. `settings.json` holds settings. `profiles.json`
+failed write leaves the previous file intact. `settings.json` holds settings, including the
+agent fields `mcpEnabled`, `mcpServerEnabled`, `mcpToolEnabled`, `mcpTrust` and ordered
+`instructions`. `profiles.json`
 version 1 has the shape `{"version":1,"profiles":[...]}`; a missing file loads an empty profile
 catalog. Profile load rejects invalid JSON, a missing or unsupported version, duplicate keys,
 derived-secret-reference collisions and invalid profiles; a legacy `secret_ref` field is ignored on
@@ -42,9 +45,10 @@ clears missing profile references with warnings while preserving both voice capa
   `15`; missing `ttsPhraseLimitRunes` loads as `120`; missing `preserveThinking` loads as `true`;
   missing `bargeIn` loads as `true` (fresh settings also default true); missing
   `microphoneEnabled` and `lilyVoiceEnabled` load as `true`; missing audio device IDs load as
-  empty strings. Explicit `false` and `0` are preserved. Out-of-range noise suppression and phrase
-  limit fail load with their domain sentinels; there is no silent clamp. Both capability booleans
-  are always written on save.
+  empty strings; missing `mcpEnabled` loads as `true`; missing MCP server/tool switches load as
+  enabled; missing MCP trust loads empty; missing instructions load empty. Explicit `false` and
+  `0` are preserved. Out-of-range noise suppression and phrase limit fail load with their domain
+  sentinels; there is no silent clamp. Both capability booleans are always written on save.
 - Backend update methods are immediate, with no server-side debounce. The frontend debounces
   settings edits by 300 ms before calling the settings service, except the two voice capability
   switches and the chat composer global LLM profile selector, which flush immediately through the
@@ -56,11 +60,70 @@ clears missing profile references with warnings while preserving both voice capa
 - A reply or voice turn reads the active default model profile at turn start. There is no
   profile-switch coordination API, so an already-running capture may produce a turn that reads the
   previous profile; this is an accepted frontend race.
-- `config.json` is scalar only (`dbPath`, `logLevel`); engine profiles are not read from it and
-  legacy keys are ignored ([ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md)).
+- `config.json` holds the scalar keys `dbPath` and `logLevel` plus the optional `mcpServers`
+  section; engine profiles and profile secrets are not read from it and legacy keys are ignored
+  ([ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md),
+  [ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md)).
 - Partial default-model updates merge over the default generation parameters: a nil field takes
   the default, an explicit zero is preserved, and an explicit empty stop list overrides the
   default. The UI only maps its DTO to this patch; defaults and merge rules belong to settings.
+
+## MCP server configuration
+
+`config.json` keeps its path and scalar loading; its optional `mcpServers` object is read and
+validated separately. A missing file or missing/null section means no servers; a missing file is
+not an error. A file-level size/read/parse error or a non-object `mcpServers` value is a manual
+reload error (a parse error also fails scalar loading at startup). Per-server validation failures
+are reported on that server entry and never block other servers. At most 32 servers are allowed; server IDs match `^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$`.
+Unknown server fields, `secretRef` and OAuth fields are rejected. Only the Journal log-level
+writer touches the file; it preserves `mcpServers` verbatim, and the app never writes server
+definitions.
+
+- **stdio servers** (`type: "stdio"`) require a trimmed non-empty command (bound size, no NUL),
+  at most 64 args (each bounded, no NUL), and optional `env` (at most 64 entries; keys match
+  `^[A-Za-z_][A-Za-z0-9_]*$` within a byte bound; values bounded, no NUL). They reject `url`
+  and `headers`. Command resolution and the child environment boundary are owned by
+  [ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md): commands run with user
+  permissions, are not sandboxed, and inherit an allowlist of the parent environment including
+  an unpinned parent `PATH` plus configured env.
+- **HTTP servers** (`type: "http"`) use Streamable HTTP with a normalized `url` (https, or http
+  only for `localhost`/loopback hosts; no URL credentials or fragment; bounded size; default
+  port removed; empty path `/`) and optional `headers` (at most 64 entries; valid token names;
+  bounded values without CR/LF or control characters except tab, trimmed; case-insensitive
+  duplicates and transport-managed headers rejected). They reject `command`, `args` and `env`.
+- **Fingerprint and trust.** The SHA-256 fingerprint covers normalized type, command, args, env
+  values, URL and header values; unrelated configuration keys such as `logLevel` are excluded.
+  A server never starts until the saved trust map holds its exact current fingerprint. Any
+  configuration change, including env/header values, revokes trust, stops the old session and
+  removes its tools; the new version needs fresh confirmation. Trust revocation removes the
+  saved entry; if that save fails, the in-memory revocation keeps the server denied until restart
+  and the failure is surfaced. Manual reload keeps working servers on invalid input; lifecycle
+  and startup rules are in [runtime.md](runtime.md#startup-and-shutdown), dispatch denial in
+  [conversation-contracts.md](conversation-contracts.md#reply-lifecycle-and-tool-loop).
+- **Plaintext exception and safe display.** MCP `env` and `headers` values are stored plaintext
+  in `config.json` only — the single exception to the profile secret rule. Validation errors,
+  runtime errors, logs and UI snapshots never expose those values or URL credentials/query
+  values: the UI receives only command, args, env/header key names, a sanitized URL and the
+  fingerprint; errors are redacted and bounded. Profile secrets keep the rules in
+  [Secret resolution](#secret-resolution).
+
+## Agent preferences and instructions
+
+- MCP switches: global `mcpEnabled` (default `true`) gates all offered tools; per-server and
+  per-tool maps store explicit `true`/`false`, and a missing server or tool entry means enabled.
+  Maps are bounded to 256 entries; keys and trust fingerprints are trimmed UTF-8 identifiers
+  (≤128 bytes), trust maps server IDs to fingerprints; violations fail restore with
+  `ErrInvalidMCPPreference`.
+- Instructions are an ordered list of at most 64 named entries with unique IDs: trimmed name
+  1–100 runes, trimmed content 1–16384 UTF-8 bytes and an enabled flag; ID is a trimmed
+  non-empty UTF-8 identifier ≤128 bytes. Validation returns `ErrInvalidInstruction`; updating or
+  deleting an unknown ID returns `ErrInstructionNotFound`; reordering requires an exact
+  permutation of the existing IDs or returns `ErrInvalidInstructionOrder`.
+- Mutations are immediate and atomic through the settings aggregate: the create/update/delete/
+  reorder and MCP switch/trust methods validate, save and publish; a failed save leaves the
+  previous state and published snapshot intact. Successful load and commits publish lock-free
+  committed snapshots for consumers (`preserveThinking`, voice capabilities, MCP preferences and
+  instructions).
 
 ## Preferences consumed by other contexts
 
@@ -74,6 +137,20 @@ defaults to true (preserve). Preserve thinking defaults to true, legacy files mi
 true, an explicit false is kept, and a change applies from the next reply. Conversation read
 timing and replay semantics belong to
 [conversation-contracts.md](conversation-contracts.md).
+
+MCP preferences are read from the same committed lock-free snapshot. Before the first load the
+snapshot reports not loaded and the MCP runtime offers and executes no tools (fail closed);
+after load, switch and trust changes apply from the next reply, while an active reply's tool
+bindings are rechecked before dispatch. Tool execution and binding rules live in
+[conversation-contracts.md](conversation-contracts.md#reply-lifecycle-and-tool-loop).
+
+Ordered enabled instructions are read through Lily's system-instructions port once per send
+before any message is written. Before the first load that bridge falls back to a settings read;
+a read error fails the send without writing. Only enabled instructions are passed; ordering,
+trimming and prompt composition belong to
+[domain-model.md](domain-model.md#context-lily-core) and
+[conversation-contracts.md](conversation-contracts.md#sendmessages-use-case). Changes apply
+from the next reply and are never stored in dialogue.
 
 Voice capabilities read the same committed lock-free snapshot: microphone and Lily voice
 switches are published on load and every successful commit together with preserve-thinking and
@@ -113,7 +190,9 @@ A missing entry returns a not-found error; bootstrap maps it to the engine secre
 sentinel, which build treats as an empty secret (no `Authorization` header): local and keyless
 engines work, while remote endpoints fail authentication at the provider. Other resolver errors
 wrap secret-resolve. Old generic names (`OPENAI_API_KEY`, `OPENROUTER_API_KEY`) and old keyring
-entries are not migrated or read for engine profiles.
+entries are not migrated or read for engine profiles. Profile secrets are unchanged by MCP: the
+plaintext MCP `env`/`headers` values exist only in `config.json` and never enter keyring,
+profiles, logs or the UI ([ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md)).
 
 Status reports the declared source (`env`, `keyring`, `dotenv` or `none`) without the value; an
 unavailable keyring is not an error and reports keyring availability false. Keyring availability
@@ -152,6 +231,27 @@ reference.
   cleanup described above. Set and clear take the derived reference, shown read-only by the
   profile UI, and return fresh status. DTOs never carry secret values.
 
+## MCP and instruction UI boundary
+
+`MCPService` is a thin bound boundary over the MCP backend (the composition root's adapter over
+the MCP supporting runtime): read snapshot, manual reload, confirm trust with ID and fingerprint,
+reconnect, and set global/server/tool switches. The snapshot
+carries the global switch, the last reload/revocation error and servers sorted by ID with type,
+status (`invalid`, `untrusted`, `disabled`, `connecting`, `connected`, `error`; future statuses
+remain readable as text), enabled, trusted, active, fingerprint, safe description (command,
+args, env key names, sanitized URL, header key names; slice fields always `[]`), safe sanitized
+error text and tools (ID, name, optional title/description, enabled, available). Env/header
+values and URL credentials/query/fragment never cross the boundary. Input shape errors wrap
+`ErrInvalidMCPRequest`; stale trust fingerprints and unknown servers/missing valid config are
+rejected. `ReloadMCP` returns the snapshot with a reload error for configuration/revocation
+problems rather than hiding working servers.
+
+`InstructionsService` is a thin bound boundary over settings instructions: list, create, update,
+delete and reorder, returning the updated ordered list after each mutation. DTOs carry ID, name,
+content and enabled only; IDs are server-generated. Update/delete/update with a blank ID wrap
+`ErrInvalidInstructionRequest`; validation, missing-ID and ordering errors come from the settings
+aggregate. No operation returns secret or agent-file content beyond the ordered instructions.
+
 ## Failure and cancellation
 
 - Validation failures wrap the domain sentinels (invalid noise suppression, invalid phrase limit,
@@ -165,6 +265,12 @@ reference.
   not-loaded and voice fails closed. A reconcile error after a settings commit is logged and never
   fails the settings write.
 - Settings and profile saves are atomic; a failed write leaves the previous file intact.
+- MCP configuration validation and runtime errors never contain env/header values or URL query
+  secrets; errors are redacted and bounded. Manual reload preserves working servers on invalid
+  input. A failed trust-revocation save leaves the server denied in memory until restart and
+  surfaces the error.
+- Instruction validation returns the settings sentinels; a failed save leaves committed settings
+  and snapshots unchanged.
 
 ## Compatibility
 
@@ -175,9 +281,12 @@ reference.
   on save.
 - `profiles.json` remains version 1; legacy `secret_ref` is ignored on load and omitted on save;
   save sorts profiles by type then id.
-- `config.json` is scalar only (`dbPath`, `logLevel`); legacy engine-profile keys are ignored.
+- `config.json` holds `dbPath`, `logLevel` and optional `mcpServers`; legacy engine-profile
+  keys are ignored, and a missing `mcpServers` section means no servers.
+- Missing MCP switches/trust/instructions in older `settings.json` files load with their
+  defaults (global enabled, missing server/tool switches enabled, no trust, empty instructions).
 - Old generic secret names and old keyring entries are not migrated or read for engine profiles;
-  derived references are canonical.
+  derived references are canonical. MCP plaintext env/headers are not secret-store entries.
 - The app never writes `.env` or environment variables; `.env.example` is the tracked template.
 
 ## Verification and pending gates
@@ -185,11 +294,17 @@ reference.
 - Automated coverage exercises settings and profile validation through the engine catalog and
   registry, atomic storage, defaults, legacy restore, explicit false, pointer serialization,
   lock-free snapshots, update methods, keyring cleanup, not-loaded fail-closed reads, post-write
-  voice reconcile, and frontend-only profile switching
+  voice reconcile, and frontend-only profile switching; MCP configuration validation/redaction,
+  trust/fingerprint persistence, reload/revocation, MCP preference and instruction limits, and
+  MCP/instruction UI service mapping
   ([testing.md](../standards/testing.md), [frontend-state.md](../standards/frontend-state.md)).
+- Real third-party MCP servers (stdio and remote HTTP), native desktop UI smoke and
+  real-provider tokenization remain manual/unverified; live server behavior, encoding and
+  latency cannot be proven by local fixtures. The evidence required is a smoke run against
+  representative servers and a live UI review; the consequence of drift is server-specific
+  connection/tool failures or token-estimate differences handled at runtime.
 - Keyring smoke testing (`LILY_KEYRING_SMOKE=1`) is manual and skipped in CI; non-Windows keyring
   is a stub returning unavailable.
-- No other pending gates.
 
 ## References
 
@@ -198,7 +313,9 @@ reference.
   [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
   [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md),
   [ADR-0026 voice capabilities, playback suppression and conversational
-  metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md)
+  metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
+  [ADR-0029 MCP tools and system instructions](../decisions/0029-mcp-tools-and-system-instructions.md),
+  [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md)
 - [domain-model.md](domain-model.md), [engines.md](engines.md),
   [persistence.md](persistence.md), [conversation-contracts.md](conversation-contracts.md),
   [voice-contracts.md](voice-contracts.md), [ports.md](ports.md)

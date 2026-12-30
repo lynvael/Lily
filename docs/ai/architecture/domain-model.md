@@ -24,17 +24,21 @@ interruption settings, history and decision ports and a positive timeout (`ErrIn
 `ErrInvalidInput`/`ErrInvalidResponse`). The entity holds no persistence, events, history or
 per-turn state.
 
-**Effective system prompt**: trim the directive; if empty return the base unchanged; else trim the
-base and return the trimmed directive when the base is empty, otherwise
-`<trimmed base>\n\n<trimmed directive>`. Personality comes solely from the user's `SystemPrompt`;
-changing prompt or model never changes identity.
+**Effective system prompt**: with no non-blank instructions, trim the directive; if empty return
+the base unchanged; else trim the base and return the trimmed directive when the base is empty,
+otherwise `<trimmed base>\n\n<trimmed directive>`. With enabled instructions, trim the base
+(omit when empty), append each non-blank trimmed instruction in order, then the trimmed directive
+when present, separating parts with blank lines. Personality comes solely from the user's
+`SystemPrompt`; instructions add user-defined rules without changing identity and never persist.
 
 **Send composer**: sending returns the generation port's `SendUserMessages` with a pure per-turn
 `ComposeSystemPrompt func(string) string` closure; concurrent turns are isolated by the shared
-coordinator and conversation admission (one active reply; no conversation target). Conversation
-applies the function to a copy of the active profile under its admission lock; nil leaves it
-unchanged; it is never persisted. Directives are transient (none for typed turns; voice supplies
-the retort directive).
+coordinator and conversation admission (one active reply; no conversation target). Before
+creating the turn, the send snapshots enabled ordered instructions once (a read error fails the
+send); changes apply from the next reply. Conversation applies the function to a copy of the
+active profile under its admission lock; nil leaves it unchanged; instructions and directives
+are never persisted. Directives are transient (none for typed turns; voice supplies the retort
+directive).
 
 **Interruption policy**: `InterruptionDecision` (`yield`/`continue`/`retort`). Resolution order:
 non-empty caller fallback wins (yield with that fallback, no directive); invalid choice yields
@@ -176,20 +180,30 @@ service has no profile list, exposes read-only built-in prompts and applies upda
 
 - Defaults: empty selection and prompts, playback volume 1.0, TTS voice `""`, barge-in on,
   microphone and Lily voice capabilities on, noise suppression on at 15 dB, TTS phrase limit 120
-  runes, preserve thinking on, device IDs `""`, default generation parameters.
+  runes, preserve thinking on, device IDs `""`, default generation parameters, MCP enabled on
+  with empty server/tool/trust maps, and empty ordered instructions; a missing server or tool
+  switch means enabled.
 - Restore materializes default generation parameters for an empty profile with zero params;
   non-zero params or a non-empty profile validate. Out-of-range values fail load without clamping:
   noise dB 0..40 (`ErrInvalidNoiseSuppressionDb`), phrase limit 20..1000
   (`ErrInvalidTTSPhraseLimitRunes`), arbiter prompt ≤ 8000 runes (`ErrInvalidArbiterPrompt`),
   playback volume finite in `[0,1]` (`ErrInvalidPlaybackVolume`), TTS voice trimmed ≤ 100 runes
   (`ErrInvalidTTSVoice`), audio device trimmed opaque ID ≤ 256 runes (`ErrInvalidAudioDevice`).
+- Agent settings validate through copy-returning getters: MCP preference maps ≤ 256 entries with
+  trimmed UTF-8 identifiers ≤ 128 bytes (`ErrInvalidMCPPreference`); instructions are ≤ 64 unique
+  entries with trimmed non-empty IDs ≤ 128 bytes, names 1–100 runes and content 1–16 KiB
+  (`ErrInvalidInstruction`), update/delete require an existing ID (`ErrInstructionNotFound`),
+  and reorder requires an exact permutation (`ErrInvalidInstructionOrder`). Details:
+  [settings-contracts.md](settings-contracts.md#agent-preferences-and-instructions).
 - Profile selection allows empty IDs; the application checks existence and type match (`decision`
   for the arbiter); an empty arbiter disables arbitration (immediate yield). Custom arbiter
   prompts replace defaults and never enter history.
 - The user controls are noise suppression and its dB (owner decision 24; the only DSP controls),
-  playback volume, TTS voice, barge-in, TTS phrase limit, preserve thinking, audio devices, and
-  the independent microphone and Lily voice capabilities. Barge-in defaults on (saved off is
-  honored as half-duplex); AEC has no off switch. Read timing, legacy defaults and event effects:
+  playback volume, TTS voice, barge-in, TTS phrase limit, preserve thinking, audio devices,
+  agent MCP switches/trust and ordered instructions, and the independent microphone and Lily
+  voice capabilities. Barge-in defaults on (saved off is honored as half-duplex); AEC has no off
+  switch. Instructions and MCP switches are snapshot per send/reply and never enter dialogue
+  history. Read timing, legacy defaults and event effects:
   [settings-contracts.md](settings-contracts.md#preferences-consumed-by-other-contexts),
   [voice-contracts.md](voice-contracts.md#active-profiles-and-audio-preferences).
 - `SettingsUpdated.Field` carries the changed field name.
@@ -368,6 +382,7 @@ gate is open.
   [ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md),
   [ADR-0013 echo cancellation](../decisions/0013-echo-cancellation.md),
   [ADR-0014 LLM context budget](../decisions/0014-llm-context-budget.md),
+  [ADR-0029 MCP tools and system instructions](../decisions/0029-mcp-tools-and-system-instructions.md),
   [ADR-0016 dialogue statistics](../decisions/0016-dialogue-statistics.md),
   [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md),
   [ADR-0025 standalone tools package and executor port](../decisions/0025-standalone-tools.md),

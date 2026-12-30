@@ -24,15 +24,17 @@ the testable state math.
 | Voice | Actual vs desired mic state, pending intent direction, playback message id/error, status error separate from runtime error (only status retryable), devices, mic level, monitor error |
 | Settings | Settings DTO, draft, save queue, diagnostic error, optimistic composer profile switch, in-flight batch and unrefreshed successful default-model overlay |
 | Profiles | Profiles snapshot, cached secret statuses, reload after mutations, list error |
+| Tools (MCP) | MCP snapshot, loading/error, per-action pending counters, serialized snapshot queue, connection-status polling |
+| Instructions | Ordered instruction list, loading/error, serialized mutation queue and busy flag |
 | UI | Screen, theme (`lily.theme`), session-only statistics panel state and width |
 | Integrations (planned) | Discord integration state |
 
 Pure rules cover the chat reducer, activity index/expansion, live and snapshot merging, paging
 bookkeeping, draft restore, banner ownership, per-message diagnostics, selector validation, usage
 paging and latest-request-wins resources, settings defaults/validation/grouping, profile form and
-switch state, voice lifecycle, statistics formatting and journal parsing. Storage is limited to
-the keys in [frontend.md](frontend.md#module-boundaries-fsd-lite); statistics panel state is
-session-only.
+switch state, MCP status/URL/trust-review display, instruction validation/order, voice lifecycle,
+statistics formatting and journal parsing. Storage is limited to the keys in
+[frontend.md](frontend.md#module-boundaries-fsd-lite); statistics panel state is session-only.
 
 ## Wails event synchronization
 
@@ -233,6 +235,26 @@ Visible save states, footer priority and copy:
   [ADR-0014](../decisions/0014-llm-context-budget.md)); numeric step only sets the input
   attribute (no client step validation).
 
+## MCP and instruction stores
+
+- The MCP store holds the last snapshot, loading/error, per-action pending counters and a
+  single serialized queue for all snapshot-returning backend calls, so a slower poll or action
+  response cannot overwrite newer state. Polling runs only while a server reports `connecting`
+  and no load error is shown. Trust confirmation is UI-enabled only for an untrusted, not yet
+  trusted server whose displayed current fingerprint matches the fingerprint the user reviewed;
+  a fingerprint change resets review. Displayed URLs strip query, fragment and credentials and
+  display text collapses control characters/whitespace. Pending keys are per action and target,
+  so one pending switch does not disable unrelated controls.
+- The instructions store keeps the ordered list, loading/error, a busy flag and one serialized
+  mutation queue. Create, update, delete, enable toggle and move all save immediately (no 300 ms
+  settings draft); move computes the adjacent permutation from the current visible list and
+  rejects boundaries or missing IDs before calling the backend. Mutations are disabled while any
+  mutation is pending; successful responses replace the list, failures leave the last list and
+  surface through the operation-specific notice.
+- The settings footer does not own MCP or instruction failures:
+  [settings.md](../design/settings.md#tools-tab) and
+  [Errors and diagnostics](#errors-and-diagnostics) define their local notices.
+
 ## Statistics resource
 
 - Latest-request-wins resource with its own sequence, stale-response/stale-failure ignore and
@@ -297,7 +319,13 @@ rules:
   keeping dialog and input); `profiles.save`/`profiles.delete` have no Retry button (Save/Create
   or Delete remains; a delete/in-use failure keeps confirmation and profile);
   `secret.set`/`secret.clear` Retry only while the input key or stored key permits a meaningful
-  repeat; client validation stays inline. Journal: `journal.init`, `journal.read`, `journal.level`,
+  repeat; client validation stays inline. MCP: `mcp.load` Retry reloads the snapshot only;
+  `mcp.reload` covers load-config/revocation problems and manual reload; `mcp.trust`,
+  `mcp.reconnect`, `mcp.toggle` and `mcp.tool` are dismissible local notices without automatic
+  retry, with the action remaining available. Instructions: `instructions.load` Retry reloads
+  the list only; `instructions.save`/`instructions.delete`/`instructions.reorder` are local
+  notices (editing a field clears save errors), with mutation controls remaining for repeat.
+  Journal: `journal.init`, `journal.read`, `journal.level`,
   `journal.location`; open-location ignores stale responses via an attempt counter and
   clears/invalidates on source change; startup uses `startup` with no Retry. Journal log records
   stay verbatim and are not `UiFailure` text.
@@ -306,7 +334,8 @@ rules:
 
 - Pure state rules are covered by the frontend Node test suite: chat, activity, paging, reply
   failures, banner ownership, statistics resources, settings save/draft/validation/profile
-  dialog/profile switch/selector, voice lifecycle, error copy and journal parsing.
+  dialog/profile switch/selector, MCP status/display/trust-review, instruction validation/order,
+  voice lifecycle, error copy and journal parsing.
 - Pending: no DOM/React runner or Vitest yet; component-level state behaviour is verified by
   review and manual checks — policy in [testing.md](testing.md). Native desktop and a user
   database remain unverified.
@@ -323,6 +352,7 @@ rules:
   [journal.md](../design/journal.md)
 - [ADR-0014 LLM context budget](../decisions/0014-llm-context-budget.md),
   [ADR-0016 dialogue statistics](../decisions/0016-dialogue-statistics.md),
+  [ADR-0029 MCP tools and system instructions](../decisions/0029-mcp-tools-and-system-instructions.md),
   [ADR-0017 journal window and JSONL log](../decisions/0017-journal-window-and-jsonl-log.md),
   [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md),
   [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),

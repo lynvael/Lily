@@ -3,8 +3,10 @@
 Status: Current
 Scope: conversation context public contracts for the single dialogue: LLM port, repository and
 profile ports, dialogue bridge, turn and reply streaming API, assistant artifacts and reply
-activity index, keyset history, context reader, tool loop and chat UI mapping. Decision:
-[ADR-0028](../decisions/0028-one-lily-one-history.md).
+activity index, keyset history, context reader, tool loop and binding, prompt composition, chat
+UI mapping. Decision: [ADR-0028](../decisions/0028-one-lily-one-history.md); MCP tools, trust and
+instructions: [ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md); MCP runtime
+placement: [ADR-0030](../decisions/0030-mcp-supporting-runtime.md).
 
 ## LLM port
 
@@ -44,11 +46,14 @@ a non-active reply and `ErrInvalidCursor` for malformed cursors. SQLite is the o
 The profile provider and reply preferences are declared here and implemented over settings
 ([settings-contracts.md](settings-contracts.md#preferences-consumed-by-other-contexts));
 nil or missing reply preferences default to preserve thinking. Send commands carry an optional
-pure `ComposeSystemPrompt func(basePrompt string) string`; Lily prepares it from the effective
-prompt and the composition root bridges Lily's generation port to the conversation send path.
+pure `ComposeSystemPrompt func(basePrompt string) string`; Lily prepares it from a per-send
+snapshot of enabled ordered instructions and the transient directive, and the composition root
+bridges Lily's generation port to the conversation send path. A missing instructions provider
+composes as before; a snapshot read error fails the send before any message is written.
 Conversation applies the function to a copy of the loaded profile under its admission lock; it
-never imports Lily
-([domain-model.md](domain-model.md#context-lily-core), [ADR-0024](../decisions/0024-one-lily-entity.md)).
+never imports Lily and never persists instructions or directives
+([domain-model.md](domain-model.md#context-lily-core), [ADR-0024](../decisions/0024-one-lily-entity.md),
+[ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md)).
 
 ### History page contract
 
@@ -122,13 +127,18 @@ no record-assistant-message and no tool wiring option; conversation imports no t
 App tools: ports declare a tool executor (`Definitions()`, `Execute(ctx, ToolCall)`) and a result
 (content, error flag, side-effect events). Tool definitions may carry optional trusted semantic
 metadata declared by the tool registration (never derived from provider arguments or results);
-the composition root maps semantic metadata into it and stores it on the action entry. The
-executor is a required service dependency bridged over the standalone tools package (empty
-registry by default, no built-in tools). Definitions go to the model each turn; execution is
-bounded to at most 4 tool rounds per user message. The tools package owns lookup, JSON-object
-argument validation and error-result encoding; conversation filters terminal tool events, saves
-tool-call artifacts and metering steps and handles cancellation. A custom tool has no
-conversation creation side effect and cannot create or move anything.
+MCP tools use the `mcp` kind with server group and display label. Definitions carry an opaque
+`Binding` naming the concrete offered tool instance; `Name` remains the stable tool ID, unique
+and provider-safe across custom and MCP tools. The composition root's tools adapter maps MCP
+runtime definitions and results into the standalone tools contract and supplies semantic
+metadata; conversation stores it on the action entry. The executor is a required service
+dependency bridged over the composition root's combined registry (standalone tools registry plus
+configured MCP tools; empty custom registry by default, no built-in tools). Definitions go to
+the model each turn; execution is bounded to at most 4 tool
+rounds per user message. The tools package owns lookup, JSON-object argument validation and
+error-result encoding; conversation filters terminal tool events, saves tool-call artifacts and
+metering steps and handles cancellation. A custom tool has no conversation creation side effect
+and cannot create or move anything.
 
 ## SendMessages use case
 
@@ -198,6 +208,16 @@ model stream again (at most 4 rounds; exceeding → failed reply).
   still-running calls are emitted as critical tool-call events before the failed/cancelled event;
   locally finalized snapshots are used when save and reconcile fail. Successful tool result
   events are emitted on the active stream; terminal kinds are filtered and warned.
+- **Offered bindings and dispatch revocation.** Preparing a reply snapshots the offered
+  definitions and each binding. An execution must resolve the same name and binding and find it
+  still offered, enabled, trusted and on the same connection instance immediately before dispatch;
+  otherwise the call returns an error tool result (`unknown tool` for a name never offered in
+  that reply, or `not available` for a disabled/revoked/replaced tool) without calling the
+  server. A call for a name absent from that reply's offered set is unknown, and a model cannot
+  retarget an offered binding to a replaced server. The global MCP switch gates all offered tools
+  (including custom registry tools) and invalidates bindings; per-server/per-tool switches,
+  config reload, trust changes and reconnect create new bindings or remove them. Server/tool
+  switches are checked again immediately before dispatch.
 
 Text in a tool-call round stays visible in the same assistant message: deltas become reply deltas
 and are checkpointed; the round's text and reasoning also travel in the transient assistant
@@ -206,9 +226,11 @@ once with all streamed text. Only that message and follow-up tool-result message
 (not persisted; recorded artifacts are). Tool-call fragments without a tool-call finish, or a
 tool-call finish with no calls, moves the reply to failed instead of silently dropping calls.
 
-The turn directive becomes the prompt composer; conversation applies it to the active system
-prompt for that turn only and never stores it
-([domain-model.md](domain-model.md#context-lily-core)). Cancelling a reply cancels the active
+The send's prompt composer carries the ordered enabled instruction snapshot and the transient
+directive; conversation applies it to the active system prompt for that turn only and never
+stores instructions or directives
+([domain-model.md](domain-model.md#context-lily-core),
+[ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md)). Cancelling a reply cancels the active
 generation by stable reply ID and still delivers the terminal event. Shutdown stops new
 operations, cancels the active generation and waits for in-flight work. Startup recovery runs
 once after migrations: pending and streaming assistant replies become failed with reason
@@ -287,15 +309,16 @@ loop using context groups pages
   tokens and per-message overhead 4 tokens. Output reserve:
   `min(params.MaxTokens, max(1, window / 4))`; the effective request `max_tokens` is clamped to
   that reserve.
-- Estimated against the window: the full effective system prompt (base plus transient directive
-  composed for the turn), tool definitions (name, description, JSON-schema parameters), the
-  current input and the candidate history; each history message costs its content and reasoning
-  estimates plus 4 tokens (stored history groups carry no tool-call records); transient tool
-  messages additionally count tool-call name and argument estimates.
-- `available = window − outputReserve − 128 − estimate(system prompt, retort directive, tools)`.
-  If available <= 0, tools are dropped (warning
-  `conversation: dropping tools to fit context window`) and re-checked; still <= 0 fails with
-  `ErrContextBudgetExhausted` before any model call (the reply is finalized failed).
+- Estimated against the window: the full effective system prompt (base system prompt, enabled
+  ordered instructions and the transient directive composed for the turn), every offered tool
+  definition (name, description, JSON-schema parameters, including MCP tools), the current input
+  and the candidate history; each history message costs its content and reasoning estimates plus
+  4 tokens (stored history groups carry no tool-call records); transient tool messages
+  additionally count tool-call name and argument estimates.
+- `available = window − outputReserve − 128 − estimate(effective system prompt, tools)`.
+  If available <= 0, the request fails with `ErrContextBudgetExhausted` before any model call
+  (the reply is finalized failed). Tools are never dropped to make room
+  ([ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md)).
 - History units are whole completed groups (consecutive user messages plus the assistant messages
   that follow, a leading assistant-only group its own oldest unit). Whole groups are taken newest
   to oldest while they fit; the first older group that does not fit stops selection (no
@@ -352,9 +375,10 @@ binding.
   ([testing.md](../standards/testing.md)); the real-provider suite is manual only
   ([ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md)).
 - Automated tests cover turn begin, validation no-write, active-reply checkpoints, terminal
-  settlement, single active reply and no queue, cancel, history pages, context budget, tool loop,
-  artifacts and activity, speech signals, domain invariants, dialogue persistence, UI activity
-  mapping and coordinator behavior.
+  settlement, single active reply and no queue, cancel, history pages, context budget (including
+  tool refusal without dropping), tool loop, offered bindings and pre-dispatch revocation,
+  instruction prompt composition, artifacts and activity, speech signals, domain invariants,
+  dialogue persistence, UI activity mapping and coordinator behavior.
 - Real providers, audio hardware, the native desktop shell and a live or user database are not
   verified; manual real-provider checks remain pending. Rendering is owned by
   [design/chat.md](../design/chat.md).
@@ -369,6 +393,8 @@ binding.
   [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
   [ADR-0025 standalone tools package and executor port](../decisions/0025-standalone-tools.md),
   [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
-  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md)
+  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
+  [ADR-0029 MCP tools and system instructions](../decisions/0029-mcp-tools-and-system-instructions.md),
+  [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md)
 - [settings-contracts.md](settings-contracts.md), [statistics.md](statistics.md),
   [persistence.md](persistence.md), [ports.md](ports.md), [domain-model.md](domain-model.md)

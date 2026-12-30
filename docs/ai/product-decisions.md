@@ -1,7 +1,7 @@
 # Owner decisions
 
 Status: Current.
-Scope: owner-approved, excluded and deferred decisions by stable number (1–66; never reused).
+Scope: owner-approved, excluded and deferred decisions by stable number (1–67; never reused).
 Behavior, limits and verification live in the linked architecture, standards and design documents;
 rationale and accepted trade-offs live in the linked ADRs. Pending gates:
 [Pending gates and unverified items](#pending-gates-and-unverified-items).
@@ -108,10 +108,15 @@ of gates are owned by the linked topics; this register indexes them.
   stored. [barge-in](architecture/barge-in.md),
   [ADR-0010 decision-model arbiter](decisions/0010-decision-model-arbiter.md),
   [ADR-0012 decision context budget](decisions/0012-decision-context-budget.md).
-- **19 — `config.json` is scalar only.** Implemented: only `dbPath` and `logLevel`; legacy
-  `engines.*` and `arbiterProfileId` are ignored; legacy configuration is not migrated; a
-  missing config file is not an error. [runtime](architecture/runtime.md),
-  [ADR-0009 profiles and secrets](decisions/0009-profiles-and-secrets.md).
+- **19 — `config.json` holds scalar runtime settings and MCP servers.** Implemented: `dbPath`,
+  `logLevel` and the optional `mcpServers` section (stdio and Streamable HTTP `type: "http"`;
+  amended by item 67); plaintext MCP env/headers are the only secret exception; legacy
+  `engines.*` and `arbiterProfileId` are ignored and legacy configuration is not migrated; a
+  missing config file is not an error. Engine profiles and profile secrets stay in
+  `profiles.json` and the keyring. [runtime](architecture/runtime.md),
+  [settings-contracts](architecture/settings-contracts.md),
+  [ADR-0009 profiles and secrets](decisions/0009-profiles-and-secrets.md),
+  [ADR-0029 MCP tools and instructions](decisions/0029-mcp-tools-and-system-instructions.md).
 
 ## Decisions 20–29: TTS, secrets, AEC, context and statistics
 
@@ -167,8 +172,9 @@ of gates are owned by the linked topics; this register indexes them.
   [ADR-0015 audio devices and mic monitor](decisions/0015-audio-devices-and-mic-monitor.md).
 - **27 — Settings UX and information-architecture refresh.** Implemented: wider column (896 px),
   Model/Audio/Voice/Engine profiles tabs (extended by item 45 to Model/Audio/Voice/Advanced/Engine
-  profiles), collapsed advanced arbiter prompts, sticky save footer; no new npm dependencies;
-  Engine profiles stays mounted so drafts and secrets survive; 300 ms auto-save unchanged.
+  profiles and by item 67 with Tools/Instructions tabs), collapsed advanced arbiter prompts,
+  sticky save footer; no new npm dependencies; Engine profiles stays mounted so drafts and
+  secrets survive; 300 ms auto-save unchanged.
   [design/settings](design/settings.md), [frontend-state](standards/frontend-state.md).
 - **28 — Sound tags are hidden only in chat display.** Implemented: hiding is UI-only in
   assistant text; stored text, `reply.*`, LLM history and TTS input stay verbatim; tags come
@@ -287,7 +293,8 @@ of gates are owned by the linked topics; this register indexes them.
   keeping collapsed-by-default and manual-open.
   [design/chat](design/chat.md#reply-activity).
 - **45 — Advanced settings group; interrupting Lily counts as a new message.** Implemented: five
-  tabs — Model, Audio, Voice, Advanced, Engine profiles. Advanced holds Generation parameters and
+  tabs — Model, Audio, Voice, Advanced, Engine profiles (item 67 adds Tools and Instructions
+  tabs). Advanced holds Generation parameters and
   Interruptions (voice barge-in switch, Decision model, collapsible Decision and retort prompts
   disclosure with invalid prompts discoverable via Review prompts). Model keeps LLM profile,
   context window, preserve reasoning and system prompt; Voice keeps STT/TTS profiles, TTS voice,
@@ -545,8 +552,9 @@ of gates are owned by the linked topics; this register indexes them.
   queue in this step; a future single-dialogue queue deferred without a timeline). UI history
   reads bounded `seq` keyset pages (opaque cursor, default 50, maximum 200), and a separate
   lightweight context reader preserves the ADR-0014 whole-unit budget without loading the whole
-  history (history is not memory). Tools remain model-invoked custom registry entries with no
-  built-in tool. Typed text and STT share one bootstrap turn coordinator and stream; TTS speaks
+  history (history is not memory). Tools remain model-invoked (custom registry entries plus
+  configured MCP servers, item 67) with no built-in tool. Typed text and STT share one bootstrap
+  turn coordinator and stream; TTS speaks
   both origins when `lilyVoiceEnabled`, regardless of the microphone, and fails closed when
   disabled or unreadable; speech eligibility stays per item 65; an accepted typed send after a
   terminal reply retires residual speech as an interruption before the new turn (rejected or
@@ -566,6 +574,35 @@ of gates are owned by the linked topics; this register indexes them.
   [persistence](architecture/persistence.md), [statistics](architecture/statistics.md),
   [domain-model](architecture/domain-model.md), [design/chat](design/chat.md),
   [design/statistics](design/statistics.md), [design/voice](design/voice.md).
+
+## Decision 67: MCP tools and system instructions
+
+- **67 — MCP tools with trust and ordered system instructions.** Implemented: `config.json` keeps
+  its path and gains `mcpServers` (stdio and Streamable HTTP `type: "http"`); MCP `env`/`headers`
+  are plaintext only in that section, the single secret exception, while engine-profile secrets
+  keep derived references, keyring and environment/`.env` precedence (17, 21); MCP values and URL
+  credentials/query are never shown to the UI or logs, only key names and a sanitized URL.
+  Server trust is confirmed per exact SHA-256 fingerprint covering env/headers and configuration;
+  changes require re-confirmation, reload is manual, invalid config keeps the working server,
+  revocation save failure fails closed in memory until restart, and untrusted servers never start.
+  Preferences (global switch default on, per-server/per-tool switches default on, trust) live in
+  `settings.json`; new tools are enabled automatically; the global switch gates all offered tools;
+  disabling a server or tool takes effect on the next reply, and a reply's tool binding is
+  rechecked before dispatch so revocation can never reach a replacement server. stdio runs with
+  user permissions, not sandboxed, with allowlisted parent environment and unpinned parent `PATH`;
+  trusted server output remains untrusted model content; errors are sanitized and bounded.
+  System instructions are ordered, named, toggleable settings (max 64; name ≤100 runes, content
+  ≤16 KiB) appended after the profile system prompt and before the transient directive for text
+  and voice, snapshotted once per send and never stored in dialogue. The context budget never
+  excludes tools: it trims history or fails with `ErrContextBudgetExhausted` before the request.
+  OAuth, skills and code mode are not implemented. MCP is a standalone supporting runtime in
+  `internal/mcp`, not a DDD context; only bootstrap imports it and owns wiring, the combined
+  registry and the tools/UI adapters.
+  [ADR-0029 MCP tools and instructions](decisions/0029-mcp-tools-and-system-instructions.md),
+  [ADR-0030 MCP supporting runtime](decisions/0030-mcp-supporting-runtime.md),
+  [settings-contracts](architecture/settings-contracts.md),
+  [conversation-contracts](architecture/conversation-contracts.md),
+  [runtime](architecture/runtime.md), [design/settings](design/settings.md).
 
 ## Process decisions (owner-confirmed 2026-12-26)
 
@@ -653,6 +690,13 @@ of gates are owned by the linked topics; this register indexes them.
   ([conversation-contracts](architecture/conversation-contracts.md#verification-and-pending-gates),
   [persistence](architecture/persistence.md#verification-and-pending-gates),
   [design/chat](design/chat.md#verification-and-pending-gates)).
+- **MCP tools and instructions verification (item 67)**: automated checks cover configuration
+  validation and redaction, trust/reload/revocation, dispatch binding, instruction settings,
+  prompt composition and budget refusal, plus frontend pure modules; real third-party MCP
+  servers (stdio and remote HTTP), native desktop UI smoke and real-provider tokenization remain
+  unverified. Evidence and consequence:
+  [settings-contracts](architecture/settings-contracts.md#verification-and-pending-gates),
+  [design/settings](design/settings.md#verification-and-pending-gates).
 - **External OpenCode authentication**: Bearer pairing token versus Basic
   `opencode:<password>`, and behaviour on 401, must be verified on a live server; self-launch is
   confirmed by claudian ([opencode](integrations/opencode.md)).

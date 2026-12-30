@@ -2,7 +2,8 @@
 
 Status: Accepted (2026-12-30); planned scope implemented (2026-12-30, independent review PASS;
 final integrated SQLite schema adopted by owner, Chisa review PASS); agreed direction and
-undecided questions remain deferred/open
+undecided questions remain deferred/open; MCP tool metadata implemented 2026-12-30 by
+[ADR-0029](0029-mcp-tools-and-system-instructions.md)
 Date: 2026-12-30
 Deciders: owner
 
@@ -88,10 +89,11 @@ the owning contracts.
   (`preserveThinking`), transient tool-loop messages, the LLM context budget and the tool loop's
   wire behavior are unchanged.
 - **Optional trusted semantic metadata.** Entries may carry optional semantic metadata from
-  trusted producers only: built-in Lily tools and future skill/MCP declarations, using an open
-  vocabulary for labels, icons and grouping. Unknown or missing values fall back to the generic
-  kind or tool name; provider-supplied text, arguments and results are never treated as metadata.
-  Skills and MCP are not implemented; this only reserves the slot.
+  trusted producers only: built-in Lily tools and future skill declarations plus MCP tool
+  registrations, using an open vocabulary for labels, icons and grouping. Unknown or missing
+  values fall back to the generic kind or tool name; provider-supplied text, arguments and results
+  are never treated as metadata. MCP tool metadata is implemented by
+  [ADR-0029](0029-mcp-tools-and-system-instructions.md); skills are not implemented.
 
 ### Compact action presentation (planned UI)
 

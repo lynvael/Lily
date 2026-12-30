@@ -35,15 +35,20 @@ logging to [journal.md](journal.md); settings validation to
   app never writes `.env` or environment variables; old generic names and keyring entries are not
   migrated ([settings-contracts.md](settings-contracts.md),
   [ADR-0009](../decisions/0009-profiles-and-secrets.md)).
-- `config.example.json` is scalar only (`dbPath`, `logLevel`; default level `debug`); a missing
-  file is fine; unknown keys such as old engine settings are ignored without migration. The only
-  in-app writer is the Journal log-level update: key-preserving, atomic, refused with a locked
-  error when the level is environment-controlled.
-- Files in `%APPDATA%\Lily`: `config.json`, `settings.json`, `profiles.json` version 1,
-  `lily.log` and `lily.log.1` (JSON Lines, 25 MiB, one backup, fixed path, no environment
-  variable), and `lily-dialogue.db`. The legacy database remains untouched and is never opened.
-  `.env.example` shows derived and planned integration names; `integration.example.json` is the
-  placeholder for the untracked `local/integration.json`.
+- `config.example.json` lists the scalar keys (`dbPath`, `logLevel`; default level `debug`);
+  `config.json` may additionally carry the optional `mcpServers` section (stdio and Streamable
+  HTTP `type: "http"`; schema, limits and the plaintext env/headers exception in
+  [settings-contracts.md](settings-contracts.md#mcp-server-configuration)). A missing file or
+  missing section is fine; unknown keys such as old engine settings are ignored without
+  migration. MCP server definitions are hand-edited and read fresh only on startup and manual
+  reload; no environment variable or `.env` key overrides them. The only in-app writer is the
+  Journal log-level update: key-preserving, atomic, refused with a locked error when the level is
+  environment-controlled, and it preserves `mcpServers` verbatim.
+- Files in `%APPDATA%\Lily`: `config.json`, `settings.json` (including MCP switches/trust and
+  instructions), `profiles.json` version 1, `lily.log` and `lily.log.1` (JSON Lines, 25 MiB, one
+  backup, fixed path, no environment variable), and `lily-dialogue.db`. The legacy database
+  remains untouched and is never opened. `.env.example` shows derived and planned integration
+  names; `integration.example.json` is the placeholder for the untracked `local/integration.json`.
 
 ## Startup and shutdown
 
@@ -65,21 +70,31 @@ logging to [journal.md](journal.md); settings validation to
    shutdown. Settings load after the database opens, before services: missing profile references
    are cleared with warnings and best-effort saves. The event spool is cleared once with a 2 s
    timeout (failure only warns) before any voice service starts.
-4. **Registries and services.** All four registries are built in every compilation with explicit
-   registration, no `init()`; profiles resolve on every build ([engines.md](engines.md)). The
-   usage adapter implements both recorder ports, resolving model and pricing snapshot from the
+4. **Registries, MCP and services.** All four registries are built in every compilation with
+   explicit registration, no `init()`; profiles resolve on every build ([engines.md](engines.md)).
+   The usage adapter implements both recorder ports, resolving model and pricing snapshot from the
    profile (a missing profile or parse error is logged and the record stays unpriced;
-   [statistics.md](statistics.md)). Conversation receives the tool executor bridge over the
-   standalone tools custom registry (empty by default, no built-in tool, not per turn;
-   [ADR-0025](../decisions/0025-standalone-tools.md)). Immediately after conversation, before
-   voice and UI, interrupted reply recovery runs: an error aborts startup; unfinished pending or
-   streaming assistant replies are marked failed with their accepted batch kept. One Lily service
-   is created for the application lifetime over the single Lily entity, constructing the
-   interruption scenario over the same entity and delegating to it, with bridges for generation,
-   interruption settings snapshot, recent history (last 12 raw messages) and the decision
-   factory; Lily errors abort startup. The shared turn coordinator becomes the single reply
-   reader for text and voice; UI chat sends route through Lily, UI usage reads paged history and
-   chat message costs come from usage. UI settings defaults come from Lily's domain defaults
+   [statistics.md](statistics.md)). The MCP supporting runtime (`internal/mcp`) is constructed by
+   the composition root from the same `config.json` and settings and starts before conversation:
+   startup loads `mcpServers`, reports per-server configuration problems without aborting (a
+   file-level parse error already fails scalar config loading), and connects only trusted,
+   enabled valid servers asynchronously; untrusted, disabled and invalid entries never start. The
+   composition root owns the runtime's lifecycle, combined tool registry (standalone tools
+   custom registry plus MCP tools), tools adapter and UI backend adapter; only bootstrap imports
+   the runtime ([ADR-0030](../decisions/0030-mcp-supporting-runtime.md)). Conversation receives
+   the tool executor bridge over the combined registry (empty custom registry by default, no
+   built-in tool, not per turn; global switch gates all offered tools;
+   [ADR-0025](../decisions/0025-standalone-tools.md),
+   [ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md)). Immediately after
+   conversation, before voice and UI, interrupted reply recovery runs: an error aborts startup;
+   unfinished pending or streaming assistant replies are marked failed with their accepted batch
+   kept. One Lily service is created for the application lifetime over the single Lily entity,
+   constructing the interruption scenario over the same entity and delegating to it, with bridges
+   for generation, interruption settings snapshot, recent history (last 12 raw messages), the
+   decision factory and the ordered instructions snapshot; Lily errors abort startup. The shared
+   turn coordinator becomes the single reply reader for text and voice; UI chat sends route
+   through Lily, UI usage reads paged history and chat message costs come from usage. UI settings
+   defaults come from Lily's domain defaults
    ([ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md)).
 5. **Voice wiring.** With CGO, ONNX Runtime resolves (explicit path, then environment variable,
    then next to the executable) and initializes once; VAD, audio devices and shared speech
@@ -101,7 +116,8 @@ logging to [journal.md](journal.md); settings validation to
    purpose: its debug and info records embed binding arguments and results (user text) and
    Journal polling would amplify returned rows into megabytes, besides request noise; the
    accepted trade-off is that Wails warnings and errors are silent too. Bound services are chat,
-   settings, profiles, voice, usage and Journal. A shutdown watcher forwards cancellation to the
+   settings, profiles, instructions, MCP, voice, usage and Journal. A shutdown watcher forwards
+   cancellation to the
    application once the platform exists, avoiding a nil-platform race. Journal reader, host,
    adapter and service are wired before the Wails application is created; afterwards bootstrap
    creates the main window (1200×800, titled Lily) whose closing hook quits the app once even
@@ -110,8 +126,9 @@ logging to [journal.md](journal.md); settings validation to
    scope; there is no server build tag.
 7. **Shutdown.** One idempotent closure stops voice (final event drain), then stops conversation
    work (refusing new work, cancelling active generations, waiting for in-flight work), then
-   closes the database. Voice and conversation each get separate 5 s timeouts; errors are joined
-   and logged as a warning. The closure runs from the Wails shutdown hook and from the deferred
+   closes MCP sessions (cancelling connections, bounded timeout), then closes the database. Voice,
+   conversation and MCP each get separate 5 s timeouts; errors are joined and logged as a
+   warning. The closure runs from the Wails shutdown hook and from the deferred
    return path, including early returns. ONNX Runtime closes only after a successful voice stop;
    the log-file closer is deferred after the shutdown defer (reverse order), so shutdown warnings
    precede the close.
@@ -187,8 +204,11 @@ Automated build, test, race and lint checks run in CI; native desktop packaging,
 audio hardware and a user database remain unverified. The manual real-provider suite awaits local
 configuration ([testing-integration.md](../standards/testing-integration.md)); the Windows
 keyring smoke test is manual; hardware gates belong to [echo-cancellation.md](echo-cancellation.md)
-and [barge-in.md](barge-in.md). Related pending verification:
-[conversation-contracts.md](conversation-contracts.md#verification-and-pending-gates),
+and [barge-in.md](barge-in.md). MCP runtime startup/reload/shutdown and transport behavior are
+covered by automated runtime and bootstrap tests with local HTTP and helper-process servers;
+real third-party MCP servers and native desktop smoke remain pending
+([settings-contracts.md](settings-contracts.md#verification-and-pending-gates)). Related pending
+verification: [conversation-contracts.md](conversation-contracts.md#verification-and-pending-gates),
 [persistence.md](persistence.md#verification-and-pending-gates).
 
 ## References
@@ -197,7 +217,9 @@ and [barge-in.md](barge-in.md). Related pending verification:
   [ADR-0005 cgo audio build](../decisions/0005-cgo-audio-build.md),
   [ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md),
   [ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md),
-  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md)
+  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
+  [ADR-0029 MCP tools and system instructions](../decisions/0029-mcp-tools-and-system-instructions.md),
+  [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md)
 - [project-structure.md](project-structure.md), [persistence.md](persistence.md),
   [journal.md](journal.md), [settings-contracts.md](settings-contracts.md),
   [engines.md](engines.md)

@@ -39,11 +39,13 @@ integration artifact is the root channel contract
 
 Model providers and OS audio devices are outside the system. Local state: one SQLite database for
 the dialogue history, global usage ledger and voice event spool ([persistence.md](persistence.md));
-JSON files for settings, profiles and scalar configuration, plus a rotating JSON Lines log
+JSON files for settings, profiles and configuration (scalars plus hand-edited MCP server
+definitions), plus a rotating JSON Lines log
 ([runtime.md](runtime.md), [settings-contracts.md](settings-contracts.md)); secrets in the OS
 keyring with environment and `.env` fallback, precedence process environment > keyring > `.env`
-([ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md)). Vision is future
-scope ([features/vision.md](../features/vision.md)).
+([ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md)); MCP env/headers are
+the sole plaintext config exception ([ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md)).
+Vision is future scope ([features/vision.md](../features/vision.md)).
 
 ## Principal flows
 
@@ -65,8 +67,12 @@ scope ([features/vision.md](../features/vision.md)).
   failure or cancellation; terminal state, artifacts and reply statistics commit in one
   transaction, emitted once to the UI and once to the voice handler for both text and voice
   origins ([conversation-contracts.md](conversation-contracts.md#stream-emission-and-terminal-claim)).
-- Tools run through a standalone executor port; the default registry is empty, so no built-in
-  tool or side effect exists. Cancellation targets a specific reply and ignores stale or terminal
+- Tools run through a standalone executor port; the default custom registry is empty, so no
+  built-in tool or side effect exists. Configured MCP servers add model-invoked tools only after
+  explicit fingerprint trust and under global/server/tool switches; each reply binds offered
+  tools and rechecks enablement/trust before dispatch ([ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md)).
+  Text and voice replies share one prompt: base system prompt, ordered enabled instructions and
+  any transient directive. Cancellation targets a specific reply and ignores stale or terminal
   IDs. Startup recovery marks an unfinished reply failed as interrupted, keeping the accepted
   user batch.
 - History is read in bounded keyset pages (default 50, maximum 200) with an opaque cursor that
@@ -181,4 +187,5 @@ placement by [project-structure.md](project-structure.md).
   [statistics.md](statistics.md), [journal.md](journal.md)
 - [product-decisions.md](../product-decisions.md),
   [ADR-0002 modular monolith](../decisions/0002-modular-monolith-ddd.md),
-  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md)
+  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
+  [ADR-0029 MCP tools and system instructions](../decisions/0029-mcp-tools-and-system-instructions.md)

@@ -79,6 +79,23 @@ without editing conversation rules
 ([ADR-0006 app tools](../decisions/0006-app-tools.md),
 [ADR-0025 standalone tools](../decisions/0025-standalone-tools.md)).
 
+### MCP is a supporting runtime, not a bounded context
+
+`internal/mcp` is a standalone supporting runtime package, not a DDD context: it owns MCP server
+sessions, transports, trust/fingerprint state, tool names/bindings and tool calls, without a
+domain aggregate, events, persistence or its own consumer ports. Production code there imports
+only the standard library, the MCP SDK, `internal/platform/config` and
+`internal/settings/domain`; it never imports contexts, adapters, tools, UI or bootstrap. Only the
+composition root (`internal/bootstrap`) imports it and owns construction and lifecycle, wiring,
+the combined tool registry, the tools adapter and the UI backend adapter
+([ADR-0030](../decisions/0030-mcp-supporting-runtime.md)). Trust, security and contract rules
+live in [ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md) and
+[settings-contracts.md](settings-contracts.md#mcp-server-configuration).
+
+Why: external process/network transports and trust state stay isolated and independently
+testable without inventing DDD ceremony, while the composition root keeps wiring and translation
+to standalone tools and safe UI DTOs in one place.
+
 ### Deferred capabilities stay contract-only
 
 Permission support is only types and interfaces: no enforcement, wiring, UI or storage, and tools
@@ -155,4 +172,6 @@ by [runtime.md](runtime.md#build-and-native-provisioning).
   [ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md),
   [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md),
   [ADR-0025 standalone tools](../decisions/0025-standalone-tools.md),
-  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md)
+  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
+  [ADR-0029 MCP tools and system instructions](../decisions/0029-mcp-tools-and-system-instructions.md),
+  [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md)

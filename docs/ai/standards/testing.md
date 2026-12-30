@@ -27,9 +27,10 @@ the provider implementation.
 | Persistence | Repositories, spool, migrations, schema, JSON stores, configuration, atomic writes | Temporary directory; no Docker |
 | Adapter contract | Protocol, streaming, errors, capabilities, validators, timeouts, keyring | Local HTTP test server, fixtures |
 | UI bridge | Data mapping, services, event payloads, error wrapping, no secrets | Fake backends and emitters |
-| Bootstrap wiring | Registries, adapters, cgo and non-cgo voice wiring, shutdown, Journal | Fakes; build-tagged files |
+| Supporting runtime | MCP configuration/trust/transports/tool authorization | Local HTTP test server, helper process |
+| Bootstrap wiring | Registries, adapters, MCP combined registry and tools/UI adapters, cgo and non-cgo voice wiring, shutdown, Journal | Fakes; build-tagged files |
 | Integration (manual) | Real-provider suite, opt-in | Owner configuration; [testing-integration.md](testing-integration.md) |
-| Manual smoke | Real microphone and speakers, AEC hardware gates, future Discord and OpenCode | Hardware; [testing-voice.md](testing-voice.md) |
+| Manual smoke | Real microphone and speakers, AEC hardware gates, real third-party MCP servers, future Discord and OpenCode | Hardware; [testing-voice.md](testing-voice.md) |
 
 The code is the test inventory; documentation names representative behavior, not test files or
 test names.
@@ -83,6 +84,14 @@ test names.
   [ADR-0010 decision-model arbiter](../decisions/0010-decision-model-arbiter.md),
   [ADR-0012 decision context budget](../decisions/0012-decision-context-budget.md),
   [ADR-0020 per-message statistics](../decisions/0020-per-message-statistics.md).
+- MCP transport and lifecycle contracts: strict `config.json` validation and value redaction,
+  stdio minimal-environment and helper-process behavior, Streamable HTTP headers/redirect
+  rejection/body caps against local test servers, fingerprint trust/reload/revocation
+  persistence failure, server/tool/global switches, per-reply tool bindings and pre-dispatch
+  denial; runtime tests cover the supporting runtime and bootstrap integration tests cover
+  combined registry/adapters; no real external MCP server or OAuth flow is exercised
+  ([ADR-0029 MCP tools and system instructions](../decisions/0029-mcp-tools-and-system-instructions.md),
+  [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md)).
 - Speech activity detection: golden speech and silence fixtures with a real local runtime
   session; the helper resolves the runtime library the same way production does and skips when
   absent; CI provisions it. Model and library resolution, initialization and close idempotency,

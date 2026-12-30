@@ -1,7 +1,7 @@
 # Lily documentation
 
-Status: Current — desktop MVP implemented with one Lily dialogue; OpenCode and Discord planned;
-server/headless mode out of scope.
+Status: Current — desktop MVP implemented with one Lily dialogue, MCP tools and ordered system
+instructions; OpenCode and Discord planned; server/headless mode out of scope.
 Scope: catalog of every agent-facing document, its status and the onboarding reading order.
 
 Working rules, commands and task routing: [AGENTS.md](../../AGENTS.md). Agents should follow that
@@ -18,9 +18,9 @@ Status: Current for all 17 documents.
 | [contexts](architecture/contexts.md) | Contexts, ubiquitous language, dependency rules, ownership |
 | [domain-model](architecture/domain-model.md) | Aggregates, invariants, transaction boundaries |
 | [ports](architecture/ports.md) | Port map, cancellation and error semantics, adapter obligations |
-| [conversation-contracts](architecture/conversation-contracts.md) | Single dialogue, turn and reply streams, tools, artifacts, history and context budget |
+| [conversation-contracts](architecture/conversation-contracts.md) | Single dialogue, turn and reply streams, tools and bindings, prompt composition, artifacts, history and context budget |
 | [voice-contracts](architecture/voice-contracts.md) | Voice interfaces, buffer ownership, service API, event spool |
-| [settings-contracts](architecture/settings-contracts.md) | Settings and profile validation, update semantics, secrets |
+| [settings-contracts](architecture/settings-contracts.md) | Settings, profile, MCP configuration and instruction validation, update semantics, secrets |
 | [statistics](architecture/statistics.md) | Global ledger, attribution, pricing, per-message reporting |
 | [journal](architecture/journal.md) | Logging contract, reader guarantees, Journal boundary |
 | [engines](architecture/engines.md) | Engine registry, descriptors, validation, pricing |
@@ -29,8 +29,8 @@ Status: Current for all 17 documents.
 | [echo-cancellation](architecture/echo-cancellation.md) | Progressive hybrid AEC, alignment, suppression, Shadow-only gate, hardware gates |
 | [barge-in](architecture/barge-in.md) | Interruption trigger, arbiter budget, outcomes, fallback, prompts |
 | [persistence](architecture/persistence.md) | Single-dialogue storage, transaction boundaries, compatibility guard |
-| [project-structure](architecture/project-structure.md) | Placement principles, composition root, where code belongs |
-| [runtime](architecture/runtime.md) | Configuration, startup and shutdown, build constraints |
+| [project-structure](architecture/project-structure.md) | Placement principles, composition root, where code belongs, MCP supporting runtime |
+| [runtime](architecture/runtime.md) | Configuration, MCP startup/reload/shutdown, startup and shutdown, build constraints |
 
 ## Engineering standards
 
@@ -94,12 +94,12 @@ Status: Planned or deferred unless noted; none implemented.
 | [0006](decisions/0006-app-tools.md) | App tools via LLM function calling | Accepted (partially superseded by ADR-0023 and ADR-0025; `create_conversation` superseded by ADR-0028) |
 | [0007](decisions/0007-barge-in-arbiter.md) | Barge-in with optional arbiter | Accepted (partially superseded; amended by ADR-0013 and item 64) |
 | [0008](decisions/0008-voice-playback-and-event-spool.md) | Negotiated playback, persistent event spool | Accepted |
-| [0009](decisions/0009-profiles-and-secrets.md) | Engine profiles in the app, keyring secrets | Accepted (amended) |
+| [0009](decisions/0009-profiles-and-secrets.md) | Engine profiles in the app, keyring secrets | Accepted (amended; `config.json` also holds MCP servers, profile secrets unchanged) |
 | [0010](decisions/0010-decision-model-arbiter.md) | Decision-model arbiter, barge-in outcomes | Accepted (amended) |
 | [0011](decisions/0011-streaming-tts.md) | Streaming TTS (PCM), incremental playback | Accepted (amended) |
 | [0012](decisions/0012-decision-context-budget.md) | Decision-model context window budget | Accepted (amended) |
 | [0013](decisions/0013-echo-cancellation.md) | Acoustic echo cancellation with SpeexDSP | Accepted (amended; Sparse→Speex hybrid; P3/P6 pending) |
-| [0014](decisions/0014-llm-context-budget.md) | LLM context window budget for chat history | Accepted (amended; context reader clarified by ADR-0028) |
+| [0014](decisions/0014-llm-context-budget.md) | LLM context window budget for chat history | Accepted (amended; context reader clarified by ADR-0028; instructions included, tools never dropped by ADR-0029) |
 | [0015](decisions/0015-audio-devices-and-mic-monitor.md) | Audio device selection, mic level monitor | Accepted |
 | [0016](decisions/0016-dialogue-statistics.md) | Dialogue statistics: metrics, ledger, cost, UI | Accepted (amended; global usage and fresh schema supersede per-conversation parts via ADR-0028) |
 | [0017](decisions/0017-journal-window-and-jsonl-log.md) | Journal window, shared log level, JSON Lines log | Accepted (amended) |
@@ -112,8 +112,10 @@ Status: Planned or deferred unless noted; none implemented.
 | [0024](decisions/0024-one-lily-entity.md) | One Lily entity per application | Accepted (amended; per-conversation history parts superseded by ADR-0028) |
 | [0025](decisions/0025-standalone-tools.md) | Standalone tools package and executor port | Accepted (implemented; `create_conversation` superseded by ADR-0028) |
 | [0026](decisions/0026-voice-capabilities-playback-suppression-and-metering.md) | Independent voice capabilities, playback suppression and conversational metering | Accepted (implemented; conversation targeting removed by ADR-0028) |
-| [0027](decisions/0027-reply-activity-and-provider-independent-tts.md) | Reply activity index, compact action UI, provider-independent TTS | Accepted (implemented; deferred direction and open questions unchanged) |
+| [0027](decisions/0027-reply-activity-and-provider-independent-tts.md) | Reply activity index, compact action UI, provider-independent TTS | Accepted (implemented; MCP metadata by ADR-0029; deferred direction and open questions unchanged) |
 | [0028](decisions/0028-one-lily-one-history.md) | One Lily dialogue, turn history, shared streams and global usage | Accepted (implemented; supersedes ADR-0023 and related per-conversation parts) |
+| [0029](decisions/0029-mcp-tools-and-system-instructions.md) | MCP tools, trust and ordered system instructions | Accepted (implemented; amends ADR-0009, ADR-0014, ADR-0027; placement amended by ADR-0030) |
+| [0030](decisions/0030-mcp-supporting-runtime.md) | MCP as a supporting runtime | Accepted (implemented; `internal/mcp` is a supporting runtime, not a context) |
 
 Echo gate and interruption policy: the gate is Shadow-only developer instrumentation, off by
 default, never muting, and `EchoGateEnforce` stays rejected; P3/P6 owner-hardware verification of

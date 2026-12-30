@@ -5,7 +5,11 @@ Date: 2026-12-25
 Amended: 2026-12-26
 Deciders: owner
 
-Complements [ADR-0001](0001-wails-v3.md) (Wails desktop shell), [ADR-0005](0005-cgo-audio-build.md) (desktop-only CGO contract) and [ADR-0009](0009-profiles-and-secrets.md) (scalar `config.json`). Recorded as product decision 33.
+Complements [ADR-0001](0001-wails-v3.md) (Wails desktop shell),
+[ADR-0005](0005-cgo-audio-build.md) (desktop-only CGO contract) and
+[ADR-0009](0009-profiles-and-secrets.md) (`config.json` scalars;
+[ADR-0029](0029-mcp-tools-and-system-instructions.md) adds the MCP section). Recorded as product
+decision 33.
 
 ## Context
 

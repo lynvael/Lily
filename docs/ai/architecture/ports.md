@@ -13,17 +13,21 @@ Every I/O operation accepts a context; cancellation interrupts waiting and strea
 the context error (or an error wrapping it). Domain types: [domain-model.md](domain-model.md);
 context boundaries: [contexts.md](contexts.md); engine registry: [engines.md](engines.md).
 
-The Lily service is the common turn entry: UI chat and voice send through it; it hands a
-per-turn system-prompt composer to conversation's send path and returns a reply stream. The
-composition root's turn coordinator is the single reply reader for both origins (admission
-order, voice origin, UI and voice dispatch, cancellation, retirement of residual speech).
-Consumers reach Lily through their own ports, bridged in the composition root; Lily's outbound
-ports are consumed by its arbiter and delegated by its app. Lily imports no consumer context;
-voice imports no conversation or Lily package and reads no arbiter settings or models; decision
-adapters are protocol-only. Conversation requires its tool executor port, bridged over the
-standalone tools registry (empty by default, custom tools only). There is no conversation target
-or id and no built-in conversation tool. The channel contract is the root contract only; tools
-are separate (roles not exclusive); no integration runtime, binding, adapter, consumer, registry,
+The Lily service is the common turn entry: UI chat and voice send through it; it snapshots
+ordered enabled instructions, hands a per-turn system-prompt composer to conversation's send
+path and returns a reply stream. The composition root's turn coordinator is the single reply
+reader for both origins (admission order, voice origin, UI and voice dispatch, cancellation,
+retirement of residual speech). Consumers reach Lily through their own ports, bridged in the
+composition root; Lily's outbound ports are consumed by its arbiter and delegated by its app.
+Lily imports no consumer context; voice imports no conversation or Lily package and reads no
+arbiter settings or models; decision adapters are protocol-only. Conversation requires its tool
+executor port, bridged over the composition root's combined registry (standalone tools registry
+plus configured MCP tools; empty custom registry by default). The MCP supporting runtime
+(`internal/mcp`) is not a context or port layer: only the composition root imports it and adapts
+its definitions/results to the tools executor and its snapshots to the UI backend
+([ADR-0030](../decisions/0030-mcp-supporting-runtime.md)). There is no conversation target or id
+and no built-in conversation tool. The channel contract is the root contract only; tools are
+separate (roles not exclusive); no integration runtime, binding, adapter, consumer, registry,
 permission wiring or voice exists.
 
 ## Port map
@@ -35,7 +39,7 @@ permission wiring or voice exists.
 | App tools | Conversation: tool executor and tool call/definition types | [conversation-contracts.md](conversation-contracts.md#public-conversation-api) |
 | Reply profile and preferences | Conversation: profile provider, reply preferences | [settings-contracts.md](settings-contracts.md#preferences-consumed-by-other-contexts) |
 | Lily generation and entry | Lily: generation port and send command carrying the prompt composer | [domain-model.md](domain-model.md#context-lily-core) |
-| Lily interruption | Lily: interruption settings, history, decision model and factory, context window reporter | [barge-in.md](barge-in.md), [providers.md](providers.md#decisions-typesafe-jev-protocol) |
+| Lily interruption and instructions | Lily: interruption settings, history, decision model and factory, context window reporter, system instructions snapshot | [barge-in.md](barge-in.md), [providers.md](providers.md#decisions-typesafe-jev-protocol), [settings-contracts.md](settings-contracts.md#preferences-consumed-by-other-contexts) |
 | Dialogue bridge | Voice: dialogue port (send, cancel reply) and reply handling | [conversation-contracts.md](conversation-contracts.md#dialogue-port) |
 | Speech | Voice: transcriber, synthesizer, streaming synthesizer and factories | [voice-contracts.md](voice-contracts.md#speech-ports) |
 | Voice profiles and preferences | Voice: active audio profiles, audio preferences | [voice-contracts.md](voice-contracts.md#active-profiles-and-audio-preferences) |
@@ -46,9 +50,9 @@ permission wiring or voice exists.
 | Audio I/O | Voice: audio input and output, capture and playback streams | [voice-contracts.md](voice-contracts.md#audio-io-and-frame-ownership) |
 | Voice service boundary | Voice: app service API, event sink, event spool | [voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery) |
 | Usage metering | Conversation and voice: usage recorder; usage: usage repository (append, summary, paged list, by message ids, unattributed) | [statistics.md](statistics.md), [voice-contracts.md](voice-contracts.md#voice-usage-entries) |
-| Settings, profiles, secrets | Settings: settings store, profile store, engine catalog, secret store; platform secrets | [settings-contracts.md](settings-contracts.md) |
+| Settings, profiles, secrets | Settings: settings store, profile store, engine catalog, secret store; platform secrets; MCP management backend | [settings-contracts.md](settings-contracts.md), [ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md) |
 | Journal reads and level | Platform logging: reader, level; UI: journal backend and service | [journal.md](journal.md#journal-ui-service) |
-| Chat and usage UI | UI: chat service, usage service (history reader), profiles service | [conversation-contracts.md](conversation-contracts.md#chat-ui-contract), [statistics.md](statistics.md#per-message-report-and-ui-dtos), [settings-contracts.md](settings-contracts.md#profile-ui-boundary) |
+| Chat and usage UI | UI: chat service, usage service (history reader), profiles, MCP and instructions services | [conversation-contracts.md](conversation-contracts.md#chat-ui-contract), [statistics.md](statistics.md#per-message-report-and-ui-dtos), [settings-contracts.md](settings-contracts.md#profile-ui-boundary) |
 | Journal and voice UI | UI: journal service, voice service | [journal.md](journal.md#journal-ui-service), [voice-contracts.md](voice-contracts.md#voice-service-api-and-event-delivery) |
 | Channel contract | Integrations: channel kind, channel reference, outbound text responder | [domain-model.md](domain-model.md#integration-contract-root-only), [Planned integration boundaries](#planned-integration-boundaries) |
 | Permission contract | Permissions: authorizer and request types/interface only; no consumer | [domain-model.md](domain-model.md#permission-contract) |
@@ -146,5 +150,6 @@ types and an authorizer; nothing consumes them yet
 - [ADR-0021 real-provider integration tests](../decisions/0021-real-provider-integration-tests.md),
   [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md),
   [ADR-0025 standalone tools package and executor port](../decisions/0025-standalone-tools.md),
-  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md)
+  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
+  [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md)
 - [discord.md](../integrations/discord.md), [opencode.md](../integrations/opencode.md)

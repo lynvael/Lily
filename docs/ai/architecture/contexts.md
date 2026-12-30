@@ -13,18 +13,21 @@ ownership. Storage mechanics: [persistence.md](persistence.md); aggregate invari
 | Conversation | Core | The single dialogue: turns, messages, reply generation and streaming, paged history, context reader |
 | Lily | Core | Application-wide assistant entity: shared send entry, per-turn prompt composition, interruption policy, outbound ports ([ADR-0024](../decisions/0024-one-lily-entity.md)) |
 | Voice | Core | Voice session, segmentation, STT, dialogue and TTS orchestration, playback; numeric-only diagnostics |
-| Settings | Supporting | Profiles and catalog, selected profiles, prompts, preferences, secret status; defaults and merging |
+| Settings | Supporting | Profiles and catalog, selected profiles, prompts, ordered instructions, MCP preferences and trust, secret status; defaults and merging |
 | Usage | Supporting | Global append-only usage ledger, pricing snapshots, cost, attribution, decision detail, aggregation; no text or audio |
 | Tools | Standalone | App tool definitions, custom-only registry, validation, execution; no built-in tools ([ADR-0025](../decisions/0025-standalone-tools.md)) |
+| MCP runtime | Supporting runtime (not a context) | MCP server sessions, transports, trust/fingerprint state, tool authorization and calls; only the composition root imports it ([ADR-0030](../decisions/0030-mcp-supporting-runtime.md)) |
 | Integrations | Supporting (contract) | Root channel contract only: channel kind, external reference, outbound text responder |
 | Engine registry | Generic | Registry and factories, descriptors, parameter schemas, capabilities, pricing types |
 | Platform | Generic | Configuration, atomic file writing, secrets, logging with shared level and reader, HTTP helpers; context-free |
 | Vision (future) | Supporting | Screen and webcam capture and description; absent in the MVP ([vision.md](../features/vision.md)) |
 
 Drivers (the UI; Discord and OpenCode are planned) and outbound adapters live outside the
-contexts. Permissions is a pure contract package, not a context. Integrations holds only the root
-channel contract; tool integrations use the tools mechanism separately and the roles are not
-mutually exclusive. Structure: [project-structure.md](project-structure.md); schema:
+contexts. Permissions is a pure contract package, not a context. MCP is a standalone supporting
+runtime package, not a bounded context: it has no domain aggregate, events, persistence or
+consumer ports; only the composition root imports it. Integrations holds only the root channel
+contract; tool integrations use the tools mechanism separately and the roles are not mutually
+exclusive. Structure: [project-structure.md](project-structure.md); schema:
 [persistence.md](persistence.md).
 
 ## Classification
@@ -39,6 +42,11 @@ mutually exclusive. Structure: [project-structure.md](project-structure.md); sch
   storage implementations are adapters.
 - **Standalone**: tools — standard library only, no persistence or own ports, reached through the
   conversation's tool executor port and bridged once per service in the composition root.
+- **Supporting runtime**: MCP — a standalone supporting runtime package, not a bounded context or
+  DDD layer set; it owns MCP server lifecycle, transports, trust state and tool definitions/calls
+  without a domain aggregate, events, persistence or consumer ports. Production code imports only
+  the standard library, the MCP SDK, platform/config and settings/domain; only the composition
+  root imports it ([ADR-0030](../decisions/0030-mcp-supporting-runtime.md)).
 
 ## Ubiquitous language
 
@@ -51,7 +59,7 @@ Terms are used in code and documents without synonyms; details in the linked own
 | Reply id | The active assistant message id; stable across streaming, persistence and cancellation; stale or terminal ids are safe no-ops |
 | Lily send entry | Shared text and voice turn entry: builds the per-turn composer and delegates generation to an outbound port |
 | Turn coordinator | The composition root's single reply reader for typed and STT turns: admission order, voice origin, UI/voice dispatch, retirement of residual speech before the next turn |
-| Effective system instructions | Prompt whitespace policy applied under conversation admission, never persisted ([domain-model.md](domain-model.md#context-lily-core)) |
+| Effective system instructions | Base prompt plus ordered enabled instructions and transient directive, composed under admission, never persisted ([domain-model.md](domain-model.md#context-lily-core), [ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md)) |
 | Message | Role, status and text; assistant-only reasoning, tool-call artifacts and activity index |
 | Dialogue history | Bounded keyset pages of messages for UI and usage; not memory |
 | Context reader | Separate lightweight query path returning bounded completed user/assistant groups for a provider request under the context budget; not memory |
@@ -60,7 +68,10 @@ Terms are used in code and documents without synonyms; details in the linked own
 | Engine | Port implementation for chat, transcription, synthesis or decisions under an engine id |
 | Speech segment / transcript | 16 kHz mono speech fragment selected by the segmenter and its recognized text |
 | Voice session | Target-free voice state (idle, listening, capturing, transcribing, arbitrating, thinking, speaking) and microphone flag |
-| App tool | Model-invoked function-calling action defined, validated and executed in the standalone tools package; custom registry only, no built-in tool or conversation side effect ([ADR-0025](../decisions/0025-standalone-tools.md)) |
+| App tool | Model-invoked function-calling action in standalone tools or a trusted MCP server; custom/MCP tools only, no built-in tool or conversation side effect ([ADR-0025](../decisions/0025-standalone-tools.md), [ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md)) |
+| MCP server | User-configured stdio or Streamable HTTP server in `config.json`, not started until its exact fingerprint is trusted; its output is untrusted tool content ([settings-contracts.md](settings-contracts.md#mcp-server-configuration)) |
+| MCP runtime | Standalone supporting runtime package (`internal/mcp`, not a bounded context) owning MCP sessions, transports, trust/authorization snapshots and tool calls; consumed only by the composition root ([ADR-0030](../decisions/0030-mcp-supporting-runtime.md)) |
+| System instruction | Ordered named toggleable rule in settings appended after the base system prompt and before the transient directive; never persisted in dialogue |
 | Barge-in | User speech during speaking (microphone on, barge-in enabled); always-on echo cancellation; yield, continue or retort ([barge-in.md](barge-in.md)) |
 | Echo cancellation | Always-on progressive Sparse→Speex hybrid removing the playback reference before activity detection; noise suppression tunes the Speex preprocessor ([ADR-0013](../decisions/0013-echo-cancellation.md)) |
 | Arbiter | Optional interruption policy owned by Lily; voice executes and records usage ([barge-in.md](barge-in.md)) |
@@ -97,14 +108,24 @@ Terms are used in code and documents without synonyms; details in the linked own
   context-free and may use approved libraries; adapters import consumer ports, domain types and
   engine/platform helpers, never UI, composition root, app packages or tools; UI maps app services
   and value types; the composition root wires everything.
+- The MCP runtime is a supporting runtime: production code imports only the standard library,
+  MCP SDK, platform/config and settings/domain; any context, adapter, tools, UI or bootstrap
+  import is forbidden. Only the composition root imports it and adapts its definitions/results to
+  the tools executor and snapshots to UI DTOs ([ADR-0030](../decisions/0030-mcp-supporting-runtime.md)).
 
 ### Runtime wiring owned by the composition root
 
 - Conversation uses a dialogue repository, a chat model factory resolved through settings and the
   engine registry, profile and preference providers over settings, and a tool executor over the
-  standalone tools registry.
-- Lily delegates generation to conversation's send path; the arbiter reads interruption settings,
-  recent history (last 12 raw messages) and decisions through settings and the engine registry.
+  composition root's combined registry (standalone tools registry plus configured MCP tools;
+  global switch gating all offered tools).
+- Lily delegates generation to conversation's send path; it snapshots ordered enabled
+  instructions from settings; the arbiter reads interruption settings, recent history (last 12
+  raw messages) and decisions through settings and the engine registry.
+- The composition root constructs and owns the lifecycle of the MCP supporting runtime
+  (`internal/mcp`), wires it with config/settings, and owns the combined tool registry, the tools
+  adapter (definitions/results/bindings and metadata) and the UI backend adapter; no other
+  production package imports the runtime ([ADR-0030](../decisions/0030-mcp-supporting-runtime.md)).
 - The turn coordinator routes typed sends and voice sends through Lily's send entry; it owns
   admission order, voice origin, the UI event sink, voice reply handling and retirement of
   residual speech before the next turn.
@@ -112,8 +133,8 @@ Terms are used in code and documents without synonyms; details in the linked own
   preferences over settings.
 - Conversation and voice record usage through a recorder port bridged to the usage service and
   SQLite.
-- UI services bridge to the coordinator, conversation, usage, voice and the Journal adapter over
-  platform logging, configuration and window orchestration.
+- UI services bridge to the coordinator, conversation, usage, voice, the MCP UI backend adapter
+  and the Journal adapter over platform logging, configuration and window orchestration.
 
 Invariants at the seam: profile providers are declared by consumers; settings never calls
 conversation; factories resolve profiles through settings on each build; one Lily entity and
@@ -183,12 +204,19 @@ channel responder; OpenCode is a planned tool; no permission checks exist.
     package. Lily declares outbound ports and imports no consumer context; consumers use their
     own ports. Tools are standalone behind the conversation tool executor port; permissions
     imports no context and future consumers reach it through their own ports.
-11. **Enforcement.** Rules 1–10 are enforced by import-boundary linter rules in CI plus code
+11. **MCP runtime is a supporting runtime, not a context.** Production code in `internal/mcp`
+    imports only the standard library, the MCP SDK, platform/config and settings/domain; it must
+    not import contexts, adapters, tools, UI, bootstrap, engines or other platform packages.
+    Only the composition root imports `internal/mcp` and owns wiring, the combined tool registry
+    and the tools/UI adapters; every other production package is forbidden from importing it
+    ([ADR-0030](../decisions/0030-mcp-supporting-runtime.md)).
+12. **Enforcement.** Rules 1–11 are enforced by import-boundary linter rules in CI plus code
     review. The rules deny infrastructure, platform, network, database and UI imports in domains;
     context and adapter imports in pure packages; disallowed context-to-context paths for Lily,
     usage, voice, conversation and settings; tools in production conversation code; UI and
-    composition root in adapters; context and adapter imports in shared audio utilities; and
-    keep the engine registry and platform packages context-free.
+    composition root in adapters; context and adapter imports in shared audio utilities;
+    MCP-runtime production imports outside its allowlist and MCP-runtime use outside bootstrap;
+    and keep the engine registry and platform packages context-free.
 
 ## What is stored where (data ownership)
 
@@ -196,23 +224,27 @@ channel responder; OpenCode is a planned tool; no permission checks exist.
 |---|---|---|
 | Dialogue messages (with artifacts and activity index) and reply statistics | Conversation | Written only through conversation's dialogue repository and app; schema in [persistence.md](persistence.md) |
 | Global usage ledger | Usage | Strictly append-only; written through recorder ports, read by usage app |
-| Settings, model profile, generation parameters, selected profiles, prompts, preferences, device ids | Settings | Persisted as JSON settings; model profile is a conversation-domain value object persisted by settings |
+| Settings, model profile, generation parameters, selected profiles, prompts, ordered instructions, MCP switches/trust, preferences, device ids | Settings | Persisted as JSON settings; model profile is a conversation-domain value object persisted by settings |
 | Engine profile catalog | Settings | Profiles keyed by type and id, validated against the engine catalog; stored in profiles JSON, never SQLite ([ADR-0009](../decisions/0009-profiles-and-secrets.md)) |
-| Secrets | Settings (port), platform secrets (store) | OS keyring or environment/`.env` fallback, precedence process environment > keyring > `.env`; derived references not stored; legacy names not migrated; availability probed independently; delete best-effort; UI sees status only |
+| MCP server definitions | Platform config | Hand-edited `mcpServers` in `config.json`; plaintext env/headers are the sole secret exception; UI sees key names only ([ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md)) |
+| Secrets | Settings / platform secrets | OS keyring or env/`.env` fallback (`env > keyring > .env`); derived refs not stored; legacy names not migrated; availability probed; delete best-effort; UI sees status only; MCP env/headers are the plaintext config exception |
 | Retort directive | Settings / Lily | Configured retort prompt; blank resolves to Lily's default; passed as a one-turn transient directive ([ADR-0010](../decisions/0010-decision-model-arbiter.md), [ADR-0024](../decisions/0024-one-lily-entity.md)) |
 | Lily entity and policies | Lily | In-memory, one per application lifetime; not persisted; no history or turn state; personality comes from the model system prompt |
 | Voice state | Voice | Audio never persisted (bounded memory buffers; optional future temp spool; levels are ephemeral); only state, transcript and interruption events spill to the event spool (1024 total, cleared at startup; [ADR-0008](../decisions/0008-voice-playback-and-event-spool.md)); reply events and live artifacts bypass it |
-| Log files and scalar configuration | Platform | Rotating JSON Lines log (25 MiB, one backup, shared level); reader holds no handles and is used only by the Journal service and composition root; configuration writes only the log level, atomically and key-preserving; UI sees no platform types |
+| Log files and configuration | Platform | JSON Lines log (25 MiB, one backup, shared level); reader used only by Journal and composition root; config writes only log level, atomically, preserving `mcpServers`; UI sees no platform types |
 | App tool calls and results | Conversation | Stored on the assistant reply message and referenced by activity entries; provider messages are turn-scoped |
-| App tool definitions and registry | Tools | Stateless custom registry only (empty by default, no built-in tool), built once per conversation service ([ADR-0025](../decisions/0025-standalone-tools.md)); no persistence |
+| App tool definitions and registry | Tools | Stateless custom registry only (empty by default, no built-in tool), built once per conversation service and combined with MCP tools by bootstrap ([ADR-0025](../decisions/0025-standalone-tools.md)); no persistence |
+| MCP sessions, trust cache and authorization snapshots | MCP runtime | In-memory per application lifetime (connections, revocation cache, reload/error state); no persistence; config and trust re-read through platform/config and settings |
 | Channel bindings (future) | None yet | No table, domain, port or repository exists; only the root channel contract |
 
 ## Verification and pending gates
 
-- Import rules 1–10 are enforced by the import-boundary rules in CI lint and code review;
-  architecture review covers pragmatic exemptions. Automated tests cover the Lily entry and
-  policy, composition-root bridges and coordinator, and the standalone tools; the channel contract
-  has no behavior to verify yet. No pending gates.
+- Import rules 1–11 are enforced by the import-boundary rules in CI lint and code review,
+  including MCP runtime production purity and bootstrap-only consumption
+  ([ADR-0030](../decisions/0030-mcp-supporting-runtime.md)); architecture review covers
+  pragmatic exemptions. Automated tests cover the Lily entry and policy, composition-root
+  bridges, coordinator, MCP runtime configuration/trust/bindings and the standalone tools; the
+  channel contract has no behavior to verify yet.
 
 ## References
 
@@ -237,6 +269,8 @@ channel responder; OpenCode is a planned tool; no permission checks exist.
   [ADR-0024 one Lily entity per application](../decisions/0024-one-lily-entity.md),
   [ADR-0025 standalone tools package and executor port](../decisions/0025-standalone-tools.md),
   [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
-  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md)
+  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
+  [ADR-0029 MCP tools and system instructions](../decisions/0029-mcp-tools-and-system-instructions.md),
+  [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md)
   (integration contract: [discord.md](../integrations/discord.md),
   [opencode.md](../integrations/opencode.md))

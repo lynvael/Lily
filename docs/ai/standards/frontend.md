@@ -89,6 +89,9 @@ styles and tests.
     duplicate ticker), stop playback, seeded one-dialogue artifacts/activity/statistics with
     paging past one history page (running tools only during a mock stream), and capability
     updates stopping mock capture or playback;
+  - mirrors MCP snapshots (safe descriptions with key names and sanitized URLs, trust states,
+    connection simulation, global/server/tool switches and manual reload errors) and ordered
+    instructions CRUD/limits/order without persisting data;
   - ordered target-free `setMicIntent(sequence, enabled)` requires a positive safe-integer
     sequence, returns `false` at or below the high-water mark or when superseded, treats
     `enabled=false` as Off, and updates mock voice state and events; no conversation id exists;
@@ -113,6 +116,12 @@ styles and tests.
 | `lily.settings.mockLoadError=1` | settings load fails |
 | `lily.settings.mockRefreshError=1` | post-write settings refresh fails |
 | `lily.settings.mockSaveError=1` | capability save and selector writes fail |
+| `lily.mcp.mockLoadError=1` | MCP snapshot read fails |
+| `lily.mcp.mockActionError=1` | MCP mutations reject |
+| `lily.mcp.mockReloadError=1` | manual MCP reload returns a reload error |
+| `lily.mcp.mockConnectError=1` | connecting MCP servers end in error |
+| `lily.instructions.mockLoadError=1` | instruction list read fails |
+| `lily.instructions.mockSaveError=1` | instruction mutations reject |
 | `lily.stats.mockSummaryError=1` | usage summary read fails |
 | `lily.stats.mockMessagesError=1` | usage messages read fails |
 | `lily.startup.mockInitError=1` | backend init fails (value `long` for an oversized diagnostic) |
@@ -140,6 +149,8 @@ fields are camelCase from the Go DTO JSON tags.
 | `UsageService` | Global all-time summary and paged per-message detail ([statistics.md](../architecture/statistics.md)) |
 | `SettingsService` | Settings DTO and immediate updates (no server-side debounce; capability updates reconcile voice in bootstrap); the composer selector reuses `UpdateDefaultModel` |
 | `ProfilesService` | Profile CRUD, descriptors/capabilities, read-only derived `secretRef`, write-only secrets, `keyringAvailable` |
+| `MCPService` | Safe MCP snapshot, manual reload, trust confirmation with fingerprint, reconnect, global/server/tool switches; no env/header values or URL query/credentials |
+| `InstructionsService` | Ordered system instruction list, create/update/delete/reorder with backend validation and updated list returns |
 | `VoiceService` | Target-free mic intent, status (`available`, `playbackMessageId`), volume, `StopPlayback`, devices, monitor; `voice.*` |
 | `JournalService` | Open, info, tail/since reads, recording level, reveal; no events — the window polls |
 | `IntegrationService` (planned) | Discord connection, channel bindings, status; OpenCode is a future separate window/app tool |
@@ -180,6 +191,11 @@ fields are camelCase from the Go DTO JSON tags.
 - Profiles: capability normalization fills missing/legacy capabilities so older bindings load;
   secret values are write-only and never returned; create/update take profile input without a
   secret reference ([settings-contracts.md](../architecture/settings-contracts.md#profile-ui-boundary)).
+- MCP and instructions: snapshot arrays normalize to `[]`, missing booleans use UI defaults
+  (global/server/tool enabled true, trusted/active/available false), safe descriptions keep only
+  command/args/env key names/sanitized URL/header key names; instruction lists normalize to `[]`.
+  Missing MCP/instructions bindings throw an actionable error naming `wails3 generate bindings`
+  ([settings-contracts.md](../architecture/settings-contracts.md#mcp-and-instruction-ui-boundary)).
 - Usage and Journal normalize missing/legacy fields (stats → `null`, arrays → `[]`; journal lock
   reason is only environment or dotenv, editable defaults to unlocked, `appliesLive` true,
   `restartRequired` false; numbers non-negative, default next offset and rotated flag). Usage
@@ -225,7 +241,10 @@ feature. UX, copy, states, keyboard, accessibility and polling behaviour are own
   (`OPENAI_API_KEY`, `OPENROUTER_API_KEY`) are not used or migrated; deleting a profile clears
   its derived keyring entry in Go; the snapshot-level `keyringAvailable` probe is authoritative
   for secret status ([ADR-0009](../decisions/0009-profiles-and-secrets.md),
-  [product-decisions.md](../product-decisions.md)).
+  [product-decisions.md](../product-decisions.md)). MCP server env/header values are plaintext
+  in backend `config.json` only; the frontend receives key names, a sanitized URL and the
+  fingerprint, never values or URL query/credentials
+  ([ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md)).
 - No direct network calls to providers from the browser: all I/O goes through bindings and events.
 - Assistant Markdown is untrusted: raw HTML is skipped; links are clickable only when the
   safe-link check allows `http(s)://` or `mailto:` with no control characters or whitespace

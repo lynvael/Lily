@@ -19,9 +19,9 @@ SQL migrations and no ORM; one `lily-dialogue.db` per data directory; Windows fi
 |---|---|---|
 | Dialogue messages (artifacts and activity index), reply stats, turn writes | `conversation` | SQLite message, tool-call, activity and stats tables |
 | Global usage ledger | `usage` | SQLite append-only `usage_records` (no conversation column) |
-| Settings, model profile, prompts, preferences | `settings` | JSON `settings.json` |
+| Settings, model profile, prompts, preferences, MCP switches/trust, ordered instructions | `settings` | JSON `settings.json` |
 | Engine profiles | `settings` | JSON `profiles.json` v1 ([ADR-0009](../decisions/0009-profiles-and-secrets.md)) |
-| Scalar config (`dbPath`, `logLevel`) | `platform/config` | `config.json`; legacy keys ignored |
+| Config (`dbPath`, `logLevel`, `mcpServers`) | `platform/config` | `config.json`; legacy keys ignored; MCP section hand-edited ([ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md)) |
 | `lily.log`, `lily.log.1` | `platform/logging` | `<configDir>/lily.log` JSONL, 25 MiB, one `.1` backup ([journal.md](journal.md)) |
 | Secrets | `settings` / `platform/secrets` | OS keyring, `.env`/env fallback; `env > keyring > .env`; `LILY_<TYPE>_<ID>` |
 | Voice audio, transcripts and presentation events | `voice` | audio not persisted; presentation events spill to SQLite `voice_event_spool` |
@@ -34,7 +34,7 @@ SQL migrations and no ORM; one `lily-dialogue.db` per data directory; Windows fi
 - Wiring ([runtime.md](runtime.md#startup-and-shutdown)): open (read-only validation of an
   existing non-empty file), migrate, build repositories; clear the spool at start (2 s timeout,
   failure warns) before voice; close order is voice stop (final drain), conversation shutdown,
-  database close. The path comes from the composition root.
+  MCP session close, database close. The path comes from the composition root.
 - In-memory ports are test doubles only; adapter conformance is a compile-time assertion.
   Repositories use domain getters and event-free restore constructors.
 
@@ -45,10 +45,12 @@ written atomically (temp file in the same directory, fsync, rename; error prefix
 `settings/file:`); platform imports no adapters. A missing file means defaults; validation and
 load errors belong to [settings-contracts.md](settings-contracts.md); the only config writer
 (key-preserving, atomic, env-locked) belongs to [journal.md](journal.md); paths to
-[runtime.md](runtime.md). Secrets never go in SQLite or JSON; no secret reference is persisted
-(old field ignored, dropped on save); no migration from legacy engine or generic secret names
-([ADR-0009](../decisions/0009-profiles-and-secrets.md)); audio is not stored; PostgreSQL is
-possible behind ports, not designed.
+[runtime.md](runtime.md). Profile secrets never go in SQLite or JSON; no secret reference is
+persisted (old field ignored, dropped on save); no migration from legacy engine or generic secret
+names ([ADR-0009](../decisions/0009-profiles-and-secrets.md)). The single plaintext exception is
+MCP server env/headers in the hand-edited `config.json` section
+([ADR-0029](../decisions/0029-mcp-tools-and-system-instructions.md)); audio is not stored;
+PostgreSQL is possible behind ports, not designed.
 
 ## Database path and legacy guard
 

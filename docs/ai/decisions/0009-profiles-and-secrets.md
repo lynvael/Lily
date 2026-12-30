@@ -1,8 +1,12 @@
 # ADR-0009: Engine Profiles in the App and OS Keyring Secrets
 
-Status: Accepted (2026-12-23); amended 2026-12-24 — derived secret references, keyring availability probe and delete cleanup, per-profile status degradation, two-state boolean params, capabilities DTO
+Status: Accepted (2026-12-23); amended 2026-12-24 — derived secret references, keyring availability
+probe and delete cleanup, per-profile status degradation, two-state boolean params, capabilities
+DTO; amended 2026-12-30 — `config.json` also carries the MCP server section with plaintext
+env/headers (MCP-only exception, [ADR-0029](0029-mcp-tools-and-system-instructions.md)); profile
+secrets unchanged
 Date: 2026-12-23
-Amended: 2026-12-24
+Amended: 2026-12-30
 Deciders: owner
 
 ## Context
@@ -11,7 +15,10 @@ Engine profiles (LLM, STT, TTS) lived in `config.json` next to scalar settings, 
 
 - Profiles must be managed inside the application (create/edit/delete with validation and schema-driven parameter forms), not by hand-editing JSON. The UI must never see secret values — only their presence and source.
 - Secrets must be stored in the OS keyring. `.env` and the environment stay as an explicit fallback/override, but the normal path is entering a key in the app.
-- `config.json` must shrink to scalar runtime settings; engine profiles and the arbiter selection are not config-file data anymore. There is no migration from the legacy config.
+- `config.json` must shrink to scalar runtime settings; engine profiles and the arbiter
+  selection are not config-file data anymore. There is no migration from the legacy config.
+  (Amended 2026-12-30: the MCP server section is the only non-scalar config data;
+  [ADR-0029](0029-mcp-tools-and-system-instructions.md).)
 - The same profile catalog must cover every engine kind, including the new `decision` profile type used by the barge-in arbiter ([ADR-0010](0010-decision-model-arbiter.md)).
 - Amendment (2026-12-24): profiles must not store or let the user edit a secret reference. The owner made the secret reference derived from the profile type and id, so each profile maps deterministically to one key name and the form no longer exposes a reference field.
 - Amendment (2026-12-24, audit fixes): keyring reachability must be known even on a fresh install with zero profiles (snapshot-level `KeyringAvailable` probe); deleting a profile removes its derived keyring credential; a failed per-profile secret status must not fail the profile snapshot; boolean profile params are two-state (`unset = false`); the UI receives complete static engine capabilities including sound tags.
@@ -19,7 +26,17 @@ Engine profiles (LLM, STT, TTS) lived in `config.json` next to scalar settings, 
 
 ## Decision
 
-**Scalar `config.json` only.** `internal/platform/config` loads `Config{DBPath, LogLevel}` from `<configDir>/config.json` with `.env`/environment overrides (`LILY_DB_PATH`, `LILY_LOG_LEVEL`; precedence config JSON < `.env` < process environment). A missing config file is not an error. Unknown keys — including the legacy `engines.*` arrays and `arbiterProfileId` — are ignored; there is no migration and no warning-driven import. `config.example.json` contains only `dbPath` and `logLevel`. Empty `dbPath` resolves to `<configDir>/lily.db`.
+**Scalar `config.json` plus MCP servers (amended 2026-12-30).** `internal/platform/config` loads
+`Config{DBPath, LogLevel}` from `<configDir>/config.json` with `.env`/environment overrides
+(`LILY_DB_PATH`, `LILY_LOG_LEVEL`; precedence config JSON < `.env` < process environment). A
+missing config file is not an error. Unknown keys — including the legacy `engines.*` arrays and
+`arbiterProfileId` — are ignored; there is no migration and no warning-driven import.
+`config.example.json` contains only `dbPath` and `logLevel`. Empty `dbPath` resolves to
+`<configDir>/lily.db`. Amendment: the same `config.json` may also hold the validated `mcpServers`
+section for stdio and Streamable HTTP MCP servers; its plaintext env/headers are the only secret
+exception and app paths still never write that section
+([ADR-0029](0029-mcp-tools-and-system-instructions.md)). Engine profiles and profile secret
+references stay out of `config.json`.
 
 **Profile catalog as a second `settings` aggregate.** `settings/domain/profile.go` declares `ProfileCatalog` separately from `Settings`; `EngineProfile` is an alias of `engines.Profile`. A catalog is keyed by `(type, id)`:
 
@@ -75,7 +92,9 @@ Engine profiles (LLM, STT, TTS) lived in `config.json` next to scalar settings, 
 - `Set`/`Delete` operate on the keyring only; refs must match the secret-name regex; values must be non-whitespace and at most 2048 bytes (`ErrEmptySecret`, `ErrSecretTooLarge`, `ErrInvalidSecretID`). Secret values never appear in logs, errors or DTOs.
 - Windows adapter `adapters/secrets/keyring`: Windows Credential Manager through `golang.org/x/sys/windows` (promoted from indirect to direct) with `advapi32` `CredWriteW`/`CredReadW`/`CredDeleteW`/`CredFree`; target name `Lily/<ref>`, `CRED_TYPE_GENERIC`, `CRED_PERSIST_LOCAL_MACHINE`, username `Lily`, UTF-8 blob; missing entry → `secrets.ErrNotFound`, any other failure → `secrets.ErrUnavailable`. `go-keyring` is not added. On non-Windows platforms the backend stub returns `ErrUnavailable`. A manual smoke test runs only with `LILY_KEYRING_SMOKE=1` (skipped in CI).
 - `settings/ports.SecretStore` exposes `Status`/`KeyringAvailable`/`Set`/`Delete` with `ErrSecretStoreUnavailable`, `ErrEmptySecret`, `ErrSecretTooLarge`. `platform/secrets` imports neither contexts nor `engines`; bootstrap adapts the platform `Store` to both `engines.SecretResolver` (`engineSecretResolver`) and `settings/ports.SecretStore` (`secretStoreAdapter`). When the keyring is unavailable, profiles still resolve keys from env/`.env`; the UI shows the notice and disables keyring set/clear. Deleting a profile best-effort removes its derived keyring entry (`settings/app.Service.DeleteProfile`; detached 2 s timeout, warning on failure).
-- `.env` and process environment remain fallback/override sources; the app never writes `.env` or environment variables.
+- `.env` and process environment remain fallback/override sources; the app never writes `.env`
+  or environment variables. Profile secret rules are unchanged by the MCP plaintext exception
+  ([ADR-0029](0029-mcp-tools-and-system-instructions.md)).
 
 **UI contract.** A new bound service `ProfilesService` (`internal/ui/profiles_service.go`) provides `GetProfiles`, `CreateProfile`, `UpdateProfile`, `DeleteProfile`, `SetSecret`, `ClearSecret`. DTOs: `ProfilesSnapshot{profiles, engines, keyringAvailable}` (the snapshot-level keyring probe is independent of profiles and is filled with a 2 s timeout, so a fresh install with zero profiles still knows reachability), `EngineProfile` (fields plus the read-only derived `secretRef`, `hasSecret`, `secretSource`, `keyringStored`, `keyringAvailable`), `ProfileInput` (no secret reference: `id`, `type`, `engine`, `endpoint`, `model`, `params`), `EngineDescriptor` with `capabilities: EngineCapabilities{streaming, languages, voices, sampleRates, formats, soundTags, maxContextTokens}` (slice fields always emitted as `[]`, never `null`), `ParamSpec`, `ParamOption`, `SecretStatus`. A per-profile `SecretStatus` failure in `GetProfiles` degrades that profile to empty metadata (`secretRef` kept, source `none`, flags false) instead of failing the snapshot; list/descriptor errors still fail it. `CreateProfile`/`UpdateProfile` derive the secret reference from `type`/`id`; `DeleteProfile` best-effort clears the derived keyring entry; `SecretStatus`/`SetSecret`/`ClearSecret` remain ref-based (the ref is the derived key name). Secret values are write-only: `SetSecret` takes a value, every response returns only status. `SettingsService` DTO no longer carries profile lists; it adds `arbiterProfileId`, `arbiterSystemPrompt`, `arbiterDefaultPrompt`, `arbiterRetortPrompt`, `arbiterRetortDefaultPrompt` and methods `SelectArbiterProfile`, `UpdateArbiterSystemPrompt`, `UpdateArbiterRetortPrompt`.
 
@@ -86,7 +105,10 @@ Engine profiles (LLM, STT, TTS) lived in `config.json` next to scalar settings, 
 - **Keep profiles in `config.json` and let the UI rewrite the file** — rejected: koanf round-trips lose formatting and unknown keys, one file mixes runtime scalars with mutable catalog data, and a versioned JSON schema with strict validation is simpler separately.
 - **Migrate legacy `engines.*`/`arbiterProfileId` from `config.json` into `profiles.json`** — rejected: the layout is new, the old config has no `decision` profiles, and a silent one-time migration would keep stale credentials/model references alive; legacy keys are ignored and profiles are recreated in the app.
 - **Use `github.com/zalando/go-keyring`** — rejected: another dependency for three Win32 calls; `golang.org/x/sys/windows` is already in the module graph and maps missing/unavailable errors explicitly.
-- **Store secrets in a plaintext file in the app data directory** — rejected: OS keyring is the owner's requirement; `.env` remains the explicit fallback for scripting/CI.
+- **Store secrets in a plaintext file in the app data directory** — rejected for engine profiles:
+  OS keyring is the owner's requirement; `.env` remains the explicit fallback for scripting/CI.
+  MCP server env/headers are a separate, bounded exception in `config.json`
+  ([ADR-0029](0029-mcp-tools-and-system-instructions.md)).
 - **Store profiles in SQLite** — rejected: profiles and settings are configuration next to `config.json`; SQLite holds history and the voice event spool.
 - **Validate params only when an engine is built** — rejected: the UI must prevent invalid profiles and show schema fields; `Registry.ValidateProfile` validates at create/update and still validates at build.
 - **Editable `secret_ref` per profile** — replaced (2026-12-24): a free-text reference allowed typos, shared keys across profiles and drift between the profile id and its key name; the derived `LILY_<TYPE>_<ID>` reference makes the association deterministic, removes the field from profiles and the form, and rejects catalog collisions.
@@ -96,9 +118,20 @@ Engine profiles (LLM, STT, TTS) lived in `config.json` next to scalar settings, 
 
 ## Consequences
 
-- Simpler: `config.json` is two scalars; profiles are created and validated in the app; secret references are derived from the profile type/id (`LILY_<TYPE>_<ID>`) with no editable field or persisted `secret_ref`; keys are write-only and stored in the OS keyring; profile changes apply on the next build without restart; deleting a profile removes its derived keyring key; keyring reachability is known even with zero profiles; boolean params have one obvious meaning (`false`); the UI receives full static capabilities including sound tags.
+- Simpler: `config.json` holds runtime scalars plus the optional MCP server section; profiles
+  are created and validated in the app; secret references are derived from the profile type/id
+  (`LILY_<TYPE>_<ID>`) with no editable field or persisted `secret_ref`; keys are write-only and
+  stored in the OS keyring; profile changes apply on the next build without restart; deleting a
+  profile removes its derived keyring key; keyring reachability is known even with zero profiles;
+  boolean params have one obvious meaning (`false`); the UI receives full static capabilities
+  including sound tags.
 - More complex: a `ProfileCatalog` aggregate with its own JSON store and atomic write; four registries + `engineCatalog`; schema specs and validators per adapter; `Keyring`/`Store`/`SecretStore` layers and DTOs; `ProfilesService` and the Settings UI; keyring availability handling (probe + degradation); profile-delete keyring cleanup; ID-pattern validation and derived-reference collision checks; resolver mapping of a missing secret to an empty value; capability DTO mapping with non-null arrays.
 - Risks: there is no migration from legacy config or from old `secret_ref` values/keys (existing users recreate profiles and re-enter keys under the derived names); renaming or deleting a profile changes/removes its derived name, so a key must be entered again for a new id — deleting a profile permanently removes its keyring key (env/`.env` entries with the derived name remain untouched); the ID pattern (`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`) and collision rule restrict ids; a missing secret is not an error at build — a remote provider fails authentication at request time; keyring APIs differ per OS (only Windows is implemented, other platforms report unavailable until a backend is added); the keyring probe performs a credential read per `GetProfiles` (bounded by the 2 s timeout); env/`.env` can override a key stored in the keyring (the UI warns and shows the effective source); a profile whose engine descriptor is missing cannot be saved from the UI until its engine is registered again; two JSON files must be handled consistently.
 - Tests: profile store round-trip/empty/missing/invalid/atomic save, legacy `secret_ref` load and drop on save, `ProfileCatalog` validation/CRUD/ID pattern/derived-reference collisions, `engines.SecretRefFor` derivation and legacy field ignore, settings app profile CRUD/in-use/selection/secrets delegation/cleanup on load/`KeyringAvailable` delegation/delete keyring cleanup, registry build resolving the derived ref (missing secret → empty secret, nil resolver, resolver error → `ErrSecretResolve`), secrets precedence/status/set/delete/errors/no-leak and `KeyringAvailable` probe (missing = reachable, nil/unavailable/other error = false), keyring Windows smoke (`LILY_KEYRING_SMOKE=1`) and non-Windows stub, `ValidateParams`/`Registry.ValidateProfile` (including non-boolean values, `unset = false`, NaN/Inf), adapter profile validators, explicit boolean request fields, `ProfilesService` DTOs (read-only derived `secretRef`, no `ProfileInput` secret field, no secret values, write-only, capabilities with array fields, snapshot `keyringAvailable`, degraded secret status, `DeleteProfile`), UI settings DTO, bootstrap wiring ([testing.md](../standards/testing.md)).
 
-See [ADR-0010](0010-decision-model-arbiter.md), [engines.md](../architecture/engines.md), [ports.md](../architecture/ports.md), [persistence.md](../architecture/persistence.md), [project-structure.md](../architecture/project-structure.md), [frontend.md](../standards/frontend.md), [ui-ux.md](../design/ui-ux.md), [product-decisions.md](../product-decisions.md).
+See [ADR-0010](0010-decision-model-arbiter.md),
+[ADR-0029](0029-mcp-tools-and-system-instructions.md), [engines.md](../architecture/engines.md),
+[ports.md](../architecture/ports.md), [persistence.md](../architecture/persistence.md),
+[project-structure.md](../architecture/project-structure.md),
+[frontend.md](../standards/frontend.md), [ui-ux.md](../design/ui-ux.md),
+[product-decisions.md](../product-decisions.md).

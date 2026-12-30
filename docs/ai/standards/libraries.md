@@ -28,6 +28,7 @@ rationale lives in the linked ADRs.
 | ONNX Runtime bindings + ONNX Runtime | Silero VAD through cgo and a loaded shared library | [ADR-0004 Silero VAD](../decisions/0004-audio-vad-onnx.md), [ADR-0005 CGO audio build](../decisions/0005-cgo-audio-build.md) |
 | malgo | Capture, playback and device listing (miniaudio, cgo, WASAPI); shared mode only | [ADR-0008 voice playback](../decisions/0008-voice-playback-and-event-spool.md), [ADR-0015 audio devices](../decisions/0015-audio-devices-and-mic-monitor.md) |
 | testify, UUID generator, Windows system bindings, golangci-lint | Assertions; UUIDv7 ids; keyring through the Windows API (no keyring library); development linter | [testing.md](testing.md), [ADR-0009 profiles and secrets](../decisions/0009-profiles-and-secrets.md) |
+| `modelcontextprotocol/go-sdk` | MCP client protocol and stdio/Streamable HTTP transports; production import only in the `internal/mcp` supporting runtime; its transitive OAuth support is unused and no OAuth flow is implemented | [ADR-0029 MCP tools and system instructions](../decisions/0029-mcp-tools-and-system-instructions.md), [ADR-0030 MCP supporting runtime](../decisions/0030-mcp-supporting-runtime.md) |
 
 ## Stdlib instead of a library
 
@@ -44,7 +45,8 @@ Deliberately no new dependency for: LLM context budgeting
 ([ADR-0014 LLM context budget](../decisions/0014-llm-context-budget.md)); audio device listing and
 microphone monitor (existing audio device listing); tabbed settings (existing Radix tabs and
 collapsible primitives); Journal and logging (no Go or npm modules; product decision 33); reply
-rendering on the Go side (standard JSON encoding).
+rendering on the Go side (standard JSON encoding); MCP configuration parsing and fingerprinting
+(standard JSON/SHA-256 and `net/http`, only the protocol/transports use the MCP SDK).
 
 ## Native and platform obligations
 
@@ -146,8 +148,8 @@ None are in `go.mod`; add each deliberately when its feature starts
   them.
 - Re-verify on bumps: Wails v3 against the Go toolchain; the ONNX Runtime wrapper against ONNX
   Runtime 1.31.1; Silero VAD tag, size, checksum and model metadata; configuration loader
-  submodules; repositories, SQLite driver and migration tool; planned Discord libraries and
-  `testcontainers-go`.
+  submodules; repositories, SQLite driver and migration tool; the MCP SDK transports against
+  local MCP fixtures; planned Discord libraries and `testcontainers-go`.
 - Implemented integrations are covered by [testing.md](testing.md); unverified facts (OpenCode
   authentication) are in [product-decisions.md](../product-decisions.md).
 
