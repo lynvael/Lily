@@ -58,6 +58,9 @@ export function SettingsScreen({ bottomPanel }: { bottomPanel?: ReactNode }) {
   const updatePlaybackVolume = useSettingsStore((state) => state.updatePlaybackVolume);
   const updateAudioInputDevice = useSettingsStore((state) => state.updateAudioInputDevice);
   const updateAudioOutputDevice = useSettingsStore((state) => state.updateAudioOutputDevice);
+  const updateMicSensitivityDb = useSettingsStore(
+    (state) => state.updateMicSensitivityDb,
+  );
   const retrySave = useSettingsStore((state) => state.retrySave);
   const flushPending = useSettingsStore((state) => state.flushPending);
   const dismissError = useSettingsStore((state) => state.dismissError);
@@ -131,6 +134,12 @@ export function SettingsScreen({ bottomPanel }: { bottomPanel?: ReactNode }) {
     // Persistence goes through the shared 300 ms debounced settings save;
     // live playback volume is applied by the Audio card.
     updatePlaybackVolume(volume);
+  };
+
+  const onMicSensitivityDbChange = (values: number[]): void => {
+    const db = values[0] ?? draft.micSensitivityDb;
+    updateField("micSensitivityDb", db);
+    updateMicSensitivityDb(db);
   };
 
   const onAudioInputDeviceChange = (id: string): void => {
@@ -253,6 +262,8 @@ export function SettingsScreen({ bottomPanel }: { bottomPanel?: ReactNode }) {
                 audioOutputDevice={draft.audioOutputDevice}
                 onAudioInputDeviceChange={onAudioInputDeviceChange}
                 onAudioOutputDeviceChange={onAudioOutputDeviceChange}
+                micSensitivityDb={draft.micSensitivityDb}
+                onMicSensitivityDbChange={onMicSensitivityDbChange}
                 playbackVolume={draft.playbackVolume}
                 onPlaybackVolumeChange={onPlaybackVolumeChange}
               />

@@ -117,12 +117,23 @@ type AudioDeviceLister interface {
 	ListAudioDevices(ctx context.Context) (AudioDevices, error)
 }
 
+// DefaultMicSensitivityDb is the consumer-side fallback speech-start
+// sensitivity in dBFS; it mirrors the settings domain default.
+const DefaultMicSensitivityDb = -50
+
+// CapturePreferences are the per-frame capture gate preferences: hands-free
+// barge-in and the speech-start sensitivity threshold in dBFS.
+type CapturePreferences struct {
+	BargeIn          bool
+	MicSensitivityDb int
+}
+
 // AudioPreferences exposes the voice-related settings without importing
-// settings: barge-in toggle, voice capabilities, startup playback volume, TTS
-// voice, the TTS phrase split limit read per reply and the selected
+// settings: capture gate preferences, voice capabilities, startup playback
+// volume, TTS voice, the TTS phrase split limit read per reply and the selected
 // input/output devices.
 type AudioPreferences interface {
-	BargeInEnabled(ctx context.Context) (bool, error)
+	CapturePreferences(ctx context.Context) (CapturePreferences, error)
 	MicrophoneEnabled(ctx context.Context) (bool, error)
 	LilyVoiceEnabled(ctx context.Context) (bool, error)
 	PlaybackVolume(ctx context.Context) (float64, error)

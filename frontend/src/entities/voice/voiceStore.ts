@@ -13,6 +13,7 @@ import {
   autoDisableClearsDesired,
   intentDirection,
   interruptionAfterStateEvent,
+  micLevelEventPatch,
   resolveAppliedMicAck,
   resolveRejectedMicAck,
   statusErrorPatch,
@@ -70,13 +71,6 @@ function clampVolume(volume: number): number {
   return Math.min(1, Math.max(0, volume));
 }
 
-function clampLevel(level: number): number {
-  if (!Number.isFinite(level)) {
-    return 0;
-  }
-  return Math.min(1, Math.max(0, level));
-}
-
 interface VoiceStoreState {
   state: VoiceState;
   /** False without cgo/audio adapters (server/headless) or missing bindings. */
@@ -112,6 +106,10 @@ interface VoiceStoreState {
   devicesError: string | null;
   /** Live mic level in [0, 1] from voice.micLevel. */
   micLevel: number;
+  /** Measured input level in dBFS (-80..0) from voice.micLevel; null when absent. */
+  micInputDbfs: number | null;
+  /** True after AEC, false for raw input preview; null when unreported. */
+  micProcessed: boolean | null;
   /** Error reported by the mic monitor start or a voice.micLevel event. */
   monitorError: string | null;
 
@@ -258,6 +256,8 @@ export const useVoiceStore = create<VoiceStoreState>()((set, get) => {
     devicesLoaded: false,
     devicesError: null,
     micLevel: 0,
+    micInputDbfs: null,
+    micProcessed: null,
     monitorError: null,
 
     loadStatus: async () => {
@@ -392,11 +392,7 @@ export const useVoiceStore = create<VoiceStoreState>()((set, get) => {
     },
 
     applyMicLevel: (event) => {
-      if (event.error) {
-        set({ monitorError: event.error, micLevel: 0 });
-        return;
-      }
-      set({ micLevel: clampLevel(event.level), monitorError: null });
+      set(micLevelEventPatch(event));
     },
 
     startMicMonitor: async (deviceId) => {

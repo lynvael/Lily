@@ -19,7 +19,69 @@ const (
 	micLevelRmsFloor         = 1e-7
 	micLevelAttack           = 0.6
 	micLevelRelease          = 0.15
+	inputDbfsFloor           = -80.0
 )
+
+// micLevelFeed is shared between a capture or monitor reader and its level
+// publisher. level is the latest pre-cancellation normalized level; input
+// state accumulates the highest final-input frame RMS and its signal source
+// since the previous tick.
+type micLevelFeed struct {
+	level atomic.Uint64
+
+	mu         sync.Mutex
+	maxRms     float64
+	hasSamples bool
+	processed  bool
+}
+
+func newMicLevelFeed() *micLevelFeed {
+	return &micLevelFeed{}
+}
+
+func (f *micLevelFeed) setLevelFromSamples(samples []float32) {
+	f.level.Store(math.Float64bits(micLevelFromSamples(samples)))
+}
+
+func (f *micLevelFeed) observeInputSamples(samples []float32, processed bool) {
+	rms, _ := segmentLevel(samples)
+	f.mu.Lock()
+	if !f.hasSamples || rms > f.maxRms {
+		f.maxRms = rms
+		f.processed = processed
+		f.hasSamples = true
+	}
+	f.mu.Unlock()
+}
+
+func (f *micLevelFeed) tick() (level float64, inputDbfs *float64, processed bool) {
+	level = math.Float64frombits(f.level.Load())
+	f.mu.Lock()
+	if f.hasSamples {
+		db := inputDbfsFromRMS(f.maxRms)
+		inputDbfs = &db
+		processed = f.processed
+		f.maxRms = 0
+		f.hasSamples = false
+		f.processed = false
+	}
+	f.mu.Unlock()
+	return level, inputDbfs, processed
+}
+
+func inputDbfsFromRMS(rms float64) float64 {
+	if rms <= 0 || math.IsNaN(rms) {
+		return inputDbfsFloor
+	}
+	db := 20 * math.Log10(rms)
+	if db < inputDbfsFloor {
+		return inputDbfsFloor
+	}
+	if db > 0 {
+		return 0
+	}
+	return db
+}
 
 type micMonitorMode int
 
@@ -41,14 +103,14 @@ func (p *micLevelPublisher) stop() {
 	<-p.done
 }
 
-func (s *Service) startMicLevelPublisher(level *atomic.Uint64) *micLevelPublisher {
+func (s *Service) startMicLevelPublisher(feed *micLevelFeed) *micLevelPublisher {
 	ctx, cancel := context.WithCancel(s.ctx)
 	pub := &micLevelPublisher{cancel: cancel, done: make(chan struct{})}
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		defer close(pub.done)
-		s.runMicLevelTicker(ctx, level)
+		s.runMicLevelTicker(ctx, feed)
 	}()
 	return pub
 }
@@ -62,7 +124,7 @@ type micMonitorRun struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	stream   ports.CaptureStream
-	level    atomic.Uint64
+	level    *micLevelFeed
 	pub      *micLevelPublisher
 	wg       sync.WaitGroup
 }
@@ -306,8 +368,9 @@ func (s *Service) startMonitorOwn(state *micMonitorState, stream ports.CaptureSt
 		ctx:      runCtx,
 		cancel:   cancel,
 		stream:   stream,
+		level:    newMicLevelFeed(),
 	}
-	run.pub = s.startMicLevelPublisher(&run.level)
+	run.pub = s.startMicLevelPublisher(run.level)
 	state.run = run
 
 	run.wg.Add(1)
@@ -347,7 +410,8 @@ func (s *Service) runMonitorReader(
 		if len(frame.Samples) == 0 {
 			continue
 		}
-		run.level.Store(math.Float64bits(micLevelFromSamples(frame.Samples)))
+		run.level.setLevelFromSamples(frame.Samples)
+		run.level.observeInputSamples(frame.Samples, false)
 	}
 }
 
@@ -366,7 +430,7 @@ func (s *Service) handleMonitorReadError(state *micMonitorState, run *micMonitor
 	s.emitMicLevel(VoiceMicLevelEvent{Error: microphoneUnavailable(err)})
 }
 
-func (s *Service) runMicLevelTicker(ctx context.Context, level *atomic.Uint64) {
+func (s *Service) runMicLevelTicker(ctx context.Context, feed *micLevelFeed) {
 	ticker := time.NewTicker(s.cfg.micLevelInterval)
 	defer ticker.Stop()
 	smoothed := 0.0
@@ -375,9 +439,13 @@ func (s *Service) runMicLevelTicker(ctx context.Context, level *atomic.Uint64) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			raw := math.Float64frombits(level.Load())
+			raw, inputDbfs, processed := feed.tick()
 			smoothed = micLevelSmooth(smoothed, raw)
-			s.emitMicLevel(VoiceMicLevelEvent{Level: smoothed})
+			s.emitMicLevel(VoiceMicLevelEvent{
+				Level:     smoothed,
+				InputDbfs: inputDbfs,
+				Processed: processed,
+			})
 		}
 	}
 }

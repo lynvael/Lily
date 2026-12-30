@@ -222,6 +222,7 @@ type Settings struct {
 	LilyVoiceEnabled           bool         `json:"lilyVoiceEnabled"`
 	NoiseSuppression           bool         `json:"noiseSuppression"`
 	NoiseSuppressionDb         int          `json:"noiseSuppressionDb"`
+	MicSensitivityDb           int          `json:"micSensitivityDb"`
 	TTSPhraseLimitRunes        int          `json:"ttsPhraseLimitRunes"`
 	PreserveThinking           bool         `json:"preserveThinking"`
 	AudioInputDevice           string       `json:"audioInputDevice"`
@@ -435,10 +436,14 @@ type AudioDevices struct {
 }
 
 // VoiceMicLevelPayload is the voice.micLevel event payload: normalized level in
-// [0,1] and an optional error message.
+// [0,1], the highest final-input frame RMS in dBFS since the previous tick
+// (absent when no frame arrived), whether that input passed through AEC, and an
+// optional error message.
 type VoiceMicLevelPayload struct {
-	Level float64 `json:"level"`
-	Error string  `json:"error,omitempty"`
+	Level     float64  `json:"level"`
+	InputDbfs *float64 `json:"inputDbfs,omitempty"`
+	Processed bool     `json:"processed"`
+	Error     string   `json:"error,omitempty"`
 }
 
 // JournalBounds is the requested journal window geometry; zero or negative

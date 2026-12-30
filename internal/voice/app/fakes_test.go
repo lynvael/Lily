@@ -1743,37 +1743,39 @@ type testArbiterResult struct {
 }
 
 type fakePreferences struct {
-	mu             sync.Mutex
-	bargeIn        bool
-	bargeInErr     error
-	microphone     bool
-	microphoneErr  error
-	lilyVoice      bool
-	lilyVoiceErr   error
-	volume         float64
-	volumeErr      error
-	ttsVoice       string
-	ttsVoiceErr    error
-	phraseLimit    int
-	phraseLimitErr error
-	phraseCalls    int
-	playbackErr    error
-	arbiterCfg     testArbiterConfig
-	arbiterCfgErr  error
-	noise          ports.NoiseSuppression
-	noiseErr       error
-	inputDevice    string
-	inputDevErr    error
-	outputDevice   string
-	outputDevErr   error
+	mu               sync.Mutex
+	bargeIn          bool
+	bargeInErr       error
+	micSensitivityDb int
+	microphone       bool
+	microphoneErr    error
+	lilyVoice        bool
+	lilyVoiceErr     error
+	volume           float64
+	volumeErr        error
+	ttsVoice         string
+	ttsVoiceErr      error
+	phraseLimit      int
+	phraseLimitErr   error
+	phraseCalls      int
+	playbackErr      error
+	arbiterCfg       testArbiterConfig
+	arbiterCfgErr    error
+	noise            ports.NoiseSuppression
+	noiseErr         error
+	inputDevice      string
+	inputDevErr      error
+	outputDevice     string
+	outputDevErr     error
 }
 
 func newFakePreferences() *fakePreferences {
 	return &fakePreferences{
-		microphone:  true,
-		lilyVoice:   true,
-		volume:      1.0,
-		phraseLimit: 120,
+		micSensitivityDb: ports.DefaultMicSensitivityDb,
+		microphone:       true,
+		lilyVoice:        true,
+		volume:           1.0,
+		phraseLimit:      120,
 		arbiterCfg: testArbiterConfig{
 			DecisionProfileID: "decision-1",
 		},
@@ -1781,10 +1783,16 @@ func newFakePreferences() *fakePreferences {
 	}
 }
 
-func (p *fakePreferences) BargeInEnabled(_ context.Context) (bool, error) {
+func (p *fakePreferences) CapturePreferences(_ context.Context) (ports.CapturePreferences, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.bargeIn, p.bargeInErr
+	if p.bargeInErr != nil {
+		return ports.CapturePreferences{}, p.bargeInErr
+	}
+	return ports.CapturePreferences{
+		BargeIn:          p.bargeIn,
+		MicSensitivityDb: p.micSensitivityDb,
+	}, nil
 }
 
 func (p *fakePreferences) MicrophoneEnabled(_ context.Context) (bool, error) {
@@ -1830,6 +1838,18 @@ func (p *fakePreferences) setBargeIn(v bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.bargeIn = v
+}
+
+func (p *fakePreferences) setMicSensitivityDb(db int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.micSensitivityDb = db
+}
+
+func (p *fakePreferences) setCapturePreferencesErr(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.bargeInErr = err
 }
 
 func (p *fakePreferences) setTTSVoice(v string) {

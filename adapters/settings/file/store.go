@@ -54,6 +54,7 @@ type settingsDTO struct {
 	LilyVoiceEnabled    *bool             `json:"lilyVoiceEnabled"`
 	NoiseSuppression    *bool             `json:"noiseSuppression"`
 	NoiseSuppressionDb  *int              `json:"noiseSuppressionDb"`
+	MicSensitivityDb    *int              `json:"micSensitivityDb"`
 	TTSPhraseLimitRunes *int              `json:"ttsPhraseLimitRunes"`
 	PreserveThinking    *bool             `json:"preserveThinking"`
 	AudioInputDevice    string            `json:"audioInputDevice"`
@@ -137,6 +138,12 @@ func (s *Store) Load(_ context.Context) (settingsdomain.Settings, error) {
 	if dto.NoiseSuppressionDb != nil {
 		noiseSuppressionDb = *dto.NoiseSuppressionDb
 	}
+	// Older files lack the speech-start sensitivity: keep the default threshold
+	// while preserving explicit zero.
+	micSensitivityDb := settingsdomain.DefaultMicSensitivityDb
+	if dto.MicSensitivityDb != nil {
+		micSensitivityDb = *dto.MicSensitivityDb
+	}
 	// Older files lack the phrase limit: keep the default soft limit.
 	ttsPhraseLimitRunes := settingsdomain.DefaultTTSPhraseLimitRunes
 	if dto.TTSPhraseLimitRunes != nil {
@@ -165,6 +172,7 @@ func (s *Store) Load(_ context.Context) (settingsdomain.Settings, error) {
 		lilyVoiceEnabled,
 		noiseSuppression,
 		noiseSuppressionDb,
+		micSensitivityDb,
 		ttsPhraseLimitRunes,
 		preserveThinking,
 		dto.AudioInputDevice,
@@ -202,6 +210,7 @@ func (s *Store) Save(_ context.Context, settings settingsdomain.Settings) error 
 	bargeIn := settings.BargeIn()
 	noiseSuppression := settings.NoiseSuppression()
 	noiseSuppressionDb := settings.NoiseSuppressionDb()
+	micSensitivityDb := settings.MicSensitivityDb()
 	ttsPhraseLimitRunes := settings.TTSPhraseLimitRunes()
 	preserveThinking := settings.PreserveThinking()
 	microphoneEnabled := settings.MicrophoneEnabled()
@@ -236,6 +245,7 @@ func (s *Store) Save(_ context.Context, settings settingsdomain.Settings) error 
 		LilyVoiceEnabled:    &lilyVoiceEnabled,
 		NoiseSuppression:    &noiseSuppression,
 		NoiseSuppressionDb:  &noiseSuppressionDb,
+		MicSensitivityDb:    &micSensitivityDb,
 		TTSPhraseLimitRunes: &ttsPhraseLimitRunes,
 		PreserveThinking:    &preserveThinking,
 		AudioInputDevice:    settings.AudioInputDevice(),

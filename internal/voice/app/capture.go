@@ -285,6 +285,7 @@ func (s *Service) completeEnable(token uint64, opened *openedCapture, openErr er
 		frames:    make(chan audio.Frame, s.cfg.captureBufferCapacity),
 		info:      opened.info,
 		ring:      ring,
+		level:     newMicLevelFeed(),
 	}
 	if err := s.session.EnableMic(s.clock()); err != nil {
 		pipeline.close()
@@ -297,9 +298,6 @@ func (s *Service) completeEnable(token uint64, opened *openedCapture, openErr er
 		s.referenceRing.Store(ring)
 	}
 	s.capture = pipeline
-	// Reset the tapped level so a new session's monitor does not show the
-	// previous session's last value for one tick.
-	s.captureLevelBits.Store(0)
 	s.captureBargeIn = false
 	s.interruptionPreparation = nil
 	pipeline.readerDone = make(chan struct{})
@@ -307,7 +305,7 @@ func (s *Service) completeEnable(token uint64, opened *openedCapture, openErr er
 	go s.runCaptureReader(pipeline, opened.resampler)
 	go s.runCaptureProcessor(pipeline)
 	s.onMicEnabled()
-	pipeline.levelPub = s.startMicLevelPublisher(&s.captureLevelBits)
+	pipeline.levelPub = s.startMicLevelPublisher(pipeline.level)
 	s.discardDomainEvents()
 	s.emitState("")
 	result <- nil
@@ -332,7 +330,6 @@ func (s *Service) disableMic(errMsg string) {
 		pipeline := s.capture
 		s.capture = nil
 		pipeline.close()
-		s.captureLevelBits.Store(0)
 		if !pipeline.waitReader(2 * time.Second) {
 			s.logger.Warn("voice: capture reader did not stop in time")
 		}
@@ -388,13 +385,18 @@ type capturePipeline struct {
 	ring       *audio.ReferenceRing
 	readerDone chan struct{}
 	dropped    atomic.Int64
+	level      *micLevelFeed
 	levelPub   *micLevelPublisher
 
 	mu     sync.Mutex
 	closed bool
 }
 
-func (p *capturePipeline) processFrame(ctx context.Context, frame *audio.Frame) (ProcessResult, float64, error) {
+func (p *capturePipeline) processFrame(
+	ctx context.Context,
+	frame *audio.Frame,
+	minStartRMS float64,
+) (ProcessResult, float64, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
@@ -404,7 +406,7 @@ func (p *capturePipeline) processFrame(ctx context.Context, frame *audio.Frame) 
 	if err != nil {
 		return ProcessResult{}, 0, err
 	}
-	return p.segmenter.Process(frame[:], prob), prob, nil
+	return p.segmenter.Process(frame[:], prob, minStartRMS), prob, nil
 }
 
 func segmentLevel(samples []float32) (rms, peak float64) {
@@ -498,14 +500,14 @@ func (s *Service) runCaptureReader(p *capturePipeline, bypassResampler *audio.Re
 		}
 		// Measured after downmix and before AEC so the level monitor shows the
 		// raw device signal even while echo cancellation suppresses it.
-		s.captureLevelBits.Store(math.Float64bits(micLevelFromSamples(mono)))
+		p.level.setLevelFromSamples(mono)
 		if stage != nil {
 			if stage.processDeviceFrame(mono) {
 				stage = nil
 			}
 			continue
 		}
-		sink.write(mono)
+		sink.write(mono, false)
 	}
 }
 
@@ -527,6 +529,8 @@ func (s *Service) runCaptureProcessor(p *capturePipeline) {
 	defer s.wg.Done()
 	bargeIn := false
 	known := false
+	sensitivityDb := ports.DefaultMicSensitivityDb
+	sensitivityKnown := false
 	for {
 		var frame audio.Frame
 		select {
@@ -534,32 +538,39 @@ func (s *Service) runCaptureProcessor(p *capturePipeline) {
 			return
 		case frame = <-p.frames:
 		}
-		enabled, err := s.deps.Preferences.BargeInEnabled(p.ctx)
+		prefs, err := s.deps.Preferences.CapturePreferences(p.ctx)
 		if err != nil {
 			if p.ctx.Err() != nil {
 				return
 			}
-			s.logger.Warn("voice: read barge-in preference", "error", err)
-			if !known {
-				enabled = false
+			s.logger.Warn("voice: read capture preferences", "error", err)
+			if known {
+				prefs.BargeIn = bargeIn
 			} else {
-				enabled = bargeIn
+				prefs.BargeIn = false
+			}
+			if sensitivityKnown {
+				prefs.MicSensitivityDb = sensitivityDb
+			} else {
+				prefs.MicSensitivityDb = ports.DefaultMicSensitivityDb
 			}
 		}
-		if known && enabled != bargeIn {
+		if known && prefs.BargeIn != bargeIn {
 			if err := p.resetVAD(); err != nil && p.ctx.Err() == nil {
 				s.logger.Warn("voice: reset vad on barge-in toggle", "error", err)
 			}
 		}
-		bargeIn = enabled
+		bargeIn = prefs.BargeIn
 		known = true
+		sensitivityDb = prefs.MicSensitivityDb
+		sensitivityKnown = true
 		state := s.statusState()
 		process := state == domain.VoiceListening || state == domain.VoiceCapturing ||
 			(state == domain.VoiceSpeaking && bargeIn)
 		if !process {
 			continue
 		}
-		res, prob, err := p.processFrame(p.ctx, &frame)
+		res, prob, err := p.processFrame(p.ctx, &frame, micSensitivityRMS(sensitivityDb))
 		if err != nil {
 			if p.ctx.Err() != nil {
 				return

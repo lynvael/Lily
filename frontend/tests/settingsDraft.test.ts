@@ -38,6 +38,7 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
     bargeIn: false,
     noiseSuppression: true,
     noiseSuppressionDb: 15,
+    micSensitivityDb: -50,
     ttsPhraseLimitRunes: 120,
     preserveThinking: true,
     microphoneEnabled: true,
@@ -52,6 +53,7 @@ test("emptySettingsDraft uses backend defaults and empty fields", () => {
   const draft = emptySettingsDraft();
   assert.equal(draft.noiseSuppression, true);
   assert.equal(draft.noiseSuppressionDb, 15);
+  assert.equal(draft.micSensitivityDb, -50);
   assert.equal(draft.ttsPhraseLimitRunes, 120);
   assert.equal(draft.preserveThinking, true);
   assert.equal(draft.microphoneEnabled, true);
@@ -116,6 +118,7 @@ test("draftValuesFromSettings maps settings to form strings", () => {
     bargeIn: false,
     noiseSuppression: true,
     noiseSuppressionDb: 15,
+    micSensitivityDb: -50,
     ttsPhraseLimitRunes: 120,
     preserveThinking: true,
     microphoneEnabled: true,
@@ -187,6 +190,7 @@ test("syncSettingsDraft preserves explicit false, 0 and empty strings from the s
       bargeIn: false,
       noiseSuppression: false,
       noiseSuppressionDb: 0,
+      micSensitivityDb: 0,
       ttsPhraseLimitRunes: 20,
       preserveThinking: false,
       microphoneEnabled: false,
@@ -201,6 +205,7 @@ test("syncSettingsDraft preserves explicit false, 0 and empty strings from the s
   assert.equal(synced.draft.bargeIn, false);
   assert.equal(synced.draft.noiseSuppression, false);
   assert.equal(synced.draft.noiseSuppressionDb, 0);
+  assert.equal(synced.draft.micSensitivityDb, 0);
   assert.equal(synced.draft.ttsPhraseLimitRunes, 20);
   assert.equal(synced.draft.preserveThinking, false);
   assert.equal(synced.draft.microphoneEnabled, false);
@@ -244,6 +249,29 @@ test("syncSettingsDraft keeps edited capability toggles until confirmed", () => 
   assert.equal(released.draft.microphoneEnabled, false);
   assert.equal(released.draft.lilyVoiceEnabled, false);
   assert.deepEqual(released.edited, {});
+});
+
+test("mic sensitivity preserves negative values and literal 0", () => {
+  const mapped = draftValuesFromSettings(
+    makeSettings({ micSensitivityDb: -72 }),
+  );
+  assert.equal(mapped.micSensitivityDb, -72);
+
+  const zero = draftValuesFromSettings(makeSettings({ micSensitivityDb: 0 }));
+  assert.equal(zero.micSensitivityDb, 0);
+
+  const edited: EditedDraftValues = { micSensitivityDb: { value: 0 } };
+  const kept = syncSettingsDraft(true, edited, draftValuesFromSettings(makeSettings()));
+  assert.equal(kept.draft.micSensitivityDb, 0);
+  assert.deepEqual(kept.edited, edited);
+
+  const confirmed = syncSettingsDraft(
+    true,
+    kept.edited,
+    draftValuesFromSettings(makeSettings({ micSensitivityDb: 0 })),
+  );
+  assert.equal(confirmed.draft.micSensitivityDb, 0);
+  assert.deepEqual(confirmed.edited, {});
 });
 
 test("validateTTSVoice counts trimmed runes", () => {

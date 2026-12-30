@@ -73,7 +73,7 @@ func TestServiceInstructionCRUDAndPreservesAgentSettingsOnCleanup(t *testing.T) 
 	}
 	seeded, err := settingsdomain.RestoreSettings(
 		profile,
-		"", "", "", "", "", 1, "", true, true, true, true, 15, 120, true, "", "", time.Now(),
+		"", "", "", "", "", 1, "", true, true, true, true, 15, -50, 120, true, "", "", time.Now(),
 	)
 	require.NoError(t, err)
 	seeded, err = settingsdomain.RestoreAgentConfig(seeded, base.AgentConfig())

@@ -6,6 +6,8 @@ import {
   decisionReconcilesHistory,
   intentDirection,
   interruptionAfterStateEvent,
+  micLevelEventPatch,
+  normalizeMicInputDbfs,
   reconcileDesiredToActual,
   resolveAppliedMicAck,
   resolveRejectedMicAck,
@@ -169,6 +171,44 @@ test("only silence interruptions reconcile committed history", () => {
   assert.equal(decisionReconcilesHistory("yield"), false);
   assert.equal(decisionReconcilesHistory("continue"), false);
   assert.equal(decisionReconcilesHistory("retort"), false);
+});
+
+test("mic level events keep literal 0 dBFS and clear missing input data", () => {
+  assert.equal(normalizeMicInputDbfs(0), 0);
+  assert.equal(normalizeMicInputDbfs(undefined), null);
+  assert.equal(normalizeMicInputDbfs(Number.NaN), null);
+  assert.equal(normalizeMicInputDbfs(-120), -80);
+  assert.equal(normalizeMicInputDbfs(12), 0);
+
+  assert.deepEqual(micLevelEventPatch({ level: 0.5, inputDbfs: 0, processed: true }), {
+    micLevel: 0.5,
+    micInputDbfs: 0,
+    micProcessed: true,
+    monitorError: null,
+  });
+
+  assert.deepEqual(micLevelEventPatch({ level: 0.25 }), {
+    micLevel: 0.25,
+    micInputDbfs: null,
+    micProcessed: null,
+    monitorError: null,
+  });
+
+  assert.deepEqual(micLevelEventPatch({ level: 0.3, inputDbfs: -35, processed: false }), {
+    micLevel: 0.3,
+    micInputDbfs: -35,
+    micProcessed: false,
+    monitorError: null,
+  });
+});
+
+test("mic level errors clear input data instead of reporting 0 dBFS", () => {
+  assert.deepEqual(micLevelEventPatch({ level: 0.5, inputDbfs: -20, error: "closed" }), {
+    micLevel: 0,
+    micInputDbfs: null,
+    micProcessed: null,
+    monitorError: "closed",
+  });
 });
 
 test("status fence ignores superseded or stale status responses", () => {

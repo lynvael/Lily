@@ -232,6 +232,8 @@ export interface Settings {
   noiseSuppression: boolean;
   /** Noise suppression level in dB (integer 0–40, default 15); higher = stronger. */
   noiseSuppressionDb: number;
+  /** Microphone speech sensitivity threshold in dBFS (integer -80–0, default -50); lower detects quieter speech. */
+  micSensitivityDb: number;
   /** TTS phrase soft limit in runes (integer 20–1000, default 120). */
   ttsPhraseLimitRunes: number;
   /** Send saved reasoning back to the model in the dialogue history; default true. */
@@ -475,6 +477,10 @@ export interface AudioDevices {
 
 export interface VoiceMicLevelEvent {
   level: number;
+  /** Measured input level in dBFS (-80..0) when reported. */
+  inputDbfs?: number;
+  /** True after echo cancellation; false = raw input preview. */
+  processed?: boolean;
   error?: string;
 }
 
@@ -703,6 +709,7 @@ export interface Backend {
   updateBargeIn(enabled: boolean): Promise<void>;
   updateNoiseSuppression(enabled: boolean): Promise<void>;
   updateNoiseSuppressionDb(db: number): Promise<void>;
+  updateMicSensitivityDb(db: number): Promise<void>;
   updateTTSPhraseLimitRunes(runes: number): Promise<void>;
   updatePreserveThinking(enabled: boolean): Promise<void>;
   updateMicrophoneEnabled(enabled: boolean): Promise<void>;

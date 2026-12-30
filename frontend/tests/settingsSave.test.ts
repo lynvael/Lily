@@ -43,6 +43,7 @@ test("hasUpdates treats explicit false, zero and empty strings as updates", () =
   assert.equal(hasUpdates({ bargeIn: undefined }), false);
   assert.equal(hasUpdates({ bargeIn: false }), true);
   assert.equal(hasUpdates({ noiseSuppressionDb: 0 }), true);
+  assert.equal(hasUpdates({ micSensitivityDb: 0 }), true);
   assert.equal(hasUpdates({ ttsVoice: "" }), true);
   assert.equal(hasUpdates({ microphoneEnabled: false }), true);
   assert.equal(hasUpdates({ lilyVoiceEnabled: false }), true);
@@ -206,6 +207,7 @@ test("runSettingsOperations sends all fields and reports success", async () => {
     bargeIn: false,
     noiseSuppression: false,
     noiseSuppressionDb: 0,
+    micSensitivityDb: 0,
     ttsPhraseLimitRunes: 20,
     preserveThinking: false,
     microphoneEnabled: false,
@@ -256,6 +258,26 @@ test("runSettingsOperations tracks only failed fields on partial failure", async
     ["ttsVoice", "alice"],
     ["noiseSuppressionDb", 55],
   ]);
+});
+
+test("runSettingsOperations sends mic sensitivity including literal 0 and reports failure", async () => {
+  const calls: Array<[SettingsField, unknown]> = [];
+  const error = new Error("mic sensitivity rejected");
+  const zero = await runSettingsOperations(
+    { micSensitivityDb: 0 },
+    makeOperations(calls),
+  );
+  assert.equal(zero.succeeded, true);
+  assert.deepEqual(calls, [["micSensitivityDb", 0]]);
+
+  const failedCalls: Array<[SettingsField, unknown]> = [];
+  const failed = await runSettingsOperations(
+    { micSensitivityDb: -50 },
+    makeOperations(failedCalls, { micSensitivityDb: error }),
+  );
+  assert.equal(failed.succeeded, false);
+  assert.equal(failed.firstError, error);
+  assert.deepEqual(failed.failed, { micSensitivityDb: -50 });
 });
 
 test("runSettingsOperations keeps capability failures independent on partial failure", async () => {

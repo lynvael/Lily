@@ -39,6 +39,7 @@ func TestNewSettingsDefaults(t *testing.T) {
 	require.True(t, s.BargeIn())
 	require.True(t, s.NoiseSuppression())
 	require.Equal(t, 15, s.NoiseSuppressionDb())
+	require.Equal(t, -50, s.MicSensitivityDb())
 	require.Equal(t, 120, s.TTSPhraseLimitRunes())
 	require.True(t, s.PreserveThinking())
 	require.True(t, s.MicrophoneEnabled())
@@ -352,6 +353,43 @@ func TestSettingsUpdateNoiseSuppression(t *testing.T) {
 	}
 }
 
+func TestSettingsUpdateMicSensitivityDb(t *testing.T) {
+	later := testNow.Add(time.Hour)
+	tests := []struct {
+		name    string
+		db      int
+		wantErr error
+	}{
+		{name: "default value", db: -50},
+		{name: "minimum", db: -80},
+		{name: "maximum zero preserved", db: 0},
+		{name: "below minimum rejected", db: -81, wantErr: settingsdomain.ErrInvalidMicSensitivityDb},
+		{name: "above maximum rejected", db: 1, wantErr: settingsdomain.ErrInvalidMicSensitivityDb},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := settingsdomain.NewSettings(testNow)
+			err := s.UpdateMicSensitivityDb(tc.db, later)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				require.Equal(t, -50, s.MicSensitivityDb())
+				require.True(t, s.UpdatedAt().Equal(testNow))
+				require.Empty(t, s.PullEvents())
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.db, s.MicSensitivityDb())
+			require.True(t, s.UpdatedAt().Equal(later))
+			events := s.PullEvents()
+			require.Len(t, events, 1)
+			updated, ok := events[0].(settingsdomain.SettingsUpdated)
+			require.True(t, ok)
+			require.Equal(t, settingsdomain.FieldMicSensitivityDb, updated.Field)
+			require.True(t, updated.OccurredAt.Equal(later))
+		})
+	}
+}
+
 func TestSettingsUpdateNoiseSuppressionDb(t *testing.T) {
 	later := testNow.Add(time.Hour)
 	tests := []struct {
@@ -622,6 +660,10 @@ func TestRestoreSettings(t *testing.T) {
 	zeroDb := 0
 	belowDb := -1
 	aboveDb := 41
+	minSensitivity := -80
+	maxSensitivity := 0
+	belowSensitivity := -81
+	aboveSensitivity := 1
 	minLimit := 20
 	maxLimit := 1000
 	belowLimit := 19
@@ -642,6 +684,7 @@ func TestRestoreSettings(t *testing.T) {
 		bargeIn          bool
 		noise            *bool
 		noiseDb          *int
+		sensitivityDb    *int
 		phraseLimit      *int
 		preserveThinking *bool
 		microphone       *bool
@@ -795,6 +838,34 @@ func TestRestoreSettings(t *testing.T) {
 			wantErr: settingsdomain.ErrInvalidNoiseSuppressionDb,
 		},
 		{
+			name:          "sensitivity minimum restored",
+			profile:       validProfile(),
+			volume:        1,
+			sensitivityDb: &minSensitivity,
+			wantProfile:   validProfile(),
+		},
+		{
+			name:          "sensitivity maximum zero restored",
+			profile:       validProfile(),
+			volume:        1,
+			sensitivityDb: &maxSensitivity,
+			wantProfile:   validProfile(),
+		},
+		{
+			name:          "sensitivity below range rejected",
+			profile:       validProfile(),
+			volume:        1,
+			sensitivityDb: &belowSensitivity,
+			wantErr:       settingsdomain.ErrInvalidMicSensitivityDb,
+		},
+		{
+			name:          "sensitivity above range rejected",
+			profile:       validProfile(),
+			volume:        1,
+			sensitivityDb: &aboveSensitivity,
+			wantErr:       settingsdomain.ErrInvalidMicSensitivityDb,
+		},
+		{
 			name:        "tts phrase limit minimum restored",
 			profile:     validProfile(),
 			volume:      1,
@@ -892,6 +963,10 @@ func TestRestoreSettings(t *testing.T) {
 			if tc.noiseDb != nil {
 				noiseSuppressionDb = *tc.noiseDb
 			}
+			micSensitivityDb := settingsdomain.DefaultMicSensitivityDb
+			if tc.sensitivityDb != nil {
+				micSensitivityDb = *tc.sensitivityDb
+			}
 			phraseLimit := 120
 			if tc.phraseLimit != nil {
 				phraseLimit = *tc.phraseLimit
@@ -922,6 +997,7 @@ func TestRestoreSettings(t *testing.T) {
 				lilyVoiceEnabled,
 				noiseSuppression,
 				noiseSuppressionDb,
+				micSensitivityDb,
 				phraseLimit,
 				preserveThinking,
 				tc.inputDevice,

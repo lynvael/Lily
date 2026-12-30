@@ -30,7 +30,12 @@ type fakePrefs struct {
 	phraseLimit int
 }
 
-func (p *fakePrefs) BargeInEnabled(context.Context) (bool, error)    { return p.bargeIn, nil }
+func (p *fakePrefs) CapturePreferences(context.Context) (ports.CapturePreferences, error) {
+	return ports.CapturePreferences{
+		BargeIn:          p.bargeIn,
+		MicSensitivityDb: ports.DefaultMicSensitivityDb,
+	}, nil
+}
 func (p *fakePrefs) MicrophoneEnabled(context.Context) (bool, error) { return p.microphone, nil }
 func (p *fakePrefs) LilyVoiceEnabled(context.Context) (bool, error) {
 	p.mu.Lock()

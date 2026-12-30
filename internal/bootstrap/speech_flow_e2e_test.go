@@ -283,7 +283,12 @@ type speechFlowPreferences struct {
 	phraseLimit int
 }
 
-func (p *speechFlowPreferences) BargeInEnabled(context.Context) (bool, error) { return false, nil }
+func (p *speechFlowPreferences) CapturePreferences(context.Context) (voiceports.CapturePreferences, error) {
+	return voiceports.CapturePreferences{
+		BargeIn:          false,
+		MicSensitivityDb: voiceports.DefaultMicSensitivityDb,
+	}, nil
+}
 func (p *speechFlowPreferences) MicrophoneEnabled(context.Context) (bool, error) {
 	return true, nil
 }

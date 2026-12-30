@@ -78,6 +78,7 @@ import type {
 import {
   DEFAULT_BARGE_IN,
   DEFAULT_LILY_VOICE_ENABLED,
+  DEFAULT_MIC_SENSITIVITY_DB,
   DEFAULT_MICROPHONE_ENABLED,
   DEFAULT_NOISE_SUPPRESSION,
   DEFAULT_NOISE_SUPPRESSION_DB,
@@ -104,6 +105,7 @@ interface SettingsServiceModule {
   UpdateBargeIn(enabled: boolean): Promise<void>;
   UpdateNoiseSuppression(enabled: boolean): Promise<void>;
   UpdateNoiseSuppressionDb(db: number): Promise<void>;
+  UpdateMicSensitivityDb(db: number): Promise<void>;
   UpdateTTSPhraseLimitRunes(runes: number): Promise<void>;
   UpdatePreserveThinking(enabled: boolean): Promise<void>;
   UpdateMicrophoneEnabled(enabled: boolean): Promise<void>;
@@ -517,6 +519,11 @@ function normalizeSettings(raw: Settings): Settings {
       typeof partial.noiseSuppressionDb === "number"
         ? partial.noiseSuppressionDb
         : DEFAULT_NOISE_SUPPRESSION_DB,
+    micSensitivityDb:
+      typeof partial.micSensitivityDb === "number" &&
+      Number.isFinite(partial.micSensitivityDb)
+        ? partial.micSensitivityDb
+        : DEFAULT_MIC_SENSITIVITY_DB,
     ttsPhraseLimitRunes:
       typeof partial.ttsPhraseLimitRunes === "number"
         ? partial.ttsPhraseLimitRunes
@@ -761,6 +768,8 @@ interface VoiceInterruptionPayload {
 }
 interface VoiceMicLevelPayload {
   level: number;
+  inputDbfs?: number;
+  processed?: boolean;
   error?: string;
 }
 
@@ -1477,6 +1486,10 @@ export function createWailsBackend(): Backend {
       await settingsCall("UpdateNoiseSuppressionDb", db);
     },
 
+    async updateMicSensitivityDb(db) {
+      await settingsCall("UpdateMicSensitivityDb", db);
+    },
+
     async updateTTSPhraseLimitRunes(runes) {
       await settingsCall("UpdateTTSPhraseLimitRunes", runes);
     },
@@ -1847,8 +1860,16 @@ export function createWailsBackend(): Backend {
     onVoiceMicLevel(handler) {
       return Events.On("voice.micLevel", (ev) => {
         const data = ev.data as VoiceMicLevelPayload;
+        const inputDbfs =
+          typeof data.inputDbfs === "number" && Number.isFinite(data.inputDbfs)
+            ? data.inputDbfs
+            : undefined;
+        const processed =
+          typeof data.processed === "boolean" ? data.processed : undefined;
         const event: VoiceMicLevelEvent = {
           level: typeof data.level === "number" && Number.isFinite(data.level) ? data.level : 0,
+          ...(inputDbfs !== undefined ? { inputDbfs } : {}),
+          ...(processed !== undefined ? { processed } : {}),
           ...(data.error ? { error: data.error } : {}),
         };
         handler(event);

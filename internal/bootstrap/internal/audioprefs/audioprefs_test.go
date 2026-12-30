@@ -120,6 +120,7 @@ func TestAdapter(t *testing.T) {
 		false,
 		false,
 		25,
+		-42,
 		350,
 		true,
 		"mic-1",
@@ -159,9 +160,10 @@ func TestAdapter(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, 350, phraseLimit)
 
-				bargeIn, err := a.BargeInEnabled(ctx)
+				capture, err := a.CapturePreferences(ctx)
 				require.NoError(t, err)
-				require.True(t, bargeIn)
+				require.True(t, capture.BargeIn)
+				require.Equal(t, -42, capture.MicSensitivityDb)
 
 				microphone, err := a.MicrophoneEnabled(ctx)
 				require.NoError(t, err)
@@ -221,9 +223,10 @@ func TestAdapter(t *testing.T) {
 				require.NoError(t, err)
 				require.Empty(t, outputDevice)
 
-				bargeIn, err := a.BargeInEnabled(ctx)
+				capture, err := a.CapturePreferences(ctx)
 				require.NoError(t, err)
-				require.True(t, bargeIn)
+				require.True(t, capture.BargeIn)
+				require.Equal(t, settingsdomain.DefaultMicSensitivityDb, capture.MicSensitivityDb)
 
 				microphone, err := a.MicrophoneEnabled(ctx)
 				require.NoError(t, err)
@@ -246,9 +249,11 @@ func TestAdapter(t *testing.T) {
 				_, err = a.ActiveTTSProfile(ctx)
 				require.ErrorContains(t, err, "bootstrap: active tts profile: settings: load: disk failed")
 
-				bargeIn, err := a.BargeInEnabled(ctx)
-				require.ErrorContains(t, err, "bootstrap: barge-in preference")
-				require.False(t, bargeIn)
+				capture, err := a.CapturePreferences(ctx)
+				require.ErrorIs(t, err, settingsapp.ErrNotLoaded)
+				require.ErrorContains(t, err, "bootstrap: capture preferences")
+				require.False(t, capture.BargeIn)
+				require.Zero(t, capture.MicSensitivityDb)
 
 				_, err = a.MicrophoneEnabled(ctx)
 				require.ErrorIs(t, err, settingsapp.ErrNotLoaded)
@@ -300,17 +305,30 @@ func TestAdapterVoiceCapabilitiesNotLoaded(t *testing.T) {
 	require.ErrorContains(t, err, "bootstrap: lily voice enabled preference: settings: not loaded")
 }
 
-func TestAdapterBargeInExplicitFalse(t *testing.T) {
+func TestAdapterCapturePreferencesExplicitValues(t *testing.T) {
 	stored := settingsdomain.NewSettings(time.Now())
 	require.NoError(t, stored.UpdateBargeIn(false, time.Now()))
+	require.NoError(t, stored.UpdateMicSensitivityDb(0, time.Now()))
 	store := &fakeSettingsStore{settings: stored}
 	settingsSvc := newTestSettingsService(t, store)
 	require.NoError(t, settingsSvc.Load(context.Background()))
 	adapter := New(settingsSvc)
 
-	bargeIn, err := adapter.BargeInEnabled(context.Background())
+	capture, err := adapter.CapturePreferences(context.Background())
 	require.NoError(t, err)
-	require.False(t, bargeIn)
+	require.False(t, capture.BargeIn)
+	require.Zero(t, capture.MicSensitivityDb)
+
+	require.NoError(t, settingsSvc.UpdateMicSensitivityDb(context.Background(), -80))
+	capture, err = adapter.CapturePreferences(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, -80, capture.MicSensitivityDb)
+
+	require.NoError(t, settingsSvc.UpdateBargeIn(context.Background(), true))
+	capture, err = adapter.CapturePreferences(context.Background())
+	require.NoError(t, err)
+	require.True(t, capture.BargeIn)
+	require.Equal(t, -80, capture.MicSensitivityDb)
 }
 
 func TestAdapterVoiceCapabilitiesExplicitFalse(t *testing.T) {
@@ -340,7 +358,7 @@ func TestReadPlaybackVolumeFallsBackAndClamps(t *testing.T) {
 
 	restored, err := settingsdomain.RestoreSettings(
 		convdomain.ModelProfile{},
-		"", "", "", "", "", 0.4, "", true, true, true, true, 15, 120, true, "", "", time.Now(),
+		"", "", "", "", "", 0.4, "", true, true, true, true, 15, -50, 120, true, "", "", time.Now(),
 	)
 	require.NoError(t, err)
 	otherSvc := newTestSettingsService(t, &fakeSettingsStore{settings: restored})

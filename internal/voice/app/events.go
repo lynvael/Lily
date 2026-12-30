@@ -27,12 +27,16 @@ type VoiceInterruptionEvent struct {
 	Transcript string                      `json:"transcript"`
 }
 
-// VoiceMicLevelEvent is an ephemeral microphone level sample: normalized level
-// in [0,1] and an optional error message. Level events never enter the event
-// buffer, spool or replay queue.
+// VoiceMicLevelEvent is an ephemeral microphone level sample: normalized
+// pre-cancellation level in [0,1], the highest final-input frame RMS in dBFS
+// since the previous tick (absent when no frame arrived), whether that input
+// passed through AEC, and an optional error message. Level events never enter
+// the event buffer, spool or replay queue.
 type VoiceMicLevelEvent struct {
-	Level float64 `json:"level"`
-	Error string  `json:"error,omitempty"`
+	Level     float64  `json:"level"`
+	InputDbfs *float64 `json:"inputDbfs,omitempty"`
+	Processed bool     `json:"processed"`
+	Error     string   `json:"error,omitempty"`
 }
 
 // EventSink receives voice presentation events for the UI. Reply streaming

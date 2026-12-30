@@ -50,6 +50,7 @@ func sampleSettings(t *testing.T, now time.Time) settingsdomain.Settings {
 		true,
 		true,
 		25,
+		-42,
 		300,
 		false,
 		"  mic-1  ",
@@ -72,6 +73,7 @@ func TestStoreLoadMissingFile(t *testing.T) {
 	require.True(t, settings.BargeIn())
 	require.True(t, settings.NoiseSuppression())
 	require.Equal(t, 15, settings.NoiseSuppressionDb())
+	require.Equal(t, -50, settings.MicSensitivityDb())
 	require.Equal(t, 120, settings.TTSPhraseLimitRunes())
 	require.True(t, settings.PreserveThinking())
 	require.True(t, settings.MicrophoneEnabled())
@@ -106,6 +108,7 @@ func TestStoreSaveLoadRoundTrip(t *testing.T) {
 	require.True(t, loaded.BargeIn())
 	require.True(t, loaded.NoiseSuppression())
 	require.Equal(t, 25, loaded.NoiseSuppressionDb())
+	require.Equal(t, -42, loaded.MicSensitivityDb())
 	require.Equal(t, 300, loaded.TTSPhraseLimitRunes())
 	require.False(t, loaded.PreserveThinking())
 	require.True(t, loaded.MicrophoneEnabled())
@@ -137,6 +140,7 @@ func TestStoreSaveWritesVoiceFields(t *testing.T) {
 		false,
 		false,
 		0,
+		0,
 		40,
 		false,
 		"",
@@ -156,6 +160,7 @@ func TestStoreSaveWritesVoiceFields(t *testing.T) {
 		"bargeIn",
 		"noiseSuppression",
 		"noiseSuppressionDb",
+		"micSensitivityDb",
 		"ttsPhraseLimitRunes",
 		"preserveThinking",
 		"microphoneEnabled",
@@ -172,6 +177,7 @@ func TestStoreSaveWritesVoiceFields(t *testing.T) {
 	require.Equal(t, "true", string(raw["bargeIn"]))
 	require.Equal(t, "false", string(raw["noiseSuppression"]))
 	require.Equal(t, "0", string(raw["noiseSuppressionDb"]))
+	require.Equal(t, "0", string(raw["micSensitivityDb"]))
 	require.Equal(t, "40", string(raw["ttsPhraseLimitRunes"]))
 	require.Equal(t, "false", string(raw["preserveThinking"]))
 	require.Equal(t, "true", string(raw["microphoneEnabled"]))
@@ -187,7 +193,7 @@ func TestStoreVoiceCapabilitiesExplicitFalseRoundTrip(t *testing.T) {
 		1, "", false,
 		false,
 		false,
-		true, 15, 120, true, "", "", now,
+		true, 15, -50, 120, true, "", "", now,
 	)
 	require.NoError(t, err)
 	require.NoError(t, store.Save(context.Background(), settings))
@@ -237,6 +243,7 @@ func TestStoreLoadLegacyFileDefaults(t *testing.T) {
 	require.True(t, loaded.BargeIn())
 	require.True(t, loaded.NoiseSuppression())
 	require.Equal(t, 15, loaded.NoiseSuppressionDb())
+	require.Equal(t, -50, loaded.MicSensitivityDb())
 	require.Equal(t, 120, loaded.TTSPhraseLimitRunes())
 	require.True(t, loaded.PreserveThinking())
 	require.True(t, loaded.MicrophoneEnabled())
@@ -330,13 +337,36 @@ func TestStoreLoadLegacyFileZeroVolumeKept(t *testing.T) {
 
 func TestStoreLoadExplicitNoiseSuppressionFalseZeroKept(t *testing.T) {
 	store, path := testStore(t)
-	data := []byte(`{"noiseSuppression":false,"noiseSuppressionDb":0}`)
+	data := []byte(`{"noiseSuppression":false,"noiseSuppressionDb":0,"micSensitivityDb":0}`)
 	require.NoError(t, os.WriteFile(path, data, 0o600))
 
 	loaded, err := store.Load(context.Background())
 	require.NoError(t, err)
 	require.False(t, loaded.NoiseSuppression())
 	require.Equal(t, 0, loaded.NoiseSuppressionDb())
+	require.Equal(t, 0, loaded.MicSensitivityDb())
+}
+
+func TestStoreLoadLegacyMicSensitivityDefaults(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want int
+	}{
+		{name: "missing field defaults to -50", raw: `{}`, want: -50},
+		{name: "minimum kept", raw: `{"micSensitivityDb":-80}`, want: -80},
+		{name: "explicit zero kept", raw: `{"micSensitivityDb":0}`, want: 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store, path := testStore(t)
+			require.NoError(t, os.WriteFile(path, []byte(tc.raw), 0o600))
+
+			loaded, err := store.Load(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, tc.want, loaded.MicSensitivityDb())
+		})
+	}
 }
 
 func TestStoreLoadExplicitPreserveThinkingKept(t *testing.T) {
@@ -408,6 +438,7 @@ func TestStoreSaveOverwrites(t *testing.T) {
 		true,
 		true,
 		15,
+		-50,
 		120,
 		true,
 		"",
@@ -498,6 +529,16 @@ func TestStoreLoadInvalidVoiceFields(t *testing.T) {
 			name:    "noise suppression db above range",
 			payload: map[string]any{"noiseSuppressionDb": 41},
 			wantErr: settingsdomain.ErrInvalidNoiseSuppressionDb,
+		},
+		{
+			name:    "mic sensitivity db below range",
+			payload: map[string]any{"micSensitivityDb": -81},
+			wantErr: settingsdomain.ErrInvalidMicSensitivityDb,
+		},
+		{
+			name:    "mic sensitivity db above range",
+			payload: map[string]any{"micSensitivityDb": 1},
+			wantErr: settingsdomain.ErrInvalidMicSensitivityDb,
 		},
 		{
 			name:    "tts phrase limit below range",

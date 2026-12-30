@@ -452,6 +452,63 @@ func TestServiceVoiceCapabilitiesSnapshot(t *testing.T) {
 	})
 }
 
+func TestServiceCapturePreferencesSnapshot(t *testing.T) {
+	t.Run("unloaded snapshot reports not ok", func(t *testing.T) {
+		ts := newTestService(t)
+		bargeIn, sensitivity, ok := ts.svc.CapturePreferencesSnapshot()
+		require.False(t, ok)
+		require.False(t, bargeIn)
+		require.Zero(t, sensitivity)
+	})
+
+	t.Run("defaults after load", func(t *testing.T) {
+		ts := newTestService(t)
+		require.NoError(t, ts.svc.Load(context.Background()))
+		bargeIn, sensitivity, ok := ts.svc.CapturePreferencesSnapshot()
+		require.True(t, ok)
+		require.True(t, bargeIn)
+		require.Equal(t, settingsdomain.DefaultMicSensitivityDb, sensitivity)
+	})
+
+	t.Run("explicit values loaded", func(t *testing.T) {
+		ts := newTestService(t)
+		stored := settingsdomain.NewSettings(time.Now())
+		require.NoError(t, stored.UpdateBargeIn(false, time.Now()))
+		require.NoError(t, stored.UpdateMicSensitivityDb(0, time.Now()))
+		ts.store.setSettings(stored)
+		require.NoError(t, ts.svc.Load(context.Background()))
+		bargeIn, sensitivity, ok := ts.svc.CapturePreferencesSnapshot()
+		require.True(t, ok)
+		require.False(t, bargeIn)
+		require.Zero(t, sensitivity)
+	})
+
+	t.Run("updates publish only after commit", func(t *testing.T) {
+		ts := newTestService(t)
+		require.NoError(t, ts.svc.Load(context.Background()))
+		ts.store.saveStarted = make(chan struct{}, 1)
+		ts.store.saveRelease = make(chan struct{})
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- ts.svc.UpdateMicSensitivityDb(context.Background(), -30)
+		}()
+		select {
+		case <-ts.store.saveStarted:
+		case <-time.After(time.Second):
+			t.Fatal("update did not reach the store save")
+		}
+		bargeIn, sensitivity, ok := ts.svc.CapturePreferencesSnapshot()
+		require.True(t, ok)
+		require.True(t, bargeIn)
+		require.Equal(t, settingsdomain.DefaultMicSensitivityDb, sensitivity)
+		close(ts.store.saveRelease)
+		require.NoError(t, <-errCh)
+		_, sensitivity, ok = ts.svc.CapturePreferencesSnapshot()
+		require.True(t, ok)
+		require.Equal(t, -30, sensitivity)
+	})
+}
+
 func TestServiceGetLoadsOnce(t *testing.T) {
 	ts := newTestService(t)
 	_, err := ts.svc.Get(context.Background())
@@ -1163,6 +1220,15 @@ func TestServiceUpdateVoiceSettings(t *testing.T) {
 			},
 		},
 		{
+			name: "mic sensitivity db",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdateMicSensitivityDb(ctx, -42)
+			},
+			check: func(t *testing.T, got settingsdomain.Settings) {
+				require.Equal(t, -42, got.MicSensitivityDb())
+			},
+		},
+		{
 			name: "tts phrase limit runes",
 			apply: func(s *settingsapp.Service, ctx context.Context) error {
 				return s.UpdateTTSPhraseLimitRunes(ctx, 40)
@@ -1265,6 +1331,20 @@ func TestServiceUpdateVoiceSettingsValidation(t *testing.T) {
 				return s.UpdateNoiseSuppressionDb(ctx, 41)
 			},
 			wantErr: settingsdomain.ErrInvalidNoiseSuppressionDb,
+		},
+		{
+			name: "mic sensitivity db below minimum",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdateMicSensitivityDb(ctx, -81)
+			},
+			wantErr: settingsdomain.ErrInvalidMicSensitivityDb,
+		},
+		{
+			name: "mic sensitivity db above maximum",
+			apply: func(s *settingsapp.Service, ctx context.Context) error {
+				return s.UpdateMicSensitivityDb(ctx, 1)
+			},
+			wantErr: settingsdomain.ErrInvalidMicSensitivityDb,
 		},
 		{
 			name: "tts phrase limit below minimum",

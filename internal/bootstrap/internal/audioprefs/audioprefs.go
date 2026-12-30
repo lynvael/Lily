@@ -52,12 +52,18 @@ func (a *Adapter) ActiveTTSProfile(ctx context.Context) (engines.ProfileID, erro
 	return id, nil
 }
 
-func (a *Adapter) BargeInEnabled(ctx context.Context) (bool, error) {
-	current, err := a.settings.Get(ctx)
-	if err != nil {
-		return false, fmt.Errorf("bootstrap: barge-in preference: %w", err)
+func (a *Adapter) CapturePreferences(context.Context) (voiceports.CapturePreferences, error) {
+	bargeIn, micSensitivityDb, ok := a.settings.CapturePreferencesSnapshot()
+	if !ok {
+		return voiceports.CapturePreferences{}, fmt.Errorf(
+			"bootstrap: capture preferences: %w",
+			settingsapp.ErrNotLoaded,
+		)
 	}
-	return current.BargeIn(), nil
+	return voiceports.CapturePreferences{
+		BargeIn:          bargeIn,
+		MicSensitivityDb: micSensitivityDb,
+	}, nil
 }
 
 func (a *Adapter) MicrophoneEnabled(context.Context) (bool, error) {

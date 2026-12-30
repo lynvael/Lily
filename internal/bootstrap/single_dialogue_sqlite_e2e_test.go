@@ -169,7 +169,12 @@ type sqliteE2EPrefs struct {
 	lilyVoice bool
 }
 
-func (p *sqliteE2EPrefs) BargeInEnabled(context.Context) (bool, error) { return true, nil }
+func (p *sqliteE2EPrefs) CapturePreferences(context.Context) (voiceports.CapturePreferences, error) {
+	return voiceports.CapturePreferences{
+		BargeIn:          true,
+		MicSensitivityDb: voiceports.DefaultMicSensitivityDb,
+	}, nil
+}
 func (p *sqliteE2EPrefs) MicrophoneEnabled(context.Context) (bool, error) {
 	return true, nil
 }

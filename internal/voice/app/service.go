@@ -176,10 +176,10 @@ func WithUsageRecorder(recorder ports.UsageRecorder) Option {
 //   - The microphone monitor is loop-owned (monitor state and transitions);
 //     its own-stream reader and level ticker goroutines only read their stream
 //     and publish levels through atomics.
-//   - statusMu guards status; cmdMu guards the command queue/gate; volumeBits,
-//     captureLevelBits and reference ring/format/generation are atomics;
-//     capture dropped is atomic. domain.VoiceSession is the state source of
-//     truth; other fields are loop-local control flow or cross-goroutine caches.
+//   - statusMu guards status; cmdMu guards the command queue/gate; volumeBits
+//     and reference ring/format/generation are atomics; capture dropped is
+//     atomic. domain.VoiceSession is the state source of truth; other fields
+//     are loop-local control flow or cross-goroutine caches.
 //
 // Service owns the voice pipeline and delegates capture and event buffering.
 type Service struct {
@@ -209,9 +209,6 @@ type Service struct {
 	status   VoiceStatus
 
 	volumeBits atomic.Uint64
-	// captureLevelBits is the raw normalized level of the latest downmixed
-	// capture frame, read by the monitor ticker while it taps the mic pipeline.
-	captureLevelBits atomic.Uint64
 
 	referenceRing   atomic.Pointer[audio.ReferenceRing]
 	referenceFormat atomic.Pointer[playbackReference]

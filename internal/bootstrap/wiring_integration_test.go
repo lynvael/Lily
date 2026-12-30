@@ -459,6 +459,7 @@ func newIntegrationSettings(
 			true,
 			true,
 			15,
+			-50,
 			120,
 			true,
 			"",

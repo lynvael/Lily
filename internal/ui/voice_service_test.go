@@ -418,9 +418,33 @@ func TestVoiceEventSinkEvents(t *testing.T) {
 				payload, ok := data.(ui.VoiceMicLevelPayload)
 				require.True(t, ok)
 				require.Equal(t, 0.42, payload.Level)
+				require.Nil(t, payload.InputDbfs)
+				require.False(t, payload.Processed)
 				require.Empty(t, payload.Error)
 			},
-			json: `{"level":0.42}`,
+			json: `{"level":0.42,"processed":false}`,
+		},
+		{
+			name: "voice mic level processed input",
+			emit: func(sink *ui.VoiceEventSink) {
+				inputDbfs := -23.5
+				sink.VoiceMicLevel(voiceapp.VoiceMicLevelEvent{
+					Level:     0.5,
+					InputDbfs: &inputDbfs,
+					Processed: true,
+				})
+			},
+			event: ui.EventVoiceMicLevel,
+			check: func(t *testing.T, data any) {
+				payload, ok := data.(ui.VoiceMicLevelPayload)
+				require.True(t, ok)
+				require.Equal(t, 0.5, payload.Level)
+				require.NotNil(t, payload.InputDbfs)
+				require.Equal(t, -23.5, *payload.InputDbfs)
+				require.True(t, payload.Processed)
+				require.Empty(t, payload.Error)
+			},
+			json: `{"level":0.5,"inputDbfs":-23.5,"processed":true}`,
 		},
 		{
 			name: "voice mic level error",
@@ -432,9 +456,11 @@ func TestVoiceEventSinkEvents(t *testing.T) {
 				payload, ok := data.(ui.VoiceMicLevelPayload)
 				require.True(t, ok)
 				require.Zero(t, payload.Level)
+				require.Nil(t, payload.InputDbfs)
+				require.False(t, payload.Processed)
 				require.Equal(t, "microphone is unavailable: unplugged", payload.Error)
 			},
-			json: `{"level":0,"error":"microphone is unavailable: unplugged"}`,
+			json: `{"level":0,"processed":false,"error":"microphone is unavailable: unplugged"}`,
 		},
 	}
 	for _, tc := range tests {

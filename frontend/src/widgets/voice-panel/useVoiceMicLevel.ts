@@ -9,7 +9,12 @@ let unsubscribe: (() => void) | null = null;
 export function useVoiceMicLevelEvents(): void {
   useEffect(() => {
     if (activeMeters === 0) {
-      useVoiceStore.setState({ micLevel: 0, monitorError: null });
+      useVoiceStore.setState({
+        micLevel: 0,
+        micInputDbfs: null,
+        micProcessed: null,
+        monitorError: null,
+      });
       unsubscribe = getBackend().onVoiceMicLevel((event) => {
         useVoiceStore.getState().applyMicLevel(event);
       });

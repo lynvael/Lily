@@ -6,6 +6,7 @@ import {
 } from "../../shared/api/backend";
 import {
   DEFAULT_LILY_VOICE_ENABLED,
+  DEFAULT_MIC_SENSITIVITY_DB,
   DEFAULT_MICROPHONE_ENABLED,
   DEFAULT_PRESERVE_THINKING,
 } from "../../shared/api/defaults";
@@ -41,6 +42,11 @@ export const SETTINGS_SAVE_DEBOUNCE_MS = 300;
 function normalizeSettings(settings: Settings): Settings {
   return {
     ...settings,
+    micSensitivityDb:
+      typeof settings.micSensitivityDb === "number" &&
+      Number.isFinite(settings.micSensitivityDb)
+        ? settings.micSensitivityDb
+        : DEFAULT_MIC_SENSITIVITY_DB,
     preserveThinking:
       typeof settings.preserveThinking === "boolean"
         ? settings.preserveThinking
@@ -93,6 +99,7 @@ interface SettingsState {
   updateBargeIn: (enabled: boolean) => void;
   updateNoiseSuppression: (enabled: boolean) => void;
   updateNoiseSuppressionDb: (db: number) => void;
+  updateMicSensitivityDb: (db: number) => void;
   updateTTSPhraseLimitRunes: (runes: number) => void;
   updatePreserveThinking: (enabled: boolean) => void;
   updateMicrophoneEnabled: (enabled: boolean) => void;
@@ -265,6 +272,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
         bargeIn: (enabled) => backend.updateBargeIn(enabled),
         noiseSuppression: (enabled) => backend.updateNoiseSuppression(enabled),
         noiseSuppressionDb: (db) => backend.updateNoiseSuppressionDb(db),
+        micSensitivityDb: (db) => backend.updateMicSensitivityDb(db),
         ttsPhraseLimitRunes: (runes) => backend.updateTTSPhraseLimitRunes(runes),
         preserveThinking: (enabled) => backend.updatePreserveThinking(enabled),
         microphoneEnabled: (enabled) => backend.updateMicrophoneEnabled(enabled),
@@ -499,6 +507,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
     updateBargeIn: (enabled) => queue({ bargeIn: enabled }),
     updateNoiseSuppression: (enabled) => queue({ noiseSuppression: enabled }),
     updateNoiseSuppressionDb: (db) => queue({ noiseSuppressionDb: db }),
+    updateMicSensitivityDb: (db) => queue({ micSensitivityDb: db }),
     updateTTSPhraseLimitRunes: (runes) => queue({ ttsPhraseLimitRunes: runes }),
     updatePreserveThinking: (enabled) => queue({ preserveThinking: enabled }),
     updateMicrophoneEnabled: (enabled) => queue({ microphoneEnabled: enabled }, true),

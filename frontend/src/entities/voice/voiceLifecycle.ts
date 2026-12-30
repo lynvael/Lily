@@ -1,9 +1,14 @@
 import type {
   InterruptionDecision,
   VoiceInterruptionEvent,
+  VoiceMicLevelEvent,
   VoiceState,
   VoiceStatus,
 } from "../../shared/api/backend";
+import {
+  MAX_MIC_SENSITIVITY_DB,
+  MIN_MIC_SENSITIVITY_DB,
+} from "../../shared/api/defaults.ts";
 
 export type MicIntentDirection = "enable" | "disable";
 
@@ -186,5 +191,39 @@ export function statusErrorPatch(message: string): VoiceStatusErrorPatch {
     available: false,
     statusError: message,
     error: null,
+  };
+}
+
+export interface MicLevelPatch {
+  micLevel: number;
+  micInputDbfs: number | null;
+  micProcessed: boolean | null;
+  monitorError: string | null;
+}
+
+export function normalizeMicInputDbfs(value: number | undefined): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return null;
+  }
+  return Math.min(MAX_MIC_SENSITIVITY_DB, Math.max(MIN_MIC_SENSITIVITY_DB, value));
+}
+
+export function micLevelEventPatch(event: VoiceMicLevelEvent): MicLevelPatch {
+  if (event.error) {
+    return {
+      micLevel: 0,
+      micInputDbfs: null,
+      micProcessed: null,
+      monitorError: event.error,
+    };
+  }
+  const micLevel = Number.isFinite(event.level)
+    ? Math.min(1, Math.max(0, event.level))
+    : 0;
+  return {
+    micLevel,
+    micInputDbfs: normalizeMicInputDbfs(event.inputDbfs),
+    micProcessed: typeof event.processed === "boolean" ? event.processed : null,
+    monitorError: null,
   };
 }

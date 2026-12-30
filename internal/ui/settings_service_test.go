@@ -31,6 +31,7 @@ type fakeSettingsBackend struct {
 	lilyVoices          []bool
 	noiseSuppressions   []bool
 	noiseSuppressionDbs []int
+	micSensitivities    []int
 	ttsPhraseLimits     []int
 	preserveThinkings   []bool
 	audioInputs         []string
@@ -150,6 +151,14 @@ func (f *fakeSettingsBackend) UpdateNoiseSuppressionDb(_ context.Context, db int
 	return nil
 }
 
+func (f *fakeSettingsBackend) UpdateMicSensitivityDb(_ context.Context, db int) error {
+	if f.updateErr != nil {
+		return f.updateErr
+	}
+	f.micSensitivities = append(f.micSensitivities, db)
+	return nil
+}
+
 func (f *fakeSettingsBackend) UpdateTTSPhraseLimitRunes(_ context.Context, runes int) error {
 	if f.updateErr != nil {
 		return f.updateErr
@@ -202,6 +211,7 @@ func TestSettingsServiceGetSettings(t *testing.T) {
 		true,
 		false,
 		25,
+		-37,
 		300,
 		false,
 		"mic-1",
@@ -235,6 +245,7 @@ func TestSettingsServiceGetSettings(t *testing.T) {
 	require.True(t, settings.LilyVoiceEnabled)
 	require.False(t, settings.NoiseSuppression)
 	require.Equal(t, 25, settings.NoiseSuppressionDb)
+	require.Equal(t, -37, settings.MicSensitivityDb)
 	require.Equal(t, 300, settings.TTSPhraseLimitRunes)
 	require.False(t, settings.PreserveThinking)
 	require.Equal(t, "mic-1", settings.AudioInputDevice)
@@ -258,6 +269,7 @@ func TestSettingsServiceGetSettings(t *testing.T) {
 		"lilyVoiceEnabled":true,
 		"noiseSuppression":false,
 		"noiseSuppressionDb":25,
+		"micSensitivityDb":-37,
 		"ttsPhraseLimitRunes":300,
 		"preserveThinking":false,
 		"audioInputDevice":"mic-1",
@@ -279,6 +291,7 @@ func TestSettingsServiceGetSettingsDefaults(t *testing.T) {
 	require.True(t, settings.LilyVoiceEnabled)
 	require.True(t, settings.NoiseSuppression)
 	require.Equal(t, 15, settings.NoiseSuppressionDb)
+	require.Equal(t, -50, settings.MicSensitivityDb)
 	require.Equal(t, 120, settings.TTSPhraseLimitRunes)
 	require.True(t, settings.PreserveThinking)
 	require.Empty(t, settings.AudioInputDevice)
@@ -310,6 +323,7 @@ func TestSettingsServiceGetSettingsDefaults(t *testing.T) {
 		"lilyVoiceEnabled":true,
 		"noiseSuppression":true,
 		"noiseSuppressionDb":15,
+		"micSensitivityDb":-50,
 		"ttsPhraseLimitRunes":120,
 		"preserveThinking":true,
 		"audioInputDevice":"",
@@ -385,6 +399,13 @@ func TestSettingsServiceUpdateVoiceSettings(t *testing.T) {
 			},
 		},
 		{
+			name: "mic sensitivity db",
+			call: func(svc *ui.SettingsService) error { return svc.UpdateMicSensitivityDb(-30) },
+			check: func(t *testing.T, backend *fakeSettingsBackend) {
+				require.Equal(t, []int{-30}, backend.micSensitivities)
+			},
+		},
+		{
 			name: "tts phrase limit runes",
 			call: func(svc *ui.SettingsService) error { return svc.UpdateTTSPhraseLimitRunes(40) },
 			check: func(t *testing.T, backend *fakeSettingsBackend) {
@@ -453,6 +474,12 @@ func TestSettingsServiceUpdateVoiceSettings(t *testing.T) {
 			updateErr: boom,
 			call:      func(svc *ui.SettingsService) error { return svc.UpdateNoiseSuppressionDb(30) },
 			wantErr:   "ui: update noise suppression db: save failed",
+		},
+		{
+			name:      "mic sensitivity db error",
+			updateErr: boom,
+			call:      func(svc *ui.SettingsService) error { return svc.UpdateMicSensitivityDb(-30) },
+			wantErr:   "ui: update microphone sensitivity db: save failed",
 		},
 		{
 			name:      "tts phrase limit runes error",

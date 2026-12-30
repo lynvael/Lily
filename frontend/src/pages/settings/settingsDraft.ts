@@ -3,6 +3,7 @@ import type { Settings } from "../../shared/api/backend";
 import {
   DEFAULT_BARGE_IN,
   DEFAULT_LILY_VOICE_ENABLED,
+  DEFAULT_MIC_SENSITIVITY_DB,
   DEFAULT_MICROPHONE_ENABLED,
   DEFAULT_NOISE_SUPPRESSION,
   DEFAULT_NOISE_SUPPRESSION_DB,
@@ -62,6 +63,7 @@ export interface DraftValues {
   bargeIn: boolean;
   noiseSuppression: boolean;
   noiseSuppressionDb: number;
+  micSensitivityDb: number;
   ttsPhraseLimitRunes: number;
   preserveThinking: boolean;
   microphoneEnabled: boolean;
@@ -94,6 +96,7 @@ export function emptySettingsDraft(): DraftValues {
     bargeIn: DEFAULT_BARGE_IN,
     noiseSuppression: DEFAULT_NOISE_SUPPRESSION,
     noiseSuppressionDb: DEFAULT_NOISE_SUPPRESSION_DB,
+    micSensitivityDb: DEFAULT_MIC_SENSITIVITY_DB,
     ttsPhraseLimitRunes: DEFAULT_TTS_PHRASE_LIMIT_RUNES,
     preserveThinking: DEFAULT_PRESERVE_THINKING,
     microphoneEnabled: DEFAULT_MICROPHONE_ENABLED,
@@ -119,6 +122,7 @@ export function draftValuesFromSettings(settings: Settings): DraftValues {
     bargeIn: settings.bargeIn,
     noiseSuppression: settings.noiseSuppression,
     noiseSuppressionDb: settings.noiseSuppressionDb,
+    micSensitivityDb: settings.micSensitivityDb,
     ttsPhraseLimitRunes: settings.ttsPhraseLimitRunes,
     preserveThinking: settings.preserveThinking,
     microphoneEnabled: settings.microphoneEnabled,
@@ -171,6 +175,7 @@ export function syncSettingsDraft(
       bargeIn: syncField("bargeIn", next.bargeIn),
       noiseSuppression: syncField("noiseSuppression", next.noiseSuppression),
       noiseSuppressionDb: syncField("noiseSuppressionDb", next.noiseSuppressionDb),
+      micSensitivityDb: syncField("micSensitivityDb", next.micSensitivityDb),
       ttsPhraseLimitRunes: syncField("ttsPhraseLimitRunes", next.ttsPhraseLimitRunes),
       preserveThinking: syncField("preserveThinking", next.preserveThinking),
       microphoneEnabled: syncField("microphoneEnabled", next.microphoneEnabled),

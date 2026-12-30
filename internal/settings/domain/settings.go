@@ -32,6 +32,11 @@ const (
 	// MinNoiseSuppressionDb and MaxNoiseSuppressionDb bound the ceiling in dB.
 	MinNoiseSuppressionDb = 0
 	MaxNoiseSuppressionDb = 40
+	// DefaultMicSensitivityDb is the default speech-start sensitivity in dBFS.
+	DefaultMicSensitivityDb = -50
+	// MinMicSensitivityDb and MaxMicSensitivityDb bound the sensitivity in dBFS.
+	MinMicSensitivityDb = -80
+	MaxMicSensitivityDb = 0
 	// DefaultTTSPhraseLimitRunes is the default TTS phrase split soft limit.
 	DefaultTTSPhraseLimitRunes = 120
 	// MinTTSPhraseLimitRunes and MaxTTSPhraseLimitRunes bound the phrase limit.
@@ -58,6 +63,7 @@ const (
 	FieldBargeIn             = "bargeIn"
 	FieldNoiseSuppression    = "noiseSuppression"
 	FieldNoiseSuppressionDb  = "noiseSuppressionDb"
+	FieldMicSensitivityDb    = "micSensitivityDb"
 	FieldTTSPhraseLimitRunes = "ttsPhraseLimitRunes"
 	FieldPreserveThinking    = "preserveThinking"
 	FieldAudioInputDevice    = "audioInputDevice"
@@ -92,6 +98,7 @@ type Settings struct {
 	bargeIn             bool
 	noiseSuppression    bool
 	noiseSuppressionDb  int
+	micSensitivityDb    int
 	ttsPhraseLimitRunes int
 	preserveThinking    bool
 	audioInputDevice    string
@@ -109,9 +116,10 @@ type Settings struct {
 
 // NewSettings creates empty settings: no model profile, no audio profiles,
 // default generation params, full playback volume, default voice, barge-in
-// enabled, noise suppression enabled at 15 dB, the default TTS phrase limit,
-// stored reasoning replayed to the model, microphone capture and Lily's voice
-// enabled and the system default audio devices.
+// enabled, noise suppression enabled at 15 dB, speech-start sensitivity at
+// -50 dBFS, the default TTS phrase limit, stored reasoning replayed to the
+// model, microphone capture and Lily's voice enabled and the system default
+// audio devices.
 func NewSettings(now time.Time) Settings {
 	return Settings{
 		defaultModel:        convdomain.ModelProfile{Params: convdomain.DefaultGenerationParams()},
@@ -119,6 +127,7 @@ func NewSettings(now time.Time) Settings {
 		bargeIn:             DefaultBargeIn,
 		noiseSuppression:    DefaultNoiseSuppression,
 		noiseSuppressionDb:  DefaultNoiseSuppressionDb,
+		micSensitivityDb:    DefaultMicSensitivityDb,
 		ttsPhraseLimitRunes: DefaultTTSPhraseLimitRunes,
 		preserveThinking:    DefaultPreserveThinking,
 		microphoneEnabled:   DefaultMicrophoneEnabled,
@@ -147,6 +156,7 @@ func RestoreSettings(
 	lilyVoiceEnabled bool,
 	noiseSuppression bool,
 	noiseSuppressionDb int,
+	micSensitivityDb int,
 	ttsPhraseLimitRunes int,
 	preserveThinking bool,
 	audioInputDevice string,
@@ -180,6 +190,9 @@ func RestoreSettings(
 	if err := validateNoiseSuppressionDb(noiseSuppressionDb); err != nil {
 		return Settings{}, fmt.Errorf("settings: restore: %w", err)
 	}
+	if err := validateMicSensitivityDb(micSensitivityDb); err != nil {
+		return Settings{}, fmt.Errorf("settings: restore: %w", err)
+	}
 	if err := validateTTSPhraseLimitRunes(ttsPhraseLimitRunes); err != nil {
 		return Settings{}, fmt.Errorf("settings: restore: %w", err)
 	}
@@ -205,6 +218,7 @@ func RestoreSettings(
 		lilyVoiceEnabled:    lilyVoiceEnabled,
 		noiseSuppression:    noiseSuppression,
 		noiseSuppressionDb:  noiseSuppressionDb,
+		micSensitivityDb:    micSensitivityDb,
 		ttsPhraseLimitRunes: ttsPhraseLimitRunes,
 		preserveThinking:    preserveThinking,
 		audioInputDevice:    inputDevice,
@@ -224,6 +238,7 @@ func (s *Settings) TTSVoice() string                      { return s.ttsVoice }
 func (s *Settings) BargeIn() bool                         { return s.bargeIn }
 func (s *Settings) NoiseSuppression() bool                { return s.noiseSuppression }
 func (s *Settings) NoiseSuppressionDb() int               { return s.noiseSuppressionDb }
+func (s *Settings) MicSensitivityDb() int                 { return s.micSensitivityDb }
 func (s *Settings) TTSPhraseLimitRunes() int              { return s.ttsPhraseLimitRunes }
 func (s *Settings) PreserveThinking() bool                { return s.preserveThinking }
 func (s *Settings) AudioInputDevice() string              { return s.audioInputDevice }
@@ -335,6 +350,16 @@ func (s *Settings) UpdateNoiseSuppressionDb(db int, now time.Time) error {
 	return nil
 }
 
+// UpdateMicSensitivityDb sets the speech-start sensitivity threshold in dBFS.
+func (s *Settings) UpdateMicSensitivityDb(db int, now time.Time) error {
+	if err := validateMicSensitivityDb(db); err != nil {
+		return fmt.Errorf("settings: update microphone sensitivity db: %w", err)
+	}
+	s.micSensitivityDb = db
+	s.touch(FieldMicSensitivityDb, now)
+	return nil
+}
+
 // UpdateTTSPhraseLimitRunes sets the TTS phrase split soft limit in runes.
 func (s *Settings) UpdateTTSPhraseLimitRunes(runes int, now time.Time) error {
 	if err := validateTTSPhraseLimitRunes(runes); err != nil {
@@ -432,6 +457,19 @@ func validateNoiseSuppressionDb(db int) error {
 			db,
 			MinNoiseSuppressionDb,
 			MaxNoiseSuppressionDb,
+		)
+	}
+	return nil
+}
+
+func validateMicSensitivityDb(db int) error {
+	if db < MinMicSensitivityDb || db > MaxMicSensitivityDb {
+		return fmt.Errorf(
+			"%w: %d out of [%d,%d]",
+			ErrInvalidMicSensitivityDb,
+			db,
+			MinMicSensitivityDb,
+			MaxMicSensitivityDb,
 		)
 	}
 	return nil

@@ -11,6 +11,7 @@ export interface PendingUpdates {
   bargeIn?: boolean;
   noiseSuppression?: boolean;
   noiseSuppressionDb?: number;
+  micSensitivityDb?: number;
   ttsPhraseLimitRunes?: number;
   preserveThinking?: boolean;
   microphoneEnabled?: boolean;
@@ -33,6 +34,7 @@ const SETTINGS_FIELD_MAP = {
   bargeIn: true,
   noiseSuppression: true,
   noiseSuppressionDb: true,
+  micSensitivityDb: true,
   ttsPhraseLimitRunes: true,
   preserveThinking: true,
   microphoneEnabled: true,

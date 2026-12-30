@@ -33,7 +33,7 @@ func voiceFallbackSettings(t *testing.T, lilyVoice bool) *settingsapp.Service {
 			Params:       convdomain.DefaultGenerationParams(),
 		},
 		"stt-1", "tts-1", "", "", "",
-		0.4, "custom-voice", true, true, lilyVoice, true, 15, 120, true,
+		0.4, "custom-voice", true, true, lilyVoice, true, 15, -50, 120, true,
 		"in-mic", "out-dev", now,
 	)
 	require.NoError(t, err)

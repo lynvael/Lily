@@ -86,6 +86,8 @@ type preferenceSnapshot struct {
 	preserveThinking  bool
 	microphoneEnabled bool
 	lilyVoiceEnabled  bool
+	bargeIn           bool
+	micSensitivityDb  int
 	toolsAccess       domain.ToolsAccess
 	mcp               domain.MCPPreferences
 	instructions      []domain.Instruction
@@ -177,6 +179,8 @@ func (s *Service) publishPreferencesLocked() {
 		preserveThinking:  s.current.PreserveThinking(),
 		microphoneEnabled: s.current.MicrophoneEnabled(),
 		lilyVoiceEnabled:  s.current.LilyVoiceEnabled(),
+		bargeIn:           s.current.BargeIn(),
+		micSensitivityDb:  s.current.MicSensitivityDb(),
 		toolsAccess: domain.ToolsAccess{
 			Enabled:    s.current.ToolsEnabled(),
 			Generation: s.toolsGeneration,
@@ -264,6 +268,17 @@ func (s *Service) VoiceCapabilitiesSnapshot() (microphoneEnabled, lilyVoiceEnabl
 	return snapshot.microphoneEnabled, snapshot.lilyVoiceEnabled, true
 }
 
+// CapturePreferencesSnapshot returns the committed per-frame capture gate
+// preferences without taking the writer lock; ok is false before settings are
+// loaded.
+func (s *Service) CapturePreferencesSnapshot() (bargeIn bool, micSensitivityDb int, ok bool) {
+	snapshot := s.preferences.Load()
+	if snapshot == nil {
+		return false, 0, false
+	}
+	return snapshot.bargeIn, snapshot.micSensitivityDb, true
+}
+
 func (s *Service) ensureLoadedLocked(ctx context.Context) error {
 	if s.loaded {
 		return nil
@@ -326,6 +341,7 @@ func cleanupMissingReferences(
 		current.LilyVoiceEnabled(),
 		current.NoiseSuppression(),
 		current.NoiseSuppressionDb(),
+		current.MicSensitivityDb(),
 		current.TTSPhraseLimitRunes(),
 		current.PreserveThinking(),
 		current.AudioInputDevice(),
@@ -477,6 +493,14 @@ func (s *Service) UpdateNoiseSuppression(ctx context.Context, enabled bool) erro
 func (s *Service) UpdateNoiseSuppressionDb(ctx context.Context, db int) error {
 	return s.updateSetting(ctx, "noise suppression db", func(settings *domain.Settings, now time.Time) error {
 		return settings.UpdateNoiseSuppressionDb(db, now)
+	})
+}
+
+// UpdateMicSensitivityDb sets the speech-start sensitivity threshold in dBFS
+// (-80..0).
+func (s *Service) UpdateMicSensitivityDb(ctx context.Context, db int) error {
+	return s.updateSetting(ctx, "microphone sensitivity db", func(settings *domain.Settings, now time.Time) error {
+		return settings.UpdateMicSensitivityDb(db, now)
 	})
 }
 

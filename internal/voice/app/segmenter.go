@@ -93,6 +93,10 @@ func samplesDuration(n int64) time.Duration {
 }
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
+func micSensitivityRMS(db int) float64 {
+	return math.Pow(10, float64(db)/20)
+}
+
 type segmenterState int
 
 const (
@@ -117,7 +121,8 @@ type ProcessResult struct {
 
 // Segmenter implements the speech segmentation rules over VAD probabilities.
 //
-// A frame starts speech when prob >= Threshold; speech ends when prob <
+// A frame starts speech when prob >= Threshold and its RMS reaches the
+// configured minimum; speech ends when prob <
 // NegThreshold and stays below for MinSilenceDuration. SpeechPad is kept as
 // pre-roll before the trigger frame. The frame on which the exit threshold
 // triggers is always included in the segment in full, so the tail is at least
@@ -169,8 +174,10 @@ func (s *Segmenter) Reset() {
 	s.exitFrameSamples = 0
 }
 
-// Process consumes one VAD frame and its probability.
-func (s *Segmenter) Process(frame []float32, probability float64) ProcessResult {
+// Process consumes one VAD frame, its probability and the minimum frame RMS
+// (linear amplitude) required to start speech from silence. Once speech has
+// started the RMS gate no longer applies.
+func (s *Segmenter) Process(frame []float32, probability, minStartRMS float64) ProcessResult {
 	var res ProcessResult
 	if len(frame) == 0 {
 		return res
@@ -179,7 +186,9 @@ func (s *Segmenter) Process(frame []float32, probability float64) ProcessResult 
 	switch s.state {
 	case segSilence:
 		if probability >= s.threshold {
-			s.startSpeech(samples, &res)
+			if rms, _ := segmentLevel(samples); rms >= minStartRMS {
+				s.startSpeech(samples, &res)
+			}
 		}
 	case segSpeech:
 		if probability < s.negThreshold {

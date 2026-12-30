@@ -425,7 +425,7 @@ func newTestCoordinatorEnv(
 				SystemPrompt: "You are Lily.",
 				Params:       convdomain.DefaultGenerationParams(),
 			},
-			"", "", "", "", "", 1, "", false, true, true, true, 15, 120, true, "", "", time.Now(),
+			"", "", "", "", "", 1, "", false, true, true, true, 15, -50, 120, true, "", "", time.Now(),
 		)
 		require.NoError(t, err)
 		settingsSvc = newTestSettingsService(t, &fakeSettingsStore{settings: stored})

@@ -105,14 +105,17 @@ import {
   DEFAULT_BARGE_IN,
   DEFAULT_LILY_VOICE_ENABLED,
   DEFAULT_MAX_TOKENS,
+  DEFAULT_MIC_SENSITIVITY_DB,
   DEFAULT_MICROPHONE_ENABLED,
   DEFAULT_NOISE_SUPPRESSION,
   DEFAULT_NOISE_SUPPRESSION_DB,
   DEFAULT_PRESERVE_THINKING,
   DEFAULT_TTS_PHRASE_LIMIT_RUNES,
   MAX_ARBITER_PROMPT_LENGTH,
+  MAX_MIC_SENSITIVITY_DB,
   MAX_TTS_PHRASE_LIMIT_RUNES,
   MAX_TTS_VOICE_LENGTH,
+  MIN_MIC_SENSITIVITY_DB,
   MIN_TTS_PHRASE_LIMIT_RUNES,
 } from "./defaults";
 
@@ -921,6 +924,7 @@ const DEFAULT_SETTINGS: Settings = {
   bargeIn: DEFAULT_BARGE_IN,
   noiseSuppression: DEFAULT_NOISE_SUPPRESSION,
   noiseSuppressionDb: DEFAULT_NOISE_SUPPRESSION_DB,
+  micSensitivityDb: DEFAULT_MIC_SENSITIVITY_DB,
   ttsPhraseLimitRunes: DEFAULT_TTS_PHRASE_LIMIT_RUNES,
   preserveThinking: DEFAULT_PRESERVE_THINKING,
   microphoneEnabled: DEFAULT_MICROPHONE_ENABLED,
@@ -2628,6 +2632,22 @@ class MockBackend implements Backend {
     this.settings = { ...this.settings, noiseSuppressionDb: db };
   }
 
+  async updateMicSensitivityDb(db: number): Promise<void> {
+    await delay(LATENCY_MS);
+    throwIfMockSettingsSaveError();
+    if (
+      !Number.isFinite(db) ||
+      !Number.isInteger(db) ||
+      db < MIN_MIC_SENSITIVITY_DB ||
+      db > MAX_MIC_SENSITIVITY_DB
+    ) {
+      throw new Error(
+        `Microphone sensitivity must be an integer between ${MIN_MIC_SENSITIVITY_DB} and ${MAX_MIC_SENSITIVITY_DB} dBFS`,
+      );
+    }
+    this.settings = { ...this.settings, micSensitivityDb: db };
+  }
+
   async updateTTSPhraseLimitRunes(runes: number): Promise<void> {
     await delay(LATENCY_MS);
     throwIfMockSettingsSaveError();
@@ -3357,7 +3377,15 @@ class MockBackend implements Backend {
       this.micMonitorTimer = setInterval(() => {
         this.micMonitorPhase += 1;
         const level = 0.1 + 0.35 * Math.abs(Math.sin(this.micMonitorPhase / 4));
-        this.emitMicLevel({ level });
+        const inputDbfs = Math.max(
+          MIN_MIC_SENSITIVITY_DB,
+          Math.min(MAX_MIC_SENSITIVITY_DB, level * 80 - 80),
+        );
+        this.emitMicLevel({
+          level,
+          inputDbfs,
+          processed: this.micEnabled,
+        });
       }, MIC_MONITOR_INTERVAL_MS);
       return;
     }

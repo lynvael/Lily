@@ -146,7 +146,12 @@ func (e2ePrefs) ActiveTTSProfile(context.Context) (engines.ProfileID, error) {
 	return "tts", nil
 }
 
-func (e2ePrefs) BargeInEnabled(context.Context) (bool, error) { return true, nil }
+func (e2ePrefs) CapturePreferences(context.Context) (voiceports.CapturePreferences, error) {
+	return voiceports.CapturePreferences{
+		BargeIn:          true,
+		MicSensitivityDb: voiceports.DefaultMicSensitivityDb,
+	}, nil
+}
 
 func (e2ePrefs) MicrophoneEnabled(context.Context) (bool, error) { return true, nil }
 

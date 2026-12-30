@@ -26,6 +26,7 @@ type SettingsBackend interface {
 	UpdateLilyVoiceEnabled(ctx context.Context, enabled bool) error
 	UpdateNoiseSuppression(ctx context.Context, enabled bool) error
 	UpdateNoiseSuppressionDb(ctx context.Context, db int) error
+	UpdateMicSensitivityDb(ctx context.Context, db int) error
 	UpdateTTSPhraseLimitRunes(ctx context.Context, runes int) error
 	UpdatePreserveThinking(ctx context.Context, enabled bool) error
 	UpdateAudioInputDevice(ctx context.Context, id string) error
@@ -88,6 +89,7 @@ func (s *SettingsService) GetSettings() (Settings, error) {
 		LilyVoiceEnabled:           current.LilyVoiceEnabled(),
 		NoiseSuppression:           current.NoiseSuppression(),
 		NoiseSuppressionDb:         current.NoiseSuppressionDb(),
+		MicSensitivityDb:           current.MicSensitivityDb(),
 		TTSPhraseLimitRunes:        current.TTSPhraseLimitRunes(),
 		PreserveThinking:           current.PreserveThinking(),
 		AudioInputDevice:           current.AudioInputDevice(),
@@ -196,6 +198,13 @@ func (s *SettingsService) UpdateNoiseSuppression(enabled bool) error {
 func (s *SettingsService) UpdateNoiseSuppressionDb(db int) error {
 	if err := s.settings.UpdateNoiseSuppressionDb(context.Background(), db); err != nil {
 		return fmt.Errorf("ui: update noise suppression db: %w", err)
+	}
+	return nil
+}
+
+func (s *SettingsService) UpdateMicSensitivityDb(db int) error {
+	if err := s.settings.UpdateMicSensitivityDb(context.Background(), db); err != nil {
+		return fmt.Errorf("ui: update microphone sensitivity db: %w", err)
 	}
 	return nil
 }

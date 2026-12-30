@@ -69,10 +69,13 @@ func (c *captureFramer) setResampler(resampler *audio.Resampler) {
 	c.resampler = resampler
 }
 
-func (c *captureFramer) write(mono []float32) {
+func (c *captureFramer) write(mono []float32, processed bool) {
 	c.resampled = c.resampler.Process(c.resampled[:0], mono)
 	c.frames = c.framer.Write(c.frames[:0], c.resampled)
 	for i := range c.frames {
+		if c.p.level != nil {
+			c.p.level.observeInputSamples(c.frames[i][:], processed)
+		}
 		select {
 		case c.p.frames <- c.frames[i]:
 		default:
@@ -216,7 +219,7 @@ func (st *captureEchoStage) processDeviceFrame(mono []float32) bool {
 		if !st.bypassed {
 			st.processEchoFrame()
 		}
-		st.sink.write(st.frameBuf[:])
+		st.sink.write(st.frameBuf[:], !st.bypassed)
 	}
 	if st.bypassed {
 		st.flushBypassRemainder()
@@ -231,13 +234,13 @@ func (st *captureEchoStage) processDeviceFrame(mono []float32) bool {
 // to bypass, so a mid-device-frame bypass does not drop those samples.
 func (st *captureEchoStage) flushBypassRemainder() {
 	if st.frameFill > 0 {
-		st.sink.write(st.frameBuf[:st.frameFill])
+		st.sink.write(st.frameBuf[:st.frameFill], false)
 		st.frameFill = 0
 	}
 	if st.up != nil {
 		st.upTail = st.up.Flush(st.upTail[:0])
 		if len(st.upTail) > 0 {
-			st.sink.write(st.upTail)
+			st.sink.write(st.upTail, false)
 		}
 	}
 }

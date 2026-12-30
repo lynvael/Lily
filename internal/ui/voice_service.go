@@ -177,7 +177,9 @@ func (s *VoiceEventSink) VoiceMicLevel(event voiceapp.VoiceMicLevelEvent) {
 		return
 	}
 	s.emitter.Emit(EventVoiceMicLevel, VoiceMicLevelPayload{
-		Level: event.Level,
-		Error: event.Error,
+		Level:     event.Level,
+		InputDbfs: event.InputDbfs,
+		Processed: event.Processed,
+		Error:     event.Error,
 	})
 }

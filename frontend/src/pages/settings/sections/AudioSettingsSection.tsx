@@ -17,12 +17,17 @@ import {
 } from "../../../shared/ui/select";
 import { Slider } from "../../../shared/ui/slider";
 import { getBackend, type AudioDevice } from "../../../shared/api/backend";
-import { DEFAULT_MICROPHONE_ENABLED } from "../../../shared/api/defaults";
+import {
+  DEFAULT_MICROPHONE_ENABLED,
+  MAX_MIC_SENSITIVITY_DB,
+  MIN_MIC_SENSITIVITY_DB,
+} from "../../../shared/api/defaults";
 import { errorMessage } from "../../../shared/lib/utils";
 import { useSettingsStore } from "../../../entities/settings";
 import { useVoiceStore } from "../../../entities/voice";
 import { useVoiceMicLevelEvents } from "../../../widgets/voice-panel";
 import { cn } from "cn";
+import { dbfsToPercent, formatDbfs } from "../micSensitivity";
 
 /** Radix Select rejects empty item values: use a sentinel for "system default". */
 const SYSTEM_DEFAULT_VALUE = "__system_default__";
@@ -84,6 +89,105 @@ function AudioMicLevelTest({
   );
 }
 
+function MicSensitivityControl({
+  value,
+  onValueChange,
+  audioUsable,
+  microphoneEnabled,
+}: {
+  value: number;
+  onValueChange: (values: number[]) => void;
+  audioUsable: boolean;
+  microphoneEnabled: boolean;
+}) {
+  useVoiceMicLevelEvents();
+  const micInputDbfs = useVoiceStore((state) => state.micInputDbfs);
+  const micProcessed = useVoiceStore((state) => state.micProcessed);
+  const monitorError = useVoiceStore((state) => state.monitorError);
+  const micTestEnabled = audioUsable && microphoneEnabled;
+  const visibleInputDbfs =
+    micTestEnabled && monitorError === null ? micInputDbfs : null;
+  const inputPercent =
+    visibleInputDbfs !== null ? dbfsToPercent(visibleInputDbfs) : 0;
+  const thresholdPercent = dbfsToPercent(value);
+  const showRawPreview = visibleInputDbfs !== null && micProcessed === false;
+  const trackClassName = cn(
+    "h-2 w-full overflow-hidden rounded-full bg-muted",
+    (!micTestEnabled || monitorError) && "opacity-50",
+  );
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center justify-between gap-4">
+        <Label id="mic-sensitivity-label" htmlFor="mic-sensitivity">
+          Microphone sensitivity
+        </Label>
+        <span className="text-sm text-muted-foreground tabular-nums">{value} dBFS</span>
+      </div>
+
+      <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span id="mic-sensitivity-input-label">Input level</span>
+        <span className="flex items-center gap-2">
+          {showRawPreview && <span>Raw input preview</span>}
+          <span className="tabular-nums">
+            {visibleInputDbfs !== null ? formatDbfs(visibleInputDbfs) : "No input data"}
+          </span>
+        </span>
+      </div>
+
+      <div className="relative h-2">
+        {visibleInputDbfs !== null ? (
+          <div
+            role="meter"
+            aria-labelledby="mic-sensitivity-input-label"
+            aria-valuemin={MIN_MIC_SENSITIVITY_DB}
+            aria-valuemax={MAX_MIC_SENSITIVITY_DB}
+            aria-valuenow={Math.round(visibleInputDbfs)}
+            aria-valuetext={formatDbfs(visibleInputDbfs)}
+            className={trackClassName}
+          >
+            <div
+              className="h-full rounded-full bg-primary transition-[width] duration-100"
+              style={{ width: `${inputPercent}%` }}
+            />
+          </div>
+        ) : (
+          <div aria-hidden="true" className={trackClassName} />
+        )}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 w-0.5 -translate-x-1/2 rounded-full bg-foreground/80"
+          style={{ left: `${thresholdPercent}%` }}
+        />
+      </div>
+
+      <Slider
+        id="mic-sensitivity"
+        aria-labelledby="mic-sensitivity-label"
+        aria-describedby="mic-sensitivity-hint"
+        min={MIN_MIC_SENSITIVITY_DB}
+        max={MAX_MIC_SENSITIVITY_DB}
+        step={1}
+        value={[value]}
+        onValueChange={onValueChange}
+      />
+
+      <div
+        className="flex justify-between text-xs text-muted-foreground tabular-nums"
+        aria-hidden="true"
+      >
+        <span>{MIN_MIC_SENSITIVITY_DB} dBFS</span>
+        <span>{MAX_MIC_SENSITIVITY_DB} dBFS</span>
+      </div>
+
+      <p id="mic-sensitivity-hint" className="text-xs text-muted-foreground">
+        Only affects when speech starts. Lower values pick up quieter voices. 0 dBFS is
+        full scale.
+      </p>
+    </div>
+  );
+}
+
 function withSelectedDevice(
   devices: AudioDevice[],
   selectedId: string,
@@ -104,6 +208,8 @@ interface AudioSettingsSectionProps {
   audioOutputDevice: string;
   onAudioInputDeviceChange: (id: string) => void;
   onAudioOutputDeviceChange: (id: string) => void;
+  micSensitivityDb: number;
+  onMicSensitivityDbChange: (values: number[]) => void;
   playbackVolume: number;
   onPlaybackVolumeChange: (values: number[]) => void;
 }
@@ -113,6 +219,8 @@ export function AudioSettingsSection({
   audioOutputDevice,
   onAudioInputDeviceChange,
   onAudioOutputDeviceChange,
+  micSensitivityDb,
+  onMicSensitivityDbChange,
   playbackVolume,
   onPlaybackVolumeChange,
 }: AudioSettingsSectionProps) {
@@ -296,6 +404,13 @@ export function AudioSettingsSection({
           audioUsable={audioUsable}
           microphoneEnabled={microphoneEnabled}
           onRetry={() => setMonitorRetry((count) => count + 1)}
+        />
+
+        <MicSensitivityControl
+          value={micSensitivityDb}
+          onValueChange={onMicSensitivityDbChange}
+          audioUsable={audioUsable}
+          microphoneEnabled={microphoneEnabled}
         />
 
         <div className="flex flex-col gap-2 border-t pt-5">

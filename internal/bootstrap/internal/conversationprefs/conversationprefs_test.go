@@ -113,7 +113,7 @@ func TestProviderActiveModelProfile(t *testing.T) {
 			SystemPrompt: "You are Lily.",
 			Params:       convdomain.DefaultGenerationParams(),
 		},
-		"", "", "", "", "", 1, "", false, true, true, true, 15, 120, true, "", "", time.Now(),
+		"", "", "", "", "", 1, "", false, true, true, true, 15, -50, 120, true, "", "", time.Now(),
 	)
 	require.NoError(t, err)
 	svc := newTestSettingsService(t, &fakeSettingsStore{settings: restored})
@@ -152,7 +152,7 @@ func TestProviderPreserveThinking(t *testing.T) {
 			restored, err := settingsdomain.RestoreSettings(
 				convdomain.ModelProfile{},
 				"stt-1", "tts-1", "decision-1", "", "",
-				1, "", false, true, true, true, 15, 120, tc.preserve, "", "", time.Now(),
+				1, "", false, true, true, true, 15, -50, 120, tc.preserve, "", "", time.Now(),
 			)
 			require.NoError(t, err)
 			svc := newTestSettingsService(t, &fakeSettingsStore{settings: restored, err: tc.storeErr})

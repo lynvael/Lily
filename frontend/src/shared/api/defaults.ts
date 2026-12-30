@@ -3,6 +3,9 @@
 
 export const DEFAULT_NOISE_SUPPRESSION = true;
 export const DEFAULT_NOISE_SUPPRESSION_DB = 15;
+export const DEFAULT_MIC_SENSITIVITY_DB = -50;
+export const MIN_MIC_SENSITIVITY_DB = -80;
+export const MAX_MIC_SENSITIVITY_DB = 0;
 export const DEFAULT_TTS_PHRASE_LIMIT_RUNES = 120;
 export const DEFAULT_PRESERVE_THINKING = true;
 export const DEFAULT_BARGE_IN = true;
