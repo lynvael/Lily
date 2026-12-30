@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { VoiceInterruptionEvent } from "../src/shared/api/backend.ts";
+import type { VoiceDraft, VoiceInterruptionEvent } from "../src/shared/api/backend.ts";
 import {
   VOICE_INTERRUPTION_LABEL,
   VOICE_PROFILE_SWITCHING_REASON,
+  deriveVoiceCountdown,
   deriveVoicePanelMode,
   type VoicePanelModeInput,
 } from "../src/widgets/voice-panel/voicePanelMode.ts";
@@ -35,6 +36,19 @@ const interruption: VoiceInterruptionEvent = {
   decision: "retort",
   transcript: "hey",
 };
+
+function voiceDraft(overrides: Partial<VoiceDraft> = {}): VoiceDraft {
+  return {
+    version: 1,
+    status: "capturing",
+    text: "",
+    countdownMs: 2500,
+    autoSend: true,
+    recoverable: false,
+    pendingFragments: 0,
+    ...overrides,
+  };
+}
 
 test("chat idle shows only the collapsed microphone control", () => {
   const mode = deriveVoicePanelMode(panelInput());
@@ -448,6 +462,56 @@ test("interruption labels cover every decision including silence", () => {
     }),
   );
   assert.equal(mode.showInterruption, true);
+});
+
+test("countdown shows remaining time and progress while auto-send is armed", () => {
+  const view = deriveVoiceCountdown(voiceDraft({ countdownMs: 1250 }), 2500);
+  assert.equal(view.visible, true);
+  assert.equal(view.kind, "countdown");
+  assert.equal(view.label, "1.3 s");
+  assert.equal(view.accessibleLabel, "Auto-send in 1.3 seconds");
+  assert.equal(view.progressPercent, 50);
+
+  const full = deriveVoiceCountdown(voiceDraft({ countdownMs: 2500 }), 2500);
+  assert.equal(full.progressPercent, 100);
+
+  const clamped = deriveVoiceCountdown(voiceDraft({ countdownMs: 9999 }), 2500);
+  assert.equal(clamped.progressPercent, 100);
+  assert.equal(clamped.label, "2.5 s");
+
+  const resumedSpeech = deriveVoiceCountdown(voiceDraft({ countdownMs: 2500 }), 2500);
+  assert.equal(resumedSpeech.progressPercent, 100);
+});
+
+test("countdown hides when idle, not armed or elapsed, and shows pending STT after elapsed", () => {
+  assert.equal(deriveVoiceCountdown(voiceDraft({ status: "idle" }), 2500).visible, false);
+  assert.equal(deriveVoiceCountdown(voiceDraft({ autoSend: false }), 2500).visible, false);
+  assert.equal(deriveVoiceCountdown(voiceDraft({ countdownMs: 0 }), 2500).visible, false);
+  assert.equal(
+    deriveVoiceCountdown(
+      voiceDraft({ status: "recoverable", recoverable: true, autoSend: false }),
+      2500,
+    ).visible,
+    false,
+  );
+
+  const pending = deriveVoiceCountdown(
+    voiceDraft({ status: "transcribing", countdownMs: 0, pendingFragments: 1 }),
+    2500,
+  );
+  assert.equal(pending.visible, true);
+  assert.equal(pending.kind, "pending");
+  assert.equal(pending.label, "Waiting for transcription…");
+  assert.equal(pending.accessibleLabel, "Waiting for transcription…");
+
+  const decision = deriveVoiceCountdown(
+    voiceDraft({ status: "transcribing", countdownMs: 0, pendingFragments: 0 }),
+    2500,
+  );
+  assert.equal(decision.visible, true);
+  assert.equal(decision.kind, "decision");
+  assert.equal(decision.label, "Deciding how to respond…");
+  assert.equal(decision.accessibleLabel, "Deciding how to respond…");
 });
 
 test("profile switching gates new chat capture but keeps active capture, stops and settings usable", () => {

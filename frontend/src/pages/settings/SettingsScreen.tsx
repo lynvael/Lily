@@ -21,6 +21,7 @@ import { MCPSettingsSection } from "./sections/MCPSettingsSection";
 import { ModelSettingsSection } from "./sections/ModelSettingsSection";
 import { ToolsSettingsSection } from "./sections/ToolsSettingsSection";
 import type { ParamsDraft } from "./sampling";
+import { validateDictationDelays } from "./settingsDraft";
 import { VoiceSettingsSection } from "./sections/VoiceSettingsSection";
 import { useDefaultModelController } from "./useDefaultModelController";
 import { useSettingsDraft } from "./useSettingsDraft";
@@ -61,6 +62,9 @@ export function SettingsScreen({ bottomPanel }: { bottomPanel?: ReactNode }) {
   const updateMicSensitivityDb = useSettingsStore(
     (state) => state.updateMicSensitivityDb,
   );
+  const persistDictationDelays = useSettingsStore(
+    (state) => state.persistDictationDelays,
+  );
   const retrySave = useSettingsStore((state) => state.retrySave);
   const flushPending = useSettingsStore((state) => state.flushPending);
   const dismissError = useSettingsStore((state) => state.dismissError);
@@ -82,7 +86,10 @@ export function SettingsScreen({ bottomPanel }: { bottomPanel?: ReactNode }) {
     contextWindow,
     validationErrors,
     maxTokensContextError,
+    fragmentSilenceError,
+    sendSilenceError,
     advancedInvalid,
+    audioInvalid,
     voiceInvalid,
     ttsVoiceError,
     arbiterPromptError,
@@ -152,6 +159,22 @@ export function SettingsScreen({ bottomPanel }: { bottomPanel?: ReactNode }) {
     updateAudioOutputDevice(id);
   };
 
+  const onFragmentSilenceMsChange = (value: number): void => {
+    updateField("fragmentSilenceMs", value);
+    const errors = validateDictationDelays(value, draft.sendSilenceMs);
+    if (errors.fragmentSilenceError === null && errors.sendSilenceError === null) {
+      void persistDictationDelays(value, draft.sendSilenceMs);
+    }
+  };
+
+  const onSendSilenceMsChange = (value: number): void => {
+    updateField("sendSilenceMs", value);
+    const errors = validateDictationDelays(draft.fragmentSilenceMs, value);
+    if (errors.fragmentSilenceError === null && errors.sendSilenceError === null) {
+      void persistDictationDelays(draft.fragmentSilenceMs, value);
+    }
+  };
+
   if (!settings) {
     return (
       <div className="flex h-full flex-col">
@@ -214,6 +237,7 @@ export function SettingsScreen({ bottomPanel }: { bottomPanel?: ReactNode }) {
               </TabsTrigger>
               <TabsTrigger value="audio" className="flex-none">
                 Audio
+                {audioInvalid && <TabErrorDot />}
               </TabsTrigger>
               <TabsTrigger value="voice" className="flex-none">
                 Voice
@@ -264,6 +288,12 @@ export function SettingsScreen({ bottomPanel }: { bottomPanel?: ReactNode }) {
                 onAudioOutputDeviceChange={onAudioOutputDeviceChange}
                 micSensitivityDb={draft.micSensitivityDb}
                 onMicSensitivityDbChange={onMicSensitivityDbChange}
+                fragmentSilenceMs={draft.fragmentSilenceMs}
+                sendSilenceMs={draft.sendSilenceMs}
+                fragmentSilenceError={fragmentSilenceError}
+                sendSilenceError={sendSilenceError}
+                onFragmentSilenceMsChange={onFragmentSilenceMsChange}
+                onSendSilenceMsChange={onSendSilenceMsChange}
                 playbackVolume={draft.playbackVolume}
                 onPlaybackVolumeChange={onPlaybackVolumeChange}
               />

@@ -5,6 +5,7 @@ import { useReplyEvents } from "./useReplyEvents";
 import { openJournalWindow } from "./openJournalWindow";
 import { SettingsScreen } from "../pages/settings";
 import { VoicePanel } from "../widgets/voice-panel";
+import { useVoiceDraftRecovery } from "./useVoiceDraftRecovery";
 import { useVoiceEvents } from "./useVoiceEvents";
 import { useChatStore } from "../entities/conversation";
 import { useProfilesStore } from "../entities/profile";
@@ -42,6 +43,7 @@ export default function App() {
   // be lost when switching to the settings screen.
   useReplyEvents();
   useVoiceEvents();
+  useVoiceDraftRecovery();
 
   useEffect(() => {
     void Promise.all([

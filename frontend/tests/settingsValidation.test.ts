@@ -29,6 +29,8 @@ function makeInput(overrides: Partial<SettingsValidationInput> = {}): SettingsVa
       params: makeParams(),
     },
     contextWindow: 16384,
+    fragmentSilenceMs: 200,
+    sendSilenceMs: 2500,
     ttsVoice: "",
     arbiterSystemPrompt: "",
     arbiterRetortPrompt: "",
@@ -53,6 +55,8 @@ test("fresh-install zero settings with no LLM profile show no error state", () =
       params: makeParams(),
     },
     contextWindow: 0,
+    fragmentSilenceMs: 200,
+    sendSilenceMs: 2500,
     ttsVoice: "",
     arbiterSystemPrompt: "",
     arbiterRetortPrompt: "",
@@ -202,6 +206,46 @@ test("Max tokens base errors win over context checks and edge rounding is preser
   const withinRounded = validateMaxTokens("2000", 8001);
   assert.deepEqual(withinRounded.validationErrors, {});
   assert.equal(withinRounded.maxTokensContextError, null);
+});
+
+test("dictation delays light Audio and enforce send >= fragment", () => {
+  const ok = validateSettingsTabs(makeInput());
+  assert.equal(ok.audioInvalid, false);
+  assert.equal(ok.fragmentSilenceError, null);
+  assert.equal(ok.sendSilenceError, null);
+
+  const equal = validateSettingsTabs(
+    makeInput({ fragmentSilenceMs: 500, sendSilenceMs: 500 }),
+  );
+  assert.equal(equal.audioInvalid, false);
+
+  const reversed = validateSettingsTabs(
+    makeInput({ fragmentSilenceMs: 3000, sendSilenceMs: 2500 }),
+  );
+  assert.equal(reversed.audioInvalid, true);
+  assert.equal(reversed.fragmentSilenceError, null);
+  assert.equal(reversed.sendSilenceError, "Must be at least the fragment pause (3000 ms)");
+  assert.equal(reversed.advancedInvalid, false);
+  assert.equal(reversed.voiceInvalid, false);
+  assert.equal(reversed.hasValidationErrors, true);
+
+  const invalidFragment = validateSettingsTabs(
+    makeInput({ fragmentSilenceMs: Number.NaN, sendSilenceMs: 2500 }),
+  );
+  assert.equal(invalidFragment.audioInvalid, true);
+  assert.equal(
+    invalidFragment.fragmentSilenceError,
+    "Enter a whole number of milliseconds (1 or more)",
+  );
+
+  const invalidSend = validateSettingsTabs(
+    makeInput({ fragmentSilenceMs: 200, sendSilenceMs: 12.5 }),
+  );
+  assert.equal(invalidSend.audioInvalid, true);
+  assert.equal(
+    invalidSend.sendSilenceError,
+    "Enter a whole number of milliseconds (1 or more)",
+  );
 });
 
 test("errors split across Advanced and Voice set only their dots", () => {

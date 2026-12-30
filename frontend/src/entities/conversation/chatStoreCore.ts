@@ -32,7 +32,12 @@ import {
   updateWindowItems,
   type PageWindow,
 } from "../../shared/lib/pageWindow.ts";
-import { restoreDraftText } from "./chatDraft.ts";
+import {
+  mergeRecoveredText,
+  planVoiceDraftRecovery,
+  restoreDraftText,
+  type RecoveredVoiceDraft,
+} from "./chatDraft.ts";
 
 const HISTORY_PAGE_LIMIT = 50;
 
@@ -63,6 +68,8 @@ export interface ChatState {
   streamingMessageId: string | null;
   /** Single composer draft; session-only. */
   draft: string;
+  /** Generic dictation error label retained after a recovered draft is consumed. */
+  voiceRecoveryNotice: string | null;
   /** Chat banner failure (errors not tied to a message). */
   error: UiFailure | null;
   /** Session-only reply diagnostics keyed by assistant message id. */
@@ -82,6 +89,11 @@ export interface ChatState {
   setDraft: (text: string) => void;
   /** Restores text only when the draft is empty; returns whether it wrote. */
   restoreDraft: (text: string) => boolean;
+  /** Appends recovered voice text to the typed draft without overwriting it. */
+  mergeDraft: (text: string) => boolean;
+  /** Applies a drained recoverable voice draft once per version; returns whether it applied. */
+  applyRecoveredVoiceDraft: (draft: RecoveredVoiceDraft) => boolean;
+  dismissVoiceRecoveryNotice: () => void;
 }
 
 export function createChatStore(backend: () => ChatBackend) {
@@ -108,6 +120,7 @@ export function createChatStore(backend: () => ChatBackend) {
     // Identity of the current error banner: a successful reload clears only the
     // banner it recovered from, never a newer unrelated error.
     let bannerTracking = createBannerTracking();
+    let handledVoiceRecoveryVersion = 0;
 
     const errorBanner = (
       failure: UiFailure | null,
@@ -293,6 +306,7 @@ export function createChatStore(backend: () => ChatBackend) {
     cancelling: false,
     streamingMessageId: null,
     draft: "",
+    voiceRecoveryNotice: null,
     error: null,
     replyFailures: {},
 
@@ -660,6 +674,40 @@ export function createChatStore(backend: () => ChatBackend) {
       }
       set({ draft: next });
       return true;
+    },
+
+    mergeDraft: (text) => {
+      const current = get().draft;
+      const next = mergeRecoveredText(current, text);
+      if (next === current) {
+        return false;
+      }
+      set({ draft: next });
+      return true;
+    },
+
+    applyRecoveredVoiceDraft: (voiceDraft) => {
+      const current = get();
+      const plan = planVoiceDraftRecovery(
+        handledVoiceRecoveryVersion,
+        current.voiceRecoveryNotice,
+        voiceDraft,
+      );
+      if (plan === null) {
+        return false;
+      }
+      handledVoiceRecoveryVersion = voiceDraft.version;
+      const draft = mergeRecoveredText(current.draft, plan.mergeText);
+      if (draft !== current.draft || plan.notice !== current.voiceRecoveryNotice) {
+        set({ draft, voiceRecoveryNotice: plan.notice });
+      }
+      return true;
+    },
+
+    dismissVoiceRecoveryNotice: () => {
+      if (get().voiceRecoveryNotice !== null) {
+        set({ voiceRecoveryNotice: null });
+      }
     },
   };
   });

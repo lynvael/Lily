@@ -6,6 +6,7 @@ import {
   emptySettingsDraft,
   syncSettingsDraft,
   validateArbiterPrompt,
+  validateDictationDelays,
   validateTTSVoice,
   type EditedDraftValues,
 } from "../src/pages/settings/settingsDraft.ts";
@@ -39,6 +40,8 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
     noiseSuppression: true,
     noiseSuppressionDb: 15,
     micSensitivityDb: -50,
+    fragmentSilenceMs: 200,
+    sendSilenceMs: 2500,
     ttsPhraseLimitRunes: 120,
     preserveThinking: true,
     microphoneEnabled: true,
@@ -54,6 +57,8 @@ test("emptySettingsDraft uses backend defaults and empty fields", () => {
   assert.equal(draft.noiseSuppression, true);
   assert.equal(draft.noiseSuppressionDb, 15);
   assert.equal(draft.micSensitivityDb, -50);
+  assert.equal(draft.fragmentSilenceMs, 200);
+  assert.equal(draft.sendSilenceMs, 2500);
   assert.equal(draft.ttsPhraseLimitRunes, 120);
   assert.equal(draft.preserveThinking, true);
   assert.equal(draft.microphoneEnabled, true);
@@ -119,6 +124,8 @@ test("draftValuesFromSettings maps settings to form strings", () => {
     noiseSuppression: true,
     noiseSuppressionDb: 15,
     micSensitivityDb: -50,
+    fragmentSilenceMs: 200,
+    sendSilenceMs: 2500,
     ttsPhraseLimitRunes: 120,
     preserveThinking: true,
     microphoneEnabled: true,
@@ -281,6 +288,37 @@ test("validateTTSVoice counts trimmed runes", () => {
   assert.equal(validateTTSVoice("😀".repeat(100)), null);
   assert.equal(validateTTSVoice("я".repeat(101)), "At most 100 characters");
   assert.equal(validateTTSVoice("😀".repeat(101)), "At most 100 characters");
+});
+
+test("dictation delay validation enforces whole positive milliseconds and ordering", () => {
+  assert.deepEqual(validateDictationDelays(200, 2500), {
+    fragmentSilenceError: null,
+    sendSilenceError: null,
+  });
+  assert.deepEqual(validateDictationDelays(500, 500), {
+    fragmentSilenceError: null,
+    sendSilenceError: null,
+  });
+  assert.deepEqual(validateDictationDelays(3000, 2500), {
+    fragmentSilenceError: null,
+    sendSilenceError: "Must be at least the fragment pause (3000 ms)",
+  });
+  assert.deepEqual(validateDictationDelays(Number.NaN, 2500), {
+    fragmentSilenceError: "Enter a whole number of milliseconds (1 or more)",
+    sendSilenceError: null,
+  });
+  assert.deepEqual(validateDictationDelays(0, 0), {
+    fragmentSilenceError: "Enter a whole number of milliseconds (1 or more)",
+    sendSilenceError: "Enter a whole number of milliseconds (1 or more)",
+  });
+  assert.deepEqual(validateDictationDelays(10000, 60000), {
+    fragmentSilenceError: null,
+    sendSilenceError: null,
+  });
+  assert.deepEqual(validateDictationDelays(10001, 60001), {
+    fragmentSilenceError: "At most 10000 ms",
+    sendSilenceError: "At most 60000 ms",
+  });
 });
 
 test("validateArbiterPrompt counts raw runes without trimming", () => {

@@ -2,6 +2,7 @@ import { create } from "zustand";
 import {
   getBackend,
   type AudioDevices,
+  type VoiceDraft,
   type VoiceInterruptionEvent,
   type VoiceMicLevelEvent,
   type VoiceState,
@@ -10,10 +11,14 @@ import {
 } from "../../shared/api/backend";
 import { errorMessage } from "../../shared/lib/utils";
 import {
+  applyDraftEvent,
+  applyDraftSnapshot,
   autoDisableClearsDesired,
+  idleVoiceDraft,
   intentDirection,
   interruptionAfterStateEvent,
   micLevelEventPatch,
+  nextDraftCountdownTotalMs,
   resolveAppliedMicAck,
   resolveRejectedMicAck,
   statusErrorPatch,
@@ -112,8 +117,14 @@ interface VoiceStoreState {
   micProcessed: boolean | null;
   /** Error reported by the mic monitor start or a voice.micLevel event. */
   monitorError: string | null;
+  /** Go-owned continuous dictation draft snapshot (read-only preview). */
+  draft: VoiceDraft;
+  /** Frozen send pause of the current draft, derived from observed countdowns. */
+  draftCountdownTotalMs: number;
 
   loadStatus: () => Promise<void>;
+  applyVoiceDraft: (draft: VoiceDraft) => void;
+  dismissVoiceDraft: () => Promise<void>;
   enableMic: () => Promise<boolean>;
   disableMic: () => Promise<boolean>;
   setVolume: (volume: number) => Promise<void>;
@@ -146,6 +157,8 @@ export const useVoiceStore = create<VoiceStoreState>()((set, get) => {
   let lifecycleRevision = 0;
   let statusRequestSeq = 0;
   let playbackStopSeq = 0;
+  let lastDraftVersion = 0;
+  let dismissingDraftVersion: number | null = null;
 
   const beginMicIntent = (direction: MicIntentDirection): void => {
     activeMicIntents += 1;
@@ -259,6 +272,8 @@ export const useVoiceStore = create<VoiceStoreState>()((set, get) => {
     micInputDbfs: null,
     micProcessed: null,
     monitorError: null,
+    draft: idleVoiceDraft(),
+    draftCountdownTotalMs: 0,
 
     loadStatus: async () => {
       const requestSequence = ++statusRequestSeq;
@@ -279,7 +294,27 @@ export const useVoiceStore = create<VoiceStoreState>()((set, get) => {
           set({ loading: false });
           return;
         }
-        set(statusSuccessPatch(status));
+        const patch = statusSuccessPatch(status);
+        const draft = applyDraftSnapshot(lastDraftVersion, patch.draft);
+        if (draft !== null) {
+          lastDraftVersion = draft.version;
+        }
+        const current = get();
+        const { draft: _snapshotDraft, ...statusPatch } = patch;
+        set(
+          draft !== null
+            ? {
+                ...statusPatch,
+                draft,
+                draftCountdownTotalMs: nextDraftCountdownTotalMs(
+                  current.draft,
+                  draft,
+                  current.draftCountdownTotalMs,
+                  true,
+                ),
+              }
+            : statusPatch,
+        );
       } catch (error) {
         const disposition = statusResponseDisposition({
           requestSequence,
@@ -341,6 +376,45 @@ export const useVoiceStore = create<VoiceStoreState>()((set, get) => {
           return;
         }
         set({ playbackError: errorMessage(error) });
+      }
+    },
+
+    applyVoiceDraft: (event) => {
+      const draft = applyDraftEvent(lastDraftVersion, event);
+      if (draft === null) {
+        return;
+      }
+      lastDraftVersion = draft.version;
+      const current = get();
+      set({
+        draft,
+        draftCountdownTotalMs: nextDraftCountdownTotalMs(
+          current.draft,
+          draft,
+          current.draftCountdownTotalMs,
+        ),
+      });
+    },
+
+    dismissVoiceDraft: async () => {
+      const current = get().draft;
+      if (current.status !== "recoverable") {
+        return;
+      }
+      if (dismissingDraftVersion === current.version) {
+        return;
+      }
+      dismissingDraftVersion = current.version;
+      try {
+        await getBackend().dismissVoiceDraft();
+      } catch (error) {
+        if (get().draft.status === "recoverable") {
+          set({ error: errorMessage(error) });
+        }
+      } finally {
+        if (dismissingDraftVersion === current.version) {
+          dismissingDraftVersion = null;
+        }
       }
     },
 

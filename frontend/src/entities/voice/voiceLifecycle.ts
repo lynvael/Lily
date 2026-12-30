@@ -1,5 +1,6 @@
 import type {
   InterruptionDecision,
+  VoiceDraft,
   VoiceInterruptionEvent,
   VoiceMicLevelEvent,
   VoiceState,
@@ -150,12 +151,69 @@ export function statusResponseDisposition(
   return "apply";
 }
 
+export function idleVoiceDraft(version = 0): VoiceDraft {
+  return {
+    version,
+    status: "idle",
+    text: "",
+    countdownMs: 0,
+    autoSend: false,
+    recoverable: false,
+    pendingFragments: 0,
+  };
+}
+
+/** Events are versioned; a payload at or below the last applied version is ignored. */
+export function applyDraftEvent(lastVersion: number, draft: VoiceDraft): VoiceDraft | null {
+  return draft.version > lastVersion ? draft : null;
+}
+
+/** Snapshots are authoritative, but an older snapshot never clobbers a newer event. */
+export function applyDraftSnapshot(lastVersion: number, draft: VoiceDraft): VoiceDraft | null {
+  return draft.version >= lastVersion ? draft : null;
+}
+
+export function hasVisibleVoiceDraft(draft: VoiceDraft): boolean {
+  return draft.status !== "idle";
+}
+
+/**
+ * Tracks the frozen send pause of the current draft from observed countdowns.
+ * Go freezes the config per draft, so a settings edit must not rescale progress.
+ * A mid-draft snapshot returns 0 (no total observed) so the UI falls back to
+ * the current settings value until a full countdown reset is observed.
+ */
+export function nextDraftCountdownTotalMs(
+  previous: VoiceDraft,
+  next: VoiceDraft,
+  currentTotalMs: number,
+  fromSnapshot = false,
+): number {
+  if (next.status === "idle" || next.status === "recoverable") {
+    return 0;
+  }
+  if (next.status !== "capturing" || next.countdownMs <= 0) {
+    return currentTotalMs;
+  }
+  if (previous.status === "idle" || previous.status === "recoverable") {
+    return fromSnapshot ? 0 : next.countdownMs;
+  }
+  if (fromSnapshot) {
+    return currentTotalMs > 0 ? Math.max(currentTotalMs, next.countdownMs) : 0;
+  }
+  if (next.countdownMs > previous.countdownMs) {
+    return next.countdownMs;
+  }
+  return currentTotalMs > 0 ? Math.max(currentTotalMs, next.countdownMs) : 0;
+}
+
 export interface VoiceStatusSuccessPatch {
   state: VoiceState;
   available: boolean;
   micEnabled: boolean;
   micDesired: boolean;
   playbackMessageId: string | null;
+  draft: VoiceDraft;
   loading: false;
   statusLoaded: true;
   statusError: null;
@@ -169,6 +227,7 @@ export function statusSuccessPatch(status: VoiceStatus): VoiceStatusSuccessPatch
     micEnabled: status.micEnabled,
     micDesired: status.micEnabled,
     playbackMessageId: status.playbackMessageId || null,
+    draft: status.draft,
     loading: false,
     statusLoaded: true,
     statusError: null,

@@ -9,7 +9,10 @@ import {
 } from "../src/shared/lib/pageWindow.ts";
 import { mergeReconcileMessages } from "../src/entities/conversation/chatHistory.ts";
 import type { Message } from "../src/shared/api/backend.ts";
-import { restoreDraftText } from "../src/entities/conversation/chatDraft.ts";
+import {
+  mergeRecoveredText,
+  restoreDraftText,
+} from "../src/entities/conversation/chatDraft.ts";
 
 interface Item {
   id: string;
@@ -137,6 +140,17 @@ test("draft restore never overwrites a newer draft", () => {
   assert.equal(restoreDraftText("", "failed text"), "failed text");
   assert.equal(restoreDraftText("newer", "failed text"), "newer");
   assert.equal(restoreDraftText("", ""), "");
+});
+
+test("recovered voice text merges into the typed draft without overwriting it", () => {
+  assert.equal(mergeRecoveredText("", "hello there"), "hello there");
+  assert.equal(mergeRecoveredText("   ", "hello there"), "hello there");
+  assert.equal(mergeRecoveredText("typed", "hello there"), "typed hello there");
+  assert.equal(mergeRecoveredText("typed ", "hello there"), "typed hello there");
+  assert.equal(mergeRecoveredText("typed\n", "hello there"), "typed\nhello there");
+  assert.equal(mergeRecoveredText("typed", "  hello  "), "typed hello");
+  assert.equal(mergeRecoveredText("typed", "   "), "typed");
+  assert.equal(mergeRecoveredText("", ""), "");
 });
 
 test("empty newest page keeps its older cursor and stays paged", () => {

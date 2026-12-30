@@ -1,12 +1,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { VoiceInterruptionEvent, VoiceStatus } from "../src/shared/api/backend.ts";
+import type {
+  VoiceDraft,
+  VoiceInterruptionEvent,
+  VoiceStatus,
+} from "../src/shared/api/backend.ts";
 import {
+  applyDraftEvent,
+  applyDraftSnapshot,
   autoDisableClearsDesired,
   decisionReconcilesHistory,
+  hasVisibleVoiceDraft,
+  idleVoiceDraft,
   intentDirection,
   interruptionAfterStateEvent,
   micLevelEventPatch,
+  nextDraftCountdownTotalMs,
   normalizeMicInputDbfs,
   reconcileDesiredToActual,
   resolveAppliedMicAck,
@@ -16,6 +25,19 @@ import {
   statusSuccessPatch,
   type AppliedMicAckInput,
 } from "../src/entities/voice/voiceLifecycle.ts";
+
+function draft(overrides: Partial<VoiceDraft> = {}): VoiceDraft {
+  return {
+    version: 1,
+    status: "capturing",
+    text: "",
+    countdownMs: 2500,
+    autoSend: true,
+    recoverable: false,
+    pendingFragments: 0,
+    ...overrides,
+  };
+}
 
 function ackInput(overrides: Partial<AppliedMicAckInput> = {}): AppliedMicAckInput {
   return {
@@ -155,11 +177,13 @@ test("unavailable voice status keeps playback identity for Stop playback", () =>
     micEnabled: false,
     playbackMessageId: "msg-1",
     volume: 0.8,
+    draft: idleVoiceDraft(),
   });
   assert.equal(patch.available, false);
   assert.equal(patch.micEnabled, false);
   assert.equal(patch.micDesired, false);
   assert.equal(patch.playbackMessageId, "msg-1");
+  assert.deepEqual(patch.draft, idleVoiceDraft());
 
   const errorPatch = statusErrorPatch("microphone unavailable");
   assert.equal(errorPatch.available, false);
@@ -233,6 +257,7 @@ test("status patches recover target-free voice state and playback identity", () 
     micEnabled: true,
     playbackMessageId: "msg-1",
     volume: 0.8,
+    draft: draft({ version: 4, status: "transcribing", countdownMs: 0 }),
   };
   assert.equal(
     interruptionAfterStateEvent(
@@ -254,6 +279,7 @@ test("status patches recover target-free voice state and playback identity", () 
   assert.equal(patch.micEnabled, true);
   assert.equal(patch.micDesired, true);
   assert.equal(patch.playbackMessageId, "msg-1");
+  assert.equal(patch.draft.version, 4);
   assert.equal("conversationId" in patch, false);
   assert.equal("desiredConversationId" in patch, false);
 
@@ -263,6 +289,7 @@ test("status patches recover target-free voice state and playback identity", () 
     micEnabled: false,
     playbackMessageId: "",
     volume: 0.8,
+    draft: idleVoiceDraft(),
   });
   assert.equal(off.micDesired, false);
   assert.equal(off.playbackMessageId, null);
@@ -274,4 +301,76 @@ test("status patches recover target-free voice state and playback identity", () 
     statusError: "status down",
     error: null,
   });
+});
+
+test("voice draft events ignore stale or duplicate versions", () => {
+  const next = draft({ version: 5, text: "hello" });
+  assert.deepEqual(applyDraftEvent(4, next), next);
+  assert.equal(applyDraftEvent(5, next), null);
+  assert.equal(applyDraftEvent(6, next), null);
+  assert.equal(applyDraftEvent(0, idleVoiceDraft(0)), null);
+});
+
+test("voice draft snapshots apply equal versions and never clobber newer events", () => {
+  const snapshot = draft({ version: 5, status: "recoverable", recoverable: true });
+  assert.deepEqual(applyDraftSnapshot(5, snapshot), snapshot);
+  assert.deepEqual(applyDraftSnapshot(4, snapshot), snapshot);
+  assert.equal(applyDraftSnapshot(6, snapshot), null);
+  assert.deepEqual(applyDraftSnapshot(0, idleVoiceDraft(0)), idleVoiceDraft(0));
+});
+
+test("only non-idle drafts are visible", () => {
+  assert.equal(hasVisibleVoiceDraft(idleVoiceDraft(2)), false);
+  assert.equal(hasVisibleVoiceDraft(draft({ status: "capturing" })), true);
+  assert.equal(hasVisibleVoiceDraft(draft({ status: "transcribing" })), true);
+  assert.equal(
+    hasVisibleVoiceDraft(draft({ status: "recoverable", recoverable: true })),
+    true,
+  );
+});
+
+test("countdown total follows the draft's frozen send pause", () => {
+  const idle = idleVoiceDraft();
+  const capturing = draft({ version: 1, countdownMs: 2500 });
+  assert.equal(nextDraftCountdownTotalMs(idle, capturing, 0), 2500);
+  // Decreasing countdown keeps the frozen total.
+  const later = draft({ version: 2, countdownMs: 1200 });
+  assert.equal(nextDraftCountdownTotalMs(capturing, later, 2500), 2500);
+  // Renewed speech resets to the same frozen total.
+  const resumed = draft({ version: 3, countdownMs: 2500 });
+  assert.equal(nextDraftCountdownTotalMs(later, resumed, 2500), 2500);
+  // Transcribing keeps the total for pending STT display.
+  const transcribing = draft({
+    version: 4,
+    status: "transcribing",
+    countdownMs: 0,
+    pendingFragments: 1,
+  });
+  assert.equal(nextDraftCountdownTotalMs(later, transcribing, 2500), 2500);
+  // A new draft after idle or a recoverable draft takes its own frozen total.
+  const newDraft = draft({ version: 5, countdownMs: 900 });
+  assert.equal(nextDraftCountdownTotalMs(idle, newDraft, 2500), 900);
+  const recoverable = draft({
+    version: 6,
+    status: "recoverable",
+    recoverable: true,
+    countdownMs: 0,
+  });
+  assert.equal(nextDraftCountdownTotalMs(later, recoverable, 2500), 0);
+  assert.equal(nextDraftCountdownTotalMs(recoverable, newDraft, 0), 900);
+});
+
+test("mid-draft snapshots leave the total unobserved until a full countdown appears", () => {
+  const idle = idleVoiceDraft();
+  const midDraft = draft({ version: 2, countdownMs: 1200 });
+  assert.equal(nextDraftCountdownTotalMs(idle, midDraft, 0, true), 0);
+  // Decreasing events without an observed total keep it unknown.
+  const later = draft({ version: 3, countdownMs: 900 });
+  assert.equal(nextDraftCountdownTotalMs(midDraft, later, 0), 0);
+  // A snapshot of the same draft preserves an already observed frozen total.
+  assert.equal(nextDraftCountdownTotalMs(later, midDraft, 2500, true), 2500);
+  // Renewed speech resets the countdown to the frozen total and reveals it.
+  const resumed = draft({ version: 4, countdownMs: 2500 });
+  assert.equal(nextDraftCountdownTotalMs(later, resumed, 0), 2500);
+  assert.equal(nextDraftCountdownTotalMs(resumed, later, 2500), 2500);
 });

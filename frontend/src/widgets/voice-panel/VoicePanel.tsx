@@ -20,6 +20,7 @@ import type { VoiceState } from "../../shared/api/backend";
 import {
   DEFAULT_LILY_VOICE_ENABLED,
   DEFAULT_MICROPHONE_ENABLED,
+  DEFAULT_SEND_SILENCE_MS,
 } from "../../shared/api/defaults";
 import { useSettingsStore } from "../../entities/settings";
 import { useVoiceStore } from "../../entities/voice";
@@ -28,7 +29,9 @@ import { VoiceLevelMeter } from "./VoiceLevelMeter";
 import {
   VOICE_CANCELLING_CONNECTION_LABEL,
   VOICE_INTERRUPTION_LABEL,
+  deriveVoiceCountdown,
   deriveVoicePanelMode,
+  type VoiceCountdownView,
   type VoicePanelScreen,
 } from "./voicePanelMode";
 
@@ -41,6 +44,45 @@ const STATE_ICON: Record<VoiceState, LucideIcon> = {
   thinking: Brain,
   speaking: Volume2,
 };
+
+function VoiceDictationCountdown({ view }: { view: VoiceCountdownView }) {
+  if (!view.visible) {
+    return null;
+  }
+  if (view.kind !== "countdown") {
+    return (
+      <span
+        role="timer"
+        aria-live="off"
+        aria-label={view.accessibleLabel}
+        className="text-xs whitespace-nowrap text-muted-foreground"
+      >
+        {view.label}
+      </span>
+    );
+  }
+  return (
+    <span
+      role="timer"
+      aria-live="off"
+      aria-label={view.accessibleLabel}
+      className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"
+    >
+      <span
+        aria-hidden="true"
+        className="h-1 w-10 overflow-hidden rounded-full bg-muted"
+      >
+        <span
+          className="block h-full rounded-full bg-primary transition-[width] duration-100 motion-reduce:transition-none"
+          style={{ width: `${view.progressPercent}%` }}
+        />
+      </span>
+      <span aria-hidden="true" className="tabular-nums">
+        {view.label}
+      </span>
+    </span>
+  );
+}
 
 export function VoicePanel({ screen }: { screen: VoicePanelScreen }) {
   const state = useVoiceStore((store) => store.state);
@@ -55,6 +97,8 @@ export function VoicePanel({ screen }: { screen: VoicePanelScreen }) {
   const error = useVoiceStore((store) => store.error);
   const playbackError = useVoiceStore((store) => store.playbackError);
   const interruption = useVoiceStore((store) => store.interruption);
+  const draft = useVoiceStore((store) => store.draft);
+  const draftCountdownTotalMs = useVoiceStore((store) => store.draftCountdownTotalMs);
   const enableMic = useVoiceStore((store) => store.enableMic);
   const disableMic = useVoiceStore((store) => store.disableMic);
   const loadStatus = useVoiceStore((store) => store.loadStatus);
@@ -69,12 +113,20 @@ export function VoicePanel({ screen }: { screen: VoicePanelScreen }) {
     (store) => store.settings?.lilyVoiceEnabled ?? DEFAULT_LILY_VOICE_ENABLED,
   );
   const profileSwitching = useSettingsStore((store) => store.profileSwitch.pending);
+  const sendSilenceMs = useSettingsStore(
+    (store) => store.settings?.sendSilenceMs ?? DEFAULT_SEND_SILENCE_MS,
+  );
 
   const chatRootRef = useRef<HTMLDivElement>(null);
   const settingsRootRef = useRef<HTMLElement>(null);
   const micButtonRef = useRef<HTMLButtonElement>(null);
   const wasStopVisibleRef = useRef(false);
   const micReasonId = useId();
+
+  const countdown = deriveVoiceCountdown(
+    draft,
+    draftCountdownTotalMs > 0 ? draftCountdownTotalMs : sendSilenceMs,
+  );
 
   const mode = deriveVoicePanelMode({
     screen,
@@ -246,6 +298,8 @@ export function VoicePanel({ screen }: { screen: VoicePanelScreen }) {
                 Stopping…
               </span>
             )}
+
+            <VoiceDictationCountdown view={countdown} />
 
             {mode.showRecordingIndicator && (
               <span
@@ -439,6 +493,8 @@ export function VoicePanel({ screen }: { screen: VoicePanelScreen }) {
 
         {expanded && (
           <>
+            <VoiceDictationCountdown view={countdown} />
+
             <div
               role="status"
               aria-live="polite"

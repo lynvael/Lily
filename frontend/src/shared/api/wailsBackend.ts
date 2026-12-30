@@ -68,6 +68,8 @@ import type {
   UsageMessage,
   UsageMessagesPage,
   UsageSummary,
+  VoiceDraft,
+  VoiceDraftStatus,
   VoiceInterruptionEvent,
   VoiceMicLevelEvent,
   VoiceState,
@@ -77,12 +79,14 @@ import type {
 } from "./backend";
 import {
   DEFAULT_BARGE_IN,
+  DEFAULT_FRAGMENT_SILENCE_MS,
   DEFAULT_LILY_VOICE_ENABLED,
   DEFAULT_MIC_SENSITIVITY_DB,
   DEFAULT_MICROPHONE_ENABLED,
   DEFAULT_NOISE_SUPPRESSION,
   DEFAULT_NOISE_SUPPRESSION_DB,
   DEFAULT_PRESERVE_THINKING,
+  DEFAULT_SEND_SILENCE_MS,
   DEFAULT_TTS_PHRASE_LIMIT_RUNES,
 } from "./defaults";
 
@@ -106,6 +110,8 @@ interface SettingsServiceModule {
   UpdateNoiseSuppression(enabled: boolean): Promise<void>;
   UpdateNoiseSuppressionDb(db: number): Promise<void>;
   UpdateMicSensitivityDb(db: number): Promise<void>;
+  UpdateFragmentSilenceMs(ms: number): Promise<void>;
+  UpdateSendSilenceMs(ms: number): Promise<void>;
   UpdateTTSPhraseLimitRunes(runes: number): Promise<void>;
   UpdatePreserveThinking(enabled: boolean): Promise<void>;
   UpdateMicrophoneEnabled(enabled: boolean): Promise<void>;
@@ -126,6 +132,8 @@ interface ProfilesServiceModule {
 interface VoiceServiceModule {
   SetMicIntent(sequence: number, enabled: boolean): Promise<boolean>;
   GetVoiceStatus(): Promise<VoiceStatus>;
+  GetVoiceDraft(): Promise<VoiceDraft>;
+  DismissVoiceDraft(): Promise<void>;
   SetVolume(volume: number): Promise<void>;
   StopPlayback(messageID: string): Promise<void>;
   GetAudioDevices(): Promise<AudioDevices>;
@@ -458,12 +466,65 @@ function normalizeRecordingLevelResult(raw: unknown, requested: RecordingLevel):
   };
 }
 
+function idleVoiceDraft(version = 0): VoiceDraft {
+  return {
+    version,
+    status: "idle",
+    text: "",
+    countdownMs: 0,
+    autoSend: false,
+    recoverable: false,
+    pendingFragments: 0,
+  };
+}
+
+function normalizeDraftStatus(value: unknown): VoiceDraftStatus {
+  return value === "capturing" || value === "transcribing" || value === "recoverable"
+    ? value
+    : "idle";
+}
+
+function normalizeVoiceDraft(raw: unknown): VoiceDraft {
+  if (!isRecord(raw)) {
+    return idleVoiceDraft();
+  }
+  const version =
+    typeof raw.version === "number" && Number.isSafeInteger(raw.version) && raw.version >= 0
+      ? raw.version
+      : 0;
+  const status = normalizeDraftStatus(raw.status);
+  if (status === "idle") {
+    return idleVoiceDraft(version);
+  }
+  const countdownMs =
+    typeof raw.countdownMs === "number" && Number.isFinite(raw.countdownMs)
+      ? Math.max(0, raw.countdownMs)
+      : 0;
+  const pendingFragments =
+    typeof raw.pendingFragments === "number" &&
+    Number.isSafeInteger(raw.pendingFragments) &&
+    raw.pendingFragments >= 0
+      ? raw.pendingFragments
+      : 0;
+  return {
+    version,
+    status,
+    text: typeof raw.text === "string" ? raw.text : "",
+    countdownMs,
+    autoSend: raw.autoSend === true,
+    recoverable: raw.recoverable === true,
+    pendingFragments,
+    ...(typeof raw.error === "string" && raw.error !== "" ? { error: raw.error } : {}),
+  };
+}
+
 const UNAVAILABLE_VOICE_STATUS: VoiceStatus = {
   state: "idle",
   available: false,
   micEnabled: false,
   playbackMessageId: "",
   volume: 1,
+  draft: idleVoiceDraft(),
 };
 
 const UNAVAILABLE_AUDIO_DEVICES: AudioDevices = { available: false, inputs: [], outputs: [] };
@@ -524,6 +585,15 @@ function normalizeSettings(raw: Settings): Settings {
       Number.isFinite(partial.micSensitivityDb)
         ? partial.micSensitivityDb
         : DEFAULT_MIC_SENSITIVITY_DB,
+    fragmentSilenceMs:
+      typeof partial.fragmentSilenceMs === "number" &&
+      Number.isFinite(partial.fragmentSilenceMs)
+        ? partial.fragmentSilenceMs
+        : DEFAULT_FRAGMENT_SILENCE_MS,
+    sendSilenceMs:
+      typeof partial.sendSilenceMs === "number" && Number.isFinite(partial.sendSilenceMs)
+        ? partial.sendSilenceMs
+        : DEFAULT_SEND_SILENCE_MS,
     ttsPhraseLimitRunes:
       typeof partial.ttsPhraseLimitRunes === "number"
         ? partial.ttsPhraseLimitRunes
@@ -770,6 +840,17 @@ interface VoiceMicLevelPayload {
   level: number;
   inputDbfs?: number;
   processed?: boolean;
+  error?: string;
+}
+
+interface VoiceDraftPayload {
+  version?: number;
+  status?: string;
+  text?: string;
+  countdownMs?: number;
+  autoSend?: boolean;
+  recoverable?: boolean;
+  pendingFragments?: number;
   error?: string;
 }
 
@@ -1490,6 +1571,14 @@ export function createWailsBackend(): Backend {
       await settingsCall("UpdateMicSensitivityDb", db);
     },
 
+    async updateFragmentSilenceMs(ms) {
+      await settingsCall("UpdateFragmentSilenceMs", ms);
+    },
+
+    async updateSendSilenceMs(ms) {
+      await settingsCall("UpdateSendSilenceMs", ms);
+    },
+
     async updateTTSPhraseLimitRunes(runes) {
       await settingsCall("UpdateTTSPhraseLimitRunes", runes);
     },
@@ -1645,7 +1734,30 @@ export function createWailsBackend(): Backend {
         micEnabled: status.micEnabled,
         playbackMessageId: status.playbackMessageId ?? "",
         volume: status.volume,
+        draft: normalizeVoiceDraft(status.draft),
       };
+    },
+
+    async getVoiceDraft() {
+      if (!voiceBindingsAvailable()) {
+        return idleVoiceDraft();
+      }
+      const service = await loadVoiceService();
+      if (typeof service.GetVoiceDraft !== "function") {
+        return idleVoiceDraft();
+      }
+      return normalizeVoiceDraft(await service.GetVoiceDraft());
+    },
+
+    async dismissVoiceDraft() {
+      if (!voiceBindingsAvailable()) {
+        return;
+      }
+      const service = await loadVoiceService();
+      if (typeof service.DismissVoiceDraft !== "function") {
+        return;
+      }
+      await service.DismissVoiceDraft();
     },
 
     async setVoiceVolume(volume) {
@@ -1834,6 +1946,16 @@ export function createWailsBackend(): Backend {
           ...(data.error ? { error: data.error } : {}),
         };
         handler(event);
+      });
+    },
+
+    onVoiceDraft(handler) {
+      return Events.On("voice.draft", (ev) => {
+        const data = ev.data as VoiceDraftPayload;
+        if (!isRecord(data)) {
+          return;
+        }
+        handler(normalizeVoiceDraft(data));
       });
     },
 

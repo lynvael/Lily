@@ -2,15 +2,21 @@ import type { Settings } from "../../shared/api/backend";
 // Explicit .ts extensions keep this pure module importable by node:test.
 import {
   DEFAULT_BARGE_IN,
+  DEFAULT_FRAGMENT_SILENCE_MS,
   DEFAULT_LILY_VOICE_ENABLED,
   DEFAULT_MIC_SENSITIVITY_DB,
   DEFAULT_MICROPHONE_ENABLED,
   DEFAULT_NOISE_SUPPRESSION,
   DEFAULT_NOISE_SUPPRESSION_DB,
   DEFAULT_PRESERVE_THINKING,
+  DEFAULT_SEND_SILENCE_MS,
   DEFAULT_TTS_PHRASE_LIMIT_RUNES,
   MAX_ARBITER_PROMPT_LENGTH,
+  MAX_FRAGMENT_SILENCE_MS,
+  MAX_SEND_SILENCE_MS,
   MAX_TTS_VOICE_LENGTH,
+  MIN_FRAGMENT_SILENCE_MS,
+  MIN_SEND_SILENCE_MS,
 } from "../../shared/api/defaults.ts";
 import {
   draftFromParams,
@@ -64,6 +70,8 @@ export interface DraftValues {
   noiseSuppression: boolean;
   noiseSuppressionDb: number;
   micSensitivityDb: number;
+  fragmentSilenceMs: number;
+  sendSilenceMs: number;
   ttsPhraseLimitRunes: number;
   preserveThinking: boolean;
   microphoneEnabled: boolean;
@@ -97,6 +105,8 @@ export function emptySettingsDraft(): DraftValues {
     noiseSuppression: DEFAULT_NOISE_SUPPRESSION,
     noiseSuppressionDb: DEFAULT_NOISE_SUPPRESSION_DB,
     micSensitivityDb: DEFAULT_MIC_SENSITIVITY_DB,
+    fragmentSilenceMs: DEFAULT_FRAGMENT_SILENCE_MS,
+    sendSilenceMs: DEFAULT_SEND_SILENCE_MS,
     ttsPhraseLimitRunes: DEFAULT_TTS_PHRASE_LIMIT_RUNES,
     preserveThinking: DEFAULT_PRESERVE_THINKING,
     microphoneEnabled: DEFAULT_MICROPHONE_ENABLED,
@@ -123,6 +133,8 @@ export function draftValuesFromSettings(settings: Settings): DraftValues {
     noiseSuppression: settings.noiseSuppression,
     noiseSuppressionDb: settings.noiseSuppressionDb,
     micSensitivityDb: settings.micSensitivityDb,
+    fragmentSilenceMs: settings.fragmentSilenceMs,
+    sendSilenceMs: settings.sendSilenceMs,
     ttsPhraseLimitRunes: settings.ttsPhraseLimitRunes,
     preserveThinking: settings.preserveThinking,
     microphoneEnabled: settings.microphoneEnabled,
@@ -176,6 +188,8 @@ export function syncSettingsDraft(
       noiseSuppression: syncField("noiseSuppression", next.noiseSuppression),
       noiseSuppressionDb: syncField("noiseSuppressionDb", next.noiseSuppressionDb),
       micSensitivityDb: syncField("micSensitivityDb", next.micSensitivityDb),
+      fragmentSilenceMs: syncField("fragmentSilenceMs", next.fragmentSilenceMs),
+      sendSilenceMs: syncField("sendSilenceMs", next.sendSilenceMs),
       ttsPhraseLimitRunes: syncField("ttsPhraseLimitRunes", next.ttsPhraseLimitRunes),
       preserveThinking: syncField("preserveThinking", next.preserveThinking),
       microphoneEnabled: syncField("microphoneEnabled", next.microphoneEnabled),
@@ -198,4 +212,37 @@ export function validateArbiterPrompt(raw: string): string | null {
   return [...raw].length > MAX_ARBITER_PROMPT_LENGTH
     ? `At most ${MAX_ARBITER_PROMPT_LENGTH} characters`
     : null;
+}
+
+export interface DictationDelayErrors {
+  fragmentSilenceError: string | null;
+  sendSilenceError: string | null;
+}
+
+function delayMsError(value: number, min: number, max: number): string | null {
+  if (!Number.isSafeInteger(value) || value < min) {
+    return "Enter a whole number of milliseconds (1 or more)";
+  }
+  if (value > max) {
+    return `At most ${max} ms`;
+  }
+  return null;
+}
+
+export function validateDictationDelays(
+  fragmentSilenceMs: number,
+  sendSilenceMs: number,
+): DictationDelayErrors {
+  const fragmentSilenceError = delayMsError(
+    fragmentSilenceMs,
+    MIN_FRAGMENT_SILENCE_MS,
+    MAX_FRAGMENT_SILENCE_MS,
+  );
+  const sendError = delayMsError(sendSilenceMs, MIN_SEND_SILENCE_MS, MAX_SEND_SILENCE_MS);
+  const sendSilenceError =
+    sendError ??
+    (fragmentSilenceError === null && sendSilenceMs < fragmentSilenceMs
+      ? `Must be at least the fragment pause (${fragmentSilenceMs} ms)`
+      : null);
+  return { fragmentSilenceError, sendSilenceError };
 }

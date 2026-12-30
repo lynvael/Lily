@@ -64,6 +64,8 @@ export function useSettingsDraft(
           llmProfileId: effectiveLlmProfileId,
         },
         contextWindow,
+        fragmentSilenceMs: draft.fragmentSilenceMs,
+        sendSilenceMs: draft.sendSilenceMs,
         ttsVoice: draft.ttsVoice,
         arbiterSystemPrompt: draft.arbiterSystemPrompt,
         arbiterRetortPrompt: draft.arbiterRetortPrompt,

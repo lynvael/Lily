@@ -12,6 +12,8 @@ export interface PendingUpdates {
   noiseSuppression?: boolean;
   noiseSuppressionDb?: number;
   micSensitivityDb?: number;
+  fragmentSilenceMs?: number;
+  sendSilenceMs?: number;
   ttsPhraseLimitRunes?: number;
   preserveThinking?: boolean;
   microphoneEnabled?: boolean;
@@ -35,6 +37,8 @@ const SETTINGS_FIELD_MAP = {
   noiseSuppression: true,
   noiseSuppressionDb: true,
   micSensitivityDb: true,
+  fragmentSilenceMs: true,
+  sendSilenceMs: true,
   ttsPhraseLimitRunes: true,
   preserveThinking: true,
   microphoneEnabled: true,
@@ -127,14 +131,30 @@ export interface OperationOutcome {
 export async function runSettingsOperations(
   batch: PendingUpdates,
   operations: SettingsOperations,
+  committed?: SettingsPairCommit,
 ): Promise<OperationOutcome> {
   const failed: PendingUpdates = {};
   let firstError: unknown;
   let hasError = false;
   let succeeded = false;
+  let dictationFailed = false;
+  let dictationError: unknown;
 
-  for (const field of SETTINGS_FIELDS) {
+  for (const field of orderSettingsFields(batch, committed)) {
     if (batch[field] === undefined) {
+      continue;
+    }
+    if (
+      dictationFailed &&
+      (field === "fragmentSilenceMs" || field === "sendSilenceMs")
+    ) {
+      // The pair is one intent: the second write would violate the unchanged
+      // committed value, so keep it failed for an ordered retry.
+      copyField(failed, batch, field);
+      if (!hasError) {
+        firstError = dictationError;
+        hasError = true;
+      }
       continue;
     }
     try {
@@ -143,6 +163,10 @@ export async function runSettingsOperations(
       succeeded = true;
     } catch (error) {
       copyField(failed, batch, field);
+      if (field === "fragmentSilenceMs" || field === "sendSilenceMs") {
+        dictationFailed = true;
+        dictationError = error;
+      }
       if (!hasError) {
         firstError = error;
         hasError = true;
@@ -151,6 +175,39 @@ export async function runSettingsOperations(
   }
 
   return { failed, firstError, succeeded };
+}
+
+export interface SettingsPairCommit {
+  fragmentSilenceMs: number;
+  sendSilenceMs: number;
+}
+
+/**
+ * Orders one batch's writes. The dictation pair is ordered against the pair
+ * committed at execution time: raising the fragment above the committed send
+ * pause writes send first; otherwise fragment first is valid.
+ */
+export function orderSettingsFields(
+  batch: PendingUpdates,
+  committed?: SettingsPairCommit,
+): SettingsField[] {
+  const fields = [...SETTINGS_FIELDS];
+  if (
+    !committed ||
+    batch.fragmentSilenceMs === undefined ||
+    batch.sendSilenceMs === undefined
+  ) {
+    return fields;
+  }
+  if (batch.fragmentSilenceMs > committed.sendSilenceMs) {
+    const fragmentIndex = fields.indexOf("fragmentSilenceMs");
+    const sendIndex = fields.indexOf("sendSilenceMs");
+    if (fragmentIndex >= 0 && sendIndex > fragmentIndex) {
+      const [send] = fields.splice(sendIndex, 1);
+      fields.splice(fragmentIndex, 0, send);
+    }
+  }
+  return fields;
 }
 
 export interface SaveQueueState {

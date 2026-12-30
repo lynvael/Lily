@@ -208,6 +208,8 @@ test("runSettingsOperations sends all fields and reports success", async () => {
     noiseSuppression: false,
     noiseSuppressionDb: 0,
     micSensitivityDb: 0,
+    fragmentSilenceMs: 200,
+    sendSilenceMs: 2500,
     ttsPhraseLimitRunes: 20,
     preserveThinking: false,
     microphoneEnabled: false,
@@ -278,6 +280,47 @@ test("runSettingsOperations sends mic sensitivity including literal 0 and report
   assert.equal(failed.succeeded, false);
   assert.equal(failed.firstError, error);
   assert.deepEqual(failed.failed, { micSensitivityDb: -50 });
+});
+
+test("runSettingsOperations orders the dictation pair against the committed pair", async () => {
+  const raisingCalls: Array<[SettingsField, unknown]> = [];
+  await runSettingsOperations(
+    { fragmentSilenceMs: 1000, sendSilenceMs: 1500 },
+    makeOperations(raisingCalls),
+    { fragmentSilenceMs: 200, sendSilenceMs: 500 },
+  );
+  assert.deepEqual(raisingCalls, [
+    ["sendSilenceMs", 1500],
+    ["fragmentSilenceMs", 1000],
+  ]);
+
+  const loweringCalls: Array<[SettingsField, unknown]> = [];
+  await runSettingsOperations(
+    { fragmentSilenceMs: 500, sendSilenceMs: 1000 },
+    makeOperations(loweringCalls),
+    { fragmentSilenceMs: 3000, sendSilenceMs: 4000 },
+  );
+  assert.deepEqual(loweringCalls, [
+    ["fragmentSilenceMs", 500],
+    ["sendSilenceMs", 1000],
+  ]);
+});
+
+test("runSettingsOperations skips the dependent dictation write after the first fails", async () => {
+  const calls: Array<[SettingsField, unknown]> = [];
+  const error = new Error("send rejected");
+  const outcome = await runSettingsOperations(
+    { fragmentSilenceMs: 1000, sendSilenceMs: 1500 },
+    makeOperations(calls, { sendSilenceMs: error }),
+    { fragmentSilenceMs: 200, sendSilenceMs: 500 },
+  );
+  assert.deepEqual(calls, [["sendSilenceMs", 1500]]);
+  assert.equal(outcome.succeeded, false);
+  assert.equal(outcome.firstError, error);
+  assert.deepEqual(outcome.failed, {
+    fragmentSilenceMs: 1000,
+    sendSilenceMs: 1500,
+  });
 });
 
 test("runSettingsOperations keeps capability failures independent on partial failure", async () => {

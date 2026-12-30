@@ -9,7 +9,7 @@
 // Events (emitted by Go):
 //   reply.started, reply.delta, reply.reasoning, reply.tool, reply.activity,
 //   reply.done, reply.failed, reply.cancelled;
-//   voice.state, voice.transcript, voice.interruption, voice.micLevel.
+//   voice.state, voice.draft, voice.transcript, voice.interruption, voice.micLevel.
 
 import { createWailsBackend, wailsBindingsAvailable } from "./wailsBackend";
 
@@ -234,6 +234,10 @@ export interface Settings {
   noiseSuppressionDb: number;
   /** Microphone speech sensitivity threshold in dBFS (integer -80–0, default -50); lower detects quieter speech. */
   micSensitivityDb: number;
+  /** Silence after speech before a dictation fragment is queued for recognition, in ms (default 200). */
+  fragmentSilenceMs: number;
+  /** Silence after speech before the whole voice draft is sent automatically, in ms (default 2500, >= fragmentSilenceMs). */
+  sendSilenceMs: number;
   /** TTS phrase soft limit in runes (integer 20–1000, default 120). */
   ttsPhraseLimitRunes: number;
   /** Send saved reasoning back to the model in the dialogue history; default true. */
@@ -433,6 +437,27 @@ export type VoiceState =
 
 export type InterruptionDecision = "yield" | "continue" | "retort" | "silence";
 
+export type VoiceDraftStatus = "idle" | "capturing" | "transcribing" | "recoverable";
+
+/** Go-owned continuous dictation draft snapshot (read-only preview in the UI). */
+export interface VoiceDraft {
+  /** Monotonic version; events with version <= lastAppliedVersion are ignored. */
+  version: number;
+  status: VoiceDraftStatus;
+  /** Combined finalized fragments joined by single spaces. */
+  text: string;
+  /** Go-authoritative ms until auto-send (0 when not counting). */
+  countdownMs: number;
+  /** True while automatic submission is armed. */
+  autoSend: boolean;
+  /** True when text is retained for manual recovery (auto-send off). */
+  recoverable: boolean;
+  /** Accepted fragments not yet recognized (queued + in flight). */
+  pendingFragments: number;
+  /** Generic error label, never user content. */
+  error?: string;
+}
+
 export interface VoiceStatus {
   state: VoiceState;
   /** False without cgo/audio adapters (server/headless); controls are disabled. */
@@ -442,6 +467,7 @@ export interface VoiceStatus {
   playbackMessageId: string;
   /** Live playback volume in [0, 1]. */
   volume: number;
+  draft: VoiceDraft;
 }
 
 export interface VoiceStateEvent {
@@ -710,6 +736,8 @@ export interface Backend {
   updateNoiseSuppression(enabled: boolean): Promise<void>;
   updateNoiseSuppressionDb(db: number): Promise<void>;
   updateMicSensitivityDb(db: number): Promise<void>;
+  updateFragmentSilenceMs(ms: number): Promise<void>;
+  updateSendSilenceMs(ms: number): Promise<void>;
   updateTTSPhraseLimitRunes(runes: number): Promise<void>;
   updatePreserveThinking(enabled: boolean): Promise<void>;
   updateMicrophoneEnabled(enabled: boolean): Promise<void>;
@@ -755,6 +783,10 @@ export interface Backend {
    */
   setMicIntent(sequence: number, enabled: boolean): Promise<boolean>;
   getVoiceStatus(): Promise<VoiceStatus>;
+  /** Authoritative continuous dictation draft snapshot. */
+  getVoiceDraft(): Promise<VoiceDraft>;
+  /** Clears a recoverable draft (or no-op when idle); rejects while a draft is active. */
+  dismissVoiceDraft(): Promise<void>;
   /** Live playback volume [0, 1] (applied immediately). */
   setVoiceVolume(volume: number): Promise<void>;
   /** Stops speech playback for the given assistant message without cancelling generation or the mic. */
@@ -782,6 +814,7 @@ export interface Backend {
   /** Subscribes to stream events; returns an unsubscribe function. */
   onReplyEvent(handler: (event: ReplyEventDTO) => void): () => void;
   onVoiceState(handler: (event: VoiceStateEvent) => void): () => void;
+  onVoiceDraft(handler: (event: VoiceDraft) => void): () => void;
   onVoiceTranscript(handler: (event: VoiceTranscriptEvent) => void): () => void;
   onVoiceInterruption(handler: (event: VoiceInterruptionEvent) => void): () => void;
   onVoiceMicLevel(handler: (event: VoiceMicLevelEvent) => void): () => void;

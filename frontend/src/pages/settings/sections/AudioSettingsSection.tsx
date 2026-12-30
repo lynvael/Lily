@@ -15,6 +15,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../../../shared/ui/select";
+import { Input } from "../../../shared/ui/input";
 import { Slider } from "../../../shared/ui/slider";
 import { getBackend, type AudioDevice } from "../../../shared/api/backend";
 import {
@@ -203,6 +204,58 @@ function deviceLabel(device: AudioDevice): string {
   return device.isDefault ? `${device.name} (default)` : device.name;
 }
 
+function parseDelayMs(raw: string): number {
+  const trimmed = raw.trim();
+  if (trimmed === "") {
+    return Number.NaN;
+  }
+  return Number(trimmed);
+}
+
+function DictationDelayField({
+  id,
+  label,
+  value,
+  error,
+  hint,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: number;
+  error: string | null;
+  hint: string;
+  onChange: (value: number) => void;
+}) {
+  const errorId = `${id}-error`;
+  const hintId = `${id}-hint`;
+  return (
+    <div className="flex flex-col gap-2">
+      <Label htmlFor={id}>{label}</Label>
+      <Input
+        id={id}
+        type="number"
+        inputMode="numeric"
+        min={1}
+        step={1}
+        value={Number.isFinite(value) ? value : ""}
+        onChange={(event) => onChange(parseDelayMs(event.target.value))}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? errorId : hintId}
+      />
+      {error ? (
+        <p id={errorId} className="text-xs text-destructive">
+          {error}
+        </p>
+      ) : (
+        <p id={hintId} className="text-xs text-muted-foreground">
+          {hint}
+        </p>
+      )}
+    </div>
+  );
+}
+
 interface AudioSettingsSectionProps {
   audioInputDevice: string;
   audioOutputDevice: string;
@@ -210,6 +263,12 @@ interface AudioSettingsSectionProps {
   onAudioOutputDeviceChange: (id: string) => void;
   micSensitivityDb: number;
   onMicSensitivityDbChange: (values: number[]) => void;
+  fragmentSilenceMs: number;
+  sendSilenceMs: number;
+  fragmentSilenceError: string | null;
+  sendSilenceError: string | null;
+  onFragmentSilenceMsChange: (value: number) => void;
+  onSendSilenceMsChange: (value: number) => void;
   playbackVolume: number;
   onPlaybackVolumeChange: (values: number[]) => void;
 }
@@ -221,6 +280,12 @@ export function AudioSettingsSection({
   onAudioOutputDeviceChange,
   micSensitivityDb,
   onMicSensitivityDbChange,
+  fragmentSilenceMs,
+  sendSilenceMs,
+  fragmentSilenceError,
+  sendSilenceError,
+  onFragmentSilenceMsChange,
+  onSendSilenceMsChange,
   playbackVolume,
   onPlaybackVolumeChange,
 }: AudioSettingsSectionProps) {
@@ -444,6 +509,34 @@ export function AudioSettingsSection({
               retrying={volumeRetrying}
             />
           )}
+        </div>
+
+        <div className="flex flex-col gap-4 border-t pt-5">
+          <div>
+            <h3 className="text-sm font-medium">Dictation pauses</h3>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Measured from the end of speech. A fragment is recognized after the
+              fragment pause; the whole voice draft is sent after the send pause.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <DictationDelayField
+              id="fragment-silence-ms"
+              label="Fragment pause (ms)"
+              value={fragmentSilenceMs}
+              error={fragmentSilenceError}
+              hint="Default 200 ms. Renewed speech restarts the countdown and keeps earlier fragments."
+              onChange={onFragmentSilenceMsChange}
+            />
+            <DictationDelayField
+              id="send-silence-ms"
+              label="Send pause (ms)"
+              value={sendSilenceMs}
+              error={sendSilenceError}
+              hint="Default 2500 ms. Must be at least the fragment pause; pending recognition finishes before sending."
+              onChange={onSendSilenceMsChange}
+            />
+          </div>
         </div>
       </CardContent>
     </Card>

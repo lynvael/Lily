@@ -264,11 +264,12 @@ export function AdvancedSettingsSection({
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="barge-in">Voice barge-in (hands-free)</Label>
               <p id="barge-in-hint" className="text-xs text-muted-foreground">
-                Lets you interrupt Lily while she is speaking — works with speakers or
-                headphones. Lily cancels her own voice from the microphone; turn off for
-                half-duplex if she still interrupts herself. A headset&apos;s hardware
-                mute switch isn&apos;t visible to Lily, so barge-in cannot work while
-                muted.
+                Lets you interrupt Lily while she is thinking or speaking — playback
+                volume dips immediately when you start talking, and works with speakers
+                or headphones. Lily cancels her own voice from the microphone; turn off
+                for half-duplex if she still interrupts herself. A headset&apos;s
+                hardware mute switch isn&apos;t visible to Lily, so barge-in cannot work
+                while muted.
               </p>
             </div>
             <Switch
@@ -315,12 +316,13 @@ export function AdvancedSettingsSection({
             )}
             <p className="text-xs text-muted-foreground">
               Optional decision model that picks yield, continue, retort or silence when
-              you speak during playback; silence stops the current reply, keeps the
-              pending and current phrases without a new reply, and returns to listening;
-              retort replies are written by the main LLM with the retort prompt under
-              &ldquo;Decision and retort prompts&rdquo;. With barge-in on and no
-              Decision model selected, Lily stops speaking and treats what you say as a
-              new message. Used when voice barge-in is on.
+              you speak while Lily is thinking or speaking; renewed speech replaces a
+              pending decision and reconsiders the combined draft. Silence stops the
+              current reply, keeps the pending and current phrases without a new reply,
+              and returns to listening; retort replies are written by the main LLM with
+              the retort prompt under &ldquo;Decision and retort prompts&rdquo;. With
+              barge-in on and no Decision model selected, Lily stops speaking and treats
+              what you say as a new message. Used when voice barge-in is on.
             </p>
           </div>
 

@@ -1,5 +1,6 @@
 import type {
   InterruptionDecision,
+  VoiceDraft,
   VoiceInterruptionEvent,
   VoiceState,
 } from "../../shared/api/backend";
@@ -35,6 +36,49 @@ export type ChatMicKind =
   | "stopping"
   | "connecting"
   | "cancelling";
+
+export const VOICE_TRANSCRIBING_PENDING_LABEL = "Waiting for transcription…";
+export const VOICE_DECISION_PENDING_LABEL = "Deciding how to respond…";
+
+export interface VoiceCountdownView {
+  visible: boolean;
+  kind: "countdown" | "pending" | "decision" | null;
+  label: string;
+  accessibleLabel: string;
+  progressPercent: number;
+}
+
+export function deriveVoiceCountdown(
+  draft: VoiceDraft,
+  sendSilenceMs: number,
+): VoiceCountdownView {
+  if (draft.status === "transcribing") {
+    const label =
+      draft.pendingFragments > 0
+        ? VOICE_TRANSCRIBING_PENDING_LABEL
+        : VOICE_DECISION_PENDING_LABEL;
+    return {
+      visible: true,
+      kind: draft.pendingFragments > 0 ? "pending" : "decision",
+      label,
+      accessibleLabel: label,
+      progressPercent: 0,
+    };
+  }
+  if (draft.status !== "capturing" || !draft.autoSend || draft.countdownMs <= 0) {
+    return { visible: false, kind: null, label: "", accessibleLabel: "", progressPercent: 0 };
+  }
+  const total = Number.isFinite(sendSilenceMs) && sendSilenceMs > 0 ? sendSilenceMs : 1;
+  const remaining = Math.min(total, Math.max(0, draft.countdownMs));
+  const seconds = (remaining / 1000).toFixed(1);
+  return {
+    visible: true,
+    kind: "countdown",
+    label: `${seconds} s`,
+    accessibleLabel: `Auto-send in ${seconds} seconds`,
+    progressPercent: Math.round((remaining / total) * 100),
+  };
+}
 
 export const VOICE_CONNECTING_LABEL = "Connecting microphone…";
 export const VOICE_CANCELLING_CONNECTION_LABEL = "Cancelling microphone connection…";

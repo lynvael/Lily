@@ -94,6 +94,8 @@ import type {
   UsageMessage,
   UsageMessagesPage,
   UsageSummary,
+  VoiceDraft,
+  VoiceDraftStatus,
   VoiceInterruptionEvent,
   VoiceMicLevelEvent,
   VoiceState,
@@ -103,6 +105,7 @@ import type {
 } from "./backend";
 import {
   DEFAULT_BARGE_IN,
+  DEFAULT_FRAGMENT_SILENCE_MS,
   DEFAULT_LILY_VOICE_ENABLED,
   DEFAULT_MAX_TOKENS,
   DEFAULT_MIC_SENSITIVITY_DB,
@@ -110,12 +113,17 @@ import {
   DEFAULT_NOISE_SUPPRESSION,
   DEFAULT_NOISE_SUPPRESSION_DB,
   DEFAULT_PRESERVE_THINKING,
+  DEFAULT_SEND_SILENCE_MS,
   DEFAULT_TTS_PHRASE_LIMIT_RUNES,
   MAX_ARBITER_PROMPT_LENGTH,
+  MAX_FRAGMENT_SILENCE_MS,
   MAX_MIC_SENSITIVITY_DB,
+  MAX_SEND_SILENCE_MS,
   MAX_TTS_PHRASE_LIMIT_RUNES,
   MAX_TTS_VOICE_LENGTH,
+  MIN_FRAGMENT_SILENCE_MS,
   MIN_MIC_SENSITIVITY_DB,
+  MIN_SEND_SILENCE_MS,
   MIN_TTS_PHRASE_LIMIT_RUNES,
 } from "./defaults";
 
@@ -163,7 +171,6 @@ const DEMO_VOICE_PHRASES = [
 ];
 
 const VOICE_LISTEN_MS = 1600;
-const VOICE_CAPTURE_MS = 1100;
 const VOICE_TRANSCRIBE_MS = 900;
 const VOICE_THINK_MS = 1100;
 const VOICE_SPEAK_MS = 1800;
@@ -925,6 +932,8 @@ const DEFAULT_SETTINGS: Settings = {
   noiseSuppression: DEFAULT_NOISE_SUPPRESSION,
   noiseSuppressionDb: DEFAULT_NOISE_SUPPRESSION_DB,
   micSensitivityDb: DEFAULT_MIC_SENSITIVITY_DB,
+  fragmentSilenceMs: DEFAULT_FRAGMENT_SILENCE_MS,
+  sendSilenceMs: DEFAULT_SEND_SILENCE_MS,
   ttsPhraseLimitRunes: DEFAULT_TTS_PHRASE_LIMIT_RUNES,
   preserveThinking: DEFAULT_PRESERVE_THINKING,
   microphoneEnabled: DEFAULT_MICROPHONE_ENABLED,
@@ -1927,6 +1936,7 @@ class MockBackend implements Backend {
   private usageRecords: MockUsageRecord[] = [];
   private replyListeners = new Set<(event: ReplyEventDTO) => void>();
   private voiceStateListeners = new Set<(event: VoiceStateEvent) => void>();
+  private voiceDraftListeners = new Set<(event: VoiceDraft) => void>();
   private voiceTranscriptListeners = new Set<(event: VoiceTranscriptEvent) => void>();
   private voiceInterruptionListeners = new Set<(event: VoiceInterruptionEvent) => void>();
   private micLevelListeners = new Set<(event: VoiceMicLevelEvent) => void>();
@@ -1955,6 +1965,17 @@ class MockBackend implements Backend {
   private voicePlaybackMessageId: string | null = null;
   private voiceVolume = DEFAULT_SETTINGS.playbackVolume;
   private voiceCycle = 0;
+  private voiceDraft: VoiceDraft = {
+    version: 0,
+    status: "idle",
+    text: "",
+    countdownMs: 0,
+    autoSend: false,
+    recoverable: false,
+    pendingFragments: 0,
+  };
+  private voiceDraftVersion = 0;
+  private pendingDraftText = "";
   private micMonitorTimer: ReturnType<typeof setInterval> | null = null;
   private micMonitorPhase = 0;
   private micMonitorGeneration = 0;
@@ -2305,6 +2326,97 @@ class MockBackend implements Backend {
     this.emitVoiceState(error);
   }
 
+  private emitVoiceDraft(draft: VoiceDraft): void {
+    for (const listener of this.voiceDraftListeners) {
+      listener(structuredClone(draft));
+    }
+  }
+
+  private setMockDraft(
+    status: VoiceDraftStatus,
+    fields: Partial<Omit<VoiceDraft, "version" | "status">> = {},
+  ): VoiceDraft {
+    this.voiceDraftVersion += 1;
+    const draft: VoiceDraft =
+      status === "idle"
+        ? {
+            version: this.voiceDraftVersion,
+            status,
+            text: "",
+            countdownMs: 0,
+            autoSend: false,
+            recoverable: false,
+            pendingFragments: 0,
+          }
+        : {
+            version: this.voiceDraftVersion,
+            status,
+            text: fields.text ?? "",
+            countdownMs: fields.countdownMs ?? 0,
+            autoSend: fields.autoSend ?? false,
+            recoverable: fields.recoverable ?? false,
+            pendingFragments: fields.pendingFragments ?? 0,
+            ...(fields.error ? { error: fields.error } : {}),
+          };
+    this.voiceDraft = draft;
+    this.emitVoiceDraft(draft);
+    return draft;
+  }
+
+  private patchMockDraft(
+    patch: Partial<Omit<VoiceDraft, "version" | "status">>,
+  ): VoiceDraft {
+    return this.setMockDraft(this.voiceDraft.status, {
+      text: this.voiceDraft.text,
+      countdownMs: this.voiceDraft.countdownMs,
+      autoSend: this.voiceDraft.autoSend,
+      recoverable: this.voiceDraft.recoverable,
+      pendingFragments: this.voiceDraft.pendingFragments,
+      ...(this.voiceDraft.error ? { error: this.voiceDraft.error } : {}),
+      ...patch,
+    });
+  }
+
+  private stopMockDraftForRecovery(error?: string): void {
+    if (
+      this.voiceDraft.status !== "capturing" &&
+      this.voiceDraft.status !== "transcribing"
+    ) {
+      return;
+    }
+    const pending = this.voiceDraft.pendingFragments;
+    const text = this.voiceDraft.text;
+    if (pending === 0 && text.trim() === "") {
+      this.setMockDraft("idle");
+      return;
+    }
+    const recovered = this.setMockDraft("recoverable", {
+      text,
+      countdownMs: 0,
+      autoSend: false,
+      recoverable: true,
+      pendingFragments: pending,
+      ...(error ? { error } : {}),
+    });
+    if (pending === 0) {
+      return;
+    }
+    const pendingText = this.pendingDraftText;
+    void (async () => {
+      await delay(350);
+      if (
+        this.voiceDraft.status !== "recoverable" ||
+        this.voiceDraft.version !== recovered.version
+      ) {
+        return;
+      }
+      this.patchMockDraft({
+        text: text === "" ? pendingText : text,
+        pendingFragments: 0,
+      });
+    })();
+  }
+
   private emitVoiceTranscript(event: VoiceTranscriptEvent): void {
     for (const listener of this.voiceTranscriptListeners) {
       listener(event);
@@ -2646,6 +2758,46 @@ class MockBackend implements Backend {
       );
     }
     this.settings = { ...this.settings, micSensitivityDb: db };
+  }
+
+  async updateFragmentSilenceMs(ms: number): Promise<void> {
+    await delay(LATENCY_MS);
+    throwIfMockSettingsSaveError();
+    if (
+      !Number.isSafeInteger(ms) ||
+      ms < MIN_FRAGMENT_SILENCE_MS ||
+      ms > MAX_FRAGMENT_SILENCE_MS
+    ) {
+      throw new Error(
+        `Fragment silence must be an integer between ${MIN_FRAGMENT_SILENCE_MS} and ${MAX_FRAGMENT_SILENCE_MS} ms`,
+      );
+    }
+    if (ms > this.settings.sendSilenceMs) {
+      throw new Error(
+        `Fragment silence must not exceed the send silence (${this.settings.sendSilenceMs} ms)`,
+      );
+    }
+    this.settings = { ...this.settings, fragmentSilenceMs: ms };
+  }
+
+  async updateSendSilenceMs(ms: number): Promise<void> {
+    await delay(LATENCY_MS);
+    throwIfMockSettingsSaveError();
+    if (
+      !Number.isSafeInteger(ms) ||
+      ms < MIN_SEND_SILENCE_MS ||
+      ms > MAX_SEND_SILENCE_MS
+    ) {
+      throw new Error(
+        `Send silence must be an integer between ${MIN_SEND_SILENCE_MS} and ${MAX_SEND_SILENCE_MS} ms`,
+      );
+    }
+    if (ms < this.settings.fragmentSilenceMs) {
+      throw new Error(
+        `Send silence must be at least the fragment silence (${this.settings.fragmentSilenceMs} ms)`,
+      );
+    }
+    this.settings = { ...this.settings, sendSilenceMs: ms };
   }
 
   async updateTTSPhraseLimitRunes(runes: number): Promise<void> {
@@ -3256,6 +3408,7 @@ class MockBackend implements Backend {
       if (!this.micEnabled) {
         return true;
       }
+      this.stopMockDraftForRecovery();
       this.micEnabled = false;
       this.syncMockLevelEmitter();
       if (
@@ -3301,7 +3454,27 @@ class MockBackend implements Backend {
       micEnabled: this.micEnabled,
       playbackMessageId: this.voicePlaybackMessageId ?? "",
       volume: this.voiceVolume,
+      draft: structuredClone(this.voiceDraft),
     };
+  }
+
+  async getVoiceDraft(): Promise<VoiceDraft> {
+    await delay(VOICE_LATENCY_MS);
+    return structuredClone(this.voiceDraft);
+  }
+
+  async dismissVoiceDraft(): Promise<void> {
+    await delay(VOICE_LATENCY_MS);
+    if (this.voiceDraft.status === "capturing" || this.voiceDraft.status === "transcribing") {
+      throw new Error("voice: draft is active");
+    }
+    if (this.voiceDraft.status === "idle") {
+      return;
+    }
+    if (this.voiceDraft.pendingFragments > 0) {
+      throw new Error("voice: draft is draining");
+    }
+    this.setMockDraft("idle");
   }
 
   async setVoiceVolume(volume: number): Promise<void> {
@@ -3402,6 +3575,7 @@ class MockBackend implements Backend {
       this.syncMockLevelEmitter();
       return;
     }
+    this.stopMockDraftForRecovery();
     this.micEnabled = false;
     this.syncMockLevelEmitter();
     if (
@@ -3448,6 +3622,13 @@ class MockBackend implements Backend {
     };
   }
 
+  onVoiceDraft(handler: (event: VoiceDraft) => void): () => void {
+    this.voiceDraftListeners.add(handler);
+    return () => {
+      this.voiceDraftListeners.delete(handler);
+    };
+  }
+
   onVoiceTranscript(handler: (event: VoiceTranscriptEvent) => void): () => void {
     this.voiceTranscriptListeners.add(handler);
     return () => {
@@ -3487,15 +3668,77 @@ class MockBackend implements Backend {
       this.updateVoiceState("idle", "microphone is unavailable: mock capture error");
       return;
     }
-    this.updateVoiceState("capturing");
-    if (!(await stillRunning(VOICE_CAPTURE_MS, true))) {
+    // A recoverable draft survives until the UI dismisses it; new speech is
+    // ignored instead of superseding it.
+    if (this.voiceDraft.status === "recoverable") {
+      this.advanceVoiceCycle(cycleID);
       return;
+    }
+    const draftText = DEMO_VOICE_PHRASES[this.seq % DEMO_VOICE_PHRASES.length];
+    this.pendingDraftText = draftText;
+    this.updateVoiceState("capturing");
+    const sendMs = this.settings.sendSilenceMs;
+    const speechMs = Math.max(120, Math.min(600, this.settings.fragmentSilenceMs));
+    this.setMockDraft("capturing", {
+      text: "",
+      countdownMs: sendMs,
+      autoSend: true,
+      recoverable: false,
+      pendingFragments: 0,
+    });
+    if (!(await stillRunning(speechMs, true))) {
+      return;
+    }
+    this.patchMockDraft({ pendingFragments: 1, countdownMs: sendMs });
+    const tickMs = 100;
+    let elapsed = 0;
+    let sttRemaining = 450;
+    let recognized = false;
+    while (elapsed < sendMs) {
+      const step = Math.min(tickMs, sendMs - elapsed);
+      if (!(await stillRunning(step, true))) {
+        return;
+      }
+      elapsed += step;
+      const remaining = Math.max(0, sendMs - elapsed);
+      if (!recognized) {
+        sttRemaining -= step;
+        if (sttRemaining <= 0) {
+          recognized = true;
+          this.patchMockDraft({
+            text: draftText,
+            pendingFragments: 0,
+            countdownMs: remaining,
+          });
+          continue;
+        }
+      }
+      this.patchMockDraft({ countdownMs: remaining });
     }
     this.updateVoiceState("transcribing");
-    if (!(await stillRunning(VOICE_TRANSCRIBE_MS, true))) {
-      return;
+    if (!recognized) {
+      this.setMockDraft("transcribing", {
+        text: "",
+        countdownMs: 0,
+        autoSend: true,
+        recoverable: false,
+        pendingFragments: 1,
+      });
+      if (!(await stillRunning(VOICE_TRANSCRIBE_MS, true))) {
+        return;
+      }
+      this.patchMockDraft({ text: draftText, pendingFragments: 0 });
+    } else {
+      this.setMockDraft("transcribing", {
+        text: draftText,
+        countdownMs: 0,
+        autoSend: true,
+        recoverable: false,
+        pendingFragments: 0,
+      });
     }
-    this.startVoiceTurn();
+    this.setMockDraft("idle");
+    this.startVoiceTurn(draftText);
     this.updateVoiceState("thinking");
     if (!(await stillRunning(VOICE_THINK_MS, false))) {
       return;
@@ -3605,11 +3848,10 @@ class MockBackend implements Backend {
   }
 
   /** Simulated voice turn: transcript event + the normal mock reply stream. */
-  private startVoiceTurn(): void {
+  private startVoiceTurn(text: string): void {
     if (this.generation) {
       return;
     }
-    const text = DEMO_VOICE_PHRASES[this.seq % DEMO_VOICE_PHRASES.length];
     const timestamp = now();
     const userMessage: Message = {
       id: this.nextId("msg"),

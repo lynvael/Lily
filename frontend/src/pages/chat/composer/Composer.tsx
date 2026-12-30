@@ -1,9 +1,16 @@
-import { useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
-import { SendHorizontal } from "lucide-react";
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
+import { SendHorizontal, X } from "lucide-react";
 import { Button } from "../../../shared/ui/button";
 import { Textarea } from "../../../shared/ui/textarea";
 import { useChatStore } from "../../../entities/conversation";
 import { useSettingsStore } from "../../../entities/settings";
+import { hasVisibleVoiceDraft, useVoiceStore } from "../../../entities/voice";
 import { ContextIndicator } from "./ContextIndicator";
 import { useLlmProfileSelector } from "./useLlmProfileSelector";
 
@@ -20,6 +27,12 @@ export function Composer({ voiceControl }: { voiceControl: ReactNode }) {
   const setDraft = useChatStore((state) => state.setDraft);
   const restoreDraft = useChatStore((state) => state.restoreDraft);
   const sendMessage = useChatStore((state) => state.sendMessage);
+  const voiceRecoveryNotice = useChatStore((state) => state.voiceRecoveryNotice);
+  const dismissVoiceRecoveryNotice = useChatStore(
+    (state) => state.dismissVoiceRecoveryNotice,
+  );
+  const voiceDraft = useVoiceStore((state) => state.draft);
+  const dismissVoiceDraft = useVoiceStore((state) => state.dismissVoiceDraft);
   const profileSwitching = useSettingsStore((state) => state.profileSwitch.pending);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const profileHintId = useId();
@@ -86,9 +99,76 @@ export function Composer({ voiceControl }: { voiceControl: ReactNode }) {
       ? "Lily is typing — wait for the reply or stop generation"
       : "Write a message… (Enter to send, Shift+Enter for a new line)";
 
+  const showVoiceDraft = hasVisibleVoiceDraft(voiceDraft);
+  const voiceDraftAwaitingDecision =
+    voiceDraft.status === "transcribing" && voiceDraft.pendingFragments === 0;
+  const voiceDraftWaiting =
+    (voiceDraft.status === "transcribing" && voiceDraft.pendingFragments > 0) ||
+    (voiceDraft.status === "recoverable" && voiceDraft.pendingFragments > 0);
+  const voiceDraftPlaceholder = voiceDraftAwaitingDecision
+    ? "Deciding how to respond…"
+    : voiceDraftWaiting
+      ? "Waiting for transcription…"
+      : "Listening…";
+
   return (
     <div className="border-t px-6 py-4">
+      {voiceRecoveryNotice !== null && (
+        <div
+          role="status"
+          className="mb-2 flex items-start justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm"
+        >
+          <p className="min-w-0 break-words">
+            Dictation stopped: {voiceRecoveryNotice}. Recovered text was added to your
+            message for manual sending.
+          </p>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            onClick={dismissVoiceRecoveryNotice}
+            aria-label="Dismiss dictation notice"
+            title="Dismiss dictation notice"
+          >
+            <X className="size-3.5" aria-hidden />
+          </Button>
+        </div>
+      )}
       <div className="rounded-2xl border border-input bg-background shadow-xs transition-[color,box-shadow] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50 dark:bg-input/30">
+        {showVoiceDraft && (
+          <div
+            role="group"
+            aria-label="Voice draft (read-only)"
+            className="flex flex-col gap-1 border-b border-input/60 px-3 py-2"
+          >
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+              <span className="font-medium text-foreground">Voice draft</span>
+              <span>Read-only</span>
+              {voiceDraft.status === "recoverable" && (
+                <span>Not sent automatically</span>
+              )}
+              {voiceDraft.error && (
+                <span className="text-destructive">{voiceDraft.error}</span>
+              )}
+              {voiceDraft.status === "recoverable" &&
+                voiceDraft.pendingFragments === 0 && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => void dismissVoiceDraft()}
+                    aria-label="Dismiss recovered voice draft"
+                    className="ml-auto h-6 px-2 text-xs"
+                  >
+                    Dismiss
+                  </Button>
+                )}
+            </div>
+            <p className="max-h-24 overflow-y-auto text-sm whitespace-pre-wrap break-words">
+              {voiceDraft.text !== "" ? voiceDraft.text : voiceDraftPlaceholder}
+            </p>
+          </div>
+        )}
         <div className="flex items-end gap-1.5 p-1.5">
           <Textarea
             id="chat-composer"
