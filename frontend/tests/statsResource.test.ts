@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   createStatsResource,
   type StatsResourceState,
-} from "../src/features/chat/statsResource.ts";
+} from "../src/pages/chat/statistics/statsResource.ts";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;

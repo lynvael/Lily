@@ -5,13 +5,13 @@ import type {
   ProfilesSnapshot,
   Settings,
   UpdateDefaultModelArgs,
-} from "../src/lib/backend.ts";
+} from "../src/shared/api/backend.ts";
 import {
   deriveLlmProfileSelectorState,
   llmProfileLabel,
   llmProfileOption,
   validateProfileSwitch,
-} from "../src/features/chat/llmProfileSelector.ts";
+} from "../src/pages/chat/composer/llmProfileSelector.ts";
 
 function profile(overrides: Partial<EngineProfile> = {}): EngineProfile {
   return {
@@ -276,5 +276,66 @@ test("target-profile context-window validation blocks an invalid Max tokens with
       targetProfileId: "missing-profile",
     }) ?? "",
     /no longer available/,
+  );
+});
+
+test("profile switch validation preserves Chat edge cases and quarter rounding", () => {
+  const edgeSnapshot = snapshot([
+    profile(),
+    profile({ id: "odd", params: { context_window: 4095 } }),
+    profile({ id: "no-context", params: {} }),
+  ]);
+  const base = updateArgs();
+  const params = base.params;
+
+  assert.match(
+    validateProfileSwitch({
+      effective: updateArgs({ params: { ...params, maxTokens: 1024 } }),
+      snapshot: edgeSnapshot,
+      targetProfileId: "odd",
+    }) ?? "",
+    /allows at most 1023 Max tokens.*4095-token context window.*current value is 1024/,
+  );
+  assert.equal(
+    validateProfileSwitch({
+      effective: updateArgs({ params: { ...params, maxTokens: 1023 } }),
+      snapshot: edgeSnapshot,
+      targetProfileId: "odd",
+    }),
+    null,
+  );
+
+  assert.match(
+    validateProfileSwitch({
+      effective: updateArgs({ params: { ...params, maxTokens: 0 } }),
+      snapshot: edgeSnapshot,
+      targetProfileId: "odd",
+    }) ?? "",
+    /allows at most 1023 Max tokens.*current value is 0/,
+  );
+  assert.match(
+    validateProfileSwitch({
+      effective: updateArgs({ params: { ...params, maxTokens: 1.5 } }),
+      snapshot: edgeSnapshot,
+      targetProfileId: "odd",
+    }) ?? "",
+    /allows at most 1023 Max tokens.*current value is 1\.5/,
+  );
+
+  assert.equal(
+    validateProfileSwitch({
+      effective: updateArgs({ params: { ...params, maxTokens: 1.5 } }),
+      snapshot: edgeSnapshot,
+      targetProfileId: "no-context",
+    }),
+    null,
+  );
+  assert.equal(
+    validateProfileSwitch({
+      effective: updateArgs({ params: { ...params, maxTokens: 2048 } }),
+      snapshot: edgeSnapshot,
+      targetProfileId: "no-context",
+    }),
+    null,
   );
 });

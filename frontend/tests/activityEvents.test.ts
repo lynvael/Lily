@@ -7,13 +7,13 @@ import type {
   MessageActivityRound,
   MessageToolCall,
   ReplyEventDTO,
-} from "../src/lib/backend.ts";
+} from "../src/shared/api/backend.ts";
 import {
   applyReplyEventToMessage,
   applyReplyEventToMessages,
-} from "../src/stores/replyEvent.ts";
-import { mergeLiveMessage, mergeSnapshotMessages } from "../src/stores/chatHistory.ts";
-import { buildMessageActivityView } from "../src/features/chat/activityView.ts";
+} from "../src/entities/conversation/replyEvent.ts";
+import { mergeLiveMessage, mergeSnapshotMessages } from "../src/entities/conversation/chatHistory.ts";
+import { buildMessageActivityView } from "../src/pages/chat/timeline/activityView.ts";
 
 const CREATED = "2026-12-30T10:00:00.000Z";
 const UPDATED = "2026-12-30T10:00:01.000Z";

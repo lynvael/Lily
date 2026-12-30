@@ -16,8 +16,8 @@ import {
   writeActivityExpansion,
   type ActivityExpansionState,
   type ActivityExpansionStorage,
-} from "../src/features/chat/activityExpansion.ts";
-import { buildReplyActivityModel } from "../src/features/chat/activityModel.ts";
+} from "../src/pages/chat/timeline/activityExpansion.ts";
+import { buildReplyActivityModel } from "../src/pages/chat/timeline/activityModel.ts";
 
 function memoryStorage(initial: Record<string, string> = {}): ActivityExpansionStorage {
   const data = new Map(Object.entries(initial));

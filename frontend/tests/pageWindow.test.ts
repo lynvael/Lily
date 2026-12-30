@@ -6,10 +6,10 @@ import {
   createNewestWindow,
   MAX_PAGE_WINDOW_PAGES,
   updateWindowItems,
-} from "../src/stores/pageWindow.ts";
-import { mergeReconcileMessages } from "../src/stores/chatHistory.ts";
-import type { Message } from "../src/lib/backend.ts";
-import { restoreDraftText } from "../src/stores/chatDraft.ts";
+} from "../src/shared/lib/pageWindow.ts";
+import { mergeReconcileMessages } from "../src/entities/conversation/chatHistory.ts";
+import type { Message } from "../src/shared/api/backend.ts";
+import { restoreDraftText } from "../src/entities/conversation/chatDraft.ts";
 
 interface Item {
   id: string;

@@ -4,7 +4,7 @@ import {
   buildReplyActivityModel,
   type ReplyActivityEntryInput,
   type ReplyActivityInput,
-} from "../src/features/chat/activityModel.ts";
+} from "../src/pages/chat/timeline/activityModel.ts";
 
 function entry(
   value: Partial<ReplyActivityEntryInput> & Pick<ReplyActivityEntryInput, "id" | "kind">,

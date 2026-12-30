@@ -5,18 +5,20 @@ import {
   deriveSaveStatus,
   hasUpdates,
   isRetryAvailable,
-  mergeDraftField,
   mergeUpdates,
   planAfterFlush,
   runSettingsOperations,
   saveFailureFallback,
   saveFailureOperation,
   SETTINGS_FIELDS,
-  type DraftEdit,
   type PendingUpdates,
   type SettingsField,
   type SettingsOperations,
-} from "../src/stores/settingsSave.ts";
+} from "../src/entities/settings/settingsSave.ts";
+import {
+  mergeDraftField,
+  type DraftEdit,
+} from "../src/pages/settings/settingsDraft.ts";
 
 function makeOperations(
   calls: Array<[SettingsField, unknown]>,

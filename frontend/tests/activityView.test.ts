@@ -5,12 +5,12 @@ import type {
   MessageActivity,
   MessageActivityEntry,
   MessageToolCall,
-} from "../src/lib/backend.ts";
+} from "../src/shared/api/backend.ts";
 import {
   buildMessageActivityView,
   sliceUtf8Bytes,
   utf8ByteLength,
-} from "../src/features/chat/activityView.ts";
+} from "../src/pages/chat/timeline/activityView.ts";
 
 const CREATED = "2026-12-30T10:00:00.000Z";
 

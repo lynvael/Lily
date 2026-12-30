@@ -5,7 +5,7 @@ import type {
   MessageStats,
   MessageToolCall,
   ReplyEventDTO,
-} from "../src/lib/backend.ts";
+} from "../src/shared/api/backend.ts";
 import {
   applyReplyEventToMessage,
   applyReplyEventToMessages,
@@ -13,7 +13,7 @@ import {
   emptyMessageFields,
   ensureAssistantMessage,
   settleRunningToolCalls,
-} from "../src/stores/replyEvent.ts";
+} from "../src/entities/conversation/replyEvent.ts";
 
 const CREATED = "2026-12-26T10:00:00.000Z";
 const UPDATED = "2026-12-26T10:00:05.000Z";

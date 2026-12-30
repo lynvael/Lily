@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { MCPServer, MCPSnapshot } from "../src/lib/backend.ts";
+import type { MCPServer, MCPSnapshot } from "../src/shared/api/backend.ts";
 import {
   MCP_PENDING,
   canConfirmMCPTrust,
@@ -12,7 +12,7 @@ import {
   safeDisplayText,
   serverErrorText,
   shouldPollMCP,
-} from "../src/stores/mcpState.ts";
+} from "../src/entities/mcp/mcpState.ts";
 
 function makeServer(overrides: Partial<MCPServer> = {}): MCPServer {
   return {

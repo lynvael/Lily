@@ -9,7 +9,7 @@ import {
   failureCopy,
   uiFailureFrom,
   type FailureOperation,
-} from "../src/lib/uiFailure.ts";
+} from "../src/shared/lib/uiFailure.ts";
 
 function hasLoneSurrogate(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { ModelProfile, UpdateDefaultModelArgs } from "../src/lib/backend.ts";
+import type { ModelProfile, UpdateDefaultModelArgs } from "../src/shared/api/backend.ts";
 import {
   applySuccessfulDefaultModel,
   cancelProfileSwitch,
@@ -13,8 +13,8 @@ import {
   settleProfileSwitch,
   startProfileSwitch,
   withProfileId,
-} from "../src/stores/profileSwitch.ts";
-import { mergeUpdates } from "../src/stores/settingsSave.ts";
+} from "../src/entities/settings/profileSwitch.ts";
+import { mergeUpdates } from "../src/entities/settings/settingsSave.ts";
 
 const committed: ModelProfile = {
   llmProfileId: "openai-main",

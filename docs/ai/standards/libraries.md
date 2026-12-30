@@ -108,6 +108,8 @@ Stack and build: [frontend.md](frontend.md); versions: manifests. Owner-approved
 | Recharts with copied shadcn chart wrappers | MIT | SVG chart primitives for the statistics panel; takes CSS-variable chart colors for light and dark tokens, tooltip and legend primitives, accessible layer disabled in favor of an image role with label and semantic rows; loaded only in the lazily loaded statistics panel, never the main bundle |
 | Markdown renderer with GFM and syntax highlighting | MIT | Assistant reply Markdown: raw HTML skipped, link allowlist, GFM tables and task lists, fenced-code highlighting with theme tokens at accessible contrast; main bundle |
 | Onest variable font, self-hosted | SIL OFL-1.1 | Cyrillic-first font loaded from the bundle, no network fetch, no binary in the repository root; license recorded with the frontend |
+| Zod (`zod/mini`, pinned 4.6.7) | MIT | Runtime validation of frontend inputs; schemas reused where inputs share a contract (shared max-tokens validation across Chat and Settings), screen-specific feedback stays with the screen; Go remains authoritative and a frontend pass never bypasses Go validation or suppresses backend errors ([ADR-0033 Zod validation](../decisions/0033-frontend-zod-validation.md)) |
+| Steiger (dev-only; manifest `^0.11.1`, lockfile resolution 0.11.1; dependency `@feature-sliced/steiger-plugin` 0.10.0) | MIT | FSD boundary check over `src` in `npm run lint` alongside ESLint; rules and limits: [frontend.md](frontend.md#module-boundaries-fsd-pages-first); requires Node >=22.18 (minimum of the tool, below the project's Node 26 requirement) ([ADR-0032 pages-first FSD](../decisions/0032-frontend-fsd-pages-first.md)) |
 
 ### Frontend chart dependency
 
@@ -128,6 +130,10 @@ colors, accessible primitives and a separate bundle only when the statistics pan
 - The Journal window adds no npm packages: it reuses React, Tailwind, existing shadcn primitives
   and icons, the Wails runtime and own pure TypeScript modules; no virtual-list, parser or
   file-watcher dependency ([ADR-0017 journal window and JSONL log](../decisions/0017-journal-window-and-jsonl-log.md)).
+- Validation: Zod 4.6.7 is owner-approved, pinned and imported through `zod/mini`; remaining
+  handwritten checks migrate incrementally per owner, comparing accepted/rejected inputs,
+  defaults and field errors and keeping Go rejections visible in mock and Wails
+  ([ADR-0033 Zod validation](../decisions/0033-frontend-zod-validation.md)).
 
 ## Planned dependencies (not added yet)
 

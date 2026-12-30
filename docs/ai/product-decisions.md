@@ -624,11 +624,22 @@ of gates are owned by the linked topics; this register indexes them.
   [ADR-0013 echo cancellation](decisions/0013-echo-cancellation.md),
   [testing-voice](standards/testing-voice.md#hardware-measurement-gates).
 
+## Frontend architecture decisions (owner-confirmed 2026-12-30)
+
+- **Strict FSD, pages-first, for the frontend (supersedes the FSD-lite decision of 2026-12-26).**
+  Layers `app → pages → widgets → features → entities → shared`; imports point down, slices on the
+  same layer do not import each other, and consumers use a slice's public index. Boundary checks
+  run in `npm run lint` through Steiger: rules and limits in [frontend](standards/frontend.md),
+  dependency details in [libraries](standards/libraries.md).
+  [ADR-0032 pages-first FSD](decisions/0032-frontend-fsd-pages-first.md).
+- **Zod for frontend validation.** Zod 4.6.7 (`zod/mini`) is used for shared max-tokens
+  validation in Chat and Settings; other handwritten checks migrate incrementally. Go remains
+  authoritative: a frontend pass does not bypass Go validation or suppress backend errors.
+  [ADR-0033 Zod validation](decisions/0033-frontend-zod-validation.md),
+  [libraries](standards/libraries.md).
+
 ## Process decisions (owner-confirmed 2026-12-26)
 
-- **FSD-lite for the frontend.** Keep `app → features → components → components/ui` with
-  `stores` and `lib` below; cross-feature composition goes only through a feature's public
-  `index.ts`; full FSD is rejected. [frontend](standards/frontend.md).
 - **Small behavioural fixes** are allowed as separate pull requests, including alongside
   refactoring work.
 

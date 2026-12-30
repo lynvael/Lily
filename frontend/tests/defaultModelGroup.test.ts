@@ -6,11 +6,11 @@ import {
   defaultModelValuesFromDraft,
   validateDefaultModelValues,
   type DefaultModelValues,
-} from "../src/features/settings/defaultModelGroup.ts";
+} from "../src/pages/settings/defaultModelGroup.ts";
 import {
   emptyParamsDraft,
   type ParamsDraft,
-} from "../src/features/settings/sampling.ts";
+} from "../src/pages/settings/sampling.ts";
 
 function makeParams(overrides: Partial<ParamsDraft> = {}): ParamsDraft {
   return {

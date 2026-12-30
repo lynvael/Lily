@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MAX_DIAGNOSTIC_CODE_POINTS } from "../src/lib/uiFailure.ts";
-import { recordReplyFailure } from "../src/stores/replyFailures.ts";
+import { MAX_DIAGNOSTIC_CODE_POINTS } from "../src/shared/lib/uiFailure.ts";
+import { recordReplyFailure } from "../src/entities/conversation/replyFailures.ts";
 
 test("records a reply diagnostic keyed by the stable message id", () => {
   const failures = recordReplyFailure({}, "reply-1", "provider said no");

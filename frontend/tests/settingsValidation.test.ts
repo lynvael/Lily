@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { DefaultModelValues } from "../src/features/settings/defaultModelGroup.ts";
-import type { ParamsDraft } from "../src/features/settings/sampling.ts";
+import type { DefaultModelValues } from "../src/pages/settings/defaultModelGroup.ts";
+import type { ParamsDraft } from "../src/pages/settings/sampling.ts";
 import {
   validateSettingsTabs,
   type SettingsValidationInput,
-} from "../src/features/settings/settingsValidation.ts";
+} from "../src/pages/settings/settingsValidation.ts";
 
 function makeParams(overrides: Partial<ParamsDraft> = {}): ParamsDraft {
   return {
@@ -161,6 +161,47 @@ test("an empty Max tokens with a small context window still flags the quarter ru
     "At most 1024 (a quarter of the 4096-token context window)",
   );
   assert.equal(result.maxTokensContextError, result.validationErrors.maxTokens);
+});
+
+test("Max tokens base errors win over context checks and edge rounding is preserved", () => {
+  const validateMaxTokens = (maxTokens: string, contextWindow: number) =>
+    validateSettingsTabs(
+      makeInput({
+        model: {
+          llmProfileId: "llm",
+          systemPrompt: "prompt",
+          params: makeParams({ maxTokens }),
+        },
+        contextWindow,
+      }),
+    );
+
+  const nonNumeric = validateMaxTokens("abc", 8192);
+  assert.equal(nonNumeric.validationErrors.maxTokens, "Enter a number");
+  assert.equal(nonNumeric.maxTokensContextError, null);
+
+  const belowMin = validateMaxTokens("0", 8192);
+  assert.equal(belowMin.validationErrors.maxTokens, "Minimum 1");
+  assert.equal(belowMin.maxTokensContextError, null);
+
+  const unsafe = validateMaxTokens("9007199254740992", 8192);
+  assert.equal(unsafe.validationErrors.maxTokens, "Number is too large");
+  assert.equal(unsafe.maxTokensContextError, null);
+
+  const fractionWithoutContext = validateMaxTokens("1.5", 0);
+  assert.equal(fractionWithoutContext.validationErrors.maxTokens, "Whole number required");
+  assert.equal(fractionWithoutContext.maxTokensContextError, null);
+
+  const rounded = validateMaxTokens("2001", 8001);
+  assert.equal(
+    rounded.validationErrors.maxTokens,
+    "At most 2000 (a quarter of the 8001-token context window)",
+  );
+  assert.equal(rounded.maxTokensContextError, rounded.validationErrors.maxTokens);
+
+  const withinRounded = validateMaxTokens("2000", 8001);
+  assert.deepEqual(withinRounded.validationErrors, {});
+  assert.equal(withinRounded.maxTokensContextError, null);
 });
 
 test("errors split across Advanced and Voice set only their dots", () => {

@@ -1,15 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { ProfilesSnapshot, Settings } from "../src/lib/backend.ts";
+import type { Settings } from "../src/shared/api/backend.ts";
 import {
-  contextWindowFor,
   draftValuesFromSettings,
   emptySettingsDraft,
   syncSettingsDraft,
   validateArbiterPrompt,
   validateTTSVoice,
   type EditedDraftValues,
-} from "../src/features/settings/settingsDraft.ts";
+} from "../src/pages/settings/settingsDraft.ts";
 
 function makeSettings(overrides: Partial<Settings> = {}): Settings {
   return {
@@ -46,22 +45,6 @@ function makeSettings(overrides: Partial<Settings> = {}): Settings {
     audioInputDevice: "",
     audioOutputDevice: "",
     ...overrides,
-  };
-}
-
-function llmProfile(id: string, params: Record<string, unknown>, type = "llm") {
-  return {
-    id,
-    type,
-    engine: "openai",
-    endpoint: "",
-    model: "model",
-    secretRef: `LILY_LLM_${id.toUpperCase()}`,
-    hasSecret: false,
-    secretSource: "none",
-    keyringStored: false,
-    keyringAvailable: true,
-    params,
   };
 }
 
@@ -277,27 +260,4 @@ test("validateArbiterPrompt counts raw runes without trimming", () => {
   assert.equal(validateArbiterPrompt("x".repeat(8000)), null);
   assert.equal(validateArbiterPrompt(` ${"x".repeat(8000)}`), "At most 8000 characters");
   assert.equal(validateArbiterPrompt("x".repeat(8001)), "At most 8000 characters");
-});
-
-test("contextWindowFor reads a positive finite llm context_window", () => {
-  const snapshot: ProfilesSnapshot = {
-    profiles: [
-      llmProfile("llm", { context_window: 8192.9 }),
-      llmProfile("zero", { context_window: 0 }),
-      llmProfile("negative", { context_window: -10 }),
-      llmProfile("string", { context_window: "8192" }),
-      llmProfile("infinite", { context_window: Infinity }),
-      llmProfile("other", { context_window: 4096 }, "decision"),
-    ],
-    engines: [],
-    keyringAvailable: true,
-  };
-  assert.equal(contextWindowFor(snapshot, "llm"), 8192);
-  assert.equal(contextWindowFor(snapshot, "zero"), 0);
-  assert.equal(contextWindowFor(snapshot, "negative"), 0);
-  assert.equal(contextWindowFor(snapshot, "string"), 0);
-  assert.equal(contextWindowFor(snapshot, "infinite"), 0);
-  assert.equal(contextWindowFor(snapshot, "other"), 0);
-  assert.equal(contextWindowFor(snapshot, "missing"), 0);
-  assert.equal(contextWindowFor(null, "llm"), 0);
 });

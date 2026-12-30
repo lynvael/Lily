@@ -34,7 +34,7 @@ bookkeeping, draft restore, banner ownership, per-message diagnostics, selector 
 paging and latest-request-wins resources, settings defaults/validation/grouping, profile form and
 switch state, MCP status/URL/trust-review display, instruction validation/order, voice lifecycle,
 statistics formatting and journal parsing. Storage is limited to the keys in
-[frontend.md](frontend.md#module-boundaries-fsd-lite); statistics panel state is session-only.
+[frontend.md](frontend.md#module-boundaries-fsd-pages-first); statistics panel state is session-only.
 
 ## Wails event synchronization
 
@@ -358,4 +358,5 @@ rules:
   [ADR-0022 lively chat rendering](../decisions/0022-lively-chat-rendering.md),
   [ADR-0026 voice capabilities, playback suppression and conversational metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
   [ADR-0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
-  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md)
+  [ADR-0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
+  [ADR-0032 pages-first strict FSD](../decisions/0032-frontend-fsd-pages-first.md)

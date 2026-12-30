@@ -4,13 +4,13 @@ import type {
   MessageActivity,
   MessageActivityEntry,
   MessageActivityRound,
-} from "../src/lib/backend.ts";
+} from "../src/shared/api/backend.ts";
 import {
   applyActivityUpdate,
   mergeActivityIndex,
   upsertActivityEntries,
   upsertActivityRounds,
-} from "../src/stores/messageActivity.ts";
+} from "../src/entities/conversation/messageActivity.ts";
 
 function entry(
   id: string,

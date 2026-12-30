@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { HistoryPage, Message } from "../src/lib/backend.ts";
+import type { HistoryPage, Message } from "../src/shared/api/backend.ts";
 import {
   createChatStore,
   type ChatBackend,
-} from "../src/stores/chatStoreCore.ts";
+} from "../src/entities/conversation/chatStoreCore.ts";
 
 const AT = "2026-12-30T10:00:00.000Z";
 

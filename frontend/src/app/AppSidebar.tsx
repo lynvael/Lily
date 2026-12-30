@@ -1,11 +1,11 @@
 import { useId, useState } from "react";
 import { AppWindow, MessageSquareText, ScrollText, Settings } from "lucide-react";
-import { openJournalWindow } from "../features/journal/openJournalWindow";
-import { useUiStore, type Screen } from "../stores/uiStore";
-import { useChatStore } from "../stores/chatStore";
-import { ThemeToggle } from "../components/common/ThemeToggle";
-import { GeneratingMarker } from "../components/common/GeneratingMarker";
-import { errorMessage } from "../lib/utils";
+import { openJournalWindow } from "./openJournalWindow";
+import { useAppStore, type Screen } from "./appStore";
+import { useChatStore } from "../entities/conversation";
+import { ThemeToggle } from "./ThemeToggle";
+import { GeneratingMarker } from "../shared/ui/GeneratingMarker";
+import { errorMessage } from "../shared/lib/utils";
 import { cn } from "cn";
 
 const NAV_ITEMS: { screen: Screen; label: string; icon: typeof MessageSquareText }[] = [
@@ -14,8 +14,8 @@ const NAV_ITEMS: { screen: Screen; label: string; icon: typeof MessageSquareText
 ];
 
 export function AppSidebar() {
-  const screen = useUiStore((state) => state.screen);
-  const setScreen = useUiStore((state) => state.setScreen);
+  const screen = useAppStore((state) => state.screen);
+  const setScreen = useAppStore((state) => state.setScreen);
   const replyActive = useChatStore(
     (state) => state.sending || state.streamingMessageId !== null,
   );

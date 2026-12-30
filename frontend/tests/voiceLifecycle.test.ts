@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { VoiceInterruptionEvent, VoiceStatus } from "../src/lib/backend.ts";
+import type { VoiceInterruptionEvent, VoiceStatus } from "../src/shared/api/backend.ts";
 import {
   autoDisableClearsDesired,
   intentDirection,
@@ -12,7 +12,7 @@ import {
   statusResponseDisposition,
   statusSuccessPatch,
   type AppliedMicAckInput,
-} from "../src/stores/voiceLifecycle.ts";
+} from "../src/entities/voice/voiceLifecycle.ts";
 
 function ackInput(overrides: Partial<AppliedMicAckInput> = {}): AppliedMicAckInput {
   return {

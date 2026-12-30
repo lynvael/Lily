@@ -1,7 +1,7 @@
 # Frontend
 
 Status: Current
-Scope: frontend architecture — stack, module boundaries (FSD-lite), Wails bindings and build, the
+Scope: frontend architecture — stack, module boundaries (strict FSD, pages-first), Wails bindings and build, the
 Go contract, backend selection and mock parity, security and verification. State ownership,
 concurrency, retry and recovery: [frontend-state.md](frontend-state.md). Visible behaviour, copy
 and accessibility: [ui-ux.md](../design/ui-ux.md) and the screen documents
@@ -12,7 +12,8 @@ voice controls) and the separate Journal window.
 
 ## Stack
 
-- TypeScript + React 19; Zustand 5 per-feature stores without provider wrappers; shadcn/ui copied
+- TypeScript + React 19; Zustand 5 stores without provider wrappers, owned by the slice that owns
+  their state; shadcn/ui copied
   into UI primitives; Tailwind CSS v4 CSS-first (`@theme`, Vite plugin, no `tailwind.config.*`);
   Vite. Visual language: [ui-ux.md](../design/ui-ux.md).
 - Toolchain: Node.js 26, npm with committed lockfile (no bun/pnpm without a need); ESLint 10 flat
@@ -24,24 +25,37 @@ voice controls) and the separate Journal window.
   skipped and a safe-link URL transform. Recharts lives only in the lazy statistics-panel chunk;
   the main bundle stays free of Recharts.
 
-## Module boundaries (FSD-lite)
+## Module boundaries (FSD, pages-first)
 
-Layers: app entry/composition, a second journal entry, UI primitives, shared presentational
-components, feature modules (chat, journal, voice, settings; integrations planned), state stores
-and pure state modules, shared library code (backend DTO mirrors, backends, defaults, helpers),
-styles and tests.
+Strict Feature-Sliced Design, pages-first
+([ADR-0032](../decisions/0032-frontend-fsd-pages-first.md)); this supersedes the earlier FSD-lite
+decision ([product-decisions.md](../product-decisions.md)).
 
-- Import direction: app → features → components → UI primitives; stores and library code do not
-  depend on features or components.
-- **FSD-lite (owner decision):** the import model is kept and full FSD is not introduced.
-  Cross-feature composition goes only through a feature's public index. The app composes one
-  voice panel as Chat's inline control and Settings' bottom panel. UI primitives hold shadcn
-  primitives only; custom components go in shared common components or inside a feature.
-- A store is a slice of feature state (selectors, no business rules); settings persist only
-  through Go, never `localStorage`. Browser storage keys are limited to `lily.theme`,
-  `lily.journal.bounds`, `lily.micIntentSequence` and `lily.chat.activityExpansion` (reply
-  activity expansion: IDs and state only, never text or payloads). Statistics panel state is
-  session-only.
+- **Layers, top to bottom:** `app → pages → widgets → features → entities → shared`. Dependencies
+  may skip layers but must point down. Slices on the same layer cannot import one another, and
+  consumers use a slice's public index, never its internals. A layer directory exists only when
+  it has content.
+  - **app:** both window entry points, page mounting and long-lived event subscriptions.
+  - **pages:** Chat, Settings and Journal composition and screen-specific behavior.
+  - **widgets:** substantial autonomous blocks (for example the voice panel).
+  - **features:** distinct user capabilities, not individual buttons.
+  - **entities:** reusable domain models, state and presentation.
+  - **shared:** domain-independent UI and utilities, styles and backend infrastructure.
+- **Slice layout:** keep related files together at the slice root until a segment such as `ui` or
+  `model` improves navigation. Zustand state and selectors stay with their owning slice; no
+  global store directory. Stores hold state and selectors, no business rules. UI primitives hold
+  shadcn primitives only; custom components go in shared components or inside a feature or
+  higher slice.
+- **Enforcement:** `npm run lint` runs ESLint and Steiger over `src`. Steiger checks
+  higher-layer imports, cross-slice imports and public API sidesteps. Cycles are not checked,
+  and direct imports from `shared` are allowed. Dependency details: [libraries.md](libraries.md).
+- **Invariants:** switching pages does not interrupt or duplicate reply or voice subscriptions;
+  Go contracts, mock/Wails selection and parity, existing state lifetimes and the lazy
+  statistics chunk (Recharts only there) stay unchanged.
+- State rules: stores hold selectors and no business rules; settings persist only through Go,
+  never `localStorage`. Browser storage keys are limited to `lily.theme`, `lily.journal.bounds`,
+  `lily.micIntentSequence` and `lily.chat.activityExpansion` (reply activity expansion: IDs and
+  state only, never text or payloads). Statistics panel state is session-only.
 - Bindings are generated JavaScript modules with JSDoc, not TypeScript, and are not committed;
   TypeScript DTO types mirror them and are checked against the Go UI DTOs. Service modules attach
   through an import glob with masks for chat, settings, profiles, voice, usage and journal
@@ -140,7 +154,10 @@ styles and tests.
 
 Bound services in the Go UI package are a thin presentation adapter
 ([project-structure.md](../architecture/project-structure.md)): methods take primitives/DTOs and
-return DTOs/errors; domain types are not exposed ([ports.md](../architecture/ports.md)). Payload
+return DTOs/errors; domain types are not exposed ([ports.md](../architecture/ports.md)). Go
+remains authoritative for validation: frontend validation, including Zod schemas via `zod/mini`
+([ADR-0033](../decisions/0033-frontend-zod-validation.md)), never bypasses Go validation or
+suppresses backend errors. Payload
 fields are camelCase from the Go DTO JSON tags.
 
 | Service | Scope |
@@ -269,8 +286,9 @@ feature. UX, copy, states, keyboard, accessibility and polling behaviour are own
 
 ## Tests and checks
 
-Mandatory gates: TypeScript check (`tsc --noEmit`), `npm run lint` (ESLint flat config) and
-`vite build`. Frontend tests use the built-in Node runner over pure modules only; there is no
+Mandatory gates: TypeScript check (`tsc --noEmit`), `npm run lint` (ESLint flat config and
+Steiger FSD boundary check) and `vite build`. Frontend tests use the built-in Node runner over
+pure modules only; there is no
 DOM/React environment and no Vitest installed yet. Vitest and component tests are **planned**
 (policy: [testing.md](testing.md)). CI builds, lints and tests the frontend in the single Windows
 CGO-only job `windows-cgo` (`npm ci`, `npm run build`, `npm run lint`, `npm test` on Node 26,
@@ -279,7 +297,7 @@ relies on `npm run build` running the TypeScript check.
 
 ```bash
 npm run typecheck
-npm run lint        # eslint .; lint:fix applies fixes
+npm run lint        # eslint . && steiger ./src; lint:fix applies ESLint fixes
 npm run build       # tsc && vite build --mode production
 npm test            # node --test tests/ (pure modules; runs in CI)
 ```
@@ -321,4 +339,6 @@ toolchain check.
   [0023 move the active exchange](../decisions/0023-move-exchange-on-create-conversation.md),
   [0026 voice capabilities, playback suppression and conversational metering](../decisions/0026-voice-capabilities-playback-suppression-and-metering.md),
   [0027 reply activity and provider-independent TTS](../decisions/0027-reply-activity-and-provider-independent-tts.md),
-  [0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md)
+  [0028 one Lily dialogue](../decisions/0028-one-lily-one-history.md),
+  [0032 pages-first strict FSD](../decisions/0032-frontend-fsd-pages-first.md),
+  [0033 Zod validation](../decisions/0033-frontend-zod-validation.md)

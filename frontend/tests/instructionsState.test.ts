@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { SystemInstruction } from "../src/lib/backend.ts";
+import type { SystemInstruction } from "../src/shared/api/backend.ts";
 import {
   MAX_INSTRUCTION_CONTENT_BYTES,
   MAX_INSTRUCTION_NAME_RUNES,
@@ -9,7 +9,7 @@ import {
   instructionContentBytes,
   moveInstructionOrder,
   validateInstructionDraft,
-} from "../src/stores/instructionsState.ts";
+} from "../src/entities/instruction/instructionsState.ts";
 
 function instruction(id: string): SystemInstruction {
   return { id, name: id, content: `content ${id}`, enabled: true };

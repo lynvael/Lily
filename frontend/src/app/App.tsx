@@ -1,18 +1,20 @@
 import { useEffect } from "react";
 import { AppSidebar } from "./AppSidebar";
-import { ChatScreen, useReplyEvents } from "../features/chat";
-import { openJournalWindow } from "../features/journal/openJournalWindow";
-import { SettingsScreen } from "../features/settings";
-import { VoicePanel, useVoiceEvents } from "../features/voice";
-import { useChatStore } from "../stores/chatStore";
-import { useProfilesStore } from "../stores/profilesStore";
-import { useSettingsStore } from "../stores/settingsStore";
-import { useUiStore } from "../stores/uiStore";
-import { useVoiceStore } from "../stores/voiceStore";
+import { ChatScreen } from "../pages/chat";
+import { useReplyEvents } from "./useReplyEvents";
+import { openJournalWindow } from "./openJournalWindow";
+import { SettingsScreen } from "../pages/settings";
+import { VoicePanel } from "../widgets/voice-panel";
+import { useVoiceEvents } from "./useVoiceEvents";
+import { useChatStore } from "../entities/conversation";
+import { useProfilesStore } from "../entities/profile";
+import { useSettingsStore } from "../entities/settings";
+import { useAppStore } from "./appStore";
+import { useVoiceStore } from "../entities/voice";
 
 export default function App() {
-  const screen = useUiStore((state) => state.screen);
-  const theme = useUiStore((state) => state.theme);
+  const screen = useAppStore((state) => state.screen);
+  const theme = useAppStore((state) => state.theme);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");

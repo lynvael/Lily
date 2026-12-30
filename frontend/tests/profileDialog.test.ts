@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { EngineProfile, ProfilesSnapshot } from "../src/lib/backend.ts";
+import type { EngineProfile, ProfilesSnapshot } from "../src/shared/api/backend.ts";
 import {
   applyProfileSaved,
   isEditDialogOpen,
@@ -8,7 +8,7 @@ import {
   startEditEditing,
   syncEditingProfile,
   type ProfileEditingState,
-} from "../src/features/settings/profileDialog.ts";
+} from "../src/pages/settings/profiles/profileDialog.ts";
 
 function makeProfile(overrides: Partial<EngineProfile> = {}): EngineProfile {
   return {

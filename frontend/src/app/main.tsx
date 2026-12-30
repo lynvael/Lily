@@ -1,9 +1,9 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
-import { ErrorNotice } from "../components/common/ErrorNotice";
-import { initBackend } from "../lib/backend";
-import "../styles/globals.css";
+import { ErrorNotice } from "../shared/ui/ErrorNotice";
+import { initBackend } from "../shared/api/backend";
+import "../shared/styles/globals.css";
 
 const rootElement = document.getElementById("root");
 if (!rootElement) {

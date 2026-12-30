@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { formatPausedStatus } from "../src/features/journal/journalFormat.ts";
+import { formatPausedStatus } from "../src/pages/journal/journalFormat.ts";
 
 test("paused status formats singular and plural buffered counts", () => {
   assert.equal(

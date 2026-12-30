@@ -4,7 +4,7 @@ import {
   createBannerTracking,
   isBannerOwnedBy,
   trackBanner,
-} from "../src/stores/bannerError.ts";
+} from "../src/entities/conversation/bannerError.ts";
 
 test("tracks an owner only while its failure is the current banner", () => {
   let tracking = createBannerTracking();

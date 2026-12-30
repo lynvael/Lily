@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { VoiceInterruptionEvent } from "../src/lib/backend.ts";
+import type { VoiceInterruptionEvent } from "../src/shared/api/backend.ts";
 import {
   VOICE_PROFILE_SWITCHING_REASON,
   deriveVoicePanelMode,
   type VoicePanelModeInput,
-} from "../src/features/voice/voicePanelMode.ts";
+} from "../src/widgets/voice-panel/voicePanelMode.ts";
 
 function panelInput(overrides: Partial<VoicePanelModeInput> = {}): VoicePanelModeInput {
   return {
